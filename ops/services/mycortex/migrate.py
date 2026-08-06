@@ -37,7 +37,7 @@ DEFAULT_DB = "mycortex"
 
 
 def _psql_base(db_name: str) -> list[str]:
-    """Platform-appropriate psql invocation (todo-db.py pattern).
+    """Platform-appropriate psql invocation (task-db.py pattern).
 
     Linux  → sg docker ... (container is the DB host)
     macOS  → direct psql reading ~/.gbrain/config.json (or defaults)
