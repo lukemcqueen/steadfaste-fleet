@@ -1,33 +1,32 @@
 """Tests for ops/scripts/sustainability/verify_briefing.py.
 
-Iron Law: written BEFORE the production script. These import the module under
-test and assert the checker's behaviour on synthetic inputs — a passing
-briefing, a too-long briefing, a malformed source line, and a missing file.
+stdlib-only (unittest) on purpose: pytest is NOT installed in the cron host's
+venv, so a pytest test would be unrunnable exactly where the checker runs. This
+module executes with `python3 tests/test_verify_briefing.py` and also under
+`python3 -m unittest discover`. The repo's pytest config collects it too (test_*
+naming), so CI sees it either way.
 
-The checker validates the daily sustainability briefing artifacts written by
-the content-production cron. It must FAIL on real defects, not just print PASS.
+Assertions include the negatives that matter: the checker must FAIL on real
+defects (over-long, too-short, malformed Source line, missing radar heading,
+missing file) — not merely print PASS.
 """
 from __future__ import annotations
 
 import importlib.util
+import tempfile
+import unittest
 from pathlib import Path
-
-import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 SCRIPT = REPO / "ops" / "scripts" / "sustainability" / "verify_briefing.py"
 
-
-def _load():
-    spec = importlib.util.spec_from_file_location("verify_briefing", SCRIPT)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
+_spec = importlib.util.spec_from_file_location("verify_briefing", SCRIPT)
+v = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(v)  # pylint: disable=protected-access
 
 GOOD_MD = """# Sustainable Materials & Market Intelligence Briefing
 
-**Thursday, 8 October 2026 · Prepared for Amy, CEO — KAESA**
+**Thursday, 8 October 2026 - Prepared for Amy, CEO - KAESA**
 
 ---
 
@@ -50,52 +49,49 @@ Source: https://example.com/market
 
 A curated item.
 Source: https://example.com/radar
-""" + (" word" * 700)
+""" + "".join(f"\nSource: https://example.com/extra-{i}" for i in range(9)) + "\n" + (" word" * 700)
 
 
-def _make_bundle(tmp_path: Path, md_text: str):
-    (tmp_path / "sustainability-briefing-2026-10-08.md").write_text(md_text)
-    # non-trivial stand-ins; the binary-content checks are exercised in the
-    # integration run against the real artifacts, not here.
-    (tmp_path / "sustainability-briefing-2026-10-08.docx").write_bytes(b"x" * 2000)
-    (tmp_path / "sustainability-briefing-2026-10-08.pdf").write_bytes(b"x" * 2000)
-    return tmp_path
+class TestChecks(unittest.TestCase):
+    def test_sections_good(self):
+        self.assertTrue(v.check_sections(GOOD_MD))
+
+    def test_sections_reject_missing_radar(self):
+        bad = GOOD_MD.replace("## 4. For Your Radar", "## 4. Something Else")
+        self.assertFalse(v.check_sections(bad))
+
+    def test_sources_good(self):
+        self.assertTrue(v.check_sources(GOOD_MD))
+
+    def test_sources_reject_malformed_line(self):
+        bad = GOOD_MD.replace("Source: https://example.com/policy",
+                              "Source: not-a-url")
+        self.assertFalse(v.check_sources(bad))
+
+    def test_words_good(self):
+        self.assertTrue(v.check_word_count(GOOD_MD))
+
+    def test_words_reject_too_long(self):
+        self.assertFalse(v.check_word_count(GOOD_MD + " word " * 900))
+
+    def test_words_reject_too_short(self):
+        self.assertFalse(v.check_word_count("# tiny\n\n## 1. x\n"))
+
+    def test_files_good(self):
+        # exercises the FILE path: build the full .md/.docx/.pdf triple.
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td) / "sustainability-briefing-2026-10-08"
+            (base.with_suffix(".md")).write_text(GOOD_MD)
+            (base.with_suffix(".docx")).write_bytes(b"x" * 2000)
+            (base.with_suffix(".pdf")).write_bytes(b"x" * 2000)
+            self.assertTrue(v.check_files(td, "2026-10-08"))
+
+    def test_files_reject_missing_binary(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td) / "sustainability-briefing-2026-10-08"
+            (base.with_suffix(".md")).write_text(GOOD_MD)  # docx/pdf absent
+            self.assertFalse(v.check_files(td, "2026-10-08"))
 
 
-def test_good_briefing_passes(tmp_path):
-    v = _load()
-    _make_bundle(tmp_path, GOOD_MD)
-    assert v.check_sections(GOOD_MD) is True
-    assert v.check_sources(GOOD_MD) is True
-    assert v.check_word_count(GOOD_MD) is True
-
-
-def test_word_count_rejects_over_long():
-    v = _load()
-    long_md = GOOD_MD + (" word " * 900)  # pushes well past 1200
-    assert v.check_word_count(long_md) is False
-
-
-def test_word_count_rejects_too_short():
-    v = _load()
-    assert v.check_word_count("# tiny\n\n## 1. x\n") is False
-
-
-def test_sources_reject_malformed_line():
-    v = _load()
-    bad = GOOD_MD.replace("Source: https://example.com/policy",
-                          "Source: not-a-url")
-    assert v.check_sources(bad) is False
-
-
-def test_sections_reject_missing_radar():
-    v = _load()
-    bad = GOOD_MD.replace("## 4. For Your Radar", "## 4. Something Else")
-    assert v.check_sections(bad) is False
-
-
-def test_missing_file_fails(tmp_path):
-    v = _load()
-    (tmp_path / "sustainability-briefing-2026-10-08.md").write_text(GOOD_MD)
-    # docx/pdf absent
-    assert v.check_files(tmp_path, "2026-10-08") is False
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
