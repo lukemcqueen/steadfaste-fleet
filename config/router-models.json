@@ -33,8 +33,19 @@
   "free_tier_policy": {
     "class": "flash",
     "junk_id_tokens": [
-      "lyria", "audio", "music", "tts", "speech", "voice",
-      "image", "video", "embedding", "rerank", "moderation", "dall-e", "flux"
+      "lyria",
+      "audio",
+      "music",
+      "tts",
+      "speech",
+      "voice",
+      "image",
+      "video",
+      "embedding",
+      "rerank",
+      "moderation",
+      "dall-e",
+      "flux"
     ],
     "note": "The fleet only wants USEFUL free-tier models — the deepseek-flash class (cheap, general-purpose text/code chat). The daily scan (orch-model-market-scan.py) classifies free-tier candidates by ID token: a free model whose id contains a junk token (audio/specialty — e.g. google/lyria-3-pro-preview, a music model) is dropped from the unvetted alert and recorded in state free_tier_junk_dropped; a free model that does not (e.g. google/gemma-4-31b-it:free) stays a candidate. Paid candidates are untouched. Classification is id-based so it is deterministic across the live catalog and the cache fallback. Routing still excludes *:free (router-pools-seed.py) — this policy gates the ALERT, not the route; enabling free models in pools is a separate operator decision."
   },
@@ -236,6 +247,42 @@
       "in": 0.15,
       "out": 0.5,
       "cache_read": 0.03
+    },
+    "openrouter:amazon/nova-lite-v1": {
+      "in": 0.06,
+      "out": 0.24
+    },
+    "openrouter:minimax/minimax-m3": {
+      "in": 0.3,
+      "out": 1.2
+    },
+    "openrouter:mistralai/mistral-small-24b-instruct-2501": {
+      "in": 0.05,
+      "out": 0.08
+    },
+    "openrouter:moonshotai/kimi-k2.7-code": {
+      "in": 0.6,
+      "out": 3.0
+    },
+    "openrouter:qwen/qwen3.5-122b-a10b": {
+      "in": 0.26,
+      "out": 2.08
+    },
+    "openrouter:qwen/qwen3.7-flash": {
+      "in": 0.03,
+      "out": 0.13
+    },
+    "openrouter:thinkingmachines/inkling-small": {
+      "in": 0.45,
+      "out": 1.2
+    },
+    "openrouter:xiaomi/mimo-v2.6-pro": {
+      "in": 0.435,
+      "out": 0.87
+    },
+    "openrouter:z-ai/glm-4.7": {
+      "in": 0.6,
+      "out": 2.2
     }
   },
   "baseline_price_usd_per_m": 0.35,
