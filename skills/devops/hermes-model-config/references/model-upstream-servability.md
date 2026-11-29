@@ -43,6 +43,30 @@ It is HTTP 400 and marked NOT retryable, so Hermes activates
 user sees a `⚠️ Model fallback: … unavailable` line, while the banner, the
 config and the session row all still name the configured model.
 
+## A second signature: every endpoint on an ignored/excluded provider
+
+A model whose endpoints ALL sit on a provider this key ignores or excludes never
+reaches the upstream at all. OpenRouter's routing funnel rejects it before any
+provider is contacted:
+
+```
+404 {'error': {'message': 'All providers have been ignored. …', 'code': 404,
+  'metadata': {'routing_funnel': [{'step': 'Initial Endpoints', 'endpoint_count': 2},
+  {'failed_routing_step': 'Filter by Ignored Providers'}]}}}
+```
+
+The endpoints feed LIEs about this class: it shows `status: 0` and
+`uptime_last_5m: 100` for the very endpoints that are being filtered out,
+because the feed measures the upstream's health, not the account's routing
+eligibility. The client retries the 404 (3 attempts, ~14s of wasted latency per
+turn), then silently falls back — so the pool still answers via the fallback
+and nothing reports red. Catch it only by attributing the SERVED model per
+session (`Fallback activated: <configured> → <actual>` + `Turn ended:
+model=<SERVED>`), or by checking each pool member's endpoint provider list
+against `provider_exclusions` / the account's ignored set before trusting the
+feed. A single-upstream model whose one provider is excluded is structurally
+unroutable no matter how healthy the feed looks.
+
 ## Mechanism (why the replay is never suppressed)
 
 Reading the client, not guessing it:
