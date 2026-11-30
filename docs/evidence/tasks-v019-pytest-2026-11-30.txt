@@ -1,0 +1,16 @@
+Running: /home/esther/.steadfaste-fleet/venv/bin/python3 -m pytest tests/test_task_db_unit.py -q
+rc: 0
+when: 2026-11-30T09:51:32Z
+
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-9.1.1, pluggy-1.6.0
+rootdir: /home/esther/steadfaste-fleet
+configfile: pytest.ini
+plugins: anyio-4.15.1
+collected 101 items
+
+tests/test_task_db_unit.py ............................................. [ 44%]
+........................................................                 [100%]
+
+============================= 101 passed in 1.48s ==============================
+sha256: 868f86577218271ee8bba9b86b732e50c3fe54eb90df82dd317c5da9a9c3336a
