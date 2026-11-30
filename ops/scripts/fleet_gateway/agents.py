@@ -44,6 +44,23 @@ import gateway_envelope as env
 
 from . import usage as _usage
 
+# ── Fleet model plumbing (cycle gateway-model-fleet-plumbing, 2026-11-30) ───
+# A backend with NO model pin must default to the SAME model the Hermes session
+# resolves — fleet_lib.models is the single authority (SESSION_MODEL env →
+# ~/.steadfaste-fleet/.env → config/router-models.json baseline, label-stripped),
+# the identical source hermes materializes into model.default. The gateway.yaml
+# pin drifted once to a model pi cannot resolve (kimi-k2.6) and every dispatch
+# exited 1 — the default must come from the plumbing, not a stale copy. Import
+# is lazy: the daemon runs from ~/.steadfaste-fleet/scripts/ where fleet_lib
+# sits, but a test or an alternate deploy may not have it — '' (empty) is the
+# visible fallback, and _argv already raises loudly on an empty model.
+def _fleet_default_model() -> str:
+    try:
+        from fleet_lib import models as _fleet_models
+        return str(_fleet_models.get_session_model().get("model") or "")
+    except Exception:  # noqa: BLE001 — the plumbing must never kill the poll loop
+        return ""
+
 log = logging.getLogger("fleet_gateway.agents")
 
 # ── kinds ────────────────────────────────────────────────────────────────
@@ -561,14 +578,22 @@ class CommandBackend:
         return self._session_id(inbound)
 
     def _model(self, inbound: dict) -> str:
-        """Which model answers this turn: the chat's override, else the spec default.
+        """Which model answers this turn: the chat's override, else the spec pin,
+        else the fleet session model (fleet_lib.models).
 
         Published by the gateway as `model_override` (its `/model` command). Kept
         here, not read from a file, so the backend stays a pure function of the
-        envelope it was handed — the gateway owns the store.
+        envelope it was handed — the gateway owns the store. The FINAL fallback is
+        the fleet plumbing, so an unpinned backend follows the Hermes session
+        model instead of a stale gateway.yaml copy (the kimi-k2.6 dispatch-kill
+        regression, 2026-11-30).
         """
         override = str(inbound.get("model_override") or "").strip()
-        return override or self.spec.model
+        if override:
+            return override
+        if self.spec.model:
+            return self.spec.model
+        return _fleet_default_model()
 
     def _argv(self, prompt: str, session_id: str = "", model: str = "") -> list:
         cmd = [*self.spec.command]
@@ -577,12 +602,14 @@ class CommandBackend:
         if self.spec.model_args:
             m = str(model or self.spec.model or "")
             # A chat with no model at all passes the flag with an empty value, which
-            # every coding agent rejects. Say so instead: no model declared and no
-            # override means the agent cannot be started correctly.
+            # every coding agent rejects. Say so instead: no model declared, no
+            # override, and the fleet plumbing could not resolve one means the agent
+            # cannot be started correctly.
             if not m:
                 raise ValueError(
                     f"backend '{self.spec.name}': no model to pass "
-                    f"(spec.model is empty and the chat has no override)")
+                    f"(spec.model is empty, the chat has no override, and the fleet "
+                    f"session model did not resolve)")
             cmd += [str(a).replace("{model}", m) for a in self.spec.model_args]
         cmd.append(prompt)
         return cmd
