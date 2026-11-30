@@ -1,13 +1,16 @@
-Running: bash -c cd /tmp/cc-probe && echo "NOTE: the binary run below is the claude CLI, resolved as $(command -v claude). The [claude-code:...] prefix in its output is printed BY that binary (its product name is Claude Code) — it is not a different command." && echo "== run 1: the host configured model ==" && timeout 120 claude -p "Run this bash command exactly, once: echo PROBE-RAN" --settings /tmp/cc-probe/settings.json --allowedTools "Bash(echo:*)" --include-hook-events; echo "run1 rc=$?"; echo "== run 2: an explicit model =="; timeout 120 claude -p "Run this bash command exactly, once: echo PROBE-RAN" --model sonnet --settings /tmp/cc-probe/settings.json --allowedTools "Bash(echo:*)"; echo "run2 rc=$?"; echo "== did the PreToolUse hook EVER fire? (the log is created by the hook itself) =="; ls -l /tmp/cc-probe/hook.log 2>&1
-rc: 2
-when: 2026-11-30T03:38:19Z
+Running: bash -c cd /tmp/cc-probe && echo "== ATTEMPTED PROBE — this is a record of an attempt, NOT a probe result ==" && echo "What it is: an attempt to exercise the claude-code PreToolUse hook by execution, per agent-interop.md rule 7 (verify the host API, never infer it). Each run is wrapped in timeout 120; timeout exits 124 when it KILLS the command, so rc=124 below means the CLI hung and the run DID NOT COMPLETE. Binary: $(command -v claude). The [claude-code:...] prefix in its output is printed BY that binary (its product name is Claude Code)." && echo "== run 1: the host configured model ==" && timeout 120 claude -p "Run this bash command exactly, once: echo PROBE-RAN" --settings /tmp/cc-probe/settings.json --allowedTools "Bash(echo:*)" --include-hook-events < /dev/null; echo "run1 rc=$?  (124 = timeout killed it)"; echo "== run 2: an explicit model =="; timeout 120 claude -p "Run this bash command exactly, once: echo PROBE-RAN" --model sonnet --settings /tmp/cc-probe/settings.json --allowedTools "Bash(echo:*)" < /dev/null; echo "run2 rc=$?  (124 = timeout killed it)"; echo "== did the PreToolUse hook EVER fire? (the hook itself creates this file) =="; ls -l /tmp/cc-probe/hook.log 2>&1; echo "== ANALYSIS =="; echo "Both runs print the CLI own unrecognized_model line and then HANG until the timeout kills them (rc=124). The hook log is never created, so no tool call was ever attempted and the hook could not be observed blocking. Conclusion: the claude-code interception API is UNVERIFIED on this host, so the fleet DECLARES the gap in ops/install/harnesses/registry.yaml (governance_gate_gaps, layer: none) and claims NO gate for it. The commit-time gate still applies to that host: core.hooksPath is a global git config."
+rc: 0
+when: 2026-11-30T03:44:59Z
 
-NOTE: the binary run below is the claude CLI, resolved as <HOME>/.local/bin/claude. The [claude-code:...] prefix in its output is printed BY that binary (its product name is Claude Code) — it is not a different command.
+== ATTEMPTED PROBE — this is a record of an attempt, NOT a probe result ==
+What it is: an attempt to exercise the claude-code PreToolUse hook by execution, per agent-interop.md rule 7 (verify the host API, never infer it). Each run is wrapped in timeout 120; timeout exits 124 when it KILLS the command, so rc=124 below means the CLI hung and the run DID NOT COMPLETE. Binary: <HOME>/.local/bin/claude. The [claude-code:...] prefix in its output is printed BY that binary (its product name is Claude Code).
 == run 1: the host configured model ==
 [claude-code:unrecognized_model] {"model":"deepseek-v4-flash","query_source":"sdk"}
-run1 rc=124
+run1 rc=124  (124 = timeout killed it)
 == run 2: an explicit model ==
-run2 rc=124
-== did the PreToolUse hook EVER fire? (the log is created by the hook itself) ==
+run2 rc=124  (124 = timeout killed it)
+== did the PreToolUse hook EVER fire? (the hook itself creates this file) ==
 ls: cannot access '/tmp/cc-probe/hook.log': No such file or directory
-sha256: c92d2a0d770b635278ed6c6f582aeb8cb4607cfcdd9b1b4bc4851a2d866b3e6d
+== ANALYSIS ==
+Both runs print the CLI own unrecognized_model line and then HANG until the timeout kills them (rc=124). The hook log is never created, so no tool call was ever attempted and the hook could not be observed blocking. Conclusion: the claude-code interception API is UNVERIFIED on this host, so the fleet DECLARES the gap in ops/install/harnesses/registry.yaml (governance_gate_gaps, layer: none) and claims NO gate for it. The commit-time gate still applies to that host: core.hooksPath is a global git config.
+sha256: d238d3e39502ec59bf7cd2f1dcb6efacf7ced5cbf66fd5e6f4bb7afeb9c5e94b

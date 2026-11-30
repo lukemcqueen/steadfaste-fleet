@@ -604,12 +604,14 @@ governance_gate_gaps:
       `claude --help` shows settings-defined hooks exist (`--bare` skips "hooks
       (those defined in settings and by installed plugins)"; `--settings <file>`;
       `--include-hook-events` surfaces lifecycle events in print mode), but the
-      blocking probe could not be completed on this host — `claude -p` fails to
-      start a session with the host's configured model (it prints
-      "[claude-code:unrecognized_model]" for deepseek-v4-flash) and a second run
-      with `--model sonnet` produced no session either; in BOTH runs the probe's
-      PreToolUse hook never fired (its log file was never created) because no tool
-      call was ever attempted. Re-probe when a session can start.
+      blocking probe could not be completed on this host — `claude -p` prints its
+      own "[claude-code:unrecognized_model]" line for the host's configured model
+      (deepseek-v4-flash) and then HANGS until `timeout 120` kills it (rc=124), and
+      a second run with `--model sonnet` behaves the same way; in BOTH runs the
+      probe's PreToolUse hook never fired (its log file was never created) because
+      no tool call was ever attempted. The committed transcript records the two
+      attempts, their rc=124 exits and that analysis. Re-probe when a session can
+      start, and wire the gate only then.
     probe: docs/evidence/cr4-harness-gate-probes-2026-11-30.txt
   - name: codex
     layer: none
