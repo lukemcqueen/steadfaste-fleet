@@ -16,6 +16,9 @@ Run: python3 -m pytest tests/test_write_class_parity.py -q
 from __future__ import annotations
 
 import importlib.util
+import os
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -48,6 +51,20 @@ READ_ONLY = [
     "git diff",
     "git -C /tmp/x status",
     "git --no-pager log",
+    # A NETWORK READ: queries refs on the remote, changes no local ref/index/file
+    # (2026-11-30, titus — the answer to "is my checkout current vs the remote?"
+    # must not need a governance cycle).
+    "git ls-remote origin main",
+    "git ls-remote --exit-code origin main",
+    "git -C /tmp/x ls-remote origin",
+    # Pure reads that were refused by the contract while the Pi adapter allowed
+    # them (a measured disagreement between the two tables), plus bare reflog.
+    "git blame README.md",
+    "git shortlog -5",
+    "git whatchanged -1",
+    "git grep -n foo",
+    "git reflog",
+    "git reflog show",
     "git show HEAD:file",
     "git rev-parse --show-toplevel",
     "docker ps",
@@ -80,6 +97,7 @@ COMPOUND_READ_ONLY = [
     "ls -la | grep .py",
     "git status --short | head",
     "git log --oneline && git diff",
+    "git ls-remote origin main | head -3",
     "cat a.txt | grep x | wc -l",
     "journalctl -u x | tail -5",
 ]
@@ -93,6 +111,12 @@ WRITES = [
     "git commit -m 'x'",
     "git push origin main",
     "git reset --hard",
+    # `fetch` writes FETCH_HEAD + remote-tracking refs, and `reflog expire|delete`
+    # rewrites the reflog (it can orphan commits) — both stay write-class even
+    # though `ls-remote` / bare `reflog` are reads.
+    "git fetch origin main",
+    "git reflog expire --expire=now --all",
+    "git reflog delete HEAD@{1}",
     "git branch -d foo",
     "git checkout main",
     "docker run -it x",
@@ -286,3 +310,58 @@ def test_write_tool_parity(tool_name, args, expect):
     # they both got wrong together. A pin that cannot bite is not a pin.
     assert got_enforcer is expect, \
         f"verdict drift on {tool_name} {args}: expected {expect}, got {got_enforcer}"
+
+
+# ── the baseline: the new read-only cases really were refused ────────────────
+# Pinned on purpose (the same reasoning as the Pi gate test): a baseline derived
+# from `origin/main` stops being a "before" the moment the change is pushed.
+_PRE_FIX_REV = os.environ.get("WRITE_CLASS_PRE_FIX_REV", "59a56a84")
+_NEW_READ_ONLY = [
+    "git ls-remote origin main",
+    "git ls-remote --exit-code origin main",
+    "git -C /tmp/x ls-remote origin",
+    "git blame README.md",
+    "git shortlog -5",
+    "git whatchanged -1",
+    "git grep -n foo",
+    "git reflog",
+    "git reflog show",
+]
+_STILL_WRITES = [
+    "git fetch origin main",
+    "git reflog expire --expire=now --all",
+    "git reflog delete HEAD@{1}",
+]
+
+
+def test_the_new_read_only_cases_were_refused_before_the_change(tmp_path):
+    """Drive the SAME corpus at the pinned pre-change contract.
+
+    Without this the corpus could have been green before the change too, and the
+    "fix" would be decoration. The pre-change copy is read out of git by sha so
+    the before-claim is replayable by anyone; the mutating siblings are asserted
+    write-class in BOTH trees, i.e. they were never the defect.
+    """
+    if shutil.which("git") is None:
+        print("SKIP: git is not installed")
+        return
+    blob = subprocess.run(
+        ["git", "-C", str(_REPO), "show",
+         f"{_PRE_FIX_REV}:ops/services/fleet-governance/write_class.py"],
+        capture_output=True, text=True, timeout=120,
+    )
+    if blob.returncode != 0:
+        print(f"COULD NOT VERIFY: {_PRE_FIX_REV} is not in this repository "
+              f"({blob.stderr.strip()[:160]})")
+        assert False, "the pre-change revision is unavailable; the baseline is unproven"
+    pre = tmp_path / "pre-fix-write_class.py"
+    pre.write_text(blob.stdout)
+    before = _load(pre, "write_class_pre_fix_t")
+    for cmd in _NEW_READ_ONLY:
+        assert before.is_readonly_command(cmd) is False, (
+            f"`{cmd}` was ALREADY read-only before the change — it is not a "
+            "defect this corpus can catch")
+        assert _CONTRACT.is_readonly_command(cmd) is True, f"`{cmd}` is still refused"
+    for cmd in _STILL_WRITES:
+        assert before.is_readonly_command(cmd) is False, f"pre-change allowed `{cmd}`"
+        assert _CONTRACT.is_readonly_command(cmd) is False, f"`{cmd}` must stay write-class"

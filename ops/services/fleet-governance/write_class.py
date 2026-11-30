@@ -125,7 +125,16 @@ READONLY_COMMAND_PATTERNS = [
     r"^\s*(cd|echo|printf|true|false)(?:\s|$)",
     r"^\s*(?:test|\[)(?:\s|$)",
     r"^\s*command\s+-[vV](?:\s|$)",
-    r"^\s*(git)\s+(?:-C\s+\S+\s+|--no-pager\s+|--no-optional-locks\s+)*(status|log|diff|show|branch|stash\s+list|rev-parse|rev-list|for-each-ref|ls-files|ls-tree|cat-file|show-ref|merge-base|describe)",
+    # `ls-remote` is a NETWORK READ (queries refs on the remote; no local ref,
+    # index or file changes) — the same class as an allowlisted `curl` GET, and
+    # the only way to answer "is my checkout current vs the live remote?" without
+    # opening a governance cycle. `fetch` is deliberately NOT here: it writes
+    # FETCH_HEAD and remote-tracking refs, so it stays write-class.
+    # `blame`/`shortlog`/`whatchanged`/`grep` are pure reads and were wrongly
+    # refused (the Pi adapter already allowed them, so the two tables also
+    # DISAGREED about them). `reflog` reads bare, so it is allowlisted here and
+    # its mutating verbs are rejected by a guard below.
+    r"^\s*(git)\s+(?:-C\s+\S+\s+|--no-pager\s+|--no-optional-locks\s+)*(status|log|diff|show|branch|stash\s+list|rev-parse|rev-list|for-each-ref|ls-files|ls-tree|cat-file|show-ref|merge-base|describe|ls-remote|blame|shortlog|whatchanged|grep|reflog)",
     r"^\s*(docker)\s+(ps|images|logs|inspect|stats|top|port|events|version|info|diff|history)",
     r"^\s*(docker\s+compose)\s+(ps|logs|config|top|images|events|port)",
     r"^\s*(pip|npm)\s+(list|show|search)",
@@ -157,6 +166,9 @@ _READONLY_MUTATION_GUARDS = [
     re.compile(r"\bgit\b[^|;]*\s(--output|-o\s)"),
     re.compile(r"\b(cat|head|tail|grep|wc|diff|comm|uniq|stat)\b[^|;]*\s--output[=\s]"),
     re.compile(r"\bgit\s+branch\b[^|;]*(?:\s+(?!-)\S)"),
+    # `git reflog` reads (allowlisted above), but `expire`/`delete` REWRITE reflog
+    # entries — they can orphan commits, so those verbs stay write-class.
+    re.compile(r"\bgit\b[^|;]*\breflog\b[^|;]*\b(expire|delete)\b"),
     re.compile(r"\benv\b[^|;&]*(?:\s+(?:-{1,2}[\w-]+|\w+=\S*))*\s+(?![- \w]+=)(?!-)[^|;&\s]"),
 ]
 

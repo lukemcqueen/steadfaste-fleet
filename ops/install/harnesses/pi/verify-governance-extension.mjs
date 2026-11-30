@@ -180,14 +180,37 @@ note(!r.blocked, "covered by a live lock => edit ALLOWED");
 r = await call("bash", { command: "cp a b" });
 note(!r.blocked, "covered by a live lock => write-classified bash ALLOWED (the lock is the gate, not the classifier)");
 
-// ── 2. UNLOCKED: writes blocked ─────────────────────────────────────────────
+// ── 2. UNLOCKED: lock creation is the sole bootstrap exception ───────────────
 process.env.GOV_STUB_MODE = "refused";
+const beforeBootstrap = callCount();
+for (const [repo, options] of [
+  ["/tmp/project-a", ""],
+  ["/tmp/project-b", "--repo /tmp/project-b "],
+]) {
+  const payload = JSON.stringify({ task_id: "cross-repo", description: "open target lock", repo_path: repo });
+  r = await call("bash", { command: `python3 ${stubCli} ${options}begin_change '${payload}'` });
+  note(!r.blocked, `explicit-repo begin_change bootstraps target ${repo}`);
+}
+note(callCount() === beforeBootstrap, "explicit-repo begin_change does not call check_repo_lock");
+for (const cmd of [
+  `python3 ${stubCli} begin_change '{"task_id":"missing-repo"}'`,
+  `python3 ${stubCli} begin_change '{"task_id":"relative-repo","repo_path":"projects/app"}'`,
+  `python3 ${stubCli} begin_change '{not-json}'`,
+  `python3 ${stubCli} begin_change '{"task_id":"other","repo_path":"/tmp/fake-repo"}' && rm x`,
+  `python3 ${stubCli} end_change '{"task_id":"cross-repo","repo_path":"/tmp/fake-repo"}'`,
+  `python3 /tmp/not-the-configured-cli.py begin_change '{"task_id":"other","repo_path":"/tmp/fake-repo"}'`,
+]) {
+  r = await call("bash", { command: cmd });
+  note(r.blocked, `uncovered non-bootstrap governance/write command remains blocked: ${cmd}`);
+}
 r = await call("write", { file_path: "/tmp/fake-repo/x.txt", content: "hi" });
 note(r.blocked, "NO lock => write BLOCKED");
 note(r.reason.includes("GOVERNANCE LOCK REQUIRED"),
      "the block names the gate (GOVERNANCE LOCK REQUIRED)");
 note(r.reason.includes("begin_change"),
      "the block names the remedy (begin_change) — a block an agent cannot act on is a deadlock");
+note(r.reason.includes("different repository") && r.reason.includes("explicit repo_path"),
+     "the refusal explains how to open a lock for cross-repository work");
 
 r = await call("edit", { file_path: "/tmp/fake-repo/x.txt" });
 note(r.blocked, "NO lock => edit BLOCKED");
@@ -243,8 +266,10 @@ for (const cmd of [
   "cp a b", "mv a b", "rm -rf /tmp/fake-repo/x", "tee /tmp/fake-repo/out",
   "dd if=/dev/zero of=/tmp/fake-repo/blob bs=1 count=1", "mkdir /tmp/fake-repo/newdir",
   "touch /tmp/fake-repo/newfile", "ln -s a b", "truncate -s 0 f", "install a b",
-  "python3 -c import_os", "sh -c echo", "git commit -m x", "git push", "git checkout main",
-  "git branch newbranch", "git tag v9",
+  "python3 -c import_os", "sh -c echo",  "git commit -m x", "git push", "git checkout main",
+  "git branch newbranch", "git tag v9", "git fetch origin main",
+  "git -C /tmp/fake-repo commit -m x", "git reflog delete HEAD@{1}",
+  "git reflog expire --expire=now --all",
   // docker/systemctl WRITE subcommands stay gated now the name is familiar
   "docker run -d app", "docker exec -it app sh", "docker rm app", "docker build .",
   "docker compose up -d", "docker compose down", "docker start app", "docker stop app",
@@ -274,7 +299,12 @@ for (const cmd of ["ls | grep foo", "git log | head -5", "docker logs app | tail
 const before = callCount();
 for (const cmd of ["ls -la /tmp/fake-repo", "cat /tmp/fake-repo/x", "grep -rn TODO .",
                    "git status --short", "git log --oneline -5", "git branch -a",
-                   "git diff HEAD", "find . -name '*.py'",
+                   "git diff HEAD", "git ls-remote origin main",
+                   "git ls-remote --exit-code origin main", "git show-ref --heads",
+                   "git -C /tmp/fake-repo status", "git -C /tmp/fake-repo ls-remote origin main",
+                   "git --no-pager log --oneline -5",
+                   "git reflog", "git reflog show", "git reflog --date=iso",
+                   "find . -name '*.py'",
                    // investigation tools an agent needs without a lock
                    "docker ps", "docker logs pull_cn2_ack", "docker inspect worker",
                    "docker images", "docker stats --no-stream", "docker compose ps",
