@@ -33,6 +33,15 @@ Usage:
     embed = get_model("EMBEDDING_MODEL", "nomic-embed-text:v1.5")
 """
 
+from __future__ import annotations  # PEP 604 unions (dict[str,str] | None) in annotations
+                                     # are lazy strings under 3.10+; under the fleet-gateway
+                                     # daemon's interpreter (system /usr/bin/python3 = 3.9 on
+                                     # macOS) the future import is REQUIRED or the def line
+                                     # raises TypeError at import time (measured 2026-11-30,
+                                     # cycle gateway-model-39-fix: the gateway's lazy
+                                     # fleet_lib import died on resolve_session_target's
+                                     # signature and the fleet model default fell back empty).
+
 import os
 import sys
 

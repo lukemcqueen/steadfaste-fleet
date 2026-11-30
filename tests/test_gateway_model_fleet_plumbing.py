@@ -85,6 +85,26 @@ def test_argv_builds_with_fleet_default(monkeypatch):
     assert argv[-1] == "hello"
 
 
+def test_fleet_lib_imports_under_system_python39(monkeypatch):
+    """The daemon runs under /usr/bin/python3 (3.9 on macOS), and fleet_lib
+    uses PEP 604 unions in annotations. Without `from __future__ import
+    annotations` the def line raises TypeError at import time and the gateway's
+    lazy import silently falls back to '' — the fleet model default died this
+    way (2026-11-30, cycle gateway-model-39-fix). The future import must stay;
+    this test guards it by asserting the annotation is a lazy string."""
+    import fleet_lib.models as fm
+    import inspect
+    sig = inspect.signature(fm.resolve_session_target)
+    ann = sig.parameters["source_env"].annotation
+    # Under 3.10+ with the future import this is the string 'dict[str, str] | None';
+    # the KEY property is that it is NOT evaluated eagerly (which is what the 3.9
+    # def line would do without the future import).
+    assert isinstance(ann, str), (
+        f"resolve_session_target annotation evaluated eagerly ({ann!r}) — the "
+        "from __future__ import annotations in fleet_lib/models.py must stay or "
+        "the fleet-gateway daemon (python 3.9) cannot import fleet_lib")
+
+
 def test_no_model_anywhere_raises_visible_error(monkeypatch):
     """No pin, no override, and fleet_lib cannot resolve → the existing loud
     ValueError (a silent empty --model is the failure we must not ship)."""
