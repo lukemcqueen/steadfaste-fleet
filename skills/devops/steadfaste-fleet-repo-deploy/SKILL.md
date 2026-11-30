@@ -343,6 +343,23 @@ recomputes all three from `fleet-update.sh`. Adding one line fails that test unt
 doc is updated — do it in the SAME change, and derive the numbers from the script rather
 than adjusting the old ones by hand.
 
+**A task-schema MIGRATION (`ops/services/tasks/schema/v0NN__*.sql`) is the same class —
+ship the register() line in the SAME commit as the SQL.** The doctor's `Task schema deploy`
+check compares repo migrations against the deploy register and FAILs the PUSH (not just a
+warning) the moment a migration exists unregistered, because an unregistered migration can
+never reach a host: the register map IS the deploy. Fix is one `register` line beside its
+sibling plus the deploy; the battery (AC-L1) pins the line so a future commit cannot
+drop it silently.
+
+**The tasks battery hardcodes a reader role that only exists on one host — a mid-run
+crash at the first `PSQL_READER` use is that gap, not a regression.** `tests/test-tasks-schema.sh`
+connects as `mycortex_reader_esther` (a role present only on esther's host; moses has
+`mycortex_reader_moses`), so on any other host the run dies with exit 2 and no summary right
+after the first reader-role assertion. Before diagnosing a battery failure, confirm the
+role exists in the container (`SELECT rolname FROM pg_roles WHERE rolname LIKE 'mycortex_reader%'`)
+and expect the scratch-DB harness to need a per-host reader role like the probe role already
+has; the battery's own evidence files are captured on the host whose role it names.
+
 ## Editing `fleet-update.sh` itself
 
 - **Insert failure-recording code AFTER `local -a _DEFERRED_FAILURES=()`.** The array is
@@ -509,6 +526,33 @@ test).
 concurrent session — leave them unstaged, commit only your files by explicit
 path. The push-gate dogfood diffs the whole tree, so their in-flight edits
 can trip doc-friendliness heuristics; coordinate rather than cleaning.
+
+**A task brief that says a diff is "ready / uncommitted / staged" is a CLAIM — check
+`git diff --cached` and `git diff` before trusting it.** The work may already be
+committed (by you or a peer) or never have existed; building on the brief instead of the
+tree costs a commit, a deploy, and a push race that ends in a drop.
+
+**Before doing work another orchestrator plausibly owns, look for their landing FIRST.**
+`git log --all -S "<symbol the change introduces>"` and `git branch -r --contains <sha>`
+answer "has a peer already pushed this?" without touching anything. When a push is
+rejected as non-fast-forward, the peer's commits may BE your change, byte-identical.
+
+**Your commit turning out byte-identical to a peer's pushed work is a DROP, not a
+supersede — pushing it adds a second commit that changes nothing.** Prove identity
+before deciding:
+
+    diff <(git show <mine>:<path>) <(git show <origin-tip>:<path>)   # per changed file
+
+and compare the SHAs that introduced each side. Then drop your commit while preserving
+the pipeline's in-flight file (never reset over a dirty tree it holds):
+
+    git stash push -- <pipeline-file-by-name>
+    git reset --hard origin/main
+    git stash pop
+
+Close the cycle noting the peer's commit as the landing; do not re-land or amend your
+duplicate. If the peer's version is NOT identical (a Revert, a different fix), follow
+"Reversing your own wrong fix" instead.
 
 ## Perpetually-dirty pipeline file + push races
 
