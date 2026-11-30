@@ -1,0 +1,18 @@
+Running: bash -c cd ~/steadfaste-fleet && $HOME/.steadfaste-fleet/venv/bin/python3 -m pytest tests/test_write_class_parity.py -q
+rc: 0
+when: 2026-11-30T02:14:09Z
+
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-9.1.1, pluggy-1.6.0
+rootdir: <HOME>/steadfaste-fleet
+configfile: pytest.ini
+plugins: anyio-4.15.1
+collected 236 items
+
+tests/test_write_class_parity.py ....................................... [ 16%]
+........................................................................ [ 47%]
+........................................................................ [ 77%]
+.....................................................                    [100%]
+
+============================= 236 passed in 9.90s ==============================
+sha256: 6adbec33934a78f204e07cf8518bc28183a4089ecccf4ae48305a503789213a0
