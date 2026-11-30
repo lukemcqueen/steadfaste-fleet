@@ -1230,6 +1230,15 @@ V19_8_ST=$($PSQL_PROBE -c "SELECT status FROM tasks.tasks WHERE id='${V19_8}';" 
 [ "$V19_8V" = "t" ] && [ "$V19_8_ST" = "completed" ] \
   && pass "v0198: verify_slice (grant) completes reported slice (v=$V19_8V)" \
   || fail "v0198: grant path on reported slice broken (v=$V19_8V, st=$V19_8_ST)"
+
+# 9. The migration is REGISTERED in fleet-update.sh — a migration NOT registered
+#    there is never deployed (register map IS the deploy; AC-L1-1 proved the file
+#    applies, this proves a host will ever see it).
+V19_REG=$(grep -c 'v019__close-two-step-verify-arc' "${REPO_DIR}/ops/scripts/fleet-update.sh" || true)
+[ "$V19_REG" -ge 1 ] \
+  && pass "v0199: migration registered in fleet-update.sh (reg=$V19_REG)" \
+  || fail "v0199: migration NOT registered — never deploys (reg=$V19_REG)"
+
 $PSQL -c "REVOKE tasks_verifier FROM ${PROBE_ROLE};" >/dev/null 2>&1
 
 echo ""

@@ -1,6 +1,6 @@
 Running: bash tests/test-tasks-schema.sh
 rc: 0
-when: 2026-11-30T09:51:30Z
+when: 2026-11-30T10:01:42Z
 
 
 ═══ Setup: scratch DB tasks_test ═══
@@ -25,7 +25,7 @@ when: 2026-11-30T09:51:30Z
   ✅ mycortex_reader has DML on tasks.tasks
 
 ═══ AC-L1-5: task_upsert — status→column derivation + completed_at ═══
-  ✅ task_upsert inserts (id=543fc788-2c1e-4e86-a9e7-16a50fcd4378)
+  ✅ task_upsert inserts (id=264628c1-c3a5-4057-a6da-8e687ff796fb)
   ✅ pending → column='todo' (derived)
   ✅ pending → completed rejected (v005 matrix — must start first)
   ✅ completed → column='done' (derived)
@@ -67,16 +67,16 @@ when: 2026-11-30T09:51:30Z
   ✅ migration re-run is an idempotent no-op
 
 ═══ AC-L1-11: hierarchy — story/slice coherence + tenant checks ═══
-  ✅ story created (id=5f25540f-54c2-497b-92c3-11ff2b165a68)
-  ✅ slice under story created (id=0f5bb486-bc14-4915-a1da-4189030e656a)
+  ✅ story created (id=abb6b06b-6cc8-4c3e-8ce8-0ba275ba957c)
+  ✅ slice under story created (id=b960411d-d17d-4e29-b5fb-5d4f787442c2)
   ✅ slice without parent rejected (coherence CHECK)
   ✅ story with parent rejected (coherence CHECK)
   ✅ slice under slice rejected (tenant trigger: parent must be story)
   ✅ story delete blocked while slices exist (FK NO ACTION)
   ✅ legacy flat rows legal (kind NULL, n=3)
-  ✅ orchestrator personal story created (id=c2d09191-8ee4-4f2b-a012-4ed28337a6dd)
+  ✅ orchestrator personal story created (id=9a76611a-296b-4224-bb77-b449bc1ad5f0)
   ✅ fleet slice under orchestrator personal story stored scope=fleet
-  ✅ non-orchestrator personal story created (id=47c24f8b-c92b-41c1-b875-f55b322b3850)
+  ✅ non-orchestrator personal story created (id=05b12f9b-c916-45fc-ac2e-2468ed31c909)
   ✅ fleet slice under non-orchestrator personal story still refused (coherence — 'exceeds parent scope')
 
 ═══ AC-L1-12: paused status + switching arc ═══
@@ -234,7 +234,8 @@ UPDATE 1
   ✅ v0196: review->completed via grant works (v=t)
   ✅ v0197: reported_at persists after verify_slice reject
   ✅ v0198: verify_slice (grant) completes reported slice (v=t)
+  ✅ v0199: migration registered in fleet-update.sh (reg=1)
 
-═══ Summary ═══
-  169 passed, 0 failed
-sha256: b1f37007c5aa33a1cba823196084dd490aeba8c91d196ba6faa50c7dbdda64db
+═══ Summ
+... (37 bytes omitted; re-run the command above for the full output)
+sha256: 339eb7ac4a633723f01f4bd649ad48c0479a58cca3af9d0c5ff7163846860a55
