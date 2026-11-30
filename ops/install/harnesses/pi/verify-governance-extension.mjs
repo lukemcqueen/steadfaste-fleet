@@ -182,6 +182,14 @@ note(!r.blocked, "covered by a live lock => write-classified bash ALLOWED (the l
 
 // ── 2. UNLOCKED: lock creation is the sole bootstrap exception ───────────────
 process.env.GOV_STUB_MODE = "refused";
+// POSITIVE CONTROL for the absence-claim below (independent reviewer finding:
+// "the bootstrap bypass test is vacuously true"). "the bootstrap did not call
+// check_repo_lock" is satisfied by a counter that never moves for ANYTHING, so
+// first prove an ordinary governed write DOES consult the shared implementation.
+const beforeControl = callCount();
+r = await call("write", { file_path: "/tmp/fake-repo/x.txt", content: "hi" });
+note(r.blocked && callCount() > beforeControl,
+     "positive control: a governed write DOES invoke the governance CLI (the counter moves)");
 const beforeBootstrap = callCount();
 for (const [repo, options] of [
   ["/tmp/project-a", ""],
@@ -192,6 +200,14 @@ for (const [repo, options] of [
   note(!r.blocked, `explicit-repo begin_change bootstraps target ${repo}`);
 }
 note(callCount() === beforeBootstrap, "explicit-repo begin_change does not call check_repo_lock");
+// The exception is scoped by the SHAPE of the call — configured CLI, standalone
+// begin_change, an ABSOLUTE explicit repo_path — not by the target's existence.
+// The gate does not probe the filesystem for it (a subprocess per write), a lock
+// on a path that does not exist authorises nothing because check_repo_lock
+// matches by path, and the CLI rejects a bad target itself. Pinned as a
+// DECISION so the next reader sees it is deliberate rather than overlooked.
+r = await call("bash", { command: `python3 ${stubCli} begin_change '{"task_id":"phantom","description":"d","repo_path":"/tmp/nonexistent-target-repo"}'` });
+note(!r.blocked, "an absolute repo_path the gate cannot see is still bootstrapped (existence is the CLI's check, not the gate's)");
 for (const cmd of [
   `python3 ${stubCli} begin_change '{"task_id":"missing-repo"}'`,
   `python3 ${stubCli} begin_change '{"task_id":"relative-repo","repo_path":"projects/app"}'`,
