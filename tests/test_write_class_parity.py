@@ -315,6 +315,11 @@ def test_write_tool_parity(tool_name, args, expect):
 # ── the baseline: the new read-only cases really were refused ────────────────
 # Pinned on purpose (the same reasoning as the Pi gate test): a baseline derived
 # from `origin/main` stops being a "before" the moment the change is pushed.
+#
+# A CAPTURED RUN of this file is committed beside it for a reviewer that cannot
+# execute it: docs/evidence/write-class-readonly-baseline-2026-11-30.txt
+# (rc 0, 236 passed; re-check with
+# `bash ops/scripts/make-evidence.sh --verify docs/evidence/write-class-readonly-baseline-2026-11-30.txt`).
 _PRE_FIX_REV = os.environ.get("WRITE_CLASS_PRE_FIX_REV", "59a56a84")
 _NEW_READ_ONLY = [
     "git ls-remote origin main",
