@@ -197,17 +197,25 @@ harnesses:
         requires: 'pi whose tool_call hook can block — verified by loading the extension through pi''s own loader, never assumed from a version in a doc'
         why: |
           The extension registers ONLY a tool_call handler and adds NO governance
-          semantics: it asks the SHARED implementation (loop-gov.py over
-          loop-gov-mcp.py's `check_repo_lock` predicate) and blocks the call when
-          that refuses. Re-implementing "does a lock cover this repo" per harness
-          is how the rule stops binding — the git hook already carries one copy.
-          Bash is classified by a read-only ALLOWLIST, deny by default, never by
-          shell syntax: `cp`, `mv`, `rm`, `tee`, `dd` contain no metacharacter, so a
-          syntax-based rule let every one of them through. Every cannot-verify path
-          (CLI missing, governance unreachable, no repo resolvable) fails CLOSED,
-          with the cost stated in the message and no agent-side override.
+          semantics of its own: it asks the SHARED implementation for BOTH
+          decisions — `check_repo_lock` for lock coverage, and
+          `loop-gov-classify.py` (over `write_class.py`) for what a command IS.
+          Re-implementing either per harness is how the rule stops binding: the
+          git hook already carries one copy, and this extension used to carry a
+          SECOND classification table that disagreed with the contract in BOTH
+          directions — it refused `git -C <repo> status` and `git --no-pager log`,
+          and it ALLOWED `git reflog delete` / `git reflog expire`, which rewrite
+          the reflog and can orphan commits. CR4 (2026-11-30) deleted the table;
+          the executable parity driver below is what keeps it deleted. Only two
+          exact literals remain, both recovery lanes that must work when the
+          contract cannot be reached: the explicit-repo `begin_change` and the
+          sanctioned `fleet-update.sh`. Every cannot-verify path (CLI missing,
+          governance unreachable, no repo resolvable, classification unavailable)
+          fails CLOSED, with the cost stated in the message and no agent-side
+          override.
         verify:
-          - 'node ops/install/harnesses/pi/verify-governance-extension.mjs exits 0 — it EXECUTES the gate, asserts both directions, and includes the no-metacharacter write commands.'
+          - 'node ops/install/harnesses/pi/verify-governance-extension.mjs exits 0 — it EXECUTES the gate, asserts both directions, includes the no-metacharacter write commands, and asserts the adapter holds NO local classifier table.'
+          - 'node ops/install/harnesses/pi/verify-classify-parity.mjs exits 0 — it drives 62 cases through BOTH this gate and the real contract and fails on any divergence. The pre-CR4a adapter FAILS it (2 cases), which is what proves the corpus discriminates.'
           - 'loop-gov.py check_repo_lock against the session repo exits 0 while a lock covers it and 1 when none does.'
           - 'In a Pi session with no lock a write is refused with GOVERNANCE LOCK REQUIRED; after begin_change the same write succeeds.'
       gateway:
@@ -570,3 +578,76 @@ harnesses:
       designed against it yet. Declared here with the reason rather than guessed
       at: a wrong layer means a wiring that "exists" and does nothing.
     verify: []
+
+# ── Interactive write gates that DO NOT exist — declared, never silent ───────
+# CR4 (docs/plans/hermes-governance-adapter.md). A `capabilities.governance-gate`
+# entry above is a gate a harness HAS. This section names, per harness, the hosts
+# where it does NOT exist and WHY — a declared gap, because silence about a host
+# reads as coverage. `agent-interop.md` rule 7 (a host's interception API is
+# verified by EXECUTION before any adapter is written) is why an unverifiable
+# host is DECLARED here instead of assumed gateable.
+#
+# What still applies to every host below: the COMMIT-time gate. core.hooksPath is
+# a global git config (~/.steadfaste-fleet/hooks on this host), so a commit made
+# from any of these harnesses runs the same hooks a Hermes commit runs. What is
+# missing is the INTERACTIVE gate — a native write that never reaches a commit.
+governance_gate_gaps:
+  - name: claude-code
+    layer: none
+    status: unverified
+    reason: >-
+      The API is PLAUSIBLE but UNVERIFIED by execution, so no gate is claimed:
+      `claude --help` shows settings-defined hooks exist (`--bare` skips "hooks
+      (those defined in settings and by installed plugins)"; `--settings <file>`;
+      `--include-hook-events` surfaces lifecycle events in print mode), but the
+      blocking probe could not be completed on this host — `claude -p` fails to
+      start a session with the host's configured model (it prints
+      "[claude-code:unrecognized_model]" for deepseek-v4-flash) and a second run
+      with `--model sonnet` produced no session either; in BOTH runs the probe's
+      PreToolUse hook never fired (its log file was never created) because no tool
+      call was ever attempted. Re-probe when a session can start.
+    probe: docs/evidence/cr4-harness-gate-probes-2026-11-30.txt
+  - name: codex
+    layer: none
+    status: unverified
+    reason: >-
+      Not installed on any host this fleet can reach (`command -v codex` exits 1
+      with no output), so its interception API cannot be probed by execution here.
+      Declared, not assumed: a gate asserted from a doc is what rule 7 forbids.
+  - name: copilot
+    layer: none
+    status: unverified
+    reason: >-
+      No interactive write gate is wired for this harness (the fleet's only
+      `governance-gate` adapter is pi's) and the harness is not installed on this
+      host, so its interception API cannot be probed by execution. Declared.
+  - name: cursor
+    layer: none
+    status: unverified
+    reason: >-
+      Same shape as copilot: no adapter exists, and the harness is not installed
+      here, so its interception API is unverified by execution. Declared.
+  - name: opencode
+    layer: none
+    status: unverified
+    reason: >-
+      Same shape as copilot: no adapter exists, and the harness is not installed
+      here, so its interception API is unverified by execution. Declared.
+  - name: docker-agent
+    layer: none
+    status: unverified
+    reason: >-
+      Same shape as copilot: no adapter exists, and the harness is not installed
+      here, so its interception API is unverified by execution. Declared.
+  - name: kilo
+    layer: none
+    status: unverified
+    reason: >-
+      Same shape as copilot: no adapter exists, and the harness is not installed
+      here, so its interception API is unverified by execution. Declared.
+  - name: steadfaste-tui
+    layer: none
+    status: blocked
+    reason: >-
+      The harness itself is declared unsupported (see its entry above: its surface
+      cannot be designed against yet), so no gate can be designed for it either.
