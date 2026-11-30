@@ -9,7 +9,14 @@
       "timeout_s": 300,
       "reply_mode": "sync",
       "stream": true,
-      "model": "openrouter/deepseek/deepseek-flash-latest",
+      # Model default: OMIT `model` to use the fleet session model (the same
+      # plumbing as the Hermes session — fleet_lib.models: SESSION_MODEL env →
+      # ~/.steadfaste-fleet/.env → config/router-models.json baseline, label-
+      # stripped). A hardcoded pin here drifts: the deployed copy once pinned
+      # moonshotai/kimi-k2.6, which pi's models-store does not contain, and every
+      # dispatch exited 1 with no reply (2026-11-30). Pin only when this bot must
+      # differ from the fleet session model; the per-chat `/model` command still
+      # overrides either way.
       "model_args": ["--model", "{model}"],
       "session": "per_chat",
       "session_args": ["--session-id", "{session_id}"],
