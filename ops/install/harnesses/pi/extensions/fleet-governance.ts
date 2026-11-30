@@ -36,17 +36,22 @@
  * There is deliberately NO agent-usable override. The only way to remove this
  * gate is for the operator to uninstall the extension, which is visible.
  *
- * BASH IS CLASSIFIED BY COMMAND, NOT BY SYNTAX. An earlier plan classified a
- * bash call as write-capable by metacharacters (`;` `|` `>` ...). That is a
- * bypass: `cp`, `mv`, `rm`, `tee`, `dd`, `mkdir` contain none of those tokens.
- * So the rule is inverted — a bash call passes ONLY when it is a SINGLE simple
- * command whose name is on a READ-ONLY allowlist, with no metacharacters at
- * all. Everything else (pipes included) needs a lock. Deny by default.
+ * FILES ARE CLASSIFIED BY THE CONTRACT, NOT BY A TABLE IN HERE (CR4). This file
+ * used to carry its own read-only allowlist per command — a SECOND
+ * implementation of a governance decision, which drifted from the contract in
+ * both directions. It now asks the ONE implementation
+ * (`ops/scripts/loop-gov-classify.py` → `write_class.py`), the same source the
+ * Hermes enforcer spawns, exactly as it already asked the shared lock predicate.
+ * Only two exact literals remain, both recovery lanes that must work when the
+ * contract cannot be reached: the explicit-repo `begin_change` and the
+ * sanctioned `fleet-update.sh`. Everything else is the contract's verdict, and
+ * a verdict that cannot be obtained REFUSES (fail closed).
  *
  * INSTALL (user scope, so every pi project gets it):
  *   bash ~/steadfaste-fleet/ops/scripts/install/install-pi-integration.sh
  * ENV: FLEET_SESSION_REPO pins the governed repo when pi's cwd is not it;
  *      FLEET_GOVERNANCE_CLI overrides the loop-gov.py path;
+ *      FLEET_CLASSIFY_CLI overrides the loop-gov-classify.py path;
  *      FLEET_GOVERNANCE_PYTHON overrides the interpreter (macOS: a Homebrew
  *      python3 is often not on pi's PATH).
  */
@@ -249,221 +254,92 @@ async function askGovernance(repo: string): Promise<{ verdict: Verdict; detail: 
   return { verdict: "unavailable", detail: `rc=${code} ${stderr || stdout || ""}`.trim() };
 }
 
-// ── bash classification: a read-only ALLOWLIST, deny by default ─────────────
-// A bash call is lock-free ONLY when every `|`/`&&`/`;` segment is itself a
-// read-only single command — the same compound-aware model the Hermes enforcer
-// uses. The enforcer's purpose is to protect against CHANGES, not against
-// investigation: docker ps/logs/inspect, journalctl, ss, curl GET, git log are
-// investigation and stay lock-free; anything that can mutate (a redirect, a
-// substitution, a second non-read command, a mutating flag) is write-class and
-// needs a lock. Compound segments make this narrower, never looser: `ls | sh`
-// and `git status; rm -rf x` are still write-class because a segment fails.
-const READ_ONLY_COMMANDS = new Set([
-  "ls", "cat", "head", "tail", "less", "more", "wc", "file", "stat", "pwd",
-  "echo", "printf", "which", "type", "uname", "id", "whoami",
-  "ps", "top", "htop", "free", "uptime", "du", "df", "ss", "netstat", "lsof",
-  "pgrep", "nproc", "lscpu", "lsblk", "getent",
-  "printenv", "basename", "dirname", "realpath", "readlink", "tree", "man",
-  "uniq", "cut", "tr", "jq", "diff", "cmp", "comm", "sha256sum",
-  "shasum", "md5sum", "test", "true", "false", "grep", "rg", "egrep", "fgrep",
-  "column", "nl", "seq", "tac", "rev", "w", "who", "last",
-  // Commands that mutate given certain flags/args are NOT here — they have their
-  // own guard branch (date -s, sort -o, hostname <name>, journalctl --vacuum-*,
-  // env <cmd>, dmesg -C). Keeping them OUT of the flat set preserves the
-  // invariant: this set is ONLY commands that never mutate under any args.
-]);
+// ── bash classification: DELEGATED to the shared contract ──────────────────
+// This adapter holds NO classification table (CR4, docs/plans/hermes-governance-adapter.md).
+// Every write-class decision comes from the ONE implementation
+// (`ops/services/fleet-governance/write_class.py`, reached through the fast CLI
+// `ops/scripts/loop-gov-classify.py`) — the same source the Hermes enforcer
+// spawns per call. `agent-interop.md` rule 1: two implementations of one
+// capability means the runtime picks one and the other becomes a phantom; the
+// tables that used to live here disagreed with the contract in BOTH directions
+// (they refused `git -C <repo> status` and allowed `git reflog delete`).
+//
+// Verdict mapping — fail CLOSED on anything unknown:
+//   read_only:true OR sanctioned != null -> allow, no lock (a read or a
+//                                           sanctioned recovery lane is not a change)
+//   db_mutation:true                     -> REFUSE outright (the governance store
+//                                           is append-only outside its two
+//                                           sanctioned writers)
+//   otherwise                            -> write-class: the lock is the gate
+//   unverifiable (rc != 0, bad JSON,
+//   CLI missing, timeout)                -> REFUSE
 
-/** git subcommands whose BARE form only reads. `branch`/`tag`/`remote` are
- *  handled separately because they mutate given extra args, and `reflog` has its
- *  own branch (bare/`show` read; `expire`/`delete` rewrite the reflog) — do NOT
- *  add `reflog` here, or that guard becomes unreachable.
- *  `ls-remote` is a NETWORK READ — it queries refs on the remote and changes no
- *  local ref, index or file — so it belongs here (2026-11-30, titus): without it
- *  an agent cannot answer "is my checkout current vs the live remote?" without
- *  opening a full cycle. `fetch` is deliberately NOT here: it writes FETCH_HEAD
- *  and remote-tracking refs. Kept in lockstep with the shared contract
- *  (`ops/services/fleet-governance/write_class.py`), which allowlists the same
- *  name on its git read-only pattern. */
-const READ_ONLY_GIT = new Set([
-  "status", "log", "diff", "show", "rev-parse", "rev-list", "ls-files",
-  "ls-tree", "blame", "describe", "shortlog", "whatchanged", "grep",
-  "cat-file", "for-each-ref", "show-ref", "merge-base", "ls-remote",
-]);
+/** The fast access layer over the contract — the same CLI the enforcer spawns.
+ *  A fresh process per call IS the reload mechanism: a contract rule change is
+ *  picked up on the next tool call, with no restart of any unit. */
+const CLI_CLASSIFY =
+  process.env.FLEET_CLASSIFY_CLI ??
+  `${process.env.HOME}/.steadfaste-fleet/scripts/loop-gov-classify.py`;
 
-/** docker read-only subcommands — container investigation, not change.
- *  `exec`/`run`/`rm`/`build`/`compose up`/... are NOT here, so they stay
- *  write-class. Compose's read surface is separate below. */
-const READ_ONLY_DOCKER = new Set([
-  "ps", "images", "logs", "inspect", "stats", "top", "port", "events",
-  "version", "info", "diff", "history",
-]);
-/** docker compose read-only subcommands. up/down/run/exec/build/pull mutate. */
-const READ_ONLY_DOCKER_COMPOSE = new Set([
-  "ps", "logs", "config", "top", "images", "events", "port",
-]);
-/** systemctl read-only subcommands. start/stop/restart/enable/... mutate. */
-const READ_ONLY_SYSTEMCTL = new Set([
-  "is-active", "is-enabled", "is-failed", "status", "show", "list-units",
-  "list-timers", "list-sockets", "list-services", "list-jobs",
-  "list-dependencies", "get-default", "show-environment", "cat",
-]);
-/** pip/npm read-only subcommands. install/uninstall/edit mutate. */
-const READ_ONLY_MANAGER = new Set(["list", "show", "search"]);
+/** The ONE sanctioned recovery lane, mirrored as an exact literal (not a
+ *  classification table): the fleet updater must stay runnable when the contract
+ *  itself cannot be reached, or a broken contract becomes an unrecoverable host
+ *  (plan constraint 3). The contract classifies the same shape as
+ *  `sanctioned: fleet_update`; this recogniser only covers the case where asking
+ *  it is impossible. Anything else — another script, sudo, `-c`, chaining, a
+ *  redirect, a pipe — is NOT covered by it. */
+const SANCTIONED_FLEET_UPDATE_RE = new RegExp(
+  "^\\s*(?:bash\\s+)?(?:~|" + (process.env.HOME ?? "~") +
+  ")/steadfaste-fleet/ops/scripts/fleet-update\\.sh" +
+  "(?:\\s+(?:--dry-run|--status|--delta|--clean-stale))*\\s*$",
+);
 
-/** Only flags that cannot delete or create a ref. */
-const LISTING_ONLY_FLAGS = new Set([
-  "-a", "-r", "-v", "-vv", "-l", "-d-", "--list", "--all", "--verbose",
-]);
-
-/** Characters that can never appear in a lock-free command: they are a
- *  redirect (`>`,`<`), a substitution (`` ` ``, `$(`), or a line/escape join
- *  the classifier cannot see past. Pipes/`&&`/`;` are handled by SEGMENTING
- *  first — each segment must independently match — so lone `&` (backgrounding,
- *  `||`) is deliberately NOT here: it fails the segment check instead. */
-const COMPOUND_WRITE_CHARS = [">", "<", "`", "$(", "\n", "\r", "\\"];
-
-/** Split a command into its segments and require EVERY one to read. An empty
- *  segment (`a || b`, a trailing pipe) fails — that shape hides a branch. */
-function allSegmentsReadOnly(cmd: string): boolean {
-  // Segment on `&&`, `|`, then `;`. A `&&`*replaced first so a lone `&` left
-  // over (backgrounding, `||`) cannot parse as a separator.
-  const segments = cmd
-    .split("&&").join("\u0001")
-    .split("|").join("\u0001")
-    .split(";").join("\u0001")
-    .split("\u0001");
-  for (const seg of segments) {
-    const s = seg.trim();
-    if (!s) return false;                 // empty segment = a branch the check cannot see
-    if (s.includes("&")) return false;    // leftover `&` = backgrounding / `||`
-    if (!isReadOnlySingle(s)) return false;
-  }
-  return true;
-}
-
-/** env read-only: only VAR=value assignments and flags. A bare word is a
- *  program env will run — write-class. */
-function envReadOnly(args: string[]): boolean {
-  if (!args.length) return true; // bare `env` prints the environment
-  return args.every((a) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(a) || a.startsWith("-"));
-}
-
-/** curl read-only: HEAD to anywhere, or GET to a local/read-only host with -s.
- *  Anything that sends data (`-d`, `-X`, `-F`, `-T`) or writes a file
- *  (`-o`, `-O`, `-c`) is write-class. Mirrors the Hermes enforcer's curl rules
- *  so Pi and Hermes agree on what a health check is. */
-function curlReadOnly(args: string[]): boolean {
-  const sends = (a: string) => /^-d($|-)/.test(a) || /^--data/.test(a)
-    || /^-X($|-)/.test(a) || /^--request/.test(a) || /^-F($|-)/.test(a)
-    || /^--form/.test(a) || /^-T($|-)/.test(a) || /^--upload/.test(a);
-  const writes = (a: string) => /^-o($|-)/.test(a) || /^--output/.test(a)
-    || /^-O($|-)/.test(a) || /^-c($|-)/.test(a) || /^--cookie-jar/.test(a);
-  if (args.some((a) => sends(a) || writes(a))) return false;
-  const URL = "https?://|file:///dev/|localhost:|127\\.0\\.0\\.1:";
-  const lastUrl = args[args.length - 1] ?? "";
-  const head = args.some((a) => a === "-I" || a === "-sI" || a === "--head");
-  if (head) return true;                   // HEAD mutates nothing anywhere
-  if (!args.includes("-s")) return false;  // GET must be explicit about silence
-  return new RegExp(`^(${URL})`).test(lastUrl); // GET only to local/read host
-}
-
-/** git global options that only choose WHAT is read (a different checkout, a
- *  pager-free read). Read only as a PREFIX — the subcommand after them is still
- *  classified on its own — and kept in step with the shared contract's
- *  `(?:-C\s+\S+\s+|--no-pager\s+|--no-optional-locks\s+)*` prefix. Without this
- *  `git -C <repo> status` (a pure read of another checkout) was refused as a
- *  write while the contract allowed it. */
-const GIT_READ_PREFIX_OPTIONS = new Set(["--no-pager", "--no-optional-locks"]);
-
-/** Classify a git invocation given its arguments (global options stripped).
- *  `reflog` needs its own branch: bare `git reflog` READS, but
- *  `git reflog expire|delete` rewrites the reflog (it can orphan commits), so
- *  only the flag/`show` listing forms count as reads. */
-function gitArgsReadOnly(args: string[]): boolean {
-  let rest = args;
-  while (rest.length) {
-    if (rest[0] === "-C") {
-      if (rest.length < 2) return false;   // `git -C` with no dir is a usage error
-      rest = rest.slice(2);
-      continue;
-    }
-    if (GIT_READ_PREFIX_OPTIONS.has(rest[0])) {
-      rest = rest.slice(1);
-      continue;
-    }
-    break;
-  }
-  const sub = rest[0];
-  if (!sub) return false; // bare `git` prints help; not worth an allowance
-  if (READ_ONLY_GIT.has(sub)) return true;
-  if (sub === "reflog") {
-    // Bare / flags-only, or the explicit `show [ref]` read. Any OTHER word is a
-    // mutating verb (`expire`, `delete`) — those rewrite reflog entries and can
-    // orphan commits, so they stay write-class.
-    const words = rest.slice(1).filter((a) => !a.startsWith("-"));
-    return words.length === 0 || words[0] === "show";
-  }
-  if (sub === "branch" || sub === "tag" || sub === "remote") {
-    const tail = rest.slice(1);
-    if (tail.length === 0) return true;
-    // Only pure listing flags — `git branch -d x` / `git tag v1` mutate refs.
-    return tail.every((a) => LISTING_ONLY_FLAGS.has(a));
-  }
-  return false;
-}
-
-/** Single-command read check — the per-segment predicate. */
-function isReadOnlySingle(cmd: string): boolean {
-  const parts = cmd.split(/\s+/).filter(Boolean);
-  if (!parts.length) return false;
-  const name = path.basename(parts[0]);
-  const args = parts.slice(1);
-
-  if (name === "git") {
-    return gitArgsReadOnly(args);
-  }
-  if (name === "find") {
-    // find READS, but -exec/-delete/-fprint make it a writer. Deny by default.
-    return !args.some((a) => a.startsWith("-exec") || a.startsWith("-delete")
-      || a.startsWith("-ok") || a.startsWith("-fprint") || a.startsWith("-fls"));
-  }
-  if (name === "docker") {
-    const sub = args[0];
-    if (!sub) return false;
-    if (READ_ONLY_DOCKER.has(sub)) return true;
-    if (sub === "compose") {
-      const s = args[1];
-      return !!s && READ_ONLY_DOCKER_COMPOSE.has(s);
-    }
-    return false; // docker exec/run/rm/build/create/... -> write-class
-  }
-  if (name === "systemctl") {
-    const s = args[0];
-    return !!s && READ_ONLY_SYSTEMCTL.has(s);
-  }
-  if (name === "journalctl") {
-    // journalctl reads, but vacuum/rotate/flush delete or move journal files.
-    return !args.some((a) => /^--(vacuum-|rotate|flush|sync|relinquish)/.test(a));
-  }
-  if (name === "curl") return curlReadOnly(args);
-  if (name === "pip" || name === "npm") {
-    const s = args[0];
-    return !!s && READ_ONLY_MANAGER.has(s);
-  }
-  if (name === "env") return envReadOnly(args);
-  if (name === "date") return !args.some((a) => a === "-s" || a === "--set");
-  if (name === "sort") return !args.some((a) => a === "-o" || /^--output/.test(a));
-  if (name === "hostname") return args.every((a) => a.startsWith("-")); // bare sets it
-  if (name === "dmesg") return !args.some((a) => a === "-C" || a === "-c" || a === "--clear");
-  return READ_ONLY_COMMANDS.has(name);
-}
-
-function isReadOnlyBash(command: unknown): boolean {
+function isSanctionedFleetUpdate(command: unknown): boolean {
   if (typeof command !== "string") return false;
   const cmd = command.trim();
   if (!cmd) return false;
-  for (const ch of COMPOUND_WRITE_CHARS) if (cmd.includes(ch)) return false;
-  return allSegmentsReadOnly(cmd);
+  // No metacharacter and no separator may ride along — even a lock-free read
+  // compound (`… | tail -1`) is not the sanctioned deploy call.
+  if (/[<>`]|\$\(|\|\||\n/.test(cmd)) return false;
+  if (cmd.includes("&")) return false;
+  return SANCTIONED_FLEET_UPDATE_RE.test(cmd);
+}
+
+type ClassVerdict = "read" | "write" | "db-mutation" | "unavailable";
+
+/** Ask the SHARED implementation. No local table, no local parse of semantics. */
+async function askClassify(command: string): Promise<{ verdict: ClassVerdict; detail: string }> {
+  let stdout = "";
+  let stderr = "";
+  let code = -1;
+  try {
+    const res = await run(PYTHON, [CLI_CLASSIFY, command], {
+      timeout: 20_000,
+      maxBuffer: 4 * 1024 * 1024,
+      encoding: "utf8",
+    });
+    stdout = res.stdout ?? "";
+    stderr = res.stderr ?? "";
+    code = 0;
+  } catch (err: any) {
+    // execFile throws on ANY non-zero exit — the normal path when the contract
+    // cannot be reached — so read the status off the error.
+    stdout = String(err?.stdout ?? "");
+    stderr = String(err?.stderr ?? "");
+    code = typeof err?.code === "number" ? err.code : -1;
+  }
+  const detail = (stdout || stderr || "").trim();
+  if (code !== 0) return { verdict: "unavailable", detail: `rc=${code} ${detail}`.trim() };
+  try {
+    const v = JSON.parse(detail);
+    if (v?.db_mutation === true) return { verdict: "db-mutation", detail };
+    if (v?.read_only === true || (v?.sanctioned ?? null) !== null) {
+      return { verdict: "read", detail };
+    }
+    return { verdict: "write", detail };
+  } catch {
+    return { verdict: "unavailable", detail: `unparseable verdict: ${detail}` };
+  }
 }
 
 /**
@@ -487,17 +363,6 @@ function isExplicitBeginChange(command: unknown): boolean {
   } catch {
     return false;
   }
-}
-
-function toolNeedsLock(toolName: string, input: any): boolean {
-  if (toolName === "write" || toolName === "edit") return true;
-  if (toolName === "bash" || toolName === "powershell") {
-    return !isReadOnlyBash(input?.command ?? input?.cmd);
-  }
-  // read/grep/find/ls and every non-native (MCP/custom) tool pass: this gate
-  // covers pi's own write surface, which is the reported gap. It is not a
-  // sandbox for tools that are not pi's.
-  return false;
 }
 
 // ── the block messages ─────────────────────────────────────────────────────
@@ -600,6 +465,48 @@ function unavailableMessage(repo: string, detail: string): string {
   ].join("\n");
 }
 
+function dbMutationMessage(command: string, detail: string): string {
+  return [
+    "🛑 GOVERNANCE STORE IS APPEND-ONLY — refusing this write (fail CLOSED).",
+    "",
+    "The command mutates the loop-governance DB outside its sanctioned writers,",
+    "so it is refused OUTRIGHT rather than merely lock-gated. Pi gets this verdict",
+    "from the SAME contract the Hermes enforcer consults.",
+    "",
+    `Command: ${command}`,
+    "",
+    "Use a sanctioned writer (adversarial-review.py / record-review.py) instead.",
+    "",
+    "The classification said:",
+    boundedDetail(detail),
+  ].join("\n");
+}
+
+function classifyUnavailableMessage(command: string, detail: string): string {
+  return [
+    "🛑 WRITE-CLASSIFICATION UNAVAILABLE — refusing this call (fail CLOSED).",
+    "",
+    `Command: ${command}`,
+    `Tried: ${PYTHON} ${CLI_CLASSIFY} <command>`,
+    `Result: ${detail || "could not run"}`,
+    "",
+    "The gate asks the ONE shared implementation what a command IS, and will not",
+    "guess: reading 'could not check' as 'carry on' fails open exactly when the",
+    "host is broken.",
+    "",
+    "THE COST, stated plainly: until the contract can be reached, pi cannot run",
+    "bash here EXCEPT the two recovery lanes (the explicit-repo lock bootstrap and",
+    "the sanctioned fleet-update.sh). Reads are refused too — the classification",
+    "itself needs the contract.",
+    "",
+    "Operator remedy (in order):",
+    "  1. python3 ~/steadfaste-fleet/ops/scripts/manage/fix-fleet-venv.py --check",
+    "  2. bash ~/steadfaste-fleet/ops/scripts/fleet-update.sh",
+    "  3. confirm: python3 ~/.steadfaste-fleet/scripts/loop-gov-classify.py 'ls'",
+  ].join("\n");
+}
+
+
 function unresolvedMessage(diagnostics: string[] = []): string {
   return [
     "🛑 GOVERNANCE CANNOT DETERMINE THE REPO — refusing this write (fail CLOSED).",
@@ -626,11 +533,37 @@ export default function (pi: any) {
   // call; the agent sees the reason and that the block is final.
   pi.on("tool_call", async (event: any) => {
     const toolName = typeof event?.toolName === "string" ? event.toolName : "";
-    if (toolName === "bash" && isExplicitBeginChange(event?.input?.command ?? event?.input?.cmd)) {
+    const command = event?.input?.command ?? event?.input?.cmd;
+
+    // Two exact literals, and only these two: the command that CREATES coverage,
+    // and the sanctioned recovery lane. Both must work even when the contract
+    // cannot be reached, or a broken contract is an unrecoverable host. Neither
+    // allows any other write.
+    if (toolName === "bash" && isExplicitBeginChange(command)) {
       note(`GOV_BOOTSTRAP tool=${toolName} repo_path=explicit begin_change\n`);
-      return; // the command creates coverage; only this explicit-target invocation bootstraps
+      return;
     }
-    if (!toolNeedsLock(toolName, event?.input)) return; // read-only pass-through
+    if (toolName === "bash" && isSanctionedFleetUpdate(command)) {
+      note(`GOV_RECOVERY tool=${toolName} sanctioned fleet-update\n`);
+      return;
+    }
+
+    // Everything else is classified by the SHARED contract.
+    if (toolName === "bash" || toolName === "powershell") {
+      const cmd = typeof command === "string" ? command : "";
+      const cls = await askClassify(cmd);
+      note(`GOV_CLASSIFY verdict=${cls.verdict} cmd=${cmd}\n`);
+      if (cls.verdict === "read") return; // a read or a sanctioned lane is not a change
+      if (cls.verdict === "db-mutation") {
+        return { block: true, reason: dbMutationMessage(cmd, cls.detail) };
+      }
+      if (cls.verdict === "unavailable") {
+        return { block: true, reason: classifyUnavailableMessage(cmd, cls.detail) };
+      }
+      // write-class: fall through — the LOCK is the gate.
+    } else if (toolName !== "write" && toolName !== "edit") {
+      return; // read/grep/find/ls and every non-native (MCP/custom) tool pass
+    }
 
     const repo = sessionRepo(event?.input);
     if (!repo) {

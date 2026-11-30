@@ -27,6 +27,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 VERIFIER = REPO / "ops" / "install" / "harnesses" / "pi" / "verify-governance-extension.mjs"
 EXTENSION = REPO / "ops" / "install" / "harnesses" / "pi" / "extensions" / "fleet-governance.ts"
+PARITY = REPO / "ops" / "install" / "harnesses" / "pi" / "verify-classify-parity.mjs"
 
 # The IMMUTABLE baseline for the before/after comparison in
 # test_the_new_readonly_git_cases_were_real_defects: the tip this change was
@@ -34,6 +35,11 @@ EXTENSION = REPO / "ops" / "install" / "harnesses" / "pi" / "extensions" / "flee
 # the change is pushed (the probe would then compare the fix with itself and
 # print success), so it is a pinned literal. PI_GOV_PRE_FIX_REV re-pins it.
 PRE_FIX_REV = os.environ.get("PI_GOV_PRE_FIX_REV", "59a56a84")
+
+# The baseline for the PARITY corpus: the adapter as it stood immediately before
+# CR4 (the tip this change was built on). Pinned for the same reason — a moving
+# ref would compare the change with itself once pushed.
+PRE_CR4A_REV = os.environ.get("PI_GOV_PRE_CR4A_REV", "dacaf36c")
 
 # The pre-fix shape: it loads, it registers a `tool_call` handler — it just
 # never blocks. A grep-based guard passes this; the verifier must not.
@@ -218,6 +224,56 @@ def test_the_new_readonly_git_cases_were_real_defects(tmp_path):
         assert f"✅ NO lock => bash WRITE-CLASSIFIED blocked: `{cmd}`" in out, out
 
 
+def test_the_adapter_follows_the_contract_and_the_baseline_did_not(tmp_path):
+    """The DRIFT GUARD, executed in both directions (plan slice CR4b).
+
+    Run 1: every corpus case must agree with the REAL contract — the adapter
+    follows the shared implementation, including the sanctioned lanes.
+    Run 2: the SAME corpus at the pinned PRE-CR4a adapter must FAIL, or the corpus
+    is not discriminating and the delegation is decoration.
+    """
+    node = _node()
+    if node is None:
+        print("SKIP: node is not installed")
+        return
+    run = subprocess.run([node, str(PARITY)], capture_output=True, text=True, timeout=900)
+    out = run.stdout + run.stderr
+    if "COULD NOT VERIFY" in out:
+        print(f"SKIP: {out.strip().splitlines()[0] if out.strip() else 'not verifiable here'}")
+        return
+    assert run.returncode == 0, f"the adapter diverges from the shared contract:\n{out}"
+    # A COUNT, not just a pass: the corpus must have spoken for every case.
+    assert "CLASSIFY PARITY OK" in out, out
+    tally = out.split("CLASSIFY PARITY OK — ")[1].split(" ")[0]   # "62/62"
+    done, total = tally.split("/")
+    assert done == total and int(total) >= 60, f"the corpus did not run whole: {tally}"
+
+    materialised = tmp_path / "pre-cr4a-fleet-governance.ts"
+    proc = subprocess.run(
+        ["git", "-C", str(REPO), "show", f"{PRE_CR4A_REV}:{EXTENSION.relative_to(REPO)}"],
+        capture_output=True, text=True, timeout=120,
+    )
+    if proc.returncode != 0:
+        print(f"COULD NOT VERIFY: {PRE_CR4A_REV} is not in this repository")
+        assert False, "the pre-CR4a revision is unavailable; the baseline is unproven"
+    materialised.write_text(proc.stdout)
+    base = subprocess.run(
+        [node, str(PARITY)], capture_output=True, text=True, timeout=900,
+        env={**os.environ, "PI_GOV_EXT": str(materialised)},
+    )
+    bout = base.stdout + base.stderr
+    assert base.returncode != 0, (
+        "the PRE-CR4a adapter PASSED the parity corpus — the corpus cannot fail, "
+        f"so the delegation is unproven:\n{bout}"
+    )
+    assert "CLASSIFY PARITY BROKEN" in bout, bout
+    # The exact divergence CR4a closes: the contract's sanctioned lanes, which the
+    # adapter used to refuse. Named, so a corpus silently losing these cases fails.
+    for diverged in ("rm -rf /tmp/x", "rm -f /tmp/x /tmp/y && echo cleaned"):
+        assert f"❌ [sanctioned] `{diverged}`" in bout, (
+            f"the baseline run did not diverge on `{diverged}`:\n{bout}")
+
+
 if __name__ == "__main__":
     import tempfile
 
@@ -227,6 +283,7 @@ if __name__ == "__main__":
         test_the_verifier_discriminates,
         test_the_verifier_discriminates_on_the_named_lock_section,
         test_the_new_readonly_git_cases_were_real_defects,
+        test_the_adapter_follows_the_contract_and_the_baseline_did_not,
     ):
         with tempfile.TemporaryDirectory() as td:
             try:

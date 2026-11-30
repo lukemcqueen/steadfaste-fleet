@@ -1,0 +1,72 @@
+Running: bash -c cd ~/steadfaste-fleet && git show dacaf36c:ops/install/harnesses/pi/extensions/fleet-governance.ts > /tmp/pre-cr4a-gate.ts && PI_GOV_EXT=/tmp/pre-cr4a-gate.ts node ops/install/harnesses/pi/verify-classify-parity.mjs
+rc: 1
+when: 2026-11-30T02:33:07Z
+
+contract: <HOME>/steadfaste-fleet/ops/scripts/loop-gov-classify.py
+adapter : /tmp/pre-cr4a-gate.ts
+
+✅ [read] `ls -la` — adapter allowed == contract allows
+✅ [read] `cat README.md` — adapter allowed == contract allows
+✅ [read] `grep -n foo file.py` — adapter allowed == contract allows
+✅ [read] `pwd` — adapter allowed == contract allows
+✅ [read] `ps aux` — adapter allowed == contract allows
+✅ [read] `git status --short` — adapter allowed == contract allows
+✅ [read] `git log --oneline -5` — adapter allowed == contract allows
+✅ [read] `git diff HEAD` — adapter allowed == contract allows
+✅ [read] `git -C /tmp/x status` — adapter allowed == contract allows
+✅ [read] `git --no-pager log --oneline -3` — adapter allowed == contract allows
+✅ [read] `git ls-remote origin main` — adapter allowed == contract allows
+✅ [read] `git ls-remote --exit-code origin main` — adapter allowed == contract allows
+✅ [read] `git ls-remote origin main | head -3` — adapter allowed == contract allows
+✅ [read] `git blame README.md` — adapter allowed == contract allows
+✅ [read] `git shortlog -5` — adapter allowed == contract allows
+✅ [read] `git whatchanged -1` — adapter allowed == contract allows
+✅ [read] `git grep -n foo` — adapter allowed == contract allows
+✅ [read] `git reflog` — adapter allowed == contract allows
+✅ [read] `git reflog show` — adapter allowed == contract allows
+✅ [read] `git show-ref --heads` — adapter allowed == contract allows
+✅ [read] `docker ps` — adapter allowed == contract allows
+✅ [read] `docker logs web` — adapter allowed == contract allows
+✅ [read] `systemctl status x` — adapter allowed == contract allows
+✅ [read] `journalctl -u x | tail -5` — adapter allowed == contract allows
+✅ [read] `curl -sI https://example.com` — adapter allowed == contract allows
+✅ [read] `pip list` — adapter allowed == contract allows
+✅ [write] `cp a b` — adapter blocked == contract blocks
+✅ [write] `mv a b` — adapter blocked == contract blocks
+❌ [sanctioned] `rm -rf /tmp/x` — DIVERGENCE: contract allows, adapter blocked (a lock-free lane must not consult the lock predicate)
+✅ [write] `mkdir /tmp/d` — adapter blocked == contract blocks
+✅ [write] `touch f` — adapter blocked == contract blocks
+✅ [write] `tee out` — adapter blocked == contract blocks
+✅ [write] `install a b` — adapter blocked == contract blocks
+✅ [write] `find . -exec rm {} +` — adapter blocked == contract blocks
+✅ [write] `sort -o out f` — adapter blocked == contract blocks
+✅ [write] `date -s 2026-01-01` — adapter blocked == contract blocks
+✅ [write] `journalctl --vacuum-time=1d` — adapter blocked == contract blocks
+✅ [write] `env bash -c x` — adapter blocked == contract blocks
+✅ [write] `sh -c echo` — adapter blocked == contract blocks
+✅ [write] `hostname newname` — adapter blocked == contract blocks
+✅ [write] `git commit -m x` — adapter blocked == contract blocks
+✅ [write] `git push` — adapter blocked == contract blocks
+✅ [write] `git checkout main` — adapter blocked == contract blocks
+✅ [write] `git branch -d x` — adapter blocked == contract blocks
+✅ [write] `git tag v1` — adapter blocked == contract blocks
+✅ [write] `git fetch origin main` — adapter blocked == contract blocks
+✅ [write] `git reflog delete HEAD@{1}` — adapter blocked == contract blocks
+✅ [write] `git reflog expire --expire=now --all` — adapter blocked == contract blocks
+✅ [write] `git -C /tmp/x commit -m x` — adapter blocked == contract blocks
+✅ [write] `docker run -d app` — adapter blocked == contract blocks
+✅ [write] `docker exec -it app sh` — adapter blocked == contract blocks
+✅ [write] `docker compose up -d` — adapter blocked == contract blocks
+✅ [write] `systemctl restart app` — adapter blocked == contract blocks
+✅ [write] `pip install foo` — adapter blocked == contract blocks
+✅ [write] `curl -s https://example.com/api -d d=1` — adapter blocked == contract blocks
+✅ [write] `python3 script.py` — adapter blocked == contract blocks
+✅ [write] `python3 -c 'print(1)'` — adapter blocked == contract blocks
+✅ [write] `cat f > out` — adapter blocked == contract blocks
+✅ [write] `echo hi > f` — adapter blocked == contract blocks
+✅ [write] `ls && rm x` — adapter blocked == contract blocks
+✅ [write] `ls | sh` — adapter blocked == contract blocks
+❌ [sanctioned] `rm -f /tmp/x /tmp/y && echo cleaned` — DIVERGENCE: contract allows, adapter blocked (a lock-free lane must not consult the lock predicate)
+
+❌ CLASSIFY PARITY BROKEN — 2 of 62 case(s) disagree between the adapter and the shared contract.
+sha256: 042ee4d990be5f501dfe8f6588b1758971cfaaabc994a7d68403ffd30a030442

@@ -8,21 +8,29 @@
  * hands it a stub `pi`, fires synthetic `tool_call` events, and asserts on the
  * DECISION the extension returns.
  *
- * It is pinned in BOTH directions, which is the only thing that makes it a
- * guard rather than a happy path:
+ * SINCE CR4 THE ADAPTER HOLDS NO CLASSIFIER OF ITS OWN. It asks the shared
+ * contract (`loop-gov-classify.py` → `write_class.py`) what a command IS, and
+ * asks the shared lock predicate (`loop-gov.py check_repo_lock`) whether a lock
+ * covers the repo. So the stub serves BOTH CLIs and answers the classification
+ * from `GOV_STUB_CLASSIFY` (read | sanctioned | db | write | garbage | rc3).
+ * WHICH command is which belongs to the parity driver
+ * (`verify-classify-parity.mjs`), where the REAL contract decides.
  *
- *   unlocked + write   -> BLOCKED
- *   unlocked + read    -> allowed, and the governance CLI was never even called
- *   locked   + write   -> allowed
- *   unavailable        -> BLOCKED (fail closed)
+ * Pinned in BOTH directions, which is what makes it a guard rather than a happy
+ * path:
+ *   read       -> allowed, and the LOCK predicate is never spawned
+ *   sanctioned -> allowed (a recovery lane is not a change)
+ *   write      -> the lock is the gate: blocked uncovered, allowed covered
+ *   db         -> refused outright, even while a lock covers the repo
+ *   unverifiable (garbage, rc 3, CLI missing) -> blocked, fail CLOSED
  *
  * and it drives the commands an earlier plan would have missed: `cp`, `mv`,
  * `rm`, `tee`, `dd`, `mkdir`, `touch` contain NO shell metacharacter, so a gate
  * that classified by syntax let every one of them through. They are asserted
  * here by name.
  *
- * Hermetic: FLEET_GOVERNANCE_CLI points at a throwaway stub, so the real
- * governance store is never consulted and no lock is touched.
+ * Hermetic: BOTH CLIs point at a throwaway stub, so the real governance store is
+ * never consulted and no lock is touched.
  *
  *   node ops/install/harnesses/pi/verify-governance-extension.mjs
  *
@@ -74,55 +82,85 @@ if (!jitiPath) {
 console.log(`jiti: ${jitiPath}`);
 console.log(`ext : ${EXT}\n`);
 
-// ── a stub governance CLI: decides from GOV_STUB_MODE, touches no store ─────
+// ── ONE stub serving BOTH CLIs, deciding from env, touching no store ────────
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-gov-verify-"));
 const callsLog = path.join(tmp, "calls.log");
 const stubCli = path.join(tmp, "stub-loop-gov.py");
 fs.writeFileSync(stubCli, `import json, os, sys
-mode = os.environ.get("GOV_STUB_MODE", "allowed")
+# argv[1] == "check_repo_lock"  => the LOCK predicate
+# anything else                 => the CLASSIFY CLI: argv[1] is the command
+# Every call is logged TAGGED so the verifier can tell which CLI ran.
+arg = sys.argv[1] if len(sys.argv) > 1 else ""
 with open(os.environ["GOV_STUB_LOG"], "a") as fh:
-    fh.write("called\\n")
-if mode == "allowed":
-    print(json.dumps({"covered": True, "match": "path", "repo_path": "/tmp/fake-repo"}))
-    sys.exit(0)
-if mode == "unavailable":
-    print("governance is unavailable", file=sys.stderr)
-    sys.exit(3)
-if mode == "refused-garbage":
-    print("this is not json at all")
-    sys.exit(1)
-others = [{"task_id": "other-project-task", "agent": "peer-agent",
-           "session_id": "sess-other", "repo_path": "/tmp/some-other-repo",
-           "status": "executing", "heartbeat_at": "2026-10-16T06:00:00Z"}]
-if mode == "refused-no-others":
-    others = []
-if mode == "refused-unscoped":
-    others = [{"task_id": "legacy-task", "agent": "legacy-agent",
-               "session_id": "sess-legacy", "repo_path": None,
+    fh.write(("lock\\n" if arg == "check_repo_lock" else "classify\\n"))
+if arg == "check_repo_lock":
+    mode = os.environ.get("GOV_STUB_MODE", "allowed")
+    if mode == "allowed":
+        print(json.dumps({"covered": True, "match": "path", "repo_path": "/tmp/fake-repo"}))
+        sys.exit(0)
+    if mode == "unavailable":
+        print("governance is unavailable", file=sys.stderr)
+        sys.exit(3)
+    if mode == "refused-garbage":
+        print("this is not json at all")
+        sys.exit(1)
+    others = [{"task_id": "other-project-task", "agent": "peer-agent",
+               "session_id": "sess-other", "repo_path": "/tmp/some-other-repo",
                "status": "executing", "heartbeat_at": "2026-10-16T06:00:00Z"}]
-if mode == "refused-long":
-    others = [{"task_id": f"other-task-{i}", "agent": "peer-agent",
-               "session_id": f"sess-{i}", "repo_path": f"/tmp/some-other-repo-{i}",
-               "status": "executing", "heartbeat_at": "2026-10-16T06:00:00Z"}
-              for i in range(6)]
-print(json.dumps({"covered": False, "repo_path": "/tmp/fake-repo", "lock": None,
-                  "live_lock_count": len(others),
-                  "unscoped_locks": 1 if mode == "refused-unscoped" else 0,
-                  "other_locks": others,
-                  "note": "Not locked: no live governance lock covers this repo."}, indent=2))
-sys.exit(1)
+    if mode == "refused-no-others":
+        others = []
+    if mode == "refused-unscoped":
+        others = [{"task_id": "legacy-task", "agent": "legacy-agent",
+                   "session_id": "sess-legacy", "repo_path": None,
+                   "status": "executing", "heartbeat_at": "2026-10-16T06:00:00Z"}]
+    if mode == "refused-long":
+        others = [{"task_id": f"other-task-{i}", "agent": "peer-agent",
+                   "session_id": f"sess-{i}", "repo_path": f"/tmp/some-other-repo-{i}",
+                   "status": "executing", "heartbeat_at": "2026-10-16T06:00:00Z"}
+                  for i in range(6)]
+    print(json.dumps({"covered": False, "repo_path": "/tmp/fake-repo", "lock": None,
+                      "live_lock_count": len(others),
+                      "unscoped_locks": 1 if mode == "refused-unscoped" else 0,
+                      "other_locks": others,
+                      "note": "Not locked: no live governance lock covers this repo."}, indent=2))
+    sys.exit(1)
+cmode = os.environ.get("GOV_STUB_CLASSIFY", "write")
+if cmode == "read":
+    print(json.dumps({"read_only": True, "sanctioned": None, "db_mutation": False}))
+    sys.exit(0)
+if cmode == "sanctioned":
+    print(json.dumps({"read_only": False, "sanctioned": "tmp_cleanup", "db_mutation": False}))
+    sys.exit(0)
+if cmode == "db":
+    print(json.dumps({"read_only": False, "sanctioned": None, "db_mutation": True}))
+    sys.exit(0)
+if cmode == "garbage":
+    print("not a verdict at all")
+    sys.exit(0)
+if cmode == "rc3":
+    print("COULD NOT VERIFY: the contract was not found", file=sys.stderr)
+    sys.exit(3)
+print(json.dumps({"read_only": False, "sanctioned": None, "db_mutation": False}))
+sys.exit(0)
 `);
 
 process.env.FLEET_GOVERNANCE_CLI = stubCli;
+process.env.FLEET_CLASSIFY_CLI = stubCli;
 process.env.FLEET_GOVERNANCE_PYTHON = process.env.FLEET_GOVERNANCE_PYTHON || "python3";
 process.env.FLEET_GOVERNANCE_LOG = path.join(tmp, "gov.log");
 process.env.GOV_STUB_LOG = callsLog;
-process.env.FLEET_SESSION_REPO = "/tmp/fake-repo"; process.env.FLEET_SESSION_REPO = "/tmp/fake-repo"; // deterministic; no git needed
+process.env.FLEET_SESSION_REPO = "/tmp/fake-repo"; // deterministic; no git needed
 delete process.env.FLEET_GOVERNANCE_DEBUG;
 
-const callCount = () => (fs.existsSync(callsLog)
-  ? fs.readFileSync(callsLog, "utf8").split("\n").filter(Boolean).length
+/** Calls of ONE kind. The log is TAGGED per call, so "the lock predicate was
+ *  never consulted" is a claim about LOCK calls — not about all subprocesses,
+ *  which would be false now that classification is delegated too. */
+const calls = (kind) => (fs.existsSync(callsLog)
+  ? fs.readFileSync(callsLog, "utf8").split("\n").filter((l) => l.trim() === kind).length
   : 0);
+const lockCalls = () => calls("lock");
+const classifyCalls = () => calls("classify");
+const setClassify = (mode) => { process.env.GOV_STUB_CLASSIFY = mode; };
 
 // ── load the REAL extension through pi's loader ─────────────────────────────
 const createJiti = require(jitiPath).createJiti || require(jitiPath);
@@ -171,8 +209,9 @@ async function call(toolName, input) {
   };
 }
 
-// ── 1. LOCKED: writes pass ──────────────────────────────────────────────────
+// ── 1. LOCKED + write-class: writes pass (the lock is the gate) ─────────────
 process.env.GOV_STUB_MODE = "allowed";
+setClassify("write");
 let r = await call("write", { file_path: "/tmp/fake-repo/x.txt", content: "hi" });
 note(!r.blocked, "covered by a live lock => write ALLOWED");
 r = await call("edit", { file_path: "/tmp/fake-repo/x.txt" });
@@ -180,17 +219,18 @@ note(!r.blocked, "covered by a live lock => edit ALLOWED");
 r = await call("bash", { command: "cp a b" });
 note(!r.blocked, "covered by a live lock => write-classified bash ALLOWED (the lock is the gate, not the classifier)");
 
-// ── 2. UNLOCKED: lock creation is the sole bootstrap exception ───────────────
+// ── 2. UNLOCKED: lock creation is the sole bootstrap exception ──────────────
 process.env.GOV_STUB_MODE = "refused";
+setClassify("write");
 // POSITIVE CONTROL for the absence-claim below (independent reviewer finding:
 // "the bootstrap bypass test is vacuously true"). "the bootstrap did not call
 // check_repo_lock" is satisfied by a counter that never moves for ANYTHING, so
-// first prove an ordinary governed write DOES consult the shared implementation.
-const beforeControl = callCount();
+// first prove an ordinary governed write DOES consult the lock predicate.
+const beforeControl = lockCalls();
 r = await call("write", { file_path: "/tmp/fake-repo/x.txt", content: "hi" });
-note(r.blocked && callCount() > beforeControl,
+note(r.blocked && lockCalls() > beforeControl,
      "positive control: a governed write DOES invoke the governance CLI (the counter moves)");
-const beforeBootstrap = callCount();
+const beforeBootstrap = lockCalls();
 for (const [repo, options] of [
   ["/tmp/project-a", ""],
   ["/tmp/project-b", "--repo /tmp/project-b "],
@@ -199,7 +239,7 @@ for (const [repo, options] of [
   r = await call("bash", { command: `python3 ${stubCli} ${options}begin_change '${payload}'` });
   note(!r.blocked, `explicit-repo begin_change bootstraps target ${repo}`);
 }
-note(callCount() === beforeBootstrap, "explicit-repo begin_change does not call check_repo_lock");
+note(lockCalls() === beforeBootstrap, "explicit-repo begin_change does not call check_repo_lock");
 // The exception is scoped by the SHAPE of the call — configured CLI, standalone
 // begin_change, an ABSOLUTE explicit repo_path — not by the target's existence.
 // The gate does not probe the filesystem for it (a subprocess per write), a lock
@@ -254,9 +294,7 @@ r = await call("write", { file_path: "/tmp/fake-repo/x.txt" });
 note(r.reason.includes("(records no repo_path — covers nothing)"),
      "a lock with no repo_path is named as covering NOTHING, not silently dropped");
 
-// ── 2c. many locks: the list is capped AND the raw JSON says what it cut ─────
-// A silently truncated JSON block reads as a whole one; the block that follows
-// the named locks is bounded, so the bound must be disclosed.
+// ── 2c. many locks: the list is capped AND the raw JSON says what it cut ────
 process.env.GOV_STUB_MODE = "refused-no-others";
 r = await call("write", { file_path: "/tmp/fake-repo/x.txt" });
 note(!r.reason.includes("more line(s) omitted"),
@@ -276,13 +314,63 @@ note(r.reason.includes("GOVERNANCE LOCK REQUIRED") && !r.reason.includes("none c
      "unparseable detail => no named-lock section is invented, and the refusal still reads");
 process.env.GOV_STUB_MODE = "refused";
 
+// ── 2d. the recovery lane: the sanctioned deploy survives a DOWN contract ──
+// A contract that cannot be reached must not make the host unrecoverable, so the
+// ONE sanctioned updater invocation is an exact literal here too. Classify is
+// answering rc 3 (the contract is down) for these, so nothing but the literal
+// can pass — and the non-sanctioned shapes must still be refused.
+setClassify("rc3");
+for (const cmd of [
+  "bash ~/steadfaste-fleet/ops/scripts/fleet-update.sh",
+  "~/steadfaste-fleet/ops/scripts/fleet-update.sh --status",
+]) {
+  r = await call("bash", { command: cmd });
+  note(!r.blocked, `with the contract DOWN, the sanctioned recovery lane still runs: \`${cmd}\``);
+}
+for (const cmd of [
+  "bash ~/steadfaste-fleet/ops/scripts/fleet-update.sh | tail -5",
+  "bash ~/steadfaste-fleet/ops/scripts/fleet-update.sh && rm x",
+  "bash ~/other/ops/scripts/fleet-update.sh",
+]) {
+  r = await call("bash", { command: cmd });
+  note(r.blocked, `a NON-sanctioned updater shape is still refused: \`${cmd}\``);
+}
+setClassify("write");
+
+// ── 2e. a db-mutation verdict is an outright refusal, lock or no lock ──────
+process.env.GOV_STUB_MODE = "allowed"; // even WITH a live lock covering the repo
+setClassify("db");
+r = await call("bash", { command: `sqlite3 /tmp/gov.db "DELETE FROM cycles;"` });
+note(r.blocked, "a db-mutation verdict is REFUSED even while a lock covers the repo");
+note(r.reason.includes("APPEND-ONLY"), "the db-mutation refusal says the store is append-only");
+setClassify("write");
+process.env.GOV_STUB_MODE = "refused";
+
+// ── 2f. classification failures fail CLOSED ───────────────────────────────
+setClassify("garbage");
+r = await call("bash", { command: "ls" });
+note(r.blocked, "an unparseable classification => bash BLOCKED (fail CLOSED)");
+note(r.reason.includes("WRITE-CLASSIFICATION UNAVAILABLE"),
+     "the refusal names the classification as unavailable");
+note(r.reason.includes("THE COST"), "that refusal states what it costs");
+setClassify("rc3");
+r = await call("bash", { command: "ls" });
+note(r.blocked, "classify rc=3 (contract unavailable) => bash BLOCKED (fail CLOSED)");
+const savedClassifyCli = process.env.FLEET_CLASSIFY_CLI;
+process.env.FLEET_CLASSIFY_CLI = path.join(tmp, "does-not-exist.py");
+r = await call("bash", { command: "ls" });
+note(r.blocked, "classify CLI missing => bash BLOCKED (fail CLOSED, not a silent pass)");
+process.env.FLEET_CLASSIFY_CLI = savedClassifyCli;
+setClassify("write");
+
 // ── 3. the ADV-1 case: write commands with NO metacharacter ─────────────────
-// A gate that classified by shell syntax let every one of these through.
+// The STUB answers "write" for these; that the CONTRACT really classifies each
+// one this way is asserted by the parity driver against the real contract.
 for (const cmd of [
   "cp a b", "mv a b", "rm -rf /tmp/fake-repo/x", "tee /tmp/fake-repo/out",
   "dd if=/dev/zero of=/tmp/fake-repo/blob bs=1 count=1", "mkdir /tmp/fake-repo/newdir",
   "touch /tmp/fake-repo/newfile", "ln -s a b", "truncate -s 0 f", "install a b",
-  "python3 -c import_os", "sh -c echo",  "git commit -m x", "git push", "git checkout main",
+  "python3 -c import_os", "sh -c echo", "git commit -m x", "git push", "git checkout main",
   "git branch newbranch", "git tag v9", "git fetch origin main",
   "git -C /tmp/fake-repo commit -m x", "git reflog delete HEAD@{1}",
   "git reflog expire --expire=now --all",
@@ -297,22 +385,17 @@ for (const cmd of [
   const res = await call("bash", { command: cmd });
   note(res.blocked, `NO lock => bash WRITE-CLASSIFIED blocked: \`${cmd}\``);
 }
-
-// ── 4. compound commands: read compounds are lock-free, write-segment ones aren't
-// A pipe/&&/; of read-only primitives is investigation and needs no lock
-// (`ls | grep foo`, `docker logs c | tail -20`). A redirect, a substitution, or
-// ANY non-read segment makes the whole thing write-class.
 for (const cmd of ["cat f > out", "echo hi > f", "ls && rm x", "ls | sh", "ls; echo $(pwd)"]) {
   const res = await call("bash", { command: cmd });
   note(res.blocked, `NO lock => COMPOUND-with-write/bash-branch blocked: \`${cmd}\``);
 }
-for (const cmd of ["ls | grep foo", "git log | head -5", "docker logs app | tail -20", "echo hi; ls", "ss -ltn | grep :80 && df -h"]) {
-  const res = await call("bash", { command: cmd });
-  note(!res.blocked, `read-only COMPOUND stays lock-free: \`${cmd}\``);
-}
 
-// ── 5. read-only stays lock-free, and must not even consult governance ──────
-const before = callCount();
+// ── 4. read-class + sanctioned: lock-free, and the LOCK CLI is untouched ────
+// The verdict comes from the contract, so a read DOES spawn the classify CLI —
+// what must NOT happen is a lock call, or the read is not really lock-free.
+setClassify("read");
+const before = lockCalls();
+const beforeClassify = classifyCalls();
 for (const cmd of ["ls -la /tmp/fake-repo", "cat /tmp/fake-repo/x", "grep -rn TODO .",
                    "git status --short", "git log --oneline -5", "git branch -a",
                    "git diff HEAD", "git ls-remote origin main",
@@ -330,31 +413,46 @@ for (const cmd of ["ls -la /tmp/fake-repo", "cat /tmp/fake-repo/x", "grep -rn TO
   const res = await call("bash", { command: cmd });
   note(!res.blocked, `read-only bash stays lock-free: \`${cmd}\``);
 }
+for (const cmd of ["ls | grep foo", "git log | head -5", "docker logs app | tail -20", "echo hi; ls", "ss -ltn | grep :80 && df -h"]) {
+  const res = await call("bash", { command: cmd });
+  note(!res.blocked, `read-only COMPOUND stays lock-free: \`${cmd}\``);
+}
 for (const tool of ["read", "grep", "find", "ls"]) {
   const res = await call(tool, { path: "/tmp/fake-repo/x" });
   note(!res.blocked, `read-only tool stays lock-free: ${tool}`);
 }
-note(callCount() === before,
+note(lockCalls() === before,
      "read-only work never spawned the governance CLI (a lock-free read costs nothing)");
+note(classifyCalls() > beforeClassify,
+     "the verdict came from the SHARED contract — the classify CLI was consulted");
 
-// ── 6. custom / MCP tools are NOT pi's write surface — they pass ────────────
+// a sanctioned verdict is lock-free, exactly as on the Hermes side
+setClassify("sanctioned");
+const beforeSanctioned = lockCalls();
+r = await call("bash", { command: "rm -f /tmp/x /tmp/y && echo cleaned" });
+note(!r.blocked, "a sanctioned verdict (tmp_cleanup) is lock-free, exactly as on the Hermes side");
+note(lockCalls() === beforeSanctioned, "a sanctioned command does not consult the lock predicate either");
+
+// ── 5. custom / MCP tools are NOT pi's write surface — they pass ────────────
+setClassify("write");
 r = await call("begin_change", { task_id: "x", description: "y" });
 note(!r.blocked, "a non-native (MCP/custom) tool passes — this gate covers pi's own write surface");
 
-// ── 7. governance UNAVAILABLE => fail CLOSED ───────────────────────────────
+// ── 6. governance UNAVAILABLE => fail CLOSED ───────────────────────────────
 process.env.GOV_STUB_MODE = "unavailable";
 r = await call("write", { file_path: "/tmp/fake-repo/x.txt" });
 note(r.blocked, "governance UNAVAILABLE => write BLOCKED (fail CLOSED, never fail open)");
 note(r.reason.includes("GOVERNANCE UNAVAILABLE"), "the unavailable block says so explicitly");
 note(r.reason.includes("THE COST"), "the unavailable block states what the refusal costs");
 
-// ── 8. CLI missing entirely => fail CLOSED ────────────────────────────────
+// ── 7. the LOCK CLI missing entirely => fail CLOSED ───────────────────────
 process.env.FLEET_GOVERNANCE_CLI = path.join(tmp, "does-not-exist.py");
 r = await call("write", { file_path: "/tmp/fake-repo/x.txt" });
 note(r.blocked, "governance CLI missing => write BLOCKED (fail CLOSED, not a silent pass)");
 process.env.FLEET_GOVERNANCE_CLI = stubCli;
+process.env.GOV_STUB_MODE = "refused";
 
-// ── 9. no repo resolvable => fail CLOSED ──────────────────────────────────
+// ── 8. no repo resolvable => fail CLOSED ──────────────────────────────────
 delete process.env.FLEET_SESSION_REPO;
 const cwdBefore = process.cwd();
 const nonRepo = fs.mkdtempSync(path.join(os.tmpdir(), "not-a-repo-"));
@@ -363,15 +461,14 @@ r = await call("write", { file_path: "/tmp/x.txt" });
 process.chdir(cwdBefore);
 note(r.blocked, "no repo + no FLEET_SESSION_REPO => write BLOCKED (nothing to govern)");
 note(r.reason.includes("CANNOT DETERMINE THE REPO"), "the unresolved block says which one is missing");
-process.env.FLEET_SESSION_REPO = "/tmp/fake-repo"; process.env.FLEET_SESSION_REPO = "/tmp/fake-repo";
+process.env.FLEET_SESSION_REPO = "/tmp/fake-repo";
 
-// ── 9b. a call that NAMES a path inside a repo RESOLVES it (the args leg) ──
-// Measured on a macOS host (pi, titus, 2026-10-18): the gate consulted only the env var and
-// pi's own cwd, so a session launched outside the checkout was refused with "CANNOT DETERMINE
-// THE REPO" — a dead end, because the one command that would have proven the repo was itself
-// the write being blocked. The repo must be found from the CALL's own arguments.
+// ── 8b. a call that NAMES a path inside a repo RESOLVES it (the args leg) ──
+// Measured on a macOS host (pi, titus, 2026-10-18): the gate consulted only the
+// env var and pi's own cwd, so a session launched outside the checkout was
+// refused with "CANNOT DETERMINE THE REPO" — a dead end, because the one command
+// that would have proven the repo was itself the write being blocked.
 delete process.env.FLEET_SESSION_REPO;
-// This verifier needs no real repo elsewhere (its CLI is stubbed), so the case makes its own.
 const argsRepo = fs.mkdtempSync(path.join(os.tmpdir(), "args-leg-repo-"));
 require("node:child_process").execFileSync("git", ["init", "-q", argsRepo]);
 process.chdir(nonRepo);
@@ -382,10 +479,11 @@ note(!String(r.reason || "").includes("CANNOT DETERMINE THE REPO"),
      "(env unset, cwd outside the repo)");
 try { fs.rmSync(argsRepo, { recursive: true, force: true }); } catch { /* best effort */ }
 
-// ── 9c. git NOT on PATH: the repo is still found (#2) ─────────────────────
-// The lookup used to depend entirely on git being callable from THIS process; a launcher with a
-// stripped PATH made every lookup fail while git worked in the operator's own shell. Finding where
-// a repo STARTS needs no git — only READING it does — so the walk upward must carry it alone.
+// ── 8c. git NOT on PATH: the repo is still found (#2) ─────────────────────
+// The lookup used to depend entirely on git being callable from THIS process; a
+// launcher with a stripped PATH made every lookup fail while git worked in the
+// operator's own shell. Finding where a repo STARTS needs no git — only READING
+// it does — so the walk upward must carry it alone.
 const fsRepo = fs.mkdtempSync(path.join(os.tmpdir(), "fs-walk-repo-"));
 fs.mkdirSync(path.join(fsRepo, ".git"));       // .git present, no git binary required
 const savedPath = process.env.PATH;
@@ -401,10 +499,20 @@ try {
 note(!String(r.reason || "").includes("CANNOT DETERMINE THE REPO"),
      "with git absent from PATH, a repo is STILL found by walking up for .git");
 try { fs.rmSync(fsRepo, { recursive: true, force: true }); } catch { /* best effort */ }
+process.env.FLEET_SESSION_REPO = "/tmp/fake-repo";
 
-// ── 10. the gate registers no tools (one way in per capability) ───────────
+// ── 9. the adapter registers NO tools and holds NO classifier of its own ───
 note(tools.length === 0,
      `the gate registers ZERO tools (got ${tools.length}) — it is an adapter over the shared implementation, not a second surface`);
+const src = fs.readFileSync(EXT, "utf8");
+const dead = ["READ_ONLY_COMMANDS", "READ_ONLY_GIT", "READ_ONLY_SYSTEMCTL", "isReadOnlySingle",
+              "allSegmentsReadOnly", "COMPOUND_WRITE_CHARS", "toolNeedsLock", "curlReadOnly",
+              "gitArgsReadOnly"]
+  .filter((s) => src.includes(s));
+note(dead.length === 0,
+     `the adapter holds NO local classifier table (found: ${dead.length ? dead.join(", ") : "none"})`);
+note(src.includes("loop-gov-classify"),
+     "the adapter names the shared classify CLI it delegates to");
 
 // ── cleanup + verdict ──────────────────────────────────────────────────────
 try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* best effort */ }
@@ -416,4 +524,4 @@ if (failures.length) {
   for (const f of failures) console.error(`   - ${f}`);
   process.exit(1);
 }
-console.log("✅ GOVERNANCE GATE OK — pi's native write tools are gated on the shared lock predicate.");
+console.log("✅ GOVERNANCE GATE OK — pi's native write tools are gated on the shared implementation.");
