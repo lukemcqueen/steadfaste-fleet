@@ -479,6 +479,12 @@ register "ops/services/tasks/schema/v017__verify-delegation-capability.sql" "${F
 # call). Operator steer 2026-11-09: "does Titus have to ask for a grant?" →
 # designated verifiers close dispatched work with zero asks.
 register "ops/services/tasks/schema/v018__verify-no-self-grade.sql" "${FLEET_DEPLOY_HOME}/services/tasks/schema/v018__verify-no-self-grade.sql"
+# v019 — closes the two-step verify arc (report → reject → self-approve): records
+# reported_at on review entry in check_transition and gates in_progress→completed
+# for reported rows on verify_capable_for. MUST be registered or the migration
+# never ships (a migration NOT registered here is never deployed — AC-L1-29 pins
+# this line).
+register "ops/services/tasks/schema/v019__close-two-step-verify-arc.sql" "${FLEET_DEPLOY_HOME}/services/tasks/schema/v019__close-two-step-verify-arc.sql"
 # learnings ledger (F-001) — schema + version-gated runner, orchestrator-only
 # (the bus Postgres that hosts learnings exists only on Moses/Esther; workers
 # write via the HTTP collector path and never need this schema locally).
