@@ -71,7 +71,7 @@ fi
 # Emails on any OTHER domain are treated as real PII.
 # NOTE: keep in sync with _PLACEHOLDER_DOMAIN_RE in
 # plugins/governance-enforcer/__init__.py (_check_pii_content_gate).
-PLACEHOLDER_DOMAIN_RE='^(|.*\.)(example\.(com|org|net)|client-domain\.com|customer\.org|contoso\.com|test\.com|email\.com|b\.com|ex\.com|github\.com|gitlab\.com|pinggy\.io|localhost\.run|openssh\.com|libssh\.org|cluster\.mongodb\.net|all-hands\.dev|agentmail\.to|domain\.tld|test|local|internal|acme)$'
+PLACEHOLDER_DOMAIN_RE='^(.*\.)?(example\.(com|org|net)|client-domain\.com|customer\.org|contoso\.com|test\.com|email\.com|b\.com|ex\.com|github\.com|gitlab\.com|pinggy\.io|localhost\.run|openssh\.com|libssh\.org|cluster\.mongodb\.net|all-hands\.dev|agentmail\.to|domain\.tld|test|local|internal|acme)$'
 
 # Get staged files (non-binary, non-lock)
 STAGED_FILES=$(git diff --cached --name-only --diff-filter=ACMR \
