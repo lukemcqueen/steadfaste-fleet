@@ -76,7 +76,11 @@ if [ "$stranded" -eq 0 ]; then say "OK   stranded: 0"; else say "FAIL stranded: 
 
 # ---- 3. Each reported skill: committed recently AND deployed == repo ---------
 if [ -z "$SKILLS" ]; then
-  SKILLS="$(cd "$REPO" && python3 - <<'PY'
+  # bash 3.2 (macOS fleet hosts): a heredoc inside $( ) breaks parsing, so the
+  # python program runs with output redirected to a temp file (heredoc stays
+  # OUT of the substitution — shell-portability ban, tests/test_shell_portability.py).
+  _skills_tmp="$(mktemp "${TMPDIR:-/tmp}/verify-skills.XXXXXX")" || exit 2
+  (cd "$REPO" && python3 - > "$_skills_tmp" <<'PY'
 import json,glob,os,re,datetime
 pat=re.compile(r'Generated:\s*([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.\-+]+)')
 now=datetime.datetime.now(datetime.timezone.utc); names=set()
@@ -106,7 +110,9 @@ for f in glob.glob(os.path.expanduser("~/.steadfaste-fleet/state/learning-report
         names.add(s.split()[1].split('(')[0])
 print(" ".join(sorted(names)))
 PY
-)"
+)
+  SKILLS="$(cat "$_skills_tmp")"
+  rm -f "$_skills_tmp"
 fi
 say "checking $(printf '%s\n' $SKILLS | wc -w) reported skill(s): window=${WINDOW_HOURS}h"
 for n in $SKILLS; do

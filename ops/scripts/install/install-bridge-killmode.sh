@@ -102,6 +102,25 @@ exit 0
 SHIM
   chmod +x "$bin/systemctl"
 
+  # The repair path is Linux-only (the installer exits early on macOS), but
+  # the self-test must exercise it in the sandbox regardless of the host OS.
+  # Mirror the fake-systemctl pattern: a fake `uname -s` answering "Linux"
+  # so the inner `bash "$0"` run reaches the repair code. (Regression: the
+  # self-test previously failed all 8 repair/idempotent/reload cases on a
+  # macOS host because the inner run exited at the platform guard — fixed
+  # with the launchd bridge cycle, 2026-11-30.)
+  cat > "$bin/uname" <<'SHIM'
+#!/usr/bin/env bash
+# Fake uname for install-bridge-killmode.sh --self-test: the repair path
+# only exists on Linux, and the whole point is to exercise it in a sandbox.
+if [[ "${1:-}" == "-s" ]]; then
+  echo Linux
+  exit 0
+fi
+exec /usr/bin/uname "$@"
+SHIM
+  chmod +x "$bin/uname"
+
   local failures=0
   local out="" rc=0
 
@@ -229,7 +248,11 @@ fi
 # Names of the units that still need the fix, from the generator's OWN
 # predicate (unit_needs_killmode) — one implementation, no second matcher
 # to drift. Empty output = nothing to repair.
-needing="$(python3 - "$GEN" <<'PY'
+# bash 3.2 (macOS fleet hosts): a heredoc inside $( ) breaks parsing, so the
+# predicate script is written to a temp file and run from it — the heredoc
+# stays OUT of the substitution (shell-portability ban, tests/test_shell_portability.py).
+_needing_tmp="$(mktemp "${TMPDIR:-/tmp}/killmode-needing.XXXXXX")" || exit 3
+python3 - "$GEN" <<'PY' > "$_needing_tmp"
 import importlib.util
 import sys
 
@@ -247,7 +270,8 @@ for path in units:
     if mod.unit_needs_killmode(text):
         print(path.name)
 PY
-)"
+needing="$(cat "$_needing_tmp")"
+rm -f "$_needing_tmp"
 
 if [[ -z "$needing" ]]; then
   echo "install-bridge-killmode: all ${#bridge_units[@]} bridge unit(s) already load KillMode=process — no reload needed"

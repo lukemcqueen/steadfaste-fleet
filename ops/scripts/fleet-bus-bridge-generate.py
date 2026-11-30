@@ -53,6 +53,51 @@ Usage:
     python3 fleet-bus-bridge-generate.py --repair       # add KillMode=process
                                                          # to already-deployed
                                                          # bridge units
+    python3 fleet-bus-bridge-generate.py --launchd      # macOS: write
+                                      # ~/Library/LaunchAgents/com.fleet-bridge-*.plist
+                                      # (same eligibility; launchd schedule)
+    python3 fleet-bus-bridge-generate.py --launchd --dry-run  # print, don't write
+
+Launchd mode (macOS, cycle 10482)
+----------------------------------
+The systemd bridge is Linux-only. On macOS the fleet equivalent hosts the
+same simple no_agent jobs on launchd agents:
+
+    ~/Library/LaunchAgents/com.fleet-bridge-<name>.plist
+        ProgramArguments = [<fleet python>, fleet-bus-bridge-run.py,
+                            --name <name> --script <script> --deliver <deliver>]
+
+Same one-owner rule: a bridged job is REMOVED from Hermes jobs.json and its
+plist is the single owner. Ownership marker (filesystem-only, mirrors the
+systemd enable symlink): launchd loads every plist present in
+~/Library/LaunchAgents/ at login, so a plist present WITHOUT a `Disabled` key
+means the bridge owns the job; a job paused for a reason carries
+`Disabled=true` (present but NOT owned — still expected in Hermes).
+
+`AbandonProcessGroup=true` is the launchd analog of systemd KillMode=process:
+launchd's default kills the remaining process group when the job's main
+process exits (the UPDATE_REQUEST detached-worker kill, measured 2026-10-24
+on systemd); setting it true lets detached children finish.
+
+Schedule translation (man launchd.plist, verified):
+  * StartCalendarInterval is "a dictionary of integers or array of
+    dictionaries of integers"; missing args are wildcards; multiple dicts
+    schedule multiple intervals. Multi-hour / hour-range / hour-step crons
+    expand to one dict per firing time.
+  * Weekday: "0 and 7 are Sunday" — the SAME convention as cron, so the
+    mapping is identity (no remap).
+  * Day+Weekday both set: launchd fires when EITHER matches (cron DOW/DOM OR
+    semantics); a fixed dom with dow=* maps to {Day: N}.
+  * `*/N * * * *` minute steps use StartInterval (seconds) — launchd has no
+    */N inside StartCalendarInterval.
+  * No catch-up: launchd has no systemd Persistent=true analog; a missed
+    firing is missed (accepted — bridge jobs are idempotent collectors).
+  * The interpreter embedded in ProgramArguments is an ABSOLUTE path
+    (FLEET_PYTHON, else ~/.steadfaste-fleet/venv/bin/python3, else the
+    resolved python3) — launchd does not run under a shell, so no
+    `env python3` PATH lookup. The runner runs job scripts with
+    sys.executable, so this is also the job interpreter (must be the fleet
+    interpreter, yaml/mcp-capable, per AGENTS.md).
 
 Cron→OnCalendar translation: cron has 5 fields (min hour dom mon dow); systemd
 OnCalendar uses the same meaning but each field is optional-separated. We map
@@ -65,13 +110,16 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import plistlib
 import re
+import shutil
 import sys
 from pathlib import Path
 
 _HOME = Path.home()
 _JOBS = Path(os.environ.get("CRON_JOBS_FILE", str(_HOME / ".hermes" / "cron" / "jobs.json")))
 _UNITS = Path.home() / ".config" / "systemd" / "user"
+_LAUNCHD_DIR = Path.home() / "Library" / "LaunchAgents"
 _RUNNER = "ops/scripts/fleet-bus-bridge-run.py"  # repo-relative; resolved at install
 _PREFIX = "fleet-bridge-"
 # A bridge unit is Type=oneshot; the default KillMode (control-group) would kill
@@ -81,7 +129,11 @@ _KILLMODE_LINE = "KillMode=process"
 
 def parse_cron(expr: str):
     """Parse a 5-field cron expression into (min, hour, dom, mon, dow), each a
-    str (possibly '*/N' or '*'). Returns None on unsupported shapes."""
+    str (possibly '*/N' or '*'). Returns None on unsupported shapes — a
+    None/non-str expr included (adversarial gate: fuzzers pass None; a bare
+    expr.split() would raise AttributeError)."""
+    if not isinstance(expr, str):
+        return None
     f = expr.split()
     if len(f) != 5:
         return None
@@ -202,6 +254,242 @@ def instance_interval(schedule: dict) -> str | None:
     return None
 
 
+# ── launchd mode (macOS, cycle 10482) ───────────────────────────────────────
+
+def _expand_field(field: str, lo: int, hi: int) -> list[int] | None:
+    """Expand a cron field into concrete values: 'N', 'N1,N2', 'N1-N2', '*/S'
+    (step over [lo,hi]). Returns None on any unsupported element — never a
+    partial list, so a caller can refuse the whole schedule visibly."""
+    out: list[int] = []
+    for tok in field.split(","):
+        m = re.fullmatch(r"\*/(\d+)", tok)
+        if m:
+            step = int(m.group(1))
+            if step < 1:
+                return None
+            out.extend(range(lo, hi + 1, step))
+            continue
+        if re.fullmatch(r"\d+", tok):
+            out.append(int(tok))
+            continue
+        m = re.fullmatch(r"(\d+)-(\d+)", tok)
+        if m:
+            a, b = int(m.group(1)), int(m.group(2))
+            if a > b:
+                return None
+            out.extend(range(a, b + 1))
+            continue
+        return None
+    if not out:
+        return None
+    return sorted(set(out))
+
+
+def cron_to_launchd(expr: str):
+    """cron → launchd schedule. Returns ("calendar", [dicts]) for
+    StartCalendarInterval, ("interval", seconds) for StartInterval, or None
+    for unsupported shapes (never guessed).
+
+    man launchd.plist semantics, verified:
+      * StartCalendarInterval is a dict or array of dicts; missing args are
+        wildcards; multiple dicts schedule multiple intervals.
+      * Weekday "0 and 7 are Sunday" — the SAME convention as cron, so the
+        mapping is identity (no remap).
+      * Day+Weekday both set: fires when EITHER matches — cron DOW/DOM OR.
+      * `*/N * * * *` minute steps use StartInterval (launchd has no */N in
+        StartCalendarInterval); N must divide 60, else refuse.
+      * `* * * * *` (every minute) uses StartInterval 60."""
+    fields = parse_cron(expr)
+    if fields is None:
+        return None
+    minute, hour, dom, mon, dow = fields
+
+    if minute == "*" and hour == "*" and dom == "*" and mon == "*" and dow == "*":
+        return ("interval", 60)
+    m = re.fullmatch(r"\*/(\d+)", minute)
+    if m and hour == "*" and dom == "*" and mon == "*" and dow == "*":
+        n = int(m.group(1))
+        if 60 % n == 0:
+            return ("interval", n * 60)
+        return None
+    # minute must be a single concrete value from here on
+    if not re.fullmatch(r"\d+", minute):
+        return None
+    minute_v = int(minute)
+    if not 0 <= minute_v <= 59:
+        return None
+
+    hour_v = None if hour == "*" else _expand_field(hour, 0, 23)
+    if hour != "*" and hour_v is None:
+        return None
+    if hour_v is not None and any(h < 0 or h > 23 for h in hour_v):
+        return None
+
+    day_v = None
+    if dom != "*":
+        d = _expand_field(dom, 1, 31)
+        if d is None or len(d) != 1:
+            return None  # multi-day dom unsupported → refuse, not guess
+        day_v = d[0]
+        if not 1 <= day_v <= 31:
+            return None
+
+    mon_v = None
+    if mon != "*":
+        mo = _expand_field(mon, 1, 12)
+        if mo is None or len(mo) != 1:
+            return None
+        mon_v = mo[0]
+        if not 1 <= mon_v <= 12:
+            return None
+
+    dow_v = None
+    if dow != "*":
+        w = _expand_field(dow, 0, 7)
+        if w is None or any(v < 0 or v > 7 for v in w):
+            return None
+        dow_v = w
+
+    # cartesian product over hour × weekday → array of dicts (hour-major),
+    # matching cron's "fires at every (hour, weekday) pair". Calendar shapes
+    # return the plain dict list (directly usable as StartCalendarInterval);
+    # only interval shapes carry the ("interval", seconds) tuple.
+    hours = hour_v if hour_v is not None else [None]
+    weekdays = dow_v if dow_v is not None else [None]
+    dicts = []
+    for h in hours:
+        for w in weekdays:
+            d: dict = {"Minute": minute_v}
+            if h is not None:
+                d["Hour"] = h
+            if day_v is not None:
+                d["Day"] = day_v
+            if mon_v is not None:
+                d["Month"] = mon_v
+            if w is not None:
+                d["Weekday"] = w
+            dicts.append(d)
+    return dicts
+
+
+def instance_to_launchd(schedule: dict):
+    """Hermes interval schedule → ("interval", seconds) or None (refuse).
+    Same eligibility as instance_interval: non-dividing minute steps and
+    non-whole-hour >=60m are refused rather than under-fired."""
+    every = (schedule or {}).get("every")
+    if not every and (schedule or {}).get("kind") == "every":
+        every = str((schedule or {}).get("every"))
+    if not every:
+        disp = (schedule or {}).get("display") or ""
+        m = re.fullmatch(r"every (\d+)([mh])", disp.strip())
+        if m:
+            every = m.group(1) + m.group(2)
+    if not every:
+        return None
+    m = re.fullmatch(r"(\d+)([mh])", str(every).strip())
+    if not m:
+        return None
+    n, unit = int(m.group(1)), m.group(2)
+    if unit == "h":
+        return ("interval", n * 3600)
+    if n >= 60 and n % 60 == 0:
+        return ("interval", n * 60)
+    if 60 % n == 0:
+        return ("interval", n * 60)
+    return None
+
+
+def _resolve_fleet_python() -> str:
+    """Absolute interpreter for launchd ProgramArguments. launchd does not run
+    under a shell, so there is no `env python3` PATH lookup (the systemd unit
+    uses one; embedding an absolute path is a deliberate improvement). The
+    runner executes job scripts with sys.executable, so this must be the fleet
+    interpreter (yaml/mcp-capable, per AGENTS.md FLEET_PYTHON)."""
+    env = os.environ.get("FLEET_PYTHON") or ""
+    if env and Path(env).is_file():
+        return env
+    venv = _HOME / ".steadfaste-fleet" / "venv" / "bin" / "python3"
+    if venv.is_file():
+        return str(venv)
+    found = shutil.which("python3")
+    if found:
+        return found
+    return "/usr/bin/python3"
+
+
+def build_launchd_plist(name: str, script: str, deliver: str,
+                        interpreter: str, runner: str,
+                        calendar=None, interval=None, disabled: bool = False) -> bytes:
+    """Emit com.fleet-bridge-<name>.plist bytes for one job.
+
+    calendar: list of StartCalendarInterval dicts (cron_to_launchd).
+    interval: StartInterval seconds (cron_to_launchd / instance_to_launchd).
+    Exactly one of calendar/interval must be given.
+
+    `AbandonProcessGroup=true` is the launchd analog of systemd
+    KillMode=process: launchd's default kills the remaining process group
+    when the job's main process exits (the UPDATE_REQUEST detached-worker
+    kill, measured 2026-10-24 on systemd); true lets detached children
+    finish."""
+    if (calendar is None) == (interval is None):
+        raise ValueError("build_launchd_plist: need exactly one of calendar/interval")
+    args = [interpreter, runner, "--name", name, "--script", script]
+    if deliver:
+        args += ["--deliver", deliver]
+    log = str(_HOME / ".steadfaste-fleet" / "logs" / f"fleet-bridge-{name}.log")
+    payload = {
+        "Label": f"com.fleet-bridge-{name}",
+        "ProgramArguments": args,
+        "RunAtLoad": False,
+        "AbandonProcessGroup": True,
+        "StandardOutPath": log,
+        "StandardErrorPath": log,
+    }
+    if calendar is not None:
+        payload["StartCalendarInterval"] = calendar
+    else:
+        payload["StartInterval"] = interval
+    if disabled:
+        payload["Disabled"] = True
+    return plistlib.dumps(payload)
+
+
+_LAUNCHD_PREFIX = "com.fleet-bridge-"
+
+
+def repair_launchd_units() -> int:
+    """Add AbandonProcessGroup=true to deployed launchd bridge plists missing
+    it. Idempotent; counts and names failures; exits non-zero on any failure
+    (never a silent partial repair)."""
+    if not _LAUNCHD_DIR.is_dir():
+        return 0
+    repaired, ok, failed = 0, 0, []
+    for p in sorted(_LAUNCHD_DIR.glob(f"{_LAUNCHD_PREFIX}*.plist")):
+        try:
+            pl = plistlib.loads(p.read_bytes())
+        except (OSError, plistlib.InvalidFileException) as e:
+            failed.append(f"{p.name} (read: {e})")
+            continue
+        if pl.get("AbandonProcessGroup") is True:
+            ok += 1
+            continue
+        pl["AbandonProcessGroup"] = True
+        try:
+            p.write_bytes(plistlib.dumps(pl))
+        except OSError as e:
+            failed.append(f"{p.name} (write: {e})")
+            continue
+        repaired += 1
+    print(f"[bridge] launchd repair: {repaired} plist(s) given "
+          f"AbandonProcessGroup=true; {ok} already correct")
+    if failed:
+        print(f"[bridge] launchd repair FAILED for {len(failed)} plist(s): "
+              + "; ".join(failed[:5]) + (" …" if len(failed) > 5 else ""),
+              file=sys.stderr)
+        return 1
+    return 0
+
+
 def job_is_simple(job: dict) -> bool:
     return (bool(job.get("no_agent"))
             and bool(job.get("script"))
@@ -304,11 +592,45 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--only", default=None)
+    ap.add_argument("--launchd", action="store_true",
+                    help="macOS: write ~/Library/LaunchAgents/com.fleet-bridge-*.plist "
+                         "instead of systemd user timer units")
     ap.add_argument("--repair", action="store_true",
-                    help="add KillMode=process to already-deployed bridge units")
+                    help="add KillMode=process to already-deployed bridge units "
+                         "(with --launchd: add AbandonProcessGroup=true to plists)")
     args = ap.parse_args()
 
     if args.repair:
+        if args.launchd:
+            if args.dry_run:
+                planned = 0
+                if _LAUNCHD_DIR.is_dir():
+                    for p in sorted(_LAUNCHD_DIR.glob(f"{_LAUNCHD_PREFIX}*.plist")):
+                        try:
+                            if plistlib.loads(p.read_bytes()).get("AbandonProcessGroup") is not True:
+                                planned += 1
+                        except (OSError, plistlib.InvalidFileException) as e:
+                            print(f"[bridge] launchd repair: cannot read {p.name}: {e}",
+                                  file=sys.stderr)
+                print(f"[bridge] launchd repair --dry-run: {planned} plist(s) would be updated")
+                return 0
+            return repair_launchd_units()
+        if args.dry_run:
+            planned = 0
+            for p in sorted(_UNITS.glob(f"{_PREFIX}*.service")) if _UNITS.is_dir() else []:
+                try:
+                    if unit_needs_killmode(p.read_text()):
+                        planned += 1
+                except OSError as e:
+                    print(f"[bridge] repair: cannot read {p.name}: {e}", file=sys.stderr)
+            print(f"[bridge] repair --dry-run: {planned} unit(s) would be updated")
+            return 0
+        return repair_units()
+
+    if args.launchd:
+        return _main_launchd(args, _JOBS, _LAUNCHD_DIR)
+
+    if not _JOBS.exists():
         if args.dry_run:
             planned = 0
             for p in sorted(_UNITS.glob(f"{_PREFIX}*.service")) if _UNITS.is_dir() else []:
@@ -387,6 +709,75 @@ WantedBy=timers.target
     print(f"[bridge] generated {written} unit set(s) in {_UNITS}; {skipped} skipped")
     if not args.dry_run and written:
         print("[bridge] next: systemctl --user daemon-reload; then enable per-job timers")
+    return 0
+
+
+def _main_launchd(args, jobs_file: Path, launchd_dir: Path) -> int:
+    """launchd mode: write com.fleet-bridge-<name>.plist for every simple
+    no_agent job with a translatable schedule. Eligibility mirrors the systemd
+    path (job_is_simple); a job paused for a reason (job.enabled == False)
+    gets Disabled=true in its plist — present but NOT bridge-owned, so the
+    one-owner rule holds and installers/doctor still expect it in Hermes."""
+    if not jobs_file.exists():
+        print(f"[bridge] no jobs file at {jobs_file}", file=sys.stderr)
+        return 1
+    data = json.loads(jobs_file.read_text())
+    jobs = data if isinstance(data, list) else data.get("jobs", [])
+
+    repo_root = Path(__file__).resolve().parent.parent.parent  # ops/scripts → repo
+    runner_path = repo_root / "ops" / "scripts" / "fleet-bus-bridge-run.py"
+    interpreter = _resolve_fleet_python()
+
+    written = 0
+    skipped = 0
+    for job in jobs:
+        name = job.get("name")
+        if args.only and name != args.only:
+            continue
+        if not job_is_simple(job):
+            skipped += 1
+            continue
+        schedule = job.get("schedule") or {}
+        expr = schedule.get("expr") or (schedule.get("display") or "")
+        if schedule.get("kind") == "cron":
+            sched = cron_to_launchd(expr)
+        else:
+            sched = instance_to_launchd(schedule)
+        if sched is None:
+            print(f"[bridge] launchd skip {name}: unsupported schedule '{expr}'",
+                  file=sys.stderr)
+            skipped += 1
+            continue
+
+        disabled = not bool(job.get("enabled", True))
+        plist_name = f"{_LAUNCHD_PREFIX}{name}.plist"
+        plist_path = launchd_dir / plist_name
+        if isinstance(sched, tuple) and sched[0] == "interval":
+            data_bytes = build_launchd_plist(
+                name=name, script=job.get("script"), deliver=job.get("deliver") or "",
+                interpreter=interpreter, runner=str(runner_path),
+                interval=sched[1], disabled=disabled)
+        else:
+            data_bytes = build_launchd_plist(
+                name=name, script=job.get("script"), deliver=job.get("deliver") or "",
+                interpreter=interpreter, runner=str(runner_path),
+                calendar=sched, disabled=disabled)
+
+        if args.dry_run:
+            print(f"== {_LAUNCHD_PREFIX}{name} ==")
+            print(plist_path)
+            print(data_bytes.decode("utf-8"))
+            written += 1
+            continue
+
+        launchd_dir.mkdir(parents=True, exist_ok=True)
+        plist_path.write_bytes(data_bytes)
+        written += 1
+
+    print(f"[bridge] launchd generated {written} plist(s) in {launchd_dir}; {skipped} skipped")
+    if not args.dry_run and written:
+        print("[bridge] next: launchctl bootstrap gui/$UID per plist (or launchctl load); "
+              "then remove the Hermes entries (one owner rule)")
     return 0
 
 

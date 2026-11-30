@@ -237,15 +237,23 @@ def _bridge_owned() -> set:
     """Cron names owned by the standalone fleet cron bridge, not by Hermes.
 
     The S2a migration hosts eligible simple no_agent jobs on user-scope systemd
-    timers and REMOVES the Hermes entry so exactly one scheduler owns each job.
-    Those jobs are therefore legitimately absent from live jobs.json and must
-    not be reported as manifest-missing.
+    timers (Linux) or launchd agents (macOS, cycle 10482) and REMOVES the
+    Hermes entry so exactly one scheduler owns each job. Those jobs are
+    therefore legitimately absent from live jobs.json and must not be reported
+    as manifest-missing.
 
-    Marker = systemd's own enable symlink in timers.target.wants/ (filesystem
-    only, so it works from a cron/doctor context with no DBus session). A
-    DISABLED unit — a job paused for a reason — is absent from wants/, so that
-    job is still expected live.
+    Marker (filesystem only, works from a cron/doctor context with no DBus
+    or launchctl session):
+      * Linux: systemd's own enable symlink in timers.target.wants/. A
+        DISABLED unit — a job paused for a reason — is absent from wants/, so
+        that job is still expected live.
+      * macOS: a plist present in ~/Library/LaunchAgents/ WITHOUT a Disabled
+        key (launchd loads every plist there at login). A Disabled plist is
+        paused-for-a-reason and still expected live.
     """
+    if sys.platform == "darwin":
+        return _bridge_owned_launchd(Path.home() / "Library" / "LaunchAgents")
+
     wants = Path.home() / ".config" / "systemd" / "user" / "timers.target.wants"
     if not wants.is_dir():
         return set()
@@ -256,6 +264,38 @@ def _bridge_owned() -> set:
             n = p.name
             if n.startswith(prefix) and n.endswith(suffix):
                 out.add(n[len(prefix):-len(suffix)])
+    except OSError:
+        return set()
+    return out
+
+
+def _bridge_owned_launchd(agents_dir: Path) -> set:
+    """Darwin branch of `_bridge_owned`: names whose plist in `agents_dir`
+    (`~/Library/LaunchAgents`) is present WITHOUT a Disabled key.
+
+    launchd loads every plist in that directory at login, so presence means
+    the bridge owns the job; `Disabled=true` (a job paused for a reason) means
+    present-but-not-owned — still expected in Hermes. Filesystem-only, parsed
+    with stdlib plistlib, so it works from a cron/doctor context with no
+    launchctl session. Unreadable plists are not counted (cannot prove
+    ownership — a corrupt plist is a doctor finding, not a bridge owner)."""
+    if not agents_dir.is_dir():
+        return set()
+    import plistlib
+    prefix, suffix = "com.fleet-bridge-", ".plist"
+    out: set[str] = set()
+    try:
+        for p in agents_dir.glob(f"{prefix}*.plist"):
+            n = p.name
+            if not (n.startswith(prefix) and n.endswith(suffix)):
+                continue
+            name = n[len(prefix):-len(suffix)]
+            try:
+                pl = plistlib.loads(p.read_bytes())
+            except (OSError, plistlib.InvalidFileException):
+                continue
+            if pl.get("Disabled") is not True:
+                out.add(name)
     except OSError:
         return set()
     return out

@@ -11,11 +11,22 @@ component-hermes-separation scope 2, slice S2a. Proves the bridge:
 import importlib.util
 import json
 import re
+import shutil
 import subprocess
+import pytest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 SCRIPTS = REPO / "ops" / "scripts"
+
+# systemd-analyze is Linux-only; the OnCalendar validation cannot run on a
+# macOS host (no systemd binary). Skipped there rather than failed — the
+# suite must pass on every fleet host, and the launchd-mode tests cover the
+# macOS equivalent (test_fleet_bus_bridge_launchd.py).
+_needs_systemd_analyze = pytest.mark.skipif(
+    shutil.which("systemd-analyze") is None,
+    reason="systemd-analyze not available on this host (systemd is Linux-only)",
+)
 
 
 def _load(name: str):
@@ -78,6 +89,7 @@ def test_generator_job_is_simple_filter():
     assert g.job_is_simple(_jobs_stub()[3]) is False  # chained (context_from)
 
 
+@_needs_systemd_analyze
 def test_generated_on_calendar_values_all_pass_systemd():
     g = _load("fleet-bus-bridge-generate")
     data = json.loads(Path.home().joinpath(".hermes/cron/jobs.json").read_text())
