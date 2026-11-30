@@ -90,6 +90,36 @@ def test_build_query_param_count_mismatch():
         pass
 
 
+def test_build_query_literal_question_mark_in_value():
+    """A literal '?' inside a param VALUE must not be mistaken for the next
+    placeholder. The old implementation re-scanned the MUTATED output, so
+    after substituting a value containing '?' the next find() landed on that
+    literal instead of the next template placeholder — corrupting the SQL
+    and eventually raising a false 'missing params'. Measured: task-db.py add
+    with content '(.*\\.)?' broke the 18-param UPSERT_SQL exactly this way.
+    """
+    # single '?' in a value, one placeholder before it
+    sql = task_db.build_query("SELECT ?, ?", ["a?b", "c"])
+    assert sql == "SELECT 'a?b', 'c'", sql
+    # multiple '?' in one value, placeholders on both sides
+    sql = task_db.build_query("SELECT ?, ?, ?", ["x?y?z", 1, "tail"])
+    assert sql == "SELECT 'x?y?z', 1, 'tail'", sql
+    # '?' directly adjacent to a placeholder boundary (the re-scan trap)
+    sql = task_db.build_query("SELECT ?, ?, ?", ["?lead", "mid?", "?"])
+    assert sql == "SELECT '?lead', 'mid?', '?'", sql
+    # the exact measured failure shape: UPSERT_SQL with a '?'-containing content
+    content = "regex (.*\\.)? in task text"
+    params = ["new-id", content, "agent", None, "proj", "repo", None, "personal",
+              "pending", 3, None, ["tag"], "manual", None, None, None, None, None]
+    sql = task_db.build_query(task_db.UPSERT_SQL, params)
+    assert "'" + content + "'" in sql, sql
+    assert sql.count("'") >= 2  # the content landed as a quoted literal, not a template
+    assert "::uuid" in sql and "::timestamptz" in sql  # the casts are intact
+    # every template placeholder was consumed — the only '?' left is inside the
+    # quoted content literal, which is data, not a placeholder
+    assert sql.count("?") == content.count("?"), sql
+
+
 # ── Injection regressions (AC-4) ───────────────────────────────
 
 def test_injection_agent_rejected():

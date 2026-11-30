@@ -370,25 +370,29 @@ def build_query(sql: str, params: list | None = None) -> str:
     """
     if not params:
         return sql
-    out = sql
-    for p in params:
-        idx = out.find("?")
-        if idx < 0:
+    # Split the TEMPLATE on '?' ONCE and zip with the rendered params. Never
+    # re-scan the partially-built output for the next placeholder: a literal
+    # '?' inside a substituted VALUE (e.g. task content '(.*\\.)?') would be
+    # mistaken for the next template placeholder, corrupting the query and
+    # raising a false 'missing params' (measured on UPSERT_SQL, 2026-11-30).
+    parts = sql.split("?")
+    if len(parts) - 1 != len(params):
+        if len(parts) - 1 < len(params):
             raise ValueError(f"too many params for query: {sql[:80]}...")
-        if p is None:
-            repl = "NULL"
-        elif isinstance(p, bool):
-            repl = "TRUE" if p else "FALSE"
-        elif isinstance(p, (int, float)):
-            repl = str(p)
-        elif isinstance(p, (list, tuple)):
-            repl = "ARRAY[" + ",".join(_sql_literal(str(x)) for x in p) + "]"
-        else:
-            repl = _sql_literal(str(p))
-        out = out[:idx] + repl + out[idx + 1:]
-    if "?" in out:
         raise ValueError(f"missing params for query: {sql[:80]}...")
-    return out
+    rendered = []
+    for p in params:
+        if p is None:
+            rendered.append("NULL")
+        elif isinstance(p, bool):
+            rendered.append("TRUE" if p else "FALSE")
+        elif isinstance(p, (int, float)):
+            rendered.append(str(p))
+        elif isinstance(p, (list, tuple)):
+            rendered.append("ARRAY[" + ",".join(_sql_literal(str(x)) for x in p) + "]")
+        else:
+            rendered.append(_sql_literal(str(p)))
+    return "".join(parts[i] + rendered[i] for i in range(len(rendered))) + parts[-1]
 
 
 def psql(query: str, params: list | None = None, role: str | None = None,
