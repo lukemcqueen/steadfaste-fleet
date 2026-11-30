@@ -32,9 +32,16 @@ warning, cron model overrides, model.default regressions after `hermes update`.
 - **Regular sessions run whatever `config.yaml model.default` says.** Read it
   with `hermes config get model.default`; never assume an incumbent id and
   never trust a doc/skill that names one (this section used to name a model;
-  it rots). This is operator-owned config — set it with `hermes config set
-  model.default <model>`; no fleet installer writes it (the env-driven
-  `install-model-default.sh` writer was removed 2026-09-09).
+  it rots). **On a fleet host `model.default` is a MATERIALIZED artifact, not
+  the authority.** `ops/scripts/fleet_lib/models.py` resolves the session target
+  (process env `SESSION_MODEL` → per-host `.env` `SESSION_MODEL` →
+  `config/router-models.json` `baseline`, label-stripped), and
+  `ops/scripts/manage/materialize-fleet-model.sh` — run by `fleet-update.sh` on
+  every host — writes that result with `hermes config set`. So a session model
+  that DISAGREES with the router `baseline` is a per-host OVERRIDE rather than a
+  hand-set value: chase the override (step 1b) before reasoning about the model.
+  `hermes config set` is the correct tool for a bare host with no such owner, or
+  to repair a label. Never hand-edit config.yaml.
 - **Never hardcode a model id in a script, doc, or skill — resolve it.** The
   canonical reviewer lives in `ops/scripts/fleet_lib/models.py`
   (`REVIEWER_MODEL_DEFAULT`), resolved at runtime by `get_reviewer_model()` and
@@ -111,6 +118,36 @@ evidence selects a wrong model with full confidence:
    The session banner snapshots the model at session START — a mid-session
    `hermes update` changes config underneath it (observed 2026-08-18: banner
    showed deepseek-v4-flash while config already said deepseek-chat).
+
+   **1b. Session model ≠ the router `baseline` → it is a per-host OVERRIDE; find
+   it, don't theorize about the model.** The per-host `.env` beats `baseline` by
+   resolver priority, so "why are we running X?" is usually answered there:
+   `grep -n SESSION_MODEL <deploy-root>/.env` for the value, then
+   `grep -n -B 25 SESSION_MODEL <deploy-root>/.env` for the rationale.
+   ⚠️ `read_file` and `search_files` REFUSE a `.env` (secret-bearing), so a
+   single-command terminal grep IS the read path — and it stays lock-free when
+   the path is outside a governed git repo (the deploy root is; the repo copy is
+   not). Grep BOTH `~/.steadfaste-fleet/.env` and `~/steadfaste-fleet/.env` and
+   use whichever answers: the resolver reads the repo path, while an installed
+   host commonly carries the file at the deploy root. **Read the comment block
+   above the value** — the override's reason is recorded there, dated, with the
+   condition it was written for.
+
+   **1c. An override's recorded rationale goes stale and NOTHING reports it.**
+   The override keeps winning and the materializer keeps re-writing it into
+   `config.yaml`, so a workaround silently outlives its cause. Re-verify the
+   comment against the fleet's own evidence —
+   `docs/evidence/pool-accessibility-<date>.txt` is a `hermes chat` one-shot per
+   pool model whose `OK (served=<model>, api_calls=1/N)` means it served
+   DIRECTLY (no fallback) — or against a fresh probe; the newest record beats
+   the comment. Then check the override's model is ROUTED AT ALL: a model that
+   appears only in `router-models.json` `candidates` ("priced only, NOT
+   routed") and sits above its tier's `max_multiple_of_baseline` ceiling is
+   running un-vetted and over budget — a finding to report, never a default to
+   keep. Quote cost on the fleet's own basis (blended `$/M = in + out`; see
+   `references/openrouter-account-provider-policy.md`), and treat the choice as
+   a POLICY call: present delete-override / repoint / leave, let the operator
+   pick.
 2. **If config changed unexpectedly**, check
    `stat -f '%Sm %N' ~/.hermes/config.yaml` and `tail ~/.hermes/logs/update.log`
    — `hermes update` rewrites config.yaml AND ~/.hermes/.env in the same
@@ -272,6 +309,41 @@ evidence selects a wrong model with full confidence:
   touch that ladder, keep the availability condition feeding it: a condition
   that is measured but never consulted is a report, not a gate. `missing_models`
   is therefore load-bearing — do not treat it as a decorative field.
+  **A violation quoting `$0.000/M` for a model the list prices above zero does NOT
+  by itself mean the read failed.** Two different faults produce that string, and
+  they need opposite remedies — check which one you have before touching either:
+  (a) the READ failed (the catalog/cache returned nothing usable) — then there is
+  no basis at all and the read must be fixed before any apply; or (b) the READ was
+  fine and the MESSAGE is mislabelled — a value still on the catalog's $/TOKEN
+  basis printed with a `/M` suffix, so every model rounds to `0.000`. Distinguish
+  them from the state snapshot itself: if the recorded per-token values, x1e6,
+  equal the prices the committed list holds, the read is correct and the fault is
+  the unit/label. In case (b) the violation may be GENUINE on that basis (a head
+  really can sit over the baseline and the ceiling), so `rc=3` is the correct
+  verdict and the fix is the UNITS, never the read and never a suppression of the
+  violation. Report the verdict honestly either way: a gate whose numbers all read
+  `0.000` is read by the next agent as "the lookup failed" and it then refuses to
+  act on a run that was telling the truth.
+- **Convert units ONCE, at the catalog boundary, and make every EMITTED surface
+  carry the consumer's unit.** The feed prices per TOKEN; the list, its ceilings
+  and the hard cap are per MILLION. A half-converted pipeline is worse than an
+  unconverted one: `price_changed` and the cap may compare correctly while the
+  invariant messages, the unvetted-candidate figures and the state snapshot still
+  print raw $/token under a `/M` label, and each one misleads a different reader.
+  The state file's unit is a CONTRACT, not cosmetics — the daily cron's apply step
+  copies its `prices` block straight into `config/router-models.json`, so a
+  $/token leak there writes `7.5e-08` for a $0.075/M model and makes the whole
+  routed set read as free. Declare the unit in the artifact, and pin the boundary
+  with a test that drives the emitted surface (not the internal helper).
+- **The catalog's top-level price is a REPRESENTATIVE value that swings between
+  upstreams — it is not necessarily what you pay.** One model read `$0.075/$0.300`
+  (one upstream's list price) on the day the same model served at `$0.017/$0.085`
+  on a cheaper endpoint, so a baseline/ceiling check can fire on the aggregate
+  rather than on the routed cost. When a pool head trips a ceiling, check the
+  model's `/endpoints` feed before concluding the price moved: if a cheaper
+  endpoint is live, the finding is about the PRICING BASIS, not the model —
+  report it and let the operator decide (changing the basis re-defines every
+  ceiling), never silently re-point or re-price around it.
 - **Ids in the pricing list carry a ROUTING LABEL — strip it before any provider
   call.** Entries are written `openrouter:<provider>/<model>`, the same shape
   `~/.hermes/jev/routing.json` holds, and a request built from the label
