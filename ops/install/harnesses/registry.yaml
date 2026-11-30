@@ -205,8 +205,12 @@ harnesses:
           SECOND classification table that disagreed with the contract in BOTH
           directions — it refused `git -C <repo> status` and `git --no-pager log`,
           and it ALLOWED `git reflog delete` / `git reflog expire`, which rewrite
-          the reflog and can orphan commits. CR4 (2026-11-30) deleted the table;
-          the executable parity driver below is what keeps it deleted. Only two
+          the reflog and can orphan commits. CR4 (2026-11-30, commit d30f1066)
+          deleted the table — the deletion is verified in that range by the
+          parity driver below and by the verifier's own "the adapter holds NO
+          local classifier table" check — and the executable parity driver is
+          what keeps it deleted; its executed run is committed at
+          docs/evidence/cr4-classify-parity-2026-11-30.txt. Only two
           exact literals remain, both recovery lanes that must work when the
           contract cannot be reached: the explicit-repo `begin_change` and the
           sanctioned `fleet-update.sh`. Every cannot-verify path (CLI missing,
@@ -215,7 +219,7 @@ harnesses:
           override.
         verify:
           - 'node ops/install/harnesses/pi/verify-governance-extension.mjs exits 0 — it EXECUTES the gate, asserts both directions, includes the no-metacharacter write commands, and asserts the adapter holds NO local classifier table.'
-          - 'node ops/install/harnesses/pi/verify-classify-parity.mjs exits 0 — it drives 62 cases through BOTH this gate and the real contract and fails on any divergence. The pre-CR4a adapter FAILS it (2 cases), which is what proves the corpus discriminates.'
+          - 'node ops/install/harnesses/pi/verify-classify-parity.mjs exits 0 — it drives 62 cases through BOTH this gate and the real contract and fails on any divergence. The pre-CR4a adapter FAILS it (2 cases), which is what proves the corpus discriminates. Its executed run (rc 0, 62/62 cases) and the failing baseline run are committed at docs/evidence/cr4-classify-parity-2026-11-30.txt and docs/evidence/cr4-classify-parity-baseline-2026-11-30.txt.'
           - 'loop-gov.py check_repo_lock against the session repo exits 0 while a lock covers it and 1 when none does.'
           - 'In a Pi session with no lock a write is refused with GOVERNANCE LOCK REQUIRED; after begin_change the same write succeeds.'
       gateway:
