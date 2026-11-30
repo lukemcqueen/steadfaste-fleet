@@ -28,6 +28,13 @@ REPO = Path(__file__).resolve().parents[1]
 VERIFIER = REPO / "ops" / "install" / "harnesses" / "pi" / "verify-governance-extension.mjs"
 EXTENSION = REPO / "ops" / "install" / "harnesses" / "pi" / "extensions" / "fleet-governance.ts"
 
+# The IMMUTABLE baseline for the before/after comparison in
+# test_the_new_readonly_git_cases_were_real_defects: the tip this change was
+# built on. Derived from `origin/main` it would stop being a "before" the moment
+# the change is pushed (the probe would then compare the fix with itself and
+# print success), so it is a pinned literal. PI_GOV_PRE_FIX_REV re-pins it.
+PRE_FIX_REV = os.environ.get("PI_GOV_PRE_FIX_REV", "59a56a84")
+
 # The pre-fix shape: it loads, it registers a `tool_call` handler — it just
 # never blocks. A grep-based guard passes this; the verifier must not.
 BROKEN = """\
@@ -75,6 +82,19 @@ def test_the_gate_is_executed_and_correct(tmp_path):
         assert f"blocked: `{cmd}" in out, f"the verifier does not cover `{cmd}...`:\n{out}"
     # And read-only must NOT be gated, or the gate is friction without security.
     assert "read-only bash stays lock-free" in out, out
+    # The read-only GIT forms the gate must not gate (2026-11-30, titus):
+    # a network read, an explicit-checkout read, a pager-free read, and the
+    # reflog LISTING forms. Each is pinned by NAME so a regression is loud.
+    for cmd in ("git ls-remote origin main", "git ls-remote --exit-code origin main",
+                "git -C /tmp/fake-repo status", "git --no-pager log --oneline -5",
+                "git reflog show"):
+        assert f"read-only bash stays lock-free: `{cmd}`" in out, (
+            f"the verifier does not pin `{cmd}` as lock-free:\n{out}")
+    # …and their mutating siblings stay gated, or the exception is a hole.
+    for cmd in ("git fetch origin main", "git reflog delete HEAD@{1}",
+                "git reflog expire --expire=now --all", "git -C /tmp/fake-repo commit -m x"):
+        assert f"blocked: `{cmd}`" in out, (
+            f"the verifier does not pin `{cmd}` as write-classified:\n{out}")
     # The block must name the live lock that does NOT cover this repo — the
     # check exists in the verifier and must keep running.
     assert "the refusal names the locks that do NOT cover this repo" in out, out
@@ -137,6 +157,56 @@ def test_the_verifier_discriminates(tmp_path):
     assert "NO lock => write BLOCKED" in out, out
 
 
+def test_the_new_readonly_git_cases_were_real_defects(tmp_path):
+    """The corpus must be able to FAIL on the code this change replaced.
+
+    A corpus that only ever ran against the fixed classifier proves nothing:
+    every case could have passed before the change too, and the "fix" would be
+    decoration. So drive the verifier at the PRE-FIX extension, materialised
+    from the pinned revision, and require the exact new read-only cases to fail
+    there — while their mutating siblings (`fetch`, `reflog delete/expire`) kept
+    passing, i.e. they were never the defect.
+    """
+    node = _node()
+    if node is None:
+        print("SKIP: node is not installed — cannot drive a TypeScript extension")
+        return
+    materialised = tmp_path / "pre-fix-fleet-governance.ts"
+    proc = subprocess.run(
+        ["git", "-C", str(REPO), "show", f"{PRE_FIX_REV}:{EXTENSION.relative_to(REPO)}"],
+        capture_output=True, text=True, timeout=120,
+    )
+    if proc.returncode != 0:
+        print(f"COULD NOT VERIFY: {PRE_FIX_REV} is not in this repository "
+              f"({proc.stderr.strip()[:200]}) — the baseline cannot be reproduced here")
+        assert False, "the pre-fix revision is unavailable; the baseline is unproven"
+    materialised.write_text(proc.stdout)
+    run = _run(node, {"PI_GOV_EXT": str(materialised)})
+    out = run.stdout + run.stderr
+    if "EXTENSION SKIPPED" in out:
+        print("SKIP: this host's pi ships no jiti loader (binary/mise install)")
+        return
+    assert run.returncode != 0, (
+        "the verifier PASSED against the PRE-FIX extension — the new read-only "
+        f"cases (and the reflog hole) do not discriminate:\n{out}"
+    )
+    assert "failed to LOAD" not in out, f"the baseline did not even load:\n{out}"
+    for cmd in ("git ls-remote origin main", "git ls-remote --exit-code origin main",
+                "git -C /tmp/fake-repo status", "git -C /tmp/fake-repo ls-remote origin main",
+                "git --no-pager log --oneline -5"):
+        assert f"❌ read-only bash stays lock-free: `{cmd}`" in out, (
+            f"`{cmd}` was ALREADY allowed before the change — it is not a "
+            f"regression this corpus can catch:\n{out}")
+    # The reflog hole: pre-fix the gate ALLOWED these, which is the defect the
+    # same change closes (a reflog rewrite can orphan commits).
+    for cmd in ("git reflog delete HEAD@{1}", "git reflog expire --expire=now --all"):
+        assert f"❌ NO lock => bash WRITE-CLASSIFIED blocked: `{cmd}`" in out, (
+            f"pre-fix did not allow `{cmd}` — the hole claim is wrong:\n{out}")
+    # …and the cases that were never broken stayed correct in both trees.
+    for cmd in ("git fetch origin main", "git -C /tmp/fake-repo commit -m x"):
+        assert f"✅ NO lock => bash WRITE-CLASSIFIED blocked: `{cmd}`" in out, out
+
+
 if __name__ == "__main__":
     import tempfile
 
@@ -145,6 +215,7 @@ if __name__ == "__main__":
         test_the_gate_is_executed_and_correct,
         test_the_verifier_discriminates,
         test_the_verifier_discriminates_on_the_named_lock_section,
+        test_the_new_readonly_git_cases_were_real_defects,
     ):
         with tempfile.TemporaryDirectory() as td:
             try:

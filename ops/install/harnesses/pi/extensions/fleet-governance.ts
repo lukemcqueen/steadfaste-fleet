@@ -274,11 +274,20 @@ const READ_ONLY_COMMANDS = new Set([
 ]);
 
 /** git subcommands whose BARE form only reads. `branch`/`tag`/`remote` are
- *  handled separately because they mutate given extra args. */
+ *  handled separately because they mutate given extra args, and `reflog` has its
+ *  own branch (bare/`show` read; `expire`/`delete` rewrite the reflog) — do NOT
+ *  add `reflog` here, or that guard becomes unreachable.
+ *  `ls-remote` is a NETWORK READ — it queries refs on the remote and changes no
+ *  local ref, index or file — so it belongs here (2026-11-30, titus): without it
+ *  an agent cannot answer "is my checkout current vs the live remote?" without
+ *  opening a full cycle. `fetch` is deliberately NOT here: it writes FETCH_HEAD
+ *  and remote-tracking refs. Kept in lockstep with the shared contract
+ *  (`ops/services/fleet-governance/write_class.py`), which allowlists the same
+ *  name on its git read-only pattern. */
 const READ_ONLY_GIT = new Set([
   "status", "log", "diff", "show", "rev-parse", "rev-list", "ls-files",
-  "ls-tree", "blame", "describe", "reflog", "shortlog", "whatchanged", "grep",
-  "cat-file", "for-each-ref", "show-ref", "merge-base",
+  "ls-tree", "blame", "describe", "shortlog", "whatchanged", "grep",
+  "cat-file", "for-each-ref", "show-ref", "merge-base", "ls-remote",
 ]);
 
 /** docker read-only subcommands — container investigation, not change.
@@ -358,6 +367,51 @@ function curlReadOnly(args: string[]): boolean {
   return new RegExp(`^(${URL})`).test(lastUrl); // GET only to local/read host
 }
 
+/** git global options that only choose WHAT is read (a different checkout, a
+ *  pager-free read). Read only as a PREFIX — the subcommand after them is still
+ *  classified on its own — and kept in step with the shared contract's
+ *  `(?:-C\s+\S+\s+|--no-pager\s+|--no-optional-locks\s+)*` prefix. Without this
+ *  `git -C <repo> status` (a pure read of another checkout) was refused as a
+ *  write while the contract allowed it. */
+const GIT_READ_PREFIX_OPTIONS = new Set(["--no-pager", "--no-optional-locks"]);
+
+/** Classify a git invocation given its arguments (global options stripped).
+ *  `reflog` needs its own branch: bare `git reflog` READS, but
+ *  `git reflog expire|delete` rewrites the reflog (it can orphan commits), so
+ *  only the flag/`show` listing forms count as reads. */
+function gitArgsReadOnly(args: string[]): boolean {
+  let rest = args;
+  while (rest.length) {
+    if (rest[0] === "-C") {
+      if (rest.length < 2) return false;   // `git -C` with no dir is a usage error
+      rest = rest.slice(2);
+      continue;
+    }
+    if (GIT_READ_PREFIX_OPTIONS.has(rest[0])) {
+      rest = rest.slice(1);
+      continue;
+    }
+    break;
+  }
+  const sub = rest[0];
+  if (!sub) return false; // bare `git` prints help; not worth an allowance
+  if (READ_ONLY_GIT.has(sub)) return true;
+  if (sub === "reflog") {
+    // Bare / flags-only, or the explicit `show [ref]` read. Any OTHER word is a
+    // mutating verb (`expire`, `delete`) — those rewrite reflog entries and can
+    // orphan commits, so they stay write-class.
+    const words = rest.slice(1).filter((a) => !a.startsWith("-"));
+    return words.length === 0 || words[0] === "show";
+  }
+  if (sub === "branch" || sub === "tag" || sub === "remote") {
+    const tail = rest.slice(1);
+    if (tail.length === 0) return true;
+    // Only pure listing flags — `git branch -d x` / `git tag v1` mutate refs.
+    return tail.every((a) => LISTING_ONLY_FLAGS.has(a));
+  }
+  return false;
+}
+
 /** Single-command read check — the per-segment predicate. */
 function isReadOnlySingle(cmd: string): boolean {
   const parts = cmd.split(/\s+/).filter(Boolean);
@@ -366,16 +420,7 @@ function isReadOnlySingle(cmd: string): boolean {
   const args = parts.slice(1);
 
   if (name === "git") {
-    const sub = args[0];
-    if (!sub) return false; // bare `git` prints help; not worth an allowance
-    if (READ_ONLY_GIT.has(sub)) return true;
-    if (sub === "branch" || sub === "tag" || sub === "remote") {
-      const rest = args.slice(1);
-      if (rest.length === 0) return true;
-      // Only pure listing flags — `git branch -d x` / `git tag v1` mutate refs.
-      return rest.every((a) => LISTING_ONLY_FLAGS.has(a));
-    }
-    return false;
+    return gitArgsReadOnly(args);
   }
   if (name === "find") {
     // find READS, but -exec/-delete/-fprint make it a writer. Deny by default.
@@ -419,6 +464,29 @@ function isReadOnlyBash(command: unknown): boolean {
   if (!cmd) return false;
   for (const ch of COMPOUND_WRITE_CHARS) if (cmd.includes(ch)) return false;
   return allSegmentsReadOnly(cmd);
+}
+
+/**
+ * A lock-opening command must be able to run before a lock covers its target.
+ * Exempt only the generic CLI's standalone begin_change form, and only when
+ * its JSON payload names an absolute repo_path. The narrow grammar intentionally
+ * rejects shell compounds, other CLI tools and malformed/implicit targets.
+ */
+function isExplicitBeginChange(command: unknown): boolean {
+  if (typeof command !== "string") return false;
+  const cmd = command.trim();
+  const match = cmd.match(
+    /^(?:python3?\s+)?([^\s;&|<>]+)\s+(?:--repo\s+[^\s;&|<>]+\s+)?begin_change\s+'(\{[^']*\})'$/,
+  );
+  if (!match || path.resolve(match[1].replace(/^~(?=\/|$)/, process.env.HOME ?? "~")) !== path.resolve(CLI)) {
+    return false;
+  }
+  try {
+    const payload = JSON.parse(match[2]);
+    return typeof payload?.repo_path === "string" && path.isAbsolute(payload.repo_path.trim());
+  } catch {
+    return false;
+  }
 }
 
 function toolNeedsLock(toolName: string, input: any): boolean {
@@ -492,9 +560,14 @@ function refusedMessage(repo: string, detail: string): string {
     "  pi's loop-governance MCP tool:  begin_change(task_id=\"...\", description=\"...\")",
     `  the generic CLI:                python3 ${CLI} begin_change '{"task_id":"...","description":"..."}'`,
     "",
+    "For work in a different repository, open the lock against that target first:",
+    `  python3 ${CLI} --repo <target-repo> begin_change '{"task_id":"...","description":"...","repo_path":"<absolute-target-repo>"}'`,
+    "Or launch Pi in the target repo and open its lock there. The explicit repo_path",
+    "bootstrap command is the only bash write exempt from this coverage pre-check.",
+    "",
     "Read-only work needs no lock: use the read/grep/find/ls tools, or read-only",
-    "commands (ls, cat, grep, git status, docker ps/logs, journalctl, curl GET,",
-    "...) — compounds of read-only commands (a pipe, &&) are also lock-free.",
+    "commands (ls, cat, grep, git status, git ls-remote, docker ps/logs, journalctl,",
+    "curl GET, ...) — compounds of read-only commands (a pipe, &&) are also lock-free.",
     "A redirect, a substitution, or any mutating command/flag is a write here.",
     "",
     "Governance said:",
@@ -553,6 +626,10 @@ export default function (pi: any) {
   // call; the agent sees the reason and that the block is final.
   pi.on("tool_call", async (event: any) => {
     const toolName = typeof event?.toolName === "string" ? event.toolName : "";
+    if (toolName === "bash" && isExplicitBeginChange(event?.input?.command ?? event?.input?.cmd)) {
+      note(`GOV_BOOTSTRAP tool=${toolName} repo_path=explicit begin_change\n`);
+      return; // the command creates coverage; only this explicit-target invocation bootstraps
+    }
     if (!toolNeedsLock(toolName, event?.input)) return; // read-only pass-through
 
     const repo = sessionRepo(event?.input);
