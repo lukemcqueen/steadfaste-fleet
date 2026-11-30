@@ -1154,6 +1154,85 @@ VE_V018_REG=$(grep -c 'v018__verify-no-self-grade' "${REPO_DIR}/ops/scripts/flee
   || fail "v018: fleet-update designation missing/typo'd (step=$VE_GRANT_STEP typo=$VE_GRANT_TYPO reg=$VE_V018_REG)"
 
 echo ""
+echo "═══ AC-L1-29: v019 — close the two-step verify arc ═══"
+# 8 checks. Battery 161 → 169.
+$PSQL -c "GRANT tasks_verifier TO ${PROBE_ROLE};" >/dev/null 2>&1
+V19_1=$($PSQL_PROBE -c "SELECT tasks.task_upsert(p_content=>'L1 v29 c1 rep-at-set', p_created_by=>'probe', p_scope=>'personal');" 2>/dev/null | head -1 || true)
+$PSQL_PROBE -c "SELECT tasks.claim_slice('${V19_1}', 'probe');" >/dev/null 2>&1
+$PSQL_PROBE -c "SELECT tasks.report_done('${V19_1}', 'v019 ev');" >/dev/null 2>&1
+V19_1_OK=$($PSQL_PROBE -c "SELECT reported_at IS NOT NULL FROM tasks.tasks WHERE id='${V19_1}';" 2>/dev/null || true)
+[ "$V19_1_OK" = "t" ] && pass "v0191: reported_at recorded on review entry" \
+  || fail "v0191: reported_at missing ($V19_1_OK)"
+V19_2=$($PSQL_PROBE -c "SELECT tasks.task_upsert(p_content=>'L1 v29 c2 rep-null', p_created_by=>'probe', p_scope=>'personal');" 2>/dev/null | head -1 || true)
+$PSQL_PROBE -c "SELECT tasks.claim_slice('${V19_2}', 'probe');" >/dev/null 2>&1
+V19_2_OK=$($PSQL_PROBE -c "SELECT reported_at IS NULL FROM tasks.tasks WHERE id='${V19_2}';" 2>/dev/null || true)
+[ "$V19_2_OK" = "t" ] && pass "v0192: never-reported slice has NULL reported_at" \
+  || fail "v0192: reported_at should be NULL ($V19_2_OK)"
+V19_3=$($PSQL_PROBE -c "SELECT tasks.task_upsert(p_content=>'L1 v29 c3 twostep', p_created_by=>'probe', p_scope=>'personal');" 2>/dev/null | head -1 || true)
+$PSQL_PROBE -c "SELECT tasks.claim_slice('${V19_3}', 'probe');" >/dev/null 2>&1
+$PSQL_PROBE -c "SELECT tasks.report_done('${V19_3}', 'v019 ev');" >/dev/null 2>&1
+# Reject arc via raw UPDATE: review -> in_progress (still open, v0195 covers the direct check)
+V19_3_RJ_RC=0
+$PSQL_PROBE -v ON_ERROR_STOP=1 -c "UPDATE tasks.tasks SET status='in_progress' WHERE id='${V19_3}';" 2>&1 || V19_3_RJ_RC=$?
+V19_3_ST=$($PSQL_PROBE -c "SELECT status FROM tasks.tasks WHERE id='${V19_3}';" 2>/dev/null || true)
+[ "$V19_3_RJ_RC" -eq 0 ] && [ "$V19_3_ST" = "in_progress" ] \
+  || fail "v0193: reject-arc setup failed (rc=$V19_3_RJ_RC, st=$V19_3_ST)"
+V19_3_RC=0
+V19_3_OUT=$($PSQL_PROBE -v ON_ERROR_STOP=1 -c "UPDATE tasks.tasks SET status='completed', \"column\"='done' WHERE id='${V19_3}';" 2>&1) || V19_3_RC=$?
+V19_3_ST2=$($PSQL_PROBE -c "SELECT status FROM tasks.tasks WHERE id='${V19_3}';" 2>/dev/null || true)
+V19_3_REP=$($PSQL_PROBE -c "SELECT reported_at IS NOT NULL FROM tasks.tasks WHERE id='${V19_3}';" 2>/dev/null || true)
+[ "$V19_3_RC" -ne 0 ] && [ "$V19_3_ST2" = "in_progress" ] && [ "$V19_3_REP" = "t" ] \
+  && pass "v0193: two-step walk REFUSED (rc=$V19_3_RC, st=$V19_3_ST2)" \
+  || fail "v0193: two-step allowed (rc=$V19_3_RC, st=$V19_3_ST2, rep=$V19_3_REP)" "$V19_3_OUT"
+V19_4=$($PSQL_PROBE -c "SELECT tasks.task_upsert(p_content=>'L1 v29 c4 direct', p_created_by=>'probe', p_scope=>'personal');" 2>/dev/null | head -1 || true)
+$PSQL_PROBE -c "SELECT tasks.claim_slice('${V19_4}', 'probe');" >/dev/null 2>&1
+V19_4_RC=0
+$PSQL_PROBE -v ON_ERROR_STOP=1 -c "UPDATE tasks.tasks SET status='completed', \"column\"='done' WHERE id='${V19_4}';" 2>&1 || V19_4_RC=$?
+V19_4_ST=$($PSQL_PROBE -c "SELECT status FROM tasks.tasks WHERE id='${V19_4}';" 2>/dev/null || true)
+[ "$V19_4_RC" -eq 0 ] && [ "$V19_4_ST" = "completed" ] \
+  && pass "v0194: never-reported direct completion works (rc=$V19_4_RC)" \
+  || fail "v0194: direct path regressed (rc=$V19_4_RC, st=$V19_4_ST)"
+V19_5=$($PSQL_PROBE -c "SELECT tasks.task_upsert(p_content=>'L1 v29 c5 reject', p_created_by=>'probe', p_scope=>'personal');" 2>/dev/null | head -1 || true)
+$PSQL_PROBE -c "SELECT tasks.claim_slice('${V19_5}', 'probe');" >/dev/null 2>&1
+$PSQL_PROBE -c "SELECT tasks.report_done('${V19_5}', 'v019 ev');" >/dev/null 2>&1
+V19_5_RC=0
+$PSQL_PROBE -v ON_ERROR_STOP=1 -c "UPDATE tasks.tasks SET status='in_progress' WHERE id='${V19_5}';" 2>&1 || V19_5_RC=$?
+V19_5_ST=$($PSQL_PROBE -c "SELECT status FROM tasks.tasks WHERE id='${V19_5}';" 2>/dev/null || true)
+[ "$V19_5_RC" -eq 0 ] && [ "$V19_5_ST" = "in_progress" ] \
+  && pass "v0195: reject arc (review->in_progress) still open" \
+  || fail "v0195: reject arc broken (rc=$V19_5_RC, st=$V19_5_ST)"
+V19_6=$($PSQL_PROBE -c "SELECT tasks.task_upsert(p_content=>'L1 v29 c6 verify', p_created_by=>'probe', p_scope=>'personal');" 2>/dev/null | head -1 || true)
+$PSQL_PROBE -c "SELECT tasks.claim_slice('${V19_6}', 'probe');" >/dev/null 2>&1
+$PSQL_PROBE -c "SELECT tasks.report_done('${V19_6}', 'v019 ev');" >/dev/null 2>&1
+$PSQL -c "SELECT tasks.authorize_verify(p_slice_id=>'${V19_6}', p_verifier=>'${PROBE_ROLE}', p_note=>'L1v29 c6', p_expires_at=>now() + interval '1 hour');" >/dev/null 2>&1
+V19_6V=$($PSQL_PROBE -c "SELECT tasks.verify_slice('${V19_6}', true, 'v019: auth verify');" 2>/dev/null || true)
+V19_6_ST=$($PSQL_PROBE -c "SELECT status FROM tasks.tasks WHERE id='${V19_6}';" 2>/dev/null || true)
+[ "$V19_6V" = "t" ] && [ "$V19_6_ST" = "completed" ] \
+  && pass "v0196: review->completed via grant works (v=$V19_6V)" \
+  || fail "v0196: verify via grant broken (v=$V19_6V, st=$V19_6_ST)"
+V19_7=$($PSQL_PROBE -c "SELECT tasks.task_upsert(p_content=>'L1 v29 c7 rep-persist', p_created_by=>'probe', p_scope=>'personal');" 2>/dev/null | head -1 || true)
+$PSQL_PROBE -c "SELECT tasks.claim_slice('${V19_7}', 'probe');" >/dev/null 2>&1
+$PSQL_PROBE -c "SELECT tasks.report_done('${V19_7}', 'v019 ev');" >/dev/null 2>&1
+# Reject via verify_slice with a live grant (the sanctioned reject path)
+$PSQL -c "SELECT tasks.authorize_verify(p_slice_id=>'${V19_7}', p_verifier=>'${PROBE_ROLE}', p_note=>'L1v29 c7 reject-grant', p_expires_at=>now() + interval '1 hour');" >/dev/null 2>&1
+$PSQL_PROBE -c "SELECT tasks.verify_slice('${V19_7}', false, 'reject via vs');" >/dev/null 2>&1
+V19_7_ST=$($PSQL_PROBE -c "SELECT status FROM tasks.tasks WHERE id='${V19_7}';" 2>/dev/null || true)
+V19_7_REP=$($PSQL_PROBE -c "SELECT reported_at IS NOT NULL FROM tasks.tasks WHERE id='${V19_7}';" 2>/dev/null || true)
+[ "$V19_7_ST" = "in_progress" ] && [ "$V19_7_REP" = "t" ] \
+  && pass "v0197: reported_at persists after verify_slice reject" \
+  || fail "v0197: reported_at cleared on reject (st=$V19_7_ST, rep=$V19_7_REP)"
+V19_8=$($PSQL_PROBE -c "SELECT tasks.task_upsert(p_content=>'L1 v29 c8 grant-ver', p_created_by=>'probe', p_scope=>'personal');" 2>/dev/null | head -1 || true)
+$PSQL_PROBE -c "SELECT tasks.claim_slice('${V19_8}', 'probe');" >/dev/null 2>&1
+$PSQL_PROBE -c "SELECT tasks.report_done('${V19_8}', 'v019 ev');" >/dev/null 2>&1
+$PSQL -c "SELECT tasks.authorize_verify(p_slice_id=>'${V19_8}', p_verifier=>'${PROBE_ROLE}', p_note=>'L1v29 c8', p_expires_at=>now() + interval '1 hour');" >/dev/null 2>&1
+V19_8V=$($PSQL_PROBE -c "SELECT tasks.verify_slice('${V19_8}', true, 'v019: grant-ver');" 2>/dev/null || true)
+V19_8_ST=$($PSQL_PROBE -c "SELECT status FROM tasks.tasks WHERE id='${V19_8}';" 2>/dev/null || true)
+[ "$V19_8V" = "t" ] && [ "$V19_8_ST" = "completed" ] \
+  && pass "v0198: verify_slice (grant) completes reported slice (v=$V19_8V)" \
+  || fail "v0198: grant path on reported slice broken (v=$V19_8V, st=$V19_8_ST)"
+$PSQL -c "REVOKE tasks_verifier FROM ${PROBE_ROLE};" >/dev/null 2>&1
+
+echo ""
 echo "═══ Summary ═══"
 echo "  ${P} passed, ${F} failed"
 [ "$F" -eq 0 ] || echo "  ❌ SOME TESTS FAILED — investigate before shipping"
