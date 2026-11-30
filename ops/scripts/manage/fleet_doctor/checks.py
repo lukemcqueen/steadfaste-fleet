@@ -1609,7 +1609,35 @@ def _bridge_owned_jobs() -> set:
     session. A DISABLED unit — a job deliberately paused for a reason, e.g.
     bible-reading or hermes-update — is absent from wants/, so that job is
     correctly still expected in Hermes.
+
+    macOS (launchd bridge, cycle 10482): launchd loads every plist in
+    ~/Library/LaunchAgents/ at login, so a plist present WITHOUT a Disabled
+    key means the bridge owns the job; Disabled=true is paused-for-a-reason
+    and still expected in Hermes. Filesystem-only, stdlib plistlib — no
+    launchctl session needed.
     """
+    if platform.system() == "Darwin":
+        agents = Path.home() / "Library" / "LaunchAgents"
+        if not agents.is_dir():
+            return set()
+        prefix, suffix = "com.fleet-bridge-", ".plist"
+        out = set()
+        try:
+            import plistlib
+            for p in agents.glob(f"{prefix}*.plist"):
+                n = p.name
+                if not (n.startswith(prefix) and n.endswith(suffix)):
+                    continue
+                try:
+                    pl = plistlib.loads(p.read_bytes())
+                except (OSError, plistlib.InvalidFileException):
+                    continue  # unreadable = cannot prove ownership
+                if pl.get("Disabled") is not True:
+                    out.add(n[len(prefix):-len(suffix)])
+        except OSError:
+            return set()
+        return out
+
     wants = Path.home() / ".config" / "systemd" / "user" / "timers.target.wants"
     if not wants.is_dir():
         return set()
@@ -1818,10 +1846,28 @@ def _bridge_unit_names() -> set:
     """Cron names that have a bridge unit file, in ANY state (enabled or not).
 
     Distinct from `_bridge_owned_jobs()` (which is enabled-only): a job the
-    migration deliberately left alone still gets a DISABLED unit, so a unit
-    file in any state means the job was *considered* by the migration. Only a
-    job with no unit file at all is a migration gap.
+    migration deliberately left alone still gets a DISABLED unit (or a
+    Disabled=true plist), so a unit file in any state means the job was
+    *considered* by the migration. Only a job with no unit file at all is a
+    migration gap.
+
+    systemd: `~/.config/systemd/user/fleet-bridge-*.timer` files.
+    macOS launchd: `~/Library/LaunchAgents/com.fleet-bridge-*.plist` files.
     """
+    if platform.system() == "Darwin":
+        agents = Path.home() / "Library" / "LaunchAgents"
+        prefix, suffix = "com.fleet-bridge-", ".plist"
+        out = set()
+        try:
+            if agents.is_dir():
+                for p in agents.glob(f"{prefix}*.plist"):
+                    n = p.name
+                    if n.startswith(prefix) and n.endswith(suffix):
+                        out.add(n[len(prefix):-len(suffix)])
+        except OSError:
+            return set()
+        return out
+
     units = Path.home() / ".config" / "systemd" / "user"
     prefix, suffix = "fleet-bridge-", ".timer"
     out = set()
@@ -1854,11 +1900,10 @@ def check_cron_bridge_migration(res) -> None:
     keeps a DISABLED unit, so a unit file in any state means "considered".
     Only a job with NO unit file at all is reported as a gap.
     """
-    # systemd user timers are Linux-only. On macOS (and anywhere without
-    # systemd) the bridge is not the mechanism, so this is not a gap.
-    if platform.system() != "Linux":
+    if platform.system() not in ("Linux", "Darwin"):
         res.add("Cron bridge", "INFO",
-            f"not applicable on {platform.system()} — the fleet cron bridge is systemd-based")
+            f"not applicable on {platform.system()} — the fleet cron bridge "
+            f"is systemd-based (Linux) or launchd-based (macOS)")
         return
     if not JOBS_FILE.exists():
         return
@@ -1887,13 +1932,14 @@ def check_cron_bridge_migration(res) -> None:
         if job.get("enabled"):
             pending.append(name)
 
+    mech = "launchd plist" if platform.system() == "Darwin" else "systemd timer"
     if pending:
         res.add(f"Cron bridge migration ({len(pending)})", "WARN",
             f"{len(pending)} eligible no_agent job(s) still on the Hermes scheduler "
             f"with no bridge unit: {', '.join(sorted(pending)[:5])}"
             + (" …" if len(pending) > 5 else ""),
             "Run the per-host migration: docs/runbooks/cron-bridge-migration.md "
-            "(generate units → enable timers → remove the Hermes entries). "
+            f"(generate units → enable the {mech} → remove the Hermes entries). "
             "Until then these jobs stop firing whenever the gateway is down.")
     else:
         res.add("Cron bridge migration", "PASS",
@@ -1919,6 +1965,39 @@ def check_bridge_unit_killmode(res) -> None:
     This is a FAIL, not a WARN: the fleet update path is broken while any
     enabled unit is in this state, and a WARN would let it regress silently.
     """
+    if platform.system() == "Darwin":
+        # launchd analog of KillMode=process: AbandonProcessGroup=true stops
+        # launchd killing the job's remaining process group when the main
+        # process exits (the UPDATE_REQUEST detached-worker kill, measured
+        # 2026-10-24 on systemd). Owned plists only — a Disabled plist runs
+        # nothing and cannot lose a worker. FAIL, not WARN, for the same
+        # reason as the systemd side: the fleet update path depends on it.
+        agents = Path.home() / "Library" / "LaunchAgents"
+        if not agents.is_dir():
+            return
+        import plistlib
+        missing = []
+        for plist in sorted(agents.glob("com.fleet-bridge-*.plist")):
+            try:
+                pl = plistlib.loads(plist.read_bytes())
+            except (OSError, plistlib.InvalidFileException):
+                missing.append(f"{plist.name} (unreadable)")
+                continue
+            if pl.get("Disabled") is True:
+                continue  # paused-for-a-reason: not owned, runs nothing
+            if pl.get("AbandonProcessGroup") is not True:
+                missing.append(plist.name)
+        if missing:
+            res.add(f"Bridge unit kill mode ({len(missing)})", "FAIL",
+                f"{len(missing)} owned bridge plist(s) lack AbandonProcessGroup=true, "
+                f"so launchd kills any worker the job detached when it exits: "
+                f"{', '.join(missing[:5])}" + (" …" if len(missing) > 5 else ""),
+                "Repair: python3 ~/steadfaste-fleet/ops/scripts/fleet-bus-bridge-generate.py "
+                "--launchd --repair")
+        else:
+            res.add("Bridge unit kill mode", "PASS",
+                "every owned bridge plist sets AbandonProcessGroup=true")
+        return
     if platform.system() != "Linux":
         res.add("Bridge unit kill mode", "INFO",
             f"not applicable on {platform.system()} — the fleet cron bridge is systemd-based")
@@ -1944,7 +2023,7 @@ def check_bridge_unit_killmode(res) -> None:
             f"{len(missing)} enabled bridge unit(s) leave KillMode at the default "
             f"control-group, so a tick's cgroup teardown kills any worker it "
             f"detached: {', '.join(missing[:5])}" + (" …" if len(missing) > 5 else ""),
-            "Repair: python3 ~/steadfaste-fleet/ops/scripts/fleet-bus-bridge-generate.py "
+            "Repair: python3 ~/.steadfaste-fleet/ops/scripts/fleet-bus-bridge-generate.py "
             "--repair && systemctl --user daemon-reload")
     else:
         res.add("Bridge unit kill mode", "PASS",
@@ -2103,12 +2182,14 @@ def check_model_default(res) -> object:
     return res
 
 
-def classify_bridge_ownership(unit_names: set, declared: set, live: set) -> list:
+def classify_bridge_ownership(unit_names: set, declared: set, live: set,
+                              platform_kind: str = "systemd") -> list:
     """The single-owner rule for the fleet cron bridge, in BOTH failure directions.
 
-    A bridged job's owner is its systemd TIMER and its Hermes row is removed
-    deliberately on migration — so `unit + declared + not live` is the CORRECT
-    migrated shape and must stay silent. The two failures are:
+    A bridged job's owner is its systemd TIMER (Linux) or launchd plist
+    (macOS, cycle 10482) and its Hermes row is removed deliberately on
+    migration — so `unit + declared + not live` is the CORRECT migrated shape
+    and must stay silent. The two failures are:
 
     * **ORPHAN TIMER** — a unit whose name is declared nowhere. The bridge
       generator only CREATES units (no prune step), so a retired job keeps
@@ -2130,24 +2211,33 @@ def classify_bridge_ownership(unit_names: set, declared: set, live: set) -> list
       be missing from the manifest (a manifest gap). It is reported as needing a
       human decision, never asserted as a retirement.
 
-    Returns `[{name, detail, fix}]`; an EMPTY list is the healthy world (every
-    name has exactly one owner). Pure — the caller gathers the sets.
+    `platform_kind` selects the fix wording: "systemd" (Linux timers) or
+    "launchd" (macOS plists). Returns `[{name, detail, fix}]`; an EMPTY list
+    is the healthy world (every name has exactly one owner). Pure — the caller
+    gathers the sets.
     """
+    is_launchd = platform_kind == "launchd"
+    owner_name = "launchd plist" if is_launchd else "systemd timer"
     out: list = []
     for name in sorted(set(unit_names)):
         if name not in declared:
             out.append({"name": name,
-                        "detail": "UNDECLARED TIMER: fleet-bridge unit for a name in "
-                                  "neither cron-manifest.yaml nor jobs.json "
+                        "detail": f"UNDECLARED {owner_name.upper()}: fleet-bridge unit for a name "
+                                  "in neither cron-manifest.yaml nor jobs.json "
                                   "(stale timer OR a manifest gap — undetermined)",
-                        "fix": f"decide which: if the job is retired, "
-                               f"systemctl --user disable --now fleet-bridge-{name}.timer "
-                               f"&& rm -f ~/.config/systemd/user/fleet-bridge-{name}.*; "
-                               f"if it is still wanted, add it to ops/install/cron-manifest.yaml"})
+                        "fix": (f"decide which: if the job is retired, "
+                                f"launchctl bootout gui/$UID/com.fleet-bridge-{name} "
+                                f"&& rm -f ~/Library/LaunchAgents/com.fleet-bridge-{name}.plist; "
+                                f"if it is still wanted, add it to ops/install/cron-manifest.yaml")
+                                if is_launchd else
+                                (f"decide which: if the job is retired, "
+                                f"systemctl --user disable --now fleet-bridge-{name}.timer "
+                                f"&& rm -f ~/.config/systemd/user/fleet-bridge-{name}.*; "
+                                f"if it is still wanted, add it to ops/install/cron-manifest.yaml")})
         elif name in live:
             out.append({"name": name,
-                        "detail": "DOUBLE OWNERSHIP: fleet-bridge timer AND a Hermes jobs.json row",
-                        "fix": f"the timer owns it and its ExecStart is self-contained "
+                        "detail": f"DOUBLE OWNERSHIP: {owner_name} AND a Hermes jobs.json row",
+                        "fix": f"the {owner_name} owns it and its runner args are self-contained "
                                f"(--name/--script/--deliver inline) — drop the duplicate Hermes row "
                                f"(`hermes cron remove <id of {name}>`)"})
     return out
@@ -2196,7 +2286,8 @@ def check_cron_bridge_ownership(res) -> object:
                 f"{type(exc).__name__}: {exc}",
                 fix=f"read {JOBS_FILE} and re-run the doctor")
         return res
-    verdicts = classify_bridge_ownership(units, declared, live)
+    platform_kind = "launchd" if platform.system() == "Darwin" else "systemd"
+    verdicts = classify_bridge_ownership(units, declared, live, platform_kind)
     for v in verdicts:
         # Severity follows EVIDENCE, not suspicion. Double ownership is proven
         # harm (two dispatches observed), so it FAILs. An undeclared timer is

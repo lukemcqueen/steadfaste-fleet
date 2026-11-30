@@ -173,6 +173,19 @@ create_cron() {
     return 0
   fi
 
+  # macOS launchd bridge ownership (cycle 10482): launchd loads every plist in
+  # ~/Library/LaunchAgents/ at login, so a plist present WITHOUT a Disabled
+  # key means the bridge owns the job. A Disabled plist (a job paused for a
+  # reason: bible-reading, hermes-update, …) is present but NOT owned, so that
+  # job is still created here — the same filesystem-only convention as the
+  # systemd enable symlink, parsed with stdlib plistlib (no launchctl session).
+  if [[ "$(uname -s)" == "Darwin" ]] && [[ -f "${HOME}/Library/LaunchAgents/com.fleet-bridge-${name}.plist" ]]; then
+    if python3 -c "import plistlib,sys; pl=plistlib.load(open('${HOME}/Library/LaunchAgents/com.fleet-bridge-${name}.plist','rb')); sys.exit(0 if pl.get('Disabled') is not True else 1)" 2>/dev/null; then
+      info "Skipping '${name}' — owned by the fleet cron bridge (launchd plist)"
+      return 0
+    fi
+  fi
+
   # ── Fleet stagger: deterministic per-host minute for LLM-driven crons ──
   # (Luke directive 2026-08-07) — all agents used to fire the same LLM cron
   # at :00 simultaneously, hitting the model as a thundering herd. Give every

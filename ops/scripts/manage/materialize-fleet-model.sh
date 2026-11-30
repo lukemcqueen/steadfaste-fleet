@@ -60,7 +60,11 @@ fi
 CURRENT="$(tr -d '\n' <"$CURRENT_FILE")"
 rm -f "$CURRENT_FILE"
 # Run the Python decision: print a JSON line: {"model":..,"provider":..,"write":bool,"label":bool}
-DECISION="$(CURRENT_MODEL="$CURRENT" PYTHONPATH="$REPO_DIR/ops/scripts" "$PY" - <<'PYEOF'
+# bash 3.2 (macOS fleet hosts): a heredoc inside $( ) breaks parsing, so the
+# python program runs with output redirected to a temp file (heredoc stays
+# OUT of the substitution — shell-portability ban, tests/test_shell_portability.py).
+_dec_tmp="$(mktemp "${TMPDIR:-/tmp}/materialize-decision.XXXXXX")" || exit 4
+CURRENT_MODEL="$CURRENT" PYTHONPATH="$REPO_DIR/ops/scripts" "$PY" - > "$_dec_tmp" <<'PYEOF'
 import json, os, sys
 import fleet_lib.models as m
 target = m.resolve_session_target()
@@ -69,7 +73,8 @@ json.dump({"model": target["model"], "provider": target["provider"],
            "write": bool(write), "label": bool(target["has_label"]),
            "source": target.get("source","")}, sys.stdout)
 PYEOF
-)"
+DECISION="$(cat "$_dec_tmp")"
+rm -f "$_dec_tmp"
 
 MODEL="$(printf '%s' "$DECISION" | sed -n 's/.*"model": *"\([^"]*\)".*/\1/p')"
 PROVIDER="$(printf '%s' "$DECISION" | sed -n 's/.*"provider": *"\([^"]*\)".*/\1/p')"
