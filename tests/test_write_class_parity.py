@@ -339,8 +339,15 @@ def test_the_new_read_only_cases_were_refused_before_the_change(tmp_path):
 
     Without this the corpus could have been green before the change too, and the
     "fix" would be decoration. The pre-change copy is read out of git by sha so
-    the before-claim is replayable by anyone; the mutating siblings are asserted
-    write-class in BOTH trees, i.e. they were never the defect.
+    the before-claim is replayable by anyone.
+
+    Two halves, deliberately: the materialised `before` module proves the OLD
+    code refused these commands; `_CONTRACT` (the module loaded from THIS
+    working-tree file, defined above at the top of this file together with
+    `_REPO` and the `_load(path, name)` helper — both are pre-existing and reused
+    here, not redefined) proves the current code accepts them. The mutating
+    siblings are asserted write-class in BOTH trees, i.e. they were never the
+    defect.
     """
     if shutil.which("git") is None:
         print("SKIP: git is not installed")
@@ -356,6 +363,15 @@ def test_the_new_read_only_cases_were_refused_before_the_change(tmp_path):
         assert False, "the pre-change revision is unavailable; the baseline is unproven"
     pre = tmp_path / "pre-fix-write_class.py"
     pre.write_text(blob.stdout)
+    # Assert the materialised text really IS the pre-change copy, rather than
+    # silently resolving to the fixed file (which would make every case below
+    # vacuously pass): the names this change introduced must be ABSENT from it,
+    # and the read-only pattern it replaced must still be there.
+    for introduced in ("ls-remote", "blame|shortlog", "reflog"):
+        assert introduced not in blob.stdout, (
+            f"the materialised baseline already contains `{introduced}` — it is "
+            "not the pre-change copy, so the before-claim below is vacuous")
+    assert "merge-base|describe)" in blob.stdout, "the baseline is not the old pattern"
     before = _load(pre, "write_class_pre_fix_t")
     for cmd in _NEW_READ_ONLY:
         assert before.is_readonly_command(cmd) is False, (
