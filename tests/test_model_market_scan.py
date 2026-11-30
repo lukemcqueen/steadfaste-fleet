@@ -32,8 +32,10 @@ def load_scan():
 
 
 # Catalog prices are $/TOKEN (the live OpenRouter feed) while the config list
-# stores $/M = round($/token * 1e6, 6). The helpers keep this relationship so the
-# unit gap the scanner must bridge (price_changed / hard-cap) is exercised.
+# stores $/M = round($/token * 1e6, 6). The scanner CONVERTS ONCE at the catalog
+# boundary (price_for) so every value it emits — violations, the state file, the
+# unvetted-candidate figures — is on the list's $/M basis. SYNTH_CATALOG stays in
+# the feed's $/token form on purpose: it is what the live catalog hands us.
 SYNTH_CATALOG = {
     "fakeprov": {"models": {
         "alpha": {"cost": {"input": 0.0000001, "output": 0.0000002}},    # $/M 0.30
@@ -68,9 +70,9 @@ def _list_doc(beta_first=True):
 def test_price_for_resolves_prefix_provider_bare():
     mod = load_scan()
     got = mod.price_for(SYNTH_CATALOG, "openrouter:fakeprov/alpha")
-    assert got == {"in": 0.0000001, "out": 0.0000002}  # catalog $/token
+    assert got == {"in": 0.1, "out": 0.2}  # $/M (catalog $/token x1e6)
     # bare form without a routing prefix
-    assert mod.price_for(SYNTH_CATALOG, "fakeprov/gamma") == {"in": 0.0000004, "out": 0.0000005}
+    assert mod.price_for(SYNTH_CATALOG, "fakeprov/gamma") == {"in": 0.4, "out": 0.5}
     # unknown model -> empty
     assert mod.price_for(SYNTH_CATALOG, "openrouter:missing/nope") == {}
 
@@ -151,7 +153,7 @@ def test_get_catalog_falls_back_to_valid_jev_cache(tmp_path, monkeypatch):
     cat, src = mod.get_catalog()
     assert src == f"cache {cache}"
     # price_for resolves from the validated cache — not silently empty/missing
-    assert mod.price_for(cat, "openrouter:fakeprov/alpha") == {"in": 0.0000001, "out": 0.0000002}
+    assert mod.price_for(cat, "openrouter:fakeprov/alpha") == {"in": 0.1, "out": 0.2}
 
 
 def test_get_catalog_rejects_corrupt_and_misshapen_cache_with_reasons(tmp_path, monkeypatch):
@@ -383,3 +385,109 @@ def test_scan_free_tier_filter_is_opt_in(tmp_path, monkeypatch):
         "no free_tier_policy block -> free junk stays a candidate (opt-in filter)"
     )
     assert "free_tier_junk_dropped" not in st
+
+
+# ── Unit contract: everything the scan EMITS is $/M ─────────────────────────
+# Measured defect (2026-11-30, this host's daily run): per_m() was applied only to
+# price_changed and the hard-cap test, so the violations list, the state file's
+# `prices` block and the unvetted-candidate figures still carried the catalog's raw
+# $/TOKEN numbers while being formatted with a "/M" label. The cron read
+# "head ... ($0.000/M) not below baseline $0.000/M" as "the live price lookup
+# failed" and refused to apply anything. The state file is worse than cosmetic: the
+# cron's apply step copies state prices into config/router-models.json, which is
+# $/M, so a verbatim copy would write 7e-08 for a $0.07/M model.
+
+
+def _run_scan(tmp_path, monkeypatch, doc, catalog=None):
+    mod = load_scan()
+    list_path = tmp_path / "router-models.json"
+    list_path.write_text(json.dumps(doc), encoding="utf-8")
+    state_path = tmp_path / "state.json"
+    monkeypatch.setattr(mod, "default_list", lambda: list_path)
+    monkeypatch.setattr(mod, "get_catalog", lambda: (catalog or SYNTH_CATALOG, "test"))
+    monkeypatch.setattr(mod, "STATE_PATH", str(state_path))
+    rc = mod.main(["--json"])
+    return rc, json.loads(state_path.read_text(encoding="utf-8"))
+
+
+def test_violation_message_reports_usd_per_m(tmp_path, monkeypatch):
+    """The head/baseline violation must quote REAL $/M values.
+
+    Fixture: beta is the baseline ($0.15/M) and alpha ($0.30/M) is the only pool
+    member, so alpha is the head and sits above the baseline -> one violation. The
+    message must carry 0.300 and 0.150 — the numbers the ceilings are computed from
+    — never raw $/token values rounded to "$0.000/M".
+    """
+    doc = _list_doc(beta_first=True)
+    doc["baseline"] = "openrouter:fakeprov/beta"
+    doc["tiers"] = {"medium": {"coding": ["openrouter:fakeprov/alpha"]}}
+    rc, st = _run_scan(tmp_path, monkeypatch, doc)
+
+    assert rc == 3
+    viol = " | ".join(st["violations"])
+    assert "$0.300/M" in viol, f"head price must be quoted in $/M: {viol}"
+    assert "baseline $0.150/M" in viol, f"baseline must be quoted in $/M: {viol}"
+    assert "$0.000/M" not in viol, f"raw $/token leaked into a /M-labelled message: {viol}"
+
+
+def test_hard_cap_message_reports_usd_per_m(tmp_path, monkeypatch):
+    """The hard-cap violation quotes $/M — and exactly ONCE (no double scaling).
+
+    delta is 0.000002 in + 0.000002 out $/token = $4.000/M, over the $3.00/M cap.
+    A second scaling would read $4,000,000/M, so this pins the value, not just the
+    phrase: the message must name $4.000/M against the $3.00/M cap.
+    """
+    cat = {"fakeprov": {"models": {
+        "alpha": {"cost": {"input": 0.0000001, "output": 0.0000002}},
+        "beta":  {"cost": {"input": 0.00000005, "output": 0.0000001}},
+        "gamma": {"cost": {"input": 0.0000004, "output": 0.0000005}},
+        "delta": {"cost": {"input": 0.000002, "output": 0.000002}},   # $4.0/M > $3.0 cap
+    }}}
+    doc = _list_doc(beta_first=True)
+    doc["tiers"]["medium"]["coding"].append("openrouter:fakeprov/delta")
+    rc, st = _run_scan(tmp_path, monkeypatch, doc, cat)
+
+    assert rc == 3
+    cap = [v for v in st["violations"] if "hard cap" in v]
+    assert cap, f"expected the over-cap violation: {st['violations']}"
+    assert "$4.000/M" in cap[0], f"cap violation must quote $/M: {cap[0]}"
+    assert "$3.00/M" in cap[0], f"cap violation must quote the cap: {cap[0]}"
+    assert "$0.000/M" not in cap[0], f"raw $/token leaked: {cap[0]}"
+
+
+def test_state_prices_are_usd_per_m(tmp_path, monkeypatch):
+    """The state file is the cron's apply SOURCE, so its prices must be $/M.
+
+    config/router-models.json (and every ceiling/cap derived from it) is $/M, and
+    the daily cron's STEP 1 copies these values straight in — a raw $/token state
+    file would make every routed model read as free.
+
+    The values asserted below are produced by the module's ONE conversion point:
+    price_for() (which applies per_m() to the catalog's $/token) -> prices_new ->
+    state["prices"]. SYNTH_CATALOG is deliberately in the feed's $/token form, so an
+    unconverted state would read 1e-07/2e-07 here instead of 0.1/0.2. The captured
+    run that shows the same relationship against the LIVE catalog (pre-fix
+    7.5e-08/3e-07 -> post-fix 0.075/0.3, x1e6) is committed at
+    docs/evidence/model-market-scan-units-2026-11-30.txt, claim: "post-fix state
+    prices are exactly the pre-fix $/token values x1e6 (same run, same list)".
+    """
+    rc, st = _run_scan(tmp_path, monkeypatch, _list_doc(beta_first=True))
+
+    assert st["prices"]["openrouter:fakeprov/alpha"] == {"in": 0.1, "out": 0.2}
+    assert st["prices"]["openrouter:fakeprov/beta"] == {"in": 0.05, "out": 0.1}
+    assert st["price_unit"] == "usd_per_million"
+
+
+def test_unvetted_candidate_reports_usd_per_m(tmp_path, monkeypatch):
+    """Unvetted-candidate figures are $/M: zeta (1e-08/1e-08 $/token) is $0.01 in +
+    $0.01 out = $0.02/M blended against a $0.15/M head, so blended/in/out read
+    0.02/0.01/0.01 and the gap to the head is 0.13 — a raw leak prints 2e-08.
+    """
+    rc, st = _run_scan(tmp_path, monkeypatch, _list_doc(beta_first=True))
+
+    cands = [c for cs in st["unvetted_cheaper_candidates"].values() for c in cs]
+    zeta = [c for c in cands if c["model"] == "fakeprov/zeta"]
+    assert zeta, f"zeta must be reported as an unvetted cheaper candidate: {cands}"
+    assert zeta[0]["in"] == 0.01 and zeta[0]["out"] == 0.01, zeta[0]
+    assert zeta[0]["blended"] == 0.02, zeta[0]
+    assert zeta[0]["vs_head_usd"] == 0.13, zeta[0]

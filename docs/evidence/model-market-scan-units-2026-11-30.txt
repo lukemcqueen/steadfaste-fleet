@@ -1,0 +1,29 @@
+Running: bash -c set -o pipefail; bash docs/evidence/model-market-scan-units-2026-11-30.sh | sed "s|$HOME|<HOME>|g"
+rc: 0
+when: 2026-11-30T04:43:56Z
+
+repo        : <HOME>/steadfaste-fleet
+interpreter : <HOME>/.steadfaste-fleet/venv/bin/python
+base sha    : 192206bb   (literal pin)
+work dir    : <HOME>/.hermes/cache/scratch/tmp.e5LUcUGQsS
+  PASS  baseline is the pre-fix copy (post-fix marker 'price_unit' absent)
+  PASS  baseline carries no fix docstring
+
+pre-fix  rc=3   {  "rc": 3,  "signature": "6629cec052ad5211",  "apply_pending": true,  "order_changed": false,  "price_changed": true,  "catalog_source": "live",  "violations": 8,  "unvetted_candi
+post-fix rc=3  {  "rc": 3,  "signature": "5d5d6336aaf946e1",  "apply_pending": true,  "order_changed": false,  "price_changed": true,  "catalog_source": "live",  "violations": 8,  "unvetted_candi
+
+  PASS  pre-fix run fails closed (rc=3)
+  PASS  post-fix run fails closed (rc=3) — rc contract unchanged
+--- facts ---
+{"pre_unit": "ABSENT", "post_unit": "usd_per_million", "pre_head": {"in": 7.5e-08, "out": 3e-07}, "post_head": {"in": 0.075, "out": 0.3}, "factor_ok": true, "pre_violations": ["simple/general head openrouter:openai/gpt-oss-20b ($0.000/M) not below baseline $0.000/M", "simple/general head openrouter:openai/gpt-oss-20b over 0.6x ceiling", "simple/coding head openrouter:openai/gpt-oss-20b ($0.000/M) not below baseline $0.000/M", "simple/coding head openrouter:openai/gpt-oss-20b over 0.6x ceiling", "simple/writing head openrouter:openai/gpt-oss-20b ($0.000/M) not below baseline $0.000/M", "simple/writing head openrouter:openai/gpt-oss-20b over 0.6x ceiling", "simple/research head openrouter:openai/gpt-oss-20b ($0.000/M) not below baseline $0.000/M", "simple/research head openrouter:openai/gpt-oss-20b over 0.6x ceiling"], "post_violations": ["simple/general head openrouter:openai/gpt-oss-20b ($0.375/M) not below baseline $0.350/M", "simple/general head openrouter:openai/gpt-oss-20b over 0.6x ceiling", "simple/coding head openrouter:openai/gpt-oss-20b ($0.375/M) not below baseline $0.350/M", "simple/coding head openrouter:openai/gpt-oss-20b over 0.6x ceiling", "simple/writing head openrouter:openai/gpt-oss-20b ($0.375/M) not below baseline $0.350/M", "simple/writing head openrouter:openai/gpt-oss-20b over 0.6x ceiling", "simple/research head openrouter:openai/gpt-oss-20b ($0.375/M) not below baseline $0.350/M", "simple/research head openrouter:openai/gpt-oss-20b over 0.6x ceiling"], "post_head_per_m": 0.375, "post_base_per_m": 0.35, "post_head_per_m_str": "0.375", "post_base_per_m_str": "0.350", "post_first_candidate": {"model": "google/gemma-4-26b-a4b-it:free", "blended": 0.0, "in": 0.0, "out": 0.0, "vs_head_usd": 0.375}, "post_first_candidate_vs_head_str": "0.375"}
+
+  PASS  pre-fix violation text IS the defect: raw $/token printed as '$0.000/M'
+  PASS  post-fix violation text contains NO '$0.000/M'
+  PASS  post-fix violation quotes the run's OWN $/M values ($0.375/M vs baseline $0.350/M)
+  PASS  post-fix state declares price_unit=usd_per_million
+  PASS  post-fix state prices are exactly the pre-fix $/token values x1e6 (same run, same list)
+  PASS  post-fix candidate gap ($0.375/M) equals the run's OWN head price $0.375/M — derived both sides, no live-catalog literal (a raw leak reads 0.000)
+  PASS  scanner suite green: ============================== 16 passed in 0.20s ==============================
+
+failed claims: 0
+sha256: ae7c8cf6291695f6b7a8f112f61cac3e6a72f0c95d2c498b4e6230347da098ed

@@ -9,6 +9,13 @@ pre-vetted candidate set — that is the "cheaper, same quality" guarantee: no n
 model is ever introduced automatically, only the order of models that were
 already approved for that tier is re-arranged by today's price.
 
+UNITS: the live catalog prices per TOKEN; config/router-models.json (its prices,
+policy ceilings and the hard $/M cap) is per MILLION. This script converts ONCE,
+at the catalog boundary (price_for + the unvetted-candidate scan), so EVERY number
+it writes or prints — invariant violations, the state file, the candidate alert —
+is $/M. The state file is the cron's apply SOURCE, so a $/token leak there would
+write 7e-08 for a $0.07/M model and make the whole routed set read as free.
+
 WHAT THIS SCRIPT DOES (deterministic, stdlib-only, portable to macOS):
   1. Fetch the live OpenRouter catalog (urllib; no curl/GNU flags). Fall back to
      the jev catalog cache if the network is unavailable; exit 3 (could not
@@ -91,9 +98,13 @@ def per_m(price: dict | None) -> dict | None:
     (and the policy hard cap) are per MILLION tokens. A direct dict compare (the
     old price_changed) or a blended-vs-cap test on raw catalog values was thus
     comparing different units by a factor of 1e6 — making price_changed always
-    True (rc could never read 0 or 2) and the hard-cap check never fire. Converting
-    here to the same 6dp the apply round-trips restores both to the list's $/M
-    basis, so an unchanged model compares equal and an over-cap model trips."""
+    True (rc could never read 0 or 2) and the hard-cap check never fire.
+
+    This is the ONLY conversion in the module, applied at the two points where
+    catalog values enter: price_for() (every listed/routed model) and the
+    unvetted-candidate scan. Everything downstream — blended(), the invariant
+    messages, the state file — is therefore already $/M and must NOT be converted
+    again (a second x1e6 would report a $4/M model as $4,000,000/M)."""
 
     if not price:
         return None
@@ -105,21 +116,21 @@ def per_m(price: dict | None) -> dict | None:
 
 
 def list_price_match(token: dict | None, listed: dict | None) -> bool:
-    """True when a catalog $/token price equals the list's $/M in+out on an
-    UNCHANGED model.
+    """True when a catalog price equals the list's price on an UNCHANGED model.
 
-    The committed list carries extra provenance keys per entry (e.g.
-    cache_read) that the scan does not price; comparing whole dicts would make
-    every model read as 'changed' even when its fresh-token price is identical,
-    so price_changed cannot ever return 0/2. Compare only the in/out the scan
-    prices, each on the $/M basis (see per_m)."""
+    Both sides are $/M (price_for converts the catalog's $/token once, at the
+    boundary), so the comparison is unit-aligned. The committed list carries extra
+    provenance keys per entry (e.g. cache_read) that the scan does not price;
+    comparing whole dicts would make every model read as 'changed' even when its
+    fresh-token price is identical, so price_changed could never return 0/2.
+    Compare only the in/out the scan prices.
+    """
 
-    pm = per_m(token)
-    if pm is None or not isinstance(listed, dict):
+    if not isinstance(token, dict) or not isinstance(listed, dict):
         return False
     try:
-        return (pm["in"] == round(float(listed.get("in") or 0), 6)
-                and pm["out"] == round(float(listed.get("out") or 0), 6))
+        return (round(float(token.get("in") or 0), 6) == round(float(listed.get("in") or 0), 6)
+                and round(float(token.get("out") or 0), 6) == round(float(listed.get("out") or 0), 6))
     except (TypeError, ValueError):
         return False
 
@@ -213,11 +224,15 @@ def get_catalog() -> tuple[dict, str]:
 
 
 def price_for(catalog: dict, model: str) -> dict:
-    """Look up {in, out} prices for a model in the catalog.
+    """Look up {in, out} $/M prices for a model in the catalog.
 
     List ids are 'openrouter:<provider>/<model>' (or '<provider>/<model>'): strip
     any 'label:' routing prefix, then split the remainder on the FIRST '/' into
     provider + bare model id, and index the catalog by provider -> models -> id.
+
+    The catalog prices per TOKEN; this converts ONCE (per_m) so every consumer —
+    the invariant messages, the state file the cron applies from, the unvetted
+    alert — is on the same $/M basis as config/router-models.json.
     """
     mid = model
     if ":" in mid:
@@ -229,7 +244,8 @@ def price_for(catalog: dict, model: str) -> dict:
     entry = (prov.get("models") or {}).get(bare)
     if entry and entry.get("cost"):
         c = entry["cost"]
-        return {"in": float(c.get("input", 0) or 0), "out": float(c.get("output", 0) or 0)}
+        return per_m({"in": float(c.get("input", 0) or 0),
+                      "out": float(c.get("output", 0) or 0)}) or {}
     return {}
 
 
@@ -353,7 +369,7 @@ def main(argv=None) -> int:
         for model, price in prices_new.items():
             if model in rejected:
                 continue
-            bm = blended(per_m(price) or {})  # $/M (catalog $/token -> per-M basis)
+            bm = blended(price)  # already $/M (price_for converts at the catalog boundary)
             if bm is None:
                 continue  # unpriceable -> already in missing_models; don't score as $0
             if bm > float(hard_cap):
@@ -389,9 +405,15 @@ def main(argv=None) -> int:
                     c = entry.get("cost")
                     if not c:
                         continue
-                    pb = float(c.get("input", 0) or 0) + float(c.get("output", 0) or 0)
+                    pm = per_m({"in": float(c.get("input", 0) or 0),
+                                "out": float(c.get("output", 0) or 0)})
+                    if pm is None:
+                        continue
+                    pb = blended(pm)  # $/M — the same basis as head_price
+                    if pb is None:
+                        continue
                     # pb >= 0: providers price dynamic-pricing metas as -1/-1
-                    # sentinels (blended -2.0, always negative), which are not a
+                    # sentinels (blended -2e6 $/M, always negative), which are not a
                     # lower REAL price and must never be offered for an A/B that
                     # cannot run. Real catalog prices are non-negative, so >= 0
                     # keeps the sentinels out while a genuinely $0.00/M free model
@@ -411,7 +433,7 @@ def main(argv=None) -> int:
                             if full not in junk_dropped:
                                 junk_dropped.append(full)
                             continue
-                        cheaper.append((pb, full, c.get("input", 0), c.get("output", 0)))
+                        cheaper.append((pb, full, pm["in"], pm["out"]))
             if cheaper:
                 cheaper.sort(key=lambda t: t[0])
                 alerts[f"{tier}/{spec}"] = [
@@ -437,6 +459,7 @@ def main(argv=None) -> int:
     state = {
         "captured": "live daily scan",
         "catalog_source": src,
+        "price_unit": "usd_per_million",
         "list": str(list_path),
         "prices": prices_new,
         "tiers": tiers_new,
