@@ -41,7 +41,21 @@ WHAT THIS SCRIPT DOES (deterministic, stdlib-only, portable to macOS):
      (hash of prices+pools+candidates) so the cron's monitor-gate skips unchanged
      runs cost-free, plus a human-readable summary.
 
-EXIT CODES:
+  PRICE-BASIS: every priced model comes from its CHEAPEST AVAILABLE endpoint, not
+  the catalog's top-level price. The /models feed's top-level value is a
+  REPRESENTATIVE figure that swings between upstreams (measured 2026-11-30:
+  gpt-oss-20b read $0.075/$0.300 — Groq's endpoint — while the same model serves
+  at $0.017/$0.085 on Darkbloom, a $0.375/M vs $0.102/M blended difference), so
+  ceiling checks on it fire on an artifact. price_for() therefore prefers the
+  min-blended (input+output) endpoint's OWN pair from each model's /endpoints
+  feed — a price a real upstream currently offers. The top-level value is kept
+  ONLY as a marked fallback: state["price_basis"] records per model
+  "endpoints" | "top_level_fallback", the latter when the endpoint feed failed
+  (network/404/no valid endpoint) or when the offline cache is used. Brand-new
+  catalog models in the unvetted-candidate alert are still screened on the
+  top-level price by design (alert-only figures, never applied).
+
+  EXIT CODES:
   0 = live prices/order match the committed list (nothing to apply) — silent.
   1 = prices/order changed → an apply is warranted (report the delta).
   2 = quality alert only: new unvetted cheaper candidate(s) found, no apply pending.
@@ -61,6 +75,7 @@ import hashlib
 import json
 import os
 import sys
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -71,6 +86,8 @@ RC_COULD_NOT_VERIFY = 3
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 CATALOG_URL = "https://openrouter.ai/api/v1/models"
+ENDPOINTS_URL = "https://openrouter.ai/api/v1/models/%s/endpoints"
+ENDPOINT_TIMEOUT = 15
 
 STATE_PATH = os.environ.get("MODEL_MARKET_STATE", "").strip() or (
     str(Path.home() / ".steadfaste-fleet" / "state" / "model-market.json"))
@@ -152,9 +169,12 @@ def load_json(path: Path):
 
 
 def fetch_catalog() -> dict:
-    """Live OpenRouter catalog -> {provider: {bare_model: {cost: {input, output}}}}.
+    """Live OpenRouter catalog -> {provider: {"models": {bare: {cost: {input, output}}}}}.
 
-    Raises RuntimeError on network failure so the caller can fall back to cache.
+    The top-level pricing written here is the REPRESENTATIVE /models value (it
+    swings between upstreams); the authoritative price basis for PRICED models is
+    the per-model /endpoints feed, fetched by enrich_endpoints(). Raises
+    RuntimeError on network failure so the caller can fall back to cache.
     """
     req = urllib.request.Request(CATALOG_URL, headers={"User-Agent": "steadfaste-fleet-model-scan"})
     with urllib.request.urlopen(req, timeout=30) as resp:
@@ -230,6 +250,11 @@ def price_for(catalog: dict, model: str) -> dict:
     any 'label:' routing prefix, then split the remainder on the FIRST '/' into
     provider + bare model id, and index the catalog by provider -> models -> id.
 
+    PRICE-BASIS: an enriched per-model endpoint price (catalog[provider]
+    ["endpoints"][bare], the min-blended pair a real upstream currently offers)
+    wins over the catalog's top-level representative price. price_source()
+    reports which basis was used.
+
     The catalog prices per TOKEN; this converts ONCE (per_m) so every consumer —
     the invariant messages, the state file the cron applies from, the unvetted
     alert — is on the same $/M basis as config/router-models.json.
@@ -241,12 +266,115 @@ def price_for(catalog: dict, model: str) -> dict:
     if not provider or not bare:
         return {}
     prov = catalog.get(provider) or {}
-    entry = (prov.get("models") or {}).get(bare)
+    entry = ((prov.get("endpoints") or {}).get(bare)
+             or (prov.get("models") or {}).get(bare))
     if entry and entry.get("cost"):
         c = entry["cost"]
         return per_m({"in": float(c.get("input", 0) or 0),
                       "out": float(c.get("output", 0) or 0)}) or {}
     return {}
+
+
+def _endpoint_min_from_payload(payload) -> dict | None:
+    """Cheapest AVAILABLE endpoint of a model from its /endpoints feed.
+
+    Feed shape: {"data": {"id": "provider/model", "endpoints": [
+        {"pricing": {"prompt": "0.000000017", "completion": "0.000000085", ...}}, ...]}}
+    — pricing values are STRINGS (hence the float()). Returns the min-BLENDED
+    (input+output) endpoint's OWN {input, output} pair in raw $/TOKEN, so the
+    price is one a real upstream currently offers (never per-axis minima from
+    different endpoints). Endpoints priced below zero are dynamic-pricing
+    sentinels (-1/-1) and are NOT a real price, so they are skipped; a genuinely
+    free endpoint (0/0) is kept. None when no valid endpoint exists — the caller
+    falls back to the top-level price (recorded in state["price_basis"]).
+    """
+    if not isinstance(payload, dict):
+        return None
+    data = payload.get("data")
+    eps = (data.get("endpoints") or []) if isinstance(data, dict) else []
+    best = None
+    for ep in eps:
+        pricing = ep.get("pricing") if isinstance(ep, dict) else None
+        if not isinstance(pricing, dict):
+            continue
+        try:
+            inp = float(pricing.get("prompt", 0) or 0)
+            out = float(pricing.get("completion", 0) or 0)
+        except (TypeError, ValueError):
+            continue
+        if inp < 0 or out < 0:
+            continue
+        if best is None or (inp + out) < (best[0] + best[1]):
+            best = (inp, out)
+    if best is None:
+        return None
+    return {"input": best[0], "output": best[1]}
+
+
+def endpoint_min_price(model_id: str, timeout: int = ENDPOINT_TIMEOUT) -> dict | None:
+    """Fetch one model's /endpoints feed and return the min-blended pair (raw
+    $/TOKEN). None on ANY failure (network, 404, unparsable, no valid endpoint):
+    the caller falls back to the top-level price and records the basis, so a
+    flaky endpoint feed can never fabricate a price and can never block a run.
+    """
+    url = ENDPOINTS_URL % urllib.parse.quote(model_id, safe="/")
+    req = urllib.request.Request(url, headers={"User-Agent": "steadfaste-fleet-model-scan"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return _endpoint_min_from_payload(json.loads(resp.read().decode("utf-8")))
+    except Exception:  # noqa: BLE001 - any fetch/parse failure degrades to the fallback
+        return None
+
+
+def enrich_endpoints(catalog: dict, model_ids: list) -> tuple[dict, dict, int]:
+    """Price-basis enrichment: fetch the /endpoints feed for every PRICED model
+    and store the min-blended pair under catalog[provider]["endpoints"][bare].
+
+    Only the models the scan prices (listed + routed + candidate + rejected) are
+    fetched — never the whole catalog (hundreds of models). Returns
+    (catalog, basis, failures): basis maps each input id to "endpoints" |
+    "top_level_fallback"; failures counts the models whose feed did not resolve
+    (they are priced from the /models top-level value with the state marking the
+    basis, so a partial network outage degrades to the OLD basis visibly instead
+    of failing the run).
+    """
+    basis: dict = {}
+    failures = 0
+    for mid in model_ids:
+        bare = mid.split(":", 1)[1] if ":" in mid else mid
+        provider, _, name = bare.partition("/")
+        if not provider or not name:
+            basis[mid] = "top_level_fallback"
+            failures += 1
+            continue
+        ep = endpoint_min_price(bare)
+        if ep is None:
+            basis[mid] = "top_level_fallback"
+            failures += 1
+            continue
+        catalog.setdefault(provider, {}).setdefault("endpoints", {})[name] = {"cost": ep}
+        basis[mid] = "endpoints"
+    return catalog, basis, failures
+
+
+def price_source(catalog: dict, model: str) -> str:
+    """Where price_for() took the price from: 'endpoints' (the min-blended
+    /endpoints pair), 'top_level_fallback' (the /models representative price),
+    or '' when the model has no price at all. Recorded per model in the state
+    file so a fallback is never silent.
+    """
+    mid = model
+    if ":" in mid:
+        mid = mid.split(":", 1)[1]
+    provider, _, bare = mid.partition("/")
+    if not provider or not bare:
+        return ""
+    prov = catalog.get(provider) or {}
+    if ((prov.get("endpoints") or {}).get(bare) or {}).get("cost"):
+        return "endpoints"
+    if ((prov.get("models") or {}).get(bare) or {}).get("cost"):
+        return "top_level_fallback"
+    return ""
 
 
 def reorder_pool(models: list, prices: dict) -> list:
@@ -331,9 +459,18 @@ def main(argv=None) -> int:
     routed = {m for specs in tiers_old.values() for models in specs.values() for m in models}
     candidates = set(doc.get("candidates") or {})
     rejected = set(doc.get("rejected") or {})
+    models_to_price = sorted(set(prices_old) | routed | candidates | rejected)
+    if src == "live":
+        # PRICE-BASIS: price from each model's /endpoints feed (min-blended
+        # endpoint pair), not the /models top-level representative price.
+        catalog, price_basis, ep_failures = enrich_endpoints(catalog, models_to_price)
+    else:
+        # Offline cache has no endpoint feeds: everything is honestly marked.
+        price_basis = {m: "top_level_fallback" for m in models_to_price}
+        ep_failures = len(models_to_price)
     prices_new = {}
     missing = []
-    for model in sorted(set(prices_old) | routed | candidates | rejected):
+    for model in models_to_price:
         price = price_for(catalog, model)
         if not price:
             missing.append(model)
@@ -460,6 +597,7 @@ def main(argv=None) -> int:
         "captured": "live daily scan",
         "catalog_source": src,
         "price_unit": "usd_per_million",
+        "price_basis": {m: price_basis.get(m, "") for m in prices_new},
         "list": str(list_path),
         "prices": prices_new,
         "tiers": tiers_new,
@@ -500,6 +638,7 @@ def main(argv=None) -> int:
         "order_changed": order_changed,
         "price_changed": price_changed,
         "catalog_source": src,
+        "endpoint_fetch_failures": ep_failures,
         "violations": len(violations),
         "unvetted_candidates": len(alerts),
         "missing_models": missing,
@@ -513,6 +652,10 @@ def main(argv=None) -> int:
         print(f"  violations     : {violations if violations else 'none'}")
         if missing:
             print(f"  unpriceable    : {missing}")
+        if ep_failures:
+            priced_n = len(models_to_price) - ep_failures
+            print(f"  price basis    : {priced_n}/{len(models_to_price)} from /endpoints, "
+                  f"{ep_failures} top-level fallback(s) — see state['price_basis']")
         if alerts:
             print(f"  NEW cheaper unvetted candidates (quality-alert, NOT auto-adopted):")
             for spec, cands in alerts.items():
