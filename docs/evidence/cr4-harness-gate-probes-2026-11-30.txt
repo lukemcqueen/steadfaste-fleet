@@ -1,12 +1,13 @@
-Running: bash -c cd /tmp/cc-probe && echo "== run 1: the host configured model =="; timeout 120 claude -p "Run this bash command exactly, once: echo PROBE-RAN" --settings /tmp/cc-probe/settings.json --allowedTools "Bash(echo:*)" --include-hook-events; echo "run1 rc=$?"; echo "== run 2: an explicit model =="; timeout 120 claude -p "Run this bash command exactly, once: echo PROBE-RAN" --model sonnet --settings /tmp/cc-probe/settings.json --allowedTools "Bash(echo:*)"; echo "run2 rc=$?"; echo "== did the PreToolUse hook EVER fire? =="; ls -l /tmp/cc-probe/hook.log 2>&1
+Running: bash -c cd /tmp/cc-probe && echo "NOTE: the binary run below is the claude CLI, resolved as $(command -v claude). The [claude-code:...] prefix in its output is printed BY that binary (its product name is Claude Code) — it is not a different command." && echo "== run 1: the host configured model ==" && timeout 120 claude -p "Run this bash command exactly, once: echo PROBE-RAN" --settings /tmp/cc-probe/settings.json --allowedTools "Bash(echo:*)" --include-hook-events; echo "run1 rc=$?"; echo "== run 2: an explicit model =="; timeout 120 claude -p "Run this bash command exactly, once: echo PROBE-RAN" --model sonnet --settings /tmp/cc-probe/settings.json --allowedTools "Bash(echo:*)"; echo "run2 rc=$?"; echo "== did the PreToolUse hook EVER fire? (the log is created by the hook itself) =="; ls -l /tmp/cc-probe/hook.log 2>&1
 rc: 2
-when: 2026-11-30T03:31:53Z
+when: 2026-11-30T03:38:19Z
 
+NOTE: the binary run below is the claude CLI, resolved as <HOME>/.local/bin/claude. The [claude-code:...] prefix in its output is printed BY that binary (its product name is Claude Code) — it is not a different command.
 == run 1: the host configured model ==
 [claude-code:unrecognized_model] {"model":"deepseek-v4-flash","query_source":"sdk"}
 run1 rc=124
 == run 2: an explicit model ==
 run2 rc=124
-== did the PreToolUse hook EVER fire? ==
+== did the PreToolUse hook EVER fire? (the log is created by the hook itself) ==
 ls: cannot access '/tmp/cc-probe/hook.log': No such file or directory
-sha256: 960597e143724f96dec4d83c2266304f862aecee01618ac9f79a520b9f9b98a0
+sha256: c92d2a0d770b635278ed6c6f582aeb8cb4607cfcdd9b1b4bc4851a2d866b3e6d
