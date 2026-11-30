@@ -95,6 +95,17 @@ def test_the_gate_is_executed_and_correct(tmp_path):
                 "git reflog expire --expire=now --all", "git -C /tmp/fake-repo commit -m x"):
         assert f"blocked: `{cmd}`" in out, (
             f"the verifier does not pin `{cmd}` as write-classified:\n{out}")
+    # The two MEDIUM gaps an independent reviewer filed, now pinned as claims:
+    # a POSITIVE CONTROL that the governance CLI really is consulted (or the
+    # "bootstrap does not call check_repo_lock" absence-claim above is vacuously
+    # true), the refusal TELLING the reader how to lock another repo, and the
+    # bootstrap's shape-scoping being an explicit decision rather than an
+    # accident. Each line is printed by the verifier only when its own check
+    # holds, so asserting it here keeps the assertion from being dropped.
+    for claim in ("positive control: a governed write DOES invoke the governance CLI (the counter moves)",
+                  "an absolute repo_path the gate cannot see is still bootstrapped (existence is the CLI's check, not the gate's)",
+                  "the refusal explains how to open a lock for cross-repository work"):
+        assert f"✅ {claim}" in out, f"the verifier no longer asserts: {claim}\n{out}"
     # The block must name the live lock that does NOT cover this repo — the
     # check exists in the verifier and must keep running.
     assert "the refusal names the locks that do NOT cover this repo" in out, out
