@@ -491,3 +491,149 @@ def test_unvetted_candidate_reports_usd_per_m(tmp_path, monkeypatch):
     assert zeta[0]["in"] == 0.01 and zeta[0]["out"] == 0.01, zeta[0]
     assert zeta[0]["blended"] == 0.02, zeta[0]
     assert zeta[0]["vs_head_usd"] == 0.13, zeta[0]
+
+
+# ── Price basis: every priced model comes from its CHEAPEST AVAILABLE endpoint ─
+# The /models feed's top-level price is a REPRESENTATIVE value that swings between
+# upstreams (measured 2026-11-30: gpt-oss-20b read $0.075/$0.300 = Groq's endpoint
+# while the same model serves at $0.017/$0.085 on Darkbloom — a $0.375/M vs
+# $0.102/M blended difference). Ceiling checks on that number fire on an artifact.
+# The /endpoints feed is the real price: the min-blended (input+output) endpoint's
+# own pair. The top-level value is kept ONLY as a marked fallback
+# (state["price_basis"] == "top_level_fallback") when the endpoint feed fails or
+# when the offline cache is used. The unvetted-candidate scan (live catalog sweep,
+# alert-only figures) still screens on the top-level price by design.
+
+# Live feed shape: {"data": {"id": "provider/model", "endpoints": [
+#   {"pricing": {"prompt": "0.000000017", "completion": "0.000000085", ...}}, ...]}}
+# pricing values are STRINGS; a dynamic-pricing sentinel is -1/-1; free is 0/0.
+ENDPOINTS_FEED = {
+    "data": {
+        "id": "fakeprov/alpha",
+        "endpoints": [
+            {"pricing": {"prompt": "0.000001", "completion": "0.000002"}},        # blended 3e-6
+            {"pricing": {"prompt": "0.000000017", "completion": "0.000000085"}},  # blended 1.02e-7 <- min
+            {"pricing": {"prompt": "0.00000005", "completion": "0.0000001"}},     # blended 1.5e-7
+        ],
+    }
+}
+
+
+def test_endpoint_min_parser_real_feed_shape():
+    mod = load_scan()
+    got = mod._endpoint_min_from_payload(ENDPOINTS_FEED)
+    # the min-BLENDED endpoint's OWN pair (Darkbloom 0.017/0.085), not per-axis minima
+    assert got == {"input": 1.7e-08, "output": 8.5e-08}
+
+
+def test_endpoint_min_parser_skips_dynamic_pricing_sentinels():
+    mod = load_scan()
+    feed = {"data": {"id": "x/y", "endpoints": [
+        {"pricing": {"prompt": -1, "completion": -1}},
+        {"pricing": {"prompt": "0.0000001", "completion": "0.0000002"}},
+    ]}}
+    assert mod._endpoint_min_from_payload(feed) == {"input": 1e-07, "output": 2e-07}
+    # only sentinels -> None: the caller falls back (top-level price) / reports missing
+    only = {"data": {"id": "x/y", "endpoints": [{"pricing": {"prompt": -1, "completion": -1}}]}}
+    assert mod._endpoint_min_from_payload(only) is None
+
+
+def test_endpoint_min_parser_keeps_genuinely_free_endpoint():
+    mod = load_scan()
+    feed = {"data": {"id": "x/y", "endpoints": [{"pricing": {"prompt": "0", "completion": "0"}}]}}
+    assert mod._endpoint_min_from_payload(feed) == {"input": 0.0, "output": 0.0}
+
+
+def test_endpoint_min_parser_malformed_is_none():
+    mod = load_scan()
+    assert mod._endpoint_min_from_payload(None) is None
+    assert mod._endpoint_min_from_payload({"data": {"id": "x/y"}}) is None
+    assert mod._endpoint_min_from_payload(
+        {"data": {"id": "x/y", "endpoints": [{"pricing": {"prompt": "nan", "completion": "x"}}]}}
+    ) is None
+
+
+def test_enrich_endpoints_stores_min_pair_and_basis(monkeypatch):
+    mod = load_scan()
+    cat = {"fakeprov": {"models": {"alpha": {"cost": {"input": 1e-7, "output": 2e-7}}}}}
+    monkeypatch.setattr(mod, "endpoint_min_price",
+                        lambda mid: {"input": 1.7e-08, "output": 8.5e-08})
+    out, basis, fails = mod.enrich_endpoints(cat, ["openrouter:fakeprov/alpha", "openrouter:fakeprov/beta"])
+    assert fails == 0
+    assert basis == {"openrouter:fakeprov/alpha": "endpoints",
+                     "openrouter:fakeprov/beta": "endpoints"}
+    assert out["fakeprov"]["endpoints"]["alpha"]["cost"] == {"input": 1.7e-08, "output": 8.5e-08}
+
+
+def test_enrich_endpoints_failure_falls_back_marked(monkeypatch):
+    mod = load_scan()
+    cat = {"fakeprov": {"models": {"alpha": {"cost": {"input": 1e-7, "output": 2e-7}}}}}
+    monkeypatch.setattr(mod, "endpoint_min_price", lambda mid: None)
+    out, basis, fails = mod.enrich_endpoints(cat, ["openrouter:fakeprov/alpha"])
+    assert fails == 1
+    assert basis == {"openrouter:fakeprov/alpha": "top_level_fallback"}
+    assert "endpoints" not in out["fakeprov"]  # price_for then uses the top-level price
+
+
+def test_price_for_prefers_endpoint_over_top_level():
+    mod = load_scan()
+    cat = {
+        "fakeprov": {
+            "models": {"alpha": {"cost": {"input": 1e-7, "output": 2e-7}}},     # $/M 0.30
+            "endpoints": {"alpha": {"cost": {"input": 1.7e-08, "output": 8.5e-08}}},  # $/M 0.102
+        }
+    }
+    assert mod.price_for(cat, "openrouter:fakeprov/alpha") == {"in": 0.017, "out": 0.085}
+
+
+def test_price_source_reports_basis():
+    mod = load_scan()
+    cat = {
+        "fakeprov": {
+            "models": {"alpha": {"cost": {"input": 1e-7, "output": 2e-7}},
+                       "beta": {"cost": {"input": 5e-8, "output": 1e-7}}},
+            "endpoints": {"alpha": {"cost": {"input": 1.7e-08, "output": 8.5e-08}}},
+        }
+    }
+    assert mod.price_source(cat, "openrouter:fakeprov/alpha") == "endpoints"
+    assert mod.price_source(cat, "openrouter:fakeprov/beta") == "top_level_fallback"
+    assert mod.price_source(cat, "openrouter:missing/nope") == ""
+
+
+def test_state_records_price_basis_live(tmp_path, monkeypatch):
+    """A live-catalog run (src == 'live') enriches priced models from /endpoints and
+    records the per-model basis in the state file; alpha's endpoint price wins over
+    its top-level price and flows into prices AND the price_changed comparison."""
+    mod = load_scan()
+    list_path = tmp_path / "router-models.json"
+    list_path.write_text(json.dumps(_list_doc(beta_first=True)), encoding="utf-8")
+    state_path = tmp_path / "state.json"
+    cat = {
+        "fakeprov": {
+            "models": {"alpha": {"cost": {"input": 1e-7, "output": 2e-7}},
+                       "beta": {"cost": {"input": 5e-8, "output": 1e-7}},
+                       "gamma": {"cost": {"input": 4e-7, "output": 5e-7}}},
+        }
+    }
+    monkeypatch.setattr(mod, "default_list", lambda: list_path)
+    monkeypatch.setattr(mod, "get_catalog", lambda: (cat, "live"))
+    monkeypatch.setattr(mod, "endpoint_min_price",
+                        lambda mid: {"input": 1.7e-08, "output": 8.5e-08}
+                        if mid == "fakeprov/alpha" else None)
+    monkeypatch.setattr(mod, "STATE_PATH", str(state_path))
+
+    rc = mod.main(["--json"])
+    assert rc == 1  # alpha cheaper via its endpoint -> price changed -> apply pending
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    assert state["price_basis"]["openrouter:fakeprov/alpha"] == "endpoints"
+    assert state["price_basis"]["openrouter:fakeprov/beta"] == "top_level_fallback"
+    assert state["prices"]["openrouter:fakeprov/alpha"] == {"in": 0.017, "out": 0.085}
+
+
+def test_state_records_price_basis_cache_fallback(tmp_path, monkeypatch):
+    """A cache-fallback run has no endpoint feeds: every priced model is honestly
+    marked top_level_fallback, and the run still works offline."""
+    rc, st = _run_scan(tmp_path, monkeypatch, _list_doc(beta_first=True))
+    assert rc == 2  # unchanged behavior for the offline path: alert only, no apply pending
+    assert st["price_basis"]["openrouter:fakeprov/alpha"] == "top_level_fallback"
+    assert st["prices"]["openrouter:fakeprov/alpha"] == {"in": 0.1, "out": 0.2}
