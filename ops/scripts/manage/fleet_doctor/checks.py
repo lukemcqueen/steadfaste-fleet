@@ -2182,13 +2182,14 @@ def check_model_default(res) -> object:
     return res
 
 
-def classify_bridge_ownership(unit_names: set, declared: set, live: set,
+def classify_bridge_ownership(unit_names: set, owned_names: set,
+                              declared: set, live: set,
                               platform_kind: str = "systemd") -> list:
     """The single-owner rule for the fleet cron bridge, in BOTH failure directions.
 
     A bridged job's owner is its systemd TIMER (Linux) or launchd plist
     (macOS, cycle 10482) and its Hermes row is removed deliberately on
-    migration — so `unit + declared + not live` is the CORRECT migrated shape
+    migration — so `owned + declared + not live` is the CORRECT migrated shape
     and must stay silent. The two failures are:
 
     * **ORPHAN TIMER** — a unit whose name is declared nowhere. The bridge
@@ -2199,17 +2200,26 @@ def classify_bridge_ownership(unit_names: set, declared: set, live: set,
       from the healthy migrated shape — a migrated job is still declared, a
       retired one had its manifest entry dropped.
 
-    * **DOUBLE OWNERSHIP** — a unit whose name also has a Hermes `jobs.json` row.
-      Two owners means the job runs twice, and the second run collides on shared
-      state (`Errno 17`), which surfaces as a host health flap rather than an
-      obvious double-fire. Verified live (2026-11-16): `agent-daily-bible-reading`'s
-      bridge service started 01:00:08 and ran to 01:01:25 while the Hermes row
-      recorded `dispatched_at 01:00:55` — two independent dispatches, one minute.
+    * **DOUBLE OWNERSHIP** — an OWNED unit whose name also has a Hermes
+      `jobs.json` row. Two owners means the job runs twice, and the second run
+      collides on shared state (`Errno 17`), which surfaces as a host health
+      flap rather than an obvious double-fire. Verified live (2026-11-16):
+      `agent-daily-bible-reading`'s bridge service started 01:00:08 and ran to
+      01:01:25 while the Hermes row recorded `dispatched_at 01:00:55` — two
+      independent dispatches, one minute.
+      The DOUBLE condition tests `owned_names` (ENABLED units), NOT
+      `unit_names` (any state): a job paused for a reason keeps a DISABLED
+      unit/plist AND its Hermes row by design (the runbook's "leave those
+      paused in Hermes") — that is the correct paused shape, not a second
+      owner. Only an ENABLED unit beside a Hermes row is a real double fire
+      (regression 2026-11-30: the launchd migration generated Disabled=true
+      plists for paused jobs per the runbook, and the any-state set flagged
+      them as DOUBLE OWNERSHIP).
 
-    * **UNDECLARED TIMER** — a unit whose name is in neither the manifest nor
-      `jobs.json`. This is NOT proof the job is retired: a wanted job can simply
-      be missing from the manifest (a manifest gap). It is reported as needing a
-      human decision, never asserted as a retirement.
+    * **UNDECLARED TIMER** — a unit (any state) whose name is in neither the
+      manifest nor `jobs.json`. This is NOT proof the job is retired: a wanted
+      job can simply be missing from the manifest (a manifest gap). It is
+      reported as needing a human decision, never asserted as a retirement.
 
     `platform_kind` selects the fix wording: "systemd" (Linux timers) or
     "launchd" (macOS plists). Returns `[{name, detail, fix}]`; an EMPTY list
@@ -2234,7 +2244,7 @@ def classify_bridge_ownership(unit_names: set, declared: set, live: set,
                                 f"systemctl --user disable --now fleet-bridge-{name}.timer "
                                 f"&& rm -f ~/.config/systemd/user/fleet-bridge-{name}.*; "
                                 f"if it is still wanted, add it to ops/install/cron-manifest.yaml")})
-        elif name in live:
+        elif name in owned_names and name in live:
             out.append({"name": name,
                         "detail": f"DOUBLE OWNERSHIP: {owner_name} AND a Hermes jobs.json row",
                         "fix": f"the {owner_name} owns it and its runner args are self-contained "
@@ -2287,7 +2297,8 @@ def check_cron_bridge_ownership(res) -> object:
                 fix=f"read {JOBS_FILE} and re-run the doctor")
         return res
     platform_kind = "launchd" if platform.system() == "Darwin" else "systemd"
-    verdicts = classify_bridge_ownership(units, declared, live, platform_kind)
+    owned = _bridge_owned_jobs()
+    verdicts = classify_bridge_ownership(units, owned, declared, live, platform_kind)
     for v in verdicts:
         # Severity follows EVIDENCE, not suspicion. Double ownership is proven
         # harm (two dispatches observed), so it FAILs. An undeclared timer is

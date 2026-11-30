@@ -40,8 +40,11 @@ import fleet_doctor.checks as C  # noqa: E402 — after sys.path setup
 
 
 def _verdicts(units, declared, live):
+    # Tests treat every unit as owned (the pre-darwin systemd semantics); the
+    # owned-vs-any-state distinction is covered by the launchd tests.
     return C.classify_bridge_ownership(
-        unit_names=set(units), declared=set(declared), live=set(live)
+        unit_names=set(units), owned_names=set(units),
+        declared=set(declared), live=set(live),
     )
 
 

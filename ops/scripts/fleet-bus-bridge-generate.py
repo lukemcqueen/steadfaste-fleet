@@ -71,8 +71,14 @@ Same one-owner rule: a bridged job is REMOVED from Hermes jobs.json and its
 plist is the single owner. Ownership marker (filesystem-only, mirrors the
 systemd enable symlink): launchd loads every plist present in
 ~/Library/LaunchAgents/ at login, so a plist present WITHOUT a `Disabled` key
-means the bridge owns the job; a job paused for a reason carries
-`Disabled=true` (present but NOT owned — still expected in Hermes).
+means the bridge owns the job.
+
+A PAUSED job (enabled=false) gets NO plist at all: it keeps its Hermes row
+and the doctor's migration-gap logic exempts it ("a paused job with no unit
+is simply not running and needs no bridge unit"). A `Disabled` plist would
+only create UNDECLARED-plist noise for host-local crons not in the manifest.
+The `Disabled` key is still honoured defensively by the installers/doctor as
+present-but-not-owned, should a hand-written plist carry it.
 
 `AbandonProcessGroup=true` is the launchd analog of systemd KillMode=process:
 launchd's default kills the remaining process group when the job's main
@@ -737,6 +743,18 @@ def _main_launchd(args, jobs_file: Path, launchd_dir: Path) -> int:
         if not job_is_simple(job):
             skipped += 1
             continue
+        # A PAUSED job (enabled=false) is skipped entirely — no plist at all.
+        # It keeps its Hermes row (paused) and the doctor's migration-gap
+        # logic explicitly exempts it: "a *paused* job with no unit is simply
+        # not running and needs no bridge unit." Writing a Disabled=true plist
+        # here only creates UNDECLARED-plist noise for host-local crons not in
+        # the manifest (measured 2026-11-30 on the launchd migration).
+        if not job.get("enabled", True):
+            print(f"[bridge] launchd skip {name}: paused (enabled=false) — "
+                  f"no plist, stays in Hermes", file=sys.stderr)
+            skipped += 1
+            continue
+
         schedule = job.get("schedule") or {}
         expr = schedule.get("expr") or (schedule.get("display") or "")
         if schedule.get("kind") == "cron":
@@ -749,19 +767,18 @@ def _main_launchd(args, jobs_file: Path, launchd_dir: Path) -> int:
             skipped += 1
             continue
 
-        disabled = not bool(job.get("enabled", True))
         plist_name = f"{_LAUNCHD_PREFIX}{name}.plist"
         plist_path = launchd_dir / plist_name
         if isinstance(sched, tuple) and sched[0] == "interval":
             data_bytes = build_launchd_plist(
                 name=name, script=job.get("script"), deliver=job.get("deliver") or "",
                 interpreter=interpreter, runner=str(runner_path),
-                interval=sched[1], disabled=disabled)
+                interval=sched[1], disabled=False)
         else:
             data_bytes = build_launchd_plist(
                 name=name, script=job.get("script"), deliver=job.get("deliver") or "",
                 interpreter=interpreter, runner=str(runner_path),
-                calendar=sched, disabled=disabled)
+                calendar=sched, disabled=False)
 
         if args.dry_run:
             print(f"== {_LAUNCHD_PREFIX}{name} ==")

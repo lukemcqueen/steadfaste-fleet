@@ -21,6 +21,7 @@ of the functions, derived from `man launchd.plist` semantics:
 Import-safe: the module only runs its CLI under `if __name__ == "__main__"`.
 """
 import importlib.util
+import json
 import plistlib
 from pathlib import Path
 
@@ -183,6 +184,18 @@ def test_bridge_owned_launchd_only_non_disabled_plists(tmp_path):
     assert cm._bridge_owned_launchd(tmp_path) == {"agent-a"}
 
 
+def _doctor_verdicts(units, owned, declared, live):
+    """Call classify_bridge_ownership from fleet_doctor.checks hermetic —
+    no filesystem, no yaml, no launchctl."""
+    import sys
+    sys.path.insert(0, str(REPO / "ops" / "scripts" / "manage"))
+    sys.path.insert(0, str(REPO / "ops" / "scripts"))
+    import fleet_doctor.checks as _c
+    return _c.classify_bridge_ownership(
+        unit_names=set(units), owned_names=set(owned),
+        declared=set(declared), live=set(live), platform_kind="launchd")
+
+
 def test_bridge_owned_launchd_missing_dir_is_empty(tmp_path):
     assert cm._bridge_owned_launchd(tmp_path / "nope") == set()
 
@@ -191,6 +204,48 @@ def test_bridge_owned_launchd_unreadable_plist_not_owned(tmp_path):
     p = tmp_path / "com.fleet-bridge-agent-c.plist"
     p.write_bytes(b"not a plist")
     assert cm._bridge_owned_launchd(tmp_path) == set()
+
+
+def test_generator_skips_paused_jobs(tmp_path, monkeypatch):
+    """A paused (enabled=false) job gets NO plist — it keeps its Hermes row
+    and the migration-gap logic exempts it. Writing Disabled=true plists for
+    paused host-local crons created UNDECLARED-plist noise (measured on the
+    2026-11-30 launchd migration); the generator now skips them entirely."""
+    jobs = {"jobs": [
+        {"name": "agent-paused", "no_agent": True, "script": "x.sh",
+         "enabled": False, "schedule": {"kind": "cron", "expr": "0 3 * * *"}},
+        {"name": "agent-live", "no_agent": True, "script": "y.sh",
+         "enabled": True, "schedule": {"kind": "cron", "expr": "0 4 * * *"}},
+    ]}
+    jf = tmp_path / "jobs.json"
+    jf.write_text(json.dumps(jobs))
+    out = tmp_path / "LaunchAgents"
+    args = type("A", (), {"only": None, "dry_run": False})()
+    rc = gen._main_launchd(args, jf, out)
+    assert rc == 0
+    plists = sorted(p.name for p in out.glob("*.plist"))
+    assert plists == ["com.fleet-bridge-agent-live.plist"], plists
+    # paused job's plist must not exist
+    assert not (out / "com.fleet-bridge-agent-paused.plist").exists()
+
+
+def test_disabled_plist_plus_hermes_row_is_not_double_ownership():
+    """A job paused for a reason keeps a Disabled=true plist AND its Hermes
+    row by design (runbook: 'leave those paused in Hermes'). The DOUBLE
+    condition must test the OWNED (enabled) set, not any-state units —
+    regression found when the launchd migration generated Disabled plists for
+    paused jobs and the any-state set flagged them as double owners."""
+    # owned set empty (plists all Disabled) + live Hermes rows → correct
+    # paused shape, silent.
+    vs2 = _doctor_verdicts(
+        units={"agent-hermes-update"}, owned=set(),
+        declared={"agent-hermes-update"}, live={"agent-hermes-update"})
+    assert vs2 == [], f"paused job must be silent, got {vs2}"
+    # owned (enabled) + live row → DOUBLE OWNERSHIP.
+    vs3 = _doctor_verdicts(
+        units={"agent-ip-submission"}, owned={"agent-ip-submission"},
+        declared={"agent-ip-submission"}, live={"agent-ip-submission"})
+    assert any("DOUBLE OWNERSHIP" in v["detail"] for v in vs3)
 
 
 def test_launchd_plist_roundtrip_ownership_marker(tmp_path):
