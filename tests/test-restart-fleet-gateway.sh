@@ -98,16 +98,20 @@ wiring_checks() { # <file> → echoes FAILs, returns 0 if all pass
     || { echo "missing unit label + restart command args"; fails=$((fails+1)); }
   grep -q 'restart_fleet_gateway) restart_fleet_gateway ;;' "$f" \
     || { echo "missing dispatch arm"; fails=$((fails+1)); }
-  local guard_line install_line fi_line
+  local guard_line install_line fi_line abs_fi
   guard_line="$(grep -n 'if \[\[ "$(uname -s)" == "Darwin" \]\]' "$f" | cut -d: -f1 | head -1)"
   install_line="$(grep -n '"${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist"' "$f" | cut -d: -f1 | head -1)"
-  fi_line=""
+  abs_fi=""
   if [ -n "$guard_line" ]; then
     fi_line="$(sed -n "${guard_line},\$p" "$f" | grep -n '^fi$' | head -1 | cut -d: -f1)"
+    [ -n "$fi_line" ] && abs_fi=$((guard_line + fi_line - 1))
   fi
-  if [ -n "$guard_line" ] && [ -n "$install_line" ] && [ -n "$fi_line" ]; then
-    if [ "$install_line" -le "$guard_line" ]; then
-      echo "LaunchAgents install NOT inside the Darwin guard (order)"; fails=$((fails+1)); fi
+  if [ -n "$guard_line" ] && [ -n "$install_line" ] && [ -n "$abs_fi" ]; then
+    # The install must sit AFTER the guard line and BEFORE that guard's
+    # closing fi — an install moved below the fi is NOT guarded.
+    if [ "$install_line" -le "$guard_line" ] || [ "$install_line" -ge "$abs_fi" ]; then
+      echo "LaunchAgents install NOT inside the Darwin guard (order)"; fails=$((fails+1))
+    fi
   else
     echo "cannot locate guard/install/fi lines for the order check"; fails=$((fails+1)); fi
   [ "$fails" -eq 0 ]
@@ -123,6 +127,21 @@ sed '/if \[\[ "$(uname -s)" == "Darwin" \]\]/,/^fi$/d' "$UPDATE_SH" > "$STRIPPED
 if ! wiring_checks "$STRIPPED"; then
   ok "RED control: wiring checks fail when the Darwin block is removed"
 else bad "RED control: wiring checks still pass on a stripped copy (test is vacuous)"; fi
+
+# ── RED control: install placed AFTER the guard's closing fi must FAIL ───────
+AFTER_FI="$SIM/after-fi.sh"
+cat > "$AFTER_FI" <<'FIXTURE'
+if [[ "$(uname -s)" == "Darwin" ]] && [[ -f "${FLEET_DEPLOY_HOME}/gateway.yaml" ]]; then
+  register "docs/templates/com.hermes.fleet-gateway.plist" "${FLEET_DEPLOY_HOME}/templates/com.hermes.fleet-gateway.plist"
+fi
+register "docs/templates/com.hermes.fleet-gateway.plist" \
+         "${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist" \
+         "fleet-gateway" "restart_fleet_gateway"
+restart_fleet_gateway) restart_fleet_gateway ;;
+FIXTURE
+if ! wiring_checks "$AFTER_FI"; then
+  ok "RED control: wiring checks fail when the install sits after the guard's fi"
+else bad "RED control: install-after-fi passed the wiring checks (containment not enforced)"; fi
 
 echo ""
 echo "━━━ restart-fleet-gateway test: ${PASS} pass, ${FAIL} fail ━━━"
