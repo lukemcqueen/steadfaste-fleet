@@ -26,7 +26,12 @@ cat ~/.steadfaste-fleet/agent.env                         # NOTE: one identity f
 ~/.steadfaste-fleet/scripts/loop-gov.py session_identity '{}'   # which source resolved THIS caller
 git status --short                                        # uncommitted work may not be yours
 git worktree list
+git fetch -q origin && git log origin/main --oneline -5 -- <files-you-were-asked-to-edit>  # did a peer already land this work?
 ```
+
+Check the work's EXISTENCE before writing anything (pitfall 13): the lock inventory
+plus a `git fetch` + `git log origin/main -- <target files>` is the cheapest
+non-duplication guard in a shared repo.
 
 **`check_repo_lock(repo_path)` answers "is this repo covered by SOMEONE's lock" — read it
 before deciding you are blocked.** A `covered: true` whose lock names a PEER's session id
@@ -176,6 +181,19 @@ git diff --cached --name-only                                     # only YOUR fi
    `git merge --ff-only`, which is safe when the sets are disjoint and leaves their
  working tree untouched.
 
+ **Check whether the work already EXISTS before writing a single line — the fetch costs
+ seconds, the duplicate costs a full edit→commit→deploy→push cycle.** The cheapest
+ non-duplication guard in a shared repo is: `git fetch -q origin` then
+ `git log origin/main --oneline -5 -- <files-you-were-asked-to-edit>` (a peer's commit
+ touching the same files means the change may already be landed — diff against
+ `origin/main` before writing anything), plus `check_lock`/the lock inventory for a
+ PEER session holding a live lock on the SAME repo. A prompt describing work is not
+ proof the work is not already done: a peer may have pushed byte-identical commits
+ minutes earlier. The push rejection comes too late — the waste (edits, commit,
+ deploy, rebase, re-verify) is spent before it fires. When the user warns mid-task
+ that a peer "might be working on some of this too", STOP and run that check; do not
+ continue editing on the assumption the work is still yours to do.
+
  **Operator-directed exception.** When the operator explicitly says to stash and land a
  peer's work, do it with a safety net and PROVE the round-trip — never on your own
  initiative. Backup first, then stash only their paths:
@@ -282,6 +300,16 @@ git diff --cached --name-only                                     # only YOUR fi
    that a session taking no lock of its own still commits under yours, so give each session its own
    git worktree: separate `repo_path` ⇒ separate locks ⇒ the path match is unambiguous. Do that before
    filing another scope bug.
+
+   **A close refused on a live peer's untagged commit: WAIT for the peer's own push, then retry —
+   never override, never fix their files.** The review sweeps the peer's unpushed commit into your
+   range because TWO live locks at commit time made the hook stamp no trailer (it writes one only
+   when exactly one lock matches the repo) — fail-closed in-scope for every session. Check the peer
+   is actually alive (`heartbeat_at` in its lock file, its PENDING cycle); a live mid-close peer
+   pushes its own work, which empties the range (`git fetch -q && git rev-list --count
+   origin/main..HEAD` → 0), and a zero-blob/read-only cycle then closes trivially on retry. Poll for
+   the push with a bounded fetch loop; `feedback_override` on the peer's findings or editing their
+   files to clear the range are both forbidden exits.
 
 11. **The INDEX carries no provenance — a bare `git commit` sweeps whatever is staged, and a
     pathspec commit structurally cannot.** The index is ONE shared mutable structure whose entries

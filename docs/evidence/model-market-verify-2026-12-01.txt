@@ -1,0 +1,20 @@
+Running: bash /home/moses/.hermes/cache/scratch/verify-model-market-2026-12-01.sh
+rc: 0
+when: 2026-12-01T00:41:34Z
+
+doctor rc: 1  (0=clean, 1=warnings only, 2=failures)
+  ✅ Repo sync
+  ✅ Deploy sync
+  ✅ Checksum: loop-gov-mcp.sh
+  ✅ Checksum: loop-gov-mcp.py
+  ✅ Checksum: router-models.json
+  ⚠️  Overall: WARNING  (529 pass · 16 warn · 0 fail · 9 info)  · 6 undisposed
+---
+apply commits (origin/main):
+4ad7ead6f Merge remote-tracking branch 'origin/main'
+2498a3b41 chore(model-market): answer ADV-8689-2/-3 in the refresh note
+4451ce384 docs(evidence): model-market apply 2026-12-01 selftest proof
+2647702b2 chore(model-market): apply 2026-12-01 scan (sig 8dcc15fba586db2a)
+af1519ea7 auto: block 64 suspect IPs [pipeline]
+3469f55b9 auto: block 34 suspect IPs [pipeline]
+sha256: c521d0e2ca7997d23caa28a1dff016f9e12d9c78dd0317f25816d2a898dc6cdd
