@@ -1,0 +1,45 @@
+opencode session-identity measurement — 2026-12-01 (cycle 10649, opencode-fleet-wiring)
+
+Question: does opencode forward a session id to stdio MCP children?
+Answer: NO (measured). opencode 1.15.10 exports only OPENCODE_PID /
+OPENCODE_PROCESS_ROLE / OPENCODE_RUN_ID; there is no OPENCODE_SESSION_ID in
+the MCP child environment. The resolver therefore answers per-repo, shared.
+
+How it was measured (env-clean, so my own pi-session vars could not leak in):
+
+  env -i HOME=/Users/luke PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin \
+    AGENT_NAME=titus OPENROUTER_API_KEY=<from ~/steadfaste-fleet/.env> \
+    opencode run -m openrouter/qwen/qwen3-coder-30b-a3b-instruct \
+    "Call review_session_identity ... then envprobe_session_env_names ..."
+
+A throwaway stdio MCP probe (mcp 2.x, same handler signatures as
+loop-gov-mcp.py) dumped its OWN child env at startup and on each tool call:
+
+  STARTUP keys=AGENT_NAME,OPENCODE,OPENCODE_PID,OPENCODE_PROCESS_ROLE,OPENCODE_RUN_ID
+           RUN_ID=30be1fe2-824a-46 PID=96587 HAS_SESSION_ID=no
+
+  envprobe_session_env_names ->
+    AGENT_NAME
+    OPENCODE
+    OPENCODE_PID
+    OPENCODE_PROCESS_ROLE
+    OPENCODE_RUN_ID
+    OPENCODE_RUN_ID_VALUE=30be1fe2-824a-46
+
+  review_session_identity ->
+    {"identity_source":"per-repo","shared_identity":true,
+     "session_id":"sess_9b6045c9d974","effective_session_id":"sess_9b6045c9d974",
+     "lock_session_id":null,"ownership":"unknown","lock_state_unknown":true,
+     "shared_identity":true,"repo_slug":"steadfaste-fleet"}
+
+Interpretation:
+- OPENCODE_RUN_ID is unique per `opencode run` (a UUID) but per-PROCESS, not
+  per-chat: one TUI process would share one id across every chat, which is the
+  "new session picks up an existing lock" bug. Deliberately NOT added to
+  loop-gov-mcp.py's _ENV_SESSION_ID_SOURCES.
+- Unique opencode sessions need the Pi-shaped adapter (a plugin/lifecycle hook
+  setting FLEET_SESSION_KEY from the harness's own session id). Declared in the
+  harness registry entry (status documented, session identity as owed item).
+
+Re-run: repeat the env -i probe above (the probe server was throwaway in /tmp;
+the measurement is reproducible with any stdio MCP server that dumps its env).

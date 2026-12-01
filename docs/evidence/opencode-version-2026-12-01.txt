@@ -1,0 +1,6 @@
+Running: /Users/luke/.opencode/bin/opencode --version
+rc: 0
+when: 2026-12-01T06:02:51Z
+
+1.15.10
+sha256: 8a7f73dd548f89190ab1774b5516f9172c5d1982e265cafc2e2da3f878ddcdb7

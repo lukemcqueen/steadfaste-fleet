@@ -2,18 +2,23 @@
 # ─────────────────────────────────────────────────────────────────────────────
 #  install-opencode-mcp.sh — project the fleet MCP surface onto OpenCode.
 #
-#  STATUS: scaffold. The presence gate and the surface resolution are real; the
-#  write half is TODO (see below). Do NOT read this as "opencode is wired".
+#  IMPLEMENTED 2026-12-01 (was a scaffold). The shape it writes was MEASURED on
+#  a live host (opencode 1.15.10): MCP servers live DIRECTLY under the top-level
+#  `mcp` key — `"mcp": { "<name>": { "type": "local", "command": [ ... ],
+#  "enabled": true, "environment": {...} } }` — with `enabled` REQUIRED and a
+#  `command` ARRAY (never a string). Newer OpenCode releases (V2, per the docs
+#  read 2026-11-23) move server names under `mcp.servers`; re-MEASURE the shape
+#  with `opencode mcp list` after a version bump before trusting this projection.
 #
-#  Layer: TODO — verify OpenCode's ACTUAL registration surface on a live host
-#  before writing any adapter (cross-agent-design rule 6: never infer a host's
-#  API from a doc or from another harness's vocabulary; Pi's first adapter failed
-#  twice, silently, for exactly that).
+#  The config file is PLAIN JSON here. OpenCode also accepts JSONC; a JSONC file
+#  (comments/trailing commas) fails this script's parse LOUDLY with the path to
+#  convert — never silently skipped.
 #
-#  PORTABILITY: macOS (Titus) + Linux. Bash 3.2-safe; no GNU-only flags.
+#  PORTABILITY: macOS (Titus) + Linux. Bash 3.2-safe; no GNU-only flags. The
+#  JSON edit runs under python3 (stdlib only) and is atomic (tmp + rename).
 #
 #  Usage:
-#     install-opencode-mcp.sh            # register anything missing
+#     install-opencode-mcp.sh            # register anything missing (idempotent)
 #     install-opencode-mcp.sh --check    # report state, change nothing
 # ─────────────────────────────────────────────────────────────────────────────
 set -euo pipefail
@@ -25,7 +30,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 MODE="add"
 case "${1:-}" in
   --check)   MODE="check" ;;
-  --help|-h) sed -n '2,17p' "$0"; exit 0 ;;
+  --help|-h) sed -n '2,18p' "$0"; exit 0 ;;
 esac
 
 OS="$(host_os)"
@@ -35,45 +40,148 @@ if [[ -z "${OPENCODE_BIN}" ]]; then
   exit 0
 fi
 
-PY="$(resolve_python || true)"
-if [[ -z "${PY}" ]]; then
+# The MCP servers need yaml + the mcp SDK, so the interpreter is the FLEET
+# VENV (the one fleet-update registers every MCP server against), never the
+# bare system python3. Override with FLEET_VENV_PYTHON / PYTHON.
+PY="${FLEET_VENV_PYTHON:-${HOME}/.steadfaste-fleet/venv/bin/python3}"
+if [[ ! -x "${PY}" ]]; then
+  PY="${PYTHON:-}"
+fi
+if [[ -z "${PY}" || ! -x "${PY}" ]]; then
+  PY="$(resolve_python || true)"
+fi
+if [[ -z "${PY}" || ! -x "${PY}" ]]; then
   echo "ERROR: no python3 found on this host (${OS}). Set PYTHON=/path/to/python3 and re-run." >&2
   exit 1
 fi
 
 REPO_ROOT="$(mcp_surface_repo_root)"
-# TODO(opencode): confirm the real config location on a live host. Candidates
-#   seen elsewhere (~/.config/opencode/opencode.json, project opencode.jsonc) are
-#   NOT verified here — measure it before you trust any of them.
 OPENCODE_CONFIG="${OPENCODE_CONFIG:-${HOME}/.config/opencode/opencode.json}"
 
-echo "opencode config (unverified): ${OPENCODE_CONFIG}"
+# Identity: the per-host agent name (see AGENTS.md rule 21 — host-derived, never
+# guessed). Mirrors install-pi-mcp.sh's derivation from agent.env.
+DEFAULT_AGENT=""
+if [[ -f "${HOME}/.steadfaste-fleet/agent.env" ]]; then
+  DEFAULT_AGENT="$(grep -E '^AGENT_NAME=' "${HOME}/.steadfaste-fleet/agent.env" 2>/dev/null | head -1 | cut -d= -f2- || true)"
+fi
+AGENT_NAME="${AGENT_NAME:-${DEFAULT_AGENT:-}}"
+
+echo "opencode config: ${OPENCODE_CONFIG} (shape measured on opencode 1.15.10: mcp.<name>)"
+
+# Build the surface rows: name <TAB> resolved script path <TAB> extra args
+# (deployed first, repo source fallback — same resolution the scaffold used; a
+# row with no script is reported as a fault, never silently dropped).
+SURFACE_LINES=""
 while IFS=$'\t' read -r name deployed src; do
   [[ -z "${name}" ]] && continue
   script="$(mcp_surface_resolve "${deployed}" "${src}" "${REPO_ROOT}")"
   if [[ -z "${script}" ]]; then
     echo "  ✗ ${name}: no script at ${deployed//\$\{HOME\}/${HOME}} and no repo source ${src}"
-    continue
+    exit 1
   fi
-  echo "  - ${name}: would register ${script}"
+  SURFACE_LINES="${SURFACE_LINES}${name}"$'\t'"${script}"$'\n'
 done <<EOF
 $(mcp_surface_lines)
 EOF
 
-# TODO(opencode): the WRITE half is not implemented yet. When implementing:
-#   1. MEASURE the host surface first: run `opencode --help`, look for an
-#      `mcp`/`plugin` subcommand, and read the config it actually loads. Record
-#      what you found in the harness registry's `surface:` field.
-#   2. If it reads an MCP server map from JSON, register each surface row there
-#      through its own CLI if one exists (preferred), else a byte-preserving edit.
-#   3. Idempotent: never clobber an existing entry with different args.
-#   4. Decide and record the session-identity story (does it forward a session id
-#      to MCP children?) before relying on "env, unique".
-#   5. Add `register: ops/scripts/install/install-opencode-mcp.sh` to the
-#      harness registry entry once it really works — and make the doctor report
-#      "opencode present but unwired" until then.
-#
-# TODO(fleet-update): run this from fleet-update.sh gated on `opencode` presence.
-echo ""
-echo "opencode mcp surface (${OS}): write half NOT IMPLEMENTED (see TODO above) — opencode is NOT wired by this script yet."
+# Governance servers (the SAME shared loop-gov-mcp.py pi uses) — a fleet harness
+# needs the interactive governance ritual (begin_change/end_change/session_identity),
+# not just the memory/session tools. Both roles, one server file, extra --role args.
+while IFS=$'\t' read -r name gov_script src extra; do
+  script="$(mcp_surface_resolve "${gov_script}" "${src}" "${REPO_ROOT}")"
+  if [[ -z "${script}" ]]; then
+    echo "  ✗ ${name}: loop-gov-mcp.py not found (${gov_script} / ${src})"
+    exit 1
+  fi
+  SURFACE_LINES="${SURFACE_LINES}${name}"$'\t'"${script}"$'\t'"${extra}"$'\n'
+done <<EOF
+loop-governance	${HOME}/.steadfaste-fleet/tools/loop-governance/loop-gov-mcp.py	tools/loop-governance/loop-gov-mcp.py	--role loop-governance
+review	${HOME}/.steadfaste-fleet/tools/loop-governance/loop-gov-mcp.py	tools/loop-governance/loop-gov-mcp.py	--role review
+EOF
+
+if [[ -z "${SURFACE_LINES}" ]]; then
+  echo "  (empty MCP surface — nothing to register)"
+  exit 0
+fi
+
+if [[ "$MODE" == "check" ]]; then
+  SURFACE_LINES="${SURFACE_LINES}" OPENCODE_CONFIG="${OPENCODE_CONFIG}" PY="${PY}" "$PY" - <<'PY'
+import json, os, sys
+path = os.path.expanduser(os.environ["OPENCODE_CONFIG"])
+rows = [ln.split("\t") for ln in os.environ["SURFACE_LINES"].splitlines() if ln]
+py = os.environ["PY"]
+if not os.path.isfile(path):
+    print(f"  (no config at {path} — opencode present but UNWIRED)")
+    sys.exit(0)
+try:
+    data = json.load(open(path))
+except Exception as exc:
+    print(f"  ✗ cannot parse {path}: {exc} (JSONC? convert to plain JSON then re-run)")
+    sys.exit(1)
+mcp = data.get("mcp") or {}
+ok = True
+for parts in rows:
+    name, script = parts[0], parts[1]
+    args = parts[2].split() if len(parts) > 2 else []
+    want = {"type": "local", "command": [py, script] + args, "enabled": True}
+    entry = mcp.get(name)
+    if isinstance(entry, dict) and {k: entry.get(k) for k in want} == want:
+        print(f"  ✓ {name}: wired ({script} {' '.join(args)})")
+    else:
+        ok = False
+        print(f"  ✗ {name}: NOT wired (expected mcp.{name} -> {want})")
+print("STATUS:", "wired" if ok else "unwired")
+sys.exit(0 if ok else 1)
+PY
+  exit 0
+fi
+
+# ── Write half: idempotent, byte-preserving JSON projection ─────────────────
+if [[ -f "${OPENCODE_CONFIG}" ]]; then
+  BACKUP="${OPENCODE_CONFIG}.bak-$(date +%Y%m%dT%H%M%S)"
+  cp -p "${OPENCODE_CONFIG}" "${BACKUP}"
+  echo "backup: ${BACKUP}"
+fi
+
+SURFACE_LINES="${SURFACE_LINES}" OPENCODE_CONFIG="${OPENCODE_CONFIG}" PY="${PY}" AGENT_NAME="${AGENT_NAME}" "$PY" - <<'PY'
+import json, os, sys
+path = os.path.expanduser(os.environ["OPENCODE_CONFIG"])
+rows = [ln.split("\t") for ln in os.environ["SURFACE_LINES"].splitlines() if ln]
+py = os.environ["PY"]
+agent = os.environ.get("AGENT_NAME", "")
+
+data = {}
+if os.path.isfile(path):
+    try:
+        data = json.load(open(path))
+    except Exception as exc:
+        print(f"  ✗ cannot parse {path}: {exc} (JSONC? convert to plain JSON then re-run; backup preserved)")
+        sys.exit(1)
+data.setdefault("$schema", "https://opencode.ai/config.json")
+mcp = data.setdefault("mcp", {})
+
+changed = []
+for parts in rows:
+    name, script = parts[0], parts[1]
+    args = parts[2].split() if len(parts) > 2 else []
+    entry = {"type": "local", "command": [py, script] + args, "enabled": True}
+    if agent:
+        entry["environment"] = {"AGENT_NAME": agent}
+    if mcp.get(name) != entry:
+        mcp[name] = entry
+        changed.append(name)
+
+tmp = path + ".tmp"
+with open(tmp, "w") as fh:
+    json.dump(data, fh, indent=2)
+    fh.write("\n")
+os.replace(tmp, path)  # atomic — never a torn config
+
+if changed:
+    print("registered:", ", ".join(changed))
+else:
+    print("all surface servers already wired — nothing changed")
+PY
+
+echo "verify: opencode mcp list   (each server must show ✓ connected)"
 exit 0

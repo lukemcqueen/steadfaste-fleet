@@ -17,6 +17,8 @@ since the lock-ownership hardening: a session cannot CLAIM the shared id).
 | Codex | `CODEX_SESSION_ID` | **NO by default** — shell commands only; rmcp-client forwards only a fixed set | operator must pin it via `[mcp_servers..env]` (or an upstream change) |
 | Any CLI via gateway | `FLEET_SESSION_KEY={session_id}` | yes | gateway `command` backend pins it per chat |
 
+| OpenCode | (none) — exports only `OPENCODE_PID` / `OPENCODE_PROCESS_ROLE` / `OPENCODE_RUN_ID` to stdio MCP children; **no `OPENCODE_SESSION_ID`** (PR #9289's var covers tool subprocesses/bash only; issue #15117 asking for MCP-children session context was closed unimplemented) | **NO** — measured 2026-12-01 with an env-clean child probe on opencode 1.15.10; `session_identity` answers `per-repo, shared` | plugin/lifecycle hook setting `FLEET_SESSION_KEY` (the Pi shape). `OPENCODE_RUN_ID` is deliberately NOT a resolver source: per-process, not per-chat — the TUI would share one id across chats, recreating the shared-lock bug |
+
 ### Verify on the host, never assume
 
 A variable's presence on the host is NOT proof it reaches the MCP child.
