@@ -1,0 +1,52 @@
+opencode version-aware onboarding for other fleet agents — 2026-12-01 (cycle 10714)
+
+WHY
+Other fleet agents (Linux hosts are the majority) install opencode fresh, which
+gets v2.x — CONFIG-INCOMPATIBLE with the v1.15.10 shape this host's committed
+wiring uses (and that install-opencode-mcp.sh used to write). The installer is
+now version-aware so any host with any current opencode can be wired.
+
+v2.4.1 MEASUREMENTS (scratch XDG dirs only — the real ~/.config/opencode and
+the shared data dir were never touched)
+- config path ~/.config/opencode/opencode.json (= $XDG_CONFIG_HOME/opencode/opencode.json);
+- MCP shape `mcp.servers.<name> = {type: local, command: [...]}` — NO `enabled`
+  key (a hand-written entry WITH enabled:true was rejected: "No MCP servers
+  configured"); `environment` IS accepted (AGENT_NAME attribution works);
+- native CLI: `opencode mcp add <name> --global -- <cmd...>` — flags BEFORE the
+  `--` (after it they become command args — measured);
+- credential: env OPENROUTER_API_KEY works (a run answered "OK", exit 0);
+- model: the fleet baseline is NOT in v2's catalog — an explicit
+  `provider.openrouter.models.<bare>` block is REQUIRED ("Model unavailable"
+  without it); with it, v2 runs;
+- session identity: IDENTICAL to v1 — env-clean probe shows NO OPENCODE_SESSION_ID
+  in the MCP child env, resolver answers per-repo shared. The FLEET_SESSION_KEY
+  adapter is owed on every version (no version closes it natively).
+
+INSTALLER CHANGES (install-opencode-mcp.sh)
+- version detection: `opencode --version` -> major 1 vs 2 (v2 prints
+  "opencode v2.4.1" — the leading non-digit text is stripped; the first draft
+  parsed it as major 1, caught by the v2 simulation);
+- v1 path: unchanged mcp.<name> projection (enabled: true, environment);
+- v2 path: mcp.servers.<name> entries (no enabled) + provider.openrouter.models
+  block for the fleet session model (resolved via fleet_lib.models — same
+  plumbing as the gateway) + the `model` key when absent; best-effort model
+  resolution (warns, never fails the MCP wiring);
+- mkdir -p the config dir (fresh hosts may lack it);
+- --check reports per-shape status.
+
+VERIFICATION
+- v2 simulation (scratch): installer detected major 2, registered
+  fleet-context/loop-governance/review; --check STATUS wired (exit 0);
+  `opencode mcp list` (v2, scratch XDG) showed the servers connected; a v2 run
+  with the env key answered "OK" (exit 0).
+- v1 regression: installer --check on the REAL config -> STATUS wired (exit 0).
+- tests: tests/test_shell_portability.py + test_fleet_harness.py +
+  test_provider_policy.py + test_harness_verify_wiring.py -> 39 passed;
+  generate-harnesses.py --check clean; bash -n clean.
+- registry.yaml surface/why updated with the measured v2 facts; README/INDEX
+  regenerated.
+
+STILL OWED (unchanged, named)
+- FLEET_SESSION_KEY adapter for unique sessions (both versions).
+- Launcher deploy-map register line + doctor row (orchestrator-only; register
+  line sent via bus correlation opencode-fleet-register).

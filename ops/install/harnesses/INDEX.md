@@ -12,7 +12,7 @@ Declared harnesses: **10**
 | `hermes` | `mcp` | shipped | `hermes mcp add` |
 | `pi` | `mcp` | shipped | `MCP (fleet-context) + pi.on("tool_call" write gate | "turn_end" | "before_agent_start" | "session_before_compact")` |
 | `codex` | `mcp` | documented | `~/.codex/config.toml [mcp_servers]` |
-| `opencode` | `mcp` | documented | `~/.config/opencode/opencode.json top-level "mcp": {"<name>": {"type": "local", "command": [ … ], "enabled": true}} — MEASURED on opencode 1.15.10; the V2 mcp.servers wrapper is REJECTED by 1.15.10 (schema error), so re-measure after a version bump` |
+| `opencode` | `mcp` | documented | `~/.config/opencode/opencode.json — VERSION-DEPENDENT (installer detects the major): v1 (1.15.10) top-level "mcp": {"<name>": {"type": "local", "command": [ … ], "enabled": true}}; v2 (2.4.1) "mcp": {"servers": {"<name>": {"type": "local", "command": [ … ]}}} (no enabled) + provider.openrouter.models for the fleet model. Both measured 2026-12-01.` |
 | `steadfaste-tui` | `none` | blocked | `unknown` |
 | `copilot` | `mcp` | planned | `~/.copilot/mcp-config.json [mcpServers] (or `copilot mcp add`)` |
 | `cursor` | `mcp` | planned | `~/.cursor/mcp.json [mcpServers] (project: .cursor/mcp.json)` |
