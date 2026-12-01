@@ -366,6 +366,7 @@ delivering) / ZERO (cannot verify core claims — investigate, do not deliver).
   A2 --gate`; A4 for plugins/, hooks/, mcp-servers/, ops/scripts/manage/,
   fleet_doctor/, enforcer, tests. Critical/high → block. No --no-verify.
 - **The enforcer ALSO demands the `adversarial-verifier` SKILL loaded in-session — running the tool alone does not count.** A commit or push naming plugins/, tests/, ops/scripts/, skills/ or hooks/ is refused with `ADVERSARIAL VERIFICATION REQUIRED` until `skill_view(name='adversarial-verifier')` lands in this session (credit is content-hashed, so a deploy that rewrote the skill clears it). Load it together with the always-skills whenever the change touches those paths, or the first push attempt is a wasted round trip.
+- **The same content-hash credit gates FILE WRITES after a deploy, not just commits — a fleet-update that rewrote an always-skill (verify-and-ship itself, say) makes the next `patch` call refuse with `session skills not fully loaded` until that skill is reloaded in-session.** The block names no specific skill, so reload the always-loaded set (or the one the deploy just rewrote) and retry; do not read the refusal as a tool failure or route around it.
 - Pin before/after comparisons to an immutable revision and NAME both shas in
   the artifact; assert
   the baseline reproduces the defect or the comparison proves nothing.
@@ -448,6 +449,15 @@ delivering) / ZERO (cannot verify core claims — investigate, do not deliver).
   run it red-and-green, and re-review citing that committed test as the proof.
   A reviewer will accept 'asserted by test X, runnable with pytest' where it
   will never accept 'verified: offsets were compared'.
+- **A finding that MISREADS the code is settled with evidence, not blind
+  compliance.** Reviewers file HIGHs on misreadings (a regex 'cannot match' a
+  form it in fact matches, a check 'does not compare' a value it compares).
+  Before changing correct code to satisfy one: run the exact probe on the real
+  input, put the actual output in the re-review material, and commit a
+  discriminating assertion that pins the disputed semantics (extract the real
+  line and assert its token count) so the claim is re-runnable by any reader.
+  Blindly 'fixing' to appease a misread degrades correct code and costs a
+  round; the committed assertion ends the loop on the evidence.
 - **A committed test alone is re-filed as unverified-claim unless a CAPTURED RUN ARTIFACT rides in the same range — and the ACCUSED file must itself change to point at the evidence.** Verdicts stay keyed to the blob's un-changed bytes forever, so adding a test elsewhere (or claiming it in the commit message) never clears the accused file: edit that file to reference the test, and commit `docs/evidence/<topic>-<date>.txt` carrying the exact command, output and exit code. For a script that iterates the whole environment (`env | sed` mirrors, prompt samplers), its hermetic test must CLEANSE its own test-scoped vars up front or the reviewer files an ambient-leak finding.
 - **A DOC that NAMES its evidence files is still unverified-claim — the per-blob window cannot ENUMERATE the range, so INLINE the raw output rather than citing paths.** A review window that could not list the transcript a README named filed the inventory line as a contradiction, and re-filed the SAME finding after the inventory was corrected — because the blob still *depended* on files the window could not see. Naming a sibling is also how a doc asserts something its reader cannot check. Put the exact command output in the blob itself (the transcript, the score table, the exit codes) so every number is verifiable from the file being read; keep the transcript files as the re-runnable backing, never as the only place the evidence lives. Corollary: a `rereview_change` that returns CLEAN does **not** clear a per-blob finding unless the ACCUSED blob's bytes changed — a verdict is keyed to  the blob's content, so edit the named file; changing a different one leaves the verdict standing.
 - **A claim YOU added to a doc without executing it is yours to REMOVE, not to re-prove.** The close
@@ -533,7 +543,19 @@ workflow change → AGENTS.md/SOUL.md.
   pull rewrites the SHAs and invalidates it, while a merge preserves them — reconcile by merge
   (`git pull --no-rebase`) when a peer's unpushed commits are in the tree so their SHAs survive, then
   re-close for a fresh receipt before pushing. `git stash pop` is a working-tree WRITE like any other
-  and needs its own begin_change before it. **Decide the change's FULL file list BEFORE
+  and needs its own begin_change before it. **A merge whose post-merge hook runs the
+  auto-deploy can leave `.git/MERGE_HEAD` stale when the deploy outlives the terminal
+  timeout** — the merge commit IS written (git log shows it), but git was killed before
+  clearing the merge state, and the next `git commit --only` refuses with "cannot do a
+  partial commit during a merge". The remedy is `git merge --quit` (clears MERGE_HEAD /
+  MERGE_MSG, touches neither HEAD nor the tree) — never `git reset`, which would move
+  HEAD off the commit the merge already made. **Stashing repo-side skill edits across a
+  push creates a deploy-backup FAIL on the next push:** with the repo copy stashed, the
+  deployed file looks "manually edited" relative to the older committed source, the
+  deploy backs it up to `state/deploy-backups/` instead of syncing, and the push gate
+  reports "doctor reports 1 failure" even though a manual doctor run read 0 FAIL — the
+  fix is to pop the stash (restoring the repo-side versions) and re-run dogfood, not to
+  chase the doctor's count. **Decide the change's FULL file list BEFORE
   the close:** a file you edit after the cycle closed belongs to no closed range, so its
   commit is refused at push (the receipt is written at close, keyed to the tip) until a
   LATER cycle closes over it — fold it in, or plan it as its own cycle.

@@ -90,6 +90,14 @@ The non-negotiable rules of doing the work. Route (`task-orient`) → execute
     it off — an unmerged index entry blocks EVERY commit including a
     pathspec `--only` commit, so it must be resolved before your own change
     lands regardless of whose file it looks like.
+    **Unpushed local commits authored by your own agent are the same class —
+    ship them, do not offer them.** Reconciling them with upstream,
+    regenerating stale derived files the reconcile exposes, deploying, and
+    pushing is the DEFAULT for owned work, not a proposal awaiting a nod:
+    ending a report with "say the word and I'll push" asks permission for an
+    obvious fix and leaves the fleet running without your change while the
+    operator has to prompt you to ship it. Report what shipped and what
+    remains, never what you could do.
 12. **Never ask permission for obvious fixes** — fix first, report after.
     Once a SET of work is authorised, pick the order by what unblocks most,
     say it in one clause, start — don't hand the sequencing back.

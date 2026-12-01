@@ -147,6 +147,18 @@ evidence selects a wrong model with full confidence:
    row whose `model` differs from the model the turns actually used. Trust the
    log over the banner AND over the config: the config states the intent, the
    log states what ran.
+   **A 404 reading `All providers have been ignored` means the ACCOUNT's own
+   allowed/ignored-provider settings filtered every endpoint before any provider
+   was contacted — host config is not involved.** It can be INTERMITTENT (a
+   surviving endpoint flaps, so the same model serves a direct one-shot and 404s
+   in the gateway minutes later): classify by COUNTING over a window
+   (`journalctl --user -u hermes-gateway --since <time> | grep -c 'All providers
+   have been ignored'`), and never clear a model on a single successful probe.
+   When the gateway unit carries no API-key env (`systemctl --user cat
+   hermes-gateway | grep Environment`), CLI and gateway share the same config, so
+   the difference is request-time endpoint availability, not a second key —
+   compare credentials by FINGERPRINT only, never print a key.
+   Detail: `references/model-upstream-servability.md`.
 6. **A model that IS live, priced and correctly written can still be UNservable
    — check the UPSTREAMS, not just the id.**
    `curl -s https://openrouter.ai/api/v1/models/<author>/<slug>/endpoints` and
@@ -242,7 +254,10 @@ evidence selects a wrong model with full confidence:
   cron re-prices from the live catalog, re-orders each pool cheapest-first
   WITHIN the pre-vetted set (it never introduces a new model = quality
   preserved), flags new unvetted cheaper candidates as A/B alerts (`rc=2`,
-  never auto-adopted), and on a price/order change (`rc=1 apply_pending`) does
+  never auto-adopted; `:free` SKUs route PAST the account's provider filter — a free
+  candidate can serve on the key where its paid sibling 404s, so probe flagged free
+  candidates before dismissing them on provider grounds, `references/model-upstream-servability.md`),
+  and on a price/order change (`rc=1 apply_pending`) does
   a governed apply that re-points the session/reviewer default only if the
   vetted head changed. So a manual re-price is the exception; let the scan
   drive it and verify with `router-pools.py --selftest`. The three surfaces, in

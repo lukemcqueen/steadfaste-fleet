@@ -576,3 +576,16 @@ Add boundary cases to the same table while the harness exists — the inputs the
 never drive (a field present but its companion absent, a path that no longer resolves) — because
 executing the changed path is the only thing a static scan cannot do for you, and it is where
 the second and third faces of one defect surface.
+
+**When the independent reviewer re-judges your change round after round, treat each FINDINGS
+verdict as a MATERIAL problem, not just a code problem.** The reviewer reads only what you
+assemble, so: (a) put the FULL committed diff in the material — untracked files are invisible
+to `git diff`, so `git add -N` (intent-to-add) them first, or the round comes back "not shown";
+(b) scope the diff to the committed range (`git diff origin/main HEAD`), because `git diff
+origin/main` compares against the working tree and renders a REMOTE that moved mid-cycle as
+reverse deletions — the reviewer files that as scope drift / fabrication and the round is
+wasted; (c) when a finding is a misreading, answer with the command output that disproves it
+AND the requested regression control anyway — the reviewer re-reads the next material, never
+your chat, and a bare "wrong" note without a committed test keeps the verdict FINDINGS;
+(d) fix → commit → re-review with a note that states what changed and carries the evidence,
+never the same note twice (the re-review refuses an unchanged note).

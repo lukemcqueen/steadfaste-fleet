@@ -180,6 +180,16 @@ Always `git reset -q` before re-adding if an earlier attempt partially staged: a
 entry from a refused/stale attempt makes the new `commit --only` pick up paths you did
 not intend to include.
 
+**A CLEAN merge needs no temp-index at all — it lands its own commit and then runs the
+post-merge auto-deploy as part of the SAME command.** The ort merge writes the commit and the
+hook starts `fleet-update.sh` inside git's process, so a terminal timeout mid-deploy kills git
+BEFORE it clears `.git/MERGE_HEAD`: the merge commit is in the log, yet the next
+`git commit --only` fails with the same "cannot do a partial commit during a merge". Verify
+HEAD moved (`git log -1`), then clear with `git merge --quit` (removes MERGE_HEAD/MERGE_MSG,
+changes nothing else) — never `git reset`, which would drop the commit. Expect to re-run the
+deploy yourself afterwards (`fleet-dogfood.sh --force`), and give the merge command a long
+timeout or run it backgrounded so the hook is not cut off mid-flight.
+
 ## Restoring a file you swapped in: `git checkout --` restores the INDEX
 
 To reproduce a failure against an older revision you may copy that revision over a working
@@ -379,6 +389,22 @@ recreates the old state.
   needs no entry). The warning does not block the commit, so an unaddressed one ships a tool
   that exists on no other host while every test stays green.
 
+## Harness registry edits: regenerate the READMEs, then deploy
+
+`ops/install/harnesses/registry.yaml` is the single SOURCE of truth for the harness catalog;
+`ops/install/harnesses/INDEX.md` and each `ops/install/harnesses/<name>/README.md` are
+GENERATED from it by `generate-harnesses.py` (same dir). Editing the registry without
+re-running the generator ships stale READMEs, and hand-editing a generated README is silently
+overwritten on the next generation:
+
+- After any `registry.yaml` edit, run
+  `~/.steadfaste-fleet/venv/bin/python3 ops/install/harnesses/generate-harnesses.py`
+  (prints "N file(s) written, M current") and commit the regenerated files in the SAME
+  change as the registry edit.
+- The registry itself is deploy-mapped (→ `~/.steadfaste-fleet/harnesses/registry.yaml`),
+  so a registry change needs a `fleet-update.sh` deploy before the push, like any registered
+  file — the doctor's harness-completeness check compares repo vs deployed.
+
 ## Register at the RIGHT SCOPE — universal vs orchestrator-only
 
 `register()` deploys to every host; `register_orch()` deploys only to orchestrator
@@ -532,6 +558,14 @@ can trip doc-friendliness heuristics; coordinate rather than cleaning.
 committed (by you or a peer) or never have existed; building on the brief instead of the
 tree costs a commit, a deploy, and a push race that ends in a drop.
 
+**The deploy copies the WORKING TREE, so a peer's uncommitted edit rides into the
+deployed tree and then trips the push gate.** `fleet-update.sh` copies from the repo
+working tree, not from HEAD — an in-flight peer edit to a registered file gets deployed
+as-is, the deployed copy then differs from the COMMITTED source, and the doctor's
+`Deploy sync` / `Checksum:` FAIL blocks the push even though your own change is clean.
+Stash peer in-flight files BY NAME across the whole deploy→doctor→push window and pop
+immediately after the push lands; verify the pop restored the diff (`git diff --stat`).
+
 **Before doing work another orchestrator plausibly owns, look for their landing FIRST.**
 `git log --all -S "<symbol the change introduces>"` and `git branch -r --contains <sha>`
 answer "has a peer already pushed this?" without touching anything. When a push is
@@ -579,6 +613,13 @@ them") on nearly every push. Stash just that path by name, rebase, pop.
   again and retry the push — once it shows `A..B  main -> main` it has
   landed even if a later command in the same chain printed an earlier
   failure line. Verify with `git log --oneline -1 origin/main`.
+- **When YOU hold unpushed local commits, a non-fast-forward rejection is answered
+  by a second MERGE, not `pull --rebase`** (the rebase advice above is for the
+  pipeline-auto-commit race with a clean local side). Fetch, merge origin/main again
+  — your commits keep their SHAs and the per-tip review receipts for content already
+  reviewed stay valid — then re-run the generator for any derived files the new
+  commits touched (`generate-harnesses.py --check` names them), re-deploy,
+  re-close the cycle so a fresh receipt covers the new tip, and push.
 - **A rebase CONFLICT on a pipeline auto-reconcile commit is usually resolved
   by `git rebase --skip`, not by hand-merging.** When your `pull --rebase`
   stops with "Could not apply <sha>... auto: reconcile ...", the committing
