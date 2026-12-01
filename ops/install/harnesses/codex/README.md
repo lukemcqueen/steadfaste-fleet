@@ -2,58 +2,89 @@
 
 # codex — fleet context integration
 
-**Layer:** `mcp`  ·  **Status:** `documented`  ·  **Surface:** `~/.codex/config.toml [mcp_servers]`
+**Layer:** `mcp`  ·  **Status:** `shipped`  ·  **Surface:** `codex mcp add / codex mcp list --json (user scope, ~/.codex/config.toml; honours $CODEX_HOME)`
 
 This harness reads MCP servers from its own configuration, so its TOOL surface needs **no shim** — registration is a config entry. (MCP has no lifecycle, so a harness may still ship a small trigger artifact; see *Shipped artifact*.)
 
 ## Why this layer
 
-MCP-native. MEASURED on this host 2026-12-01 (codex-cli 0.172.0 at
-/opt/homebrew/bin/codex): `codex mcp add <name> -- <cmd>...` is the native
-registration CLI (writes [mcp_servers.<name>] into ~/.codex/config.toml
-byte-preserving, non-interactive, rc=0, no auth needed; `--env KEY=val`
-valid for stdio servers), `codex mcp list/get` are the read-backs, and
-`codex exec -m/--model <id>` is the headless surface. The fleet surface
-(fleet-context + loop-governance + review) and the fleet model provider
-are projected by install-codex-mcp.sh — never a raw config edit.
+SCOPE OF `status: shipped` — the MCP surface only. It was verified on a host
+with codex-cli 0.169.0 (see the LIVE VERIFIED block and `probe:` below).
+The skills capability's in-session `/skills` discovery is NOT verified and
+stays explicitly provisional/OWED pending a Codex account session; read the
+`skills:` capability below before claiming end-to-end skill support.
 
-MODEL (measured): codex >= 0.16x dropped `wire_api = "chat"` for custom
-providers (0.172.0: "`wire_api = \"chat\"` is no longer supported… set
-wire_api = \"responses\"") and selects a custom provider with the
-TOP-LEVEL `model_provider = "openrouter"` key — without it the request
-goes to api.openai.com (measured); with it, `model` is the BARE OpenRouter
-slug (a provider-prefixed id is rejected by OpenRouter with 400 "not a
-valid model ID", measured). `supports_websockets = false` avoids the
-wss:// responses reconnect loop (measured). The installer prepends
-`model_provider`/`model` (top-level keys must precede every [table]
-header) and appends the [model_providers.openrouter] block; the codex-fleet
-entrypoint re-resolves SESSION_MODEL at run time.
+Codex CLI is MCP-native. The fleet installer uses Codex's own `codex mcp
+add` / `mcp list --json` / `mcp get --json` commands; it registers the
+shared context surface plus the two role-separated governance servers,
+never writes config.toml itself, and refuses to overwrite a registration
+whose command, arguments, or AGENT_NAME do not match. Codex's documented
+skill discovery reads the deployed `~/.agents/skills` tree. Session
+identity remains a known limitation: Codex sets CODEX_SESSION_ID but does
+not forward it to MCP children by default, and `codex mcp add --env` stores
+static values, not a runtime pass-through. The resolver therefore stays
+fail-closed at per-repo/shared until a safe live-tested adapter exists.
+Fallback behavior is covered by tests/test_harness_session_id_env.py::test_no_env_falls_back_to_the_per_repo_file; the adapter does not statically pin CODEX_SESSION_ID (tests/test_codex_integration.py::test_codex_installer_adds_missing_servers_and_is_idempotent).
+Codex JSON compatibility is exercised by tests/test_codex_integration.py::test_codex_cli_json_compatibility_in_isolated_home when Codex is installed; absent CLI is explicitly skipped. The registered AGENT_NAME value is validated before it reaches Codex's `--env KEY=VALUE` argument, pinned against the fleet's own rule by tests/test_codex_integration.py::test_codex_agent_name_rule_matches_fleet_validator and tests/test_codex_integration.py::test_codex_installer_rejects_unsafe_agent_name.
 
-SESSION IDENTITY (measured 2026-12-01, env-clean probe): codex does NOT
-forward CODEX_SESSION_ID to stdio MCP children (shell commands only, per
-cross-agent-design references/harness-session-identity.md) — the resolver
-answers per-repo, shared (probe: identity_source=per-repo,
-shared_identity=true), the same fail-closed state as opencode. A
-unique-id adapter (a lifecycle hook setting FLEET_SESSION_KEY) is OWED.
+HOST-CONDITIONAL COMPATIBILITY CHECK (known, deliberate limit): the check
+against Codex's ACTUAL argument parser and JSON shape can only run where
+the CLI exists — a test cannot exercise an absent binary. Three checks
+therefore cover it, and the second is the one that runs unattended:
+(1) tests/test_codex_integration.py::test_codex_cli_json_compatibility_in_isolated_home
+    (real CLI, isolated CODEX_HOME; skips when absent)
+(2) `fleet harness verify codex` — the required validation path. It runs
+    `install-codex-mcp.sh --verify` and reports NOT WIRED when Codex cannot
+    execute, so a syntax or shape drift on a Codex host fails the doctor
+    rather than passing silently.
+(3) tests/test_codex_integration.py::test_registered_transports_answer_mcp_calls
+    needs NO Codex: it spawns every registered transport with an MCP stdio
+    client and asserts each answers initialize + tools/list, and that
+    loop-governance answers config_show.
+On a host with no Codex at all, nothing is verified and the adapter is a
+documented no-op (exit 0, "not a fault"); absence is surfaced by the
+`presence:` declaration above and by `fleet harness verify codex`.
 
-MCP APPROVAL GATE (measured): codex gates every MCP tool call behind an
-approval prompt — an exec-mode mem_profile call failed with "MCP tool
-call requires approval, but approval policy is never" even though the
-call reached the server. install-codex-mcp.sh declares the fleet servers
-`auto_approve = true` (CODEX_MCP_AUTO_APPROVE=0 keeps the gate) because
-they are trusted fleet infrastructure — the same servers pi/claude/opencode
-call ungated.
+OWED (named, not silently dropped): no CI runner in this fleet has the
+Codex CLI installed, so check (1) runs only on a Codex-equipped host. Its
+execution record here is committed in `probe:` (the pytest run shows 23
+passed / 0 skipped, i.e. the real-CLI test RAN). Making it a CI gate
+requires provisioning Codex in CI — a separate infrastructure decision, not
+something this entry can assert. Until then, `fleet harness verify codex`
+is the unattended check on any host that has the tool.
+
+LIVE VERIFIED 2026-12-01 on esther (codex-cli 0.169.0, user-local install,
+no Codex account auth — this validates the MCP surface, not LLM execution):
+`bash ops/scripts/install/install-codex-mcp.sh` registered 6/6 surfaces
+(fleet-context, agent-bus, tasks, executor, loop-governance, review);
+a re-run reported 0 added / 6 already, and `--verify` reported
+0 added / 6 already / 0 missing / 0 failed. Each registered transport was
+spawned by a real MCP stdio client: initialize + tools/list succeeded for
+6/6, and live tool calls returned real data (mem_context, session_identity,
+task_board, inbox_list_agents). `fleet harness verify codex` — the required
+validation path — reports PASS on this host (context: registered, skills +
+governance adapters present) and FAILs loudly when Codex cannot execute, so
+the wiring is checked where the fleet already checks harnesses, not only in
+this entry's own steps. Record: loop-governance cycle 15370
+(`register-codex-mcp-real-home`), reviewed by cycle 15371. This is the host
+evidence that promoted the entry from `documented`. Re-run the `verify:`
+steps below to reproduce.
 
 ## Install
 
 ```bash
-# USER SCOPE — one registration for the whole host (recommended):
-bash ~/steadfaste-fleet/ops/scripts/install/install-codex-mcp.sh
-# (deploys + RUNS from fleet-update.sh gated on `codex` presence; idempotent;
-#  --check reports wired/unwired and exits 0/1)
-# MODEL: bash ~/steadfaste-fleet/ops/scripts/codex-fleet — the entrypoint
-# (injects the fleet OpenRouter key from .env when unset, resolves the fleet
-#  session model via fleet_lib.models, passes --model <bare slug>).
+# Register fleet-context and governance MCP servers through Codex itself:
+bash ~/.steadfaste-fleet/scripts/install-codex-mcp.sh
+# Check without changes; fail if any expected surface is absent/mismatched:
+bash ~/.steadfaste-fleet/scripts/install-codex-mcp.sh --verify
+# Codex skills are published to ~/.agents/skills by fleet-update.sh.
+# Exit contract: --check is informational about MISSING surfaces (exit 0)
+# but FAILS (exit 1) on an incompatible existing registration in every mode.
+# With no Codex CLI installed all modes exit 0 saying "nothing to wire,
+# nothing verified (not a fault)" — an exit 0 there is NOT a verification.
+# Absence is surfaced by `fleet harness verify codex` and by `presence:`.
+# Pinned by tests/test_codex_integration.py::test_codex_check_exits_nonzero_on_incompatible_registration
+# and ::test_codex_presence_gate_is_a_noop_not_a_failure.
 ```
 
 ## Run
@@ -71,11 +102,11 @@ bash ~/steadfaste-fleet/ops/scripts/codex-fleet || { echo "codex-fleet exited no
 
 ## Verify (do not report a wiring you have not exercised)
 
-1. codex mcp list shows fleet-context, loop-governance and review — enabled (measured 2026-12-01).
-2. bash ops/scripts/install/install-codex-mcp.sh --check exits 0 on a wired host, 1 on an unwired one (measured).
-3. The fleet-context MCP server answers mem_profile with the peer card (direct stdio handshake, measured 2026-12-01: KOSCAP-owner card).
-4. bash ops/scripts/codex-fleet exec --skip-git-repo-check --ephemeral --sandbox read-only "Reply with exactly: OK" prints OK and exits 0 (measured 2026-12-01, docs/evidence/codex-integration-2026-12-01.txt).
-5. session_identity in a codex MCP child answers per-repo, shared — CODEX_SESSION_ID is NOT forwarded (measured; a unique-id adapter is OWED).
+1. codex mcp list --json includes fleet-context, loop-governance and review. [RAN 2026-12-01: 6/6 present, all enabled, transport stdio]
+2. codex mcp get fleet-context --json reports the fleet Python and deployed server path. [RAN 2026-12-01: command ~/.steadfaste-fleet/venv/bin/python3, args the deployed fleet-context-mcp.py]
+3. Call mem_context on the registered fleet-context transport — the peer card comes back. [RAN 2026-12-01 via MCP stdio client: returned card/facts/recent_messages/session]
+4. Call session_identity on the registered review transport; until a session-key adapter is tested, it must report per-repo, shared (not env, unique). [RAN 2026-12-01: identity_source=per-repo, shared_identity=true — matches the documented fail-closed expectation]
+5. OWED (needs a Codex account session, not yet run): Codex /skills lists the deployed ~/.agents/skills and a fleet skill can be explicitly invoked. The deployed tree itself is verified: ~/.agents/skills is a symlink to the deployed skills dir (78 entries).
 
 ## Session identity
 

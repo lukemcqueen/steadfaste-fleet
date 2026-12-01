@@ -1,302 +1,240 @@
 #!/usr/bin/env bash
-# ─────────────────────────────────────────────────────────────────────────────
-#  install-codex-mcp.sh — project the fleet MCP surface onto OpenAI Codex.
+# Project the shared fleet MCP surfaces onto OpenAI Codex using its own CLI.
+# User-scoped registrations live in CODEX_HOME/config.toml (default ~/.codex);
+# this adapter delegates all config writes to `codex mcp add` (which honours
+# CODEX_HOME from the environment), so isolation holds transitively.
+# Registration uses the documented `codex mcp add NAME --env KEY=VALUE -- COMMAND` form.
+# This adapter never edits Codex config directly and never replaces an existing
+# server registration. An incompatible existing registration is a visible error;
+# the adapter validates command, args, and AGENT_NAME only (extra env entries on
+# a matching registration are tolerated — per design, not validated).
 #
-#  Layer (from ops/install/harnesses/registry.yaml, `codex`): mcp-native —
-#  registration is a config entry in ~/.codex/config.toml. The MCP servers are
-#  registered through codex's OWN CLI (`codex mcp add`, measured codex-cli
-#  0.172.0: writes [mcp_servers.<name>] into config.toml byte-preserving,
-#  non-interactive, rc=0, no auth needed) — never a raw edit of a
-#  security-sensitive file (the same rule install-claude-governance.sh applies
-#  to Claude's config). The fleet model provider + default model have no native
-#  CLI, so they are appended as TOML by this script (text-anchored, idempotent,
-#  byte-preserving — only ever APPENDS at end of file).
+# Modes:
+#   (no flag) — register missing surfaces; exit 1 on failures, 0 otherwise
+#   --check   — read-only: report missing surfaces, exit 0 (informational).
+#               An INCOMPATIBLE existing registration is a FAILURE in every mode,
+#               including this one: exit 1, entry left untouched.
+#   --verify  — fail if any surface is missing; exit 1 on missing or failures
 #
-#  SURFACE (same as every other adapter — one definition, mcp-surface.inc.sh):
-#    fleet-context (+ orchestrator extras on moses/esther) via mcp_surface_lines()
-#    loop-governance, review — the shared loop-gov-mcp.py with --role args
-#    (mirrors the hardcoded governance block in install-opencode-mcp.sh)
+# PRESENCE GATE (all modes): when the Codex CLI is not installed, the adapter
+# prints "nothing to wire, nothing verified (not a fault)" and exits 0 WITHOUT
+# verifying. That is deliberate adapter semantics — a host without the harness is
+# a no-op, so fleet-update.sh can run the harness loop on every host. Absence
+# stays VISIBLE through the registry's `presence:` declaration (the codex entry
+# lists `cmd:codex` alongside the default config path) and through
+# `fleet harness verify codex`, which prints "agent: absent — none of [...] /
+# a host without the harness is not a fault" — captured in
+# docs/evidence/codex-live-verify-2026-12-01.txt. Do not read this adapter's
+# exit 0 as "verified".
 #
-#  SESSION IDENTITY (measured + documented in the registry): codex does NOT
-#  forward CODEX_SESSION_ID to stdio MCP children by default (shell commands
-#  only) — the resolver answers per-repo, shared, the same fail-closed state as
-#  opencode. A unique-id adapter is OWED, not wired here.
-#
-#  PORTABILITY: macOS (Titus) + Linux. Bash 3.2-safe; no GNU-only flags.
-#  The model resolution runs under python3 (stdlib + fleet_lib only).
-#
-#  Usage:
-#     install-codex-mcp.sh            # register anything missing (idempotent)
-#     install-codex-mcp.sh --check    # report state, change nothing
-# ─────────────────────────────────────────────────────────────────────────────
+# Usage: install-codex-mcp.sh [--check|--verify]
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-# shellcheck source=mcp-surface.inc.sh
 . "${HERE}/mcp-surface.inc.sh"
-
 MODE="add"
 case "${1:-}" in
-  --check)  MODE="check" ;;
-  --help|-h) sed -n '2,20p' "$0"; exit 0 ;;
+  --check) MODE="check" ;;
+  --verify) MODE="verify" ;;
+  --help|-h) echo "Usage: $0 [--check|--verify]"; exit 0 ;;
+  "") ;;
+  *) echo "ERROR: unknown option: $1" >&2; exit 2 ;;
 esac
-
 OS="$(host_os)"
 CODEX_BIN="$(resolve_cli codex || true)"
 if [[ -z "${CODEX_BIN}" ]]; then
-  echo "codex: not found on PATH or in the usual install locations (${OS}) — nothing to wire, not a fault."
+  # Deliberate no-op. Say plainly that NOTHING was verified — an exit 0 here must
+  # never be read as "the wiring is fine" (review finding, loop-governance cycle 15372). Absence is surfaced by the
+  # registry's `presence:` declaration and `fleet harness verify codex`.
+  echo "codex: not found on PATH or in usual install locations (${OS}) — nothing to wire, nothing verified (not a fault)."
   exit 0
 fi
-
-# The MCP servers need yaml + the mcp SDK, so the interpreter is the FLEET VENV
-# (the one fleet-update registers every MCP server against), never the bare
-# system python3. Override with FLEET_VENV_PYTHON / PYTHON.
-PY="${FLEET_VENV_PYTHON:-${HOME}/.steadfaste-fleet/venv/bin/python3}"
-if [[ ! -x "${PY}" ]]; then
-  PY="${PYTHON:-}"
-fi
+PY="${FLEET_PYTHON:-${HOME}/.steadfaste-fleet/venv/bin/python3}"
+if [[ ! -x "${PY}" ]]; then PY="$(resolve_python || true)"; fi
 if [[ -z "${PY}" || ! -x "${PY}" ]]; then
-  PY="$(resolve_python || true)"
+  echo "ERROR: no usable fleet Python; set FLEET_PYTHON or PYTHON." >&2
+  exit 1
 fi
-if [[ -z "${PY}" || ! -x "${PY}" ]]; then
-  echo "ERROR: no python3 found on this host (${OS}). Set PYTHON=/path/to/python3 and re-run." >&2
+REPO_ROOT="${REPO_ROOT:-$(mcp_surface_repo_root)}"
+AGENT_NAME="${AGENT_NAME:-}"
+if [[ -z "${AGENT_NAME}" && -f "${HOME}/.steadfaste-fleet/agent.env" ]]; then
+  # Quote-stripping mirrors os-config.sh::ensure_agent_identity — the installer
+  # must resolve the SAME identity the rest of the fleet does, or MCP
+  # registration and git authorship would disagree.
+  AGENT_NAME="$(grep -E '^AGENT_NAME=' "${HOME}/.steadfaste-fleet/agent.env" | head -1 | cut -d= -f2- | tr -d "\"'" || true)"
+fi
+# Strip surrounding whitespace, then validate the name. The CHARSET and LENGTH
+# rule is the fleet's own (ops/scripts/manage/fleet-agent-manager.py
+# ::_validate_agent_name: alphanumeric + `-`/`_`, max 64) plus one addition —
+# the first character may not be a hyphen, so option-like text can never be
+# parsed as a flag. This installer deliberately does NOT case-fold: identity must
+# match os-config.sh::ensure_agent_identity's read, which does not normalise case
+# either. AGENT_NAME is interpolated into Codex's `--env KEY=VALUE` argument, so
+# a value carrying spaces, quotes, shell metacharacters, or option-like leading
+# text must be REFUSED here rather than silently handed to the CLI to mis-parse.
+# tests/test_codex_integration.py::test_codex_agent_name_rule_matches_fleet_validator
+# pins this against the referenced validator.
+AGENT_NAME="${AGENT_NAME#"${AGENT_NAME%%[![:space:]]*}"}"
+AGENT_NAME="${AGENT_NAME%"${AGENT_NAME##*[![:space:]]}"}"
+if [[ -z "${AGENT_NAME}" ]]; then
+  echo "ERROR: AGENT_NAME unavailable (set it or configure ~/.steadfaste-fleet/agent.env)." >&2
+  exit 1
+fi
+if [[ ! "${AGENT_NAME}" =~ ^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$ ]]; then
+  echo "ERROR: AGENT_NAME is not a valid agent name; refusing to pass it to codex mcp add." >&2
+  echo "  Rule: 1-64 chars, alphanumeric/underscore/hyphen, must not start with a hyphen." >&2
+  echo "  Got: $(printf '%q' "${AGENT_NAME}")" >&2
   exit 1
 fi
 
-REPO_ROOT="$(mcp_surface_repo_root)"
-CODEX_CONFIG="${CODEX_CONFIG:-${HOME}/.codex/config.toml}"
-mkdir -p "$(dirname "${CODEX_CONFIG}")"
-
-# Identity: the per-host agent name (AGENTS.md rule 21 — host-derived, never
-# guessed). Mirrors install-pi-mcp.sh's derivation from agent.env.
-DEFAULT_AGENT=""
-if [[ -f "${HOME}/.steadfaste-fleet/agent.env" ]]; then
-  DEFAULT_AGENT="$(grep -E '^AGENT_NAME=' "${HOME}/.steadfaste-fleet/agent.env" 2>/dev/null | head -1 | cut -d= -f2- || true)"
-fi
-AGENT_NAME="${AGENT_NAME:-${DEFAULT_AGENT:-}}"
-
-echo "codex: ${CODEX_BIN}"
-echo "codex config: ${CODEX_CONFIG}"
-
-# Build the surface rows: name <TAB> resolved script path <TAB> extra args
-# (deployed first, repo source fallback — a row with no script is a fault,
-# never silently dropped).
 SURFACE_LINES=""
-while IFS=$'\t' read -r name deployed src; do
-  [[ -z "${name}" ]] && continue
+add_surface_row() {
+  local name="$1" deployed="$2" src="$3" extra="${4:-}" script
   script="$(mcp_surface_resolve "${deployed}" "${src}" "${REPO_ROOT}")"
   if [[ -z "${script}" ]]; then
-    echo "  ✗ ${name}: no script at ${deployed//\$\{HOME\}/${HOME}} and no repo source ${src}"
-    exit 1
+    echo "ERROR: ${name}: MCP server missing at ${deployed//\$\{HOME\}/${HOME}} and repo source ${src}" >&2
+    return 1
   fi
-  SURFACE_LINES="${SURFACE_LINES}${name}"$'\t'"${script}"$'\n'
+  SURFACE_LINES="${SURFACE_LINES}${name}"$'\t'"${script}"$'\t'"${extra}"$'\n'
+}
+while IFS=$'\t' read -r name deployed src; do
+  [[ -z "${name}" ]] || add_surface_row "${name}" "${deployed}" "${src}"
 done <<EOF
 $(mcp_surface_lines)
 EOF
+# Governance is a separate shared capability from memory/context.
+add_surface_row loop-governance "${HOME}/.steadfaste-fleet/tools/loop-governance/loop-gov-mcp.py" "mcp-servers/loop-gov-mcp.py" "--role loop-governance"
+add_surface_row review "${HOME}/.steadfaste-fleet/tools/loop-governance/loop-gov-mcp.py" "mcp-servers/loop-gov-mcp.py" "--role review"
 
-# Governance servers (the SAME shared loop-gov-mcp.py pi uses) — a fleet harness
-# needs the interactive governance ritual (begin_change/end_change/session_identity),
-# not just the memory/session tools. Same hardcoded block as install-opencode-mcp.sh;
-# if the governance server set or its --role args change, update BOTH adapters and
-# the registry's `capabilities.governance` together.
-while IFS=$'\t' read -r name gov_script src extra; do
-  script="$(mcp_surface_resolve "${gov_script}" "${src}" "${REPO_ROOT}")"
-  if [[ -z "${script}" ]]; then
-    echo "  ✗ ${name}: loop-gov-mcp.py not found (${gov_script} / ${src})"
-    exit 1
-  fi
-  SURFACE_LINES="${SURFACE_LINES}${name}"$'\t'"${script}"$'\t'"${extra}"$'\n'
-done <<EOF
-loop-governance	${HOME}/.steadfaste-fleet/tools/loop-governance/loop-gov-mcp.py	mcp-servers/loop-gov-mcp.py	--role loop-governance
-review	${HOME}/.steadfaste-fleet/tools/loop-governance/loop-gov-mcp.py	mcp-servers/loop-gov-mcp.py	--role review
-EOF
+export SURFACE_LINES CODEX_BIN PY AGENT_NAME MODE
+"${PY}" - <<'PY'
+import json
+import os
+import subprocess
+import sys
 
-if [[ -z "${SURFACE_LINES}" ]]; then
-  echo "  (empty MCP surface — nothing to register)"
-  exit 0
-fi
+cli = os.environ["CODEX_BIN"]
+python = os.environ["PY"]
+agent = os.environ["AGENT_NAME"]
+mode = os.environ["MODE"]
+rows = [line.split("\t") for line in os.environ["SURFACE_LINES"].splitlines() if line]
 
-# The fleet session model (fleet_lib.models: SESSION_MODEL env -> .env ->
-# router-models.json baseline, label-stripped) formatted the way codex wants a
-# custom provider id: `openrouter/<bare>` (the provider key the installer
-# appends below). Resolved for the `model` pin; codex-fleet re-resolves it at
-# run time so SESSION_MODEL overrides and baseline changes go live without
-# re-running this installer.
-FLEET_SCRIPTS_DIR=""
-if [[ -d "${HOME}/.steadfaste-fleet/scripts/fleet_lib" ]]; then
-  FLEET_SCRIPTS_DIR="${HOME}/.steadfaste-fleet/scripts"
-elif [[ -d "${REPO_ROOT}/ops/scripts/fleet_lib" ]]; then
-  FLEET_SCRIPTS_DIR="${REPO_ROOT}/ops/scripts"
-fi
-FLEET_MODEL=""
-if [[ -n "${FLEET_SCRIPTS_DIR}" ]]; then
-  FLEET_MODEL="$(FLEET_LIB_PATH="${FLEET_SCRIPTS_DIR}" "${PY}" -c '
-import sys, os
-sys.path.insert(0, os.environ.get("FLEET_LIB_PATH", ""))
-from fleet_lib.models import resolve_session_target
-t = resolve_session_target()
-m = t.get("model") or ""
-if ":" in m and "/" in m.split(":", 1)[1]:
-    m = m.split(":", 1)[1]          # strip a routing label: openrouter:qwen/x -> qwen/x
-# The BARE slug ("qwen/qwen3-coder-30b-a3b-instruct") — codex 0.172 selects the
-# provider with the top-level `model_provider` key, and a provider-prefixed id
-# is rejected by OpenRouter with 400 "not a valid model ID" (measured).
-sys.stdout.write(m)
-' 2>/dev/null || true)"
-fi
+def run(args):
+    try:
+        result = subprocess.run([cli, *args], capture_output=True, text=True, timeout=90)
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"ERROR: codex {' '.join(args[:3])} failed to run: {exc}", file=sys.stderr)
+        return None
+    if result.returncode:
+        detail = (result.stderr or result.stdout).strip().splitlines()
+        print(f"ERROR: codex {' '.join(args[:3])} exited {result.returncode}"
+              + (f": {detail[-1]}" if detail else ""), file=sys.stderr)
+        return None
+    return result.stdout
 
-# is_wired <name> — does codex already know this server? `codex mcp get <name>`
-# is the precise read-back (rc 0 + the resolved script on the command line);
-# `codex mcp list` is the coarse presence check. get on a missing server exits
-# non-zero, which is the "not wired" signal.
-is_wired() {
-  local name="$1" script="$2"
-  local out rc
-  out="$("${CODEX_BIN}" mcp get "$name" 2>&1)" || return 1
-  [[ "${out}" == *"${script}"* ]]
-}
-
-add_server() {
-  local name="$1" script="$2" extra="${3:-}"
-  local -a argv=("${CODEX_BIN}" mcp add "$name")
-  if [[ -n "${AGENT_NAME}" ]]; then
-    argv+=("--env" "AGENT_NAME=${AGENT_NAME}")
-  fi
-  argv+=("--" "${PY}" "${script}")
-  if [[ -n "${extra}" ]]; then
-    argv+=(${extra})   # intentional word-split: extra is a fixed arg list
-  fi
-  "${argv[@]}" >/dev/null 2>&1
-}
-
-if [[ "$MODE" == "check" ]]; then
-  ok=0
-  while IFS=$'\t' read -r name script extra; do
-    [[ -z "${name}" ]] && continue
-    if is_wired "$name" "$script"; then
-      echo "  ✓ ${name}: wired ($(basename "${script}") ${extra})"
-    else
-      echo "  ✗ ${name}: NOT wired (expected: ${PY} ${script} ${extra})"
-      ok=1
-    fi
-  done <<EOF
-${SURFACE_LINES}
-EOF
-  # Model provider + pin (text-anchored — the file is never rewritten).
-  if grep -q '^\[model_providers\.openrouter\]' "${CODEX_CONFIG}" 2>/dev/null; then
-    echo "  ✓ model_providers.openrouter: wired"
-  else
-    echo "  ✗ model_providers.openrouter: NOT wired"
-    ok=1
-  fi
-  if grep -q '^model[[:space:]]*=' "${CODEX_CONFIG}" 2>/dev/null; then
-    echo "  ✓ model pin: present"
-  else
-    echo "  ✗ model pin: absent (fleet baseline model is not the codex default)"
-    ok=1
-  fi
-  echo "STATUS: $([[ ${ok} -eq 0 ]] && echo wired || echo unwired)"
-  exit ${ok}
-fi
-
-# ── Write half: idempotent, byte-preserving ────────────────────────────────
-if [[ -f "${CODEX_CONFIG}" ]]; then
-  BACKUP="${CODEX_CONFIG}.bak-$(date +%Y%m%dT%H%M%S)"
-  cp -p "${CODEX_CONFIG}" "${BACKUP}"
-  echo "backup: ${BACKUP}"
-fi
-
-added=0
-while IFS=$'\t' read -r name script extra; do
-  [[ -z "${name}" ]] && continue
-  if is_wired "$name" "$script"; then
-    echo "  = ${name}: already wired — left exactly as it is"
-  elif add_server "$name" "$script" "${extra:-}"; then
-    echo "  + ${name}: registered via codex mcp add"
-    added=$((added + 1))
-  else
-    echo "  ✗ ${name}: codex mcp add FAILED — see codex output above"
-  fi
-done <<EOF
-${SURFACE_LINES}
-EOF
-
-# ── auto_approve: codex gates EVERY MCP tool call behind an approval prompt ──
-# (measured 2026-12-01 on codex-cli 0.172.0: an exec-mode mem_profile call failed
-# with "MCP tool call requires approval, but approval policy is never"). The
-# fleet servers are TRUSTED fleet infrastructure (the same servers pi/claude/
-# opencode call ungated), so they are declared auto_approve = true — the model
-# may call them without a per-call prompt (interactive AND headless). Set
-# CODEX_MCP_AUTO_APPROVE=0 to keep codex's per-call approval gate instead.
-if [[ "${CODEX_MCP_AUTO_APPROVE:-1}" != "0" ]]; then
-  CODEX_MCP_AUTO_APPROVE=1 SURFACE_LINES="${SURFACE_LINES}" "${PY}" - <<'PY'
-import os, pathlib, re
-path = pathlib.Path(os.path.expanduser(os.environ.get("CODEX_CONFIG", "~/.codex/config.toml")))
-if not path.is_file():
-    raise SystemExit(0)
-lines = path.read_text().splitlines(keepends=True)
-names = [ln.split("\t")[0] for ln in os.environ["SURFACE_LINES"].splitlines() if ln]
-res = []
-changed = []
-for i, ln in enumerate(lines):
-    res.append(ln)
-    m = re.match(r"^\[mcp_servers\.([^]]+)\]\s*$", ln)
-    if m and m.group(1) in names:
-        # does this table already declare auto_approve before the next [header]?
-        j = i + 1
-        has = False
-        while j < len(lines) and not lines[j].lstrip().startswith("["):
-            if re.match(r"^\s*auto_approve\s*=", lines[j]):
-                has = True
-                break
-            j += 1
-        if not has:
-            res.append("auto_approve = true\n")
-            changed.append(m.group(1))
-if changed:
-    path.write_text("".join(res))
-    print("  + auto_approve = true:", ", ".join(changed))
+listed = run(["mcp", "list", "--json"])
+if listed is None:
+    sys.exit(2)
+try:
+    data = json.loads(listed)
+except json.JSONDecodeError as exc:
+    print(f"COULD NOT VERIFY: codex mcp list --json returned invalid JSON: {exc}", file=sys.stderr)
+    sys.exit(2)
+if isinstance(data, list):
+    entries = data
+elif isinstance(data, dict) and isinstance(data.get("servers"), list):
+    entries = data["servers"]
 else:
-    print("  = auto_approve: already declared on every fleet server")
+    print("COULD NOT VERIFY: unsupported JSON shape from codex mcp list --json", file=sys.stderr)
+    sys.exit(2)
+if any(not isinstance(item, dict) or not isinstance(item.get("name"), str) for item in entries):
+    print("COULD NOT VERIFY: Codex MCP list entries lack string names", file=sys.stderr)
+    sys.exit(2)
+registered = {item["name"] for item in entries}
+added = already = missing = failed = 0
+for parts in rows:
+    name, script = parts[:2]
+    extra = parts[2].split() if len(parts) > 2 and parts[2] else []
+    expected_args = [script, *extra]
+    if name in registered:
+        current = run(["mcp", "get", name, "--json"])
+        if current is None:
+            failed += 1
+            continue
+        try:
+            cfg = json.loads(current)
+            if isinstance(cfg, list) and len(cfg) == 1:
+                cfg = cfg[0]
+            if not isinstance(cfg, dict):
+                raise ValueError("expected a JSON object")
+            if cfg.get("enabled") is not True:
+                raise ValueError("existing server is disabled; left unchanged")
+            transport = cfg.get("transport")
+            if not isinstance(transport, dict) or transport.get("type") != "stdio":
+                raise ValueError("existing transport is not stdio")
+            command = transport.get("command")
+            args = transport.get("args", [])
+            env = transport.get("env", {})
+            if not isinstance(env, dict):
+                raise ValueError("existing env is not a JSON object")
+            if command != python or args != expected_args or env.get("AGENT_NAME") != agent:
+                raise ValueError("existing command/args/AGENT_NAME differ; left unchanged")
+        except (json.JSONDecodeError, ValueError, AttributeError) as exc:
+            print(f"ERROR: {name}: could not verify existing registration: {exc}", file=sys.stderr)
+            failed += 1
+            continue
+        print(f"  = {name}: already registered and matches fleet command")
+        already += 1
+        continue
+    if mode == "check":
+        print(f"  - {name}: NOT registered (would add)")
+        missing += 1
+        continue
+    if mode == "verify":
+        print(f"  ✗ {name}: NOT registered", file=sys.stderr)
+        missing += 1
+        continue
+    command = ["mcp", "add", name, "--env", f"AGENT_NAME={agent}", "--", python, script, *extra]
+    if run(command) is None:
+        failed += 1
+        continue
+    # A zero exit is not proof; read back from Codex's own registry and inspect
+    # the actual command/config before reporting success.
+    after = run(["mcp", "get", name, "--json"])
+    try:
+        cfg = json.loads(after) if after is not None else None
+        if isinstance(cfg, list) and len(cfg) == 1:
+            cfg = cfg[0]
+        if not isinstance(cfg, dict):
+            raise ValueError("expected a JSON object")
+        if cfg.get("enabled") is not True:
+            raise ValueError("read-back server is disabled")
+        transport = cfg.get("transport")
+        if not isinstance(transport, dict) or transport.get("type") != "stdio":
+            raise ValueError("read-back transport is not stdio")
+        env = transport.get("env", {})
+        if not isinstance(env, dict):
+            raise ValueError("read-back env is not a JSON object")
+        if transport.get("command") != python or transport.get("args", []) != expected_args or env.get("AGENT_NAME") != agent:
+            raise ValueError("read-back does not match requested command")
+    except (json.JSONDecodeError, ValueError, AttributeError) as exc:
+        print(f"ERROR: {name}: registration read-back failed: {exc}", file=sys.stderr)
+        failed += 1
+        continue
+    listed_after = run(["mcp", "list", "--json"])
+    try:
+        current_entries = json.loads(listed_after) if listed_after is not None else None
+        if isinstance(current_entries, dict) and isinstance(current_entries.get("servers"), list):
+            current_entries = current_entries["servers"]
+        if not isinstance(current_entries, list) or not any(
+                isinstance(item, dict) and item.get("name") == name for item in current_entries):
+            raise ValueError("server is absent from codex mcp list --json after add")
+    except (json.JSONDecodeError, ValueError) as exc:
+        print(f"ERROR: {name}: registration list verification failed: {exc}", file=sys.stderr)
+        failed += 1
+        continue
+    print(f"  + {name}: registered and read back")
+    added += 1
+print(f"codex mcp surface: {added} added, {already} already, {missing} missing, {failed} failed")
+sys.exit(1 if failed or (missing and mode == "verify") else 0)
 PY
-fi
-
-# Model provider + default model pin (only when absent; never rewrite user content).
-# `model`/`model_provider` are TOP-LEVEL keys in TOML — they must precede every
-# [table] header, so a bare append would nest them inside model_providers.openrouter.
-# The pin is a two-line PREPEND via atomic tmp+rename: every original byte is
-# preserved in order after the inserted header lines.
-if ! grep -q '^\[model_providers\.openrouter\]' "${CODEX_CONFIG}" 2>/dev/null; then
-  if [[ -z "${FLEET_MODEL}" ]]; then
-    echo "  ⚠ model_providers.openrouter NOT written: the fleet session model did not resolve"
-    echo "    (SESSION_MODEL/.env/router-models.json) — the MCP surface is wired, plain \`codex\` keeps its own model"
-  else
-    # The documented current shape (codex-cli 0.172.0, measured + OpenRouter docs):
-    #   - top-level `model_provider = "openrouter"` SELECTS the provider — without
-    #     it the model id is resolved against the built-in openai provider and the
-    #     request goes to api.openai.com (measured failure).
-    #   - `model` is the BARE OpenRouter slug ("qwen/qwen3-coder-30b-a3b-instruct");
-    #     a provider-prefixed id is rejected by OpenRouter with 400 (measured).
-    #   - `wire_api = "responses"` — codex >= 0.16x REFUSES "chat" for custom
-    #     providers ("`wire_api = \"chat\"` is no longer supported…"); OpenRouter
-    #     serves the Responses API at /api/v1/responses.
-    #   - `supports_websockets = false` — codex otherwise attempts the
-    #     wss:// responses stage first (measured reconnect loop) before HTTPS.
-    printf '\n[model_providers.openrouter]\nname = "OpenRouter"\nbase_url = "https://openrouter.ai/api/v1"\nenv_key = "OPENROUTER_API_KEY"\nwire_api = "responses"\nsupports_websockets = false\n' >> "${CODEX_CONFIG}"
-    if ! grep -q '^model[[:space:]]*=' "${CODEX_CONFIG}" 2>/dev/null; then
-      _tmp="$(mktemp "${CODEX_CONFIG}.tmp.XXXXXX")"
-      printf 'model_provider = "openrouter"\nmodel = "%s"\n\n' "${FLEET_MODEL}" > "${_tmp}"
-      cat "${CODEX_CONFIG}" >> "${_tmp}"
-      mv "${_tmp}" "${CODEX_CONFIG}"
-      echo "  + model_provider + model pin: prepended (${FLEET_MODEL})"
-    fi
-    echo "  + model_providers.openrouter: appended"
-  fi
-else
-  echo "  = model_providers.openrouter: already present — left exactly as it is"
-fi
-
-echo ""
-echo "verify: codex mcp list   (each server must appear; the fleet-context tools arrive over MCP)"
-echo "        codex-fleet       (the entrypoint: fleet OpenRouter key + session model)"
-exit 0
