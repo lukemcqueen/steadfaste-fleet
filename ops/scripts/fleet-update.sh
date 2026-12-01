@@ -1217,6 +1217,8 @@ restart_fleet_gateway() {
   # macOS launchd (unload+load, not bootout+bootstrap: the Hermes gateway
   # lifecycle guard blocks literal `launchctl bootstrap` inside the gateway
   # process — same rationale as restart_fleet_bus).
+  # Branches regression-tested by tests/test-restart-fleet-gateway.sh
+  # (stub launchctl/systemctl; Darwin-guarded register wiring).
   if launchctl list com.hermes.fleet-gateway &>/dev/null 2>&1; then
     info "  Restarting Fleet Gateway…"
     launchctl unload "${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist" 2>/dev/null || true
