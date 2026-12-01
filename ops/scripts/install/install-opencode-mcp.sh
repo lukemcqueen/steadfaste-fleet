@@ -176,6 +176,8 @@ for parts in rows:
     want = {"type": "local", "command": [py, script] + args}
     if major == "1":
         want["enabled"] = True
+    elif major == "2":
+        want["protocol"] = "legacy"
     entry = mcp.get(name)
     if isinstance(entry, dict) and {k: entry.get(k) for k in want} == want:
         print(f"  ✓ {name}: wired ({script} {' '.join(args)})")
@@ -249,6 +251,12 @@ for parts in rows:
     entry = {"type": "local", "command": [py, script] + args}
     if major == "1":
         entry["enabled"] = True
+    elif major == "2":
+        # opencode >= 2.4.3 requires the MCP protocol the server speaks; the
+        # fleet servers serve the 2026-07-28 protocol and reject the default
+        # handshake ("Set \"protocol\" ... to \"legacy\""). Measured 2026-12-01
+        # on v2.4.3 — absent on the 2.4.1 shape this installer first measured.
+        entry["protocol"] = "legacy"
     if agent:
         entry["environment"] = {"AGENT_NAME": agent}
     if mcp.get(name) != entry:

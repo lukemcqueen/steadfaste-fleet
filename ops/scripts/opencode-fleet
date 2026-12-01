@@ -50,18 +50,27 @@ if [[ -z "${OPENCODE_BIN}" ]]; then
 fi
 
 # ── 2. the OpenRouter credential (canonical fleet store; env wins) ─────────
+# Source order: ~/steadfaste-fleet/.env (fleet store) THEN $HERMES_HOME/.env
+# (~/.hermes/.env — the Hermes env, where the key actually lives on hosts with
+# an env-only key, same trap as the router installer; never echo the value).
 if [[ -z "${OPENROUTER_API_KEY:-}" && -f "${HOME}/steadfaste-fleet/.env" ]]; then
   export OPENROUTER_API_KEY="$(grep -E '^OPENROUTER_API_KEY=' "${HOME}/steadfaste-fleet/.env" | head -1 | cut -d= -f2- | tr -d '"')"
 fi
+if [[ -z "${OPENROUTER_API_KEY:-}" && -f "${HERMES_HOME:-${HOME}/.hermes}/.env" ]]; then
+  export OPENROUTER_API_KEY="$(grep -E '^OPENROUTER_API_KEY=' "${HERMES_HOME:-${HOME}/.hermes}/.env" | head -1 | cut -d= -f2- | tr -d '"')"
+fi
 if [[ -z "${OPENROUTER_API_KEY:-}" ]]; then
-  echo "opencode-fleet: OPENROUTER_API_KEY is not set and ~/steadfaste-fleet/.env has no value." >&2
+  echo "opencode-fleet: OPENROUTER_API_KEY is not set and neither ~/steadfaste-fleet/.env nor \$HERMES_HOME/.env has a value." >&2
   exit 1
 fi
 
 # ── 3. the fleet session model (fleet_lib.models, same plumbing as the gateway) ──
 # The resolver lives beside this script when deployed (~/.steadfaste-fleet/scripts/
 # fleet_lib) and in the repo (ops/scripts/fleet_lib) otherwise — either way the
-# launcher's own directory carries it.
+# launcher's own directory carries it. VERSION-AWARE: v1 (1.15.x) takes
+# `--model`; v2 (2.x) carries the model in opencode.json (the installer writes
+# `model` + provider.openrouter.models) and REJECTS the flag on `run` — detect
+# the major from the binary and pass the flag only on v1.
 PY="${FLEET_VENV_PYTHON:-${HOME}/.steadfaste-fleet/venv/bin/python3}"
 if [[ ! -x "${PY}" ]]; then
   PY="$(command -v python3 2>/dev/null || true)"
@@ -89,4 +98,11 @@ if [[ -z "${MODEL}" ]]; then
   exit 1
 fi
 
+# ── 4. version-aware exec ───────────────────────────────────────────────
+# v1 (1.15.x): global `--model` flag. v2 (2.x): the flag is REJECTED on `run`
+# (the model lives in opencode.json — written by install-opencode-mcp.sh).
+MAJOR="$( "${OPENCODE_BIN}" --version 2>/dev/null | head -1 | sed -E 's/^[^0-9]*([0-9]+).*/\1/' )"
+if [[ "${MAJOR}" =~ ^[0-9]+$ ]] && [[ "${MAJOR}" -ge 2 ]]; then
+  exec "${OPENCODE_BIN}" "$@"
+fi
 exec "${OPENCODE_BIN}" --model "${MODEL}" "$@"
