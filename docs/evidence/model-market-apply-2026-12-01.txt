@@ -1,0 +1,6 @@
+Running: python3 ops/scripts/manage/router-pools.py --selftest
+rc: 0
+when: 2026-12-01T00:07:03Z
+
+SELFTEST PASSED — 3 tiers, 9 routed model(s), baseline $0.350/M, every non-hard head cheaper, every simple pool within its ceiling, 3 model(s) on the hard whitelist and nothing dearer than $3.00/M listed at all
+sha256: fb7ffdde2d212f1e32b5082d7239544312e8301b02cdb6d710e746652f083e0b
