@@ -42,11 +42,16 @@ def call(model, user_prompt):
                  "Content-Type": "application/json"})
     t0 = time.time()
     try:
-        with urllib.request.urlopen(req, timeout=600) as r:
-            payload = json.loads(r.read().decode())
-    except urllib.error.HTTPError as e:
-        return {"status": "refused", "http": e.code,
-                "detail": e.read().decode()[:200]}
+        try:
+            with urllib.request.urlopen(req, timeout=600) as r:
+                payload = json.loads(r.read().decode())
+        except urllib.error.HTTPError as e:
+            return {"status": "refused", "http": e.code,
+                    "detail": e.read().decode()[:200]}
+        except (urllib.error.URLError, TimeoutError, OSError) as e:
+            return {"status": "refused", "detail": f"{type(e).__name__}: {e}"}
+    except json.JSONDecodeError as e:
+        return {"status": "refused", "detail": f"bad JSON: {e}"}
     usage = payload.get("usage") or {}
     details = usage.get("completion_tokens_details") or {}
     out = payload.get("choices") or [{}]
@@ -59,8 +64,13 @@ def call(model, user_prompt):
 
 
 def blob(sha):
-    return subprocess.run(["git", "cat-file", "-p", sha],
-                          capture_output=True, text=True).stdout
+    proc = subprocess.run(["git", "cat-file", "-p", sha],
+                          capture_output=True, text=True)
+    if proc.returncode != 0 or not proc.stdout:
+        raise SystemExit(
+            f"blob {sha} does not resolve via `git cat-file -p` — the SHA in BLOBS "
+            f"is stale or mistyped; verify with `git rev-parse {sha}` before measuring")
+    return proc.stdout
 
 
 def extract_json(text):

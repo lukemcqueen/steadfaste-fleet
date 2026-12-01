@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # Measurement driver for the close-gate reviewer routing A/B (2026-11-30, cycle 15324).
-# Grades the Jev-routed candidate (openai/gpt-6-luna, the hard/coding pool head) against
-# the current pinned canonical reviewer (deepseek/deepseek-v4-pro) on the SAME fixed
-# reviewer template with the SAME two controlled materials used by the 2026-11-13 eval
-# (A = 3 planted defects, B = clean control), at the CLOSE-GATE operating point
-# (reasoning effort "none", max_tokens 16000, temperature 0 — REVIEWER_MAX_TOKENS /
-# REVIEWER_REASONING_EFFORT_DEFAULT in loop-gov-mcp.py).
+# Grades the Jev-routed candidate (openai/gpt-6-luna — the hard/coding pool head per the
+# COMMITTED `jev route` probe in this directory, jev-route-probe.json, run with the
+# resolver's REVIEWER_ROUTING_PROMPT) against the current pinned canonical reviewer
+# (deepseek/deepseek-v4-pro) on the SAME fixed reviewer template with the SAME two
+# controlled materials used by the 2026-11-13 eval (A = 3 planted defects, B = clean
+# control), at the CLOSE-GATE operating point (reasoning effort "none", max_tokens
+# 16000, temperature 0 — the exact constants REVIEWER_MAX_TOKENS=16000 and
+# REVIEWER_REASONING_EFFORT_DEFAULT="none" at mcp-servers/loop-gov-mcp.py:4774 and
+# :4798 respectively).
 #
 # This is a SCREEN (provenance: advisory) — it authorizes nothing. The routing change
 # itself is the governed close of cycle 15324.
