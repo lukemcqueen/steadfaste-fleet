@@ -141,8 +141,8 @@ while IFS=$'\t' read -r name gov_script src extra; do
   fi
   SURFACE_LINES="${SURFACE_LINES}${name}"$'\t'"${script}"$'\t'"${extra}"$'\n'
 done <<EOF
-loop-governance	${HOME}/.steadfaste-fleet/tools/loop-governance/loop-gov-mcp.py	tools/loop-governance/loop-gov-mcp.py	--role loop-governance
-review	${HOME}/.steadfaste-fleet/tools/loop-governance/loop-gov-mcp.py	tools/loop-governance/loop-gov-mcp.py	--role review
+loop-governance	${HOME}/.steadfaste-fleet/tools/loop-governance/loop-gov-mcp.py	mcp-servers/loop-gov-mcp.py	--role loop-governance
+review	${HOME}/.steadfaste-fleet/tools/loop-governance/loop-gov-mcp.py	mcp-servers/loop-gov-mcp.py	--role review
 EOF
 
 if [[ -z "${SURFACE_LINES}" ]]; then
