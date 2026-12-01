@@ -50,10 +50,49 @@ class _Params:
         self.arguments = arguments
 
 
-def test_default_model_is_the_cost_pinned_reviewer(server):
-    """The server must use the fleet's canonical resolver, including valid overrides."""
+def test_default_model_is_the_resolved_canonical_reviewer(server):
+    """The server must use the fleet's canonical resolver, including valid overrides.
+
+    Preconditions (documented, not hidden): the module resolves DEFAULT_MODEL at
+    import through fleet_lib.models.get_reviewer_model(); that resolver caches its
+    routed pick for the close window and a routing failure fails closed to the same
+    constant, so a second call returns the same id on this host. The id assertions
+    reject the empty and the whitespace-only case unambiguously.
+    """
     assert server.DEFAULT_MODEL == server.get_reviewer_model()
-    assert server.DEFAULT_MODEL.strip(), "resolved reviewer model must not be empty"
+    assert server.DEFAULT_MODEL, "resolved reviewer model must be non-empty"
+    assert server.DEFAULT_MODEL.strip() == server.DEFAULT_MODEL, \
+        "resolved reviewer model must carry no surrounding whitespace"
+
+
+def test_default_model_follows_the_pinned_resolver_seam():
+    """HERMETIC: with fleet_lib.models pinned to a sentinel resolver, the server's
+    DEFAULT_MODEL must be exactly that sentinel — proving the id comes from the
+    single-source resolver and not from a literal in this file, with no dependence
+    on the host's router/jev state."""
+    import sys
+    import types
+
+    sentinel = "fleet/pinned-reviewer-sentinel"
+    fake_pkg = types.ModuleType("fleet_lib")
+    fake_mod = types.ModuleType("fleet_lib.models")
+    fake_mod.get_reviewer_model = lambda: sentinel  # type: ignore[attr-defined]
+    saved = {k: sys.modules.get(k) for k in ("fleet_lib", "fleet_lib.models")}
+    sys.modules["fleet_lib"] = fake_pkg
+    sys.modules["fleet_lib.models"] = fake_mod
+    os.environ.setdefault("OPENROUTER_API_KEY", "sk-tes...7890")
+    try:
+        spec = importlib.util.spec_from_file_location("_dsrm_seam_under_test", str(_SERVER))
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        assert mod.DEFAULT_MODEL == sentinel
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                sys.modules.pop(key, None)
+            else:
+                sys.modules[key] = value
 
 
 def test_exposes_exactly_the_three_tools(server):
