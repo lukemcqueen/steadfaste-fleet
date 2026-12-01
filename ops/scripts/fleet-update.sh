@@ -1221,7 +1221,13 @@ restart_fleet_gateway() {
   # (stub launchctl/systemctl; Darwin-guarded register wiring).
   if launchctl list com.hermes.fleet-gateway &>/dev/null 2>&1; then
     info "  Restarting Fleet Gateway…"
-    launchctl unload "${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist" 2>/dev/null || true
+    # The list check above said the job is loaded, so an unload failure is
+    # unexpected (a job that vanished between list and unload is the benign
+    # exception) — report it, but continue to load: the load is what applies
+    # the new plist, and a failed unload of a gone job is harmless.
+    if ! launchctl unload "${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist" 2>/dev/null; then
+      warn "  launchctl unload reported a failure for com.hermes.fleet-gateway (continuing with load)"
+    fi
     launchctl load "${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist" 2>&1 | sed 's/^/    /'
   elif [[ -f "${HOME}/.config/systemd/user/fleet-gateway.service" ]]; then
     # Linux systemd (moses/esther) — restart the unit directly.

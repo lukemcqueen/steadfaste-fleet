@@ -27,7 +27,8 @@ PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); echo "PASS: $1"; }
 bad() { FAIL=$((FAIL+1)); echo "FAIL: $1"; }
 
-info() { echo "INFO: $*"; }   # the function under test calls info()
+info()  { echo "INFO: $*"; }   # the function under test calls info()/warn()
+warn()  { echo "WARN: $*"; }
 
 SIM="$(mktemp -d /tmp/rfg-test.XXXXXX)"
 trap 'rm -rf "$SIM"' EXIT
@@ -42,7 +43,7 @@ fi
 
 # ── Branch simulation ────────────────────────────────────────────────────────
 run_branch() {
-  local name="$1" lc_rc="$2" unit_state="$3"
+  local name="$1" lc_rc="$2" unload_rc="$3" unit_state="$4"
   local log="$SIM/$name.log" case_dir="$SIM/$name"
   : > "$log"
   mkdir -p "$case_dir/bin" "$case_dir/home/.config/systemd/user"
@@ -52,7 +53,11 @@ run_branch() {
   cat > "$case_dir/bin/launchctl" <<EOF
 #!/usr/bin/env bash
 echo "launchctl \$*" >> "$log"
-exit $lc_rc
+case "\$1" in
+  list)   exit $lc_rc ;;
+  unload) exit $unload_rc ;;
+  *)      exit 0 ;;
+esac
 EOF
   cat > "$case_dir/bin/systemctl" <<EOF
 #!/usr/bin/env bash
@@ -65,23 +70,30 @@ EOF
     restart_fleet_gateway ) > "$case_dir/out.txt" 2>&1
 }
 
-run_branch loaded 0 absent
+run_branch loaded 0 0 absent
 if grep -q "^launchctl list com.hermes.fleet-gateway$" "$SIM/loaded.log" \
    && grep -q "^launchctl unload .*/Library/LaunchAgents/com.hermes.fleet-gateway.plist$" "$SIM/loaded.log" \
    && grep -q "^launchctl load .*/Library/LaunchAgents/com.hermes.fleet-gateway.plist$" "$SIM/loaded.log" \
    && ! grep -q "^systemctl" "$SIM/loaded.log" \
-   && grep -q "Restarting Fleet Gateway" "$SIM/loaded/out.txt"; then
+   && grep -q "Restarting Fleet Gateway" "$SIM/loaded/out.txt" \
+   && ! grep -q "unload reported a failure" "$SIM/loaded/out.txt"; then
   ok "launchd loaded → unload+load of the LaunchAgents plist"
 else bad "launchd loaded → expected unload+load, got: $(cat "$SIM/loaded.log")"; fi
 
-run_branch notloaded-unit 1 present
+run_branch unload-fails 0 1 absent
+if grep -q "^launchctl load .*/Library/LaunchAgents/com.hermes.fleet-gateway.plist$" "$SIM/unload-fails.log" \
+   && grep -q "unload reported a failure" "$SIM/unload-fails/out.txt"; then
+  ok "unload failure → warned and still proceeded to load"
+else bad "unload failure → expected warn + load, got: $(cat "$SIM/unload-fails/out.txt")"; fi
+
+run_branch notloaded-unit 1 1 present
 if grep -q "^systemctl --user daemon-reload$" "$SIM/notloaded-unit.log" \
    && grep -q "^systemctl --user restart fleet-gateway$" "$SIM/notloaded-unit.log" \
    && ! grep -q "^launchctl unload" "$SIM/notloaded-unit.log"; then
   ok "launchd absent + user unit → systemctl --user restart"
 else bad "launchd absent + user unit → expected systemd restart, got: $(cat "$SIM/notloaded-unit.log")"; fi
 
-run_branch notloaded-nounit 1 absent
+run_branch notloaded-nounit 1 1 absent
 if grep -q "^launchctl list com.hermes.fleet-gateway$" "$SIM/notloaded-nounit.log" \
    && [ "$(wc -l < "$SIM/notloaded-nounit.log")" -eq 1 ]; then
   ok "launchd absent + no unit → probe only, no action"
@@ -98,17 +110,33 @@ wiring_checks() { # <file> → echoes FAILs, returns 0 if all pass
     || { echo "missing unit label + restart command args"; fails=$((fails+1)); }
   grep -q 'restart_fleet_gateway) restart_fleet_gateway ;;' "$f" \
     || { echo "missing dispatch arm"; fails=$((fails+1)); }
-  local guard_line install_line fi_line abs_fi
-  guard_line="$(grep -n 'if \[\[ "$(uname -s)" == "Darwin" \]\]' "$f" | cut -d: -f1 | head -1)"
+  local guard_line install_line abs_fi
+  # The guard is uniquely identified by BOTH conditions — the bare Darwin
+  # conditional appears at other lines (221, 1326, 2426, 3377) and would
+  # anchor the containment walk at the wrong block.
+  guard_line="$(grep -n 'if \[\[ "$(uname -s)" == "Darwin" \]\] && \[\[ -f "${FLEET_DEPLOY_HOME}/gateway.yaml" \]\]' "$f" | cut -d: -f1 | head -1)"
   install_line="$(grep -n '"${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist"' "$f" | cut -d: -f1 | head -1)"
   abs_fi=""
   if [ -n "$guard_line" ]; then
-    fi_line="$(sed -n "${guard_line},\$p" "$f" | grep -n '^fi$' | head -1 | cut -d: -f1)"
-    [ -n "$fi_line" ] && abs_fi=$((guard_line + fi_line - 1))
+    # Nesting-aware closing-fi matcher: walk from the guard line counting
+    # if/fi depth; the guard's OWN closing fi is where depth returns to 0.
+    # A naive "first column-zero fi" mistakes an inner fi for the close.
+    local depth=0 rel=0 line
+    while IFS= read -r line; do
+      rel=$((rel+1))
+      case "$line" in
+        if\ *) depth=$((depth+1)) ;;
+        fi)    depth=$((depth-1)) ;;
+      esac
+      if [ "$depth" -eq 0 ]; then
+        abs_fi=$((guard_line + rel - 1))
+        break
+      fi
+    done < <(sed -n "${guard_line},\$p" "$f")
   fi
   if [ -n "$guard_line" ] && [ -n "$install_line" ] && [ -n "$abs_fi" ]; then
     # The install must sit AFTER the guard line and BEFORE that guard's
-    # closing fi — an install moved below the fi is NOT guarded.
+    # matching closing fi — an install moved below the fi is NOT guarded.
     if [ "$install_line" -le "$guard_line" ] || [ "$install_line" -ge "$abs_fi" ]; then
       echo "LaunchAgents install NOT inside the Darwin guard (order)"; fails=$((fails+1))
     fi
@@ -142,6 +170,25 @@ FIXTURE
 if ! wiring_checks "$AFTER_FI"; then
   ok "RED control: wiring checks fail when the install sits after the guard's fi"
 else bad "RED control: install-after-fi passed the wiring checks (containment not enforced)"; fi
+
+# ── Discriminating fixture: nested conditional, install INSIDE the outer guard
+#    (between the inner fi and the outer fi) must PASS — a naive first-fi
+#    matcher would mistake the inner fi for the outer close and reject it. ────
+NESTED="$SIM/nested.sh"
+cat > "$NESTED" <<'FIXTURE'
+if [[ "$(uname -s)" == "Darwin" ]] && [[ -f "${FLEET_DEPLOY_HOME}/gateway.yaml" ]]; then
+  if [[ -n "${SOME_VAR:-}" ]]; then
+    register "docs/templates/com.hermes.fleet-gateway.plist" "${FLEET_DEPLOY_HOME}/templates/com.hermes.fleet-gateway.plist"
+  fi
+  register "docs/templates/com.hermes.fleet-gateway.plist" \
+           "${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist" \
+           "fleet-gateway" "restart_fleet_gateway"
+fi
+restart_fleet_gateway) restart_fleet_gateway ;;
+FIXTURE
+if wiring_checks "$NESTED"; then
+  ok "nested fixture: install between inner fi and outer fi passes (nesting-aware matcher)"
+else bad "nested fixture: legit install inside the outer guard was rejected"; fi
 
 echo ""
 echo "━━━ restart-fleet-gateway test: ${PASS} pass, ${FAIL} fail ━━━"
