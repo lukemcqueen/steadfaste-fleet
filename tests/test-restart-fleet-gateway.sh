@@ -119,14 +119,23 @@ wiring_checks() { # <file> → echoes FAILs, returns 0 if all pass
   abs_fi=""
   if [ -n "$guard_line" ]; then
     # Nesting-aware closing-fi matcher: walk from the guard line counting
-    # if/fi depth; the guard's OWN closing fi is where depth returns to 0.
-    # A naive "first column-zero fi" mistakes an inner fi for the close.
-    local depth=0 rel=0 line
+    # if/fi depth (leading whitespace tolerated; one-line compounds net zero;
+    # elif closes nothing; for/while/case are depth tokens). The guard's OWN
+    # closing fi is where depth returns to 0 — a naive "first column-zero fi"
+    # mistakes an inner fi for the close.
+    local depth=0 rel=0 line t
     while IFS= read -r line; do
       rel=$((rel+1))
-      case "$line" in
-        if\ *) depth=$((depth+1)) ;;
-        fi)    depth=$((depth-1)) ;;
+      t="${line#"${line%%[![:space:]]*}"}"   # trim leading whitespace
+      case "$t" in
+        if\ *)    depth=$((depth+1)) ;;
+        for\ *|while\ *|until\ *) depth=$((depth+1)) ;;
+        case\ *)  depth=$((depth+1)) ;;
+      esac
+      case "$t" in
+        fi|fi\;*|fi\ *) depth=$((depth-1)) ;;
+        *\;*fi)   depth=$((depth-1)) ;;
+        done|esac) depth=$((depth-1)) ;;
       esac
       if [ "$depth" -eq 0 ]; then
         abs_fi=$((guard_line + rel - 1))
@@ -189,6 +198,50 @@ FIXTURE
 if wiring_checks "$NESTED"; then
   ok "nested fixture: install between inner fi and outer fi passes (nesting-aware matcher)"
 else bad "nested fixture: legit install inside the outer guard was rejected"; fi
+
+# ── Shell-form fixtures (r4 finding: the walk must not misparse valid forms) ──
+INDENTED="$SIM/indented.sh"
+cat > "$INDENTED" <<'FIXTURE'
+  if [[ "$(uname -s)" == "Darwin" ]] && [[ -f "${FLEET_DEPLOY_HOME}/gateway.yaml" ]]; then
+    register "docs/templates/com.hermes.fleet-gateway.plist" \
+             "${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist" \
+             "fleet-gateway" "restart_fleet_gateway"
+  fi
+restart_fleet_gateway) restart_fleet_gateway ;;
+FIXTURE
+if wiring_checks "$INDENTED"; then
+  ok "indented-guard fixture: install inside an indented guard passes"
+else bad "indented-guard fixture: legit install inside an indented guard was rejected"; fi
+
+ELIF="$SIM/elif.sh"
+cat > "$ELIF" <<'FIXTURE'
+if [[ "$(uname -s)" == "Darwin" ]] && [[ -f "${FLEET_DEPLOY_HOME}/gateway.yaml" ]]; then
+  if [[ -n "${SOME_VAR:-}" ]]; then
+    register "docs/templates/com.hermes.fleet-gateway.plist" "${FLEET_DEPLOY_HOME}/templates/com.hermes.fleet-gateway.plist"
+  elif [[ -z "${SOME_VAR:-}" ]]; then
+    register "docs/templates/com.hermes.fleet-gateway.plist" "${FLEET_DEPLOY_HOME}/templates/com.hermes.fleet-gateway.plist"
+  fi
+  register "docs/templates/com.hermes.fleet-gateway.plist" \
+           "${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist" \
+           "fleet-gateway" "restart_fleet_gateway"
+fi
+restart_fleet_gateway) restart_fleet_gateway ;;
+FIXTURE
+if wiring_checks "$ELIF"; then
+  ok "elif fixture: install inside a guard containing an if/elif construct passes (elif is not a close)"
+else bad "elif fixture: elif line broke the depth walk"; fi
+
+ONELINE="$SIM/oneline.sh"
+cat > "$ONELINE" <<'FIXTURE'
+if [[ "$(uname -s)" == "Darwin" ]] && [[ -f "${FLEET_DEPLOY_HOME}/gateway.yaml" ]]; then register "docs/templates/com.hermes.fleet-gateway.plist" "${FLEET_DEPLOY_HOME}/templates/com.hermes.fleet-gateway.plist"; fi
+register "docs/templates/com.hermes.fleet-gateway.plist" \
+         "${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist" \
+         "fleet-gateway" "restart_fleet_gateway"
+restart_fleet_gateway) restart_fleet_gateway ;;
+FIXTURE
+if ! wiring_checks "$ONELINE"; then
+  ok "one-line-guard fixture: install after a one-line guard fails (outside it)"
+else bad "one-line-guard fixture: install outside a one-line guard passed"; fi
 
 echo ""
 echo "━━━ restart-fleet-gateway test: ${PASS} pass, ${FAIL} fail ━━━"
