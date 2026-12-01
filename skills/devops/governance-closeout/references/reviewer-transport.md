@@ -4,30 +4,22 @@ The material contract is in `adversarial-gate-material.md`. This file is the oth
 half: WHO performs the review, how it is dispatched, and how to tell which engine
 actually ran.
 
-## One fleet-wide configuration (canonical, 2026-10-07; updated 2026-11-13 — DRY)
+## One fleet-wide configuration (canonical, 2026-10-07; updated 2026-12-01)
 
-All agents configure the reviewer the SAME way — a single chat-completions
-transport, not a per-host mix:
+The default Python consumer backend is `ADVERSARIAL_REVIEW_BACKEND=llm`.
 
-- **`ADVERSARIAL_REVIEW_BACKEND=llm`** on every host.
-- **Reviewer model = ONE source, `fleet_lib/models.py`** (DRY, 2026-11-13, cycle
-  8265). The canonical model is declared once as `REVIEWER_MODEL_DEFAULT` in
-  `ops/scripts/fleet_lib/models.py` (currently `deepseek/deepseek-v4-pro`; change it
-  THERE, not in any surface); every surface
-  resolves it through `get_reviewer_model()` — EXCEPT the light review tier,
-  which reads the constant directly (`_light_reviewer_model()`), so a per-host
-  `ADVERSARIAL_REVIEWER_MODEL` override does not apply to it:
-  - `mcp-servers/loop-gov-mcp.py` (close gate) — imports `REVIEWER_MODEL_DEFAULT`
-    from `fleet_lib.models` (fail-closed: a missing fleet_lib refuses rather than
-    silently re-picking a judge);
-  - `ops/scripts/orch-bus/adversarial-review.py` (plan reviewer) — all 3 model
-    sites call `get_reviewer_model()`;
-  - `mcp-servers/deepseek-review-mcp.py` — `DEFAULT_MODEL` resolves through it
-    (dev-tool: keeps a literal fallback);
-  - `ops/scripts/manage/reviewer-agent-pi.sh` — reads `ADVERSARIAL_REVIEWER_MODEL`
-    first, falls back to the canonical id (no `openrouter/` prefix — pi adds its
-    own routing prefix).
-  Do not reuse a host's worker model for reviews; a model reviewing its own
+- **Python reviewer selection is centralized in `fleet_lib.models`.** Do not
+  describe `REVIEWER_MODEL_DEFAULT` as the current selected reviewer: it is only
+  the fail-closed fallback after the routed selection fails. Process env and the
+  env-file override come first; then `jev route` and the configured pool. The
+  light close tier deliberately uses the routed default without the heavy-tier
+  override. Full precedence, pool semantics, consumer map, and tests:
+  [`docs/design/reviewer-model-resolution.md`](../../../../docs/design/reviewer-model-resolution.md).
+- **The optional Pi agent backend is a separate adapter.**
+  `ops/scripts/manage/reviewer-agent-pi.sh` requires an explicit
+  `ADVERSARIAL_REVIEWER_MODEL`; it does not import or automatically follow the
+  Python resolver.
+- Do not reuse a host's worker model for reviews; a model reviewing its own
   output is not a review.
 - Endpoint and credential as below (`ADVERSARIAL_REVIEW_BASE_URL` default
   OpenRouter; `ADVERSARIAL_REVIEW_API_KEY_ENV` names a credential when strict
@@ -35,21 +27,19 @@ transport, not a per-host mix:
 
 ### Changing the reviewer model (fleet-wide)
 
-Due to DRY, changing the reviewer is now a **ONE-LINE edit** to
-`REVIEWER_MODEL_DEFAULT = "…"` in `ops/scripts/fleet_lib/models.py`, then a
-normal fleet update. `fleet-update.sh` already deploys `ops/scripts/fleet_lib/models.py`
-→ `~/.steadfaste-fleet/scripts/fleet_lib/models.py`, so the new value lands on
-every host, and the doctor's "Adversarial reviewer model config" check reads the
-same single source. A host may override per-host with the `ADVERSARIAL_REVIEWER_MODEL`
-env var, which `get_reviewer_model()` honors first.
+The shared default is routed, not a single model slug to edit. Change routing
+through the configured pools in `config/router-models.json`; preserve the
+resolver contract and tests in the canonical guide. `ADVERSARIAL_REVIEWER_MODEL`
+is an intentional per-host override; `REVIEWER_MODEL_DEFAULT` remains the
+fail-closed fallback, not a replacement for routing. The light tier ignores
+the heavy-tier override by design.
 
 **Verification on a fleet update:** after deploying, run
 `AGENT_NAME=<host> python3 ~/.steadfaste-fleet/scripts/review-volume-metrics.py --json-summary`
 (uses fleet_lib resolution) and the doctor (the "Adversarial reviewer model
-config" line should PASS, stating the canonical id). If you ever see a
-"cannot read REVIEWER_MODEL_DEFAULT" WARN, `ops/scripts/fleet_lib/models.py` is
-missing/stale on that host — restore it (deploy), don't hand-edit a per-surface
-copy.
+config" line should PASS). If you ever see a "cannot read REVIEWER_MODEL_DEFAULT"
+WARN, `ops/scripts/fleet_lib/models.py` is missing/stale on that host — restore
+it (deploy), don't hand-edit a per-surface copy.
 
 The `agent` transport (a coding agent on stdin — `ADVERSARIAL_REVIEW_AGENT_CMD`)
 still exists as the documented **fallback only**: use it when a host must review on

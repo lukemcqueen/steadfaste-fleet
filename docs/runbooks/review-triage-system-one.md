@@ -131,23 +131,8 @@ review prompt and must return text containing the findings JSON. Every backend
 stays fail-closed: raising refuses the close, and **never** passes it, so a
 misconfigured or unreachable reviewer can only make closing harder.
 
-**All agents configure the reviewer the SAME way (2026-10-07; default ROUTED 2026-11-30):**
-`ADVERSARIAL_REVIEW_BACKEND=llm`, and the model is resolved by `fleet_lib.models`
-in this order — the `ADVERSARIAL_REVIEWER_MODEL` env override, else the **ROUTED
-default** (`jev route` classifies the review task, then the
-`config/router-models.json` pool for that tier/specialty supplies the candidate
-set, and the cheapest **non-flash** pro member is the pick — the same process the
-daily brief cron uses), else the fail-closed constant
-`REVIEWER_MODEL_DEFAULT` (`deepseek/deepseek-v4-pro`, the measured safety net). So
-the reviewer is no longer pinned: it is routed to the cheapest relevant pro model,
-and a routing failure falls back to the known-good constant rather than silently
-changing the judge. Flash never reviews by default (2026-10-18 directive), enforced
-in code by the pool walk. Keep the reviewer model DIFFERENT from the worker's model.
-The endpoint
-is `ADVERSARIAL_REVIEW_BASE_URL` (default OpenRouter, so a local or self-hosted
-endpoint can review). Name the credential with `ADVERSARIAL_REVIEW_API_KEY_ENV`;
-when you set it, it is honoured **strictly** — the reviewer never silently runs
-with a different credential than the one you named.
+**Reviewer resolution:** Python consumers use `fleet_lib.models`; the separate opt-in Pi agent backend requires `ADVERSARIAL_REVIEWER_MODEL` directly. The default resolution order, pool rules, fail-closed behavior, consumers, and test matrix are in [docs/design/reviewer-model-resolution.md](../design/reviewer-model-resolution.md). Keep the reviewer model different from the worker's. Configure backend selection separately via `ADVERSARIAL_REVIEW_BACKEND`.
+
 
 `ADVERSARIAL_REVIEW_BACKEND=agent` (shells out to a **coding agent**, prompt on
 stdin, via `ADVERSARIAL_REVIEW_AGENT_CMD`) is the **fallback only** — for a host
@@ -170,16 +155,11 @@ measurement it already uses to decide *whether* to review:
   under the heavy bar (`<10` files and `<200` added+removed lines): reviewed over
   a **fast chat-completions call** rather than spawning the agent, even when
   `ADVERSARIAL_REVIEW_BACKEND=agent`. The tier changes the **transport, not the
-  model** — it judges with `REVIEWER_MODEL_DEFAULT`, the **constant** in
-  `fleet_lib/models.py`. It does NOT go through `get_reviewer_model()`, so a
-  host's `ADVERSARIAL_REVIEWER_MODEL` override does not reach the light tier: on
-  such a host the two tiers can use DIFFERENT judges (the doctor's reviewer-model
-  check reports that as a WARN by design). Otherwise the same reviewer as every
-  other change. Set
-  `ADVERSARIAL_REVIEW_LIGHT_MODEL` to review the light tier with a different
-  model on purpose; before 2026-10-08 this tier silently defaulted to
-  `deepseek/deepseek-v4-flash-0731`.
-  **Re-broken 2026-10-13 and restored 2026-10-18** (operator directive:
+  judge**: it uses `get_reviewer_default()` (routed default, no
+  `ADVERSARIAL_REVIEWER_MODEL` override), unless the explicit
+  `ADVERSARIAL_REVIEW_LIGHT_MODEL` override is set. Therefore a host's light and
+  heavy tiers can intentionally use different judges. Preserve this distinction;
+  full contract and tests: [`docs/design/reviewer-model-resolution.md`](../design/reviewer-model-resolution.md).
   *"FLASH SHOULD NOT BE THE REVIEWER DEFAULT"*): a cost change made
   `REVIEWER_LIGHT_MODEL_DEFAULT` flash again, so this paragraph described the
   intended behaviour while the shipped constant contradicted it — and it stayed
