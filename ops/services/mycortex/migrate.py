@@ -21,8 +21,10 @@ top of mycortex.sql with DO $$ guards — PG has no CREATE ROLE IF NOT EXISTS.
 from __future__ import annotations
 
 import argparse
+import os
 import platform
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -54,6 +56,35 @@ def _in_docker_group() -> bool:
     return "docker" not in os.getgroups() and os.geteuid() != 0
 
 
+def _docker_bin() -> str:
+    """Resolve the docker CLI for this host.
+
+    Launchd/cron sessions get a minimal PATH (/usr/bin:/bin:/usr/sbin:/sbin)
+    that omits /usr/local/bin — where Docker Desktop installs its CLI — so a
+    bare 'docker' name raises FileNotFoundError (measured: agent-mycortex-sync
+    bridge, 2026-12-01, cycle #10634). Try PATH first (interactive shells),
+    then the Docker Desktop install locations; fail with a diagnostic naming
+    what was tried instead of an opaque FileNotFoundError.
+    """
+    import shutil
+
+    exe = shutil.which("docker")
+    if exe:
+        return exe
+    for cand in (
+        "/usr/local/bin/docker",
+        "/opt/homebrew/bin/docker",
+        str(Path.home() / ".docker/bin/docker"),
+        "/Applications/Docker.app/Contents/Resources/bin/docker",
+    ):
+        if os.path.exists(cand):
+            return cand
+    raise RuntimeError(
+        "docker CLI not found — tried PATH plus /usr/local/bin, /opt/homebrew/bin, "
+        "~/.docker/bin, /Applications/Docker.app; is Docker Desktop installed and running?"
+    )
+
+
 def _psql_base(db_name: str) -> list[str]:
     """Platform-appropriate psql invocation (task-db.py pattern).
 
@@ -66,7 +97,7 @@ def _psql_base(db_name: str) -> list[str]:
         # (a scratch DB like mycortex_test has no .pgpass entry, so the old
         # direct-psql-over-TCP path prompted for a password and failed).
         return [
-            "docker", "exec", "-i", "mycortex-postgres",
+            _docker_bin(), "exec", "-i", "mycortex-postgres",
             "psql", "-U", "mycortex", "-d", db_name,
             "-v", "ON_ERROR_STOP=1", "-t", "-A",
         ]
@@ -74,14 +105,13 @@ def _psql_base(db_name: str) -> list[str]:
     # talk to the daemon (docker group, rootless, or Arch/Omarchy where the
     # `sg` binary ships in no default package). Fall back to `sg docker`
     # only when the group exists but this user isn't in it (Debian-family).
-    import shutil
     if shutil.which("sg") and _in_docker_group():
         return [
             "sg", "docker", "-c",
-            f"docker exec -i mycortex-postgres psql -U mycortex -d {db_name} -v ON_ERROR_STOP=1 -t -A",
+            f"{_docker_bin()} exec -i mycortex-postgres psql -U mycortex -d {db_name} -v ON_ERROR_STOP=1 -t -A",
         ]
     return [
-        "docker", "exec", "-i", "mycortex-postgres",
+        _docker_bin(), "exec", "-i", "mycortex-postgres",
         "psql", "-U", "mycortex", "-d", db_name,
         "-v", "ON_ERROR_STOP=1", "-t", "-A",
     ]
