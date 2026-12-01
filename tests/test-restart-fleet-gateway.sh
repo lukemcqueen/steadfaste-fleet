@@ -186,6 +186,18 @@ if wiring_checks "$UPDATE_SH"; then
   ok "Darwin-guarded plist install wiring present (guard → dest → args → dispatch, in order)"
 else bad "Darwin wiring: $UPDATE_SH failed the checks above"; fi
 
+# ── Tokenizer semantics on the REAL guard line (r9 finding) ──────────────────
+# The open-token regex matches `if [[ ...` via the SPACE after `if`
+# (([ ;]) following the keyword). Pin that here on the production line so a
+# future "fix" that breaks `if [[` recognition fails this test.
+GUARD_LINE_TXT="$(grep -m1 'if \[\[ "$(uname -s)" == "Darwin" \]\] && \[\[ -f "${FLEET_DEPLOY_HOME}/gateway.yaml" \]\]' "$UPDATE_SH")"
+G_T2="$(printf '%s\n' "$GUARD_LINE_TXT" | sed -e 's/"[^"]*"/""/g' -e "s/'[^']*'/''/g" -e 's/#.*//')"
+G_OPEN="$(printf '%s\n' "$G_T2" | awk '{print gsub(/(^|[ ;])(if|for|while|until|case)([ ;])/,"&")}')"
+G_CLOSE="$(printf '%s\n' "$G_T2" | awk '{print gsub(/(^|[ ;])(fi|done|esac)([ ;]|$)/,"&")}')"
+if [ "$G_OPEN" = 1 ] && [ "$G_CLOSE" = 0 ]; then
+  ok "guard-line tokenizer: the real 'if [[ ...' line counts as one open, zero close"
+else bad "guard-line tokenizer: got n_open=$G_OPEN n_close=$G_CLOSE on the real guard line"; fi
+
 # ── RED control: strip the Darwin block, the wiring checks must FAIL ─────────
 STRIPPED="$SIM/fu-stripped.sh"
 sed '/if \[\[ "$(uname -s)" == "Darwin" \]\]/,/^fi$/d' "$UPDATE_SH" > "$STRIPPED"
