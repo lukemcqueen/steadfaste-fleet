@@ -1,0 +1,37 @@
+opencode Linux accommodation — 2026-12-01 (cycle 10667)
+
+Problem: opencode's official installer puts the binary in ~/.opencode/bin and
+does NOT add it to PATH. On a Linux host (the fleet majority) `command -v
+opencode` may be empty while the harness IS present; the shared
+resolve_cli (mcp-surface.inc.sh) does not know ~/.opencode/bin, so the
+installer previously printed "not found … nothing to wire" and the doctor's
+`cmd:opencode` presence could not see the harness either — a silent skip.
+
+Changes:
+- install-opencode-mcp.sh: after resolve_cli returns empty, fall back to
+  ~/.opencode/bin/opencode if executable (scoped to this installer; the shared
+  candidate list is untouched).
+- registry.yaml: presence adds ~/.opencode/bin/opencode; install note documents
+  the official installer and states config + venv python paths are identical on
+  macOS and Linux.
+
+Verification (commands + exit codes):
+1. Off-PATH run — the installer must still wire (this Mac has a Homebrew
+   opencode at /opt/homebrew/bin, so resolve_cli finds it there; the fallback
+   is the Linux path — see 2 for its direct test):
+     env -i HOME=/Users/luke PATH=/usr/bin:/bin bash ops/scripts/install/install-opencode-mcp.sh --check
+     -> STATUS: wired, exit 0 (all three servers wired)
+     env -i HOME=/Users/luke PATH=/usr/bin:/bin command -v opencode  -> exit 1 (empty)
+2. Fallback branch test (the exact two lines, in isolation — reachable on
+   Linux where /opt/homebrew is absent):
+     HOME=/tmp/fakehome (with ~/.opencode/bin/opencode present), OPENCODE_BIN=""
+     -> "fallback-fired: /tmp/fakehome/.opencode/bin/opencode" (not-found branch skipped)
+3. bash -n install-opencode-mcp.sh -> SYNTAX-OK
+4. generate-harnesses.py (FLEET venv) -> 1 file written, --check: OK (11 current)
+5. tests/test_fleet_harness.py + test_provider_policy.py +
+   test_harness_verify_wiring.py + test_doctor_harness_registry_view.py +
+   test_provider_policy_adapters.py -> 60 passed
+
+Note: the fallback cannot be exercised end-to-end on THIS Mac because
+/opt/homebrew/bin/opencode always satisfies resolve_cli first; its Linux
+reachability is the reason it was added and is verified by test 2.
