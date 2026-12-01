@@ -90,19 +90,30 @@ def test_generator_job_is_simple_filter():
 
 @_needs_systemd_analyze
 def test_generated_on_calendar_values_all_pass_systemd():
-    """Validate deterministic supported examples, independent of this host's cron db."""
+    """Validate deterministic supported examples, independent of this host's cron db.
+
+    The stub (defined at the top of THIS file) deliberately interleaves four jobs:
+    two simple no_agent ones — ``j-daily`` (cron expr) and ``j-every5min``
+    (interval) — and two that must be skipped, ``j-llm`` (no_agent False) and
+    ``j-chained`` (context_from). The expectations below are DERIVED from the stub
+    and name those jobs, so a silent change to the fixture fails here instead of
+    quietly changing what is validated.
+    """
     g = _load("fleet-bus-bridge-generate")
     jobs = _jobs_stub()
+    simple = [j for j in jobs if g.job_is_simple(j)]
+    skipped = [j for j in jobs if not g.job_is_simple(j)]
+    assert [j["name"] for j in simple] == ["j-daily", "j-every5min"], (
+        f"stub changed: expected the two simple jobs, got {[j['name'] for j in simple]}")
+    assert [j["name"] for j in skipped] == ["j-llm", "j-chained"], (
+        f"stub changed: expected the two skipped jobs, got {[j['name'] for j in skipped]}")
     vals = set()
-    for job in jobs:
-        if not g.job_is_simple(job):
-            continue
+    for job in simple:
         schedule = job["schedule"]
         value = (g.cron_to_oncalendar(schedule["expr"])
                  if schedule["kind"] == "cron" else g.instance_interval(schedule))
-        if value:
-            vals.add(value)
-    assert vals, "fixture must include supported no_agent schedules"
+        assert value, f"stub job {job['name']} yielded no OnCalendar value"
+        vals.add(value)
     assert len(vals) == 2, f"expected daily + interval examples, got {sorted(vals)}"
     for value in sorted(vals):
         result = subprocess.run(["systemd-analyze", "calendar", value],
