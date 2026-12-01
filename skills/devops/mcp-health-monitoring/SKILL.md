@@ -130,6 +130,9 @@ cannot give you: they stay green throughout this class.
 The captured diagnosis, repro and three-layer verification for the 2026-10-06 moses
 incident are in `references/otel-skew-incident-2026-10-06.md`.
 
+- **Every MCP server command must be an ABSOLUTE PATH — the gateway daemon runs under launchd's minimal PATH (`/usr/bin:/bin:/usr/sbin:/sbin`).** A bare-name command (`command: uvx`) is unresolvable there, so the server fails to spawn in the gateway AND the watchdog's own probe reproduces the same failure — "cannot execute uvx: [Errno 2] No such file or directory" (measured: `time` server, 2026-12-01, cycle #10682). The fleet surface (`install-hermes-mcp.sh` + `mcp-surface.inc.sh`) pins every fleet server to the absolute fleet-venv python — that is WHY fleet-owned servers never hit this. A host-local/third-party server added via `hermes mcp add` gets whatever command the user typed; the fix is `hermes config set mcp_servers.<name>.command /abs/path/to/bin` (sanctioned route, never a raw config.yaml write), then verify with the watchdog itself — it re-reads config each run and prints "MCP server recovered". The same class killed `agent-mycortex-sync` (bare `docker` in a cron): any binary a cron/gateway spawns must resolve by absolute path, never by PATH.
+- **Fleet-registration vs host-local is a SCOPE decision, and the absolute-path rule applies to both.** Fleet-owned servers (fleet-context, agent-bus, tasks, executor) belong in `mcp-surface.inc.sh` — that gives them the pinned interpreter, deploy-map, and doctor coverage. A third-party utility (e.g. `mcp-server-time` via uvx) is host-local UNLESS the fleet decides to run it on every host; adding it to the surface installs it fleet-wide, so that is an operator scope call, not an agent's unilateral move. Whatever the registry, the command field must be absolute.
+
 ## Pitfalls
 
 - **HOME/cwd sensitivity (false negatives):** servers resolve `~/hermes-*`
