@@ -35,6 +35,15 @@ esac
 
 OS="$(host_os)"
 OPENCODE_BIN="$(resolve_cli opencode || true)"
+# opencode's official installer (curl -fsSL https://opencode.ai/install | bash)
+# puts the binary in ~/.opencode/bin and does NOT add it to PATH — on a Linux
+# host (the fleet majority) `command -v opencode` may be empty while the harness
+# IS present, and resolve_cli (shared mcp-surface.inc.sh) does not know that
+# path. Fall back to it HERE, scoped to this installer; the shared candidate
+# list stays untouched for every other adapter.
+if [[ -z "${OPENCODE_BIN}" && -x "${HOME}/.opencode/bin/opencode" ]]; then
+  OPENCODE_BIN="${HOME}/.opencode/bin/opencode"
+fi
 if [[ -z "${OPENCODE_BIN}" ]]; then
   echo "opencode: not found on PATH or in the usual install locations (${OS}) — nothing to wire, not a fault."
   exit 0

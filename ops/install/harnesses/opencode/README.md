@@ -31,10 +31,16 @@ shared-lock bug.
 ## Install
 
 ```bash
+# INSTALL the CLI (macOS AND Linux — the official installer drops the
+# binary in ~/.opencode/bin, which may NOT be on PATH; the registration
+# script below finds it either way):
+#   curl -fsSL https://opencode.ai/install | bash
 # USER SCOPE — one registration for the whole host (recommended):
 bash ~/steadfaste-fleet/ops/scripts/install/install-opencode-mcp.sh
 # writes the measured mcp.<name> entries (surface + loop-governance + review),
 # idempotent, backs up the config first, --check reports wired/unwired.
+# Config (~/.config/opencode/opencode.json) and the fleet venv python
+# (~/.steadfaste-fleet/venv/bin/python3) are identical on macOS and Linux.
 ```
 
 ## Verify (do not report a wiring you have not exercised)

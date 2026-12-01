@@ -476,6 +476,7 @@ harnesses:
     status: documented
     presence:
       - ~/.config/opencode/opencode.json
+      - ~/.opencode/bin/opencode
       - cmd:opencode
     surface: '~/.config/opencode/opencode.json top-level "mcp": {"<name>": {"type": "local", "command": [ … ], "enabled": true}} — MEASURED on opencode 1.15.10; the V2 mcp.servers wrapper is REJECTED by 1.15.10 (schema error), so re-measure after a version bump'
     why: |
@@ -499,10 +500,16 @@ harnesses:
       not per-chat, so the TUI would share one id across chats — recreating the
       shared-lock bug.
     install: |
+      # INSTALL the CLI (macOS AND Linux — the official installer drops the
+      # binary in ~/.opencode/bin, which may NOT be on PATH; the registration
+      # script below finds it either way):
+      #   curl -fsSL https://opencode.ai/install | bash
       # USER SCOPE — one registration for the whole host (recommended):
       bash ~/steadfaste-fleet/ops/scripts/install/install-opencode-mcp.sh
       # writes the measured mcp.<name> entries (surface + loop-governance + review),
       # idempotent, backs up the config first, --check reports wired/unwired.
+      # Config (~/.config/opencode/opencode.json) and the fleet venv python
+      # (~/.steadfaste-fleet/venv/bin/python3) are identical on macOS and Linux.
     capabilities:
       context:
         adapter: mcp
