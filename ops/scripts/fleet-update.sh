@@ -1231,7 +1231,12 @@ restart_fleet_gateway() {
     launchctl load "${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist" 2>&1 | sed 's/^/    /'
   elif [[ -f "${HOME}/.config/systemd/user/fleet-gateway.service" ]]; then
     # Linux systemd (moses/esther) — restart the unit directly.
-    systemctl --user daemon-reload 2>/dev/null || true
+    # daemon-reload failures are unexpected (unit files changed since the
+    # last load) — report but continue: the restart below is what applies the
+    # new unit, and its output is shown.
+    if ! systemctl --user daemon-reload 2>/dev/null; then
+      warn "  systemctl --user daemon-reload reported a failure (continuing with restart)"
+    fi
     systemctl --user restart fleet-gateway 2>&1 | sed 's/^/    /'
   fi
 }
