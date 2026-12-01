@@ -70,7 +70,16 @@ bash ~/steadfaste-fleet/ops/scripts/install/install-opencode-mcp.sh
 ## Run
 
 ```bash
-bash ~/steadfaste-fleet/ops/scripts/opencode-fleet   # the fleet entrypoint: injects the fleet OpenRouter key from .env and resolves the fleet session model via fleet_lib (same plumbing as the gateway model_args default). Runs from the repo checkout; the deploy-map register line (~/.steadfaste-fleet/scripts/opencode-fleet) is orchestrator-gated and owed.
+bash ~/steadfaste-fleet/ops/scripts/opencode-fleet || { echo "opencode-fleet exited non-zero" >&2; exit 1; }
+# The fleet entrypoint: injects the fleet OpenRouter key from .env when unset and
+# resolves the default model via fleet_lib.models (SESSION_MODEL -> .env ->
+# router-models.json baseline) — the same plumbing the gateway model_args default
+# uses — passed as --model provider/model. Runs from the REPO checkout (every host
+# has ~/steadfaste-fleet as a checkout); the deploy-map copy
+# (~/.steadfaste-fleet/scripts/opencode-fleet) lands when the orchestrator applies
+# the register line sent 2026-12-01 (bus correlation opencode-fleet-register) —
+# until then the repo path IS the entrypoint. Verified: env -i run -> "OK", exit 0
+# (2026-12-01, docs/evidence/opencode-auth-model-2026-12-01.txt).
 ```
 
 ## Verify (do not report a wiring you have not exercised)
