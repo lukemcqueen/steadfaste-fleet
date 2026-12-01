@@ -681,9 +681,26 @@ harnesses:
       into the MCP child is UNVERIFIED (see the per-harness table in the
       cross-agent-design skill). If none reaches the child the resolver answers
       "per-repo, shared" — a real defect for lock ownership, not a cosmetic one.
+
+      MODEL (2026-12-01, cycle 10735): kilo did NOT use the fleet model
+      selection by default — its ~/.config/kilo/kilo.jsonc shipped EMPTY (just
+      the $schema), so kilo fell back to its OWN built-in model/provider,
+      entirely outside fleet_lib. Measured: kilo 7.8.32 accepts
+      `kilo -m provider/model` and the global `kilo --model provider/model`,
+      the env OPENROUTER_API_KEY works, and the fleet baseline is in its
+      catalog. The fleet entrypoint is `kilo-fleet` (ops/scripts/kilo-fleet,
+      mirrors opencode-fleet): injects OPENROUTER_API_KEY from .env when unset
+      and resolves the fleet session model via fleet_lib.models (SESSION_MODEL
+      env -> .env -> router-models.json baseline, label-stripped) — the SAME
+      plumbing the gateway model_args default uses — passed as `--model
+      provider/model`; it also resolves node onto PATH (kilo is a node CLI;
+      minimal-PATH contexts lack it). kilo.jsonc now pins the fleet baseline as
+      the default for plain `kilo`. The MCP surface + session identity above
+      remain OWED (status stays planned).
     install: |
-      # provider + model: `kilo auth` (or /connect in the TUI); provider, model,
-      # permission and MCP settings all live in ~/.config/kilo/kilo.json
+      # MODEL: bash ~/steadfaste-fleet/ops/scripts/kilo-fleet (resolves the
+      # fleet session model + injects the fleet OpenRouter key; kilo.jsonc pins
+      # the baseline for plain `kilo`). The MCP surface below is OWED:
       Add to ~/.config/kilo/kilo.json:
         { "mcp": { "fleet-context": {
             "type": "local",
