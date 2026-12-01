@@ -1,0 +1,19 @@
+Running: /Users/luke/.steadfaste-fleet/venv/bin/python3 -m pytest tests/test_fleet_harness.py tests/test_provider_policy.py tests/test_harness_verify_wiring.py tests/test_doctor_harness_registry_view.py tests/test_provider_policy_adapters.py -q
+rc: 0
+when: 2026-12-01T06:42:42Z
+
+============================= test session starts ==============================
+platform darwin -- Python 3.12.13, pytest-9.1.1, pluggy-1.6.0
+rootdir: /Users/luke/steadfaste-fleet
+configfile: pytest.ini
+plugins: anyio-4.15.1
+collected 60 items
+
+tests/test_fleet_harness.py .............                                [ 21%]
+tests/test_provider_policy.py ..........                                 [ 38%]
+tests/test_harness_verify_wiring.py .............                        [ 60%]
+tests/test_doctor_harness_registry_view.py ......                        [ 70%]
+tests/test_provider_policy_adapters.py ..................                [100%]
+
+============================== 60 passed in 6.51s ==============================
+sha256: 1e6f875850cb76b7e72eb3739769d4400175208d618744fde29cfecc3f5d73a9
