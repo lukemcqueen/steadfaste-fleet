@@ -1,15 +1,29 @@
-Running: bash tests/test-restart-fleet-gateway.sh
+Running: bash -c bash tests/test-restart-fleet-gateway.sh && bash -n ops/scripts/fleet-update.sh tests/test-restart-fleet-gateway.sh && python3 ops/scripts/quality/adversarial-verify.py --file ops/scripts/fleet-update.sh --level A4 --gate && python3 ops/scripts/quality/adversarial-verify.py --file tests/test-restart-fleet-gateway.sh --level A4 --gate
 rc: 0
-when: 2026-12-01T04:15:36Z
+when: 2026-12-01T05:33:10Z
 
 PASS: launchd loaded → unload+load of the LaunchAgents plist
+PASS: launchd loaded with no plist on disk → unload+load still runs (loaded branch does not gate on the file)
+PASS: launchd loaded + plist absent (STRICT stub: unload/load fail without the file) → both are still ATTEMPTED and both failures warned
+PASS: strict-stub control: the loose stub reproduces the permissive baseline (no warnings) — the strict assertion is not vacuous
 PASS: unload failure → warned and still proceeded to load
 PASS: load failure → warned (pipeline status surfaced via pipefail)
 PASS: daemon-reload failure → warned and still proceeded to restart
 PASS: restart failure → warned (pipeline status surfaced via pipefail)
 PASS: launchd absent + user unit → systemctl --user restart
 PASS: launchd absent + no unit → probe only, no action
+PASS: plist installed but job not loaded → first-install launchctl load
+PASS: first-install load failure → warned (pipeline status surfaced via pipefail)
 PASS: Darwin-guarded plist install wiring present (guard → dest → args → dispatch, in order)
+PASS: registration runtime: Darwin+config registers exact plist arguments; missing config/Linux skip
+PASS: registration RED control: weakened config guard is rejected
+PASS: registration RED control: incorrect destination is rejected
+PASS: registration probe: inner if inside the guard still executes the complete block
+PASS: evidence drift control: fresh/committed mismatch rejected, capture untouched
+PASS: gate-failure control: nonzero gate rc propagates, capture untouched
+PASS: evidence match control: identical fresh body installs cleanly
+PASS: empty-body control: empty generated body rejected, capture untouched
+PASS: malformed-capture control: missing Running header and missing sha256 trailer both rejected, captures untouched
 PASS: guard-line tokenizer: the real 'if [[ ...' line counts as one open, zero close
 missing Darwin+gateway.yaml guard
 missing LaunchAgents install dest
@@ -33,5 +47,33 @@ PASS: then-on-own-line fixture: install inside a guard whose then is on the next
 PASS: empty extraction: test harness reports failure with exit 1
 PASS: assertion failure: test harness reports failure with exit 1
 
-━━━ restart-fleet-gateway test: 21 pass, 0 fail ━━━
-sha256: b08c1c2772649093d1e2cf12af6a237754b3567d4628206bf0ec2b32d1094de1
+━━━ restart-fleet-gateway test: 35 pass, 0 fail ━━━
+
+── ops/scripts/fleet-update.sh ──
+   Level: A4
+   Attack Surface:
+     ⚠️ Inputs: 30 item(s)
+     ⚠️ State: 21 item(s)
+     ⚠️ Dependencies: 22 item(s)
+     ⚠️ Concurrency: 13 item(s)
+   Fuzz inputs generated: 0
+
+📊 Summary: 1 file(s), 0 finding(s)
+   ✅ No findings — but standard tests should still pass!
+
+✅ GATE_PASSED — no critical/high findings
+
+── tests/test-restart-fleet-gateway.sh ──
+   Level: A4
+   Attack Surface:
+     ✅ Inputs: 0 item(s)
+     ✅ State: 0 item(s)
+     ✅ Dependencies: 0 item(s)
+     ✅ Concurrency: 0 item(s)
+   Fuzz inputs generated: 0
+
+📊 Summary: 1 file(s), 0 finding(s)
+   ✅ No findings — but standard tests should still pass!
+
+✅ GATE_PASSED — no critical/high findings
+sha256: 5a25604cb22b8167d60045aadad600549eb0962bb3388e9fcf3e20f37b52ae25
