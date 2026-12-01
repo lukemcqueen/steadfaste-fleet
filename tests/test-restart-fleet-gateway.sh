@@ -43,7 +43,7 @@ fi
 
 # ── Branch simulation ────────────────────────────────────────────────────────
 run_branch() {
-  local name="$1" lc_rc="$2" unload_rc="$3" unit_state="$4"
+  local name="$1" lc_rc="$2" unload_rc="$3" reload_rc="$4" unit_state="$5"
   local log="$SIM/$name.log" case_dir="$SIM/$name"
   : > "$log"
   mkdir -p "$case_dir/bin" "$case_dir/home/.config/systemd/user"
@@ -62,7 +62,10 @@ EOF
   cat > "$case_dir/bin/systemctl" <<EOF
 #!/usr/bin/env bash
 echo "systemctl \$*" >> "$log"
-exit 0
+case "\$2" in
+  daemon-reload) exit $reload_rc ;;
+  *)             exit 0 ;;
+esac
 EOF
   chmod +x "$case_dir/bin/launchctl" "$case_dir/bin/systemctl"
   ( export HOME="$case_dir/home"; export PATH="$case_dir/bin:/usr/bin:/bin"
@@ -70,30 +73,37 @@ EOF
     restart_fleet_gateway ) > "$case_dir/out.txt" 2>&1
 }
 
-run_branch loaded 0 0 absent
+run_branch loaded 0 0 0 absent
 if grep -q "^launchctl list com.hermes.fleet-gateway$" "$SIM/loaded.log" \
    && grep -q "^launchctl unload .*/Library/LaunchAgents/com.hermes.fleet-gateway.plist$" "$SIM/loaded.log" \
    && grep -q "^launchctl load .*/Library/LaunchAgents/com.hermes.fleet-gateway.plist$" "$SIM/loaded.log" \
    && ! grep -q "^systemctl" "$SIM/loaded.log" \
    && grep -q "Restarting Fleet Gateway" "$SIM/loaded/out.txt" \
-   && ! grep -q "unload reported a failure" "$SIM/loaded/out.txt"; then
+   && ! grep -q "reported a failure" "$SIM/loaded/out.txt"; then
   ok "launchd loaded → unload+load of the LaunchAgents plist"
 else bad "launchd loaded → expected unload+load, got: $(cat "$SIM/loaded.log")"; fi
 
-run_branch unload-fails 0 1 absent
+run_branch unload-fails 0 1 0 absent
 if grep -q "^launchctl load .*/Library/LaunchAgents/com.hermes.fleet-gateway.plist$" "$SIM/unload-fails.log" \
    && grep -q "unload reported a failure" "$SIM/unload-fails/out.txt"; then
   ok "unload failure → warned and still proceeded to load"
 else bad "unload failure → expected warn + load, got: $(cat "$SIM/unload-fails/out.txt")"; fi
 
-run_branch notloaded-unit 1 1 present
+run_branch reload-fails 1 1 1 present
+if grep -q "^systemctl --user restart fleet-gateway$" "$SIM/reload-fails.log" \
+   && grep -q "daemon-reload reported a failure" "$SIM/reload-fails/out.txt"; then
+  ok "daemon-reload failure → warned and still proceeded to restart"
+else bad "daemon-reload failure → expected warn + restart, got: $(cat "$SIM/reload-fails/out.txt")"; fi
+
+run_branch notloaded-unit 1 1 0 present
 if grep -q "^systemctl --user daemon-reload$" "$SIM/notloaded-unit.log" \
    && grep -q "^systemctl --user restart fleet-gateway$" "$SIM/notloaded-unit.log" \
-   && ! grep -q "^launchctl unload" "$SIM/notloaded-unit.log"; then
+   && ! grep -q "^launchctl unload" "$SIM/notloaded-unit.log" \
+   && ! grep -q "reported a failure" "$SIM/notloaded-unit/out.txt"; then
   ok "launchd absent + user unit → systemctl --user restart"
 else bad "launchd absent + user unit → expected systemd restart, got: $(cat "$SIM/notloaded-unit.log")"; fi
 
-run_branch notloaded-nounit 1 1 absent
+run_branch notloaded-nounit 1 1 1 absent
 if grep -q "^launchctl list com.hermes.fleet-gateway$" "$SIM/notloaded-nounit.log" \
    && [ "$(wc -l < "$SIM/notloaded-nounit.log")" -eq 1 ]; then
   ok "launchd absent + no unit → probe only, no action"
@@ -127,12 +137,15 @@ wiring_checks() { # <file> → echoes FAILs, returns 0 if all pass
     # inner fi for the close. awk gsub keeps this portable (BSD grep has no
     # -o). A line that mis-tokenizes errs toward depth 0 EARLIER (smaller
     # abs_fi), which rejects rather than accepts — fail-closed.
-    local depth=0 rel=0 line t n_open n_close
+    local depth=0 rel=0 line t t2 n_open n_close
     while IFS= read -r line; do
       rel=$((rel+1))
       t="${line#"${line%%[![:space:]]*}"}"   # trim leading whitespace
-      n_open="$(printf '%s\n' "$t" | awk '{print gsub(/(^|[ ;])(if|for|while|until|case)([ ;])/,"&")}')"
-      n_close="$(printf '%s\n' "$t" | awk '{print gsub(/(^|[ ;])(fi|done|esac)([ ;]|$)/,"&")}')"
+      # Strip quoted spans and comments BEFORE tokenizing: keyword-like text
+      # inside "..." / '...' or after # must not count as a control token.
+      t2="$(printf '%s\n' "$t" | sed -e 's/"[^"]*"/""/g' -e "s/'[^']*'/''/g" -e 's/#.*//')"
+      n_open="$(printf '%s\n' "$t2" | awk '{print gsub(/(^|[ ;])(if|for|while|until|case)([ ;])/,"&")}')"
+      n_close="$(printf '%s\n' "$t2" | awk '{print gsub(/(^|[ ;])(fi|done|esac)([ ;]|$)/,"&")}')"
       depth=$((depth + n_open - n_close))
       if [ "$depth" -eq 0 ]; then
         abs_fi=$((guard_line + rel - 1))
@@ -256,6 +269,37 @@ FIXTURE
 if ! wiring_checks "$SAMELINE"; then
   ok "same-line-close fixture: install after inner+outer closing together fails (outside)"
 else bad "same-line-close fixture: install outside a double-closed guard passed"; fi
+
+# ── Fixture (r6 finding): keyword text in COMMENTS must not perturb depth ────
+COMMENT_IN="$SIM/comment-inside.sh"
+cat > "$COMMENT_IN" <<'FIXTURE'
+if [[ "$(uname -s)" == "Darwin" ]] && [[ -f "${FLEET_DEPLOY_HOME}/gateway.yaml" ]]; then
+  # fi for while case done esac if then — comment keywords must not perturb depth
+  register "docs/templates/com.hermes.fleet-gateway.plist" "${FLEET_DEPLOY_HOME}/templates/com.hermes.fleet-gateway.plist"
+  register "docs/templates/com.hermes.fleet-gateway.plist" \
+           "${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist" \
+           "fleet-gateway" "restart_fleet_gateway"
+fi
+restart_fleet_gateway) restart_fleet_gateway ;;
+FIXTURE
+if wiring_checks "$COMMENT_IN"; then
+  ok "comment-keywords fixture: install inside a guard with keyword comments passes (comments stripped)"
+else bad "comment-keywords fixture: comment text perturbed the depth walk"; fi
+
+COMMENT_OUT="$SIM/comment-outside.sh"
+cat > "$COMMENT_OUT" <<'FIXTURE'
+if [[ "$(uname -s)" == "Darwin" ]] && [[ -f "${FLEET_DEPLOY_HOME}/gateway.yaml" ]]; then
+  # fi for while case done esac — comment keywords inside the guard
+  register "docs/templates/com.hermes.fleet-gateway.plist" "${FLEET_DEPLOY_HOME}/templates/com.hermes.fleet-gateway.plist"
+fi
+register "docs/templates/com.hermes.fleet-gateway.plist" \
+         "${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist" \
+         "fleet-gateway" "restart_fleet_gateway"
+restart_fleet_gateway) restart_fleet_gateway ;;
+FIXTURE
+if ! wiring_checks "$COMMENT_OUT"; then
+  ok "comment-outside fixture: keyword comments cannot make an outside install pass"
+else bad "comment-outside fixture: an outside install passed despite keyword comments"; fi
 
 echo ""
 echo "━━━ restart-fleet-gateway test: ${PASS} pass, ${FAIL} fail ━━━"
