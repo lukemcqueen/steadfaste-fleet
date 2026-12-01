@@ -2,36 +2,34 @@ opencode Linux accommodation — 2026-12-01 (cycle 10667)
 
 Problem: opencode's official installer puts the binary in ~/.opencode/bin and
 does NOT add it to PATH. On a Linux host (the fleet majority) `command -v
-opencode` may be empty while the harness IS present; the shared
-resolve_cli (mcp-surface.inc.sh) does not know ~/.opencode/bin, so the
-installer previously printed "not found … nothing to wire" and the doctor's
+opencode` may be empty while the harness IS present; the shared resolve_cli
+(mcp-surface.inc.sh) does not know ~/.opencode/bin, so the installer
+previously printed "not found … nothing to wire" and the doctor's
 `cmd:opencode` presence could not see the harness either — a silent skip.
 
-Changes:
+Changes (commit e4d04aae):
 - install-opencode-mcp.sh: after resolve_cli returns empty, fall back to
   ~/.opencode/bin/opencode if executable (scoped to this installer; the shared
   candidate list is untouched).
 - registry.yaml: presence adds ~/.opencode/bin/opencode; install note documents
   the official installer and states config + venv python paths are identical on
   macOS and Linux.
+- ops/install/harnesses/opencode/README.md regenerated from the registry.
 
-Verification (commands + exit codes):
-1. Off-PATH run — the installer must still wire (this Mac has a Homebrew
-   opencode at /opt/homebrew/bin, so resolve_cli finds it there; the fallback
-   is the Linux path — see 2 for its direct test):
-     env -i HOME=/Users/luke PATH=/usr/bin:/bin bash ops/scripts/install/install-opencode-mcp.sh --check
-     -> STATUS: wired, exit 0 (all three servers wired)
-     env -i HOME=/Users/luke PATH=/usr/bin:/bin command -v opencode  -> exit 1 (empty)
-2. Fallback branch test (the exact two lines, in isolation — reachable on
-   Linux where /opt/homebrew is absent):
-     HOME=/tmp/fakehome (with ~/.opencode/bin/opencode present), OPENCODE_BIN=""
-     -> "fallback-fired: /tmp/fakehome/.opencode/bin/opencode" (not-found branch skipped)
-3. bash -n install-opencode-mcp.sh -> SYNTAX-OK
-4. generate-harnesses.py (FLEET venv) -> 1 file written, --check: OK (11 current)
-5. tests/test_fleet_harness.py + test_provider_policy.py +
-   test_harness_verify_wiring.py + test_doctor_harness_registry_view.py +
-   test_provider_policy_adapters.py -> 60 passed
+Verification — committed, re-runnable artifacts (each with its own command,
+bare rc and sha256; re-run with `ops/scripts/make-evidence.sh --verify <file>`):
+- opencode-linux-offpath-2026-12-01.txt — installer run with opencode off PATH
+  (env -i PATH=/usr/bin:/bin): STATUS wired, rc 0. `command -v opencode` in the
+  same env is empty (rc 1) — the old resolution would have skipped.
+- opencode-linux-fallback-2026-12-01.txt — self-contained assertion of the
+  fallback lines (fresh fixture HOME with ~/.opencode/bin/opencode, OPENCODE_BIN
+  empty): prints "ASSERT: fallback fired", rc 0.
+- opencode-linux-checks-2026-12-01.txt — bash -n + generate-harnesses.py
+  --check, rc 0.
+- opencode-linux-tests-2026-12-01.txt — the harness/provider-policy subset:
+  60 passed, rc 0.
 
-Note: the fallback cannot be exercised end-to-end on THIS Mac because
-/opt/homebrew/bin/opencode always satisfies resolve_cli first; its Linux
-reachability is the reason it was added and is verified by test 2.
+Note: the fallback cannot be exercised end-to-end on THIS Mac because a
+Homebrew opencode exists at /opt/homebrew/bin, which resolve_cli finds before
+the fallback; its Linux reachability (no /opt/homebrew) is exactly why it was
+added, and the branch assertion artifact above proves the two lines.

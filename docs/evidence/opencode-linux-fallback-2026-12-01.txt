@@ -1,0 +1,7 @@
+Running: bash -c d=/tmp/ocfallback; rm -rf "$d"; mkdir -p "$d/.opencode/bin"; touch "$d/.opencode/bin/opencode"; chmod +x "$d/.opencode/bin/opencode"; HOME="$d" OPENCODE_BIN=""; if [[ -z "$OPENCODE_BIN" && -x "$HOME/.opencode/bin/opencode" ]]; then OPENCODE_BIN="$HOME/.opencode/bin/opencode"; fi; echo "OPENCODE_BIN=$OPENCODE_BIN"; if [[ "$OPENCODE_BIN" == "$d/.opencode/bin/opencode" ]]; then echo "ASSERT: fallback fired"; else echo "ASSERT: FALLBACK DID NOT FIRE"; exit 1; fi
+rc: 0
+when: 2026-12-01T06:42:31Z
+
+OPENCODE_BIN=/tmp/ocfallback/.opencode/bin/opencode
+ASSERT: fallback fired
+sha256: 6fd0a02d5f7c464811048db30d1bc74b7e0d4032e2366d56bb207babbcb55b01

@@ -1,0 +1,10 @@
+Running: env -i HOME=/Users/luke PATH=/usr/bin:/bin bash ops/scripts/install/install-opencode-mcp.sh --check
+rc: 0
+when: 2026-12-01T06:42:31Z
+
+opencode config: /Users/luke/.config/opencode/opencode.json (shape measured on opencode 1.15.10: mcp.<name>)
+  ✓ fleet-context: wired (/Users/luke/.steadfaste-fleet/scripts/fleet-context-mcp.py )
+  ✓ loop-governance: wired (/Users/luke/.steadfaste-fleet/tools/loop-governance/loop-gov-mcp.py --role loop-governance)
+  ✓ review: wired (/Users/luke/.steadfaste-fleet/tools/loop-governance/loop-gov-mcp.py --role review)
+STATUS: wired
+sha256: 7bd561ae5826d2dd538102da6bdcb3880b03289e90dadd62ada5f6b5ace28259

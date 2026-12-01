@@ -1,0 +1,6 @@
+Running: bash -c cd /Users/luke/steadfaste-fleet && bash -n ops/scripts/install/install-opencode-mcp.sh && /Users/luke/.steadfaste-fleet/venv/bin/python3 ops/install/harnesses/generate-harnesses.py --check
+rc: 0
+when: 2026-12-01T06:42:35Z
+
+generate-harnesses: OK — 11 derived file(s) current
+sha256: 35180e4f833bdd50b661cab73e184a5f370809e5eb8fb431880bf89b3a4a064d
