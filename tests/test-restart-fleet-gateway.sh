@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+# Regression test for restart_fleet_gateway() and the Darwin-guarded plist
+# install in fleet-update.sh (added 2026-12-01, titus proposal
+# gateway-fleet-python: the fleet-gateway launchd agent drifted once into a
+# hand-copied plist running the SYSTEM python, breaking fleet_lib imports).
+#
+# The test drives the function's THREE restart branches against stub
+# launchctl/systemctl binaries (no real service is touched — Linux hosts have
+# no launchctl, and a real systemctl restart would bounce a live daemon), and
+# asserts the Darwin-guarded register() wiring structurally: the LaunchAgents
+# install must sit INSIDE the Darwin+gateway.yaml guard, with the right unit
+# label and restart command, plus the dispatch arm.
+#
+# RED proof (run these to see the test fail on a missing guard/install):
+#   sed '/if \[\[ "$(uname -s)" == "Darwin" \]\]/,/^fi$/d' \
+#       ops/scripts/fleet-update.sh > /tmp/fu-stripped.sh
+#   FU_UPDATE_SH=/tmp/fu-stripped.sh bash tests/test-restart-fleet-gateway.sh
+#   → the wiring checks FAIL (the Darwin block is gone).
+#
+# Run: bash tests/test-restart-fleet-gateway.sh
+set -u
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+UPDATE_SH="${FU_UPDATE_SH:-${REPO}/ops/scripts/fleet-update.sh}"
+
+PASS=0; FAIL=0
+ok()  { PASS=$((PASS+1)); echo "PASS: $1"; }
+bad() { FAIL=$((FAIL+1)); echo "FAIL: $1"; }
+
+info() { echo "INFO: $*"; }   # the function under test calls info()
+
+SIM="$(mktemp -d /tmp/rfg-test.XXXXXX)"
+trap 'rm -rf "$SIM"' EXIT
+
+sed -n '/^restart_fleet_gateway()/,/^}/p' "$UPDATE_SH" > "$SIM/rfg.sh"
+if [ ! -s "$SIM/rfg.sh" ]; then
+  bad "extract restart_fleet_gateway() from ${UPDATE_SH} (empty block)"
+  echo "━━━ restart-fleet-gateway test: ${PASS} pass, ${FAIL} fail ━━━"
+  [[ "$FAIL" -eq 0 ]]
+  exit
+fi
+
+# ── Branch simulation ────────────────────────────────────────────────────────
+run_branch() {
+  local name="$1" lc_rc="$2" unit_state="$3"
+  local log="$SIM/$name.log" case_dir="$SIM/$name"
+  : > "$log"
+  mkdir -p "$case_dir/bin" "$case_dir/home/.config/systemd/user"
+  if [ "$unit_state" = present ]; then
+    : > "$case_dir/home/.config/systemd/user/fleet-gateway.service"
+  fi
+  cat > "$case_dir/bin/launchctl" <<EOF
+#!/usr/bin/env bash
+echo "launchctl \$*" >> "$log"
+exit $lc_rc
+EOF
+  cat > "$case_dir/bin/systemctl" <<EOF
+#!/usr/bin/env bash
+echo "systemctl \$*" >> "$log"
+exit 0
+EOF
+  chmod +x "$case_dir/bin/launchctl" "$case_dir/bin/systemctl"
+  ( export HOME="$case_dir/home"; export PATH="$case_dir/bin:/usr/bin:/bin"
+    source "$SIM/rfg.sh"
+    restart_fleet_gateway ) > "$case_dir/out.txt" 2>&1
+}
+
+run_branch loaded 0 absent
+if grep -q "^launchctl list com.hermes.fleet-gateway$" "$SIM/loaded.log" \
+   && grep -q "^launchctl unload .*/Library/LaunchAgents/com.hermes.fleet-gateway.plist$" "$SIM/loaded.log" \
+   && grep -q "^launchctl load .*/Library/LaunchAgents/com.hermes.fleet-gateway.plist$" "$SIM/loaded.log" \
+   && ! grep -q "^systemctl" "$SIM/loaded.log" \
+   && grep -q "Restarting Fleet Gateway" "$SIM/loaded/out.txt"; then
+  ok "launchd loaded → unload+load of the LaunchAgents plist"
+else bad "launchd loaded → expected unload+load, got: $(cat "$SIM/loaded.log")"; fi
+
+run_branch notloaded-unit 1 present
+if grep -q "^systemctl --user daemon-reload$" "$SIM/notloaded-unit.log" \
+   && grep -q "^systemctl --user restart fleet-gateway$" "$SIM/notloaded-unit.log" \
+   && ! grep -q "^launchctl unload" "$SIM/notloaded-unit.log"; then
+  ok "launchd absent + user unit → systemctl --user restart"
+else bad "launchd absent + user unit → expected systemd restart, got: $(cat "$SIM/notloaded-unit.log")"; fi
+
+run_branch notloaded-nounit 1 absent
+if grep -q "^launchctl list com.hermes.fleet-gateway$" "$SIM/notloaded-nounit.log" \
+   && [ "$(wc -l < "$SIM/notloaded-nounit.log")" -eq 1 ]; then
+  ok "launchd absent + no unit → probe only, no action"
+else bad "launchd absent + no unit → expected no-op, got: $(cat "$SIM/notloaded-nounit.log")"; fi
+
+# ── Darwin-guarded register wiring ───────────────────────────────────────────
+wiring_checks() { # <file> → echoes FAILs, returns 0 if all pass
+  local f="$1" fails=0
+  grep -q 'if \[\[ "$(uname -s)" == "Darwin" \]\] && \[\[ -f "${FLEET_DEPLOY_HOME}/gateway.yaml" \]\]' "$f" \
+    || { echo "missing Darwin+gateway.yaml guard"; fails=$((fails+1)); }
+  grep -q '"${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist" \\' "$f" \
+    || { echo "missing LaunchAgents install dest"; fails=$((fails+1)); }
+  grep -q '"fleet-gateway" "restart_fleet_gateway"' "$f" \
+    || { echo "missing unit label + restart command args"; fails=$((fails+1)); }
+  grep -q 'restart_fleet_gateway) restart_fleet_gateway ;;' "$f" \
+    || { echo "missing dispatch arm"; fails=$((fails+1)); }
+  local guard_line install_line fi_line
+  guard_line="$(grep -n 'if \[\[ "$(uname -s)" == "Darwin" \]\]' "$f" | cut -d: -f1 | head -1)"
+  install_line="$(grep -n '"${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist"' "$f" | cut -d: -f1 | head -1)"
+  fi_line=""
+  if [ -n "$guard_line" ]; then
+    fi_line="$(sed -n "${guard_line},\$p" "$f" | grep -n '^fi$' | head -1 | cut -d: -f1)"
+  fi
+  if [ -n "$guard_line" ] && [ -n "$install_line" ] && [ -n "$fi_line" ]; then
+    if [ "$install_line" -le "$guard_line" ]; then
+      echo "LaunchAgents install NOT inside the Darwin guard (order)"; fails=$((fails+1)); fi
+  else
+    echo "cannot locate guard/install/fi lines for the order check"; fails=$((fails+1)); fi
+  [ "$fails" -eq 0 ]
+}
+
+if wiring_checks "$UPDATE_SH"; then
+  ok "Darwin-guarded plist install wiring present (guard → dest → args → dispatch, in order)"
+else bad "Darwin wiring: $UPDATE_SH failed the checks above"; fi
+
+# ── RED control: strip the Darwin block, the wiring checks must FAIL ─────────
+STRIPPED="$SIM/fu-stripped.sh"
+sed '/if \[\[ "$(uname -s)" == "Darwin" \]\]/,/^fi$/d' "$UPDATE_SH" > "$STRIPPED"
+if ! wiring_checks "$STRIPPED"; then
+  ok "RED control: wiring checks fail when the Darwin block is removed"
+else bad "RED control: wiring checks still pass on a stripped copy (test is vacuous)"; fi
+
+echo ""
+echo "━━━ restart-fleet-gateway test: ${PASS} pass, ${FAIL} fail ━━━"
+[[ "$FAIL" -eq 0 ]]
