@@ -2,7 +2,7 @@
 
 # opencode — fleet context integration
 
-**Layer:** `mcp`  ·  **Status:** `documented`  ·  **Surface:** `~/.config/opencode/opencode.json top-level "mcp": {"<name>": {"type": "local", "command": [ … ], "enabled": true}} — MEASURED on opencode 1.15.10; the V2 mcp.servers wrapper is REJECTED by 1.15.10 (schema error), so re-measure after a version bump`
+**Layer:** `mcp`  ·  **Status:** `documented`  ·  **Surface:** `~/.config/opencode/opencode.json — VERSION-DEPENDENT (installer detects the major): v1 (1.15.10) top-level "mcp": {"<name>": {"type": "local", "command": [ … ], "enabled": true}}; v2 (2.4.1) "mcp": {"servers": {"<name>": {"type": "local", "command": [ … ]}}} (no enabled) + provider.openrouter.models for the fleet model. Both measured 2026-12-01.`
 
 This harness reads MCP servers from its own configuration, so its TOOL surface needs **no shim** — registration is a config entry. (MCP has no lifecycle, so a harness may still ship a small trigger artifact; see *Shipped artifact*.)
 
@@ -52,17 +52,23 @@ OPENROUTER_API_KEY in the environment (opencode-fleet injects it). Plain
 it fresh from ~/steadfaste-fleet/.env at login (single source, rotates
 automatically).
 
-VERSION STANDARD (2026-12-01): this entry is wired and measured against
-opencode 1.15.10 at ~/.opencode/bin (the official-installer location; the
-launcher pins it deterministically). A Homebrew opencode v2.4.1 exists on
-this host but is CONFIG- AND DATA-INCOMPATIBLE: v2 reads mcp.servers
-(1.15.10 reads mcp.<name>), and running v2 against the shared
-~/.local/share/opencode/opencode.db migrated it to a schema 1.15.10 cannot
-write (incident 2026-12-01, issue #398 — repaired with a fresh DB; the
-migrated DB is archived). Fresh installs on Linux hosts get v2.x, so
-BEFORE the Linux rollout: re-measure the config shape, session identity
-(v2 may export OPENCODE_SESSION_ID to MCP children) and data-dir
-separation for v2, and re-point the installer/launcher.
+VERSION-AWARE (2026-12-01, cycle 10714): the installer
+(install-opencode-mcp.sh) detects the major version and writes the right
+shape — v1 (1.15.10, this host's wired install): top-level mcp.<name> with
+`enabled: true`; v2 (fresh Linux installs, measured on 2.4.1):
+mcp.servers.<name> with NO `enabled` key, plus a
+`provider.openrouter.models.<bare>` block for the fleet session model
+(v2's catalog lacks it — "Model unavailable" otherwise) and the `model`
+key. v2's native registration CLI is `opencode mcp add <name> --global --
+<cmd...>` (flags BEFORE the `--`). Credentials and session identity are
+IDENTICAL across versions (measured): the env-key path works, and NO
+OPENCODE_SESSION_ID reaches MCP children on either (env-clean probe) —
+the resolver answers per-repo, shared, so the FLEET_SESSION_KEY adapter
+is owed on every version. DATA-DIR WARNING: v2 and v1 share
+~/.local/share/opencode; running v2 against a v1 DB migrates it to a
+schema v1 cannot write (incident 2026-12-01, issue #398, repaired with a
+fresh DB; the migrated DB is archived) — a host must pick ONE version for
+its data dir.
 
 ## Install
 
@@ -73,7 +79,8 @@ separation for v2, and re-point the installer/launcher.
 #   curl -fsSL https://opencode.ai/install | bash
 # USER SCOPE — one registration for the whole host (recommended):
 bash ~/steadfaste-fleet/ops/scripts/install/install-opencode-mcp.sh
-# writes the measured mcp.<name> entries (surface + loop-governance + review),
+# writes the VERSION-APPROPRIATE entries (v1 mcp.<name> / v2 mcp.servers +
+# the fleet-model provider block) for the surface + loop-governance + review,
 # idempotent, backs up the config first, --check reports wired/unwired.
 # Config (~/.config/opencode/opencode.json) and the fleet venv python
 # (~/.steadfaste-fleet/venv/bin/python3) are identical on macOS and Linux.
