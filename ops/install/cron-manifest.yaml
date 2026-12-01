@@ -802,6 +802,18 @@ crons:
   no_agent: false
   model: ''
   provider: ''
+- name: local-clickhouse-log-cleanup
+  scope: opt-in
+  opt_in_marker: scripts/local-clickhouse-log-cleanup.sh
+  schedule: 0 3 * * 0
+  script: local-clickhouse-log-cleanup.sh
+  prompt: ''
+  skill: ''
+  deliver: telegram
+  workdir: ''
+  no_agent: true
+  model: ''
+  provider: ''
 - name: orch-autonomy-digest
   scope: orchestrator
   schedule: 30 7 * * *
