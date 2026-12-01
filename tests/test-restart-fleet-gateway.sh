@@ -18,7 +18,7 @@
 #   → the wiring checks FAIL (the Darwin block is gone).
 #
 # Run: bash tests/test-restart-fleet-gateway.sh
-set -u
+set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 UPDATE_SH="${FU_UPDATE_SH:-${REPO}/ops/scripts/fleet-update.sh}"
@@ -43,7 +43,7 @@ fi
 
 # ── Branch simulation ────────────────────────────────────────────────────────
 run_branch() {
-  local name="$1" lc_rc="$2" unload_rc="$3" reload_rc="$4" unit_state="$5"
+  local name="$1" lc_rc="$2" unload_rc="$3" load_rc="$4" reload_rc="$5" restart_rc="$6" unit_state="$7"
   local log="$SIM/$name.log" case_dir="$SIM/$name"
   : > "$log"
   mkdir -p "$case_dir/bin" "$case_dir/home/.config/systemd/user"
@@ -56,6 +56,7 @@ echo "launchctl \$*" >> "$log"
 case "\$1" in
   list)   exit $lc_rc ;;
   unload) exit $unload_rc ;;
+  load)   exit $load_rc ;;
   *)      exit 0 ;;
 esac
 EOF
@@ -64,6 +65,7 @@ EOF
 echo "systemctl \$*" >> "$log"
 case "\$2" in
   daemon-reload) exit $reload_rc ;;
+  restart)       exit $restart_rc ;;
   *)             exit 0 ;;
 esac
 EOF
@@ -73,7 +75,7 @@ EOF
     restart_fleet_gateway ) > "$case_dir/out.txt" 2>&1
 }
 
-run_branch loaded 0 0 0 absent
+run_branch loaded 0 0 0 0 0 absent
 if grep -q "^launchctl list com.hermes.fleet-gateway$" "$SIM/loaded.log" \
    && grep -q "^launchctl unload .*/Library/LaunchAgents/com.hermes.fleet-gateway.plist$" "$SIM/loaded.log" \
    && grep -q "^launchctl load .*/Library/LaunchAgents/com.hermes.fleet-gateway.plist$" "$SIM/loaded.log" \
@@ -83,19 +85,30 @@ if grep -q "^launchctl list com.hermes.fleet-gateway$" "$SIM/loaded.log" \
   ok "launchd loaded → unload+load of the LaunchAgents plist"
 else bad "launchd loaded → expected unload+load, got: $(cat "$SIM/loaded.log")"; fi
 
-run_branch unload-fails 0 1 0 absent
+run_branch unload-fails 0 1 0 0 0 absent
 if grep -q "^launchctl load .*/Library/LaunchAgents/com.hermes.fleet-gateway.plist$" "$SIM/unload-fails.log" \
    && grep -q "unload reported a failure" "$SIM/unload-fails/out.txt"; then
   ok "unload failure → warned and still proceeded to load"
 else bad "unload failure → expected warn + load, got: $(cat "$SIM/unload-fails/out.txt")"; fi
 
-run_branch reload-fails 1 1 1 present
+run_branch load-fails 0 0 1 0 0 absent
+if grep -q "^launchctl load .*/Library/LaunchAgents/com.hermes.fleet-gateway.plist$" "$SIM/load-fails.log" \
+   && grep -q "launchctl load reported a failure" "$SIM/load-fails/out.txt"; then
+  ok "load failure → warned (pipeline status surfaced via pipefail)"
+else bad "load failure → expected warn, got: $(cat "$SIM/load-fails/out.txt")"; fi
+
+run_branch reload-fails 1 1 0 1 0 present
 if grep -q "^systemctl --user restart fleet-gateway$" "$SIM/reload-fails.log" \
    && grep -q "daemon-reload reported a failure" "$SIM/reload-fails/out.txt"; then
   ok "daemon-reload failure → warned and still proceeded to restart"
 else bad "daemon-reload failure → expected warn + restart, got: $(cat "$SIM/reload-fails/out.txt")"; fi
 
-run_branch notloaded-unit 1 1 0 present
+run_branch restart-fails 1 1 0 0 1 present
+if grep -q "systemctl --user restart fleet-gateway reported a failure" "$SIM/restart-fails/out.txt"; then
+  ok "restart failure → warned (pipeline status surfaced via pipefail)"
+else bad "restart failure → expected warn, got: $(cat "$SIM/restart-fails/out.txt")"; fi
+
+run_branch notloaded-unit 1 1 0 0 0 present
 if grep -q "^systemctl --user daemon-reload$" "$SIM/notloaded-unit.log" \
    && grep -q "^systemctl --user restart fleet-gateway$" "$SIM/notloaded-unit.log" \
    && ! grep -q "^launchctl unload" "$SIM/notloaded-unit.log" \
@@ -103,7 +116,7 @@ if grep -q "^systemctl --user daemon-reload$" "$SIM/notloaded-unit.log" \
   ok "launchd absent + user unit → systemctl --user restart"
 else bad "launchd absent + user unit → expected systemd restart, got: $(cat "$SIM/notloaded-unit.log")"; fi
 
-run_branch notloaded-nounit 1 1 1 absent
+run_branch notloaded-nounit 1 1 0 0 0 absent
 if grep -q "^launchctl list com.hermes.fleet-gateway$" "$SIM/notloaded-nounit.log" \
    && [ "$(wc -l < "$SIM/notloaded-nounit.log")" -eq 1 ]; then
   ok "launchd absent + no unit → probe only, no action"
