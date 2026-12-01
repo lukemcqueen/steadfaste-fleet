@@ -499,6 +499,30 @@ harnesses:
       OPENCODE_RUN_ID is deliberately NOT a resolver source: it is per-process,
       not per-chat, so the TUI would share one id across chats — recreating the
       shared-lock bug.
+
+      CREDENTIALS + MODEL (2026-12-01): the fleet entrypoint is `opencode-fleet`
+      (ops/scripts/opencode-fleet, deploy-mapped) — it injects OPENROUTER_API_KEY
+      from the canonical ~/steadfaste-fleet/.env when unset (env wins; the
+      built-in openrouter provider reads it; `opencode providers login` is
+      TTY-only on 1.15.10 and non-interactive login is upstream-open
+      anomalyco/opencode #57492) and resolves the default model through
+      fleet_lib.models.resolve_session_target() (SESSION_MODEL env → .env →
+      router-models.json baseline, label-stripped) — the SAME plumbing the
+      gateway's model_args default uses — passed as `--model provider/model`.
+      The opencode.json `model` key stays as the documented static default for
+      direct `opencode` runs.
+
+      VERSION STANDARD (2026-12-01): this entry is wired and measured against
+      opencode 1.15.10 at ~/.opencode/bin (the official-installer location; the
+      launcher pins it deterministically). A Homebrew opencode v2.4.1 exists on
+      this host but is CONFIG- AND DATA-INCOMPATIBLE: v2 reads mcp.servers
+      (1.15.10 reads mcp.<name>), and running v2 against the shared
+      ~/.local/share/opencode/opencode.db migrated it to a schema 1.15.10 cannot
+      write (incident 2026-12-01, issue #398 — repaired with a fresh DB; the
+      migrated DB is archived). Fresh installs on Linux hosts get v2.x, so
+      BEFORE the Linux rollout: re-measure the config shape, session identity
+      (v2 may export OPENCODE_SESSION_ID to MCP children) and data-dir
+      separation for v2, and re-point the installer/launcher.
     install: |
       # INSTALL the CLI (macOS AND Linux — the official installer drops the
       # binary in ~/.opencode/bin, which may NOT be on PATH; the registration
@@ -537,6 +561,8 @@ harnesses:
         verify:
           - 'opencode mcp list shows loop-governance and review ✓ connected.'
           - 'In an OpenCode session call session_identity — it answers; today per-repo, shared (measured 2026-12-01), the adapter is the owed fix for unique ids.'
+    run: |
+      bash ~/steadfaste-fleet/ops/scripts/opencode-fleet   # the fleet entrypoint: injects the fleet OpenRouter key from .env and resolves the fleet session model via fleet_lib (same plumbing as the gateway model_args default). Runs from the repo checkout; the deploy-map register line (~/.steadfaste-fleet/scripts/opencode-fleet) is orchestrator-gated and owed.
     verify:
       - 'opencode mcp list shows fleet-context, loop-governance and review — all ✓ connected.'
       - 'In an OpenCode session call mem_context — the peer card comes back (verified 2026-12-01).'
