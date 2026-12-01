@@ -71,6 +71,11 @@ esac
 EOF
   chmod +x "$case_dir/bin/launchctl" "$case_dir/bin/systemctl"
   ( export HOME="$case_dir/home"; export PATH="$case_dir/bin:/usr/bin:/bin"
+    # Re-declare the PRODUCTION shell options explicitly (fleet-update.sh runs
+    # set -euo pipefail at its top): the extracted function must be exercised
+    # under exactly the semantics it ships with, so a failure path that would
+    # abort under set -e is proven to warn-and-continue instead.
+    set -euo pipefail
     source "$SIM/rfg.sh"
     restart_fleet_gateway ) > "$case_dir/out.txt" 2>&1
 }
@@ -313,6 +318,22 @@ FIXTURE
 if ! wiring_checks "$COMMENT_OUT"; then
   ok "comment-outside fixture: keyword comments cannot make an outside install pass"
 else bad "comment-outside fixture: an outside install passed despite keyword comments"; fi
+
+# ── Fixture (r8 finding): `then` on its OWN line (valid bash) — the open
+#    token is the `if` line, independent of where `then` sits. ───────────────
+THEN_NL="$SIM/then-newline.sh"
+cat > "$THEN_NL" <<'FIXTURE'
+if [[ "$(uname -s)" == "Darwin" ]] && [[ -f "${FLEET_DEPLOY_HOME}/gateway.yaml" ]]
+then
+  register "docs/templates/com.hermes.fleet-gateway.plist" \
+           "${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist" \
+           "fleet-gateway" "restart_fleet_gateway"
+fi
+restart_fleet_gateway) restart_fleet_gateway ;;
+FIXTURE
+if wiring_checks "$THEN_NL"; then
+  ok "then-on-own-line fixture: install inside a guard whose then is on the next line passes"
+else bad "then-on-own-line fixture: legit install was rejected"; fi
 
 echo ""
 echo "━━━ restart-fleet-gateway test: ${PASS} pass, ${FAIL} fail ━━━"
