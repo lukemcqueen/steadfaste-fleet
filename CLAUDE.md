@@ -68,8 +68,12 @@ mechanisms that govern Hermes agents. Bypassing them is a security incident.
     settled decisions are exempt; if the reviewer cannot record a verdict,
     hold the proposal and say so.
     Sanctioned reviewer: the current canonical fleet reviewer — changeable at any
-    time, never a hardcoded model here. Resolve it live
-    (`ADVERSARIAL_REVIEWER_MODEL` env, or `fleet_lib.models.REVIEWER_MODEL_DEFAULT`).
+    time, never a hardcoded model here. Resolve it live via
+    `fleet_lib.models.get_reviewer_model()`: `ADVERSARIAL_REVIEWER_MODEL` env
+    override first, else the routed default (`jev route` classifies the review, the
+    router-models.json pool for that tier/specialty is walked skipping flash-class
+    members, cheapest non-flash pro wins), fail-closed to
+    `REVIEWER_MODEL_DEFAULT` if routing fails.
     Run the sanctioned, recorded reviewer — never a chat call:
     `adversarial-review.py --cycle-id <N> --material-file <plan.md> --review`
     (omit `--reviewer-id` to use the current canonical).
