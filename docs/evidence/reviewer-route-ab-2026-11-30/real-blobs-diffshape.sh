@@ -7,9 +7,14 @@
 #
 # This run reproduces the EXACT production material: `git diff --no-ext-diff -U3
 # <base>..HEAD -- <path>` (bounded, with the range framing the gate adds) for the
-# three real blobs the v019 close (cycle 15311) judged at base b3661cc7 (the
+# three real blobs the v019 close (cycle 15311/15315) judged at base b3661cc7 (the
 # merge-base then). Expected: fleet-update.sh CLEAN, test-tasks-schema.sh CLEAN,
-# battery-evidence.txt FINDINGS — the recorded verdicts. The routed pick
+# battery-evidence.txt FINDINGS — the recorded verdicts (blob_reviews rows in the
+# loop-governance DB, ~/.steadfaste-fleet/data/loop-governance.db, keyed by blob
+# SHA: fleet-update.sh 1c28439716b5d1a9f2e0f4ff347f8704e932864d CLEAN,
+# test-tasks-schema.sh ebbdb637dbd38d841b23eba14cc8c5fac0414983 CLEAN,
+# tasks-v019-battery-2026-11-30.txt 60bc4c8d2461b928d79a7ac8520dd18513262b73
+# FINDINGS, all by deepseek/deepseek-v4-pro at cycle 15315). The routed pick
 # (openai/gpt-6-luna) must not manufacture FINDINGS where the baseline said CLEAN.
 #
 # MEASUREMENT ONLY — authorizes nothing.
@@ -46,11 +51,16 @@ def call(model, user_prompt):
                  "Content-Type": "application/json"})
     t0 = time.time()
     try:
-        with urllib.request.urlopen(req, timeout=600) as r:
-            payload = json.loads(r.read().decode())
-    except urllib.error.HTTPError as e:
-        return {"status": "refused", "http": e.code,
-                "detail": e.read().decode()[:200]}
+        try:
+            with urllib.request.urlopen(req, timeout=600) as r:
+                payload = json.loads(r.read().decode())
+        except urllib.error.HTTPError as e:
+            return {"status": "refused", "http": e.code,
+                    "detail": e.read().decode()[:200]}
+        except (urllib.error.URLError, TimeoutError, OSError) as e:
+            return {"status": "refused", "detail": f"{type(e).__name__}: {e}"}
+    except json.JSONDecodeError as e:
+        return {"status": "refused", "detail": f"bad JSON: {e}"}
     usage = payload.get("usage") or {}
     details = usage.get("completion_tokens_details") or {}
     out = payload.get("choices") or [{}]
