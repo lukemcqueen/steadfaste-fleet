@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# ─────────────────────────────────────────────────────────────────────────────
+#  opencode-fleet — the fleet entrypoint for the opencode coding agent.
+#
+#  Two things a bare `opencode` cannot do for itself, provided here:
+#   1. CREDENTIAL — the OpenRouter key comes from the canonical fleet store
+#      (~/steadfaste-fleet/.env, 0600), injected ONLY when the caller's env does
+#      not already set it (env wins). opencode's built-in openrouter provider
+#      reads OPENROUTER_API_KEY from the process env; the alternative paths are
+#      unusable on 1.15.10: `providers login` is TTY-only (non-interactive
+#      API-key login is upstream-open, anomalyco/opencode #57492) and {env:...}
+#      substitution for provider apiKey is buggy upstream (#19946). Reading the
+#      canonical .env fresh per run means a rotated key is picked up immediately
+#      and never goes stale (no duplicated auth-store copy to drift).
+#   2. MODEL — the default model resolves through the FLEET model switcher
+#      plumbing (fleet_lib.models: SESSION_MODEL env → ~/steadfaste-fleet/.env →
+#      config/router-models.json baseline, label-stripped) — the SAME resolution
+#      the fleet-gateway's model_args default uses — and is passed as
+#      `--model provider/model`. A hardcoded pin in opencode.json drifts (the
+#      gateway once pinned kimi-k2.6 and every dispatch exited 1); this launcher
+#      makes SESSION_MODEL overrides and baseline changes live on the next run.
+#
+#  PORTABILITY: macOS (Titus) + Linux, bash 3.2-safe. Stdlib python3 only (the
+#  resolver imports fleet_lib.models which is stdlib-only; no yaml/mcp needed).
+#
+#  Usage:  opencode-fleet [opencode args...]     (run the TUI or `run` a prompt)
+# ─────────────────────────────────────────────────────────────────────────────
+set -uo pipefail
+
+# ── 1. the binary ──────────────────────────────────────────────────────────
+# Prefer the FLEET install location (~/.opencode/bin — where the official
+# installer puts it on macOS AND Linux, and where this host's wiring was
+# measured: opencode 1.15.10) so PATH order cannot silently swap in a different
+# install. A Homebrew opencode (v2.4.1) exists on this host and is
+# CONFIG-INCOMPATIBLE with the committed wiring (v2 reads mcp.servers, 1.15.10
+# reads mcp.<name>); until the installer is re-measured for v2 (see the harness
+# registry note), the launcher pins the fleet install. Falls back to PATH, then
+# ~/.opencode/bin when the fleet install is absent.
+OPENCODE_BIN="${OPENCODE_FLEET_BIN:-}"
+if [[ -z "${OPENCODE_BIN}" && -x "${HOME}/.opencode/bin/opencode" ]]; then
+  OPENCODE_BIN="${HOME}/.opencode/bin/opencode"
+fi
+if [[ -z "${OPENCODE_BIN}" ]]; then
+  OPENCODE_BIN="$(command -v opencode 2>/dev/null || true)"
+fi
+if [[ -z "${OPENCODE_BIN}" ]]; then
+  echo "opencode-fleet: opencode binary not found (PATH or ~/.opencode/bin)." >&2
+  echo "  Install: curl -fsSL https://opencode.ai/install | bash" >&2
+  exit 127
+fi
+
+# ── 2. the OpenRouter credential (canonical fleet store; env wins) ─────────
+if [[ -z "${OPENROUTER_API_KEY:-}" && -f "${HOME}/steadfaste-fleet/.env" ]]; then
+  export OPENROUTER_API_KEY="$(grep -E '^OPENROUTER_API_KEY=' "${HOME}/steadfaste-fleet/.env" | head -1 | cut -d= -f2- | tr -d '"')"
+fi
+if [[ -z "${OPENROUTER_API_KEY:-}" ]]; then
+  echo "opencode-fleet: OPENROUTER_API_KEY is not set and ~/steadfaste-fleet/.env has no value." >&2
+  exit 1
+fi
+
+# ── 3. the fleet session model (fleet_lib.models, same plumbing as the gateway) ──
+# The resolver lives beside this script when deployed (~/.steadfaste-fleet/scripts/
+# fleet_lib) and in the repo (ops/scripts/fleet_lib) otherwise — either way the
+# launcher's own directory carries it.
+PY="${FLEET_VENV_PYTHON:-${HOME}/.steadfaste-fleet/venv/bin/python3}"
+if [[ ! -x "${PY}" ]]; then
+  PY="$(command -v python3 2>/dev/null || true)"
+fi
+if [[ -z "${PY}" ]]; then
+  echo "opencode-fleet: no python3 found." >&2
+  exit 1
+fi
+HERE="$(cd "$(dirname "$0")" && pwd)"
+MODEL="$("${PY}" -c '
+import sys, os
+sys.path.insert(0, os.environ.get("FLEET_LIB_PATH", "") or "'"${HERE}"'")
+from fleet_lib.models import resolve_session_target
+t = resolve_session_target()
+m = t.get("model") or ""
+p = t.get("provider") or ""
+if ":" in m and "/" in m.split(":", 1)[1]:
+    m = m.split(":", 1)[1]          # strip a routing label: openrouter:qwen/x -> qwen/x
+if p and not m.startswith(p + "/"):
+    m = p + "/" + m                 # opencode wants provider/model
+sys.stdout.write(m)
+' 2>/dev/null || true)"
+if [[ -z "${MODEL}" ]]; then
+  echo "opencode-fleet: the fleet session model did not resolve (SESSION_MODEL/.env/router-models.json)." >&2
+  exit 1
+fi
+
+exec "${OPENCODE_BIN}" --model "${MODEL}" "$@"

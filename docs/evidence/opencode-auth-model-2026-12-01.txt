@@ -1,0 +1,54 @@
+opencode credentials + fleet model-switcher integration — 2026-12-01 (cycle 10680)
+
+WHAT SHIPPED
+- ops/scripts/opencode-fleet (deploy-mapped via fleet-update.sh register line):
+  the fleet entrypoint. (1) Injects OPENROUTER_API_KEY from the canonical
+  ~/steadfaste-fleet/.env when unset (env wins; never printed) — the built-in
+  openrouter provider reads it; `opencode providers login` is TTY-only on
+  1.15.10 and non-interactive login is upstream-open (anomalyco/opencode
+  #57492), {env:...} apiKey substitution is buggy (#19946). (2) Resolves the
+  default model through fleet_lib.models.resolve_session_target() (SESSION_MODEL
+  env -> .env -> config/router-models.json baseline, label-stripped) — the SAME
+  plumbing the gateway's model_args default uses — passed as --model
+  provider/model. (3) Pins the binary to ~/.opencode/bin (the fleet install,
+  measured version 1.15.10) so PATH order cannot silently swap in a
+  config-incompatible install.
+- registry.yaml opencode entry: run: opencode-fleet + why notes (credentials,
+  model resolution, version standard + v2 data-dir incompatibility).
+
+VERIFICATION (commands + outcomes)
+1. env -i HOME=/Users/luke PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin
+   bash ops/scripts/opencode-fleet run "Reply with exactly: OK"  -> "OK", exit 0
+   (no env sourced: key injected from .env, model resolved to
+   openrouter/qwen/qwen3-coder-30b-a3b-instruct, binary = v1.15.10).
+2. Model resolution: baseline -> "openrouter/qwen/qwen3-coder-30b-a3b-instruct";
+   SESSION_MODEL=deepseek/deepseek-v4-flash + SESSION_PROVIDER=openrouter ->
+   "openrouter/deepseek/deepseek-v4-flash" (override honored).
+3. Credential validity: curl -H "Authorization: Bearer <key from .env>"
+   https://openrouter.ai/api/v1/key -> 200, key data (limit $330/mo, spend
+   $320.06, remaining $9.94); direct chat completion to
+   qwen/qwen3-coder-30b-a3b-instruct -> 200 "OK".
+4. bash -n on opencode-fleet + fleet-update.sh; generate-harnesses.py --check
+   clean; harness/provider-policy subset green (54 passed; the two
+   test_repo_resource_paths failures are the expected mid-change state — new
+   register entry untracked/unmanifested — cleared by commit + fleet-update).
+
+VERSION + DATA-DIR INCIDENT (issue #398, recorded)
+- Two opencode installs exist on this host: ~/.opencode/bin/opencode (v1.15.10,
+  the fleet-wired one, the user's PATH choice) and /opt/homebrew/bin/opencode
+  (v2.4.1, Homebrew). They are CONFIG- and DATA-INCOMPATIBLE: v2 reads
+  mcp.servers (1.15.10 reads mcp.<name>) and v2.4.1's model catalog exposes no
+  openrouter models without explicit config.
+- Running v2.4.1 during this cycle's investigation migrated the SHARED
+  ~/.local/share/opencode/opencode.db to a v2 schema (session_message.seq NOT
+  NULL + indexes + FK changes) that v1.15.10 cannot write
+  ("NOT NULL constraint failed: session_message.seq"). v1.15.10 worked on that
+  DB earlier the same day.
+- REPAIR: archived the migrated DB (opencode.db.bak-20261201-v2seq, 1.5GB,
+  v2-schema, byte-preserved) and the post-ALTER state
+  (opencode.db.damaged-20261201); v1.15.10 recreated a fresh DB and the fleet
+  run succeeds. The pre-migration v1 DB was not backed up, so the user's 1,445
+  sessions / 75,242 messages are readable only through v2 tooling (if at all).
+- PREVENTION: opencode-fleet pins ~/.opencode/bin; the registry entry names the
+  v2 re-measurement (config shape, session identity, data-dir separation) as a
+  prerequisite for the Linux rollout.
