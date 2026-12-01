@@ -1,0 +1,54 @@
+{
+  "routed": true,
+  "model": "openrouter:openai/gpt-6-luna",
+  "provider": "openrouter",
+  "model_id": "openai/gpt-6-luna",
+  "tier": "hard",
+  "specialty": "coding",
+  "has_images": false,
+  "confidence": 0.73,
+  "difficulty": 2.72,
+  "costly_mistake": 0.89,
+  "private": false,
+  "mode": "redacted-text",
+  "latency_ms": 274,
+  "answers": {
+    "difficulty": {
+      "type": "score",
+      "score": 2.72,
+      "probabilities": {
+        "0": 0.0,
+        "1": 0.0,
+        "2": 0.27,
+        "3": 0.73
+      },
+      "spread_reported": true,
+      "confidence": 0.73,
+      "legend": {
+        "0": "Trivial or mechanical: a lookup, reformat, rename, short factual reply, or a single obvious step",
+        "1": "Routine: ordinary multi-step work with a clear path and low ambiguity",
+        "2": "Substantial: needs planning, several interacting parts, debugging, or careful judgment",
+        "3": "Expert: subtle, ambiguous, or high-stakes; architecture, security, concurrency, data migration, legal or money"
+      }
+    },
+    "kind": {
+      "type": "choice",
+      "choice": "coding",
+      "probabilities": {
+        "coding": 0.95,
+        "writing": 0.0,
+        "research": 0.04,
+        "general": 0.01
+      },
+      "confidence": 0.93
+    },
+    "costly_mistake": {
+      "type": "noul",
+      "noul": 0.89
+    }
+  },
+  "policy": "route-2",
+  "reason": "hard coding",
+  "unwrapped": false,
+  "notice": "[Jev] hard \u00b7 coding \u2192 openai/gpt-6-luna \u00b7 confidence 0.73"
+}
