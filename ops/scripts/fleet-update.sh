@@ -1227,6 +1227,14 @@ restart_fleet_gateway() {
     if ! launchctl load "${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist" 2>&1 | sed 's/^/    /'; then
       warn "  launchctl load reported a failure for com.hermes.fleet-gateway"
     fi
+  elif [[ -f "${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist" ]]; then
+    # First install (or a job launchd hasn't registered yet): the plist is on
+    # disk but the agent is not loaded. Load it so the freshly installed
+    # agent actually starts — otherwise it sits inert until the next login.
+    info "  Starting Fleet Gateway (first install)…"
+    if ! launchctl load "${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist" 2>&1 | sed 's/^/    /'; then
+      warn "  launchctl load reported a failure for com.hermes.fleet-gateway"
+    fi
   elif [[ -f "${HOME}/.config/systemd/user/fleet-gateway.service" ]]; then
     # Linux systemd (moses/esther) — restart the unit directly.
     # daemon-reload failures are unexpected (unit files changed since the
