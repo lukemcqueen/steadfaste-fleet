@@ -169,8 +169,9 @@ def test_mcp_layer_install_prints_the_registration_and_writes_nothing(tmp_path):
     """An MCP harness's config belongs to that harness — never edit it for them."""
     r = run("install", "claude-code", "--dir", str(tmp_path))
     assert r.returncode == 0, r.stderr
-    assert "mcpServers" in r.stdout
-    assert not list(tmp_path.iterdir()), "install must not create files for an MCP harness"
+    assert "Manual step (this harness owns its own config)" in r.stdout
+    assert "install-claude-mcp.sh" in r.stdout
+    assert not list(tmp_path.iterdir()), "install must print instructions without creating files"
 
 
 def test_verify_reports_the_registry_and_the_store():

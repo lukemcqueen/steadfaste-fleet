@@ -84,8 +84,8 @@ $ journalctl --user -u fleet-bridge-fleet-bus-failover-watchdog.service  (200 ti
   healthy tick reset the state to consecutive_failures=0 / last_status=idle —
   the self-healed signature, which is why the report said "Moses is up".
 
-  Corroborated by a burst against the live listener:
-    25 concurrent GETs -> https://realgospelmessage.org:13007/health
+  Corroborated by a burst against the live listener (host redacted for public evidence):
+    25 concurrent GETs -> https://example.com:13007/health
       measured (every sample, not just the failing one):
         8.1s  {'TimeoutError': 25}      <- all queued past the 8 s cap
         2.2s  {200: 25}   2.1s  {200: 25}   2.7s  {200: 25}

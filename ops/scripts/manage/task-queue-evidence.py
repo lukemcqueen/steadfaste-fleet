@@ -88,7 +88,7 @@ def pytest_python():
     return path if r.returncode == 0 and path else None
 
 
-def suite_outcome(summary: str):
+def suite_outcome(summary: str | None):
     """Classify a pytest summary as ('pass'|'fail'|'not-run', detail).
 
     A substring test cannot make this call: "No module named pytest" contains no
@@ -98,6 +98,8 @@ def suite_outcome(summary: str):
     a crash, a missing module, an empty capture — is NOT RUN, which the caller
     must score as a failure rather than read as silence.
     """
+    if not isinstance(summary, str):
+        return "not-run", "summary unavailable (no text captured)"
     text = summary.strip()
     if re.search(r"\bno tests ran\b", text):
         return "fail", "the suite collected nothing (no tests ran)"
@@ -109,7 +111,7 @@ def suite_outcome(summary: str):
     return "not-run", text
 
 
-def parse_db_version(blob: str):
+def parse_db_version(blob: str | None):
     """Extract the schema version from a `tasks.schema_version` query result.
 
     The version is read with a SELECT rather than parsed from the migration runner's
@@ -119,6 +121,8 @@ def parse_db_version(blob: str):
     in `current=` and the after-state in `(version N)`, so a DB that was BEHIND
     would have been reported as current.
     """
+    if not isinstance(blob, str):
+        return None
     m = re.search(r"^\s*(\d+)\s*$", blob, re.M)
     return int(m.group(1)) if m else None
 
@@ -268,7 +272,11 @@ def main() -> int:
             return ("", "COULD NOT VERIFY - no interpreter on this host can import "
                         "pytest (python-with-module.sh exit 3)", "not-run")
         env = {**os.environ, "PYTHONHASHSEED": "0",
-               "PYTEST_ADDOPTS": "-p no:cacheprovider"}
+               "PYTEST_ADDOPTS": "-p no:cacheprovider",
+               # Legacy harness test uses the CLI identity resolver. A fixed,
+               # synthetic identity keeps evidence independent of host profile.
+               "HC_AGENT": "evidence-test-agent",
+               "AGENT_NAME": "evidence-test-agent"}
         test_file = _harness_test(cwd)
         if test_file is None:
             return ("", "COULD NOT VERIFY - no tests/test_fleet_harness.py nor "
@@ -339,15 +347,15 @@ def main() -> int:
     print(f"\n**Verdict: {'PASS' if not failures else 'FAIL'}**"
           + ("" if not failures else f" — failed: {failures}"))
 
-    # Full raw output for the load-bearing claim (that the harness tests are green
-    # now and were RED before the fix). A one-line paste is not evidence a reviewer
-    # can check.
+    # Full raw output for the load-bearing claim (the harness tests are green now,
+    # and the immutable baseline was actually exercised). The baseline may pass
+    # under a newer interpreter, so the report must not claim a historical failure
+    # unless this run reproduces one.
     print("\n## Raw test output — `tests/test_fleet_harness.py`\n")
-    print("`fleet harness` and its registry were failing their own tests before this fix;")
-    print("the before is re-run in a worktree at the pinned baseline "
+    print("The current suite and pinned baseline are both re-run in a worktree at "
           f"{REGRESSION_BASELINE[:12]} (the CORTEX->FLEET sweep renamed "
           "test_hc_harness -> test_fleet_harness, so the baseline tree runs the old "
-          "name), so the claim is a measured before/after rather than an assertion.\n")
+          "name), so the report shows measured current/baseline output, not an assertion.\n")
     print("### With this change applied\n")
     print("```")
     print(with_changes_full.strip() or "(no output)")

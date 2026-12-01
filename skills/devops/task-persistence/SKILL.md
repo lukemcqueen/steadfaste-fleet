@@ -156,6 +156,20 @@ task-db.py update <id> --status completed --no-notify
 - `task-db.py save-end` — archives completed/cancelled items
 - Remaining `pending`/`in_progress`/`paused` items persist in DB for next session
 
+### Loop-governance task state is a SECOND machine — don't mix the two
+
+`tasks.tasks` (task-db.py / task_* MCP) uses `pending → in_progress →
+completed` (+ `paused`, `reopen`). The loop-governance task record — the id
+`begin_change` returns, driven by `mcp__loop_governance__advance_task_state` —
+has its OWN ladder: `planning → executing → verifying → reporting → completed`
+(exit to `blocked`/`cancelled` allowed from most rungs). Each rung is a
+separate call and `completed` accepts ONLY from `reporting`: jumping
+`planning → completed` or `verifying → completed` is refused with the allowed
+list printed. A terminal `completed` auto-releases the governance lock ("a
+terminal task holds nothing"), and a close note saying "no PENDING cycle was
+matched — already scored" is normal when `feedback_accept` ran before the
+state transition — that is not an error to chase.
+
 ## Bus Commands as Tasks (v2 S4/S5)
 
 The fleet handler (`agent-message-handler.py`) creates a `tasks.tasks` row

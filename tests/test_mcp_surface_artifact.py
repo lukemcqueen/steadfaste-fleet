@@ -135,7 +135,7 @@ def test_every_mcp_harness_declares_a_register_script_that_exists():
         # design — demanding a register script would force a fake one into
         # existence. Its `why` is the answer, and the doctor reports it as such.
         if re.search(r"^\s+layer:\s*none\s*$", block, re.M) or re.search(
-            r"^\s+status:\s*blocked\s*$", block, re.M
+            r"^\s+status:\s*(?:blocked|planned)\s*$", block, re.M
         ):
             continue
         m = re.search(r"^        register:\s*(\S+)", block, re.M)
@@ -146,6 +146,20 @@ def test_every_mcp_harness_declares_a_register_script_that_exists():
         if not script.is_file():
             missing.append(f"{name}: register script absent ({m.group(1)})")
     assert not missing, f"harnesses without a usable wiring path: {missing}"
+
+
+def test_planned_harnesses_remain_visible_as_unwired_gaps():
+    """Planned is declared intent, not a pretend registration artifact."""
+    text = _registry_text()
+    planned = [b for b in re.split(r"^  - name: ", text, flags=re.M)[1:]
+               if re.search(r"^\s+status:\s*planned\s*$", b, re.M)]
+    assert planned, "the planned-harness coverage branch was never exercised"
+    for block in planned:
+        name = block.splitlines()[0].strip()
+        assert re.search(r"^\s+why:\s*\S", block, re.M), (
+            f"planned harness {name} needs a reason for its unwired state")
+        assert not re.search(r"^        register:\s*\S", block, re.M), (
+            f"planned harness {name} must not claim a registration that is not wired")
 
 
 def test_hermes_is_a_declared_harness_with_a_context_adapter():

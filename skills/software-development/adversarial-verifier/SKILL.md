@@ -405,6 +405,16 @@ argument ran. Each looked exactly like a code defect. Before blaming production
 code, verify the probe's own assumptions — input shape, fixture validity,
 extraction logic — and re-run with the value the system actually expects.
 
+**A probe that DERIVES an expected value and compares it to the artifact's own output
+must reproduce the artifact's exact RENDERING.** The producer printed the figure through
+`:.3f` (`$0.350/M`); the probe's extractor carried the parsed JSON float (`0.35`), so a
+string comparison failed and reported a defect in correct code. Two rules: compare
+PARSED numbers rather than strings, or format both sides through the same spec the
+producer uses; and when a claim fails, re-read the claim's own rendering before touching
+the code. The same class covers a value the producer rounds, pads, or re-scales — a probe
+that reproduces the number but not its spelling is measuring its own formatting, and it
+fails loudest exactly where the code is right.
+
 **The probe's ENVIRONMENT is part of the probe — a registry-only verdict is a
 verdict about your process, not the artifact.** A validator that resolves names
 through a registry (plugins, toolsets, entry points, DI containers) returns
@@ -539,6 +549,20 @@ instead of asserting it — the claim a reviewer otherwise files as unverified �
 cheap half of the check, because the expensive half (the fixtures) is already written. Drive all
 of it against a THROWAWAY store: repoint the component's state directory at a temp path and
 never let the probe read or write live state, or the measurement mutates the thing it measures.
+
+**Pin the baseline as a LITERAL and commit the probe as a TEST in the same range — a baseline that
+re-resolves itself is not a baseline.** Deriving "before" from a MOVING ref (`origin/main`,
+`HEAD`, `git merge-base origin/main HEAD`) is correct only until the fix is pushed: after that
+the ref IS the fix, so the probe compares the change with itself, prints success, and no later
+re-run can recover the original comparison. Use a literal pinned sha with an env override for
+re-pinning, comment WHY it is a literal, and make two assertions carry the proof: the materialised
+copy must REFUSE every case the fix un-refuses (or the corpus was never discriminating), and the
+cases that were never broken must keep the SAME verdict in both trees (or you are measuring the
+fixture, not the change). Ship it as a test that runs in the range; a transcript only you can
+replay is not evidence, and a review window that cannot execute your file will file it
+unverified-claim until the captured RUN rides in the range beside it. Parse the failure list for
+the DISCRIMINATING count and quote it — "12 checks failed on the pre-fix copy, 0 on the fixed
+one" is the shape that proves a corpus bites, where "the tests pass" proves nothing.
 **Repointing the state dir does NOT cover a module-level writer that hardcodes a host-global
 path — redirect the FUNCTION, not just the directory.** A session-marker function that writes
 `~/.hermes/session.id` (or any fixed absolute path) ignores the repointed dir, so a probe that

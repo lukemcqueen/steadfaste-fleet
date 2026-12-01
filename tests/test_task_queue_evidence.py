@@ -47,6 +47,7 @@ def test_parses_a_multiline_psql_result():
 def test_returning_none_is_how_unparseable_is_signalled():
     """None is the contract: main() turns it into a visible FAIL, never a silent PASS."""
     assert ev.parse_db_version("") is None
+    assert ev.parse_db_version(None) is None
     assert ev.parse_db_version("<unreadable: RuntimeError>") is None
     assert ev.parse_db_version("some unrelated output") is None
 
@@ -139,9 +140,11 @@ def test_the_report_carries_raw_output_for_its_load_bearing_claim():
     """A one-line paste is not checkable evidence; the full output must be present."""
     text = (_REPO / "docs" / "evidence" / "task-queue-remediation.md").read_text()
     assert "## Raw test output" in text, (
-        "the pre-existing-failure claim needs its full output committed, not a summary")
-    assert "With this change applied" in text and "HEAD~1 worktree" in text, (
-        "both sides of the comparison must be shown")
+        "the suite-result claim needs its full output committed, not a summary")
+    assert "With this change applied" in text and "At the pinned baseline" in text, (
+        "both current and immutable-baseline outputs must be shown")
+    assert ev.REGRESSION_BASELINE[:12] in text, (
+        "the raw comparison must identify its immutable baseline revision")
 
 
 def test_the_suite_runner_is_chosen_by_capability_not_by_path():
@@ -170,8 +173,12 @@ def test_a_suite_that_did_not_run_cannot_be_scored_as_a_pass():
     "No module named pytest" contains no "failed", so the old substring gate
     ("failed" not in output) scored a run that executed NOTHING as PASS.
     """
+    assert ev.suite_outcome(None) == (
+        "not-run", "summary unavailable (no text captured)")
+    assert ev.suite_outcome("")[0] == "not-run"
     assert ev.suite_outcome("python3: No module named pytest")[0] == "not-run"
     assert ev.suite_outcome("========== no tests ran in 0.01s ==========")[0] == "fail"
+    assert ev.suite_outcome("0 passed in 0.00s")[0] == "not-run"
     assert ev.suite_outcome("1 failed, 8 passed in 1.71s")[0] == "fail"
     assert ev.suite_outcome("9 passed in 5.90s")[0] == "pass"
     assert ev.suite_outcome("9 passed in 5.90s")[1], "a pass must name its count"

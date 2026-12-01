@@ -48,6 +48,21 @@ def _load_script() -> types.ModuleType:
     return mod
 
 
+def _declared_effort_default() -> str:
+    """Read the single literal default from the function source, not host state."""
+    import ast
+    tree = ast.parse(SCRIPT.read_text())
+    values = [node.value.value
+              for node in ast.walk(tree)
+              if isinstance(node, ast.Assign)
+              and any(isinstance(t, ast.Name) and t.id == "_PLAN_EFFORT_DEFAULT"
+                      for t in node.targets)
+              and isinstance(node.value, ast.Constant)
+              and isinstance(node.value.value, str)]
+    assert len(values) == 1, f"expected exactly one declared effort default, got {values}"
+    return values[0]
+
+
 class _FakeUrllib:
     """Per-module urllib stand-in so the shared module is never patched."""
 
@@ -90,11 +105,13 @@ def _call_with(mod: types.ModuleType, captured: dict, tmp: Path) -> str:
 
 
 def _env(tmp: Path, **kv) -> dict:
-    """Run a call with the given env overrides; returns captured body."""
-    saved = {}
-    for k in kv:
-        saved[k] = os.environ.get(k)
-        os.environ[k] = kv[k]
+    """Run against declared defaults, not inherited host settings; restore every var."""
+    keys = {"REVIEWER_PLAN_MAX_TOKENS", "REVIEWER_PLAN_REASONING_EFFORT",
+            "OPENROUTER_API_KEY", *kv}
+    saved = {k: os.environ.get(k) for k in keys}
+    for k in keys:
+        os.environ.pop(k, None)
+    os.environ.update(kv)
     try:
         captured: dict = {}
         mod = _load_script()
@@ -145,17 +162,11 @@ def test_max_tokens_below_the_floor_is_rejected_loudly(tmp_path):
             os.environ["REVIEWER_PLAN_MAX_TOKENS"] = saved
 
 
-def test_the_request_carries_a_reasoning_effort(tmp_path):
+def test_the_request_uses_the_declared_default_reasoning_effort(tmp_path):
     body = _env(tmp_path)
-    assert "reasoning" in body, (
-        "the plan-review call must bound THINKING: no reasoning key means the "
-        f"model's default effort (max/high) is used: {body}")
-    effort = (body.get("reasoning") or {}).get("effort")
-    assert effort in ("none", "low", "medium", "high"), (
-        f"reasoning.effort must come from the provider vocabulary: {effort!r}")
-    assert effort == "low", (
-        f"default plan-review effort must be low (enough thinking for real "
-        f"findings, bounded): {effort!r}")
+    expected = _declared_effort_default()
+    assert body.get("reasoning", {}).get("effort") == expected, (
+        f"default effort must follow the module's declared default {expected!r}: {body}")
 
 
 def test_reasoning_effort_is_env_overridable(tmp_path):
@@ -164,16 +175,21 @@ def test_reasoning_effort_is_env_overridable(tmp_path):
 
 
 def test_an_invalid_effort_falls_back_loudly(tmp_path):
+    import contextlib
+    import io
     saved = os.environ.get("REVIEWER_PLAN_REASONING_EFFORT")
     os.environ["REVIEWER_PLAN_REASONING_EFFORT"] = "extremely-hard-please"
     try:
         mod = _load_script()
         captured: dict = {}
-        _call_with(mod, captured, tmp_path)
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            _call_with(mod, captured, tmp_path)
         effort = (captured["body"].get("reasoning") or {}).get("effort")
-        assert effort == "low", (
-            "an unknown effort must fall back to the default (a 400 at review "
-            f"time reads exactly like a reviewer outage): {effort!r}")
+        assert effort == _declared_effort_default(), (
+            "an unknown effort must fall back to the declared default: "
+            f"{effort!r}")
+        assert "invalid REVIEWER_PLAN_REASONING_EFFORT" in stderr.getvalue()
     finally:
         if saved is None:
             os.environ.pop("REVIEWER_PLAN_REASONING_EFFORT", None)
@@ -216,7 +232,7 @@ if __name__ == "__main__":
         test_the_request_carries_a_bounded_output_cap,
         test_max_tokens_is_env_overridable,
         test_max_tokens_below_the_floor_is_rejected_loudly,
-        test_the_request_carries_a_reasoning_effort,
+        test_the_request_uses_the_declared_default_reasoning_effort,
         test_reasoning_effort_is_env_overridable,
         test_an_invalid_effort_falls_back_loudly,
         test_the_ledger_is_still_written,

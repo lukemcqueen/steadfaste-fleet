@@ -90,7 +90,7 @@ def test_excluded_providers_is_the_projection_target(policy, artifact):
 
 def test_could_not_verify_is_never_reported_as_agreement(policy, artifact, monkeypatch):
     """Fail closed: an unreadable harness must NOT read as 'matches the artifact'."""
-    monkeypatch.setattr(policy, "read_live", lambda spec: (None, "hermes is not on PATH"))
+    monkeypatch.setattr(policy, "_run", lambda argv: (None, "harness is not on PATH"))
     monkeypatch.setattr(policy.Path, "exists", lambda self: True)
     findings = policy.check(artifact)
     assert any(f["kind"] == "could-not-verify" for f in findings), (

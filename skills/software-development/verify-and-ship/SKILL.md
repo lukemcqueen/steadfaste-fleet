@@ -243,10 +243,32 @@ delivering) / ZERO (cannot verify core claims — investigate, do not deliver).
   artefacts (escaping residue, duplicates, self-contradicting never-clauses).
 - Run the SIBLING tests that exercise the seams you changed; prove
   pre-existence of a failure at the range base in a worktree (run both sides
-  the same way, absolute paths).
+  the same way, absolute paths). Two recipes: `git worktree add -q /tmp/wt-base
+  <base-sha>`, run the failing test inside it, then `git worktree remove
+  --force /tmp/wt-base`; or swap just the changed file back (`git show
+  HEAD:<path> > <path>`, re-run, restore) — prefer the worktree when the change
+  touches several files, since a single-file swap cannot prove the rest. **Once a
+  failure is PROVEN pre-existing, record it as a tracked issue (`record_issue`)
+  and say so in the close note** — folding an unrelated fix into your range
+  misrepresents the diff, and silently ignoring it hands the next reader a red
+  suite they will attribute to you. The recorded issue is what makes "not mine"
+  a governed decision instead of a shrug.
 - Run the FULL suite WITHOUT `-x`/`--maxfail` when triage is the goal: a
   first-failure stop hides the other reds you need to separate pre-existing
   from introduced, so the report answers nothing about the rest of the change.
+- **A red test can be ENV-COUPLED, not a regression: it asserts a DEFAULT while
+  the live host deliberately overrides it.** A resolver test asserting the
+  session model falls back to the baseline fails on a host whose `.env` sets
+  `SESSION_MODEL`; a reviewer-budget test asserting effort `low` fails on a host
+  whose `.env` sets `REVIEWER_REASONING_EFFORT=none`. Signature: the `expected`
+  is the canonical default, the `actual` is a value the operator deliberately
+  set in live config — the code is doing exactly what it should. Do NOT fix the
+  code and do NOT edit the test to match the override (that would pin the
+  override into the suite); classify it env-coupled, exclude it from the
+  regression verdict, and record it as a tracked issue so the next reader knows
+  the suite's reds are expected on this host. Also re-run a suspicious failure
+  in ISOLATION before blaming your change: a test that failed in the full suite
+  and passes alone was order- or flake-dependent, not broken by you.
 - **A red test right after a `pull --rebase` onto a peer's parallel commit is
   often the PEER'S OLDER TEST FILE still on disk, not your regression.** When a
   peer lands a commit that also edits the tests (e.g. a guard test re-pointed to
@@ -301,7 +323,12 @@ delivering) / ZERO (cannot verify core claims — investigate, do not deliver).
   it goes just as green against an implementation that skips EVERYTHING, so it
   cannot fail for the reason its name gives. Pair it with a sibling that asserts
   the skip-trigger is real — the vanished path genuinely raises, the malformed
-  input genuinely fails to parse.
+  input genuinely fails to parse. The same shape covers an **absence of a side
+  effect**: "the exempt path did not call the predicate" is satisfied by a
+  counter that never moves for ANYTHING, so assert a POSITIVE CONTROL first — an
+  ordinary governed call DOES move it — and only then require the count
+  UNCHANGED for the exempt case. An independent reviewer files the unpinned
+  version as "vacuously true", and it is right.
 - **A test that guards a whole-interpreter condition must run in a SUBPROCESS.**
   Once `sys.modules` holds a module, an in-process test of import/loader
   behaviour passes on the already-correct module and proves nothing; run the
@@ -334,9 +361,18 @@ delivering) / ZERO (cannot verify core claims — investigate, do not deliver).
   A2 --gate`; A4 for plugins/, hooks/, mcp-servers/, ops/scripts/manage/,
   fleet_doctor/, enforcer, tests. Critical/high → block. No --no-verify.
 - **The enforcer ALSO demands the `adversarial-verifier` SKILL loaded in-session — running the tool alone does not count.** A commit or push naming plugins/, tests/, ops/scripts/, skills/ or hooks/ is refused with `ADVERSARIAL VERIFICATION REQUIRED` until `skill_view(name='adversarial-verifier')` lands in this session (credit is content-hashed, so a deploy that rewrote the skill clears it). Load it together with the always-skills whenever the change touches those paths, or the first push attempt is a wasted round trip.
-- Pin before/after comparisons to an immutable revision (the RANGE BASE —
-  `git merge-base origin/main HEAD`), name both shas in the artifact; assert
-  the baseline reproduces the defect or the comparison proves nothing. **Put
+- Pin before/after comparisons to an immutable revision and NAME both shas in
+  the artifact; assert
+  the baseline reproduces the defect or the comparison proves nothing.
+  **A probe that must keep working AFTER the push gets a LITERAL pinned sha, NOT
+  `git merge-base origin/main HEAD`** — `origin/main` becomes the fixed revision the
+  moment you push, so a range-base default then compares the change with itself and
+  prints success with nothing to reveal it. Put the sha in the test as a constant
+  (env-overridable for a later re-pin), say in a comment WHY it is a literal, and
+  assert the materialised file really IS the pre-change copy — the identifiers the
+  fix introduced are ABSENT from it and the pattern it replaced is PRESENT — so a
+  baseline that silently resolves to the fixed file FAILS instead of passing
+  vacuously. **Put
   that assertion INSIDE the verifier, not in prose** — read the pre-fix file
   straight out of git (`git show <base>:<path> > <tmp>/<same-basename>.py`) and
   drive the SAME probe at it, so the before-claim is re-runnable by anyone and
@@ -349,6 +385,7 @@ delivering) / ZERO (cannot verify core claims — investigate, do not deliver).
   'head not below baseline' rule and looks exactly like over-firing — fix the
   fixture, never the code). Recipe: `references/evidence-verifier-recipes.md`.
 - A captured check transcript carries its EXIT CODE and WARNING COUNT.
+  - **Read the exit code before reading a story into the output — `124` means `timeout` KILLED the run, so it never completed.** A probe whose visible stdout looks like a fast failure can be a process that HUNG: two runs that each printed one error line and exited 124 were hung CLIs, not rejected sessions, and the transcript was presented as probe evidence until an independent reviewer read the codes. A transcript of timeouts is evidence of an INABILITY to probe. When that happens, label the capture as an ATTEMPT inside its own recorded command (what was tried, what each exit code means, what conclusion follows), and DECLARE the gap — what is now unverified, what is claimed instead, and what would change it (a re-probe under conditions that can run) — never ship the transcript as a result. "No output" is not "failed fast"; the code is the fact. An API you could not exercise is an UNVERIFIED gap, which is a different entry from a probed absence, and the two must not share one wording.
 - **A NON-SCRIPT artifact needs its real validator run NOW, not a "validated at deploy" promise.**
   For a systemd unit/template, nginx conf, or other declarative file, writing "syntax validated
   by systemd at deploy" in the material is filed unverified-claim — deploy-time validation is not
@@ -417,7 +454,10 @@ delivering) / ZERO (cannot verify core claims — investigate, do not deliver).
 - **The CLOSE gate is a per-blob reviewer with a limited window — pin the test's
   SUBJECT inside the test.** A test importing module internals from a file the
   close reviewer cannot see is filed FABRICATION; hardcoded expectations are
-  filed unverified-claim. Assert the subject file exists + functions callable,
+  filed unverified-claim. **The same filing hits a test that calls a helper defined
+  EARLIER IN THE SAME FILE** — the window holds the CHANGED regions, not the whole blob —
+  so name the helper and say where it lives in the text you add, or the reviewer reports
+  the call as an undefined name. Assert the subject file exists + functions callable,
   derive expectations from the in-range source of truth, and exit a refused
   close via `rereview_change` (NEW note + evidence), never an unchanged
   `end_change`. Mechanics: `references/close-gate-review.md`.
@@ -484,7 +524,10 @@ workflow change → AGENTS.md/SOUL.md.
   pull rewrites the SHAs and invalidates it, while a merge preserves them — reconcile by merge
   (`git pull --no-rebase`) when a peer's unpushed commits are in the tree so their SHAs survive, then
   re-close for a fresh receipt before pushing. `git stash pop` is a working-tree WRITE like any other
-  and needs its own begin_change before it.
+  and needs its own begin_change before it. **Decide the change's FULL file list BEFORE
+  the close:** a file you edit after the cycle closed belongs to no closed range, so its
+  commit is refused at push (the receipt is written at close, keyed to the tip) until a
+  LATER cycle closes over it — fold it in, or plan it as its own cycle.
 - Symptom proof — the specific error/alert/blocker is gone, not just "compiles".
 - Stale expected-lists cleaned (removed crons also removed from uninstall arrays).
 - Doctor clean — `fleet-doctor.py --quiet`; record its EXIT CODE and warning

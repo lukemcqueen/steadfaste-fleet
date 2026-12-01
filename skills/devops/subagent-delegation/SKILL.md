@@ -138,6 +138,16 @@ findings are claims to verify, not conclusions to act on:
   not re-available from `session_search` (the archive may hold only the transcript frames, not
   the child's final JSON). Write it to `docs/evidence/` (or scratch) as the first action after
   the child returns, so the scope of the work survives the next compaction.
+- **A background child's result can fail to ARRIVE at all — recover it before acting on it.**
+  The completion message is delivered between turns, so a session boundary, a restart, or a long
+  fan-out can lose it while the child finished cleanly. Diagnose: `delegate_task(action='list')`
+  reports no live children, and the live transcript
+  `~/.hermes/cache/delegation/live/<delegation-id>/task-N.log` holds the child's final-answer line
+  — but TRUNCATES long answers (`…(+1895 chars)`), so read it as a preview, never as the
+  deliverable. Then `delegate_task(action='continue', subagent_id=…)` with "restate your complete
+  findings verbatim; no new analysis": the child resumes its OWN conversation and re-emits the
+  list cheaply. Never act on a partially-read review, and never report findings as folded when
+  you could only read part of them.
 - **Re-run the scan, do not improvise, when a brief was compacted away.** If a subagent
   deliverable that DEFINES a task (candidate list, ranked findings, spec) was compacted out and
   the archive no longer carries it, do not reverse-engineer scope from half-recalled titles —
