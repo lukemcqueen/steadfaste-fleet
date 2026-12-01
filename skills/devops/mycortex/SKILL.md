@@ -168,6 +168,8 @@ hand-rolled invocation, and never only the unhardened path:
 
 ## Python requirements
 
+**Resolve the docker CLI by PATH, never by bare name — launchd cron sessions have a minimal PATH (`/usr/bin:/bin:/usr/sbin:/sbin`).** The bridged `agent-mycortex-sync` cron failed every tick with `FileNotFoundError: 'docker'` (2026-12-01, cycle #10634): the CLI's `_psql_base()` hardcoded `"docker"`, which lives at `/usr/local/bin/docker` (Docker Desktop) — a dir launchd's cron PATH omits. The fleet venv was already the launcher; the missing link was the CLI trusting PATH for a binary outside it. Fix pattern (`_docker_bin()` in the CLI, retention, migrate.py): `shutil.which("docker")` first (interactive shells), then the Docker Desktop install locations (`/usr/local/bin/docker`, `/opt/homebrew/bin/docker`, `~/.docker/bin/docker`, `/Applications/Docker.app/Contents/Resources/bin/docker`), else raise a diagnostic naming what was tried. Verify from the EXACT cron path — `env -i HOME=~ PATH=/usr/bin:/bin:/usr/sbin:/sbin <fleet-venv-python> fleet-bus-bridge-run.py --name <job> --script <job>.sh` and confirm the DB cursor moved, because the bridge returns 0 even on script failure (delivery carries the status).
+
 **All mycortex scripts use `#!/usr/bin/env python3` (portable)** — no `python3.12` hardcoding. Verified 2026-08-02: hosts run python3.10–3.12; code parses clean at 3.10 (no match/case or 3.12-only syntax). The earlier `python3.12` shebangs broke `agent-mycortex-sync` on python3.10/3.11 hosts (`env: 'python3.12': No such file or directory`, cron rc=127) — fixed fleet-wide. No venv/uv needed: stdlib-only, no external deps. If you add a script, use `#!/usr/bin/env python3`.
 
 ## Migration to Dedicated mycortex-postgres (2026-08-05)
