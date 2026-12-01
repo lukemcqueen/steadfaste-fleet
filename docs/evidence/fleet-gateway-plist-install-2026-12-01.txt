@@ -1,6 +1,6 @@
 Running: bash tests/test-restart-fleet-gateway.sh
 rc: 0
-when: 2026-12-01T02:48:37Z
+when: 2026-12-01T02:51:01Z
 
 PASS: launchd loaded → unload+load of the LaunchAgents plist
 PASS: unload failure → warned and still proceeded to load
@@ -20,6 +20,8 @@ PASS: indented-guard fixture: install inside an indented guard passes
 PASS: elif fixture: install inside a guard containing an if/elif construct passes (elif is not a close)
 LaunchAgents install NOT inside the Darwin guard (order)
 PASS: one-line-guard fixture: install after a one-line guard fails (outside it)
+LaunchAgents install NOT inside the Darwin guard (order)
+PASS: same-line-close fixture: install after inner+outer closing together fails (outside)
 
-━━━ restart-fleet-gateway test: 11 pass, 0 fail ━━━
-sha256: a438a2770116f116cc5abd92c403692c613d58cb2ecf134ce1df2c78577d6307
+━━━ restart-fleet-gateway test: 12 pass, 0 fail ━━━
+sha256: f6b7b992bc0c325abe96fd726efc81b9203accba084c329433d779d2e40774dd

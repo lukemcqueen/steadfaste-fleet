@@ -119,24 +119,21 @@ wiring_checks() { # <file> → echoes FAILs, returns 0 if all pass
   abs_fi=""
   if [ -n "$guard_line" ]; then
     # Nesting-aware closing-fi matcher: walk from the guard line counting
-    # if/fi depth (leading whitespace tolerated; one-line compounds net zero;
-    # elif closes nothing; for/while/case are depth tokens). The guard's OWN
-    # closing fi is where depth returns to 0 — a naive "first column-zero fi"
-    # mistakes an inner fi for the close.
-    local depth=0 rel=0 line t
+    # open/close tokens per line (leading whitespace tolerated; elif is not a
+    # token — it closes nothing). Tokens are counted, not capped at one per
+    # line, so a line like `fi; fi` (inner and outer closing together) nets
+    # -2 and a one-line compound nets zero. The guard's OWN closing fi is
+    # where depth returns to 0 — a naive "first column-zero fi" mistakes an
+    # inner fi for the close. awk gsub keeps this portable (BSD grep has no
+    # -o). A line that mis-tokenizes errs toward depth 0 EARLIER (smaller
+    # abs_fi), which rejects rather than accepts — fail-closed.
+    local depth=0 rel=0 line t n_open n_close
     while IFS= read -r line; do
       rel=$((rel+1))
       t="${line#"${line%%[![:space:]]*}"}"   # trim leading whitespace
-      case "$t" in
-        if\ *)    depth=$((depth+1)) ;;
-        for\ *|while\ *|until\ *) depth=$((depth+1)) ;;
-        case\ *)  depth=$((depth+1)) ;;
-      esac
-      case "$t" in
-        fi|fi\;*|fi\ *) depth=$((depth-1)) ;;
-        *\;*fi)   depth=$((depth-1)) ;;
-        done|esac) depth=$((depth-1)) ;;
-      esac
+      n_open="$(printf '%s\n' "$t" | awk '{print gsub(/(^|[ ;])(if|for|while|until|case)([ ;])/,"&")}')"
+      n_close="$(printf '%s\n' "$t" | awk '{print gsub(/(^|[ ;])(fi|done|esac)([ ;]|$)/,"&")}')"
+      depth=$((depth + n_open - n_close))
       if [ "$depth" -eq 0 ]; then
         abs_fi=$((guard_line + rel - 1))
         break
@@ -242,6 +239,23 @@ FIXTURE
 if ! wiring_checks "$ONELINE"; then
   ok "one-line-guard fixture: install after a one-line guard fails (outside it)"
 else bad "one-line-guard fixture: install outside a one-line guard passed"; fi
+
+# ── Fixture (r5 finding): inner and outer close on the SAME line — the install
+#    after that line is outside the guard and must be rejected. ───────────────
+SAMELINE="$SIM/sameline-close.sh"
+cat > "$SAMELINE" <<'FIXTURE'
+if [[ "$(uname -s)" == "Darwin" ]] && [[ -f "${FLEET_DEPLOY_HOME}/gateway.yaml" ]]; then
+  if [[ -n "${SOME_VAR:-}" ]]; then
+    register "docs/templates/com.hermes.fleet-gateway.plist" "${FLEET_DEPLOY_HOME}/templates/com.hermes.fleet-gateway.plist"
+  fi; fi
+register "docs/templates/com.hermes.fleet-gateway.plist" \
+         "${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist" \
+         "fleet-gateway" "restart_fleet_gateway"
+restart_fleet_gateway) restart_fleet_gateway ;;
+FIXTURE
+if ! wiring_checks "$SAMELINE"; then
+  ok "same-line-close fixture: install after inner+outer closing together fails (outside)"
+else bad "same-line-close fixture: install outside a double-closed guard passed"; fi
 
 echo ""
 echo "━━━ restart-fleet-gateway test: ${PASS} pass, ${FAIL} fail ━━━"
