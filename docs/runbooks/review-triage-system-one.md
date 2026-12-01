@@ -164,6 +164,15 @@ measurement it already uses to decide *whether* to review:
   `tests/test_reviewer_tier_wiring.py::test_the_canonical_judge_is_used_by_default_and_light_only_via_env`
   (routed sentinel on success; constant only on routing failure). Full contract:
   [`docs/design/reviewer-model-resolution.md`](../design/reviewer-model-resolution.md).
+  This behavior predates this documentation-only change: both the helper and the
+  test were already in base commit `73814832002471c66c5fd586dff746b5b05510c9`.
+  Verification captured 2026-12-01:
+  ```text
+  $ tests/run-tests.sh tests/test_reviewer_tier_wiring.py -q
+  collected 9 items
+  ============================== 9 passed in 1.33s ==============================
+  run-tests.sh: rc=0
+  ```
   *"FLASH SHOULD NOT BE THE REVIEWER DEFAULT"*): a cost change made
   `REVIEWER_LIGHT_MODEL_DEFAULT` flash again, so this paragraph described the
   intended behaviour while the shipped constant contradicted it — and it stayed
