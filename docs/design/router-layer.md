@@ -39,6 +39,9 @@ enable the two plugins. It backs that file up first. Nothing else is touched —
 units. `install.py --uninstall` reverses it.
 
 It never reads, asks for, or prints the API key: `jev setup-key` is a separate private step.
+Read the key state from the GATEWAY env, not a bare shell — `jev doctor` from a plain terminal
+reports `present: false` for an env-only key that is fully working inside the gateway
+(details + the safe check command: `docs/runbooks/router-layer-rollout.md` §1a).
 
 **`jev doctor` key check trap (2026-12-01):** Jev resolves the key from the process environment
 first (`jevkit/keystore.py`), so `jev doctor` in a bare shell reports `present: false` for an
