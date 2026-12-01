@@ -112,8 +112,16 @@ leftovers nobody closed stop the whole operation. Clear them first, in this orde
 
 **A PULL NEVER DEPLOYS — never infer "the host was updated" from one. Run the sanctioned
 `fleet-update.sh` as its own explicit step, then VERIFY a deploy actually ran.** The deploy
-hook here is `post-merge`, and a rebase-based pull does not run it: git runs `post-rewrite`
-for a rebase. Measured on this repo — `git pull --rebase origin main` finished with ONLY the
+hook here is `post-merge` — and which pulls run it is decided by the pull SHAPE, not by the
+`--rebase` flag. A TRUE rebase (local commits replayed onto origin) does not run it: git runs
+`post-rewrite` for a rebase, so `Successfully rebased and updated refs/heads/main` means the
+HISTORY moved and nothing deployed. But a strictly-behind host (0 ahead) `git pull --rebase`
+fast-forwards — a merge, not a rebase — and the post-merge hook DOES fire: the pull prints
+`Updating … Fast-forward` then `━━━ post-merge: auto-deploying to match new HEAD ━━━` and the
+deploy completes inline (measured 2026-12-01: 383 files updated, Agent Bus restarted — that
+post-merge block IS the run's Deploy-sync evidence; do not deploy twice over it). Read the
+pull's own verb: `Fast-forward` → deployed; `Successfully rebased` → not. Measured on this
+repo — a true `git pull --rebase origin main` with local commits finished with ONLY the
 fetch + `Successfully rebased and updated refs/heads/main` lines in its output, and
 `ps -eo pid,etime,args | grep -E 'fleet-update|fleet-dogfood'` was EMPTY afterwards: the pull
 triggered no deploy at all, and a 3-line pull log is a COMPLETE pull, not a truncated one.
@@ -698,6 +706,12 @@ python3 ~/steadfaste-fleet/ops/scripts/manage/git-main-sync.sh --check   # branc
 # or, equivalently:  git fetch origin && git rev-list --count HEAD..origin/main
 ```
 
+The `git fetch …` equivalent is NOT lock-free — `fetch` mutates `.git/FETCH_HEAD`, so the
+enforcer refuses the compound outside a governance lock (measured 2026-12-01:
+`git fetch origin && git rev-list --left-right --count HEAD...origin/main` → GOVERNANCE LOCK
+REQUIRED). Run the behind/ahead count after `begin_change` inside the update cycle, or use
+`git-main-sync.sh --check` as the sanctioned read.
+
 **Check the AUTOMATIC UPDATER before blaming the repo.** Hosts pull on a schedule, not
 continuously, so a paused job stops all pulls and deploys with no error anywhere:
 `~/.hermes/cron/jobs.json` → the managed `agent-hermes-update` job (`install-crons.sh`
@@ -1096,6 +1110,15 @@ DELIBERATE exception to the `--theirs`-during-rebase recipe above, which only ho
 rebase is actually in flight. Afterwards confirm `git status --short` shows no `UU` on the
 path AND that your own unstaged work survived — resolving an index in a shared tree must
 never sweep up a peer's or a cron's edits along with the conflict.
+
+**A pull refused by an UNSTAGED regenerable capture: stash, pull, then DROP the stash — the
+deploy regenerates the file, so popping reintroduces the stale counts (or a conflict).**
+`cannot pull with rebase: You have unstaged changes` on `docs/evidence/skill-drift-parity.txt`
+(measured 2026-12-01): `git stash push -m "pre-pull skill-drift-parity" --
+docs/evidence/skill-drift-parity.txt`, pull (a fast-forward's post-merge deploy regenerates
+the capture with fresh counts), then `git stash drop` — never `git stash pop`, which restores
+the pre-pull snapshot over the newer one. Then commit the regenerated capture as its own
+evidence commit (pathspec form) so the tree is clean for the next pull.
 
 ## Pitfall 25: A BACKGROUND `git pull` does not inherit the terminal session's workdir — cd into the repo or it dies with exit 128
 
