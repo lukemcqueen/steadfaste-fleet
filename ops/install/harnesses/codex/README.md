@@ -8,21 +8,74 @@ This harness reads MCP servers from its own configuration, so its TOOL surface n
 
 ## Why this layer
 
-MCP-native; registration is a config entry, no shim.
+MCP-native. MEASURED on this host 2026-12-01 (codex-cli 0.172.0 at
+/opt/homebrew/bin/codex): `codex mcp add <name> -- <cmd>...` is the native
+registration CLI (writes [mcp_servers.<name>] into ~/.codex/config.toml
+byte-preserving, non-interactive, rc=0, no auth needed; `--env KEY=val`
+valid for stdio servers), `codex mcp list/get` are the read-backs, and
+`codex exec -m/--model <id>` is the headless surface. The fleet surface
+(fleet-context + loop-governance + review) and the fleet model provider
+are projected by install-codex-mcp.sh — never a raw config edit.
+
+MODEL (measured): codex >= 0.16x dropped `wire_api = "chat"` for custom
+providers (0.172.0: "`wire_api = \"chat\"` is no longer supported… set
+wire_api = \"responses\"") and selects a custom provider with the
+TOP-LEVEL `model_provider = "openrouter"` key — without it the request
+goes to api.openai.com (measured); with it, `model` is the BARE OpenRouter
+slug (a provider-prefixed id is rejected by OpenRouter with 400 "not a
+valid model ID", measured). `supports_websockets = false` avoids the
+wss:// responses reconnect loop (measured). The installer prepends
+`model_provider`/`model` (top-level keys must precede every [table]
+header) and appends the [model_providers.openrouter] block; the codex-fleet
+entrypoint re-resolves SESSION_MODEL at run time.
+
+SESSION IDENTITY (measured 2026-12-01, env-clean probe): codex does NOT
+forward CODEX_SESSION_ID to stdio MCP children (shell commands only, per
+cross-agent-design references/harness-session-identity.md) — the resolver
+answers per-repo, shared (probe: identity_source=per-repo,
+shared_identity=true), the same fail-closed state as opencode. A
+unique-id adapter (a lifecycle hook setting FLEET_SESSION_KEY) is OWED.
+
+MCP APPROVAL GATE (measured): codex gates every MCP tool call behind an
+approval prompt — an exec-mode mem_profile call failed with "MCP tool
+call requires approval, but approval policy is never" even though the
+call reached the server. install-codex-mcp.sh declares the fleet servers
+`auto_approve = true` (CODEX_MCP_AUTO_APPROVE=0 keeps the gate) because
+they are trusted fleet infrastructure — the same servers pi/claude/opencode
+call ungated.
 
 ## Install
 
 ```bash
-Add to ~/.codex/config.toml:
-  [mcp_servers.fleet-context]
-  command = "python3"
-  args = ["<mcp_server>"]
+# USER SCOPE — one registration for the whole host (recommended):
+bash ~/steadfaste-fleet/ops/scripts/install/install-codex-mcp.sh
+# (deploys + RUNS from fleet-update.sh gated on `codex` presence; idempotent;
+#  --check reports wired/unwired and exits 0/1)
+# MODEL: bash ~/steadfaste-fleet/ops/scripts/codex-fleet — the entrypoint
+# (injects the fleet OpenRouter key from .env when unset, resolves the fleet
+#  session model via fleet_lib.models, passes --model <bare slug>).
+```
+
+## Run
+
+```bash
+bash ~/steadfaste-fleet/ops/scripts/codex-fleet || { echo "codex-fleet exited non-zero" >&2; exit 1; }
+# The fleet entrypoint: injects the fleet OpenRouter key from .env when unset and
+# resolves the default model via fleet_lib.models (SESSION_MODEL -> .env ->
+# router-models.json baseline, label-stripped) — the same plumbing the gateway
+# model_args default uses — passed as --model <bare slug>. The MCP surface and
+# model_providers come from install-codex-mcp.sh. Runs from the repo checkout or
+# the deployed copy (~/.steadfaste-fleet/scripts/codex-fleet once registered).
+# Verified: exec one-shot -> "OK", exit 0 (2026-12-01, docs/evidence/codex-integration-2026-12-01.txt).
 ```
 
 ## Verify (do not report a wiring you have not exercised)
 
-1. codex mcp list shows fleet-context
-2. Call mem_context; the peer card must come back.
+1. codex mcp list shows fleet-context, loop-governance and review — enabled (measured 2026-12-01).
+2. bash ops/scripts/install/install-codex-mcp.sh --check exits 0 on a wired host, 1 on an unwired one (measured).
+3. The fleet-context MCP server answers mem_profile with the peer card (direct stdio handshake, measured 2026-12-01: KOSCAP-owner card).
+4. bash ops/scripts/codex-fleet exec --skip-git-repo-check --ephemeral --sandbox read-only "Reply with exactly: OK" prints OK and exits 0 (measured 2026-12-01, docs/evidence/codex-integration-2026-12-01.txt).
+5. session_identity in a codex MCP child answers per-repo, shared — CODEX_SESSION_ID is NOT forwarded (measured; a unique-id adapter is OWED).
 
 ## Session identity
 
