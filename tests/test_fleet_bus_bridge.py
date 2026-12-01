@@ -35,19 +35,6 @@ def _load(name: str):
     return mod
 
 
-def _jobs_stub() -> list:
-    return [
-        {"name": "j-daily", "no_agent": True, "script": "x.py",
-         "schedule": {"kind": "cron", "expr": "0 1 * * *"}},
-        {"name": "j-every5min", "no_agent": True, "script": "y.py",
-         "schedule": {"kind": "every", "every": "5m"}},
-        {"name": "j-llm", "no_agent": False, "script": "z.py",
-         "schedule": {"kind": "cron", "expr": "0 0 * * *"}},
-        {"name": "j-chained", "no_agent": True, "script": "w.py",
-         "context_from": "prev", "schedule": {"kind": "cron", "expr": "0 2 * * *"}},
-    ]
-
-
 # ── Generator schedule translation ──────────────────────────────────────────
 def test_generator_maps_common_cron_forms():
     g = _load("fleet-bus-bridge-generate")
@@ -81,32 +68,50 @@ def test_generator_skips_unsupported():
 
 
 def test_generator_job_is_simple_filter():
+    """The simple/no_agent filter decides what becomes a systemd unit. Each shape is
+    declared INLINE so the four expectations are self-evident from this test."""
     g = _load("fleet-bus-bridge-generate")
-    assert g.job_is_simple(_jobs_stub()[0]) is True   # daily no_agent
-    assert g.job_is_simple(_jobs_stub()[1]) is True   # every-5m no_agent
-    assert g.job_is_simple(_jobs_stub()[2]) is False  # LLM job
-    assert g.job_is_simple(_jobs_stub()[3]) is False  # chained (context_from)
+    daily = {"name": "j-daily", "no_agent": True, "script": "x.py",
+             "schedule": {"kind": "cron", "expr": "0 1 * * *"}}
+    every5 = {"name": "j-every5min", "no_agent": True, "script": "y.py",
+              "schedule": {"kind": "every", "every": "5m"}}
+    llm = {"name": "j-llm", "no_agent": False, "script": "z.py",
+           "schedule": {"kind": "cron", "expr": "0 0 * * *"}}
+    chained = {"name": "j-chained", "no_agent": True, "script": "w.py",
+               "context_from": "prev", "schedule": {"kind": "cron", "expr": "0 2 * * *"}}
+    assert g.job_is_simple(daily) is True      # no_agent + cron expr
+    assert g.job_is_simple(every5) is True     # no_agent + interval
+    assert g.job_is_simple(llm) is False       # LLM job
+    assert g.job_is_simple(chained) is False   # chained (context_from)
 
 
 @_needs_systemd_analyze
 def test_generated_on_calendar_values_all_pass_systemd():
     """Validate deterministic supported examples, independent of this host's cron db.
 
-    The stub (defined at the top of THIS file) deliberately interleaves four jobs:
-    two simple no_agent ones — ``j-daily`` (cron expr) and ``j-every5min``
-    (interval) — and two that must be skipped, ``j-llm`` (no_agent False) and
-    ``j-chained`` (context_from). The expectations below are DERIVED from the stub
-    and name those jobs, so a silent change to the fixture fails here instead of
-    quietly changing what is validated.
+    The four job shapes are declared INLINE below (not borrowed from a helper
+    elsewhere in the file) so the inputs, the skip filter and the expected count are
+    all auditable from this test alone. Two are simple no_agent jobs — a daily cron
+    and a 5-minute interval — and two must be skipped: an LLM job (``no_agent``
+    False) and a chained one (``context_from``).
     """
     g = _load("fleet-bus-bridge-generate")
-    jobs = _jobs_stub()
+    jobs = [
+        {"name": "j-daily", "no_agent": True, "script": "x.py",
+         "schedule": {"kind": "cron", "expr": "0 1 * * *"}},
+        {"name": "j-every5min", "no_agent": True, "script": "y.py",
+         "schedule": {"kind": "every", "every": "5m"}},
+        {"name": "j-llm", "no_agent": False, "script": "z.py",
+         "schedule": {"kind": "cron", "expr": "0 0 * * *"}},
+        {"name": "j-chained", "no_agent": True, "script": "w.py",
+         "context_from": "prev", "schedule": {"kind": "cron", "expr": "0 2 * * *"}},
+    ]
     simple = [j for j in jobs if g.job_is_simple(j)]
     skipped = [j for j in jobs if not g.job_is_simple(j)]
     assert [j["name"] for j in simple] == ["j-daily", "j-every5min"], (
-        f"stub changed: expected the two simple jobs, got {[j['name'] for j in simple]}")
+        f"filter kept the wrong jobs: {[j['name'] for j in simple]}")
     assert [j["name"] for j in skipped] == ["j-llm", "j-chained"], (
-        f"stub changed: expected the two skipped jobs, got {[j['name'] for j in skipped]}")
+        f"filter skipped the wrong jobs: {[j['name'] for j in skipped]}")
     vals = set()
     for job in simple:
         schedule = job["schedule"]
