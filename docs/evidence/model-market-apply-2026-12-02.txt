@@ -1,0 +1,53 @@
+model-market apply 2026-12-02 — selftest + tests + surfaces proof
+==================================================================
+
+Scan signature: c20052207d5c34b8 (state/model-market.json, live daily scan,
+apply_pending=True, prices=True, order=True, violations=none,
+missing_models=none). State file is the committed truth this apply copied.
+
+PRICE MOVES (in/out $/M; blended $/M):
+- openrouter:deepseek/deepseek-v4-flash 0.07/0.14 -> 0.04032/0.08064 (0.210 -> 0.121)
+- openrouter:deepseek/deepseek-v4-flash-0731 0.048/0.144 -> 0.04532/0.13596 (0.192 -> 0.181)
+- openrouter:deepseek/deepseek-v4.1-flash 0.112/0.336 -> 0.0507/0.2028 (0.448 -> 0.254, priced candidate only)
+- openrouter:deepseek/deepseek-v4.1-flash-1017 0.04/0.25 -> 0.02/0.2 (0.290 -> 0.220)
+All other prices unchanged.
+
+POOL ORDER CHANGES (cheapest-first within the vetted set):
+- medium/general: deepseek-v4-flash-0731 -> deepseek/deepseek-v4-flash head
+- medium/coding:  deepseek-v4-flash-0731 -> deepseek/deepseek-v4-flash head
+All other pool orders unchanged. Baseline model and price unchanged
+(qwen3-coder-30b-a3b-instruct = 0.07 in + 0.28 out = $0.350/M) so
+model.default and ADVERSARIAL_REVIEWER_MODEL were NOT re-pointed.
+
+Running: python3 ops/scripts/manage/router-pools.py --write
+rc: 0
+wrote <HOME>/.hermes/jev/routing.json from <HOME>/steadfaste-fleet/config/router-models.json
+
+Running: python3 ops/scripts/manage/router-pools.py --selftest
+rc: 0
+
+SELFTEST PASSED — 3 tiers, 9 routed model(s), baseline $0.350/M, every non-hard head cheaper, every simple pool within its ceiling, 3 model(s) on the hard whitelist and nothing dearer than $3.00/M listed at all
+
+Running: pytest tests/test_router_pools.py tests/test_router_pools_seed.py tests/test_model_market_scan.py tests/test_reviewer_model_default.py tests/test_dry_reviewer_model.py -q
+rc: 0
+
+72 passed in 1.61s
+
+Running: surface check (session default == baseline bare id; reviewer bare + priced)
+rc: 0
+
+OK: session default == baseline bare id 'qwen/qwen3-coder-30b-a3b-instruct'; reviewer 'openai/gpt-6-luna' bare + priced
+
+UNVETTED CHEAPER CANDIDATES (reported, NOT adopted — A/B vetting required;
+:free tiers also rate-limit), each in all 15 pools:
+- scaledown/toolcall:free ($0.0/M)
+- google/gemma-4-26b-a4b-it:free ($0.0/M)
+- google/gemma-4-31b-it:free ($0.0/M)
+- baidu/ernie-5.5-flash-preview:free ($0.0/M)
+- liquid/lfm-3-1.7b:free ($0.0/M)
+Free-tier junk dropped (audio/specialty, not candidates): google/lyria-3-pro-preview,
+google/lyria-3-clip-preview.
+
+NOTE (operator decision, NOT auto-applied): openrouter:deepseek/deepseek-v4.1-flash
+(candidate) re-priced DOWN to $0.2535/M blended, now UNDER the medium 1.0x ceiling
+($0.35/M) — re-promotion is a one-file edit.
