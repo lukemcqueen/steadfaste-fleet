@@ -1,0 +1,156 @@
+Codex fleet-integration probe — esther, 2026-12-01 (Asia/Seoul)
+===============================================================
+
+Purpose: record the host measurement that promoted the registry's codex
+entry from status: documented to status: shipped. Governance record:
+loop-governance cycles 15370 (register-codex-mcp-real-home) and 15371
+(codex-registry-live-verify). No Codex account auth was performed — this
+validates the MCP surface, not LLM execution.
+
+--- $ date -Is ---
+2026-12-01T21:05:37+09:00
+
+--- $ codex --version ---
+codex-cli 0.169.0
+
+--- install (first run, isolated CODEX_HOME) ---
+Command: HOME=<scratch> CODEX_HOME=<scratch>/codex-home \
+         FLEET_PYTHON=<fleet venv python> AGENT_NAME=codex-real-test \
+         bash ops/scripts/install/install-codex-mcp.sh
+Output:
+    + fleet-context: registered and read back
+    + agent-bus: registered and read back
+    + tasks: registered and read back
+    + executor: registered and read back
+    + loop-governance: registered and read back
+    + review: registered and read back
+  codex mcp surface: 6 added, 0 already, 0 missing, 0 failed
+
+--- install --verify (second run, same isolated CODEX_HOME) ---
+    = fleet-context: already registered and matches fleet command
+    = agent-bus: already registered and matches fleet command
+    = tasks: already registered and matches fleet command
+    = executor: already registered and matches fleet command
+    = loop-governance: already registered and matches fleet command
+    = review: already registered and matches fleet command
+  codex mcp surface: 0 added, 6 already, 0 missing, 0 failed
+
+--- isolated CODEX_HOME was used; the default home was untouched ---
+  $CODEX_HOME/config.toml present: YES
+  $HOME/.codex/config.toml absent: YES
+
+--- codex mcp list --json (server names + enabled + transport type) ---
+  agent-bus        enabled=True  transport=stdio  command=$HOME/.steadfaste-fleet/venv/bin/python3 args=$HOME/steadfaste-fleet/mcp-servers/fleet-bus-mcp.py
+  executor         enabled=True  transport=stdio  command=$HOME/.steadfaste-fleet/venv/bin/python3 args=$HOME/steadfaste-fleet/mcp-servers/executor-mcp.py
+  fleet-context    enabled=True  transport=stdio  command=$HOME/.steadfaste-fleet/venv/bin/python3 args=$HOME/steadfaste-fleet/mcp-servers/fleet-context-mcp.py
+  loop-governance  enabled=True  transport=stdio  command=$HOME/.steadfaste-fleet/venv/bin/python3 args=$HOME/steadfaste-fleet/mcp-servers/loop-gov-mcp.py --role loop-governance
+  review           enabled=True  transport=stdio  command=$HOME/.steadfaste-fleet/venv/bin/python3 args=$HOME/steadfaste-fleet/mcp-servers/loop-gov-mcp.py --role review
+  tasks            enabled=True  transport=stdio  command=$HOME/.steadfaste-fleet/venv/bin/python3 args=$HOME/steadfaste-fleet/mcp-servers/task-mcp.py
+
+--- every registered transport answers MCP initialize + tools/list ---
+Command: the fleet venv python driving mcp.client.stdio against each
+         transport from codex mcp list --json (no Codex involvement).
+  codex version: codex-cli 0.169.0
+  configured fleet servers: 6/6
+  agent-bus: OK (11 tools): inbox_send, inbox_read, inbox_watch, inbox_delete, inbox_list_agents, inbox_get_agent, inbox_discover, inbox_send_task, inbox_get_task, inbox_cancel_task, bus_inbox_peek
+  executor: OK (6 tools): executor_list, executor_probe, execution_request, execution_status, execution_cancel, execution_collect
+  fleet-context: OK (12 tools): mem_profile, mem_search, mem_context, mem_conclude, session_checkpoint, session_restore, session_list, session_search, session_note, session_close, session_tool_event, session_loaded_skill
+  loop-governance: OK (13 tools): begin_change, end_change, check_lock, check_repo_lock, config_show, config_set, record_issue, advance_task_state, reclaim_dead_locks, request_interruption, resume_from_interrupt, request_completion, p
+  review: OK (7 tools): rereview_change, session_identity, cycle_query, cycle_stats, feedback_accept, feedback_override, cache_search
+  tasks: OK (14 tools): task_add, task_list, task_pending, task_update, task_switch, task_save_end, task_prune, task_claim, task_unclaim, task_list_handed_out, task_list_claimable, task_board, task_report, task_verify
+  
+  summary: 6/6 servers initialized + tools/list OK
+  result: PASS
+
+--- live tool calls through the registered transports ---
+Uses the ACTUAL user Codex home, so the registrations carry the host's own
+AGENT_NAME (a throwaway identity has no database role and would fail
+identity-scoped calls for reasons unrelated to the wiring).
+  fleet-context.mem_profile: OK isError=False
+    {   "peer": "ai",   "card": [],   "count": 0 }
+  review.session_identity: OK isError=False
+    {   "session_id": "sess_bd58b3375e6c",   "identity_source": "per-repo",   "shared_identity": true,   "repo_path": "$HOME/steadfaste-fleet",   "repo_slug": "steadfaste-fleet",   "lock_session_id": "20261201_181835_
+  tasks.task_board: OK isError=False
+    📋 Task Board   in_progress: 1   pending (claimable): 6   pending (story, not claimable): 2   In progress:     esther: 1   In review: none
+  agent-bus.inbox_list_agents: OK isError=False
+    📋 6 agent(s) found:   🟢 esther       (orchestrator          ) https://<agent-host>:<port>/health   🟢 gisu         (server-agent          ) https://<agent-host>:<port>/health   🟢 joseph       (server-age
+  
+  summary: 4/4 calls returned, 0 reported a tool-level error
+  result: PASS
+
+--- the ACTUAL user Codex home (not the scratch one) ---
+Command: bash ops/scripts/install/install-codex-mcp.sh --verify
+    = fleet-context: already registered and matches fleet command
+    = agent-bus: already registered and matches fleet command
+    = tasks: already registered and matches fleet command
+    = executor: already registered and matches fleet command
+    = loop-governance: already registered and matches fleet command
+    = review: already registered and matches fleet command
+  codex mcp surface: 0 added, 6 already, 0 missing, 0 failed
+
+--- required validation path: fleet harness verify codex ---
+Command: python3 ops/scripts/fleet/fleet.py harness verify codex
+  registry: current — generate-harnesses: OK — 11 derived file(s) current
+  store: reachable
+  artifact: codex declares none — nothing to check
+  agent:   present — ~/.codex/config.toml
+  context:    registered — codex mcp surface: 0 added, 6 already, 0 missing, 0 failed
+  skills:     adapter present — ops/scripts/fleet-update.sh
+  governance: adapter present — ops/scripts/install/install-codex-mcp.sh
+  next: fleet harness install codex --dir <your-project>
+  
+  result: PASS
+  rc=0
+
+--- the same check FAILS LOUDLY when Codex cannot execute ---
+Command: env PATH=/usr/bin:/bin python3 ops/scripts/fleet/fleet.py harness verify codex
+  (a bare PATH: the codex shim is found, node is not)
+  registry: current — generate-harnesses: OK — 11 derived file(s) current
+  store: reachable
+  artifact: codex declares none — nothing to check
+  agent:   present — ~/.codex/config.toml
+  context:    NOT WIRED — ERROR: codex mcp list --json exited 127: /usr/bin/env: ‘node’: No such file or directory
+  skills:     adapter present — ops/scripts/fleet-update.sh
+  governance: adapter present — ops/scripts/install/install-codex-mcp.sh
+  next: fleet harness install codex --dir <your-project>
+  
+  result: FAIL
+
+--- and reports the harness ABSENT (not a fault) on a host without it ---
+Command: env PATH=/usr/bin:/bin HOME=<empty tmpdir> AGENT_NAME=esther \
+         python3 ops/scripts/fleet/fleet.py harness verify codex
+  (no codex on PATH and no config.toml: this is the absence the registry's
+   presence declaration is for)
+  NOTE: the overall 'result: FAIL' below comes from the STORE check on this
+  bare tmpdir (no fleet deployment to reach), not from the harness line —
+  the harness line is 'agent: absent ... not a fault', which is the claim
+  the adapter's presence-gate comment makes.
+  registry: current — generate-harnesses: OK — 11 derived file(s) current
+  store: CLI not found at None — cannot check
+  artifact: codex declares none — nothing to check
+  agent:   absent — none of ['~/.codex/config.toml', 'cmd:codex']
+           a host without the harness is not a fault
+  next: fleet harness install codex --dir <your-project>
+  
+  result: FAIL
+
+--- committed test suite (proves the real-CLI test RAN here, not skipped) ---
+Command: <pytest> tests/test_codex_integration.py -q -rs
+  ============================= test session starts ==============================
+  platform linux -- Python 3.14.9, pytest-9.2.0, pluggy-1.7.0
+  rootdir: $HOME/steadfaste-fleet
+  configfile: pytest.ini
+  plugins: anyio-4.16.0
+  collected 23 items
+  
+  tests/test_codex_integration.py .......................                  [100%]
+  
+  ============================= 23 passed in 27.17s ==============================
+
+--- reproduction ---
+  bash ops/scripts/install/install-codex-mcp.sh --verify
+  python3 ops/scripts/fleet/fleet.py harness verify codex
+  pytest tests/test_codex_integration.py
+
+No credentials, tokens, or account data appear in this file: Codex
+registrations carry only AGENT_NAME and a local interpreter/script path.

@@ -93,6 +93,33 @@ Then, for a **new** capability (not just a new host):
 | 4 | Prove it from **two different hosts** before claiming interop |
 | 5 | Add the drift guard (below) in the same cycle |
 
+### Codex adapter notes
+
+The Codex CLI adapter is `ops/scripts/install/install-codex-mcp.sh`. It uses
+Codex's own `codex mcp add`, `codex mcp list --json`, and `codex mcp get --json`
+commands; it does not edit `~/.codex/config.toml`. It projects the shared
+context MCP surface and role-separated `loop-governance` / `review` servers.
+`fleet-update.sh` runs it alongside the other presence-gated harness adapters.
+Codex skills are published through the shared `~/.agents/skills` deployment
+surface (Codex's documented skill path); the registry mapping is covered by
+`tests/test_codex_integration.py::test_codex_registry_declares_context_governance_and_deployed_skills`,
+and publishing by `tests/test_agent_skills_publish.py::test_root_mode_publishes_a_pointer_plainly_visible`.
+See the Codex docs at
+https://learn.chatgpt.com/docs/extend/mcp?surface=cli,
+https://learn.chatgpt.com/docs/build-skills, and the pinned Codex CLI source for
+`mcp list/get --json` shapes and `mcp add` syntax:
+https://github.com/openai/codex/blob/88abbf58cec9843a7cebe250d71146314ebbcf1a/codex-rs/cli/src/mcp_cmd.rs.
+
+Codex sets `CODEX_SESSION_ID` for its own process, but does not forward it to
+MCP children by default; its `mcp add --env` value is static. Until a dynamic
+session-id adapter is tested, Codex therefore resolves to the safe
+per-repository/shared identity, not a unique session identity. The shared fallback
+is covered by `tests/test_harness_session_id_env.py::test_no_env_falls_back_to_the_per_repo_file`;
+the adapter's no-static-pin behavior is covered by
+`tests/test_codex_integration.py::test_codex_installer_adds_missing_servers_and_is_idempotent`.
+The installer also refuses to overwrite a conflicting existing server; this is
+covered by `tests/test_codex_integration.py::test_codex_installer_refuses_incompatible_existing_registration`.
+
 **If the capability cannot be host-neutral** (it needs a specific harness's
 runtime), ship it as a **declared host-local extra** naming the reason — like
 `mem_reasoning`. Never fork the shared tool under the same name.
