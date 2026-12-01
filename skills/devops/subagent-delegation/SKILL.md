@@ -105,6 +105,14 @@ review the plan, then implement.
   will politely confirm a plausible-but-wrong design.
 - **Dispatch one review child at a time.** Two pro children in flight at once can
   402 (credits / in-flight limits) — serialise them rather than fanning out.
+- **A single pro child can 402 on TOKEN BUDGET, not just on concurrency.** The
+  per-request ceiling is a credit-dollar amount, so a review child asked to read a
+  LARGE diff (many files, long file) requests a huge `max_tokens` and can blow past
+  the key's per-request limit even alone — measured: "requested up to 88611 tokens,
+  but can only afford 82584". Bound the child's context: split the review into
+  focused per-file or per-area children, point it at exact paths and a diff STAT,
+  and tell it to return findings not full-file text. A 402'd child returns NO
+  findings at all — re-dispatch smaller rather than re-dispatching unchanged.
 - **A design review is read-only work.** Say so in the brief and tell the child
   to return the review as the TEXT of its final answer (see the write-gate note
   below), so it does not burn its passes on refused file writes.

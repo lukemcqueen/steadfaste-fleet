@@ -526,10 +526,11 @@ register "ops/scripts/install/install-hermes-mcp.sh"       "${FLEET_DEPLOY_HOME}
 register "ops/scripts/install/install-claude-mcp.sh"       "${FLEET_DEPLOY_HOME}/scripts/install-claude-mcp.sh"
 register "ops/scripts/install/install-codex-mcp.sh"        "${FLEET_DEPLOY_HOME}/scripts/install-codex-mcp.sh"
 register "ops/scripts/install/install-opencode-mcp.sh"     "${FLEET_DEPLOY_HOME}/scripts/install-opencode-mcp.sh"
-# opencode fleet entrypoint — injects OPENROUTER_API_KEY from .env when unset and
-# resolves the default model through fleet_lib.models (the gateway's own plumbing),
-# passed as --model provider/model (opencode harness, 2026-12-01).
-register "ops/scripts/opencode-fleet"             "${FLEET_DEPLOY_HOME}/scripts/opencode-fleet"
+# opencode-fleet — the fleet entrypoint (injects OPENROUTER_API_KEY from .env,
+# resolves the default model via fleet_lib.models). Register line sent 2026-12-01
+# (bus correlation opencode-fleet-register) — the harness registry references the
+# deploy-map copy; until this lands the repo path IS the entrypoint.
+register "ops/scripts/opencode-fleet" "${FLEET_DEPLOY_HOME}/scripts/opencode-fleet"
 register "ops/scripts/install/install-fleet-mcp.sh"        "${FLEET_DEPLOY_HOME}/scripts/install-fleet-mcp.sh"
 register "ops/scripts/install/mcp-surface.inc.sh"          "${FLEET_DEPLOY_HOME}/scripts/mcp-surface.inc.sh"
 register "ops/scripts/fleet-dogfood.sh" "${FLEET_DEPLOY_HOME}/scripts/fleet-dogfood.sh"
