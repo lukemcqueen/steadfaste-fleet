@@ -116,3 +116,54 @@ def test_each_name_is_reported_at_most_once():
     names = [v["name"] for v in vs]
     assert len(names) == len(set(names)), "the same name was reported twice"
     assert len(vs) == 1, f"expected exactly one verdict for a double-owned name, got {len(vs)}"
+
+
+def test_healthy_single_owner_is_pass_not_info(tmp_path, monkeypatch):
+    """A healthy ownership result is PASS, not an informational finding."""
+    import json
+    import yaml
+    from fleet_doctor.results import Results
+
+    manifest = tmp_path / "ops" / "install" / "cron-manifest.yaml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(yaml.safe_dump({"crons": [{"name": "agent-watchdog"}]}))
+    jobs = tmp_path / "jobs.json"
+    jobs.write_text(json.dumps({"jobs": []}))
+
+    monkeypatch.setattr(C, "FLEET_REPO", tmp_path)
+    monkeypatch.setattr(C, "JOBS_FILE", jobs)
+    monkeypatch.setattr(C, "_bridge_unit_names", lambda: {"agent-watchdog"})
+    monkeypatch.setattr(C, "_bridge_owned_jobs", lambda: {"agent-watchdog"})
+    res = Results()
+    C.check_cron_bridge_ownership(res)
+
+    assert [(c["status"], c["name"]) for c in res.checks] == [
+        ("PASS", "Cron bridge ownership")
+    ]
+    assert res.info_count == 0 and res.warn_count == 0 and res.fail_count == 0
+
+
+def test_unhealthy_ownership_shapes_still_report(tmp_path, monkeypatch):
+    """Changing the healthy status must not hide undeclared/double-owned timers."""
+    import json
+    import yaml
+    from fleet_doctor.results import Results
+
+    manifest = tmp_path / "ops" / "install" / "cron-manifest.yaml"
+    manifest.parent.mkdir(parents=True)
+    jobs = tmp_path / "jobs.json"
+    cases = [
+        ([], [], "INFO"),  # undeclared timer needs a human decision
+        (["agent-watchdog"], ["agent-watchdog"], "FAIL"),  # double owner is harm
+    ]
+    for declared, live, expected in cases:
+        manifest.write_text(yaml.safe_dump({"crons": [{"name": n} for n in declared]}))
+        jobs.write_text(json.dumps({"jobs": [{"name": n, "id": f"job-{i}"} for i, n in enumerate(live)]}))
+        monkeypatch.setattr(C, "FLEET_REPO", tmp_path)
+        monkeypatch.setattr(C, "JOBS_FILE", jobs)
+        monkeypatch.setattr(C, "_bridge_unit_names", lambda: {"agent-watchdog"})
+        monkeypatch.setattr(C, "_bridge_owned_jobs", lambda: {"agent-watchdog"})
+        res = Results()
+        C.check_cron_bridge_ownership(res)
+        assert res.checks[0]["status"] == expected
+
