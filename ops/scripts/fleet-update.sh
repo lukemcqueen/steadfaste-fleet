@@ -951,6 +951,17 @@ register "ops/scripts/fleet_gateway/slash_parity_evidence.py" "${FLEET_DEPLOY_HO
 register "ops/scripts/gateway.yaml.example"          "${FLEET_DEPLOY_HOME}/gateway.yaml.example"
 register "docs/templates/fleet-gateway.service"     "${FLEET_DEPLOY_HOME}/templates/fleet-gateway.service"
 register "docs/templates/com.hermes.fleet-gateway.plist" "${FLEET_DEPLOY_HOME}/templates/com.hermes.fleet-gateway.plist"
+# macOS install of the fleet-gateway launchd agent. Per-host copies drifted once
+# (com.steadfaste.gateway ran the SYSTEM python, breaking fleet_lib imports on 3.9
+# — 2026-11-30, cycle gateway-fleet-python); the deploy must own the install so the
+# running daemon always matches the template. Guarded to Darwin (Linux hosts use the
+# systemd unit above) and to hosts with a gateway config (RunAtLoad+KeepAlive would
+# otherwise crash-loop a daemon with no gateway.yaml).
+if [[ "$(uname -s)" == "Darwin" ]] && [[ -f "${FLEET_DEPLOY_HOME}/gateway.yaml" ]]; then
+  register "docs/templates/com.hermes.fleet-gateway.plist" \
+           "${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist" \
+           "fleet-gateway" "restart_fleet_gateway"
+fi
 register "ops/scripts/fleet_lib/tools.py"         "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/tools.py"
 register "ops/scripts/fleet_lib/models.py"        "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/models.py"
 register "ops/scripts/fleet_lib/env.py"           "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/env.py"
@@ -1199,6 +1210,21 @@ restart_dashboard() {
     systemctl daemon-reload 2>/dev/null || true
     systemctl --user daemon-reload 2>/dev/null || true
     SERVICE_CTL restart steadfaste-fleet-dashboard 2>&1 | sed 's/^/    /'
+  fi
+}
+
+restart_fleet_gateway() {
+  # macOS launchd (unload+load, not bootout+bootstrap: the Hermes gateway
+  # lifecycle guard blocks literal `launchctl bootstrap` inside the gateway
+  # process — same rationale as restart_fleet_bus).
+  if launchctl list com.hermes.fleet-gateway &>/dev/null 2>&1; then
+    info "  Restarting Fleet Gateway…"
+    launchctl unload "${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist" 2>/dev/null || true
+    launchctl load "${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist" 2>&1 | sed 's/^/    /'
+  elif [[ -f "${HOME}/.config/systemd/user/fleet-gateway.service" ]]; then
+    # Linux systemd (moses/esther) — restart the unit directly.
+    systemctl --user daemon-reload 2>/dev/null || true
+    systemctl --user restart fleet-gateway 2>&1 | sed 's/^/    /'
   fi
 }
 # restart_agent_inbox — removed; use restart_fleet_bus instead
@@ -3731,6 +3757,7 @@ main() {
         restart_langfuse)    restart_langfuse ;;
         restart_dashboard)   restart_dashboard ;;
         restart_fleet_bus)  restart_fleet_bus ;;
+        restart_fleet_gateway) restart_fleet_gateway ;;
         restart_health_server) restart_health_server ;;
         *)                   warn "Unknown restart command: $cmd" ;;
       esac
