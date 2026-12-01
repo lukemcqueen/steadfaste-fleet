@@ -8,8 +8,9 @@ fleet_doctor. Changing the reviewer model meant editing every file.
 
 After: `fleet_lib/models.py` owns REVIEWER_MODEL_DEFAULT + get_reviewer_model(),
 and every surface resolves through it. This spec proves:
-1. get_reviewer_model() returns the canonical default with env unset, honors
-   ADVERSARIAL_REVIEWER_MODEL when set.
+1. get_reviewer_model() returns the canonical default with env unset (now ROUTED
+   via `jev route` + the router-models.json pool, cheapest non-flash pro, failing
+   closed to the constant), honors ADVERSARIAL_REVIEWER_MODEL when set.
 2. adversarial-review.py falls back to the canonical default as the model when
    env unset (its request body carries it).
 3. No hardcoded reviewer-model literal remains in the CONSUMED code surfaces
@@ -80,6 +81,13 @@ def test_get_reviewer_model_returns_canonical_with_env_unset():
     saved = os.environ.pop(ADVERSARIAL_REVIEW, None)
     mod = _load_fleet_models()
     try:
+        # The canonical default is now ROUTED (jev route + pool walk, cheapest
+        # non-flash pro). Pin the route seam so the test is hermetic: env unset
+        # must resolve the routed pick, and routing failure must fail CLOSED to
+        # the known constant (a gate that loses its router keeps its judge).
+        mod.route_reviewer_model = lambda *a, **k: "fleet/routed-reviewer-sentinel"  # type: ignore[attr-defined]
+        assert mod.get_reviewer_model() == "fleet/routed-reviewer-sentinel"
+        mod.route_reviewer_model = lambda *a, **k: ""  # type: ignore[attr-defined]
         assert mod.get_reviewer_model() == CANONICAL
     finally:
         if saved is not None:
@@ -102,16 +110,29 @@ def test_get_reviewer_model_honors_env_override():
 def test_adversarial_review_uses_fleet_lib_default_in_its_request_body():
     """The close-gate/plan reviewer must not hardcode a model literal."""
     # adversarial-review.py reads env ADVERSARIAL_REVIEWER_MODEL with a fallback;
-    # after DRY that fallback must BE the fleet_lib constant, not a literal.
+    # after DRY that fallback must BE the fleet_lib canonical, not a literal. The
+    # canonical is now ROUTED — pin the route seam on the loaded module's own
+    # get_reviewer_model binding so the request body proves the resolution flows
+    # through fleet_lib (routed pick), and fails CLOSED to the constant when the
+    # route cannot answer.
     path = REPO / "ops" / "scripts" / "orch-bus" / "adversarial-review.py"
     spec = importlib.util.spec_from_file_location("arv_dry_under_test", path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     # Simulate env unset: force the key out and assert the resolved default equals
     # the fleet_lib canonical WITHOUT a hardcoded literal in the file body.
-    body = _capture_body(mod, env_override=None)
-    assert body["model"] == CANONICAL, (
-        f"request model with env unset must be the canonical default: {body['model']}")
+    saved_route = mod.get_reviewer_model
+    try:
+        mod.get_reviewer_model = lambda: "fleet/routed-reviewer-sentinel"  # type: ignore[attr-defined]
+        body = _capture_body(mod, env_override=None)
+        assert body["model"] == "fleet/routed-reviewer-sentinel", (
+            f"request model with env unset must be the routed canonical: {body['model']}")
+        mod.get_reviewer_model = lambda: CANONICAL  # type: ignore[attr-defined]
+        body = _capture_body(mod, env_override=None)
+        assert body["model"] == CANONICAL, (
+            f"routing down must fail CLOSED to the constant: {body['model']}")
+    finally:
+        mod.get_reviewer_model = saved_route  # type: ignore[attr-defined]
 
 
 def _capture_body(mod, env_override):

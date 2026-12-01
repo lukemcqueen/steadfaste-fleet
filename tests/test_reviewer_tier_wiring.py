@@ -31,15 +31,30 @@ def _load():
 LIGHT_CX = {"always_review": False, "files": 3, "lines": 60}
 HEAVY_CX = {"always_review": True, "files": 1, "lines": 1}
 
+# A synthetic routed pick, so the wiring is proven without a live `jev` or the fleet config.
+ROUTED_SENTINEL = "fleet/routed-reviewer-sentinel"
+
 
 @pytest.fixture()
 def gov(monkeypatch):
-    """The module on the DEFAULT backend, with the llm call captured instead of made."""
+    """The module on the DEFAULT backend, with the llm call captured instead of made.
+
+    The canonical reviewer default is ROUTED (2026-11-30: jev route + router-models.json pool
+    walk). To prove the WIRING without depending on a live `jev` or the fleet config, the routing
+    seam is pinned to a sentinel here; the routed path itself is covered by
+    tests/test_reviewer_route_model.py. A light/heavy change must reach the canonical resolver —
+    never a hardcoded model and never flash.
+    """
     mod = _load()
     monkeypatch.setenv("ADVERSARIAL_REVIEW_BACKEND", "llm")
     # Hermetic: a host-level ADVERSARIAL_REVIEW_LIGHT_MODEL must not leak into
-    # the default-resolution assertions below.
+    # the default-resolution assertions below, and neither must the host's
+    # ADVERSARIAL_REVIEWER_MODEL override (process env OR the ~/steadfaste-fleet/.env file).
     monkeypatch.delenv("ADVERSARIAL_REVIEW_LIGHT_MODEL", raising=False)
+    monkeypatch.delenv("ADVERSARIAL_REVIEWER_MODEL", raising=False)
+    import fleet_lib.models as _flm
+    monkeypatch.setattr(_flm, "load_models_env", lambda: {})
+    monkeypatch.setattr(_flm, "route_reviewer_model", lambda: ROUTED_SENTINEL)
     calls = []
 
     def _fake_llm(prompt, *, model=None, timeout=None):
@@ -59,18 +74,22 @@ def gov(monkeypatch):
 
 def test_the_default_backend_reaches_the_canonical_model_for_a_light_change(gov):
     """THE regression (post-10-18 reversal): on the default `llm` backend, a
-    light change judges with the CANONICAL model unless the operator EXPLICITLY
-    sets ADVERSARIAL_REVIEW_LIGHT_MODEL. The 2026-10-18 operator decision
-    ('FLASH SHOULD NOT BE THE REVIEWER DEFAULT') removed
+    light change judges with the CANONICAL model — the ROUTED default since 2026-11-30 —
+    unless the operator EXPLICITLY sets ADVERSARIAL_REVIEW_LIGHT_MODEL. The 2026-10-18
+    operator decision ('FLASH SHOULD NOT BE THE REVIEWER DEFAULT') removed
     REVIEWER_LIGHT_MODEL_DEFAULT — a second constant is where a cheap default
     creeps back (commit 08db5f50)."""
     mod, calls = gov
     mod._call_reviewer("prompt", cx=LIGHT_CX)
     assert calls, "the reviewer was never called"
-    assert calls[0]["model"] == mod.REVIEWER_MODEL_DEFAULT, (
+    assert calls[0]["model"] == mod.get_reviewer_default(), (
         f"a light change ran on {calls[0]['model']} — the canonical default was "
         "not preserved; this is exactly the flash-default the operator reversed"
     )
+    assert calls[0]["model"] == ROUTED_SENTINEL, (
+        "the light change must resolve the routed canonical default"
+    )
+    assert "flash" not in calls[0]["model"].lower(), "flash must never judge a light change"
 
 
 def test_an_explicit_light_model_is_honoured(gov, monkeypatch):
@@ -82,21 +101,21 @@ def test_an_explicit_light_model_is_honoured(gov, monkeypatch):
     assert calls and calls[0]["model"] == "deepseek/deepseek-v3.2"
     calls.clear()
     mod._call_reviewer("prompt", cx=HEAVY_CX)  # heavy ignores the light model
-    assert calls and calls[0]["model"] == mod.REVIEWER_MODEL_DEFAULT
+    assert calls and calls[0]["model"] == ROUTED_SENTINEL
 
 
 def test_an_always_review_change_still_gets_the_deep_model(gov):
     """The other direction: enforcement/governance code must not be judged cheaply."""
     mod, calls = gov
     mod._call_reviewer("prompt", cx=HEAVY_CX)
-    assert calls[0]["model"] == mod.REVIEWER_MODEL_DEFAULT
+    assert calls[0]["model"] == ROUTED_SENTINEL
 
 
 def test_no_measured_cx_keeps_the_canonical_reviewer(gov):
     """Unknown size is not an excuse to spend less — fail towards the stronger judge."""
     mod, calls = gov
     mod._call_reviewer("prompt")
-    assert calls[0]["model"] == mod.REVIEWER_MODEL_DEFAULT
+    assert calls[0]["model"] == ROUTED_SENTINEL
 
 
 def test_the_recorded_reviewer_matches_the_one_that_ran(gov):
@@ -117,7 +136,7 @@ def test_an_agent_backend_host_still_avoids_the_agent_for_a_light_change(gov, mo
     mod, calls = gov
     monkeypatch.setenv("ADVERSARIAL_REVIEW_BACKEND", "agent")
     mod._call_reviewer("prompt", cx=LIGHT_CX)
-    assert calls and calls[0]["model"] == mod.REVIEWER_MODEL_DEFAULT
+    assert calls and calls[0]["model"] == ROUTED_SENTINEL
     calls.clear()
     mod._call_reviewer("prompt", cx=HEAVY_CX)  # must now go to the agent
     assert calls and calls[0]["model"] == "agent", (
@@ -125,15 +144,28 @@ def test_an_agent_backend_host_still_avoids_the_agent_for_a_light_change(gov, mo
     )
 
 
-def test_the_canonical_judge_is_used_by_default_and_light_only_via_env():
+def test_the_canonical_judge_is_used_by_default_and_light_only_via_env(monkeypatch):
     """Post-10-18 reversal: the light tier resolves the CANONICAL model by default;
     a cheaper light judge is reachable ONLY through an explicit ADVERSARIAL_REVIEW_LIGHT_MODEL.
-    This pins that the resolver returns REVIEWER_MODEL_DEFAULT when no env is set."""
+
+    The canonical default is ROUTED (2026-11-30), so this pins BOTH halves of the contract:
+    with routing available the light resolver returns the routed pick; when routing cannot
+    answer it falls back to the constant REVIEWER_MODEL_DEFAULT (fail-closed, never a cheaper
+    default)."""
     mod = _load()
-    # The generic resolver (no operator env) must return the canonical model.
+    import fleet_lib.models as _flm
+    monkeypatch.delenv("ADVERSARIAL_REVIEW_LIGHT_MODEL", raising=False)
+    monkeypatch.delenv("ADVERSARIAL_REVIEWER_MODEL", raising=False)
+    monkeypatch.setattr(_flm, "load_models_env", lambda: {})
+    # routing available -> the routed canonical default
+    monkeypatch.setattr(_flm, "route_reviewer_model", lambda: ROUTED_SENTINEL)
+    assert mod._light_reviewer_model() == ROUTED_SENTINEL, (
+        "the light resolver must default to the canonical reviewer (10-18 reversal)"
+    )
+    # routing unavailable -> the constant, NOT a cheaper judge
+    monkeypatch.setattr(_flm, "route_reviewer_model", lambda: "")
     assert mod._light_reviewer_model() == mod.REVIEWER_MODEL_DEFAULT, (
-        "the light resolver must default to the canonical reviewer (10-18 reversal) — "
-        "a cheaper default is exactly what the operator removed"
+        "a routing failure must fail closed to the canonical constant, not a cheaper default"
     )
 
 

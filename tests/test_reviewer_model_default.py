@@ -59,6 +59,12 @@ def test_the_ordinary_case_is_not_judged_by_flash():
     """THE directive. An ordinary complex change is tier "light" — and must still get the canonical
     reviewer, because the tier is about transport and depth-of-wait, not about who judges.
 
+    2026-11-30: the canonical reviewer default is now ROUTED (jev route + router-models.json pool
+    walk, cheapest non-flash pro), so "the canonical reviewer" is resolved live through
+    fleet_lib.get_reviewer_default() rather than pinned to the constant. The directive is
+    unchanged and still asserted: the light tier judges with the canonical default (never a
+    cheaper one), and the resolved model is never flash.
+
     Both env vars are SAVED and RESTORED: popping them unconditionally would silently discard an
     operator's own ADVERSARIAL_REVIEWER_MODEL for every later test in this process.
     """
@@ -71,8 +77,8 @@ def test_the_ordinary_case_is_not_judged_by_flash():
         label = mod._reviewer_label(_light_cx())
         assert "flash" not in chosen.lower(), f"flash is still the light-tier default: {chosen}"
         assert "flash" not in label.lower(), f"the recorded label would name flash: {label}"
-        assert chosen == mod.REVIEWER_MODEL_DEFAULT, (chosen, mod.REVIEWER_MODEL_DEFAULT)
-        assert label == mod.REVIEWER_MODEL_DEFAULT, (label, mod.REVIEWER_MODEL_DEFAULT)
+        assert chosen == mod.get_reviewer_default(), (chosen, mod.get_reviewer_default())
+        assert label == mod.get_reviewer_default(), (label, mod.get_reviewer_default())
         print(f"  ordinary change -> tier {mod._tier(_light_cx())}, judge {chosen} ✓")
     finally:
         for _k, _v in saved.items():
@@ -126,12 +132,14 @@ def test_the_close_call_site_PASSES_the_label_down():
 
 def test_a_whitespace_override_falls_back_to_the_canonical_reviewer():
     """An env var set to spaces is not an operator choice. It must resolve to the canonical
-    reviewer — not to nothing, and not to the cheaper judge."""
+    reviewer — not to nothing, and not to the cheaper judge. (The canonical default is the
+    routed-or-constant resolver, so assert against THAT, not the constant.)"""
     mod = _mod()
     os.environ["ADVERSARIAL_REVIEW_LIGHT_MODEL"] = "   "
     try:
-        assert mod._light_reviewer_model() == mod.REVIEWER_MODEL_DEFAULT, \
+        assert mod._light_reviewer_model() == mod.get_reviewer_default(), \
             mod._light_reviewer_model()
+        assert "flash" not in mod._light_reviewer_model().lower()
     finally:
         os.environ.pop("ADVERSARIAL_REVIEW_LIGHT_MODEL", None)
     print("  whitespace override -> canonical reviewer ✓")
