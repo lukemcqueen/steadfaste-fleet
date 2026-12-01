@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# ─────────────────────────────────────────────────────────────────────────────
+#  kilo-fleet — run the kilo coding agent (an OpenCode fork) with the FLEET
+#  model selection + credential, by default.
+#
+#  Without this, kilo uses its OWN built-in model/provider (its config
+#  ~/.config/kilo/kilo.jsonc ships empty — no model, no provider), entirely
+#  outside the fleet plumbing. This entrypoint mirrors opencode-fleet:
+#   1. CREDENTIAL — OPENROUTER_API_KEY from the canonical ~/steadfaste-fleet/.env
+#      when unset (env wins; never printed). kilo's openrouter provider reads
+#      the env var (measured 2026-12-01: kilo models lists the fleet baseline
+#      and a run answers with the key).
+#   2. MODEL — the fleet session model via fleet_lib.models.resolve_session_target()
+#      (SESSION_MODEL env -> .env -> config/router-models.json baseline,
+#      label-stripped) — the SAME plumbing the gateway's model_args default and
+#      opencode-fleet use — passed as `--model provider/model` (kilo accepts the
+#      global flag for the TUI and `run`, measured).
+#
+#  PORTABILITY: macOS (Titus) + Linux, bash 3.2-safe. Stdlib python3 only (the
+#  resolver imports fleet_lib.models, stdlib-only).
+#
+#  Usage:  kilo-fleet [kilo args...]     (TUI by default; `kilo-fleet run <msg>` works)
+# ─────────────────────────────────────────────────────────────────────────────
+set -uo pipefail
+
+# ── 1. the binary ──────────────────────────────────────────────────────────
+KILO_BIN="$(command -v kilo 2>/dev/null || true)"
+if [[ -z "${KILO_BIN}" && -x "${HOME}/.local/bin/kilo" ]]; then
+  KILO_BIN="${HOME}/.local/bin/kilo"
+fi
+if [[ -z "${KILO_BIN}" ]]; then
+  echo "kilo-fleet: kilo binary not found (PATH or ~/.local/bin)." >&2
+  echo "  Install: npm install -g @kilocode/cli   (or the kilo docs' installer)" >&2
+  exit 127
+fi
+
+# ── 2. the OpenRouter credential (canonical fleet store; env wins) ─────────
+if [[ -z "${OPENROUTER_API_KEY:-}" && -f "${HOME}/steadfaste-fleet/.env" ]]; then
+  export OPENROUTER_API_KEY="$(grep -E '^OPENROUTER_API_KEY=' "${HOME}/steadfaste-fleet/.env" | head -1 | cut -d= -f2- | tr -d '"')"
+fi
+if [[ -z "${OPENROUTER_API_KEY:-}" ]]; then
+  echo "kilo-fleet: OPENROUTER_API_KEY is not set and ~/steadfaste-fleet/.env has no value." >&2
+  exit 1
+fi
+
+# ── 2b. node on PATH (kilo is a node CLI; minimal-PATH contexts have none) ──
+NODE_DIR=""
+if command -v node >/dev/null 2>&1; then
+  NODE_DIR="$(dirname "$(command -v node)")"
+elif [[ -x /opt/homebrew/bin/node ]]; then NODE_DIR=/opt/homebrew/bin
+elif [[ -x /usr/local/bin/node ]]; then NODE_DIR=/usr/local/bin
+elif [[ -x /usr/bin/node ]]; then NODE_DIR=/usr/bin
+elif [[ -x "${HOME}/.local/share/pi-node/current/bin/node" ]]; then NODE_DIR="${HOME}/.local/share/pi-node/current/bin"
+fi
+if [[ -n "${NODE_DIR}" ]]; then
+  PATH="${NODE_DIR}:${PATH}"
+  export PATH
+fi
+
+# ── 3. the fleet session model (fleet_lib.models, same plumbing as the gateway) ──
+PY="${FLEET_VENV_PYTHON:-${HOME}/.steadfaste-fleet/venv/bin/python3}"
+if [[ ! -x "${PY}" ]]; then
+  PY="$(command -v python3 2>/dev/null || true)"
+fi
+if [[ -z "${PY}" ]]; then
+  echo "kilo-fleet: no python3 found." >&2
+  exit 1
+fi
+HERE="$(cd "$(dirname "$0")" && pwd)"
+MODEL="$("${PY}" -c '
+import sys, os
+sys.path.insert(0, os.environ.get("FLEET_LIB_PATH", "") or "'"${HERE}"'")
+from fleet_lib.models import resolve_session_target
+t = resolve_session_target()
+m = t.get("model") or ""
+p = t.get("provider") or ""
+if ":" in m and "/" in m.split(":", 1)[1]:
+    m = m.split(":", 1)[1]          # strip a routing label: openrouter:qwen/x -> qwen/x
+if p and not m.startswith(p + "/"):
+    m = p + "/" + m                 # kilo wants provider/model
+sys.stdout.write(m)
+' 2>/dev/null || true)"
+if [[ -z "${MODEL}" ]]; then
+  echo "kilo-fleet: the fleet session model did not resolve (SESSION_MODEL/.env/router-models.json)." >&2
+  exit 1
+fi
+
+exec "${KILO_BIN}" --model "${MODEL}" "$@"

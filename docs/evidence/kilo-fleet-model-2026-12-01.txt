@@ -1,0 +1,50 @@
+kilo and the fleet model selection — diagnosis + fix (2026-12-01, cycle 10735)
+
+WHY kilo did NOT use the fleet model mechanism by default (measured)
+- ~/.config/kilo/kilo.jsonc shipped EMPTY (just {"$schema":
+  "https://app.kilo.ai/config.json"}): no model pin, no provider config, no
+  launcher, nothing reads fleet_lib. kilo therefore fell back to its OWN
+  built-in model/provider selection, entirely outside the fleet plumbing.
+- There was no kilo-fleet entrypoint (opencode has opencode-fleet; kilo had
+  nothing), and kilo's registry status is `planned` (declared, not wired).
+- kilo IS capable of the fleet mechanism (measured, v7.8.32, npm at
+  /usr/local/bin/kilo): `kilo run -m provider/model` and the global
+  `kilo --model provider/model` both accept
+  openrouter/qwen/qwen3-coder-30b-a3b-instruct and answer with the env
+  OPENROUTER_API_KEY ("OK", exit 0); the fleet baseline is in kilo's model
+  catalog with the key set; kilo is a node CLI (node needed on PATH).
+
+FIX
+- ops/scripts/kilo-fleet (new, mirrors opencode-fleet): injects
+  OPENROUTER_API_KEY from the canonical ~/steadfaste-fleet/.env when unset
+  (env wins, never printed), resolves the fleet session model via
+  fleet_lib.models.resolve_session_target() (SESSION_MODEL env -> .env ->
+  config/router-models.json baseline, label-stripped) — the SAME plumbing the
+  gateway model_args default and opencode-fleet use — passed as
+  `--model provider/model`, and resolves node onto PATH for kilo's shebang
+  (minimal-PATH contexts). Fails loudly on empty resolution.
+- ~/.config/kilo/kilo.jsonc: now pins the fleet baseline
+  ("model": "openrouter/qwen/qwen3-coder-30b-a3b-instruct", backup
+  kilo.jsonc.bak-20261201) so plain `kilo` also defaults to the fleet model.
+
+VERIFICATION (commands + outcomes)
+- env -i HOME=/Users/luke PATH=/usr/bin:/bin:/usr/local/bin bash
+  ops/scripts/kilo-fleet run "Reply with exactly: OK" -> build line
+  "code · qwen/qwen3-coder-30b-a3b-instruct", "OK", exit 0 (key injected,
+  model resolved, node resolved).
+- SESSION_MODEL override: SESSION_MODEL=deepseek/deepseek-v4-flash
+  SESSION_PROVIDER=openrouter -> "code · deepseek/deepseek-v4-flash", "OK"
+  (the fleet switcher is honored).
+- plain kilo with the config pin + node + key: "code ·
+  qwen/qwen3-coder-30b-a3b-instruct", "OK", exit 0.
+- bash -n kilo-fleet -> SYNTAX-OK; tests/test_shell_portability.py green
+  (the launcher is bash 3.2-safe, mirrors the passing opencode-fleet).
+
+NOTE ON THE REGISTRY
+A peer is mid-restructure of ops/install/harnesses/registry.yaml (uncommitted:
+the 766-line list format is being rewritten to a minimal map, with new kilo
+MCP/governance extension files landing) — the kilo registry entry was NOT
+edited this cycle to avoid fighting the in-flight work; the model wiring is
+documented here + in the kilo-fleet header and should be folded into the
+registry once the restructure lands. kilo's MCP surface + session identity
+remain OWED (status stays planned).
