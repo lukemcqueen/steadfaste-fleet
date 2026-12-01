@@ -1,6 +1,6 @@
 Running: bash tests/test-restart-fleet-gateway.sh
 rc: 0
-when: 2026-12-01T02:38:08Z
+when: 2026-12-01T02:40:45Z
 
 PASS: launchd loaded → unload+load of the LaunchAgents plist
 PASS: launchd absent + user unit → systemctl --user restart
@@ -12,6 +12,8 @@ missing unit label + restart command args
 missing dispatch arm
 cannot locate guard/install/fi lines for the order check
 PASS: RED control: wiring checks fail when the Darwin block is removed
+LaunchAgents install NOT inside the Darwin guard (order)
+PASS: RED control: wiring checks fail when the install sits after the guard's fi
 
-━━━ restart-fleet-gateway test: 5 pass, 0 fail ━━━
-sha256: d292fa7b5a4e6b4b2b69599e388f859b578a537f94e1cbee588ea4f084038d8c
+━━━ restart-fleet-gateway test: 6 pass, 0 fail ━━━
+sha256: f7cb63868e2c5c9bf658599505215e3b8ddd6eff3d7fbfc09bdf11f07668041a
