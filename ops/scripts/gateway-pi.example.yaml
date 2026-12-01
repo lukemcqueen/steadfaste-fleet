@@ -20,9 +20,17 @@
       "model_args": ["--model", "{model}"],
       "session": "per_chat",
       "session_args": ["--session-id", "{session_id}"],
+      # Session identity AND the governed repo MUST be pinned: the gateway
+      # daemon's cwd is a deploy dir outside any git repo, so without
+      # FLEET_SESSION_REPO the governance write-gate fails CLOSED on every
+      # write-class tool call ("Pi is not in a git repo and FLEET_SESSION_REPO
+      # is unset") and the agent reads as broken/dumb. Pin the checkout the
+      # bot should govern against (absolute path). Docs: docs/troubleshooting.md
+      # ("pin the repo in the harness/MCP env block").
       "env": {
         "FLEET_SESSION_HARNESS": "pi",
-        "FLEET_SESSION_KEY": "{session_id}"
+        "FLEET_SESSION_KEY": "{session_id}",
+        "FLEET_SESSION_REPO": "/home/<user>/steadfaste-fleet"
       },
       "usage_notice": true,
       "usage_interval_s": 600,

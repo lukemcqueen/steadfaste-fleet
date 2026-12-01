@@ -121,6 +121,11 @@ if env_path.exists():
 # ones. Its command and script ARE still checked: a broken path is a real defect, and
 # scoping the identity rule must not make the audit blind.
 required = set((os.environ.get("REQUIRED") or "").split())
+# Launcher commands take a PACKAGE NAME as args[0] (uvx ableton-mcp), not a
+# script path — demanding the arg exist as a file flags a healthy foreign
+# server as broken. Only interpreter-style entries (python3/node/… + a
+# script) get the args[0]-exists check.
+_LAUNCHERS = {"uvx", "npx", "bunx", "deno", "bun", "dlx", "yarn", "pnpm", "npx.cmd"}
 issues, foreign = [], []
 for name, cfg in srv.items():
     cfg = cfg or {}
@@ -128,7 +133,8 @@ for name, cfg in srv.items():
     args = cfg.get("args") or []
     if not cmd or not (Path(cmd).exists() or shutil.which(cmd)):
         issues.append(f"{name}: command not runnable ({cmd or 'none'})")
-    if not args or not Path(str(args[0])).exists():
+    base = Path(cmd).name.lower() if isinstance(cmd, str) else ""
+    if base not in _LAUNCHERS and (not args or not Path(str(args[0])).exists()):
         issues.append(f"{name}: script missing ({args[0] if args else 'none'})")
     if name not in required:
         foreign.append(name)
