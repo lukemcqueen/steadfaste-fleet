@@ -1228,7 +1228,12 @@ restart_fleet_gateway() {
     if ! launchctl unload "${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist" 2>/dev/null; then
       warn "  launchctl unload reported a failure for com.hermes.fleet-gateway (continuing with load)"
     fi
-    launchctl load "${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist" 2>&1 | sed 's/^/    /'
+    # pipefail (set at the script top) gives the pipeline launchctl's status;
+    # the if-condition is exempt from set -e, so a load failure warns instead
+    # of aborting the whole update — the sed output above is still shown.
+    if ! launchctl load "${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist" 2>&1 | sed 's/^/    /'; then
+      warn "  launchctl load reported a failure for com.hermes.fleet-gateway"
+    fi
   elif [[ -f "${HOME}/.config/systemd/user/fleet-gateway.service" ]]; then
     # Linux systemd (moses/esther) — restart the unit directly.
     # daemon-reload failures are unexpected (unit files changed since the
@@ -1237,7 +1242,9 @@ restart_fleet_gateway() {
     if ! systemctl --user daemon-reload 2>/dev/null; then
       warn "  systemctl --user daemon-reload reported a failure (continuing with restart)"
     fi
-    systemctl --user restart fleet-gateway 2>&1 | sed 's/^/    /'
+    if ! systemctl --user restart fleet-gateway 2>&1 | sed 's/^/    /'; then
+      warn "  systemctl --user restart fleet-gateway reported a failure"
+    fi
   fi
 }
 # restart_agent_inbox — removed; use restart_fleet_bus instead

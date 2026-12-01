@@ -1,10 +1,12 @@
 Running: bash tests/test-restart-fleet-gateway.sh
 rc: 0
-when: 2026-12-01T02:54:03Z
+when: 2026-12-01T02:56:39Z
 
 PASS: launchd loaded → unload+load of the LaunchAgents plist
 PASS: unload failure → warned and still proceeded to load
+PASS: load failure → warned (pipeline status surfaced via pipefail)
 PASS: daemon-reload failure → warned and still proceeded to restart
+PASS: restart failure → warned (pipeline status surfaced via pipefail)
 PASS: launchd absent + user unit → systemctl --user restart
 PASS: launchd absent + no unit → probe only, no action
 PASS: Darwin-guarded plist install wiring present (guard → dest → args → dispatch, in order)
@@ -27,5 +29,5 @@ PASS: comment-keywords fixture: install inside a guard with keyword comments pas
 LaunchAgents install NOT inside the Darwin guard (order)
 PASS: comment-outside fixture: keyword comments cannot make an outside install pass
 
-━━━ restart-fleet-gateway test: 15 pass, 0 fail ━━━
-sha256: c3dca89191a98c34f175780f839a8a98dcf36d5a791d5b107c3663bddf918167
+━━━ restart-fleet-gateway test: 17 pass, 0 fail ━━━
+sha256: 2da9c185b1406c9f32a89cb18753f48b66033d11ae5736fa276cc8c79ee9557e
