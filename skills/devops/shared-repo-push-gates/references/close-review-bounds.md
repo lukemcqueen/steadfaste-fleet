@@ -192,6 +192,19 @@ row for that blob from the previous round.
   non-blocking (info/low) and are about the range rather than the file, the fix for the BLOB is
   still an edit to that file or an explicit operator decision — never a loop of closes.
 
+## A HIGH unverified-claim on a DOCUMENTED claim is cleared by a COVERED BY pointer, not a transcript
+
+The reviewer cannot see your terminal or the deploy tree, so a claim like "the deploy publishes
+skills to ~/.agents/skills" comes back HIGH unverified-claim however true it is. Reword the
+claim to name the checkable source that ALREADY exists in the range or the repo: the test file
+whose assertions prove the behavior ("covered by tests/test_x.py"), the evidence script whose
+output demonstrates it (an `emit-*` script), the live state a committed check reads (a symlink, a
+count). State the MECHANISM too (register line → publish script → destination), because a named
+artifact with no stated relationship is still unverifiable. This is the cheap fix: no new
+artifact, just re-score and re-close on the SAME cycle — the changed blob is judged fresh on its
+own content, and the receipt re-mints at the new tip, covering the whole range including the
+commit the refusal named.
+
 ## Before the closure loop: score the cycle FIRST
 
 The loop that retries a close must run AFTER the cycle is scored. Launching it in the same turn as

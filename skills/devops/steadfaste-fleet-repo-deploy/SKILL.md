@@ -405,6 +405,23 @@ overwritten on the next generation:
   so a registry change needs a `fleet-update.sh` deploy before the push, like any registered
   file — the doctor's harness-completeness check compares repo vs deployed.
 
+## A new harness needs a `skills:` capability in the registry, or `fleet harness verify` FAILs
+
+Adding a harness to `ops/install/harnesses/registry.yaml` (or wiring one on a host) is not done
+until the registry entry declares a `skills:` capability: harness.py hard-fails any harness
+whose entry lacks one (`skills: no adapter declared in the registry`, real_rc=1) even when the
+CLI, the MCP servers, and the entrypoint all work. The capability is `adapter: deploy` with a
+`register:` line naming the deploy mechanism that publishes the agent-visible skills tree
+(`fleet-update.sh` for the fleet pattern — the same adapter the hermes/claude-code entries
+use) — skills arrive with the deploy tree, not per-session. State WHY in the entry with a
+pointer to the consuming scanner's pattern (e.g. opencode's `EXTERNAL_SKILL_PATTERN
+"skills/**/SKILL.md"` over `~/.agents`), and prove the claim with the COVERED BY rule in
+shared-repo-push-gates — a bare assertion in the entry's `why:` comes back as a HIGH
+`unverified-claim` close refusal until it names the test/evidence that checks it. Verify with
+`fleet harness verify <name>` (PASS) and `generate-harnesses.py --check` before closing, and
+remember a registry edit needs a deploy before the push (`Checksum: registry.yaml` FAIL until
+dogfood runs).
+
 ## Register at the RIGHT SCOPE — universal vs orchestrator-only
 
 `register()` deploys to every host; `register_orch()` deploys only to orchestrator
