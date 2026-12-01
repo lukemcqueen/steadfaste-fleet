@@ -951,12 +951,9 @@ register "ops/scripts/fleet_gateway/slash_parity_evidence.py" "${FLEET_DEPLOY_HO
 register "ops/scripts/gateway.yaml.example"          "${FLEET_DEPLOY_HOME}/gateway.yaml.example"
 register "docs/templates/fleet-gateway.service"     "${FLEET_DEPLOY_HOME}/templates/fleet-gateway.service"
 register "docs/templates/com.hermes.fleet-gateway.plist" "${FLEET_DEPLOY_HOME}/templates/com.hermes.fleet-gateway.plist"
-# macOS install of the fleet-gateway launchd agent. Per-host copies drifted once
-# (com.steadfaste.gateway ran the SYSTEM python, breaking fleet_lib imports on 3.9
-# — 2026-11-30, cycle gateway-fleet-python); the deploy must own the install so the
-# running daemon always matches the template. Guarded to Darwin (Linux hosts use the
-# systemd unit above) and to hosts with a gateway config (RunAtLoad+KeepAlive would
-# otherwise crash-loop a daemon with no gateway.yaml).
+# Install the canonical launchd agent only where the host runs the configured
+# gateway. The template copy remains registered; each update keeps the
+# LaunchAgents plist aligned with the deployed source.
 if [[ "$(uname -s)" == "Darwin" ]] && [[ -f "${FLEET_DEPLOY_HOME}/gateway.yaml" ]]; then
   register "docs/templates/com.hermes.fleet-gateway.plist" \
            "${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist" \
@@ -1214,11 +1211,7 @@ restart_dashboard() {
 }
 
 restart_fleet_gateway() {
-  # macOS launchd (unload+load, not bootout+bootstrap: the Hermes gateway
-  # lifecycle guard blocks literal `launchctl bootstrap` inside the gateway
-  # process — same rationale as restart_fleet_bus).
-  # Branches regression-tested by tests/test-restart-fleet-gateway.sh
-  # (stub launchctl/systemctl; Darwin-guarded register wiring).
+  # macOS launchd: unload then load so launchd re-reads the installed plist.
   if launchctl list com.hermes.fleet-gateway &>/dev/null 2>&1; then
     info "  Restarting Fleet Gateway…"
     # The list check above said the job is loaded, so an unload failure is

@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
-# Regression test for restart_fleet_gateway() and the Darwin-guarded plist
-# install in fleet-update.sh (added 2026-12-01, titus proposal
-# gateway-fleet-python: the fleet-gateway launchd agent drifted once into a
-# hand-copied plist running the SYSTEM python, breaking fleet_lib imports).
-#
+# Regression test for the fleet-gateway restart routine and conditional
+# launchd installation. The routine is extracted from the deploy script and
+# exercised against stubs so no live service is touched.
 # The test drives the function's THREE restart branches against stub
 # launchctl/systemctl binaries (no real service is touched — Linux hosts have
 # no launchctl, and a real systemctl restart would bounce a live daemon), and
@@ -37,8 +35,7 @@ sed -n '/^restart_fleet_gateway()/,/^}/p' "$UPDATE_SH" > "$SIM/rfg.sh"
 if [ ! -s "$SIM/rfg.sh" ]; then
   bad "extract restart_fleet_gateway() from ${UPDATE_SH} (empty block)"
   echo "━━━ restart-fleet-gateway test: ${PASS} pass, ${FAIL} fail ━━━"
-  [[ "$FAIL" -eq 0 ]]
-  exit
+  exit 1
 fi
 
 # ── Branch simulation ────────────────────────────────────────────────────────
@@ -347,6 +344,38 @@ if wiring_checks "$THEN_NL"; then
   ok "then-on-own-line fixture: install inside a guard whose then is on the next line passes"
 else bad "then-on-own-line fixture: legit install was rejected"; fi
 
+# ── Harness exit-status controls ────────────────────────────────────────────
+# Prove both failure paths return nonzero: empty extraction exits immediately;
+# an assertion failure reaches the final status check. Nested runs skip these
+# controls to prevent recursion.
+if [[ "${RFG_SKIP_EXIT_STATUS_CONTROLS:-0}" != 1 ]]; then
+  NO_FUNCTION="$SIM/no-function.sh"
+  sed '/^restart_fleet_gateway()/,/^}/d' "$UPDATE_SH" > "$NO_FUNCTION"
+  if RFG_SKIP_EXIT_STATUS_CONTROLS=1 FU_UPDATE_SH="$NO_FUNCTION" bash "$0" > "$SIM/empty-extract.out" 2>&1; then
+    bad "empty extraction: test harness unexpectedly returned 0"
+  else
+    rc=$?
+    if [ "$rc" -eq 1 ] && [ -s "$SIM/empty-extract.out" ] \
+       && grep -q "empty block" "$SIM/empty-extract.out"; then
+      ok "empty extraction: test harness reports failure with exit 1"
+    else bad "empty extraction: expected diagnostic + exit 1, got rc=$rc"; fi
+  fi
+
+  ASSERTION_FAIL="$SIM/assertion-fails.sh"
+  sed 's/Restarting Fleet Gateway/Stopped Fleet Gateway/' "$UPDATE_SH" > "$ASSERTION_FAIL"
+  if RFG_SKIP_EXIT_STATUS_CONTROLS=1 FU_UPDATE_SH="$ASSERTION_FAIL" bash "$0" > "$SIM/assertion-fail.out" 2>&1; then
+    bad "assertion failure: test harness unexpectedly returned 0"
+  else
+    rc=$?
+    if [ "$rc" -eq 1 ] && [ -s "$SIM/assertion-fail.out" ] \
+       && grep -q "FAIL: launchd loaded" "$SIM/assertion-fail.out" \
+       && grep -Eq 'test: .* pass, [1-9][0-9]* fail' "$SIM/assertion-fail.out"; then
+      ok "assertion failure: test harness reports failure with exit 1"
+    else bad "assertion failure: expected failed assertion + exit 1, got rc=$rc"; fi
+  fi
+fi
+
 echo ""
 echo "━━━ restart-fleet-gateway test: ${PASS} pass, ${FAIL} fail ━━━"
-[[ "$FAIL" -eq 0 ]]
+if [ "$FAIL" -ne 0 ]; then exit 1; fi
+exit 0
