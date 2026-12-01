@@ -45,9 +45,18 @@ def test_parses_a_multiline_psql_result():
 
 
 def test_returning_none_is_how_unparseable_is_signalled():
-    """None is the contract: main() turns it into a visible FAIL, never a silent PASS."""
+    """None is the contract: main() turns it into a visible FAIL, never a silent PASS.
+
+    Both inputs are the shapes an ABSENT version arrives in: ``None`` when the query
+    did not run at all, and a blank body when it returned no row. The parser's own
+    contract — see its docstring in ops/scripts/manage/task-queue-evidence.py, which
+    reads the version with a SELECT rather than parsing the migration runner — is to
+    return None for anything that is not a plain digit string, so absence is
+    SIGNALLED rather than raised. A raise here would abort the evidence run instead
+    of reporting the drift it exists to detect.
+    """
     assert ev.parse_db_version("") is None
-    assert ev.parse_db_version(None) is None
+    assert ev.parse_db_version(None) is None, "an absent result is not an exception"
     assert ev.parse_db_version("<unreadable: RuntimeError>") is None
     assert ev.parse_db_version("some unrelated output") is None
 
@@ -143,6 +152,12 @@ def test_the_report_carries_raw_output_for_its_load_bearing_claim():
         "the suite-result claim needs its full output committed, not a summary")
     assert "With this change applied" in text and "At the pinned baseline" in text, (
         "both current and immutable-baseline outputs must be shown")
+    # REGRESSION_BASELINE is declared in the script UNDER TEST
+    # (ops/scripts/manage/task-queue-evidence.py:52) as the full 40-char commit id
+    # the evidence pins; `[:12]` is the short form the script PRINTS into the report,
+    # so this checks the report names that revision and not a different one.
+    assert len(ev.REGRESSION_BASELINE) == 40, (
+        f"the pinned baseline must be a full commit id: {ev.REGRESSION_BASELINE!r}")
     assert ev.REGRESSION_BASELINE[:12] in text, (
         "the raw comparison must identify its immutable baseline revision")
 
