@@ -106,29 +106,29 @@ def get_model(env_var: str, default: str) -> str:
     return models_env.get(env_var) or os.environ.get(env_var) or default
 
 
-# ── Canonical adversarial reviewer (DRY, 2026-11-13, cycle 8265) ────────────
-# ONE source of truth for the reviewer model. The Close-gate (loop-gov-mcp),
-# plan reviewer (adversarial-review.py), deepseek-review-mcp and the pi agent
-# backend all resolve their default here; changing the reviewer is an edit HERE,
-# not 5 files. The env var ADVERSARIAL_REVIEWER_MODEL is honored first everywhere.
+# ── Canonical adversarial reviewer (shared Python resolver) ─────────────────
+# Close-gate heavy reviewer, plan reviewer, and deepseek-review-mcp resolve
+# through this module. ADVERSARIAL_REVIEWER_MODEL is the intentional heavy-tier
+# override. The optional Pi agent-backend shell script is separate and requires
+# an explicit model value; it does not import this resolver.
 #
 # ROUTED default (2026-11-30, Luke: "For adversarial, I don't like that it's
 # pinned. Please use the same process to find the cheapest relevant pro model for
-# reviews."): the reviewer default is now resolved the way the daily brief cron
-# routes its delivery — `jev route` classifies the review task (tier +
-# specialty), config/router-models.json's pool for that pair is the candidate
-# set, and the cheapest non-flash PRO member is the pick. The 2026-10-18
-# directive (FLASH SHOULD NOT BE THE REVIEWER DEFAULT) is enforced IN CODE by
-# the pool walk (flash-class members are skipped using the config's
-# free_tier_policy.class token), never by pool-order luck. Fail-closed: any
-# routing failure (jev missing, pool missing, parse error) resolves to
-# REVIEWER_MODEL_DEFAULT — the constant below is the canonical safety net, so a
-# gate that loses its router still judges with the known-good measured model
-# (measured 2026-11-26 at production prompt size — record: cycle 15202
-# `reviewer-model-repoint-and-stale-docs`, commits f57516e3: perfect recall
-# 12/12 + 5/5 on a planted-defect battery, p50 8.6s / max 9.6s; the repoint TO
-# this id is that cycle's own close) rather than silently
-# switching to a different, unmeasured judge.
+# reviews."): `jev route` classifies the review prompt (tier + specialty), then
+# this resolver walks the corresponding configured pool (or that tier's general
+# pool) in order, skipping members of `free_tier_policy.class`. The first
+# remaining member is selected; pool order is expected to place the cheapest
+# relevant pro first, but the resolver itself does not calculate or sort prices.
+# The 2026-10-18 directive (FLASH SHOULD NOT BE THE REVIEWER DEFAULT) is enforced
+# by skipping flash-class members in code, never by pool-order luck. The light
+# close tier calls get_reviewer_default() and intentionally ignores the heavy
+# override.
+# Fail-closed: routing failures (jev missing, pool missing, parse error) resolve
+# to REVIEWER_MODEL_DEFAULT — the measured, known-good safety net below — rather
+# than silently switching to an unverified judge.
+# The fallback measurement is recorded in cycle 15202 `reviewer-model-repoint-and-stale-docs`,
+# commits f57516e3: perfect recall 12/12 + 5/5 on a planted-defect battery,
+# p50 8.6s / max 9.6s; the repoint TO this id is that cycle's own close.
 REVIEWER_MODEL_DEFAULT = "deepseek/deepseek-v4-pro"
 
 # The standing prompt for the reviewer's `jev route` classification — the same

@@ -6,14 +6,16 @@ Please use the same process to find the cheapest relevant pro model for reviews.
 
 "Same process" = the daily AI brief cron's delivery routing: `jev route`
 classifies the task (tier + specialty), the fleet's config/router-models.json
-pool for that (tier, specialty) is the candidate set, and the cheapest relevant
-PRO member is the pick. Flash-class members are skipped IN CODE (2026-10-18
-operator directive: FLASH SHOULD NOT BE THE REVIEWER DEFAULT) — never by
-pool-order luck.
+pool for that (tier, specialty) is the ordered candidate set. The resolver walks
+that order, skips members matching `free_tier_policy.class` (currently flash),
+and selects the first remaining member; pool ordering is expected to put the
+cheapest relevant pro first, but the resolver does not compute prices or sort.
+The 2026-10-18 operator directive (FLASH SHOULD NOT BE THE REVIEWER DEFAULT) is
+therefore enforced independently of pool order.
 
 This spec proves:
-1. route_reviewer_model() walks the routed pool and returns the cheapest
-   non-flash member, with the `openrouter:` routing label stripped.
+1. route_reviewer_model() selects the first eligible member in the routed pool
+   and strips its `openrouter:` routing label.
 2. The flash skip is a property of the resolver, not of a particular pool
    ordering: a pool with a flash member FIRST still resolves past it.
 3. Every routing failure (jev missing, non-zero exit, bad JSON, missing
@@ -115,8 +117,9 @@ def test_route_reviewer_model_skips_flash_even_when_it_is_first(monkeypatch, tmp
 
 
 def test_route_reviewer_model_never_returns_flash_on_any_tier(monkeypatch, tmp_path):
-    """Medium pools are flash-class by design; the walk must skip every flash member
-    and land on the first PRO member (the operator's 'cheapest relevant pro')."""
+    """Medium pools may contain flash-class models; skip all of them and return the first
+    remaining pool member. Pool order is expected to place the cheapest relevant pro first.
+    """
     mod = _models_mod()
     mod._clear_reviewer_route_cache()  # type: ignore[attr-defined]
     path = _write_router_models(tmp_path, {

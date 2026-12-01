@@ -303,11 +303,14 @@ rules for a skip-class: `references/review-gate-spend.md`.
   from the source of truth, never hardcode the id.** The session that re-anchored the reviewer
   to a cheaper winner found `test_dry_reviewer_model.py` asserted `CANONICAL = "<old id>"` as a
   module constant, so origin CI FAILED against the new canonical until the test was patched.
-  When a default can change (reviewer, session model), derive the expected constant from
-  `fleet_lib/models.py` `REVIEWER_MODEL_DEFAULT` via `importlib` at import time — the test then
-  tracks whatever the operator chooses and can never rot the moment the pin moves. A hardcoded
-  expected-id in a test is the same stale-doc trap as a doc that names the id: it re-applies the
-  old identity and blocks the migration the change was meant to land.
+  Keep the two contracts distinct: tests for the fail-closed fallback derive
+  `REVIEWER_MODEL_DEFAULT` from `fleet_lib/models.py` via `importlib`; tests for normal routed
+  selection use a deterministic route/pool fixture and assert configured-order selection after
+  the free-tier-class skip. Do not assert the fallback constant as the normal routed result.
+  The canonical precedence, consumer exceptions, and test matrix are in
+  `docs/design/reviewer-model-resolution.md`. A hardcoded expected id in a test is the same
+  stale-doc trap as a doc that names the id: it re-applies the old identity and blocks the
+  migration the change was meant to land.
 - **Runtime scripts: resolve the model from the canonical/env at CALL time and fail closed when
   it is unset — never bake the id into the comment or a fallback.** A comment claiming "the pin is
   X" goes stale the instant the constant changes, sending the next reader back to the old id.

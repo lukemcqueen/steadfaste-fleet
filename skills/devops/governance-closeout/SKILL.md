@@ -340,15 +340,7 @@ result names) — not just the design doc. Two mechanisms sharing one name is ho
 later session merges the wrong one: sharing the CODE is fine (share the policy,
 keep one implementation), but process, prompt and trigger are what carry
 independence, and a name that hides the difference invites breaking it.
-**Resolve the reviewer's MODEL in one place, and state what the tier does to it.** ONE
-resolution must feed both the caller and the recorder, so what RUNS and what is WRITTEN
-DOWN cannot diverge. The depth tier decides TRANSPORT and how long the gate waits — **never
-WHO JUDGES**: a cheap judge is a weaker judge, and the light tier is the CATCH-ALL (every
-complex change that is not an always-review surface or unusually large), so a cheaper model
-there silently judges ORDINARY work, not merely risky work. A downgrade is therefore an
-explicit operator decision recorded in the environment (`ADVERSARIAL_REVIEW_LIGHT_MODEL`),
-never a default; if the cheap tier ever waves something through, move that CLASS back up
-instead of trusting the tier more.
+**Resolve the reviewer's MODEL in one place, and state what each tier does.** The canonical contract is [`docs/design/reviewer-model-resolution.md`](../../../docs/design/reviewer-model-resolution.md): heavy selection uses process env → env-file override → routed default → fail-closed `REVIEWER_MODEL_DEFAULT`; the light close tier uses `get_reviewer_default()` (routed default, intentionally ignoring the heavy override). With no override both select the routed default; with `ADVERSARIAL_REVIEWER_MODEL` set, they can intentionally differ. The depth tier also decides transport and wait budget. Do not describe the light tier as a cheap-model default; `ADVERSARIAL_REVIEW_LIGHT_MODEL` is an explicit opt-in. If a reviewer-selection behavior changes, update the contract and tests together.
 **And make the judge READABLE, or the default cannot be checked.** Every recorded verdict
 must name the model that produced it — the per-blob store ships the column and the writer
 already accepts it, so a call site that passes neither leaves every row blank and a wrong
@@ -356,12 +348,7 @@ default survives indefinitely, because no query can show what judged a blob. Whe
 a reviewer default, verify it in the RECORD (a stored row naming the model), never in the
 constant; and a blocking verdict's judge matters most of all, because that is the finding a
 worker has to contest.
-**Verify the WIRING, not the constant.** A helper that returns the cheap model proves
-nothing about what the gate RUNS. Assert through the DISPATCH, with the configured backend
-set to its DEFAULT, that a light change actually reaches the cheap model: a condition that
-also required a non-default backend left the cheap path unreachable while every unit test
-stayed green, because the tests asserted the tier's VALUE and never that anything consumed
-it. A constant being right is not a feature being on.
+**Verify the WIRING, not the constant.** A helper-level assertion proves nothing about the judge the gate actually runs. Assert through dispatch that the heavy path honors process/env-file overrides then routing, while the light path uses the routed default and ignores the heavy override; verify the model recorded with each verdict. Test both override-set and override-unset cases. A constant being right is not a feature being wired correctly.
 
 **The verdict is durable, and the reviewer is a SAMPLING model** — re-running it on
 byte-identical material can return the OPPOSITE verdict, so the verdict is stored

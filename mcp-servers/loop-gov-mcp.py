@@ -5658,16 +5658,18 @@ def _reviewer_backend() -> str:
 def _reviewer_model() -> str:
     """The model that reviews a change with the ``llm`` backend.
 
-    ONE resolution for it, so what RUNS and what is RECORDED in the review row
-    cannot diverge - including the light-but-complex tier, which used to resolve
-    its own hardcoded default.
+    ONE shared resolver path for the heavy judge and the light-tier helper, so
+    what RUNS and what is RECORDED in the review row cannot diverge. The light
+    tier's intentional override exception is documented in `_light_reviewer_model()`.
 
-    DRY (cycle 8265): resolves through fleet_lib.get_reviewer_model() — the
-    single source of truth. That is env ADVERSARIAL_REVIEWER_MODEL FIRST, then
-    the ROUTED default (2026-11-30: `jev route` + router-models.json pool walk,
-    cheapest non-flash pro pick), then the canonical constant. A routing failure
-    falls back to REVIEWER_MODEL_DEFAULT, so this gate never silently changes
-    its judge.
+    DRY (cycle 8265): resolves through fleet_lib.get_reviewer_model(). That is
+    process env ADVERSARIAL_REVIEWER_MODEL, then the fleet env-file value, then
+    the ROUTED default (`jev route` + configured pool walk), then the fail-closed
+    REVIEWER_MODEL_DEFAULT. The pool walk skips the configured free-tier class
+    and selects the first remaining member; pool ordering is expected to put the
+    cheapest relevant pro first. The resolver does not compute prices. Routing
+    failure falls back to REVIEWER_MODEL_DEFAULT, so this gate never silently
+    changes its judge.
     """
     return get_reviewer_model()
 
@@ -5700,20 +5702,25 @@ def _light_reviewer_model() -> str:
     REVERSED 2026-10-18 (operator directive: "FLASH SHOULD NOT BE THE REVIEWER DEFAULT"). A cheap
     judge is a weaker judge, and the class on the light tier is not risky code — it is ORDINARY
     code, because `_tier`'s catch-all is "light". So the light tier now resolves the CANONICAL
-    reviewer by default, and the tier again decides transport and wait, not who judges.
+    reviewer by default (the routed default), and the tier chooses transport and wait budget. The
+    light resolver deliberately ignores ADVERSARIAL_REVIEWER_MODEL, so a configured heavy-tier
+    override may make the two tiers use different judges.
 
     An operator can still name a different model with ADVERSARIAL_REVIEW_LIGHT_MODEL, which makes
-    "review this one with a cheaper model" an explicit, auditable choice instead of a default
-    nobody picked. Corrected in the same change: the previous wording here claimed the stored row
+    "review this one with a separately selected model" an explicit, auditable choice instead of
+    an implicit tier default. Corrected in the same change: the previous wording here claimed the stored row
     "said so" — it did not, because the per-blob call site passed no model at all, so all 144 rows
     in blob_reviews carried an empty reviewer_model. That is why a flash default went unnoticed
     until the operator named it: the record could not show which judge produced a verdict.
 
-    ROUTED default (2026-11-30): the "CANONICAL reviewer" it resolves is now the routed default
-    (jev route + pool walk, cheapest non-flash pro), via get_reviewer_default(). That helper
-    deliberately ignores this host's ADVERSARIAL_REVIEWER_MODEL override — the documented
-    .env.example distinction: a host that raises the DEEP tier to an expensive model must not
-    drag the light judge with it. Routing failure falls back to REVIEWER_MODEL_DEFAULT.
+    ROUTED default (2026-11-30): the "CANONICAL reviewer" is now resolved through
+    get_reviewer_default() (jev route + configured pool walk). The walk skips the
+    configured free-tier class and selects the first remaining member; pool order
+    is expected to put the cheapest relevant pro first, but the resolver does not
+    compute prices. It deliberately ignores this host's ADVERSARIAL_REVIEWER_MODEL
+    override — the documented .env.example distinction: a host that raises the
+    heavy tier to an expensive model must not drag the light judge with it.
+    Routing failure falls back to REVIEWER_MODEL_DEFAULT.
     """
     return (_env_value("ADVERSARIAL_REVIEW_LIGHT_MODEL") or "").strip() or get_reviewer_default()
 

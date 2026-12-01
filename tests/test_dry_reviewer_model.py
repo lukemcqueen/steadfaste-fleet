@@ -7,10 +7,12 @@ reviewer-agent-pi.sh with a wrong `openrouter/` prefix) plus a regex read in
 fleet_doctor. Changing the reviewer model meant editing every file.
 
 After: `fleet_lib/models.py` owns REVIEWER_MODEL_DEFAULT + get_reviewer_model(),
-and every surface resolves through it. This spec proves:
-1. get_reviewer_model() returns the canonical default with env unset (now ROUTED
-   via `jev route` + the router-models.json pool, cheapest non-flash pro, failing
-   closed to the constant), honors ADVERSARIAL_REVIEWER_MODEL when set.
+and all Python consumers resolve through it. The optional Pi agent-backend shell
+adapter requires an explicit `ADVERSARIAL_REVIEWER_MODEL` value. This spec proves:
+1. get_reviewer_model() returns the canonical default with env unset (routed
+   via `jev route` + the configured router-models.json pool, walking configured
+   order, skipping the configured free-tier class, failing closed to the constant),
+   and honors ADVERSARIAL_REVIEWER_MODEL when set.
 2. adversarial-review.py falls back to the canonical default as the model when
    env unset (its request body carries it).
 3. No hardcoded reviewer-model literal remains in the CONSUMED code surfaces
@@ -81,10 +83,11 @@ def test_get_reviewer_model_returns_canonical_with_env_unset():
     saved = os.environ.pop(ADVERSARIAL_REVIEW, None)
     mod = _load_fleet_models()
     try:
-        # The canonical default is now ROUTED (jev route + pool walk, cheapest
-        # non-flash pro). Pin the route seam so the test is hermetic: env unset
-        # must resolve the routed pick, and routing failure must fail CLOSED to
-        # the known constant (a gate that loses its router keeps its judge).
+        # The canonical default is now routed (jev route + ordered pool walk,
+        # skipping the configured free-tier class). Pin the route seam so the
+        # test is hermetic: env unset must resolve the routed pick, and routing
+        # failure must fail CLOSED to the known constant (a gate that loses its
+        # router keeps its judge).
         mod.route_reviewer_model = lambda *a, **k: "fleet/routed-reviewer-sentinel"  # type: ignore[attr-defined]
         assert mod.get_reviewer_model() == "fleet/routed-reviewer-sentinel"
         mod.route_reviewer_model = lambda *a, **k: ""  # type: ignore[attr-defined]

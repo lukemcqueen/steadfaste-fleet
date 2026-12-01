@@ -56,14 +56,16 @@ def _conn():
 
 
 def test_the_ordinary_case_is_not_judged_by_flash():
-    """THE directive. An ordinary complex change is tier "light" — and must still get the canonical
-    reviewer, because the tier is about transport and depth-of-wait, not about who judges.
+    """THE directive. An ordinary complex change is tier "light" and ordinarily uses the routed
+    canonical reviewer; this tier changes transport and depth-of-wait, not the default route. It
+    deliberately ignores ADVERSARIAL_REVIEWER_MODEL, so an explicit heavy-tier override may make
+    the heavy and light tiers choose different judges.
 
-    2026-11-30: the canonical reviewer default is now ROUTED (jev route + router-models.json pool
-    walk, cheapest non-flash pro), so "the canonical reviewer" is resolved live through
-    fleet_lib.get_reviewer_default() rather than pinned to the constant. The directive is
-    unchanged and still asserted: the light tier judges with the canonical default (never a
-    cheaper one), and the resolved model is never flash.
+    2026-11-30: the canonical reviewer default is routed (`jev route` + `router-models.json`
+    pool walk, skipping the configured free-tier class in configured order), so "the canonical
+    reviewer" is resolved live through `fleet_lib.get_reviewer_default()` rather than pinned to
+    the constant. The directive is unchanged and still asserted: the light tier uses the routed
+    default (never an implicit flash-model default), and the resolved model is never flash.
 
     Both env vars are SAVED and RESTORED: popping them unconditionally would silently discard an
     operator's own ADVERSARIAL_REVIEWER_MODEL for every later test in this process.

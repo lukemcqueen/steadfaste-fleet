@@ -26,8 +26,7 @@ transcript; every number below is that artifact's own output).
 
 ## 1. The problem, measured
 
-The close-gate is **size-triggered, not risk-triggered**, and its depth tiers no longer change who
-judges. Three facts, all from the shipped code:
+The close-gate is **size-triggered, not risk-triggered**, and its transport tiers share the routed default when no heavy-tier override is set; the light tier deliberately ignores that override. Three facts, all from the shipped code:
 
 1. **A size threshold decides whether any review runs at all.**
    `mcp-servers/loop-gov-mcp.py` — `_complexity()` (l. 5123) sets
@@ -38,15 +37,7 @@ judges. Three facts, all from the shipped code:
    So a 50-line prose edit buys a review, and a 45-line rewrite of a security check does not —
    the gate is counting, not classifying.
 
-2. **The two "tiers" no longer differ in spend.** `_tier()` (l. 5447–5465) returns `heavy` for an
-   always-review path or ≥10 files / ≥200 lines, else `light`. But
-   `_light_reviewer_model()` (l. 5424–5444) returns `REVIEWER_MODEL_DEFAULT`
-   (`deepseek/deepseek-v4-pro`, l. 4472) unless an operator sets `ADVERSARIAL_REVIEW_LIGHT_MODEL`
-   explicitly, and `_call_reviewer` (l. 5534–5545) routes the light tier to that same resolver.
-   That is the 2026-10-18 operator reversal ("FLASH SHOULD NOT BE THE REVIEWER DEFAULT") applied as
-   written — the light tier is now a settled decision about *who judges*, and its practical effect
-   is that **every non-trivial close pays pro prices**. The tier still decides transport and wait
-   budget only.
+2. **The two "tiers" differ in transport and override path, not in their default judge.** `_tier()` (l. 5447–5465) returns `heavy` for an always-review path or ≥10 files / ≥200 lines, else `light`. The heavy path uses `get_reviewer_model()` (process/env-file override → routed default → fail-closed `REVIEWER_MODEL_DEFAULT`); `_light_reviewer_model()` uses `get_reviewer_default()` (routed default, ignoring the heavy-tier override). Thus both use the same routed selection by default, but can intentionally judge with different models on a host with `ADVERSARIAL_REVIEWER_MODEL` set. The resolver walks the configured pool and skips the configured free-tier class; pool ordering, not an internal price calculation, determines the first eligible candidate. See [`reviewer-model-resolution.md`](reviewer-model-resolution.md) for the current contract and test coverage. The tier still decides transport and wait budget.
 
 3. **The volume is pro-sized.** `blob_reviews` in the live store
    (`~/.steadfaste-fleet/data/loop-governance.db`) holds **940 `deepseek/deepseek-v4-pro` verdict rows**

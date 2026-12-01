@@ -6,7 +6,7 @@
 Kept in its own file on purpose: `../pi/IMPLEMENT.md` is the fleet wiring guide, and
 this is the opposite thing — a server the fleet neither installs nor audits, which an
 agent must be able to recognise as *not ours* rather than try to "repair" with
-`install-pi-mcp.sh`. Related: [`../../../docs/external/external-services.md`](../../../docs/external/external-services.md).
+`install-pi-mcp.sh`. Related: [`docs/external/external-services.md`](../../../../docs/external/external-services.md).
 
 ---
 
@@ -19,7 +19,7 @@ agent must be able to recognise as *not ours* rather than try to "repair" with
 | **Where its source lives** | the fleet OWNS a copy: `mcp-servers/deepseek-review-mcp.py` (deployed to `~/.steadfaste-fleet/scripts/deepseek-review-mcp.py`). The same server also lives in a product repo: `~/Developer/AI/steadfaste-s1-model/scripts/util/mcp_deepseek_server.py` — the pi registration may point at either copy. |
 | **Credential** | `OPENROUTER_API_KEY` — from the env, or a `./.env` beside the server |
 | **Registered in** | `~/.pi/agent/mcp.json`, one entry named `deepseek`, next to the five fleet entries |
-| **Default model** | the canonical reviewer, resolved at runtime via `fleet_lib.models.get_reviewer_model()` (currently `deepseek/deepseek-v4-pro`; the id lives in that file's `REVIEWER_MODEL_DEFAULT`) — honoures `ADVERSARIAL_REVIEWER_MODEL`; never a hardcoded `v4-pro`/`chat-v3` |
+| **Default model** | resolves via `fleet_lib.models.get_reviewer_model()` (process env → env-file override → routed default → fail-closed `REVIEWER_MODEL_DEFAULT`); see [`docs/design/reviewer-model-resolution.md`](../../../../docs/design/reviewer-model-resolution.md) |
 
 The review tool is named **`review`**. It was `review_experimental_plan` — narrower than what
 it does, since it reviews a memo, a plan, or a results summary. The rename is **automated**, not
@@ -35,7 +35,7 @@ That is `install-pi-mcp.sh` — the one file that owns `~/.pi/agent/mcp.json`. I
 server from that config, backs the file up first, and treats an ABSENT server as a PASS: the
 entry is host-optional, so a host without it is not a fault. Only the tool NAME is changed —
 the foreign entry itself is preserved, exactly as `--remove` preserves it.
-See [`../../../docs/external/mcp-adversarial-review.md`](../../../docs/external/mcp-adversarial-review.md).
+See [`docs/external/mcp-adversarial-review.md`](../../../../docs/external/mcp-adversarial-review.md).
 
 **NOT part of the fleet suite, and NOT installed by `install-pi-mcp.sh`.** Some hosts
 register it by hand; others do not. Neither state is a fault.
@@ -117,9 +117,10 @@ pi mcp list | grep deepseek      # expected: connected, with its 3 tools, named 
   is the fleet-owned server, registered in `fleet-update.sh` so every host gets it deployed.
   The product repo may keep its own copy — the pi `deepseek` entry may point at either — but
   this repo no longer depends on a product checkout existing.
-- **One model rule for every copy: the canonical reviewer default** (resolved via
-  `get_reviewer_model()`, currently `deepseek/deepseek-v4-pro`). Plain `v4-pro` and
-  `chat-v3` are banned as hardcoded defaults fleet-wide (cost ruling 2026-11-11).
+- **Fleet-owned Python MCP copies use the shared reviewer resolver.** Selection
+  and fallback are maintained in `docs/design/reviewer-model-resolution.md`;
+  do not pin the current selected slug. The historical fleet ban on hardcoded
+  `v4-pro` / `chat-v3` defaults remains in force.
 
 Evidence for both claims: `docs/evidence/pi-audit-foreign-server-2026-10-12.txt`,
 whose commands (`tests/test_pi_integration_foreign_server.py`, the installer scratch

@@ -17,9 +17,11 @@ FINDINGS rounds to CLEAN).
    sees ONLY its own text window.
 3. **Run**: `python3 <repo>/ops/scripts/orch-bus/adversarial-review.py
    --cycle-id <N> --review --material-file <path> --reviewer-id
-<current canonical reviewer>`. The reviewer resolves from
-   `get_reviewer_model()` (`fleet_lib/models.py` `REVIEWER_MODEL_DEFAULT` /
-   `ADVERSARIAL_REVIEWER_MODEL` env) — read it there; do not hardcode an id.
+   <current canonical reviewer>`. The reviewer resolves through
+   `get_reviewer_model()` (process env → env-file override → routed default →
+   fail-closed `REVIEWER_MODEL_DEFAULT`); the exact contract and consumer
+   exceptions are in [`docs/design/reviewer-model-resolution.md`](../../../../docs/design/reviewer-model-resolution.md).
+   Never hardcode a model id.
    rc=0, no stdout — the verdict goes to the store, not stdout.
 4. **Read the verdict** from `~/.steadfaste-fleet/data/loop-governance.db`,
    table `adversarial_reviews`, latest row for `cycle_id` (parse `findings_json`

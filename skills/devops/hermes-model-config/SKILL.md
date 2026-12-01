@@ -43,29 +43,8 @@ warning, cron model overrides, model.default regressions after `hermes update`.
   `hermes config set` is the correct tool for a bare host with no such owner, or
   to repair a label. Never hand-edit config.yaml.
 - **Never hardcode a model id in a script, doc, or skill — resolve it.** The
-  canonical reviewer lives in `ops/scripts/fleet_lib/models.py`
-  (`REVIEWER_MODEL_DEFAULT`), resolved at runtime by `get_reviewer_model()` and
-  overridable by the `ADVERSARIAL_REVIEWER_MODEL` env var; a consumer that
-  cannot resolve it must FAIL CLOSED, never default silently. Point docs and
-  agent-instructions at "the current canonical reviewer" (or the resolver),
-  never a pinned id — a pinned id makes the next reader re-apply a model the
-  operator already replaced. When the default moves, sweep the old id out of
-  EVERY place it is written, not only docs: comments, tests, the shipped env
-  template, and the fleet's own routing config (pools AND pricing) — a retired
-  id left in the router sends work to a model that cannot answer while nothing
-  else reports it.
-- **Sweep the OVERRIDES, and find which one WINS.** Resolution is per-host
-  override → shared constant, so a one-line default change reaches NOTHING on a
-  host whose own `.env` still names the old value: the constant and the host file
-  are two separate edits, and the host file is the one that takes effect. The
-  tiers also do not resolve alike — the deep reviewer goes through the resolver
-  (env-first) while the LIGHT tier reads the constant DIRECTLY, so a host
-  override quietly leaves the two tiers judging with different models. Settle
-  read semantics from the running system, not a doc: the env file is re-read on
-  every call (no restart needed) UNLESS the name is present in the live process's
-  own environment, so check `/proc/<pid>/environ` before believing a file edit
-  took effect. Two docs disagreeing about whether a restart is required is itself
-  a finding to fix.
+  canonical Python reviewer contract is in [`docs/design/reviewer-model-resolution.md`](../../../docs/design/reviewer-model-resolution.md): `get_reviewer_model()` applies process env → env-file override → routed default → fail-closed `REVIEWER_MODEL_DEFAULT`. Consumers must not pin a current slug; a consumer that cannot resolve the reviewer must FAIL CLOSED, never default silently. A separate adapter must explicitly document its exception. When changing routing, survey consumers, pools, pricing, tests, env templates, and docs rather than sweeping old slugs blindly.
+- **Sweep the OVERRIDES, and find which one WINS.** Heavy-review selection is process env → env-file value → routed default → fail-closed constant. The light-but-complex close tier deliberately calls `get_reviewer_default()` instead, so it uses the routed default while ignoring `ADVERSARIAL_REVIEWER_MODEL`; the tiers may therefore intentionally choose different judges. Preserve this distinction and the tests unless the operator explicitly changes the contract. Settle read semantics from the running system, not a doc: the env file is re-read on every call (no restart needed) UNLESS the name is present in the live process's own environment, so check `/proc/<pid>/environ` before believing a file edit took effect. Two docs disagreeing about whether a restart is required is itself a finding to fix.
 - **A guard test has two legitimate shapes, and the wrong one is silently
   useless.** A CONSISTENCY test (do the surfaces resolve through the resolver?)
   must DERIVE its expectation from the code, so it survives a repoint. A test
