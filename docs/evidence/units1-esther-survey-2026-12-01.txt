@@ -1,0 +1,54 @@
+# units/1 — Live-unit survey: ESTHER host
+# Date: 2026-12-01
+# Purpose: Capture the real user-unit surface for fleet_doctor expected_user_units comparison
+
+## Directory listing: ~/.config/systemd/user/
+### Active service units (non-bridge, non-device):
+- fleet-bus.service
+- fleet-dashboard.service
+- fleet-gateway.service
+- fleet-gateway-esther0001.service
+- health-vector.service
+- hermes-gateway.service
+- ollama.service
+- filter-chain.service
+
+### Bridge timer-driven services (inactive/dead between runs — all expected):
+- fleet-bridge-agent-* (40+ service/timer pairs)
+- fleet-bridge-fleet-bus-failover-watchdog.service
+- fleet-bridge-local-clickhouse-log-cleanup.service
+- fleet-bridge-orch-* services
+
+## systemctl --user list-units --state=failed: 0 (none)
+
+## Comparison with fleet_doctor expected_user_units:
+| Doctor's name                           | Exists on esther? | Live unit name                  |
+|----------------------------------------|------------------|---------------------------------|
+| steadfaste-fleet-dashboard.service     | ❌ NO            | fleet-dashboard.service         |
+| steadfaste-fleet-langfuse.service      | ❌ NO            | (langfuse runs in Docker, not systemd) |
+| steadfaste-fleet-fleet-bus.service     | ❌ NO            | fleet-bus.service               |
+
+## Active services currently running:
+- fleet-bus.service
+- fleet-dashboard.service
+- fleet-gateway-esther0001.service
+- health-vector.service
+- hermes-gateway.service
+- ollama.service
+- filter-chain.service
+- gpg-agent.service
+- pipewire-pulse.service
+- pipewire.service
+- wireplumber.service
+- dbus.service
+- at-spi-dbus-bus.service
+
+## Bridge services currently starting (at time of survey):
+- fleet-bridge-orch-bus-audit-watchdog.service (activating/start)
+- fleet-bridge-orch-bus-confirmation-alert.service (activating/start)
+
+## Conclusion:
+The expected_user_units list in fleet_doctor does NOT match any live unit name on esther.
+The three entries would exempt nothing from the stale-units check.
+The correct names to use on this host are: fleet-bus.service, fleet-dashboard.service.
+Additional hosts must be surveyed to confirm cross-host consistency.
