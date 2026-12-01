@@ -82,8 +82,8 @@ machine reader.
 | Absent from the repo (deployed under a repo-owned skill) | 0 |
 |   ↳ path dropped from repo history | 0 |
 |   ↳ path never committed | 0 |
-| Files in sync | 1078 |
-| Skipped (Hermes defaults, or repo ahead) | 563 |
+| Files in sync | 1077 |
+| Skipped (Hermes defaults, or repo ahead) | 564 |
 
 **Verdict: PASS**
 

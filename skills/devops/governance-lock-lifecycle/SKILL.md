@@ -232,7 +232,32 @@ tree, so `begin_change` on that repo is legitimately available and work proceeds
 heartbeat-past-the-lock's-own-TTL AND no commit by that agent, so a lock whose owner is provably
 gone is still reported as "no dead locks — … live, or being written right now" until the TTL
 elapses. (The commonest origin of such an orphan: a GATEWAY RESTART ended the owning session
-mid-cycle — the conversation dies, the lock file and its PENDING cycle stay behind.) Do not wait it out inside the session and never `rm` the file: the TTL purge removes it and
+mid-cycle — the conversation dies, the lock file and its PENDING cycle stay behind.)
+
+### Pitfall 12: A delegate child's dead lock is the PARENT's cleanup — and end_change's refusal is the ownership oracle
+
+A subagent dispatched on a governed repo mints its OWN lock (`begin_change`, its own session id,
+`session_type` may read `interactive`). When the child dies mid-run (provider 402/billing, crash,
+timeout) the lock file and its PENDING cycle stay behind — `reclaim_dead_locks` answers "no dead
+locks" (fresh heartbeat; its predicate needs TTL elapsed) and `end_change(task_id=<child task>)`
+REFUSES because it resolves the session's own lock, not the named task. The parent's cleanup:
+
+- **Resolve the child's cycle, leave the file for TTL.** `cycle_query(task_id=<child task>)` returns
+  the child's cycle id; close it with `feedback_accept(cycle_id=<id>, unscored_reason=...`)
+  (e.g. "child aborted on provider billing before any output; nothing to measure") → MOVE_ON. That
+  kills the PENDING leak; the orphan lock file then ages out at TTL with nothing left to FAIL — a
+  resolved cycle beside a dead lock file is harmless, and the sweep removes the file later. Never
+  `rm` the file, never `force=True`, and never wait out the TTL inside your own session.
+- **`end_change`'s refusal message is the ownership oracle.** When `check_lock` reads
+  `is_mine: false` for a lock you believe is yours (a session id is not stable across compaction or
+  a long conversation — Pitfall 7), call `end_change` with a candidate task_id: a refusal naming a
+  DIFFERENT task — "Lock belongs to task 'X', not 'Y'. Use end_change('X')" — tells you exactly
+  which task the session resolves to, in one call, with no side effects. Cheaper than guessing
+  which lock file is yours.
+- **Coexisting locks trip the `Multi-session repo` WARN.** Parent + orphan lock files for the same
+  repo = 2 live locks = the doctor's Multi-session WARN even though only ONE session is real. It is
+  transient: release your own lock (end_change) and the remaining orphan reads as 1 lock → PASS;
+  no disposition needed beyond the moment. Do not wait it out inside the session and never `rm` the file: the TTL purge removes it and
 resolves its cycle UNSCORED, which is the clean ending. State the expiry, and record the underlying
 defect separately — a lock minted from a cwd that is not the repo (a cron job with no `workdir`)
 governs nothing, so its own write gate was VACUOUS while it ran.
