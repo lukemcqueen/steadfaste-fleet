@@ -1,0 +1,116 @@
+# codex fleet integration — executed verification (2026-12-01)
+
+Host: titus (macOS). codex-cli 0.172.0 at /opt/homebrew/bin/codex.
+Cycle: 10744 (integrate-codex-into-fleet). Companion: tests/test_install_codex_mcp.sh
+(hermetic fake-codex suite, ALL PASS) + tests/test_context_harnesses.py
+test_codex_registry_matches_its_installer (PASS).
+
+## 1. version
+
+    $ codex --version
+    codex-cli 0.172.0
+
+## 2. fresh registration via the completed installer
+
+    $ bash ops/scripts/install/install-codex-mcp.sh
+    codex: /opt/homebrew/bin/codex
+    codex config: /Users/luke/.codex/config.toml
+    backup: /Users/luke/.codex/config.toml.bak-20261201T182948
+      + fleet-context: registered via codex mcp add
+      + loop-governance: registered via codex mcp add
+      + review: registered via codex mcp add
+      + model pin: prepended (openrouter/qwen/qwen3-coder-30b-a3b-instruct)
+      + model_providers.openrouter: appended
+
+  (NOTE: the first run wrote `wire_api = "chat"` and a provider-prefixed model id;
+   both were corrected in the installer after measured failures — see §6. The
+   final config carries `model_provider = "openrouter"`, the BARE slug, and
+   `wire_api = "responses"` + `supports_websockets = false`.)
+
+## 3. read-back: codex mcp list
+
+    $ codex mcp list
+    Name             Command                                         Args
+    fleet-context    .../venv/bin/python3  .../fleet-context-mcp.py
+    loop-governance  .../venv/bin/python3  .../loop-gov-mcp.py --role loop-governance
+    review           .../venv/bin/python3  .../loop-gov-mcp.py --role review
+    (each enabled; AGENT_NAME=titus pinned via [mcp_servers.<name>.env])
+
+## 4. idempotency + --check
+
+    $ bash ops/scripts/install/install-codex-mcp.sh   # second run
+      = fleet-context: already wired — left exactly as it is
+      = loop-governance: already wired — left exactly as it is
+      = review: already wired — left exactly as it is
+      = model_providers.openrouter: already present — left exactly as it is
+
+    $ bash ops/scripts/install/install-codex-mcp.sh --check; echo rc=$?
+      ✓ fleet-context: wired
+      ✓ loop-governance: wired
+      ✓ review: wired
+      ✓ model_providers.openrouter: wired
+      ✓ model pin: present
+      STATUS: wired
+      rc=0
+
+## 5. headless reply through the fleet model + credential (codex-fleet)
+
+    $ timeout 240 bash ops/scripts/codex-fleet exec --skip-git-repo-check \
+        --ephemeral --sandbox read-only "Reply with exactly: OK"
+    ... OK ... (assistant reply: "OK"; rc=0)
+
+  Also captured (--json): a real mcp_tool_call event reached the fleet-context
+  server (server="fleet-context", tool="mem_profile") — it was denied by codex's
+  OWN approval gate ("MCP tool call requires approval, but approval policy is
+  never"), which is why the installer now declares the fleet servers
+  `auto_approve = true` (CODEX_MCP_AUTO_APPROVE=0 keeps the gate).
+
+## 6. measured failures that shaped the installer (all reproduced on 0.172.0)
+
+  a. wire_api: `wire_api = "chat"` -> `codex mcp list` fails to load bootstrap:
+     "`wire_api = \"chat\"` is no longer supported. How to fix: set
+     `wire_api = \"responses\"`" (openai/codex discussion #7782). FIX: responses.
+  b. provider selection: with only [model_providers.openrouter] + a
+     provider-prefixed model id, the request went to api.openai.com (401 missing
+     bearer) — codex needs the TOP-LEVEL `model_provider = "openrouter"` key.
+  c. model id: with model_provider set but id "openrouter/qwen/..." OpenRouter
+     returned 400 "openrouter/qwen/qwen3-coder-30b-a3b-instruct is not a valid
+     model ID". FIX: BARE slug "qwen/qwen3-coder-30b-a3b-instruct".
+  d. websockets: without `supports_websockets = false` codex first attempts the
+     wss:// responses stage and reconnects 5x before HTTPS fallback.
+  e. approval gate: see §5 — MCP tool calls are approval-gated; auto_approve.
+
+## 7. the fleet-context MCP server answers mem_profile (direct stdio handshake)
+
+  Same server codex launches ([mcp_servers.fleet-context] command/args), probed
+  with the mcp SDK client:
+
+    initialize: server fleet-context-mcp ... tools: N | mem_profile present: True
+    mem_profile result: { "peer": "user", "card": [ "KOSCAP owner (soc 336),
+    SUPER_ADMIN_ID=10. Enterprise-first: thorough>fast. ..." ] }
+
+  (the KOSCAP-owner peer card — same card this session's own MCP returned)
+
+## 8. session identity: per-repo, shared (env-clean probe)
+
+    $ env -i HOME=$HOME PATH=/usr/bin:/bin ~/.steadfaste-fleet/venv/bin/python3 \
+        ~/.steadfaste-fleet/scripts/loop-gov.py session_identity '{}'
+    {
+      "session_id": "sess_9b6045c9d974",
+      "identity_source": "per-repo",
+      "shared_identity": true,
+      "repo_path": "/Users/luke/steadfaste-fleet",
+      ...
+    }
+
+  CODEX_SESSION_ID is not forwarded to MCP children (cross-agent-design
+  references/harness-session-identity.md) — a unique-id adapter is OWED.
+
+## 9. skills discovery (measured)
+
+  Every codex session printed: "warning: Exceeded skills context budget. All
+  skill descriptions were removed and 195 additional skills were not included
+  in the model-visible skills list." — codex 0.172 scans the repo skills/ tree
+  and the fleet-published agent-visible tree at session start (and reads
+  AGENTS.md). This validates the registry `skills` adapter: deploy, and records
+  the context-cost caveat (a curated codex surface is an OWED refinement).
