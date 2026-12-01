@@ -30,19 +30,48 @@ INGEST_LOG_DAYS = 90
 ARCHIVED_PURGE_DAYS = 7
 
 
+def _docker_bin() -> str:
+    """Resolve the docker CLI for this host.
+
+    Launchd/cron sessions get a minimal PATH (/usr/bin:/bin:/usr/sbin:/sbin)
+    that omits /usr/local/bin — where Docker Desktop installs its CLI — so a
+    bare 'docker' name raises FileNotFoundError (measured: agent-mycortex-sync
+    bridge, 2026-12-01, cycle #10634). Try PATH first (interactive shells),
+    then the Docker Desktop install locations; fail with a diagnostic naming
+    what was tried instead of an opaque FileNotFoundError.
+    """
+    import shutil
+
+    exe = shutil.which("docker")
+    if exe:
+        return exe
+    for cand in (
+        "/usr/local/bin/docker",
+        "/opt/homebrew/bin/docker",
+        str(Path.home() / ".docker/bin/docker"),
+        "/Applications/Docker.app/Contents/Resources/bin/docker",
+    ):
+        if os.path.exists(cand):
+            return cand
+    raise RuntimeError(
+        "docker CLI not found — tried PATH plus /usr/local/bin, /opt/homebrew/bin, "
+        "~/.docker/bin, /Applications/Docker.app; is Docker Desktop installed and running?"
+    )
+
+
 def _psql_base(role: str, db_name: str) -> list[str]:
     """Platform-appropriate psql invocation (same pattern as mycortex CLI)."""
     if platform.system() == "Darwin":
         # Same trust-auth container path as Linux — no pgpass dependency.
         return [
-            "docker", "exec", "-i", "mycortex-postgres",
+            _docker_bin(), "exec", "-i", "mycortex-postgres",
             "psql", "-U", role, "-d", db_name,
             "-v", "ON_ERROR_STOP=1", "-t", "-A",
         ]
     # Linux — container exec as the role (trust auth inside container)
     return [
         "sg", "docker", "-c",
-        f"docker exec -i mycortex-postgres psql -U {role} -d {db_name} -v ON_ERROR_STOP=1 -t -A",
+        f"{_docker_bin()} exec -i mycortex-postgres psql -U {role} -d {db_name} -v ON_ERROR_STOP=1 -t -A",
     ]
 
 
