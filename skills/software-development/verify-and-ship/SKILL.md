@@ -87,6 +87,11 @@ the DB is the only place to settle it:
   own `recommendation` says it is a property of the reviewer's window (the window cannot see the
   diff, the sibling `docs/evidence/` file, or git history) is non-blocking — fix the change, not the
   window, fold it if a cheap fold exists, and do NOT re-roll the reviewer over it.
+  **A finding that states a FACT you can disprove is answered the same way — a hallucinated
+  typo in a hash, a write the code does not perform.** Verify it with a command FIRST (the
+  hash resolves, the function returns None for that input), then turn the claim into an
+  in-artifact check — resolve the value at runtime and exit non-zero when it does not, add the
+  test that pins the behaviour — rather than re-wording prose, which re-files on the next pass.
 - **`completion_tokens` equal to the caller's `max_tokens`, with the content empty, means the
   reviewer reasoned to the cap and answered NOTHING** — yet a verdict may still be recorded from
   that empty reply, which is not a review. The signature is in `review_calls` (reasoning tokens at
@@ -456,8 +461,12 @@ delivering) / ZERO (cannot verify core claims — investigate, do not deliver).
   close reviewer cannot see is filed FABRICATION; hardcoded expectations are
   filed unverified-claim. **The same filing hits a test that calls a helper defined
   EARLIER IN THE SAME FILE** — the window holds the CHANGED regions, not the whole blob —
-  so name the helper and say where it lives in the text you add, or the reviewer reports
-  the call as an undefined name. Assert the subject file exists + functions callable,
+  so the remedy is to make the reference DISAPPEAR rather than describe it — INLINE the
+  fixture/data into the test's own hunk (delete a one-caller shared helper if that is what
+  it takes). Naming the helper in prose re-files the call as an undefined name on the next
+  pass; inlining terminates it. A constant that lives in the SIBLING module under test is the
+  same shape: name its declaration (path + line) in the hunk AND assert its shape right there
+  (`assert len(CONST) == 40`), so the hunk proves the premise instead of citing it. Assert the subject file exists + functions callable,
   derive expectations from the in-range source of truth, and exit a refused
   close via `rereview_change` (NEW note + evidence), never an unchanged
   `end_change`. Mechanics: `references/close-gate-review.md`.
