@@ -851,13 +851,18 @@ run.
 **Commit the reconciler backport with the pathspec form directly — do not `git add`
 then bare-`git commit`.** This repo's shared-index guard refuses a bare `git commit`
 (`BARE COMMIT REFUSED — it would commit whatever is staged`) because several agents
-share one index; the pathspec form stages only your files and needs no prior `git add`:
+share one index; the pathspec form stages only your files:
 
 ```bash
 git commit -m "<msg>" -- skills/<cat>/<name>/SKILL.md docs/evidence/skill-drift-parity.txt
 ```
 
-If you already `git add`ed, `git reset` first to unstage before the pathspec commit.
+**"Needs no prior `git add`" is only true for TRACKED files.** The pathspec form
+refuses a NEW (untracked) path with `pathspec '<path>' did not match any file(s)
+known to git` — a never-committed reference file must be `git add`ed FIRST, then the
+same pathspec commit works (measured 2026-12-01: the three never-committed
+reference backports failed the bare pathspec commit until staged). If you already
+`git add`ed EVERYTHING, `git reset` first to unstage before the pathspec commit.
 
 **Recover it inside the cycle you are already in — but only if that cycle's task
 description NAMES the paths.** The doctor's own remedy line calls the recovery "its OWN
@@ -1242,7 +1247,7 @@ Deployed governance files are immutable (`chattr +i`); there is no agent-side ro
 ## References
 
 - `references/governance-deploy-session-2026-07-31.md` — full session trace: immutable-file failure, unlock, deploy, lock purge fallout
-- `references/doctor-warning-remedies.md` — concrete fixes for the recurring doctor WARN/INFO checks (Skill drift, Task-id hygiene, CLAUDE.md dev repos, loop-gov daemon, informational deferrals) — see step 5 of the proper sequence
+- `references/doctor-warning-remedies.md` — concrete fixes for the recurring doctor WARN/INFO checks (Skill drift, Cron bridge ownership undeclared timers, PENDING cycles, Provider exclusions declared gaps, Task-id hygiene, CLAUDE.md dev repos, loop-gov daemon, informational deferrals) — see step 5 of the proper sequence
 
 ## The 300s cell ceiling — where long work belongs
 

@@ -2308,8 +2308,8 @@ def check_cron_bridge_ownership(res) -> object:
         res.add("Cron bridge ownership", "FAIL" if "DOUBLE" in v["detail"] else "INFO",
                 f"{v['name']}: {v['detail']}", fix=v["fix"])
     if not verdicts:
-        res.add("Cron bridge ownership", "INFO",
-                f"✅ every one of {len(units)} bridged names has exactly one owner")
+        res.add("Cron bridge ownership", "PASS",
+                f"every one of {len(units)} bridged names has exactly one owner")
     return res
 
 
