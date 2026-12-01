@@ -1,6 +1,6 @@
 Running: bash tests/test-restart-fleet-gateway.sh
 rc: 0
-when: 2026-12-01T04:06:38Z
+when: 2026-12-01T04:15:36Z
 
 PASS: launchd loaded → unload+load of the LaunchAgents plist
 PASS: unload failure → warned and still proceeded to load
@@ -30,6 +30,8 @@ PASS: comment-keywords fixture: install inside a guard with keyword comments pas
 LaunchAgents install NOT inside the Darwin guard (order)
 PASS: comment-outside fixture: keyword comments cannot make an outside install pass
 PASS: then-on-own-line fixture: install inside a guard whose then is on the next line passes
+PASS: empty extraction: test harness reports failure with exit 1
+PASS: assertion failure: test harness reports failure with exit 1
 
-━━━ restart-fleet-gateway test: 19 pass, 0 fail ━━━
-sha256: 091cada36b616cd6f45ba2e25b5f70f32a88c7631f8a728ed16131999fbe3c6c
+━━━ restart-fleet-gateway test: 21 pass, 0 fail ━━━
+sha256: b08c1c2772649093d1e2cf12af6a237754b3567d4628206bf0ec2b32d1094de1
