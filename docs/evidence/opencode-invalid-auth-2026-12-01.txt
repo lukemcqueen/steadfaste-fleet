@@ -1,0 +1,51 @@
+opencode "invalid credential" at startup — diagnosis and fix (2026-12-01, cycle 10698)
+
+SYMPTOM
+Starting plain `opencode` (v1.15.10 at ~/.opencode/bin) showed "invalid
+credential".
+
+DIAGNOSIS (all measured)
+1. auth.json (~/.local/share/opencode) held ONLY a stale April-2026
+   "opencode"/zen API key — no OpenRouter credential at all, and the stale zen
+   key is what surfaced as "invalid credential" at startup.
+2. The OpenRouter key in ~/steadfaste-fleet/.env is VALID (direct
+   /api/v1/key 200; chat completion 200; remaining ~$5 of the $330/mo limit) —
+   the credential itself was never the problem, only its availability.
+3. The auth-STORE path is broken on 1.15.10: after writing
+   {"openrouter": {"type": "api", "key": …}} to auth.json (sha matches .env),
+   `opencode providers list` shows OpenRouter, but every model call silently
+   no-ops (exit 0, no reply, no message persisted, no logged error) — the
+   stored key is not plumbed to the @openrouter SDK. Non-interactive
+   `providers login` is upstream-open (anomalyco/opencode #57492); opencode
+   1.15.10 does not read project or config-dir .env files either.
+4. The WORKING credential path is the process env: with OPENROUTER_API_KEY in
+   the environment, plain `opencode` and `opencode-fleet` both answer
+   ("Reply with exactly: OK" -> OK, exit 0). The user's shell exported no key.
+
+FIX
+- auth.json: provisioned the openrouter entry from the canonical .env (script
+  /tmp/provision-opencode-auth.py reads .env at runtime, never prints the key;
+  atomic 0600 write; backup auth.json.bak-20261201) and REMOVED the stale zen
+  entry (it was the "invalid credential" source).
+- ~/.zshrc: appended a guarded export of OPENROUTER_API_KEY read fresh from
+  ~/steadfaste-fleet/.env at login (backup .zshrc.bak-20261201) — single
+  source, rotates automatically, so plain `opencode` works in every new shell.
+- Registry opencode entry: why-block documents the auth-store breakage so a
+  future reader does not repeat the auth.json provisioning.
+- Killed the leftover v2.4.1 background service (opencode serve --service,
+  spawned by earlier v2 probing) that was hammering the shared data dir with
+  "disk I/O error".
+
+VERIFICATION
+- zsh -i -c 'echo ${OPENROUTER_API_KEY:+set}' -> "set (len 73)" (fresh shell
+  has the key).
+- opencode providers list -> OpenRouter api (credential recognized).
+- env-key run (the path plain opencode now uses): "Reply with exactly: OK" ->
+  OK, exit 0.
+- TUI pty render after the fix: starts clean, no "invalid credential".
+
+NOTE
+The headless `opencode run` with the auth-store credential still no-ops
+(1.15.10 bug). The fleet entrypoint remains `opencode-fleet` (env injection +
+fleet model resolution); plain `opencode` works in shells that have the env var
+(every new shell on this host after the .zshrc change).

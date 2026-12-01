@@ -512,6 +512,18 @@ harnesses:
       The opencode.json `model` key stays as the documented static default for
       direct `opencode` runs.
 
+      AUTH-STORE PATH IS BROKEN ON 1.15.10 (measured 2026-12-01): a key written
+      to ~/.local/share/opencode/auth.json as {"openrouter": {"type": "api",
+      "key": …}} is recognized (`opencode providers list` shows it; the stale
+      zen/opencode entry in that file was the source of the user-facing
+      "invalid credential" at startup and was removed) but the model call then
+      SILENTLY no-ops (exit 0, no reply — the stored key is not plumbed to the
+      @openrouter SDK). The WORKING credential path is the process env:
+      OPENROUTER_API_KEY in the environment (opencode-fleet injects it). Plain
+      `opencode` therefore needs the env var — this host's ~/.zshrc now exports
+      it fresh from ~/steadfaste-fleet/.env at login (single source, rotates
+      automatically).
+
       VERSION STANDARD (2026-12-01): this entry is wired and measured against
       opencode 1.15.10 at ~/.opencode/bin (the official-installer location; the
       launcher pins it deterministically). A Homebrew opencode v2.4.1 exists on
