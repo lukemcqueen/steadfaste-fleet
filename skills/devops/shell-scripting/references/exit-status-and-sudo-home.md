@@ -32,6 +32,25 @@ printf '%s\n' "$out" | tail -5
 When a fallback branch "did not trigger", suspect the pipe before suspecting the branch.
 A `||` on a pipeline is a claim about the last command, not the first.
 
+### The OTHER shape: under `set -euo pipefail` a failing producer ABORTS the script
+
+With pipefail set, the pipeline DOES report the producing command's status — and then
+`set -e` kills the whole script on a service-operation hiccup, leaving the update
+half-applied. `cmd | sed 's/^/    /'` prints `cmd`'s stderr but the failure still aborts.
+
+**Rule.** Put the pipeline inside an `if` condition — conditions are exempt from `set -e`
+— and report instead of dying:
+
+```bash
+if ! launchctl load "$plist" 2>&1 | sed 's/^/    /'; then
+  warn "launchctl load reported a failure for $label"
+fi
+```
+
+This needs pipefail to be set (it is, at the script top); the harness that tests the
+function must replicate the SAME `set -euo pipefail` or the tested semantics differ
+from the deployed ones.
+
 ---
 
 ## 2. `$HOME` is ROOT's home under `sudo`
@@ -78,3 +97,27 @@ GREEN after (correct plan printed). No sudo, no password, no live data touched.
 **Never let a wrong `HOME` reach the destructive step** — resolve, validate against live
 state, and only then act. A migration script whose paths come from `$HOME` under `sudo` is
 one missing guard away from operating on the wrong directory.
+
+---
+
+## 3. `2>/dev/null || true` on a state-changing operation is a swallowed failure
+
+`launchctl unload ... 2>/dev/null || true` / `systemctl daemon-reload ... || true` read
+as defensive coding but discard the operation's failure — a service that did NOT stop,
+reload, or restart keeps running stale code while the script reports success. An
+adversarial review gate files this class HIGH. It also hides a second bug: the bare
+`cmd | sed` shape that follows it can abort the whole script under `set -e` (section 1).
+
+**Rule.** On operations with side effects, check the exit and REPORT, then continue only
+when continuing is safe: the operation that APPLIES the change (the load, the restart) is
+the one whose failure must surface; a preceding unload/reload failure is a warn, not an
+abort, because the apply step still runs.
+
+```bash
+if ! launchctl unload "$plist" 2>/dev/null; then
+  warn "launchctl unload reported a failure (continuing with load)"
+fi
+```
+
+Reserve bare `|| true` for genuinely optional probes. Same class: a `warn` is not a
+bypass — it is the failure being surfaced to the operator.

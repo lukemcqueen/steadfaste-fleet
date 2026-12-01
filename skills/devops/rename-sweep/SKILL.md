@@ -589,6 +589,30 @@ treat that as part of the deliverable, not a follow-up.
   host difference, not a regression.
   **Never narrate a state you did not measure before your change — "inactive by design" is a claim, and a unit that has NEVER RUN looks identical to one you deliberately stopped.** `systemctl show <unit> -p ExecMainStartTimestamp` returning EMPTY proves it has no start time at all: never enabled, never started. Its absence is then UNFINISHED WORK, not a safety posture. Separate the three states explicitly — never-started (`is-enabled`=disabled + empty `ExecMainStartTimestamp`), intentionally-stopped (a start time present, plus a documented reason), running — and read the unit's own header comments and any `ExecStartPre` guard for the REASON rather than inferring intent from `is-active`. Getting this wrong in a record is the stale-reference defect in another costume: it teaches the next reader that a missing capability is deliberate.
 - **Residual old-name tokens are CLASSIFIED, never blanket-swept.** After the bulk pass, the leftover tokens in NON-record files fall into two classes: FUNCTIONAL keeps (one-release shim files, doctor checks that verify the deployed legacy name still works, the enforcer's dual-accept regex, restore/migration utilities, a legacy exception flag the enforcer still accepts) and DOCUMENTARY stragglers (a prose line whose sibling on the same line was renamed, a docstring still naming the pre-rename function or command). A blind word-sweep of the residue breaks the migration contract it exists to preserve — the close reviewer flags exactly the documentary class, file by file, and passes the functional keeps. Fix the flagged lines precisely, never the keeps.
+- **A template being clean does NOT prove the generated STATE file is clean when the generator
+  refuses to overwrite.** A setup-style generator (`setup-agent-registry.sh`) exits early when its
+  target already exists (`if [ -f $TARGET ]; then exit 0`), so a state artifact created BEFORE the
+  rename keeps the old tokens (`repo_path: ~/hermes-cortex`, `doctor_path`, `tool_scope`)
+  indefinitely — the repo template greps clean, `git grep` reads 0, and an agent resolving a
+  peer's repo path via the bus registry gets a deleted directory. Sweep the state file ITSELF
+  (force-regenerate by removing the target, or patch the JSON in place) and have a check assert
+  the ARTIFACT's content, not the template's.
+- **A generated state artifact carries the whole NAME FAMILY, not just the bare product token — a bare-token grep reads 0 while the family survives.** A product rename usually renames the subsidiary names too: `hermes-cortex`→`steadfaste-fleet` also turned `update_method: cortex-update`→`fleet-update` and `doctor_path: .../cortex-doctor.py`→`.../fleet-doctor.py` inside the SAME agent-registry.json. Grepping the artifact for `hermes-cortex` alone reads clean after the path fix while `cortex-update`/`cortex-doctor` still teach the old family — the "0 residuals" claim is per-pattern-class, and this class is the family. Enumerate the family shapes from the template's canonical values BEFORE patching (`repo_path`, `update_method`, `doctor_path`, `tool_scope` here), replace each by exact token with an asserted per-shape count, then verify per-AGENT that no shape remains (walk the parsed JSON, not the text).
+- **After a repo/product rename, the agent's OWN identity and instruction files keep teaching the
+  old name — they load every session and are invisible to repo greps.** `~/.hermes/SOUL.md` (the
+  mission line naming "the shared hermes-cortex repo"), `memories/MEMORY.md` and
+  `memories/USER.md` (a "only hermes-cortex repo is ours" boundary), and `data/TODO.md` (a
+  `cat ~/.hermes-cortex/...` load instruction) all carried the pre-rename name after the sweep
+  finished. When the operator asks "will anything still confuse agents?", survey those
+  agent-facing surfaces IN ADDITION to config.yaml / jobs.json / MCP scripts — and classify the
+  deliberate STALE-path literals (verify-rename-local.sh, migrate-home-dirs.sh, fleet-set-origin.sh,
+  the doctor's stale-home check, the transition `hc` shim) as KEEPS, never as residue.
+  Fix MEMORY.md / USER.md through the MEMORY TOOL, not a file edit: USER.md entries live in the
+  `user` target and MEMORY.md in `memory`, patches must match the entry text VERBATIM, and a batch
+  is all-or-nothing — a wrong target or a stale quote fails the whole batch. When a batch refuses,
+  read the on-disk memories file for the exact current text, then split per target; verify by
+  grep-counting the old token in the file afterwards (the tool reports the patch, the grep proves
+  the file).
 - **A transition shim is a DEADLINE, not a fixture — when the operator declares the migration
   done, remove the shim and every layer that registers it in the SAME change.** A compat alias
   kept "for one release" outlives its purpose and keeps the old name alive: the file, its

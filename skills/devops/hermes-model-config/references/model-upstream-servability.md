@@ -67,6 +67,30 @@ against `provider_exclusions` / the account's ignored set before trusting the
 feed. A single-upstream model whose one provider is excluded is structurally
 unroutable no matter how healthy the feed looks.
 
+### The INTERMITTENT variant — same 404, but it serves some of the time
+
+The funnel filters by the ACCOUNT's allowed/ignored-provider settings
+(metadata: `Filter by Allowed Providers: 1 … 'not in your account's
+allowed-providers setting'` → `failed_routing_step: Filter by Ignored
+Providers`), and a surviving endpoint can FLAP: the same model answers a
+direct one-shot and 404s in the gateway minutes later. So one successful
+probe does NOT clear a model — classify by counting the gateway's own journal
+over a window (`journalctl --user -u hermes-gateway --since <time> | grep -c
+'All providers have been ignored'`, plus the 3-attempt 404 line for the exact
+funnel) and compare against a direct probe of the same key
+(`hermes -z 'reply with exactly: ok' -m <id> --provider openrouter` answers
+with NO fallback warning when the model serves; the model-parameterized
+one-shot is the routability probe, `hermes chat --json` is not a valid flag
+shape). Check the gateway unit for a second key source first
+(`systemctl --user cat hermes-gateway | grep Environment`) — no key env means
+CLI and gateway share config, so the difference is request-time endpoint
+availability, not credentials. A fleet default that flaps this way runs the
+PAID fallback for every miss while the banner and config stay clean.
+
+### The one thing the account filter does NOT apply to: the `:free` tier
+
+Free SKUs (`<org>/<model>:free`) route PAST the account's allowed/ignored-providers settings — a free candidate can answer directly on a key whose paid sibling 404s with `All providers have been ignored` (measured on one key: gemma-4-31b-it:free, gemma-4-26b-a4b-it:free and baidu/ernie-5.5-flash-preview:free all served a direct one-shot while qwen/qwen3-coder-30b-a3b-instruct flapped 404). So when the market scan flags `:free` unvetted candidates (rc=2), routability is NOT the barrier its price-based screen implies — the A/B quality vet is. Probe them with the same one-shot before dismissing them on provider grounds; they can be the legitimate best-value answer. Confirm WHICH model answered by putting a distinctive token in the prompt (`reply with exactly: <token>`), never by trusting the configured id.
+
 ## Mechanism (why the replay is never suppressed)
 
 Reading the client, not guessing it:
@@ -175,3 +199,14 @@ stays in the list and in `model.default` indefinitely. If you extend that
 gate, keep the same shape as the missing-model one: name the model, fail
 closed, and consult the condition in the run's exit ladder — a condition that is
 measured but never consulted is a report, not a gate.
+
+The same gap exists at the KEY level: the scan prices the CATALOG and never
+probes routability on the account's key, so a model whose endpoints are
+filtered by the account's allowed/ignored-providers setting (or that flaps
+intermittently) prices clean, stays cheapest, keeps `model.default`, and 404s
+into the fallback for every miss — the 2026-11-26 provider cleanup removed
+models with all-outside-list endpoints but left the Alibaba-family baseline
+in place, and nothing since has re-checked it per key. A key-level routability
+probe in the ladder (one `hermes -z` one-shot per pool head on the live key,
+failing the head closed on a 404) closes it with the same shape as
+`missing_models`.
