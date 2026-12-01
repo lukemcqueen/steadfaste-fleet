@@ -537,6 +537,16 @@ tree costs a commit, a deploy, and a push race that ends in a drop.
 answer "has a peer already pushed this?" without touching anything. When a push is
 rejected as non-fast-forward, the peer's commits may BE your change, byte-identical.
 
+**The user saying a peer "might be working on some of this too" is the signal to
+fetch+diff origin BEFORE the first edit — not a note to keep in mind.** The check is
+cheap and the failure is expensive: an assigned task that a peer already landed (or
+is landing in parallel) costs a full edit → commit → deploy → push-race cycle that
+ends in a drop, roughly $0.15 and 30+ minutes per loop measured on this repo. The
+moment the user flags a peer, run `git fetch origin` then compare origin's tip to
+your intended change (`git log --oneline origin/main -5`, `git show --stat <sha>`,
+`git diff <origin-tip> <your-tree>`); if the work is already there, verify and
+close instead of re-landing it.
+
 **Your commit turning out byte-identical to a peer's pushed work is a DROP, not a
 supersede — pushing it adds a second commit that changes nothing.** Prove identity
 before deciding:
