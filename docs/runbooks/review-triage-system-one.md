@@ -154,12 +154,16 @@ measurement it already uses to decide *whether* to review:
 - **light-but-complex** — crosses the gate, but NOT an always-review surface and
   under the heavy bar (`<10` files and `<200` added+removed lines): reviewed over
   a **fast chat-completions call** rather than spawning the agent, even when
-  `ADVERSARIAL_REVIEW_BACKEND=agent`. The tier changes the **transport, not the
-  judge**: it uses `get_reviewer_default()` (routed default, no
-  `ADVERSARIAL_REVIEWER_MODEL` override), unless the explicit
-  `ADVERSARIAL_REVIEW_LIGHT_MODEL` override is set. Therefore a host's light and
-  heavy tiers can intentionally use different judges. Preserve this distinction;
-  full contract and tests: [`docs/design/reviewer-model-resolution.md`](../design/reviewer-model-resolution.md).
+  `ADVERSARIAL_REVIEW_BACKEND=agent`. Its normal model path is routed, not pinned:
+  `_light_reviewer_model()` calls `get_reviewer_default()`, which calls
+  `route_reviewer_model()` and uses `REVIEWER_MODEL_DEFAULT` only when routing
+  cannot answer. It deliberately bypasses the heavy-tier
+  `ADVERSARIAL_REVIEWER_MODEL` override, so heavy and light paths can select
+  different judges when that explicit override is set; `ADVERSARIAL_REVIEW_LIGHT_MODEL`
+  is a separate explicit light-tier override. This is pinned by
+  `tests/test_reviewer_tier_wiring.py::test_the_canonical_judge_is_used_by_default_and_light_only_via_env`
+  (routed sentinel on success; constant only on routing failure). Full contract:
+  [`docs/design/reviewer-model-resolution.md`](../design/reviewer-model-resolution.md).
   *"FLASH SHOULD NOT BE THE REVIEWER DEFAULT"*): a cost change made
   `REVIEWER_LIGHT_MODEL_DEFAULT` flash again, so this paragraph described the
   intended behaviour while the shipped constant contradicted it — and it stayed
