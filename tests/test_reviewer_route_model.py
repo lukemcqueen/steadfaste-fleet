@@ -89,7 +89,7 @@ def test_route_reviewer_model_walks_the_routed_pool_and_strips_the_label(monkeyp
     """hard/coding (the probe's classification for adversarial review) must pick the
     pool head, and the returned id must be BARE (the API consumes provider/model)."""
     mod = _models_mod()
-    mod._clear_reviewer_route_cache()
+    mod._clear_reviewer_route_cache()  # type: ignore[attr-defined]
     path = _write_router_models(tmp_path, {
         "hard": {"coding": [
             "openrouter:openai/gpt-6-luna",
@@ -104,7 +104,7 @@ def test_route_reviewer_model_skips_flash_even_when_it_is_first(monkeypatch, tmp
     """The 2026-10-18 ban is a property of the RESOLVER, not of a particular pool
     order. Put the flash member first — the walk must still skip it."""
     mod = _models_mod()
-    mod._clear_reviewer_route_cache()
+    mod._clear_reviewer_route_cache()  # type: ignore[attr-defined]
     path = _write_router_models(tmp_path, {
         "hard": {"coding": [
             "openrouter:deepseek/deepseek-v4.1-flash-1017",
@@ -118,7 +118,7 @@ def test_route_reviewer_model_never_returns_flash_on_any_tier(monkeypatch, tmp_p
     """Medium pools are flash-class by design; the walk must skip every flash member
     and land on the first PRO member (the operator's 'cheapest relevant pro')."""
     mod = _models_mod()
-    mod._clear_reviewer_route_cache()
+    mod._clear_reviewer_route_cache()  # type: ignore[attr-defined]
     path = _write_router_models(tmp_path, {
         "medium": {"coding": [
             "openrouter:deepseek/deepseek-v4-flash",
@@ -134,7 +134,7 @@ def test_route_reviewer_model_never_returns_flash_on_any_tier(monkeypatch, tmp_p
 def test_route_reviewer_model_falls_back_to_general_when_specialty_missing(monkeypatch, tmp_path):
     """A routed specialty with no dedicated pool falls back to the tier's general pool."""
     mod = _models_mod()
-    mod._clear_reviewer_route_cache()
+    mod._clear_reviewer_route_cache()  # type: ignore[attr-defined]
     path = _write_router_models(tmp_path, {
         "hard": {"general": ["openrouter:openai/gpt-6-luna"]}})
     monkeypatch.setattr(mod, "_run_jev_route",
@@ -156,7 +156,7 @@ def test_run_jev_route_empty_dict_on_missing_binary(monkeypatch):
     import subprocess as _sp
 
     monkeypatch.setattr(_sp, "run", _raise_missing)
-    assert mod._run_jev_route("p", "c") == {}
+    assert mod._run_jev_route("p", "c") == {}  # type: ignore[attr-defined]
 
 
 def test_run_jev_route_empty_dict_on_bad_json(monkeypatch):
@@ -171,12 +171,12 @@ def test_run_jev_route_empty_dict_on_bad_json(monkeypatch):
     import subprocess as _sp
 
     monkeypatch.setattr(_sp, "run", lambda *a, **k: _Proc())
-    assert mod._run_jev_route("p", "c") == {}
+    assert mod._run_jev_route("p", "c") == {}  # type: ignore[attr-defined]
 
 
 def test_route_reviewer_model_empty_when_tier_or_specialty_missing(monkeypatch, tmp_path):
     mod = _models_mod()
-    mod._clear_reviewer_route_cache()
+    mod._clear_reviewer_route_cache()  # type: ignore[attr-defined]
     monkeypatch.setattr(mod, "_run_jev_route",
                         lambda prompt, current: {"tier": "", "specialty": ""})
     path = _write_router_models(tmp_path, {"hard": {"coding": ["openrouter:openai/gpt-6-luna"]}})
@@ -186,7 +186,7 @@ def test_route_reviewer_model_empty_when_tier_or_specialty_missing(monkeypatch, 
 def test_route_reviewer_model_empty_when_pool_missing(monkeypatch, tmp_path):
     """A routed tier with no pool at all -> '' -> constant fallback (never an invented pick)."""
     mod = _models_mod()
-    mod._clear_reviewer_route_cache()
+    mod._clear_reviewer_route_cache()  # type: ignore[attr-defined]
     monkeypatch.setattr(mod, "_run_jev_route",
                         lambda prompt, current: {"tier": "hard", "specialty": "coding"})
     path = _write_router_models(tmp_path, {"medium": {"coding": ["openrouter:openai/gpt-6-luna"]}})
@@ -197,7 +197,7 @@ def test_route_reviewer_model_empty_when_pool_is_all_flash(monkeypatch, tmp_path
     """A routed pool with no eligible pro member is a routing failure, not a free pass
     to flash — fail closed to the canonical constant."""
     mod = _models_mod()
-    mod._clear_reviewer_route_cache()
+    mod._clear_reviewer_route_cache()  # type: ignore[attr-defined]
     monkeypatch.setattr(mod, "_run_jev_route",
                         lambda prompt, current: {"tier": "medium", "specialty": "research"})
     path = _write_router_models(tmp_path, {
@@ -215,7 +215,7 @@ def test_run_jev_route_returns_empty_dict_on_nonzero_exit(monkeypatch):
     import subprocess as _sp
 
     monkeypatch.setattr(_sp, "run", lambda *a, **k: _Proc())
-    assert mod._run_jev_route("p", "c") == {}
+    assert mod._run_jev_route("p", "c") == {}  # type: ignore[attr-defined]
 
 
 # ── 3. get_reviewer_model: env FIRST, then routed, then constant ────────────
@@ -330,6 +330,102 @@ def test_loop_gov_resolves_reviewer_without_hardcoded_literal():
     src = MCP.read_text()
     assert "openai/gpt-6-luna" not in src, "the routed pick must not become a loop-gov literal"
     assert mod._reviewer_model is not None
+
+
+# ── 6. routing failures are REPORTED, not silently swallowed (ADV-15324) ────
+# _run_jev_route still returns {} (fail-closed, "routing never raises"), but each
+# failure mode must say WHY on stderr, so a fallback to the constant is visible.
+
+def _stub_subprocess(monkeypatch, proc=None, exc=None):
+    import subprocess as _sp
+
+    def _run(*_a, **_k):
+        if exc is not None:
+            raise exc
+        return proc
+
+    monkeypatch.setattr(_sp, "run", _run)
+
+
+def test_run_jev_route_warns_when_jev_cannot_be_run(monkeypatch, capsys):
+    mod = _models_mod()
+    _stub_subprocess(monkeypatch, exc=FileNotFoundError("jev"))
+    assert mod._run_jev_route("p", "c") == {}  # type: ignore[attr-defined]
+    err = capsys.readouterr().err
+    assert "WARNING" in err and "cannot run" in err
+
+
+def test_run_jev_route_warns_on_nonzero_exit(monkeypatch, capsys):
+    mod = _models_mod()
+
+    class _Proc:
+        returncode = 2
+        stdout = ""
+        stderr = "boom"
+
+    _stub_subprocess(monkeypatch, proc=_Proc())
+    assert mod._run_jev_route("p", "c") == {}  # type: ignore[attr-defined]
+    err = capsys.readouterr().err
+    assert "exited 2" in err and "boom" in err
+
+
+def test_run_jev_route_warns_on_non_json_output(monkeypatch, capsys):
+    mod = _models_mod()
+
+    class _Proc:
+        returncode = 0
+        stdout = "definitely not json"
+        stderr = ""
+
+    _stub_subprocess(monkeypatch, proc=_Proc())
+    assert mod._run_jev_route("p", "c") == {}  # type: ignore[attr-defined]
+    assert "non-JSON" in capsys.readouterr().err
+
+
+def test_run_jev_route_warns_on_non_object_json(monkeypatch, capsys):
+    mod = _models_mod()
+
+    class _Proc:
+        returncode = 0
+        stdout = "[1, 2, 3]"
+        stderr = ""
+
+    _stub_subprocess(monkeypatch, proc=_Proc())
+    assert mod._run_jev_route("p", "c") == {}  # type: ignore[attr-defined]
+    assert "not an object" in capsys.readouterr().err
+
+
+def test_run_jev_route_still_reports_a_tolerated_stub_without_stderr(monkeypatch, capsys):
+    """A proc double lacking .stderr must not turn the warning into a crash."""
+    mod = _models_mod()
+
+    class _Proc:  # no stderr attribute, like a minimal fake
+        returncode = 3
+        stdout = ""
+
+    _stub_subprocess(monkeypatch, proc=_Proc())
+    assert mod._run_jev_route("p", "c") == {}  # type: ignore[attr-defined]
+    assert "exited 3" in capsys.readouterr().err
+
+
+def test_route_warns_when_jev_returns_no_tier(monkeypatch, capsys):
+    """A non-empty answer missing tier/specialty is a distinct silent failure."""
+    mod = _models_mod()
+    mod._clear_reviewer_route_cache()  # type: ignore[attr-defined]
+    monkeypatch.setattr(mod, "_run_jev_route", lambda p, c: {"unexpected": "shape"})
+    assert mod.route_reviewer_model(router_models_path="/nonexistent") == ""  # type: ignore[attr-defined]
+    assert "no tier/specialty" in capsys.readouterr().err
+
+
+def test_route_warns_when_pool_has_no_non_flash_member(monkeypatch, tmp_path, capsys):
+    mod = _models_mod()
+    mod._clear_reviewer_route_cache()  # type: ignore[attr-defined]
+    monkeypatch.setattr(mod, "_run_jev_route",
+                        lambda p, c: {"tier": "medium", "specialty": "research"})
+    path = _write_router_models(tmp_path, {
+        "medium": {"research": ["openrouter:deepseek/deepseek-v4-flash"]}})
+    assert mod.route_reviewer_model(router_models_path=path) == ""  # type: ignore[attr-defined]
+    assert "no non-flash member" in capsys.readouterr().err
 
 
 if __name__ == "__main__":
