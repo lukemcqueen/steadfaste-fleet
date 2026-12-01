@@ -567,6 +567,16 @@ harnesses:
         verify:
           - 'opencode mcp list shows fleet-context ✓ connected.'
           - 'In an OpenCode session call mem_context — the peer card must come back (verified 2026-12-01: mem_profile returned the KOSCAP-owner card).'
+      skills:
+        adapter: deploy
+        register: ops/scripts/fleet-update.sh
+        why: |
+          OpenCode discovers skills from the SAME deployed agent-visible tree
+          Claude Code reads: its skill scanner (packages/opencode/src/skill/
+          index.ts) scans ~/.agents with EXTERNAL_SKILL_PATTERN "skills/**/SKILL.md"
+          (plus project .opencode/skills), and the fleet deploys its skills to
+          ~/.agents/skills via fleet-update.sh — the deploy is the adapter, so a
+          broken skills surface is a deploy fault, not a registration fault.
       governance:
         adapter: mcp
         register: ops/scripts/install/install-opencode-mcp.sh
