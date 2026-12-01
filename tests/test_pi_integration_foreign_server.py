@@ -85,18 +85,20 @@ def _host(home: Path, *, foreign_script_missing: bool = False) -> Path:
         {"searchRouting": {"providers": ["exa", "duckduckgo"]}}))
     (agent / "cortex-skills").mkdir(exist_ok=True)
     for s in CURATED:
-        (agent / "cortex-skills" / s).write_text("# skill\n")
+        (agent / "cortex-skills" / s).mkdir(parents=True, exist_ok=True)
+        (agent / "cortex-skills" / s / "SKILL.md").write_text("# skill\n")
     (dep / "skills.yaml").write_text("version: 1\nalways:\n"
                                      + "".join(f"  - name: {s}\n" for s in CURATED))
 
     entries = {}
-    for name, script in (("loop-governance", dep / "tools" / "loop-governance" / "loop-gov-mcp.py"),
-                         ("tasks", dep / "scripts" / "task-mcp.py"),
-                         ("executor", dep / "scripts" / "executor-mcp.py"),
-                         ("agent-bus", dep / "scripts" / "fleet-bus-mcp.py"),
-                         ("fleet-context", dep / "scripts" / "fleet-context-mcp.py")):
+    for name, script, extra in (
+            ("review", dep / "tools" / "loop-governance" / "loop-gov-mcp.py", ["--role", "review"]),
+            ("tasks", dep / "scripts" / "task-mcp.py", []),
+            ("executor", dep / "scripts" / "executor-mcp.py", []),
+            ("agent-bus", dep / "scripts" / "fleet-bus-mcp.py", []),
+            ("fleet-context", dep / "scripts" / "fleet-context-mcp.py", [])):
         script.write_text("# mcp server\n")
-        entries[name] = {"command": sys.executable, "args": [str(script)],
+        entries[name] = {"command": sys.executable, "args": [str(script), *extra],
                          "env": {"AGENT_NAME": "testagent"}}
 
     # THE FOREIGN ENTRY: the real shape — no `env` at all, no cortex semantics.
@@ -143,6 +145,41 @@ def test_a_broken_foreign_entry_still_fails() -> None:
         r = _run(home, dep)
         _check("exit 1", r.returncode == 1, r.stdout[-300:])
         _check("names the broken entry", "deepseek" in r.stdout, r.stdout[-300:])
+
+
+def test_a_launcher_command_is_not_a_broken_script() -> None:
+    """G3. A uvx/npx-style launcher entry (args[0] = PACKAGE name, not a script
+    path) must NOT be flagged as 'script missing' — it is a healthy foreign
+    server (measured: `uvx ableton-mcp` on the live host, which made the audit
+    report FAIL on a working install).
+
+    Discrimination: this case FAILS against the pre-change audit (the old code
+    demanded `Path('ableton-mcp').exists()` and reported it missing). The
+    pre-change failure was observed live in governance cycle #10587
+    (2026-12-01): `PI_AUDIT_SCRIPT=/tmp/audit-PRE2.sh` (the `git show HEAD`
+    extraction) → "FAIL no 'script missing' verdict"; the same case passes
+    against the working tree. `_run()` invokes the audit script named by the
+    module-level `AUDIT` constant (repo `ops/scripts/manage/audit-pi-integration.sh`
+    unless `PI_AUDIT_SCRIPT` overrides it for exactly such before/after runs).
+    """
+    print("G3. a launcher command (uvx pkg) is reported, never flagged script-missing")
+    with tempfile.TemporaryDirectory() as td:
+        home = Path(td)
+        dep = _host(home)
+        # Replace the deepseek foreign entry with a launcher-style one.
+        mcp = json.loads((home / ".pi" / "agent" / "mcp.json").read_text())
+        mcp["mcpServers"]["ableton"] = {
+            "command": "uvx",
+            "args": ["ableton-mcp"],
+            "description": "launcher-style foreign server"}
+        (home / ".pi" / "agent" / "mcp.json").write_text(json.dumps(mcp))
+        r = _run(home, dep)
+        _check("exit 0", r.returncode == 0, r.stdout[-300:])
+        _check("no 'script missing' verdict",
+               "script missing" not in r.stdout, r.stdout[-300:])
+        _check("the launcher entry is named as outside the audit",
+               any("ableton" in ln and "NOT audited" in ln for ln in r.stdout.splitlines()),
+               r.stdout[-400:])
 
 
 def test_the_installer_leaves_a_foreign_entry_alone() -> None:
@@ -271,6 +308,7 @@ def test_the_installer_renames_a_stale_foreign_tool() -> None:
 if __name__ == "__main__":
     test_a_foreign_server_is_reported_not_judged()
     test_a_broken_foreign_entry_still_fails()
+    test_a_launcher_command_is_not_a_broken_script()
     test_the_installer_leaves_a_foreign_entry_alone()
     test_the_installer_renames_a_stale_foreign_tool()
     assert not _F, f"{len(_F)} check(s) failed: {', '.join(_F)}"
