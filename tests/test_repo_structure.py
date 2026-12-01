@@ -27,6 +27,10 @@ REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 # under it are records, not live artifacts.
 RECORD_PREFIXES = ("docs/evidence/", "docs/older/")
 PRODUCT_TOKEN = "jev"
+# The decision layer's per-harness prompt recipes are stored under `agents/`,
+# alongside (not as children of) a skill. They are templates, not skills, and
+# intentionally have no SKILL.md of their own.
+NON_SKILL_DIRS = {"references", "templates", "scripts", "assets", "tests", "agents", "__pycache__"}
 
 
 def test_no_product_token_in_tracked_file_names():
@@ -57,8 +61,10 @@ def test_all_skills_have_skilL_md():
     skills_dir = os.path.join(REPO_ROOT, "skills")
     missing = []
     for root, dirs, files in os.walk(skills_dir):
-        # Skip non-skill subdirectories (references, templates, scripts, assets, tests)
-        dirs[:] = [d for d in dirs if d not in ("references", "templates", "scripts", "assets", "tests", "__pycache__")]
+        # Skip non-skill subdirectories. `agents/` stores agent prompt templates,
+        # not standalone skills; requiring its children to have SKILL.md was a
+        # false positive that varied with which prompt packs were installed.
+        dirs[:] = [d for d in dirs if d not in NON_SKILL_DIRS]
         if root == skills_dir:
             continue  # skip the top-level category dirs
         # Each skill dir should have SKILL.md

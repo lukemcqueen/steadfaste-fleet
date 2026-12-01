@@ -51,7 +51,9 @@ class _Params:
 
 
 def test_default_model_is_the_cost_pinned_reviewer(server):
-    assert server.DEFAULT_MODEL == "deepseek/deepseek-v4-pro-0813"
+    """The server must use the fleet's canonical resolver, including valid overrides."""
+    assert server.DEFAULT_MODEL == server.get_reviewer_model()
+    assert server.DEFAULT_MODEL.strip(), "resolved reviewer model must not be empty"
 
 
 def test_exposes_exactly_the_three_tools(server):

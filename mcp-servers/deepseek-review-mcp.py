@@ -71,9 +71,19 @@ MODELS_URL = "https://openrouter.ai/api/v1/models"
 # a host env ADVERSARIAL_REVIEWER_MODEL is honored.
 try:
     _SCRIPT_DIR_ = os.path.dirname(os.path.abspath(__file__))
-    for _feel in (_SCRIPT_DIR_, os.path.dirname(_SCRIPT_DIR_)):
-        if os.path.isdir(os.path.join(_feel, "fleet_lib")):
-            sys.path.insert(0, _feel)
+    _REPO_OR_DEPLOY_ROOT = os.path.dirname(_SCRIPT_DIR_)
+    # The server lives in mcp-servers/ while fleet_lib lives in ops/scripts/
+    # in a checkout and scripts/ after deploy. Discover both supported layouts
+    # from the server's location; do not depend on caller cwd or PYTHONPATH.
+    _FLEET_LIB_DIRS = (
+        os.path.join(_SCRIPT_DIR_, "fleet_lib"),
+        os.path.join(_REPO_OR_DEPLOY_ROOT, "fleet_lib"),
+        os.path.join(_REPO_OR_DEPLOY_ROOT, "ops", "scripts", "fleet_lib"),
+        os.path.join(_REPO_OR_DEPLOY_ROOT, "scripts", "fleet_lib"),
+    )
+    for _lib_dir in _FLEET_LIB_DIRS:
+        if os.path.isdir(_lib_dir):
+            sys.path.insert(0, os.path.dirname(_lib_dir))
             break
     from fleet_lib.models import get_reviewer_model
     DEFAULT_MODEL = get_reviewer_model()

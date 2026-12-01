@@ -31,11 +31,10 @@ no `brain-*` branches, no `legacy-brain/` directory, and no `private-data/`.
 ## The register() map
 
 `ops/scripts/fleet-update.sh` holds the deployment as data: a list of
-`register "<repo path>" "<deployed path>"` calls — **409** of them,
-of which **404** use the `${FLEET_DEPLOY_HOME}/` deployed shape (the count the doc
-test parses) and **5** deploy to `${HOME}/…` paths (four langfuse files and the macOS
-dashboard plist). Reconcile on **404** when editing: 364 `register` + 40
-`register_orch`. One-release shims each add an entry beside the renamed file they
+`register "<repo path>" "<deployed path>"` calls — **407** matching the
+`${FLEET_DEPLOY_HOME}/` deployed shape (the count the doc test parses). There are
+also registrations to `${HOME}/…` paths; they are outside this calculation. Reconcile on
+**407** when editing: the test derives the exact total and mapping classes. One-release shims each add an entry beside the renamed file they
 re-export (registered: `lib/cortex_bus.py` beside `lib/fleet_bus.py`;
 `manage/cortex_doctor/__init__.py` beside `manage/fleet_doctor/`;
 `ops/scripts/cortex_gateway/__init__.py` beside `ops/scripts/fleet_gateway/` — the
@@ -43,14 +42,11 @@ live gateway unit still ExecStarts the old daemon path until the P5 unit rename;
 `core/cortex_bus` package shim is NOT registered — nothing deployed imports the
 package, the live gateway runs the repo tree; `ops/scripts/fleet-update.sh` is the
 forwarding shim for the renamed `fleet-update.sh` deploy script) — the shims' lines
-are deleted when the old name is retired. (Count re-measured 2026-11-13 after the FLEET_DEPLOY_HOME consolidation; the previous figures were
-stale — the doc test now passes against these numbers.
-`tests/test_repo_resource_paths.py` computes the map numbers, so change the doc in
-the same commit as any `register()` edit.)
+are deleted when the old name is retired. (Count re-measured 2026-11-30;
+`tests/test_repo_resource_paths.py` computes the map numbers, so change the doc in the same commit as any `register()` edit.)
 
-**The deployed path cannot be derived from the repo path.** Only 143 of the 404
+**The deployed path cannot be derived from the repo path.** Only 146 of the 407
 follow the obvious "strip the leading `ops/`" rule. **261 follow no rule at all**
-(plus the 5 `${HOME}/` shapes = 266 of the full 409),
 and every one of those also drops a subdirectory:
 
 | repo | deployed |
@@ -180,7 +176,7 @@ to `${FLEET_DEPLOY_HOME}` (normally `~/.steadfaste-fleet`) and the mapping is
 | `ops/scripts/judgment.py` | `scripts/judgment.py` |
 | `ops/offline/hermes_paths.py` | `offline/hermes_paths.py` |
 
-Of the same 404 `${FLEET_DEPLOY_HOME}/` `register()` calls (409 in total with the `${HOME}/` shapes), **261 follow no rule at all** — the first two rows
+Of the same 407 `${FLEET_DEPLOY_HOME}/` `register()` calls, **261 follow no rule at all** — the first two rows
 above both live under `ops/scripts/manage/` and deploy to different depths.
 
 So a component that *guesses* — strip `ops/`, strip a subdir, try a short list of

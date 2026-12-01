@@ -361,17 +361,84 @@ own `_check_repo_lock` + `_live_locks` (staleness rule included). rc 0 = covered
 1 = refusal, 3 = unreachable. Never re-implement "does a lock cover this repo" in a
 harness: the git hook already carries one copy and two copies drift.
 
-- **Classify bash by COMMAND, never by shell syntax.** A metachar rule (`;` `|` `>` …)
-  is a bypass: `cp`, `mv`, `rm`, `tee`, `dd`, `mkdir`, `touch` contain none of them.
-  The gate uses a read-only ALLOWLIST with deny-by-default, so anything not on it —
-  needs a lock. Investigation tools (docker ps/logs/inspect/stats, journalctl,
-  ss/netstat, curl GET, systemctl status, pip/npm list) ARE on it — the gate
-  protects against CHANGES, not against investigation. Read-only COMPOUNDS
-  (`ls | grep foo`, `docker logs c | tail -20`) are lock-free too: every
-  `|`/`&&`/`;` segment must independently match (the enforcer's model). A
-  redirect, a substitution, a second write-class segment, or a mutating flag
-  inside a read primitive (find -exec, sort -o, date -s, journalctl --vacuum-*,
-  docker run/exec, systemctl start, curl -d/-o) makes the whole thing a write.
+**The same rule binds WRITE-CLASS, and there it is SETTLED (CR4a).** The adapter used
+to carry its OWN read-only allowlist plus its own compound, curl, env and git
+predicates — a second implementation of a governance DECISION, hand-aligned with the
+contract and re-drifting on every contract rule change (measured: they disagreed in
+BOTH directions, and the adapter ALLOWED `git reflog delete|expire`, which can orphan
+commits). It now holds **NO classifier at all**: for every bash verdict it asks
+`loop-gov-classify.py <command>` → `{read_only, sanctioned, db_mutation}` (stdlib-only,
+spawned per call, the same CLI the Hermes enforcer already runs, reading
+`ops/services/fleet-governance/write_class.py`). Hermes-side and Pi-side rules are one
+source by construction. The verdict maps fail-closed: `read_only` OR a `sanctioned`
+lane → no lock; `db_mutation` → refused outright, lock or no lock; anything else →
+write-class, so the lock is the gate; rc≠0 / malformed JSON / CLI missing → REFUSED.
+Delegation also makes Pi INHERIT the contract's sanctioned lanes (`fleet_update`,
+`tmp_cleanup`, `plan_review`) instead of demanding a lock for them. Measured cost of
+the extra call: **74 ms**, against the **1276 ms** the lock predicate already costs on a
+write-class call — the delegation is free in practice. **Never re-introduce a
+harness-local table here**: grep the adapter for `READ_ONLY_` / `toolNeedsLock` and
+expect ZERO hits (the guard asserts it), and when another harness is wired, wire it on
+THIS CLI so there is still exactly one classifier.
+
+- **Two copies of one decision drift in BOTH directions — check both, not just the
+  permissive one.** Measured on the git family alone: the contract refused pure reads the
+  adapter allowed (`git blame`, `shortlog`, `whatchanged`, `grep`, bare `reflog`); the
+  adapter refused reads the contract allowed (`git -C <repo> status`,
+  `git --no-pager log`); and — the dangerous direction — the adapter ALLOWED
+  `git reflog delete|expire`, which rewrite reflog entries and can orphan commits.
+  Delegation also makes the harness INHERIT the contract's sanctioned lanes
+  (`fleet_update`, `tmp_cleanup`, `plan_review`) instead of demanding a lock for them.
+- **An allowlist entry for a SUBCOMMAND admits every one of its sub-verbs — exclude the
+  mutating verbs explicitly.** `git reflog` bare READS while `reflog expire|delete`
+  rewrite the reflog; the same shape governs `branch`/`tag`/`remote` (listing flags only,
+  never `-d`), `ls-remote` (a network read — allow) versus `fetch` (writes FETCH_HEAD and
+  remote-tracking refs — stays write-class). Ask of every entry: which of its sub-verbs
+  change state?
+- **When classification moves into the contract, KEEP the recovery recognisers locally —
+  as literals, never as a table.** A contract that cannot be reached fails closed, so two
+  shape must still run without it: the explicit-repo `begin_change` bootstrap (it CREATES
+  coverage) and the sanctioned `fleet-update.sh` invocation (the repair lane). Everything
+  else stays fail-closed; assert each recogniser in both directions — it FIRES under a
+  wedged contract, and it does NOT fire for a relative `repo_path`, a non-repo absolute
+  path, a shell compound, or a copy of the CLI at another path. **The delegation itself is
+  DONE for Pi** and guarded by `verify-classify-parity.mjs`; what remains is the other
+  harnesses — claude-code ships no gate at all, and codex / copilot / cursor / opencode /
+  docker-agent / kilo declare their gap in `registry.yaml` rather than carrying a stale
+  one. Wire each on the same shared CLI, and let every coverage gap be DECLARED with a
+  reason, never silent. Recipe: `references/harness-classification-delegation.md`.
+
+- **Classification is by COMMAND, never by shell syntax — and it belongs to the
+  CONTRACT, not the harness.** A metachar rule (`;` `|` `>` …) is a bypass: `cp`, `mv`,
+  `rm`, `tee`, `dd`, `mkdir`, `touch` contain none of them. The contract keeps a
+  read-only ALLOWLIST with deny-by-default, so anything not on it needs a lock;
+  investigation tools (docker ps/logs/inspect/stats, journalctl, ss/netstat, curl GET,
+  systemctl status, pip/npm list) ARE on it — the gate protects against CHANGES, not
+  against investigation. Read-only COMPOUNDS (`ls | grep foo`, `docker logs c | tail
+  -20`) are lock-free too: every `|`/`&&`/`;` segment must independently match. A
+  redirect, a substitution, a second write-class segment, or a mutating flag inside a
+  read primitive (find -exec, sort -o, date -s, journalctl --vacuum-*, docker
+  run/exec, systemctl start, curl -d/-o) makes the whole thing a write. **A harness
+  that re-implements even the compound or the curl rule has a second copy of a
+  governance decision** — hand the whole command string to the contract and let IT
+  answer, including the reason string the block message renders.
+- **A lock gate that refuses the command which CREATES the lock is a deadlock — exempt
+  the lock-creating invocation NARROWLY, never by widening the classifier.**
+  `loop-gov.py begin_change` is write-class bash, so the coverage pre-check refuses it in
+  a repo with no lock yet — while the refusal's own printed remedy IS that command. Carve
+  it out in the `tool_call` handler BEFORE `toolNeedsLock()`, with a recognizer that
+  requires ALL of: the command resolves to the CONFIGURED CLI path (compare `path.resolve`
+  against the `CLI` constant — not a filename suffix, so a copy under `/tmp` cannot
+  qualify), the standalone `begin_change` tool name, no shell compound, and a JSON payload
+  parsing to an ABSOLUTE non-empty `repo_path`. Every other governance tool and every other
+  write keeps the pre-check, and the exempt path must not consult the predicate at all.
+  Prefer this to granting the whole tool name or adding a `--force`-style flag: the carve-out
+  should be unusable by anything except the bootstrapping call.
+- **The refusal must say how to open a lock for ANOTHER repo.** Cross-repo work has no Pi
+  session in the target tree, so naming `begin_change` alone leaves the agent stuck. Print
+  the explicit-target form (`loop-gov.py --repo <target> begin_change '{…
+  "repo_path":"<absolute target>"}'`) plus "or launch Pi in the target repo", and name the
+  one invocation that is exempt — an unactionable block is the deadlock in a nicer font.
 - **Fail CLOSED on every cannot-verify path** (CLI missing, governance unreachable, no
   repo resolvable), with the cost stated in the block message and NO agent-side
   override. A gate that reads "could not check" as "carry on" fails open exactly when
@@ -406,6 +473,36 @@ harness: the git hook already carries one copy and two copies drift.
   FAIL when pointed at a gate that blocks nothing (`PI_GOV_EXT=<broken>`), and at the
   REAL extension with only the named-lock rendering removed; a guard that
   has never failed is a happy path.
+
+  Run all three, and match the runner to the FILE — `.sh` goes to `bash`, and a suite that
+  imports `pytest` needs the fleet venv's python (a file that also carries a `__main__`
+  block runs under a bare `python3`):
+
+  ```bash
+  node ops/install/harnesses/pi/verify-governance-extension.mjs
+  node ops/install/harnesses/pi/verify-classify-parity.mjs   # adapter vs the real contract
+  $HOME/.steadfaste-fleet/venv/bin/python3 tests/test_pi_governance_gate.py
+  bash tests/test_pi_registration_installer.sh
+  ```
+
+  - **When the change adds an EXEMPTION, assert the ABSENCE of the predicate call, not
+    just the allowed verdict.** The verifier's stub CLI appends a line per invocation, so
+    snapshot the call count before the exempt case and require it UNCHANGED — "not blocked"
+    also passes for a gate that consulted governance and happened to get rc 0, which is the
+    opposite of the property being claimed. Pin the carve-out in both directions with the
+    refusals beside it: missing and RELATIVE `repo_path`, malformed JSON, a compound
+    command, another governance tool, and a copy of the CLI at a different path. Drive TWO
+    distinct target repos so a hardcoded or shared target cannot pass, and expect the
+    refusal-text assertion to need the new hint's own wording.
+- **A DELEGATION needs a DRIFT GUARD: ONE corpus driven through the adapter's real gate
+  AND the real contract, requiring the same verdict per case** — plus per-case invariants
+  (an allowed lane must not have consulted the lock predicate; a blocked write must
+  have). Run the same corpus against the PRE-change adapter and require it to FAIL, or
+  the corpus cannot bite: the pre-delegation adapter diverges on 2 cases (the sanctioned
+  lanes it refused) and the older pinned one on 9, in BOTH directions — including the
+  writes it wrongly ALLOWED. Pin each baseline to a LITERAL sha and materialise it from
+  git; a baseline taken from `origin/main` stops being a "before" as soon as you push.
+  Recipe: `references/harness-classification-delegation.md`.
 - **A refusal names the live locks it did NOT match.** `check_repo_lock` returns
   `other_locks` (task_id, agent, session_id, repo_path, status, heartbeat_at) beside
   `live_lock_count`, and the block message renders the first three as

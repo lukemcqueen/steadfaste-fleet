@@ -25,6 +25,8 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[1]
 
 _spec = importlib.util.spec_from_file_location(
@@ -35,6 +37,12 @@ assert _spec is not None and _spec.loader is not None
 _m = importlib.util.module_from_spec(_spec)
 assert _spec.loader is not None
 _spec.loader.exec_module(_m)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_model_env(monkeypatch):
+    """Resolver unit tests must not read the invoking host's private .env."""
+    monkeypatch.setattr(_m, "load_models_env", lambda: {})
 
 
 # ── 1. resolve_session_target: env-file values win, baseline is the fallback ──

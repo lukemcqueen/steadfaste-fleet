@@ -9,7 +9,7 @@ platforms: [linux, macos]
 metadata:
   hermes:
     tags: [governance, triage, forensics, enforcement, fleet, regression]
-    related_skills: [enforcement-change-safety, governance-lock-lifecycle, deployed-component-verification, fleet-management, doctor-warning-resolution]
+    related_skills: [enforcement-change-safety, governance-lock-lifecycle, deploy-load-verification, fleet-management, maintenance-scan]
 ---
 
 # Governance Regression Triage

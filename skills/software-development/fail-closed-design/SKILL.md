@@ -130,9 +130,34 @@ no way out of it from inside.
 - **Keep the ORIENTATION path open.** Read-only primitives must pass unconditionally: they are how
   the caller discovers the scope it is required to name. A gate that blocks a plain directory
   listing because it could not resolve a scope has blocked its own remedy.
+- **Exempt the operation that CREATES the precondition.** A gate that requires coverage (a lock, a
+registration, an enrolment) and refuses everything uncovered has deadlocked the one command that
+CREATES coverage — the refusal's own advice ("open a lock first") is then unimplementable, and the
+caller's only route is a bypass, which is exactly what the gate exists to prevent.
+
+- **Recognise that exact operation and let it through the PRE-CHECK only.** Pin it tightly: the
+  configured executable path, the exact verb, and a parseable payload naming an explicit ABSOLUTE
+  target. A different script, another verb, a compound, malformed arguments, or a relative/absent
+  target must all still fail — otherwise the exemption is a general bypass wearing a bootstrap's
+  clothes. Prove it with a positive case per accepted shape AND a refusal case per rejected one.
+- **The exemption covers the missing precondition, nothing else.** The operation still validates
+  its own input and still reports to the same store; log each use on one line naming the target so
+  a bootstrap cannot happen unnoticed.
+- **A caller-side refusal must say which of the two it is** — "no scope resolves" vs "a scope
+  resolves and no lock covers it" — because the first is a lookup problem and the second is a
+  procedure problem the caller can fix unaided.
 - **The same concept implemented per harness WILL drift.** A rule enforced by both a host plugin
   and a CLI-agent extension is two independent scope resolvers; fixing one leaves the other
   deadlocked for that harness's users. Fix both, and check the second against the first.
+
+  When the duplicated rule is an ALLOWLIST TABLE rather than a function, ENUMERATE both tables and
+  diff them entry by entry before editing — the reported symptom names ONE divergence, and a fix
+  applied for that name alone can leave the pair disagreeing in BOTH directions: one side refusing
+  a read the other allows, while the same pair still lets a state-changing verb through on the side
+  nobody looked at. The diff IS the work, and the over-permissive direction is the more urgent half
+  (a false refusal annoys; an allowed mutation is the hole the table exists to close). Land the
+  change in both copies in ONE commit, and pin the shared corpus so the next drift fails a test
+  rather than surfacing as a user report.
 
 ### A resolution failure must carry its own diagnosis
 

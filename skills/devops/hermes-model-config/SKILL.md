@@ -343,7 +343,7 @@ evidence selects a wrong model with full confidence:
   model's `/endpoints` feed before concluding the price moved: if a cheaper
   endpoint is live, the finding is about the PRICING BASIS, not the model —
   report it and let the operator decide (changing the basis re-defines every
-  ceiling), never silently re-point or re-price around it.
+  ceiling), never silently re-point or re-price around it. When the operator DOES direct the basis change: price from the cheapest endpoint's OWN input+output pair — never a per-axis minimum across endpoints, which is a price no real upstream offers; skip dynamic-pricing sentinels (`-1/-1`), keep free endpoints (`0/0`), parse the feed's pricing values as STRINGS (`"0.000000017"`); and mark every model the feed cannot price as an explicit top-level fallback in state (`price_basis: endpoints | top_level_fallback`) rather than re-pricing it silently — a silent fallback re-introduces the original swing. Feed shape and the blended-pair rule: `references/openrouter-account-provider-policy.md`.
 - **Ids in the pricing list carry a ROUTING LABEL — strip it before any provider
   call.** Entries are written `openrouter:<provider>/<model>`, the same shape
   `~/.hermes/jev/routing.json` holds, and a request built from the label

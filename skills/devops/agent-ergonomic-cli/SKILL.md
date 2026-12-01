@@ -60,6 +60,33 @@ lowest cost, ~3 turns/task vs 6–8 for MCP; MCP costs ~2× a good CLI.
    placeholders for runtime values; omit when output is self-contained;
    on errors suggest the fixing command, not "see --help".
 
+## A reported value carries its UNIT and its MAGNITUDE — both are the message
+
+A number in agent-facing output is read as a verdict about the system, not as an
+opaque string. Two ways a CORRECT computation still stalls the reader:
+
+- **A value that renders as zero reads as "the read failed".** A gate printing
+  `head ($0.000/M) not below baseline $0.000/M` for models priced above zero does
+  not read as a formatting nit: the next agent concludes the lookup broke,
+  distrusts the whole run, and refuses to act — on a finding that may be entirely
+  TRUE. Print the real magnitude, and never let a mislabelled unit reach a reader
+  whose whole decision depends on the number.
+- **Label the unit the value is ACTUALLY in, and convert ONCE at the boundary.**
+  When producer and consumer disagree (a feed priced per TOKEN vs a config priced
+  per MILLION), convert where the value ENTERS and make every emitted surface —
+  messages, state files, alerts, summaries — carry the consumer's unit. A
+  half-converted pipeline is worse than an unconverted one: some comparisons are
+  right while every number a reader sees is wrong by 1e6.
+- **A file another process APPLIES is a contract, not a report.** When a state
+  file is consumed downstream (copied into config, replayed into a request), its
+  unit and shape are an interface: declare the unit IN the artifact, and a
+  $/token leak there writes `7.5e-08` for a `$0.075/M` model — making the whole
+  set read as free while nothing errors.
+- **Never re-convert downstream.** One boundary means a second conversion is a
+  silent 1e6 error. Pin the boundary with a test that drives the EMITTED surface
+  (the message text, the written file), never the internal helper that was
+  already correct.
+
 ## Refusal and gate messages ARE agent-facing output — they must be self-serve
 
 A refusal/block/gate message is the most expensive agent-facing output there is:

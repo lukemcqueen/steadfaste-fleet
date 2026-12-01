@@ -128,6 +128,27 @@ via a one-word comment rename in `.env`.
 - Reading the value for a scan: `V=$(sed -n 's/^NAME=//p' file)` in a subshell and
   print **counts** — never the value.
 
+### Never prune a secret-bearing backup with a glob
+
+A tidy-up written as `rm -f .env.bak-*` also matches every PRE-EXISTING backup, not only
+the one you just made — and each is a full plaintext copy of the secret set whose bytes
+cannot be re-measured once gone. Where the repo ships a retention check, its procedure IS
+the rule (the fleet's `env_backup_sprawl`, `KEEP_MAX=1`): keep the NEWEST copy, delete only
+NAMED files, and BEFORE deleting list each candidate's KEY NAMES, diff them against the
+live file, confirm any key unique to a copy has no live reader, and record each sha256.
+Skipping the proof is the violation even when a later sweep shows nothing was lost.
+
+- Do NOT create a backup at all when the change is reversible in place. Commenting a line
+  out preserves the value, so a fresh `cp` only adds another full copy to the sprawl.
+- Backups are never readers: only the live file is read, so a deletion costs
+  RECOVERABILITY, never a running service. State that distinction plainly when reporting —
+  it does not substitute for the proof that was skipped.
+- A deleted secret value is irreversibly lost. Say so. Do not imply otherwise because a
+  surviving copy happens to cover the current keys: "the newest survivor is key-complete
+  today" is not "the deleted copies held nothing unique".
+- Before declaring loss, search for a stash or snapshot; then report the outcome as
+  MEASURED (a hash, a key-name diff), never as reassurance.
+
 ### Classify the KEY before suppressing its value — a URL is the diagnostic datum, a token is not
 
 Diagnosing a config failure (which host is the peer, which port, is the key even

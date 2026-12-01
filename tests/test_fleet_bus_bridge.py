@@ -9,7 +9,6 @@ component-hermes-separation scope 2, slice S2a. Proves the bridge:
     what it should (LLM/chained jobs, unsupported schedules).
 """
 import importlib.util
-import json
 import re
 import shutil
 import subprocess
@@ -91,24 +90,25 @@ def test_generator_job_is_simple_filter():
 
 @_needs_systemd_analyze
 def test_generated_on_calendar_values_all_pass_systemd():
+    """Validate deterministic supported examples, independent of this host's cron db."""
     g = _load("fleet-bus-bridge-generate")
-    data = json.loads(Path.home().joinpath(".hermes/cron/jobs.json").read_text())
-    jobs = data if isinstance(data, list) else data.get("jobs", [])
+    jobs = _jobs_stub()
     vals = set()
-    for j in jobs:
-        if not g.job_is_simple(j):
+    for job in jobs:
+        if not g.job_is_simple(job):
             continue
-        s = j.get("schedule") or {}
-        e = s.get("expr") or s.get("display", "")
-        v = g.cron_to_oncalendar(e) if s.get("kind") == "cron" else g.instance_interval(s)
-        if v:
-            vals.add(v)
-    assert vals, "expected at least one simple no_agent schedule to translate"
-    for v in sorted(vals):
-        r = subprocess.run(["systemd-analyze", "calendar", v],
-                           capture_output=True, text=True)
-        assert r.returncode == 0 and "Normalized form:" in r.stdout, (
-            f"systemd rejects generated OnCalendar '{v}': {r.stderr.strip()}"
+        schedule = job["schedule"]
+        value = (g.cron_to_oncalendar(schedule["expr"])
+                 if schedule["kind"] == "cron" else g.instance_interval(schedule))
+        if value:
+            vals.add(value)
+    assert vals, "fixture must include supported no_agent schedules"
+    assert len(vals) == 2, f"expected daily + interval examples, got {sorted(vals)}"
+    for value in sorted(vals):
+        result = subprocess.run(["systemd-analyze", "calendar", value],
+                                capture_output=True, text=True)
+        assert result.returncode == 0 and "Normalized form:" in result.stdout, (
+            f"systemd rejects generated OnCalendar '{value}': {result.stderr.strip()}"
         )
 
 
