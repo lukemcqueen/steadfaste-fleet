@@ -182,6 +182,62 @@ def test_a_launcher_command_is_not_a_broken_script() -> None:
                r.stdout[-400:])
 
 
+def test_a_gateway_pi_backend_without_repo_pin_fails() -> None:
+    """G4. A gateway config whose pi backend env lacks FLEET_SESSION_REPO must
+    FAIL the audit — that host serves a pi bot whose every write is refused by
+    the governance gate (the 2026-12-01 Titus pi defect, cycle #10587). The
+    pin is host-local gateway config, so no earlier layer can see it; this is
+    the layer that exists to catch it.
+
+    Discrimination: the fixture writes gateway.yaml WITHOUT the pin, so a
+    correct implementation must report FAIL naming FLEET_SESSION_REPO; a
+    config WITH the pin must PASS. Both directions run through the same
+    `_run()` (the audit script named by `AUDIT` / `PI_AUDIT_SCRIPT`).
+    """
+    print("G4. gateway pi backend without FLEET_SESSION_REPO fails; with it passes")
+    with tempfile.TemporaryDirectory() as td:
+        home = Path(td)
+        dep = _host(home)
+        gw = {
+            "backends": [{
+                "name": "pi",
+                "kind": "command",
+                "command": [str(home / ".pi" / "agent" / "bin" / "pi")],
+                "env": {"FLEET_SESSION_HARNESS": "pi",
+                        "FLEET_SESSION_KEY": "{session_id}"}}],
+            "bots": [], "routing": {"default": "pi", "overrides": {}}}
+        (dep / "gateway.yaml").write_text(json.dumps(gw))
+        r = _run(home, dep)
+        _check("exit 1 when the pin is missing", r.returncode == 1, r.stdout[-400:])
+        _check("names FLEET_SESSION_REPO in the remediation",
+               "FLEET_SESSION_REPO" in r.stdout, r.stdout[-400:])
+        # Same host, pin added → must pass the new layer.
+        gw["backends"][0]["env"]["FLEET_SESSION_REPO"] = str(dep)
+        (dep / "gateway.yaml").write_text(json.dumps(gw))
+        r2 = _run(home, dep)
+        _check("exit 0 once the pin is present", r2.returncode == 0, r2.stdout[-400:])
+        _check("reports the pin layer PASS",
+               "FLEET_SESSION_REPO" in r2.stdout and "PASS" in r2.stdout,
+               r2.stdout[-400:])
+
+
+def test_a_gateway_without_pi_backend_is_na() -> None:
+    """G5. A gateway config with no command-kind pi backend is not this
+    audit's business: the layer reports NA and must not fail the host."""
+    print("G5. gateway config with no pi backend is NA, never FAIL")
+    with tempfile.TemporaryDirectory() as td:
+        home = Path(td)
+        dep = _host(home)
+        gw = {"backends": [{"name": "hermes", "kind": "bus",
+                            "command": ["/usr/bin/true"]}],
+              "bots": [], "routing": {"default": "hermes", "overrides": {}}}
+        (dep / "gateway.yaml").write_text(json.dumps(gw))
+        r = _run(home, dep)
+        _check("exit 0", r.returncode == 0, r.stdout[-300:])
+        _check("reports NA for the pin layer",
+               "no command-kind pi backend" in r.stdout, r.stdout[-400:])
+
+
 def test_the_installer_leaves_a_foreign_entry_alone() -> None:
     """H. The doc's claim, as a re-runnable TEST rather than a pasted transcript.
 
@@ -309,6 +365,8 @@ if __name__ == "__main__":
     test_a_foreign_server_is_reported_not_judged()
     test_a_broken_foreign_entry_still_fails()
     test_a_launcher_command_is_not_a_broken_script()
+    test_a_gateway_pi_backend_without_repo_pin_fails()
+    test_a_gateway_without_pi_backend_is_na()
     test_the_installer_leaves_a_foreign_entry_alone()
     test_the_installer_renames_a_stale_foreign_tool()
     assert not _F, f"{len(_F)} check(s) failed: {', '.join(_F)}"

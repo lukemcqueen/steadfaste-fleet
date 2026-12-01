@@ -199,6 +199,79 @@ else
   fi
 fi
 
+# ── Layer 1.5: gateway-served pi pins the governed repo ──────────────────
+# A gateway-spawned pi runs with the daemon's cwd (a deploy dir outside any
+# git repo), so WITHOUT `FLEET_SESSION_REPO` in the backend env the
+# fleet-governance write-gate fails CLOSED on every write-class tool call
+# ("Pi is not in a git repo and FLEET_SESSION_REPO is unset") and the agent
+# reads as broken/dumb (measured on the Titus pi bot, 2026-12-01, cycle
+# #10587). The gateway config is host-local (~/.steadfaste-fleet/gateway.yaml)
+# and NOT covered by any earlier layer, so a host can pass every server/skill
+# check and still serve a bot that cannot write. This layer fails such a host.
+GATEWAY_YAML="$DEPLOY/gateway.yaml"
+if [[ ! -f "$GATEWAY_YAML" ]]; then
+  _line 1 NA "no fleet-gateway config ($GATEWAY_YAML) — nothing to pin (gateway-served pi absent)"
+else
+  _GATEWAY_TMP="$(mktemp "${TMPDIR:-/tmp}/cortex-audit-gateway.XXXXXX" 2>/dev/null)"
+  GATEWAY_YAML="$GATEWAY_YAML" python3 - <<'PY' >"$_GATEWAY_TMP"
+import json, os
+from pathlib import Path
+raw = Path(os.environ["GATEWAY_YAML"]).read_text()
+try:
+    doc = json.loads(raw)
+except ValueError as e:
+    print("invalid")
+    raise SystemExit
+backends = doc.get("backends") or []
+pi_backends = []
+for b in backends:
+    if not isinstance(b, dict):
+        continue
+    if b.get("kind") != "command":
+        continue
+    cmd = b.get("command") or []
+    first = str(cmd[0]) if isinstance(cmd, list) and cmd else str(cmd)
+    base = Path(first).name if first else ""
+    if base == "pi" or "/.pi/agent/bin/pi" in first:
+        pi_backends.append(b)
+if not pi_backends:
+    print("nopi")
+    raise SystemExit
+bad = []
+for b in pi_backends:
+    env = b.get("env") or {}
+    pin = str(env.get("FLEET_SESSION_REPO") or "").strip()
+    if not pin:
+        bad.append(str(b.get("name") or "pi"))
+print("ok" if not bad else "missing:" + ",".join(bad))
+PY
+  _g_rc=$?
+  gateway_verdict="$(cat "$_GATEWAY_TMP" 2>/dev/null)"
+  _g_read_ok=$?
+  rm -f "$_GATEWAY_TMP"
+  if [[ $_g_rc -ne 0 || $_g_read_ok -ne 0 || -z "$gateway_verdict" ]]; then
+    _failed 1 "the gateway env check could not run (parser rc=$_g_rc read=$_g_read_ok) — NO verdict is not a pass"
+  else
+    case "$gateway_verdict" in
+      ok)
+        _line 1 PASS "gateway pi backend pins FLEET_SESSION_REPO (write-gate can resolve a repo)"
+        ;;
+      nopi)
+        _line 1 NA "gateway config present but no command-kind pi backend — nothing for this audit to pin"
+        ;;
+      invalid)
+        _failed 1 "$GATEWAY_YAML is not valid JSON — the gateway cannot parse its own config"
+        ;;
+      missing:*)
+        _failed 1 "gateway pi backend(s) ${gateway_verdict#missing:} have NO FLEET_SESSION_REPO in env — every write fails closed ('Pi is not in a git repo and FLEET_SESSION_REPO is unset'). Fix: add FLEET_SESSION_REPO=<abs path to the governed checkout> to the backend env block (see ops/scripts/gateway-pi.example.yaml)"
+        ;;
+      *)
+        _failed 1 "the gateway env check returned an unknown verdict ($gateway_verdict)"
+        ;;
+    esac
+  fi
+fi
+
 # ── Layer 2: curated always-skills ──
 if [[ ! -f "$SETTINGS" ]]; then
   _failed 2 "$SETTINGS missing — run install-pi-integration.sh"
