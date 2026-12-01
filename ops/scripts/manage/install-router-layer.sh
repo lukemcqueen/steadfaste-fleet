@@ -105,6 +105,13 @@ else
   # and parse the JSON for the two fields that prove the model is usable: key
   # present and endpoint reachable. A doctor error, non-JSON output, a missing
   # key, or an unreachable endpoint are all hard failures — no routing.
+  # The key usually lives in $HERMES_HOME/.env and Jev resolves it from the
+  # PROCESS ENVIRONMENT first (jevkit/keystore.py), so a bare shell — or this
+  # installer's own subprocess — reports "present: false, provider: absent"
+  # for an env-only key the gateway has been deciding with all day. Source the
+  # Hermes env immediately before the doctor so it sees the real state; never
+  # echo the key (doctor reports presence/length only). (gisu 2026-12-01)
+  set -a; source "$HERMES_HOME/.env" 2>/dev/null || true; set +a
   DOCTOR_RC=0
   DOCTOR_JSON="$("$JEV_BIN" doctor 2>&1)" || DOCTOR_RC=$?
   if [ "$DOCTOR_RC" -ne 0 ]; then

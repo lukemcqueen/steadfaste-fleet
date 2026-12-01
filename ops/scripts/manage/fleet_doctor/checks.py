@@ -3474,23 +3474,47 @@ def nginx_probe_allowlist_verdict(zone_defs_path):
       "(restart, NOT reload — a limit-zone KEY change is refused by reload)")
 
 
+def _nginx_path_resolves(p):
+    """True when the path RESOLVES; EACCES counts as present, not missing.
+
+    gisu 2026-12-01 (cisnet03): the probe used to be ``Path(p).exists()``,
+    which swallows PermissionError into False (pathlib catches OSError
+    internally), so a cert under a 0700 root-owned dir (e.g.
+    /etc/letsencrypt/live/<site>/fullchain.pem) read as MISSING for a
+    non-root agent — the doctor FAILed valid certs while `certbot
+    certificates` and `sudo -n nginx -t` both passed. stat() raises
+    PermissionError for EACCES and FileNotFoundError for a genuine absence,
+    so the two are told apart: unreadable-but-present must not read as
+    missing.
+    """
+    try:
+        Path(p).stat()
+        return True
+    except PermissionError:
+        return True      # exists, but this user cannot read it — present
+    except OSError:      # FileNotFoundError / NotADirectoryError — absent
+        return False
+
+
+def _nginx_path_info(p):
+    """One-word status for the PASS detail; EACCES gets its own label."""
+    try:
+        Path(p).stat()
+        return "exists"
+    except PermissionError:
+        return "exists (root-owned, not readable by this user)"
+    except OSError:
+        return "missing"
+
+
 def check_nginx(res):
   """7. Nginx config: file exists, htpasswd, agent-card, SSL certs, syntax."""
 
   def _path_ok(p):
-    try:
-      return Path(p).exists()
-    except PermissionError:
-      return True
+    return _nginx_path_resolves(p)
 
   def _path_info(p):
-    try:
-      p_obj = Path(p)
-      if p_obj.exists():
-        return "exists"
-      return "missing"
-    except PermissionError:
-      return "exists (root-owned, not readable by this user)"
+    return _nginx_path_info(p)
 
   nginx_brew_dir = None
   config_dir = None

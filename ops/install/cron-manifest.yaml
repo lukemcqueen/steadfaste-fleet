@@ -814,6 +814,23 @@ crons:
   no_agent: true
   model: ''
   provider: ''
+- name: local-reboot-stack-watchdog
+  # Host-local (cisnet03): watch for a reboot left the service stack down, and
+  # alert the operator. Opt-in so the declaration only applies where the
+  # script is deployed (marker = deployed path) — never installed fleet-wide
+  # (gisu 2026-12-01: was an UNDECLARED TIMER — fleet-bridge timer runs every
+  # 30 min, script present on the host, declared in neither file).
+  scope: opt-in
+  opt_in_marker: scripts/local-reboot-stack-watchdog.sh
+  schedule: '*/30 * * * *'
+  script: local-reboot-stack-watchdog.sh
+  prompt: ''
+  skill: ''
+  deliver: telegram:1270130526
+  workdir: ''
+  no_agent: true
+  model: ''
+  provider: ''
 - name: orch-autonomy-digest
   scope: orchestrator
   schedule: 30 7 * * *

@@ -435,9 +435,13 @@ def repair_cron(cron: dict, dry_run: bool = False) -> tuple[str, str]:
         _pin_model(name, desired["model"], desired["provider"])
         return ("updated", f"{name}: {', '.join(diffs)}")
     else:
-        # Create
-        create_args = [hermes, "cron", "create", "--name", name, "--schedule", desired["schedule"]]
+        # Create. hermes CLI v0.23.2: `cron create` takes the schedule as the
+        # POSITIONAL argument (the --schedule flag was removed from create;
+        # `cron edit` keeps --schedule). Schedules like "0 9 * * *" reach
+        # subprocess as ONE argv element, so no shell globbing. (gisu 2026-12-01)
+        create_args = [hermes, "cron", "create", "--name", name]
         create_args += _field_args()
+        create_args += [desired["schedule"]]
         if dry_run:
             return ("would-create", name)
         try:
