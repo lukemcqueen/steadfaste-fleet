@@ -87,7 +87,8 @@ bash ~/steadfaste-fleet/ops/scripts/opencode-fleet || { echo "opencode-fleet exi
 1. opencode mcp list shows fleet-context, loop-governance and review — all ✓ connected.
 2. In an OpenCode session call mem_context — the peer card comes back (verified 2026-12-01).
 3. In an OpenCode session call session_identity — resolved source is per-repo, shared (measured 2026-12-01; adapter owed for unique ids).
-4. bash ops/scripts/install/install-opencode-mcp.sh --check exits 0 on a wired host and 1 on an unwired one (verified 2026-12-01).
+4. bash ~/steadfaste-fleet/ops/scripts/opencode-fleet run "Reply with exactly: OK" prints OK and exits 0 (verified 2026-12-01 with a clean env; evidence docs/evidence/opencode-auth-model-2026-12-01.txt).
+5. bash ops/scripts/install/install-opencode-mcp.sh --check exits 0 on a wired host and 1 on an unwired one (verified 2026-12-01).
 
 ## Session identity
 
