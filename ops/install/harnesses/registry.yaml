@@ -473,27 +473,68 @@ harnesses:
 
   - name: opencode
     layer: mcp
-    status: planned
+    status: documented
     presence:
       - ~/.config/opencode/opencode.json
       - cmd:opencode
-    surface: '~/.config/opencode/opencode.json "mcp": {"servers": {…}}'
+    surface: '~/.config/opencode/opencode.json top-level "mcp": {"<name>": {"type": "local", "command": [ … ], "enabled": true}} — MEASURED on opencode 1.15.10; the V2 mcp.servers wrapper is REJECTED by 1.15.10 (schema error), so re-measure after a version bump'
     why: |
-      OpenCode is MCP-native with its own config shape: MCP servers live under
-      the top-level `mcp.servers` key of ~/.config/opencode/opencode.json (or a
-      project opencode.json). Declared from OpenCode's own config docs (read
-      2026-11-23). Local servers take a `command` ARRAY (not a string), so this
-      entry cannot be a copy of the Claude/Codex one — the shape is the
-      harness's own.
+      OpenCode is MCP-native with its own config shape. MEASURED on a live host
+      (opencode 1.15.10, 2026-12-01): MCP servers live DIRECTLY under the
+      top-level `mcp` key — `"mcp": { "<name>": { "type": "local",
+      "command": [<fleet venv python>, <mcp_server>], "enabled": true,
+      "environment": {…} } }` — with `enabled` REQUIRED, a `command` ARRAY
+      (never a string) and an optional per-server `environment` (AGENT_NAME).
+      The newer `mcp.servers` wrapper (opencode.ai docs, read 2026-11-23) is
+      rejected by 1.15.10 with a schema error, so this entry records the
+      MEASURED shape, not the docs one.
+
+      Session identity MEASURED (2026-12-01, env-clean probe of the MCP child):
+      opencode exports only OPENCODE_PID / OPENCODE_PROCESS_ROLE /
+      OPENCODE_RUN_ID to stdio MCP children — NO OPENCODE_SESSION_ID — so the
+      resolver answers per-repo, shared (fail-closed; a session cannot claim the
+      shared id). Unique sessions need the Pi-shaped adapter (a plugin/lifecycle
+      hook setting FLEET_SESSION_KEY from the harness's own session id).
+      OPENCODE_RUN_ID is deliberately NOT a resolver source: it is per-process,
+      not per-chat, so the TUI would share one id across chats — recreating the
+      shared-lock bug.
     install: |
-      Add to ~/.config/opencode/opencode.json:
-        { "mcp": { "servers": { "fleet-context": {
-            "type": "local",
-            "command": ["<fleet venv python>", "<mcp_server>"] } } } }
+      # USER SCOPE — one registration for the whole host (recommended):
+      bash ~/steadfaste-fleet/ops/scripts/install/install-opencode-mcp.sh
+      # writes the measured mcp.<name> entries (surface + loop-governance + review),
+      # idempotent, backs up the config first, --check reports wired/unwired.
+    capabilities:
+      context:
+        adapter: mcp
+        register: ops/scripts/install/install-opencode-mcp.sh
+        from: fleet-context-mcp.py
+        requires: "opencode 1.15.10 (measured shape mcp.<name>; V2 mcp.servers on newer releases — re-measure before trusting)"
+        why: |
+          Same shared server as pi/claude/codex — registration is a config entry
+          in ~/.config/opencode/opencode.json, projected by the shared installer.
+          The MCP client spawns local servers with a `command` array and a
+          per-server `environment` (AGENT_NAME), both measured live.
+        verify:
+          - 'opencode mcp list shows fleet-context ✓ connected.'
+          - 'In an OpenCode session call mem_context — the peer card must come back (verified 2026-12-01: mem_profile returned the KOSCAP-owner card).'
+      governance:
+        adapter: mcp
+        register: ops/scripts/install/install-opencode-mcp.sh
+        from: loop-gov-mcp.py
+        requires: "opencode 1.15.10 (MCP client)"
+        why: |
+          install-opencode-mcp.sh registers the loop-governance and review servers
+          (the SAME shared loop-gov-mcp.py pi uses) with --role args, so an
+          opencode session runs the full governance ritual. Commit-time hooks
+          govern regardless (core.hooksPath is global).
+        verify:
+          - 'opencode mcp list shows loop-governance and review ✓ connected.'
+          - 'In an OpenCode session call session_identity — it answers; today per-repo, shared (measured 2026-12-01), the adapter is the owed fix for unique ids.'
     verify:
-      - 'The fleet-context server appears in OpenCode''s MCP view and its tools are callable.'
-      - 'In an OpenCode session call mem_context — the peer card must come back.'
-      - 'Session identity is UNVERIFIED for OpenCode — resolve it before promoting this entry.'
+      - 'opencode mcp list shows fleet-context, loop-governance and review — all ✓ connected.'
+      - 'In an OpenCode session call mem_context — the peer card comes back (verified 2026-12-01).'
+      - 'In an OpenCode session call session_identity — resolved source is per-repo, shared (measured 2026-12-01; adapter owed for unique ids).'
+      - 'bash ops/scripts/install/install-opencode-mcp.sh --check exits 0 on a wired host and 1 on an unwired one (verified 2026-12-01).'
 
   - name: docker-agent
     layer: mcp
@@ -637,8 +678,12 @@ governance_gate_gaps:
     layer: none
     status: unverified
     reason: >-
-      Same shape as copilot: no adapter exists, and the harness is not installed
-      here, so its interception API is unverified by execution. Declared.
+      No interactive write gate is wired for this harness (the fleet's only
+      `governance-gate` adapter is pi's). opencode 1.15.10 IS now installed here
+      (2026-12-01); its plugin API (opencode plugin / event hooks) is a
+      plausible-but-UNVERIFIED interception route, so no gate is claimed from a
+      doc — probe it by execution before wiring (agent-interop.md rule 7). The
+      commit-time hooks still govern opencode commits (core.hooksPath is global).
   - name: docker-agent
     layer: none
     status: unverified

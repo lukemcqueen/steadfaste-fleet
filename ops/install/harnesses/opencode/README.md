@@ -2,33 +2,47 @@
 
 # opencode — fleet context integration
 
-**Layer:** `mcp`  ·  **Status:** `planned`  ·  **Surface:** `~/.config/opencode/opencode.json "mcp": {"servers": {…}}`
+**Layer:** `mcp`  ·  **Status:** `documented`  ·  **Surface:** `~/.config/opencode/opencode.json top-level "mcp": {"<name>": {"type": "local", "command": [ … ], "enabled": true}} — MEASURED on opencode 1.15.10; the V2 mcp.servers wrapper is REJECTED by 1.15.10 (schema error), so re-measure after a version bump`
 
 This harness reads MCP servers from its own configuration, so its TOOL surface needs **no shim** — registration is a config entry. (MCP has no lifecycle, so a harness may still ship a small trigger artifact; see *Shipped artifact*.)
 
 ## Why this layer
 
-OpenCode is MCP-native with its own config shape: MCP servers live under
-the top-level `mcp.servers` key of ~/.config/opencode/opencode.json (or a
-project opencode.json). Declared from OpenCode's own config docs (read
-2026-11-23). Local servers take a `command` ARRAY (not a string), so this
-entry cannot be a copy of the Claude/Codex one — the shape is the
-harness's own.
+OpenCode is MCP-native with its own config shape. MEASURED on a live host
+(opencode 1.15.10, 2026-12-01): MCP servers live DIRECTLY under the
+top-level `mcp` key — `"mcp": { "<name>": { "type": "local",
+"command": [<fleet venv python>, <mcp_server>], "enabled": true,
+"environment": {…} } }` — with `enabled` REQUIRED, a `command` ARRAY
+(never a string) and an optional per-server `environment` (AGENT_NAME).
+The newer `mcp.servers` wrapper (opencode.ai docs, read 2026-11-23) is
+rejected by 1.15.10 with a schema error, so this entry records the
+MEASURED shape, not the docs one.
+
+Session identity MEASURED (2026-12-01, env-clean probe of the MCP child):
+opencode exports only OPENCODE_PID / OPENCODE_PROCESS_ROLE /
+OPENCODE_RUN_ID to stdio MCP children — NO OPENCODE_SESSION_ID — so the
+resolver answers per-repo, shared (fail-closed; a session cannot claim the
+shared id). Unique sessions need the Pi-shaped adapter (a plugin/lifecycle
+hook setting FLEET_SESSION_KEY from the harness's own session id).
+OPENCODE_RUN_ID is deliberately NOT a resolver source: it is per-process,
+not per-chat, so the TUI would share one id across chats — recreating the
+shared-lock bug.
 
 ## Install
 
 ```bash
-Add to ~/.config/opencode/opencode.json:
-  { "mcp": { "servers": { "fleet-context": {
-      "type": "local",
-      "command": ["<fleet venv python>", "<mcp_server>"] } } } }
+# USER SCOPE — one registration for the whole host (recommended):
+bash ~/steadfaste-fleet/ops/scripts/install/install-opencode-mcp.sh
+# writes the measured mcp.<name> entries (surface + loop-governance + review),
+# idempotent, backs up the config first, --check reports wired/unwired.
 ```
 
 ## Verify (do not report a wiring you have not exercised)
 
-1. The fleet-context server appears in OpenCode's MCP view and its tools are callable.
-2. In an OpenCode session call mem_context — the peer card must come back.
-3. Session identity is UNVERIFIED for OpenCode — resolve it before promoting this entry.
+1. opencode mcp list shows fleet-context, loop-governance and review — all ✓ connected.
+2. In an OpenCode session call mem_context — the peer card comes back (verified 2026-12-01).
+3. In an OpenCode session call session_identity — resolved source is per-repo, shared (measured 2026-12-01; adapter owed for unique ids).
+4. bash ops/scripts/install/install-opencode-mcp.sh --check exits 0 on a wired host and 1 on an unwired one (verified 2026-12-01).
 
 ## Session identity
 

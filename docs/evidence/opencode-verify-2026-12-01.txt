@@ -1,0 +1,30 @@
+opencode live verification — 2026-12-01 (cycle 10649, opencode-fleet-wiring)
+
+1. Binary + MCP surface (measured on the host):
+   opencode --version -> 1.15.10
+   opencode mcp list (after wiring ~/.config/opencode/opencode.json) ->
+     fleet-context      ✓ connected  (venv python3 scripts/fleet-context-mcp.py)
+     loop-governance    ✓ connected  (venv python3 tools/loop-governance/loop-gov-mcp.py --role loop-governance)
+     review             ✓ connected  (venv python3 tools/loop-governance/loop-gov-mcp.py --role review)
+
+2. Installer (implemented this cycle; idempotent add + both check directions):
+   bash ops/scripts/install/install-opencode-mcp.sh --check   -> STATUS: wired, exit 0
+   bash ops/scripts/install/install-opencode-mcp.sh           -> "all surface servers already wired — nothing changed"
+   OPENCODE_CONFIG=/tmp/octest/empty.json ... --check         -> STATUS: unwired, exit 1 (negative path)
+   OPENCODE_CONFIG=/tmp/octest/empty.json ...                 -> "registered: fleet-context, loop-governance, review" (blank-config path)
+
+3. Dogfood — a real headless opencode session calling the fleet MCP tools
+   (model openrouter/qwen/qwen3-coder-30b-a3b-instruct, key from .env):
+   opencode run "... Call the MCP tool mem_profile with peer='user' ..." ->
+     fleet-context_mem_profile {"peer":"user"} returned the user card:
+     "KOSCAP owner (soc 336), SUPER_ADMIN_ID=10. Enterprise-first: thorough>fast.
+      CISAC/CN2 expert. ..."  (peer card came back — the memory/session surface works)
+
+4. Session identity: see opencode-session-identity-2026-12-01.txt (per-repo,
+   shared; no OPENCODE_SESSION_ID reaches the MCP child).
+
+5. Provider: the built-in OpenRouter provider works from the OPENROUTER_API_KEY
+   env var alone (opencode models openrouter listed the fleet baseline
+   openrouter/qwen/qwen3-coder-30b-a3b-instruct); the live config sets
+   "model": "openrouter/qwen/qwen3-coder-30b-a3b-instruct" and preserves the
+   pre-existing local llama.cpp/Ollama providers and permission rules.
