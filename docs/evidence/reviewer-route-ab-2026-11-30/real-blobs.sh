@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Real-material follow-up for the close-gate reviewer routing A/B (2026-11-30).
-# The two-material screen showed all candidates at baseline recall (3/3) and the
-# haiku-5.5 head REFUSING the clean control (disqualified). Per the A/B discipline
+# The two-material screen did NOT discriminate the clean control (no model
+# returned a CLEAN verdict there; haiku-5.5 was set aside for returning no verdict
+# word at all). Per the A/B discipline
 # ("a two-material eval is a SCREEN - re-run on 5-10 real past reviews if the
 # shortlist is close"), this re-runs the routed pick (openai/gpt-6-luna) and the
 # baseline (deepseek/deepseek-v4-pro) on the ACTUAL blobs reviewed CLEAN/FINDINGS

@@ -101,3 +101,40 @@ def test_review_tool_errors_on_empty_plan(server):
     result = asyncio.run(server.call_tool(None, _Params("review", {"plan_text": "  "})))
     assert result.is_error is True
     assert "plan_text is required" in result.content[0].text
+
+# ── fleet_lib discovery: the four supported layouts (ADV-15324-1) ──────────────
+# The import of fleet_lib.models is load-bearing: if the discovered dir is wrong
+# the server falls back to a bare env var and finally SystemExit. These tests pin
+# the four-candidate contract so the discovery is not an unverified claim.
+
+def test_fleet_lib_candidates_cover_both_layouts(server):
+    dirs = server._fleet_lib_candidates("/repo/mcp-servers", "/repo")
+    assert dirs == (
+        "/repo/mcp-servers/fleet_lib",   # beside the server
+        "/repo/fleet_lib",               # co-located at the root
+        "/repo/ops/scripts/fleet_lib",   # checkout layout
+        "/repo/scripts/fleet_lib",       # post-deploy (flattened) layout
+    )
+
+
+@pytest.mark.parametrize("present", [0, 1, 2, 3])
+def test_first_existing_picks_each_layout(server, present):
+    dirs = server._fleet_lib_candidates("/repo/mcp-servers", "/repo")
+    assert server._first_existing(dirs, lambda p: p == dirs[present]) == dirs[present]
+
+
+def test_first_existing_prefers_the_earliest_present_candidate(server):
+    dirs = server._fleet_lib_candidates("/repo/mcp-servers", "/repo")
+    assert server._first_existing(dirs, lambda p: True) == dirs[0]
+
+
+def test_first_existing_is_none_when_no_layout_is_present(server):
+    dirs = server._fleet_lib_candidates("/repo/mcp-servers", "/repo")
+    assert server._first_existing(dirs, lambda p: False) is None
+
+
+def test_this_checkout_uses_the_ops_scripts_layout(server):
+    """The live tree resolves via the third candidate, and the import succeeded."""
+    dirs = server._FLEET_LIB_DIRS
+    assert server._first_existing(dirs) == dirs[2]
+    assert server.DEFAULT_MODEL.strip()

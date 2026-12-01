@@ -69,22 +69,40 @@ MODELS_URL = "https://openrouter.ai/api/v1/models"
 # DRY (2026-11-13, cycle 8265): the default resolves through fleet_lib.models
 # (the single source) so changing the reviewer is a one-line edit there, and
 # a host env ADVERSARIAL_REVIEWER_MODEL is honored.
+def _fleet_lib_candidates(script_dir: str, root: str) -> tuple:
+    """The four supported `fleet_lib` locations, in priority order: beside the
+    server, at the deploy/checkout root, then the two source layouts.
+
+    Layout contract (why these four): the server lives in ``mcp-servers/`` while
+    ``fleet_lib`` lives under ``ops/scripts/`` in a checkout and is flattened to
+    ``scripts/`` by a deploy (see ops/install). The first two entries cover a
+    packaging that co-locates them; the last two cover the two known trees.
+    Discovered from the server's own location, never from caller cwd/PYTHONPATH.
+    """
+    return (
+        os.path.join(script_dir, "fleet_lib"),
+        os.path.join(root, "fleet_lib"),
+        os.path.join(root, "ops", "scripts", "fleet_lib"),
+        os.path.join(root, "scripts", "fleet_lib"),
+    )
+
+
+def _first_existing(paths, isdir=os.path.isdir):
+    """First existing path, or None. Pure given ``isdir`` so a test can exercise
+    every layout without a real directory tree."""
+    for path in paths:
+        if isdir(path):
+            return path
+    return None
+
+
 try:
     _SCRIPT_DIR_ = os.path.dirname(os.path.abspath(__file__))
     _REPO_OR_DEPLOY_ROOT = os.path.dirname(_SCRIPT_DIR_)
-    # The server lives in mcp-servers/ while fleet_lib lives in ops/scripts/
-    # in a checkout and scripts/ after deploy. Discover both supported layouts
-    # from the server's location; do not depend on caller cwd or PYTHONPATH.
-    _FLEET_LIB_DIRS = (
-        os.path.join(_SCRIPT_DIR_, "fleet_lib"),
-        os.path.join(_REPO_OR_DEPLOY_ROOT, "fleet_lib"),
-        os.path.join(_REPO_OR_DEPLOY_ROOT, "ops", "scripts", "fleet_lib"),
-        os.path.join(_REPO_OR_DEPLOY_ROOT, "scripts", "fleet_lib"),
-    )
-    for _lib_dir in _FLEET_LIB_DIRS:
-        if os.path.isdir(_lib_dir):
-            sys.path.insert(0, os.path.dirname(_lib_dir))
-            break
+    _FLEET_LIB_DIRS = _fleet_lib_candidates(_SCRIPT_DIR_, _REPO_OR_DEPLOY_ROOT)
+    _lib_dir = _first_existing(_FLEET_LIB_DIRS)
+    if _lib_dir:
+        sys.path.insert(0, os.path.dirname(_lib_dir))
     from fleet_lib.models import get_reviewer_model
     DEFAULT_MODEL = get_reviewer_model()
 except Exception:  # noqa: BLE001 — fail closed: no hardcoded model, resolve from env

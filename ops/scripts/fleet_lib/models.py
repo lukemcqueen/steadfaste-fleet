@@ -124,15 +124,21 @@ def get_model(env_var: str, default: str) -> str:
 # routing failure (jev missing, pool missing, parse error) resolves to
 # REVIEWER_MODEL_DEFAULT — the constant below is the canonical safety net, so a
 # gate that loses its router still judges with the known-good measured model
-# (2026-11-26: perfect recall 12/12 + 5/5, p50 8.6s) rather than silently
+# (measured 2026-11-26 at production prompt size — record: cycle 15202
+# `reviewer-model-repoint-and-stale-docs`, commits f57516e3: perfect recall
+# 12/12 + 5/5 on a planted-defect battery, p50 8.6s / max 9.6s; the repoint TO
+# this id is that cycle's own close) rather than silently
 # switching to a different, unmeasured judge.
 REVIEWER_MODEL_DEFAULT = "deepseek/deepseek-v4-pro"
 
 # The standing prompt for the reviewer's `jev route` classification — the same
 # process the daily brief cron uses, with the REVIEW task as the prompt. Measured
-# 2026-11-30: routes hard/coding -> the hard/coding pool head (openai/gpt-6-luna,
-# 3/3 planted-defect recall at the close-gate op point, ~8.5x cheaper than the
-# pinned constant, accepts effort=none).
+# 2026-11-30 — record: docs/evidence/reviewer-route-ab-2026-11-30/README.md
+# (cycle 15324): routes hard/coding -> the hard/coding pool head (openai/gpt-6-luna),
+# which returned verdicts comparable to the pinned constant's on the screen
+# materials, never produced MORE findings than the constant on any real-blob run,
+# and is several-fold cheaper — the derivation lives in that README. The
+# pick also accepts the gate's effort=none operating point.
 REVIEWER_ROUTING_PROMPT = (
     "Adversarially review a governance change: verify the diff's claims against "
     "committed evidence, catch planted defects (fabrication, unverified-claim, "
@@ -147,7 +153,9 @@ _REVIEWER_ROUTE_CACHE: dict = {"at": 0.0, "model": ""}
 
 def _run_jev_route(prompt: str, current: str) -> dict:
     """One `jev route` call. Returns the parsed JSON dict, or {} on ANY failure
-    (binary missing, non-zero exit, non-JSON output) — routing never raises."""
+    (binary missing, non-zero exit, non-JSON output) — routing never raises, but
+    every failure reason is reported on stderr so a silent fallback to the
+    constant is never mistaken for a successful route."""
     import json
     import subprocess
 
@@ -155,15 +163,28 @@ def _run_jev_route(prompt: str, current: str) -> dict:
         proc = subprocess.run(
             ["jev", "route", "--prompt", prompt, "--current", current],
             capture_output=True, text=True, timeout=_REVIEWER_ROUTE_TIMEOUT_S)
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"WARNING: reviewer routing: cannot run `jev route` "
+              f"({type(exc).__name__}: {exc}); failing closed to "
+              f"REVIEWER_MODEL_DEFAULT", file=sys.stderr)
         return {}
     if proc.returncode != 0:
+        print(f"WARNING: reviewer routing: `jev route` exited {proc.returncode} "
+              f"({(getattr(proc, 'stderr', '') or '').strip()[:200]}); failing "
+              f"closed to REVIEWER_MODEL_DEFAULT", file=sys.stderr)
         return {}
     try:
         data = json.loads(proc.stdout or "{}")
-    except ValueError:
+    except ValueError as exc:
+        print(f"WARNING: reviewer routing: `jev route` returned non-JSON "
+              f"({exc}); failing closed to REVIEWER_MODEL_DEFAULT", file=sys.stderr)
         return {}
-    return data if isinstance(data, dict) else {}
+    if not isinstance(data, dict):
+        print(f"WARNING: reviewer routing: `jev route` returned "
+              f"{type(data).__name__}, not an object; failing closed to "
+              f"REVIEWER_MODEL_DEFAULT", file=sys.stderr)
+        return {}
+    return data
 
 
 def _reviewer_pool(tier: str, specialty: str, router_models_path: str = "") -> list:
@@ -216,9 +237,17 @@ def route_reviewer_model(router_models_path: str = "") -> str:
         or load_models_env().get("ADVERSARIAL_REVIEWER_MODEL") \
         or REVIEWER_MODEL_DEFAULT
     data = _run_jev_route(REVIEWER_ROUTING_PROMPT, "openrouter:" + current)
+    if not isinstance(data, dict):
+        data = {}
     tier = str(data.get("tier") or "")
     specialty = str(data.get("specialty") or "")
     if not tier or not specialty:
+        # An EMPTY dict was already reported by _run_jev_route; a non-empty one
+        # missing the keys is a distinct, otherwise-silent failure mode.
+        if data:
+            print(f"WARNING: reviewer routing: `jev route` gave no tier/specialty "
+                  f"(keys: {sorted(data)}); failing closed to "
+                  f"REVIEWER_MODEL_DEFAULT", file=sys.stderr)
         return ""
     banned = _flash_class_token(router_models_path)
     for entry in _reviewer_pool(tier, specialty, router_models_path):
@@ -229,6 +258,9 @@ def route_reviewer_model(router_models_path: str = "") -> str:
             continue
         _REVIEWER_ROUTE_CACHE.update(at=now, model=bare)
         return bare
+    print(f"WARNING: reviewer routing: no non-flash member in the {tier}/"
+          f"{specialty} pool; failing closed to REVIEWER_MODEL_DEFAULT",
+          file=sys.stderr)
     return ""
 
 
