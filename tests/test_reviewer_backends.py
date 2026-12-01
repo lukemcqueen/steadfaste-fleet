@@ -311,6 +311,7 @@ def test_the_reviewer_is_the_canonical_model_on_every_path():
     """
     import unittest.mock as mock
     mcp = _load()
+    import fleet_lib.models as _flm
     saved = {k: os.environ.get(k) for k in (
         "ADVERSARIAL_REVIEW_BACKEND", "ADVERSARIAL_REVIEW_AGENT_NAME",
         "ADVERSARIAL_REVIEW_LIGHT_MODEL", "ADVERSARIAL_REVIEWER_MODEL")}
@@ -320,7 +321,8 @@ def test_the_reviewer_is_the_canonical_model_on_every_path():
         canonical = mcp.REVIEWER_MODEL_DEFAULT
         # a LITERAL on purpose: this guards the canonical id against accidental change,
         # so deriving it from REVIEWER_MODEL_DEFAULT would make the check tautological.
-        # Repointed 2026-11-26 off the retired xiaomi/mimo-v2.6-pro.
+        # Repointed 2026-11-26 off the retired xiaomi/mimo-v2.6-pro. Still the fail-closed
+        # safety net after the 2026-11-30 ROUTED default landed: routing failure -> this id.
         _check("the canonical reviewer model is deepseek/deepseek-v4-pro",
                canonical == "deepseek/deepseek-v4-pro", canonical)
 
@@ -335,13 +337,27 @@ def test_the_reviewer_is_the_canonical_model_on_every_path():
         _check("fleet_lib/models.py declares the canonical id this test guards",
                _decl == ['REVIEWER_MODEL_DEFAULT = "deepseek/deepseek-v4-pro"'], _decl)
 
-        # With nothing configured, every resolution path agrees.
-        _check("_reviewer_model() is the canonical model",
-               mcp._reviewer_model() == canonical, mcp._reviewer_model())
-        _check("the light tier resolves to the canonical model, not a cheaper one",
-               mcp._light_reviewer_model() == canonical, mcp._light_reviewer_model())
-        _check("the recorded label is the canonical model",
-               mcp._reviewer_label() == canonical, mcp._reviewer_label())
+        # "Nothing configured" is now two states, and BOTH must agree on one judge:
+        #   (a) routing available -> the ROUTED default on every path;
+        #   (b) routing unavailable (fail-closed) -> the canonical constant on every path.
+        # The host env file is neutralised so the result cannot depend on a per-host pin.
+        with mock.patch.object(_flm, "load_models_env", lambda: {}), \
+             mock.patch.object(_flm, "route_reviewer_model", lambda: ""):
+            _check("routing down: _reviewer_model() fails closed to the canonical model",
+                   mcp._reviewer_model() == canonical, mcp._reviewer_model())
+            _check("routing down: the light tier fails closed to the canonical model",
+                   mcp._light_reviewer_model() == canonical, mcp._light_reviewer_model())
+            _check("routing down: the recorded label is the canonical model",
+                   mcp._reviewer_label() == canonical, mcp._reviewer_label())
+
+        routed = "fleet/routed-reviewer-sentinel"
+        with mock.patch.object(_flm, "load_models_env", lambda: {}), \
+             mock.patch.object(_flm, "route_reviewer_model", lambda: routed):
+            _check("routing up: _reviewer_model() is the routed default",
+                   mcp._reviewer_model() == routed, mcp._reviewer_model())
+            _check("routing up: the light tier is the routed default",
+                   mcp._light_reviewer_model() == routed, mcp._light_reviewer_model())
+
         _check("no hardcoded cheaper light-model constant remains",
                not hasattr(mcp, "REVIEWER_LIGHT_MODEL_DEFAULT"),
                "a hardcoded default is a model nobody chose")
@@ -361,22 +377,24 @@ def test_the_reviewer_is_the_canonical_model_on_every_path():
             return '{"verdict":"CLEAN","findings":[]}'
 
         cx_light = {"lines": 60, "files": 2, "always_review": False}
-        with mock.patch.object(mcp, "_call_reviewer_llm", side_effect=fake_llm), \
-             mock.patch.object(mcp, "_call_reviewer_agent", side_effect=fake_agent):
-            mcp._call_reviewer("M", author="esther@x", cx=cx_light)
-        _check("a light change on an agent host reviews with the canonical model",
-               seen.get("model") == canonical and "agent" not in seen, str(seen))
-        _check("...and is RECORDED as the canonical model",
-               mcp._reviewer_label(cx=cx_light) == canonical,
-               mcp._reviewer_label(cx=cx_light))
+        with mock.patch.object(_flm, "load_models_env", lambda: {}), \
+             mock.patch.object(_flm, "route_reviewer_model", lambda: routed):
+            with mock.patch.object(mcp, "_call_reviewer_llm", side_effect=fake_llm), \
+                 mock.patch.object(mcp, "_call_reviewer_agent", side_effect=fake_agent):
+                mcp._call_reviewer("M", author="esther@x", cx=cx_light)
+            _check("a light change on an agent host reviews with the canonical model",
+                   seen.get("model") == routed and "agent" not in seen, str(seen))
+            _check("...and is RECORDED as the canonical model",
+                   mcp._reviewer_label(cx=cx_light) == routed,
+                   mcp._reviewer_label(cx=cx_light))
 
-        # An explicit choice still wins: different is allowed, not default.
-        os.environ["ADVERSARIAL_REVIEW_LIGHT_MODEL"] = "chosen/other-model"
-        _check("an explicitly chosen light model still wins",
-               mcp._light_reviewer_model() == "chosen/other-model",
-               mcp._light_reviewer_model())
-        _check("...and does not leak into the deep path",
-               mcp._reviewer_model() == canonical, mcp._reviewer_model())
+            # An explicit choice still wins: different is allowed, not default.
+            os.environ["ADVERSARIAL_REVIEW_LIGHT_MODEL"] = "chosen/other-model"
+            _check("an explicitly chosen light model still wins",
+                   mcp._light_reviewer_model() == "chosen/other-model",
+                   mcp._light_reviewer_model())
+            _check("...and does not leak into the deep path",
+                   mcp._reviewer_model() == routed, mcp._reviewer_model())
     finally:
         for k, v in saved.items():
             if v is None:

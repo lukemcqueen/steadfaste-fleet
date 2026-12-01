@@ -107,12 +107,17 @@ def test_the_light_tier_uses_the_canonical_reviewer_by_default_and_env_wins(monk
     """The light tier decides TRANSPORT and WAIT, not who judges (2026-10-18 operator
     directive: FLASH SHOULD NOT BE THE REVIEWER DEFAULT — a cheap judge is a weaker
     judge, and the light tier's class is ordinary code). The default is therefore the
-    canonical REVIEWER_MODEL_DEFAULT; only an explicit ADVERSARIAL_REVIEW_LIGHT_MODEL
-    makes a cheaper judge an auditable, operator-picked choice."""
+    canonical reviewer — resolved live (routed-or-constant, 2026-11-30) via
+    get_reviewer_default(), never a cheaper one; only an explicit
+    ADVERSARIAL_REVIEW_LIGHT_MODEL makes a cheaper judge an auditable, operator-picked
+    choice."""
     mod = _load()
     monkeypatch.setenv("ADVERSARIAL_REVIEW_LIGHT_MODEL", "")
-    assert mod._light_reviewer_model() == mod.REVIEWER_MODEL_DEFAULT, (
+    assert mod._light_reviewer_model() == mod.get_reviewer_default(), (
         "the light tier must default to the canonical reviewer, not a cheaper one"
+    )
+    assert "flash" not in mod._light_reviewer_model().lower(), (
+        "the routed canonical default must never be a flash-class model"
     )
     monkeypatch.setenv("ADVERSARIAL_REVIEW_LIGHT_MODEL", "someone/other-model")
     assert mod._light_reviewer_model() == "someone/other-model", "an operator's choice still wins"

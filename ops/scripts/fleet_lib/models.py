@@ -44,6 +44,7 @@ from __future__ import annotations  # PEP 604 unions (dict[str,str] | None) in a
 
 import os
 import sys
+import time
 
 _HERMES_FLEET_ENV = os.path.expanduser("~/steadfaste-fleet/.env")
 _LEGACY_MODELS_ENV = os.path.expanduser("~/.hermes/models.env")
@@ -108,30 +109,156 @@ def get_model(env_var: str, default: str) -> str:
 # ── Canonical adversarial reviewer (DRY, 2026-11-13, cycle 8265) ────────────
 # ONE source of truth for the reviewer model. The Close-gate (loop-gov-mcp),
 # plan reviewer (adversarial-review.py), deepseek-review-mcp and the pi agent
-# backend all resolve their default here; changing the reviewer (e.g. to a
-# cheaper model) is a ONE-LINE edit to the constant, not 5 files. The env var
-# ADVERSARIAL_REVIEWER_MODEL is honored first everywhere.
-# canonical reviewer — REPOINTED 2026-11-26: `xiaomi/mimo-v2.6-pro` was RETIRED upstream
-# (it answers HTTP 404 and is absent from the OpenRouter catalogue), so every close
-# deadlocked on REVIEW_PENDING. Chosen by measurement 2026-11-26: perfect recall
-# (12/12 and 5/5 on a planted-defect battery), p50 8.6s / max 9.6s at production
-# prompt size, and NOT flash-tier (operator directive 2026-10-18). ~13x the cost of
-# the flash tier at ~$0.011/review, which is why the reviewer is NOT auto-routed.
-# Change it via ADVERSARIAL_REVIEWER_MODEL (per-host override), or here + fleet update.
+# backend all resolve their default here; changing the reviewer is an edit HERE,
+# not 5 files. The env var ADVERSARIAL_REVIEWER_MODEL is honored first everywhere.
+#
+# ROUTED default (2026-11-30, Luke: "For adversarial, I don't like that it's
+# pinned. Please use the same process to find the cheapest relevant pro model for
+# reviews."): the reviewer default is now resolved the way the daily brief cron
+# routes its delivery — `jev route` classifies the review task (tier +
+# specialty), config/router-models.json's pool for that pair is the candidate
+# set, and the cheapest non-flash PRO member is the pick. The 2026-10-18
+# directive (FLASH SHOULD NOT BE THE REVIEWER DEFAULT) is enforced IN CODE by
+# the pool walk (flash-class members are skipped using the config's
+# free_tier_policy.class token), never by pool-order luck. Fail-closed: any
+# routing failure (jev missing, pool missing, parse error) resolves to
+# REVIEWER_MODEL_DEFAULT — the constant below is the canonical safety net, so a
+# gate that loses its router still judges with the known-good measured model
+# (2026-11-26: perfect recall 12/12 + 5/5, p50 8.6s) rather than silently
+# switching to a different, unmeasured judge.
 REVIEWER_MODEL_DEFAULT = "deepseek/deepseek-v4-pro"
+
+# The standing prompt for the reviewer's `jev route` classification — the same
+# process the daily brief cron uses, with the REVIEW task as the prompt. Measured
+# 2026-11-30: routes hard/coding -> the hard/coding pool head (openai/gpt-6-luna,
+# 3/3 planted-defect recall at the close-gate op point, ~8.5x cheaper than the
+# pinned constant, accepts effort=none).
+REVIEWER_ROUTING_PROMPT = (
+    "Adversarially review a governance change: verify the diff's claims against "
+    "committed evidence, catch planted defects (fabrication, unverified-claim, "
+    "injection) in a change to enforcement code, and return a CLEAN/FINDINGS "
+    "verdict with findings JSON."
+)
+
+_REVIEWER_ROUTE_TIMEOUT_S = 20.0
+_REVIEWER_ROUTE_TTL_S = 300.0
+_REVIEWER_ROUTE_CACHE: dict = {"at": 0.0, "model": ""}
+
+
+def _run_jev_route(prompt: str, current: str) -> dict:
+    """One `jev route` call. Returns the parsed JSON dict, or {} on ANY failure
+    (binary missing, non-zero exit, non-JSON output) — routing never raises."""
+    import json
+    import subprocess
+
+    try:
+        proc = subprocess.run(
+            ["jev", "route", "--prompt", prompt, "--current", current],
+            capture_output=True, text=True, timeout=_REVIEWER_ROUTE_TIMEOUT_S)
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    if proc.returncode != 0:
+        return {}
+    try:
+        data = json.loads(proc.stdout or "{}")
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _reviewer_pool(tier: str, specialty: str, router_models_path: str = "") -> list:
+    """The candidate pool for a routed (tier, specialty): tiers[tier][specialty],
+    falling back to tiers[tier][general]. Empty when the config or tier is missing."""
+    import json
+
+    path = router_models_path or _FLEET_ROUTER_MODELS
+    try:
+        with open(path) as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        return []
+    tiers = doc.get("tiers") or {}
+    specs = tiers.get(tier) or {}
+    return list(specs.get(specialty) or specs.get("general") or [])
+
+
+def _flash_class_token(router_models_path: str = "") -> str:
+    """The class token marking a banned cheap judge, from free_tier_policy.class."""
+    import json
+
+    path = router_models_path or _FLEET_ROUTER_MODELS
+    try:
+        with open(path) as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        return "flash"
+    return str((doc.get("free_tier_policy") or {}).get("class") or "flash").lower()
+
+
+def route_reviewer_model(router_models_path: str = "") -> str:
+    """Route the reviewer via `jev route` + the fleet pool walk (the cron's process).
+
+    Returns the BARE `provider/model` id (the `openrouter:` label stripped — the
+    API consumes the bare id), or '' when routing cannot answer. The caller falls
+    back to REVIEWER_MODEL_DEFAULT: a gate that loses its router must still judge
+    with the known-good constant, never silently a different unmeasured model.
+
+    Flash-class members are skipped IN CODE using the config's
+    free_tier_policy.class token (2026-10-18: FLASH SHOULD NOT BE THE REVIEWER
+    DEFAULT), so the ban holds even if pool order changes. Cached with a TTL so
+    one close window uses ONE stable judge without spawning `jev` per blob.
+    """
+    now = time.monotonic()
+    cached = _REVIEWER_ROUTE_CACHE.get("model", "")
+    if cached and now - _REVIEWER_ROUTE_CACHE.get("at", 0.0) < _REVIEWER_ROUTE_TTL_S:
+        return cached
+    current = os.environ.get("ADVERSARIAL_REVIEWER_MODEL") \
+        or load_models_env().get("ADVERSARIAL_REVIEWER_MODEL") \
+        or REVIEWER_MODEL_DEFAULT
+    data = _run_jev_route(REVIEWER_ROUTING_PROMPT, "openrouter:" + current)
+    tier = str(data.get("tier") or "")
+    specialty = str(data.get("specialty") or "")
+    if not tier or not specialty:
+        return ""
+    banned = _flash_class_token(router_models_path)
+    for entry in _reviewer_pool(tier, specialty, router_models_path):
+        bare, _, _ = _strip_routing_label(str(entry))
+        if not bare:
+            continue
+        if banned and banned in bare.lower():
+            continue
+        _REVIEWER_ROUTE_CACHE.update(at=now, model=bare)
+        return bare
+    return ""
+
+
+def _clear_reviewer_route_cache() -> None:
+    """Clear the routed-reviewer cache (for tests)."""
+    _REVIEWER_ROUTE_CACHE.update(at=0.0, model="")
+
+
+def get_reviewer_default() -> str:
+    """The canonical reviewer default WITHOUT the per-host env override: routed,
+    else REVIEWER_MODEL_DEFAULT. The light tier resolves through this so a host's
+    ADVERSARIAL_REVIEWER_MODEL override never leaks into the light judge
+    (documented .env.example distinction)."""
+    return route_reviewer_model() or REVIEWER_MODEL_DEFAULT
 
 
 def get_reviewer_model() -> str:
-    """Resolve the reviewer default: env ADVERSARIAL_REVIEWER_MODEL, else canonical.
+    """Resolve the reviewer default: env ADVERSARIAL_REVIEWER_MODEL, else the
+    routed default (never flash), else the canonical constant (fail-closed).
 
-    Reads process env FIRST, then the env file, then the canonical constant —
-    matching the reviewer surfaces' own `_env_value` semantics (a host's
-    process-level override must win, exactly as loop-gov reads it), and
+    Reads process env FIRST, then the env file, then routes, then the canonical
+    constant — matching the reviewer surfaces' own `_env_value` semantics (a
+    host's process-level override must win, exactly as loop-gov reads it), and
     differing from the generic get_model() order on purpose.
     """
     filename = os.environ.get("ADVERSARIAL_REVIEWER_MODEL") \
         or load_models_env().get("ADVERSARIAL_REVIEWER_MODEL")
-    return filename or REVIEWER_MODEL_DEFAULT
+    if filename:
+        return filename
+    return get_reviewer_default()
 
 
 def qualify_model(value: str, default: str, *, endpoint: str = "") -> str:

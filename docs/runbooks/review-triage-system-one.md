@@ -131,10 +131,19 @@ review prompt and must return text containing the findings JSON. Every backend
 stays fail-closed: raising refuses the close, and **never** passes it, so a
 misconfigured or unreachable reviewer can only make closing harder.
 
-**All agents configure the reviewer the SAME way (2026-10-07):**
-`ADVERSARIAL_REVIEW_BACKEND=llm` with
-`ADVERSARIAL_REVIEWER_MODEL=deepseek/deepseek-v4-pro` — the single canonical
-reviewer. Keep the reviewer model DIFFERENT from the worker's model. The endpoint
+**All agents configure the reviewer the SAME way (2026-10-07; default ROUTED 2026-11-30):**
+`ADVERSARIAL_REVIEW_BACKEND=llm`, and the model is resolved by `fleet_lib.models`
+in this order — the `ADVERSARIAL_REVIEWER_MODEL` env override, else the **ROUTED
+default** (`jev route` classifies the review task, then the
+`config/router-models.json` pool for that tier/specialty supplies the candidate
+set, and the cheapest **non-flash** pro member is the pick — the same process the
+daily brief cron uses), else the fail-closed constant
+`REVIEWER_MODEL_DEFAULT` (`deepseek/deepseek-v4-pro`, the measured safety net). So
+the reviewer is no longer pinned: it is routed to the cheapest relevant pro model,
+and a routing failure falls back to the known-good constant rather than silently
+changing the judge. Flash never reviews by default (2026-10-18 directive), enforced
+in code by the pool walk. Keep the reviewer model DIFFERENT from the worker's model.
+The endpoint
 is `ADVERSARIAL_REVIEW_BASE_URL` (default OpenRouter, so a local or self-hosted
 endpoint can review). Name the credential with `ADVERSARIAL_REVIEW_API_KEY_ENV`;
 when you set it, it is honoured **strictly** — the reviewer never silently runs

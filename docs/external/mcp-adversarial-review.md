@@ -61,14 +61,20 @@ The full server definition lives in `~/.pi/agent/mcp.json` (user-level, outside 
 ```
 mcp__deepseek__review(
     plan_text="<your full memo here>",
-    model="deepseek/deepseek-v4-pro-0813",   # the default; see below
+    model="...",   # omitted -> the sanctioned reviewer, resolved live; see below
     focus_questions="Optional: what to focus on"
 )
 ```
 
 ## Default model
 
-**`deepseek/deepseek-v4-pro-0813`.** A cheap judge is a weaker judge, and this server exists to attack a plan before it is built — the review is the whole point, so the default does not trade depth for cost. Pass `model=` explicitly to choose something else for a one-off.
+**Resolved live through the sanctioned reviewer** (`fleet_lib.models.get_reviewer_model()`):
+the `ADVERSARIAL_REVIEWER_MODEL` override, else the ROUTED default (2026-11-30: `jev route` +
+`config/router-models.json` pool walk → cheapest non-flash pro), else the fail-closed constant
+`REVIEWER_MODEL_DEFAULT` (`deepseek/deepseek-v4-pro`). A cheap judge is a weaker judge, and this
+server exists to attack a plan before it is built — so the routed pick is the cheapest **pro**
+model, never a flash-class one, and a routing failure falls back to the measured constant. Pass
+`model=` explicitly to choose something else for a one-off.
 
 ## Keeping the name current (automated)
 
@@ -114,7 +120,8 @@ notes, so the behaviour is not surprising:
 
 ## Model slugs
 
-Default: `deepseek/deepseek-v4-pro-0813`.
+Default: resolved live through `fleet_lib.models.get_reviewer_model()` (env override → routed
+default → the `REVIEWER_MODEL_DEFAULT` constant, `deepseek/deepseek-v4-pro`).
 
 `deepseek/deepseek-v4-flash` is the cheap tier where a shallow pass is genuinely enough.
 
@@ -126,4 +133,4 @@ Default: `deepseek/deepseek-v4-pro-0813`.
 - **Never log the key.** Sanitize before printing any API response.
 - **User-level `~/.pi/agent/mcp.json` is the preferred location** for the server definition with the key.
 - **Project `.pi/mcp.json` should only contain overrides** (`enabled`, `exposure`) — no secrets.
-- **The fleet copy is source-of-record** (`mcp-servers/deepseek-review-mcp.py`) — change it here and deploy with fleet-update.sh. Keep the default model pinned to `deepseek/deepseek-v4-pro-0813`.
+- **The fleet copy is source-of-record** (`mcp-servers/deepseek-review-mcp.py`) — change it here and deploy with fleet-update.sh. Its default model is NOT a literal: it calls `fleet_lib.models.get_reviewer_model()` (env override → the routed default → the fail-closed `REVIEWER_MODEL_DEFAULT` constant), so a reviewer change is one edit in fleet_lib, never a pinned slug here.

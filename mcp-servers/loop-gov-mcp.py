@@ -4722,13 +4722,19 @@ REVIEWER_LIGHT_FILE_THRESHOLD = 10   # files that force the deep reviewer
 
 # DRY reviewer model (2026-11-13, cycle 8265): the canonical default lives in
 # fleet_lib.models (single source); loop-gov resolves it there so a one-line
-# change to the reviewer updates every surface. Fail-closed: fleet_lib is
-# ALREADY a hard dependency of this server (the bootstrap above imports
-# fleet_lib.paths), so a missing fleet_lib is a broken deploy — refuse loudly
-# rather than silently re-picking a different judge (a gate that quietly changes
-# what it checks is not a gate).
+# change to the reviewer updates every surface. ROUTED default (2026-11-30,
+# Luke): the default is now resolved the same way the daily brief cron routes
+# its delivery — `jev route` + the router-models.json pool walk, cheapest
+# non-flash pro pick — via get_reviewer_default()/get_reviewer_model().
+# Fail-closed: fleet_lib is ALREADY a hard dependency of this server (the
+# bootstrap above imports fleet_lib.paths), so a missing fleet_lib is a broken
+# deploy — refuse loudly rather than silently re-picking a different judge (a
+# gate that quietly changes what it checks is not a gate). Any routing failure
+# resolves to REVIEWER_MODEL_DEFAULT, the known-good measured constant.
 from fleet_lib.models import (  # noqa: E402
-    REVIEWER_MODEL_DEFAULT as REVIEWER_MODEL_DEFAULT)
+    REVIEWER_MODEL_DEFAULT as REVIEWER_MODEL_DEFAULT,
+    get_reviewer_default as get_reviewer_default,
+    get_reviewer_model as get_reviewer_model)
 
 # Spend per tier (2026-10-13, Luke: "too expensive for the deepseek pro reviews").
 #
@@ -4749,10 +4755,11 @@ from fleet_lib.models import (  # noqa: E402
 # hide in the record.
 #
 # There is deliberately NO `REVIEWER_LIGHT_MODEL_DEFAULT` name. A second constant is where a
-# cheaper default creeps back, and `_light_reviewer_model()` reading `REVIEWER_MODEL_DEFAULT`
-# directly is what makes "the light tier judges with the canonical model" true by construction
-# rather than by two values someone has to keep in step. (An earlier revision of this fix aliased
-# the name instead of removing it, which broke that guard — the guard was right.)
+# cheaper default creeps back, and `_light_reviewer_model()` resolving the canonical default
+# (fleet_lib.get_reviewer_default(), the routed-or-constant resolver) is what makes "the light
+# tier judges with the canonical model" true by construction rather than by two values someone
+# has to keep in step. (An earlier revision of this fix aliased the name instead of removing it,
+# which broke that guard — the guard was right.)
 
 # Findings are a small JSON object, and the prompt says so. Unbounded output was pure cost: a
 # reviewer that writes an essay about a window it cannot see is charged for every token of it.
@@ -5654,8 +5661,15 @@ def _reviewer_model() -> str:
     ONE resolution for it, so what RUNS and what is RECORDED in the review row
     cannot diverge - including the light-but-complex tier, which used to resolve
     its own hardcoded default.
+
+    DRY (cycle 8265): resolves through fleet_lib.get_reviewer_model() — the
+    single source of truth. That is env ADVERSARIAL_REVIEWER_MODEL FIRST, then
+    the ROUTED default (2026-11-30: `jev route` + router-models.json pool walk,
+    cheapest non-flash pro pick), then the canonical constant. A routing failure
+    falls back to REVIEWER_MODEL_DEFAULT, so this gate never silently changes
+    its judge.
     """
-    return _env_value("ADVERSARIAL_REVIEWER_MODEL", REVIEWER_MODEL_DEFAULT)
+    return get_reviewer_model()
 
 
 def _reviewer_label(cx: Optional[dict] = None) -> str:
@@ -5694,8 +5708,14 @@ def _light_reviewer_model() -> str:
     "said so" — it did not, because the per-blob call site passed no model at all, so all 144 rows
     in blob_reviews carried an empty reviewer_model. That is why a flash default went unnoticed
     until the operator named it: the record could not show which judge produced a verdict.
+
+    ROUTED default (2026-11-30): the "CANONICAL reviewer" it resolves is now the routed default
+    (jev route + pool walk, cheapest non-flash pro), via get_reviewer_default(). That helper
+    deliberately ignores this host's ADVERSARIAL_REVIEWER_MODEL override — the documented
+    .env.example distinction: a host that raises the DEEP tier to an expensive model must not
+    drag the light judge with it. Routing failure falls back to REVIEWER_MODEL_DEFAULT.
     """
-    return (_env_value("ADVERSARIAL_REVIEW_LIGHT_MODEL") or "").strip() or REVIEWER_MODEL_DEFAULT
+    return (_env_value("ADVERSARIAL_REVIEW_LIGHT_MODEL") or "").strip() or get_reviewer_default()
 
 
 def _tier(cx: dict) -> str:
