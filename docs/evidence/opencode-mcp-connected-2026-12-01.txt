@@ -1,0 +1,11 @@
+Running: opencode mcp list
+rc: 0
+when: 2026-12-01T08:38:50Z
+
+✓ agent-bus        connected
+✓ executor         connected
+✓ fleet-context    connected
+✓ loop-governance  connected
+✓ review           connected
+✓ tasks            connected
+sha256: f443c9582ca186aae51b05f4ce113d97087a285dd965731a8e7557ecbb522b23

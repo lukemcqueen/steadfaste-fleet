@@ -2,7 +2,7 @@
 
 # opencode — fleet context integration
 
-**Layer:** `mcp`  ·  **Status:** `documented`  ·  **Surface:** `~/.config/opencode/opencode.json — VERSION-DEPENDENT (installer detects the major): v1 (1.15.10) top-level "mcp": {"<name>": {"type": "local", "command": [ … ], "enabled": true}}; v2 (2.4.1) "mcp": {"servers": {"<name>": {"type": "local", "command": [ … ]}}} (no enabled) + provider.openrouter.models for the fleet model. Both measured 2026-12-01.`
+**Layer:** `mcp`  ·  **Status:** `documented`  ·  **Surface:** `~/.config/opencode/opencode.json — VERSION-DEPENDENT (installer detects the major): v1 (1.15.10) top-level "mcp": {"<name>": {"type": "local", "command": [ … ], "enabled": true}}; v2 (2.4.1) "mcp": {"servers": {"<name>": {"type": "local", "command": [ … ]}}} (no enabled) + provider.openrouter.models for the fleet model; v2 >= 2.4.3 additionally requires "protocol": "legacy" per server (the fleet servers serve the 2026-07-28 protocol — the default handshake is rejected). All three measured 2026-12-01.`
 
 This harness reads MCP servers from its own configuration, so its TOOL surface needs **no shim** — registration is a config entry. (MCP has no lifecycle, so a harness may still ship a small trigger artifact; see *Shipped artifact*.)
 
@@ -30,7 +30,7 @@ shared-lock bug.
 
 CREDENTIALS + MODEL (2026-12-01): the fleet entrypoint is `opencode-fleet`
 (ops/scripts/opencode-fleet, deploy-mapped) — it injects OPENROUTER_API_KEY
-from the canonical ~/steadfaste-fleet/.env when unset (env wins; the
+from ~/steadfaste-fleet/.env when unset (env wins; the
 built-in openrouter provider reads it; `opencode providers login` is
 TTY-only on 1.15.10 and non-interactive login is upstream-open
 anomalyco/opencode #57492) and resolves the default model through
@@ -38,7 +38,13 @@ fleet_lib.models.resolve_session_target() (SESSION_MODEL env → .env →
 router-models.json baseline, label-stripped) — the SAME plumbing the
 gateway's model_args default uses — passed as `--model provider/model`.
 The opencode.json `model` key stays as the documented static default for
-direct `opencode` runs.
+direct `opencode` runs. Fallback 2026-12-01: hosts with an env-only key
+(moses: the key lives in $HERMES_HOME/.env, not the fleet .env) now
+resolve from ${HERMES_HOME:-~/.hermes}/.env too. Version-aware exec:
+v2 REJECTS `--model` on `run` (model lives in opencode.json), so the flag
+is passed only on v1. v2 also needs the key registered with the
+background server (`opencode service set env OPENROUTER_API_KEY ...`) —
+the launcher env alone does not reach the model-request server.
 
 AUTH-STORE PATH IS BROKEN ON 1.15.10 (measured 2026-12-01): a key written
 to ~/.local/share/opencode/auth.json as {"openrouter": {"type": "api",
