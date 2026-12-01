@@ -393,24 +393,122 @@ harnesses:
       - ~/.codex/config.toml
       - cmd:codex
     surface: '~/.codex/config.toml [mcp_servers]'
-    why: MCP-native; registration is a config entry, no shim.
+    why: |
+      MCP-native. MEASURED on this host 2026-12-01 (codex-cli 0.172.0 at
+      /opt/homebrew/bin/codex): `codex mcp add <name> -- <cmd>...` is the native
+      registration CLI (writes [mcp_servers.<name>] into ~/.codex/config.toml
+      byte-preserving, non-interactive, rc=0, no auth needed; `--env KEY=val`
+      valid for stdio servers), `codex mcp list/get` are the read-backs, and
+      `codex exec -m/--model <id>` is the headless surface. The fleet surface
+      (fleet-context + loop-governance + review) and the fleet model provider
+      are projected by install-codex-mcp.sh — never a raw config edit.
+
+      MODEL (measured): codex >= 0.16x dropped `wire_api = "chat"` for custom
+      providers (0.172.0: "`wire_api = \"chat\"` is no longer supported… set
+      wire_api = \"responses\"") and selects a custom provider with the
+      TOP-LEVEL `model_provider = "openrouter"` key — without it the request
+      goes to api.openai.com (measured); with it, `model` is the BARE OpenRouter
+      slug (a provider-prefixed id is rejected by OpenRouter with 400 "not a
+      valid model ID", measured). `supports_websockets = false` avoids the
+      wss:// responses reconnect loop (measured). The installer prepends
+      `model_provider`/`model` (top-level keys must precede every [table]
+      header) and appends the [model_providers.openrouter] block; the codex-fleet
+      entrypoint re-resolves SESSION_MODEL at run time.
+
+      SESSION IDENTITY (measured 2026-12-01, env-clean probe): codex does NOT
+      forward CODEX_SESSION_ID to stdio MCP children (shell commands only, per
+      cross-agent-design references/harness-session-identity.md) — the resolver
+      answers per-repo, shared (probe: identity_source=per-repo,
+      shared_identity=true), the same fail-closed state as opencode. A
+      unique-id adapter (a lifecycle hook setting FLEET_SESSION_KEY) is OWED.
+
+      MCP APPROVAL GATE (measured): codex gates every MCP tool call behind an
+      approval prompt — an exec-mode mem_profile call failed with "MCP tool
+      call requires approval, but approval policy is never" even though the
+      call reached the server. install-codex-mcp.sh declares the fleet servers
+      `auto_approve = true` (CODEX_MCP_AUTO_APPROVE=0 keeps the gate) because
+      they are trusted fleet infrastructure — the same servers pi/claude/opencode
+      call ungated.
     install: |
-      Add to ~/.codex/config.toml:
-        [mcp_servers.fleet-context]
-        command = "python3"
-        args = ["<mcp_server>"]
+      # USER SCOPE — one registration for the whole host (recommended):
+      bash ~/steadfaste-fleet/ops/scripts/install/install-codex-mcp.sh
+      # (deploys + RUNS from fleet-update.sh gated on `codex` presence; idempotent;
+      #  --check reports wired/unwired and exits 0/1)
+      # MODEL: bash ~/steadfaste-fleet/ops/scripts/codex-fleet — the entrypoint
+      # (injects the fleet OpenRouter key from .env when unset, resolves the fleet
+      #  session model via fleet_lib.models, passes --model <bare slug>).
     verify:
-      - 'codex mcp list shows fleet-context'
-      - 'Call mem_context; the peer card must come back.'
+      - 'codex mcp list shows fleet-context, loop-governance and review — enabled (measured 2026-12-01).'
+      - 'bash ops/scripts/install/install-codex-mcp.sh --check exits 0 on a wired host, 1 on an unwired one (measured).'
+      - 'The fleet-context MCP server answers mem_profile with the peer card (direct stdio handshake, measured 2026-12-01: KOSCAP-owner card).'
+      - 'bash ops/scripts/codex-fleet exec --skip-git-repo-check --ephemeral --sandbox read-only "Reply with exactly: OK" prints OK and exits 0 (measured 2026-12-01, docs/evidence/codex-integration-2026-12-01.txt).'
+      - 'session_identity in a codex MCP child answers per-repo, shared — CODEX_SESSION_ID is NOT forwarded (measured; a unique-id adapter is OWED).'
     capabilities:
       context:
         adapter: mcp
         register: ops/scripts/install/install-codex-mcp.sh
         from: fleet-context-mcp.py
+        requires: 'codex with an mcp_servers config (measured: codex-cli 0.172.0)'
         why: |
-          Same shared server; registration is a [mcp_servers] entry in
-          ~/.codex/config.toml. The installer is idempotent and reports what it
-          added, already had, or could not add.
+          Same shared server; registration through codex's OWN CLI (`codex mcp
+          add`, byte-preserving, never a raw edit of a security-sensitive file).
+          The installer is idempotent, reports what it added/already had/could
+          not add, and declares the fleet servers auto_approve = true so the
+          tools are callable in interactive AND headless sessions (codex's
+          per-call approval gate would otherwise deny every MCP call in exec
+          mode — measured).
+        verify:
+          - 'codex mcp list shows fleet-context with the memory/session tools (measured).'
+          - 'A codex session reaches the fleet-context server: the server answers mem_profile with the peer card (direct handshake, measured).'
+      skills:
+        adapter: deploy
+        register: ops/scripts/fleet-update.sh
+        why: |
+          codex 0.172 discovers skills at session start (measured: "Exceeded
+          skills context budget… 195 additional skills were not included" — it
+          scans the repo skills/ tree and the agent-visible tree the fleet
+          publishes, reading AGENTS.md instructions too). The deploy is the
+          adapter, like hermes/claude-code. NOTE (measured): the scan is
+          PROFLIGATE — codex budgets skill descriptions and silently drops
+          skills past the budget, so a codex session pays the context cost of
+          the whole library; a curated codex surface (project .codex/skills or
+          ~/.codex/skills) is a possible refinement, OWED if the cost matters.
+      governance:
+        adapter: mcp
+        register: ops/scripts/install/install-codex-mcp.sh
+        from: loop-gov-mcp.py
+        requires: 'codex with an mcp_servers config (measured: codex-cli 0.172.0)'
+        why: |
+          install-codex-mcp.sh registers loop-governance and review (the SAME
+          shared loop-gov-mcp.py pi uses) with --role args and auto_approve, so
+          a codex session runs the full governance ritual. Commit-time hooks
+          govern regardless (core.hooksPath is global).
+        verify:
+          - 'codex mcp list shows loop-governance and review enabled (measured).'
+          - 'A codex session answers session_identity — today per-repo, shared (measured); the adapter is the owed fix for unique ids.'
+      gateway:
+        adapter: command
+        register: ops/scripts/install/install-codex-mcp.sh
+        from: ops/scripts/fleet_gateway/agents.py
+        requires: 'codex on PATH; a gateway.yaml agents.<name> entry with backend=command'
+        why: |
+          The `command` backend shells out to the CLI per dispatch (the SAME
+          CommandBackend class pi/claude use). Shape: command ["codex", "exec"],
+          model_args ["--model", "{model}"], output raw. The model_providers +
+          auto_approve wiring above is what makes the headless reply path work
+          (measured: codex-fleet exec "Reply with exactly: OK" prints OK). An
+          operator wires the gateway.yaml entry; the MCP half ships agent-bus
+          only on orchestrator hosts today.
+    tools_base: [bash, exec]
+    run: |
+      bash ~/steadfaste-fleet/ops/scripts/codex-fleet || { echo "codex-fleet exited non-zero" >&2; exit 1; }
+      # The fleet entrypoint: injects the fleet OpenRouter key from .env when unset and
+      # resolves the default model via fleet_lib.models (SESSION_MODEL -> .env ->
+      # router-models.json baseline, label-stripped) — the same plumbing the gateway
+      # model_args default uses — passed as --model <bare slug>. The MCP surface and
+      # model_providers come from install-codex-mcp.sh. Runs from the repo checkout or
+      # the deployed copy (~/.steadfaste-fleet/scripts/codex-fleet once registered).
+      # Verified: exec one-shot -> "OK", exit 0 (2026-12-01, docs/evidence/codex-integration-2026-12-01.txt).
 
   # ── Required agent set, declared but NOT yet wired (operator, 2026-11-23) ──
   # These four carry `status: planned` on purpose: the operator's requirement is
@@ -753,9 +851,13 @@ governance_gate_gaps:
     layer: none
     status: unverified
     reason: >-
-      Not installed on any host this fleet can reach (`command -v codex` exits 1
-      with no output), so its interception API cannot be probed by execution here.
-      Declared, not assumed: a gate asserted from a doc is what rule 7 forbids.
+      codex-cli 0.172.0 IS installed on this host (2026-12-01, /opt/homebrew/bin/codex)
+      and its `plugin` subcommand exists, but NO interactive write gate is wired:
+      the fleet's only `governance-gate` adapter is pi's, and codex's plugin/hook
+      interception API has not been probed by execution (agent-interop.md rule 7).
+      The COMMIT-time gate still applies (core.hooksPath is global). The MCP
+      surface + auto_approve wiring above is the interactive TOOL surface, not a
+      write gate — a native codex edit does not cross it.
   - name: copilot
     layer: none
     status: unverified

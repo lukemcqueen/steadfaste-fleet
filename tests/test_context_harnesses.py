@@ -247,6 +247,35 @@ def test_pi_context_tools_are_registered_as_the_shared_MCP_server():
     assert "install-pi-mcp.sh" in ctx["register"]
 
 
+def test_codex_registry_matches_its_installer():
+    """The codex registry entry and install-codex-mcp.sh must agree.
+
+    The registry is the ONE source of harness knowledge; the installer is its
+    executable projection. A registry entry pointing at an installer that does
+    not register the declared surface is a phantom — the doctor would report
+    the harness wired on the strength of a script that never wrote anything.
+    """
+    reg = yaml.safe_load(REGISTRY.read_text())
+    codex = next(h for h in reg["harnesses"] if h["name"] == "codex")
+    assert codex["layer"] == "mcp"
+    installer = (REPO / "ops/scripts/install/install-codex-mcp.sh").read_text()
+    ctx = codex["capabilities"]["context"]
+    assert ctx["adapter"] == "mcp"
+    assert "install-codex-mcp.sh" in ctx["register"]
+    # The governance capability registers the SAME shared server with role args
+    # (loop-governance + review), and the installer must actually write them.
+    gov = codex["capabilities"]["governance"]
+    assert gov["adapter"] == "mcp"
+    assert "install-codex-mcp.sh" in gov["register"]
+    assert "loop-governance" in installer and "--role" in installer
+    assert "review" in installer
+    # The fleet model provider block is a measured requirement (wire_api
+    # responses; supports_websockets false) — the installer must carry it.
+    assert "model_providers.openrouter" in installer
+    assert "wire_api = \"responses\"" in installer
+    assert "supports_websockets = false" in installer
+
+
 def test_pi_extension_EXECUTES():
     """EXECUTE the extension — a static guard cannot see behaviour.
 

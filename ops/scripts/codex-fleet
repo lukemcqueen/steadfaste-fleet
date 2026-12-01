@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# ─────────────────────────────────────────────────────────────────────────────
+#  codex-fleet — the fleet entrypoint for the OpenAI Codex coding agent.
+#
+#  Two things a bare `codex` cannot do for itself, provided here:
+#   1. CREDENTIAL — the OpenRouter key comes from the canonical fleet store
+#      (~/steadfaste-fleet/.env, 0600), injected ONLY when the caller's env does
+#      not already set it (env wins). The codex config's
+#      `[model_providers.openrouter]` block (written by install-codex-mcp.sh)
+#      reads OPENROUTER_API_KEY from the process env via `env_key`. Reading the
+#      canonical .env fresh per run means a rotated key is picked up immediately
+#      and never goes stale.
+#   2. MODEL — the default model resolves through the FLEET model switcher
+#      plumbing (fleet_lib.models: SESSION_MODEL env → ~/steadfaste-fleet/.env →
+#      config/router-models.json baseline, label-stripped) — the SAME resolution
+#      the fleet-gateway's model_args default uses — formatted as
+#      `openrouter/<bare>` (a custom-provider id; the provider key comes from
+#      the model_providers.openrouter block) and passed as `--model`. A
+#      hardcoded pin drifts; this launcher makes SESSION_MODEL overrides and
+#      baseline changes live on the next run.
+#
+#  PORTABILITY: macOS (Titus) + Linux, bash 3.2-safe. Stdlib python3 only (the
+#  resolver imports fleet_lib.models which is stdlib-only; no yaml/mcp needed).
+#
+#  Usage:  codex-fleet [codex args...]     (run the TUI or `exec` a prompt)
+# ─────────────────────────────────────────────────────────────────────────────
+set -uo pipefail
+
+# ── 1. the binary ──────────────────────────────────────────────────────────
+# Prefer the FLEET install location so PATH order cannot silently swap in a
+# different install; falls back to PATH (Homebrew /usr/local on macOS, the
+# usual locations on Linux).
+CODEX_BIN="${CODEX_FLEET_BIN:-}"
+if [[ -z "${CODEX_BIN}" ]]; then
+  CODEX_BIN="$(command -v codex 2>/dev/null || true)"
+fi
+if [[ -z "${CODEX_BIN}" && -x "${HOME}/.local/bin/codex" ]]; then
+  CODEX_BIN="${HOME}/.local/bin/codex"
+fi
+if [[ -z "${CODEX_BIN}" && -x "/opt/homebrew/bin/codex" ]]; then
+  CODEX_BIN="/opt/homebrew/bin/codex"
+fi
+if [[ -z "${CODEX_BIN}" ]]; then
+  echo "codex-fleet: codex binary not found (PATH, ~/.local/bin, /opt/homebrew/bin)." >&2
+  echo "  Install: npm install -g @openai/codex   (or the native installer for your OS)" >&2
+  exit 127
+fi
+
+# ── 2. the OpenRouter credential (canonical fleet store; env wins) ─────────
+if [[ -z "${OPENROUTER_API_KEY:-}" && -f "${HOME}/steadfaste-fleet/.env" ]]; then
+  export OPENROUTER_API_KEY="$(grep -E '^OPENROUTER_API_KEY=' "${HOME}/steadfaste-fleet/.env" | head -1 | cut -d= -f2- | tr -d '"')"
+fi
+if [[ -z "${OPENROUTER_API_KEY:-}" ]]; then
+  echo "codex-fleet: OPENROUTER_API_KEY is not set and ~/steadfaste-fleet/.env has no value." >&2
+  exit 1
+fi
+
+# ── 3. the fleet session model (fleet_lib.models, same plumbing as the gateway) ──
+# The resolver lives beside this script when deployed (~/.steadfaste-fleet/scripts/
+# fleet_lib) and in the repo (ops/scripts/fleet_lib) otherwise — either way the
+# launcher's own directory carries it.
+PY="${FLEET_VENV_PYTHON:-${HOME}/.steadfaste-fleet/venv/bin/python3}"
+if [[ ! -x "${PY}" ]]; then
+  PY="$(command -v python3 2>/dev/null || true)"
+fi
+if [[ -z "${PY}" ]]; then
+  echo "codex-fleet: no python3 found." >&2
+  exit 1
+fi
+HERE="$(cd "$(dirname "$0")" && pwd)"
+MODEL="$("${PY}" -c '
+import sys, os
+sys.path.insert(0, os.environ.get("FLEET_LIB_PATH", "") or "'"${HERE}"'")
+from fleet_lib.models import resolve_session_target
+t = resolve_session_target()
+m = t.get("model") or ""
+p = t.get("provider") or ""
+if ":" in m and "/" in m.split(":", 1)[1]:
+    m = m.split(":", 1)[1]          # strip a routing label: openrouter:qwen/x -> qwen/x
+# codex 0.172 selects the provider with the TOP-LEVEL `model_provider` key
+# (install-codex-mcp.sh pins model_provider = "openrouter"), so --model takes
+# the BARE slug ("qwen/qwen3-coder-30b-a3b-instruct"), never a
+# provider-prefixed id — the prefix is rejected by OpenRouter with 400
+# "not a valid model ID". Measured 2026-12-01 on codex-cli 0.172.0.
+sys.stdout.write(m)
+' 2>/dev/null || true)"
+if [[ -z "${MODEL}" ]]; then
+  echo "codex-fleet: the fleet session model did not resolve (SESSION_MODEL/.env/router-models.json)." >&2
+  exit 1
+fi
+
+exec "${CODEX_BIN}" --model "${MODEL}" "$@"
