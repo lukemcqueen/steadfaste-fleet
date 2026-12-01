@@ -44,6 +44,22 @@ backup to confirm). No cron, no systemd unit. `install.py --uninstall` reverses 
 It never reads, asks for, or prints the API key. If `jev doctor` says the key is missing, that is
 **the person's** step, in their own terminal: `jev setup-key`.
 
+### 1a. `jev doctor` reports the key missing? Check the env first (trap, 2026-12-01)
+
+`jev doctor` run from a **bare shell** — or from the installer's own subprocess — reports
+`present: false, provider: absent` for an env-only OpenRouter key that the gateway has been
+deciding with all day. Jev resolves the key from the **process environment first**
+(`jevkit/keystore.py`), and a shell that never sourced `$HERMES_HOME/.env` does not have it.
+Before sending anyone down `jev setup-key`, check with the env loaded:
+
+```bash
+set -a; source "$HERMES_HOME/.env" 2>/dev/null; set +a; jev doctor
+```
+
+The installer now does exactly this internally before its doctor gate (it never echoes the key —
+`jev doctor` reports presence/length only), so `install-router-layer.sh --check` no longer
+aborts with "decision model key is NOT set" on a host whose key lives in the Hermes env.
+
 ## 2. Restart, then shadow (operator step)
 
 The plugin loads at gateway start, so until the gateway restarts nothing is being decided and

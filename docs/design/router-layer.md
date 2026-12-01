@@ -40,6 +40,12 @@ units. `install.py --uninstall` reverses it.
 
 It never reads, asks for, or prints the API key: `jev setup-key` is a separate private step.
 
+**`jev doctor` key check trap (2026-12-01):** Jev resolves the key from the process environment
+first (`jevkit/keystore.py`), so `jev doctor` in a bare shell reports `present: false` for an
+env-only key that the gateway uses every day. Check with the env loaded —
+`set -a; source "$HERMES_HOME/.env" 2>/dev/null; set +a; jev doctor` — before concluding the
+key needs setting (see the rollout runbook §1a).
+
 ## Routing is ON by default, and fails closed on a missing decision model
 
 `install-router-layer.sh` now **enables routing on install** — after `jev doctor` verifies the
