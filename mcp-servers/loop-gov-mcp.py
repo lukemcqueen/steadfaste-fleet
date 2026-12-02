@@ -1361,6 +1361,43 @@ def _record_blob_reviews(blobs: dict, verdict: str, findings_json: str = "[]",
             own.close()
 
 
+def _record_telemetry_degradation(conn: sqlite3.Connection, kind: str, detail: str) -> None:
+    """Operator-visible marker for a telemetry gap — not just a log line.
+
+    The cost columns cannot be added and the ledger degrades to token-only rows;
+    a log line scrolls past. task_events is the event log the task board and
+    dashboards already read, so the degradation lands where an operator is
+    looking, is queryable, and is never silently lost.
+    """
+    try:
+        conn.execute(
+            "INSERT INTO task_events (task_id, agent, event_type, detail)"
+            " VALUES (?,?,?,?)",
+            ("telemetry", "loop-gov", "telemetry-degraded",
+             f"{kind}: {detail}"[:500]),
+        )
+        conn.commit()
+    except sqlite3.Error as e:  # noqa: BLE001 — alerting must never fail the review
+        log.error("loop-gov: could not record telemetry degradation (%s)", e)
+
+
+# None = unknown, True/False cached per process. Without this, every review call
+# would re-run PRAGMA table_info even when the schema has long been correct.
+_RC_COST_COLUMNS_READY = None
+
+
+def _cost_columns_ready(conn: sqlite3.Connection) -> bool:
+    """Whether review_calls carries the two cost columns (cached per process)."""
+    global _RC_COST_COLUMNS_READY
+    if _RC_COST_COLUMNS_READY is None:
+        try:
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(review_calls)")}
+            _RC_COST_COLUMNS_READY = {"estimated_cost_usd", "price_snapshot"} <= cols
+        except sqlite3.Error:
+            _RC_COST_COLUMNS_READY = False
+    return _RC_COST_COLUMNS_READY
+
+
 def _record_review_call(source: str, model: str, usage: Optional[dict] = None,
                         reviewer_id: str = "") -> None:
     """Write ONE ledger row per reviewer model call (2026-11-10).
@@ -1380,16 +1417,56 @@ def _record_review_call(source: str, model: str, usage: Optional[dict] = None,
         own = _db()
         try:
             usage = usage or {}
+            # The columns are guaranteed only if the guarded ALTER in
+            # _ensure_schema actually ran. Naming a missing column fails the
+            # whole INSERT and loses the TOKENS too, so check, then fall back to
+            # the legacy column list with a warning: values are lost, never the
+            # row, and never silently.
+            cols_ready = _cost_columns_ready(own)
+            if not cols_ready:
+                log.error("loop-gov: review_calls is missing its cost columns — "
+                          "recording the token-only legacy row for %s (OPERATOR: the "
+                          "cost ledger stays unpriced until the schema issue is fixed)",
+                          source)
+                _record_telemetry_degradation(
+                    own, "review_calls_cost_columns",
+                    f"cost columns absent; {source} row recorded token-only")
+                own.execute(
+                    "INSERT OR REPLACE INTO review_calls"
+                    " (review_id, source, reviewer_model, reviewer_id,"
+                    "  prompt_tokens, completion_tokens, reasoning_tokens, ts)"
+                    " VALUES (?,?,?,?,?,?,?,?)",
+                    (str(uuid.uuid4()), source, model, reviewer_id or "",
+                     usage.get("prompt_tokens"), usage.get("completion_tokens"),
+                     (usage.get("completion_tokens_details") or {})
+                     .get("reasoning_tokens"),
+                     _now_iso()),
+                )
+                own.commit()
+                return
+            try:
+                est_cost = estimate_review_cost(model, usage)
+                price_snap = review_price_snapshot(model, usage=usage)
+            except Exception as e:  # noqa: BLE001 — telemetry must never fail the review
+                log.error("loop-gov: review-cost estimate failed for %s (%s) — "
+                          "recording the row without a cost", model, e)
+                est_cost, price_snap = None, f"estimator-error: {type(e).__name__}"
+                _record_telemetry_degradation(
+                    own, "review_cost_estimation",
+                    f"estimator raised for {model}: {e}"[:400])
             own.execute(
                 "INSERT OR REPLACE INTO review_calls"
                 " (review_id, source, reviewer_model, reviewer_id,"
-                "  prompt_tokens, completion_tokens, reasoning_tokens, ts)"
-                " VALUES (?,?,?,?,?,?,?,?)",
+                "  prompt_tokens, completion_tokens, reasoning_tokens, ts,"
+                "  estimated_cost_usd, price_snapshot)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?)",
                 (str(uuid.uuid4()), source, model, reviewer_id or "",
                  usage.get("prompt_tokens"), usage.get("completion_tokens"),
                  (usage.get("completion_tokens_details") or {})
                  .get("reasoning_tokens"),
-                 _now_iso()),
+                 _now_iso(),
+                 est_cost,
+                 price_snap),
             )
             own.commit()
         finally:
@@ -3766,9 +3843,26 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             prompt_tokens    INTEGER,
             completion_tokens INTEGER,
             reasoning_tokens INTEGER,
-            ts               TEXT NOT NULL
+            ts               TEXT NOT NULL,
+            estimated_cost_usd REAL,
+            price_snapshot   TEXT
         )"""
     )
+    # Cost columns (2026-12-02): tokens alone cannot answer "what did the review
+    # bill cost TODAY", because the price table moves daily. Added to an existing
+    # host DB by PRAGMA-guarded ALTERs — a CREATE IF NOT EXISTS is a no-op on a
+    # table that already exists, so without this the columns would appear only on
+    # a fresh install. Existing rows keep NULL, which reads as "not priced" (the
+    # same class as an unpriced model), never as zero.
+    try:
+        _rc_cols = {r[1] for r in conn.execute("PRAGMA table_info(review_calls)").fetchall()}
+        if "estimated_cost_usd" not in _rc_cols:
+            conn.execute("ALTER TABLE review_calls ADD COLUMN estimated_cost_usd REAL")
+        if "price_snapshot" not in _rc_cols:
+            conn.execute("ALTER TABLE review_calls ADD COLUMN price_snapshot TEXT")
+    except sqlite3.Error as e:  # noqa: BLE001 — a store hiccup must not stop the server
+        log.warning("loop-gov: could not add review_calls cost columns (%s) — new "
+                    "review rows will lack their measured cost", e)
     # Task events table (harness v3)
     conn.execute(
         """CREATE TABLE IF NOT EXISTS task_events (
@@ -4733,8 +4827,10 @@ REVIEWER_LIGHT_FILE_THRESHOLD = 10   # files that force the deep reviewer
 # resolves to REVIEWER_MODEL_DEFAULT, the known-good measured constant.
 from fleet_lib.models import (  # noqa: E402
     REVIEWER_MODEL_DEFAULT as REVIEWER_MODEL_DEFAULT,
+    estimate_review_cost as estimate_review_cost,
     get_reviewer_default as get_reviewer_default,
-    get_reviewer_model as get_reviewer_model)
+    get_reviewer_model as get_reviewer_model,
+    review_price_snapshot as review_price_snapshot)
 
 # Spend per tier (2026-10-13, Luke: "too expensive for the deepseek pro reviews").
 #

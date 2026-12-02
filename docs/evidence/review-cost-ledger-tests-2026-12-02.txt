@@ -1,0 +1,13 @@
+Focused test suites + adversarial gates, run 2026-12-02 by moses for cycle #8761.
+
+--- pytest (focused suites) ---
+tests/test_plan_reviewer_budget.py .........                             [ 94%]
+tests/test_review_volume_metrics.py .....                                [100%]
+
+============================= 92 passed in 15.68s ==============================
+
+--- A2 adversarial gates (static analysis, repo hook) ---
+ops/scripts/fleet_lib/models.py               A2 gate rc=0
+mcp-servers/loop-gov-mcp.py                   A2 gate rc=0
+ops/scripts/orch-bus/adversarial-review.py    A2 gate rc=0
+tests/test_review_call_ledger.py              A2 gate rc=0
