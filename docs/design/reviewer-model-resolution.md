@@ -13,6 +13,19 @@ This is the canonical, current guide for changing or wiring a reviewer model. Re
    - It walks the configured order, skips members matching `free_tier_policy.class` (currently the flash class), strips routing labels, and selects the first remaining member. Pool ordering is expected to put the cheapest relevant pro first; the resolver does not compute or sort prices itself.
 3. Any routing failure returns the known-good `REVIEWER_MODEL_DEFAULT` (`deepseek/deepseek-v4-pro`) and emits a warning for failures that would otherwise be silent. It must never fail open to a flash model or an unverified default.
 
+> ⚠️ **Measured failure mode 2026-12-02 (titus):** on a host with NO Jev key,
+> `jev route` returns `{"routed": false, "reason": "Jev unavailable (no_key)", …}`
+> (no `tier`/`specialty`), so the resolver fails closed to `REVIEWER_MODEL_DEFAULT` on
+> EVERY review call — while the constant carried the undated `deepseek/deepseek-v4-pro`
+> alias at 8× the dated `-0813` input price. The stderr WARNING is the only signal.
+> Diagnosis: `jev doctor` (key presence) + the `review_calls.reviewer_model` column.
+> Fixes: (a) host env `ADVERSARIAL_REVIEWER_MODEL=<dated-pin>` as an immediate stopgap
+> (verified on titus 2026-12-02); (b) change the fleet constant to the dated pin so every
+> no-key host fails closed cheap; (c) operator runs `jev setup-key` per host to restore
+> routing to the cheapest routed pro (measured 11-30: hard/coding pool head
+> `openai/gpt-6-luna`, several-fold cheaper, comparable verdicts). Record:
+> `docs/evidence/model-cost-fixes-2026-12-02.md`.
+
 The routed result is cached for 300 seconds so a close window uses one stable judge. The `jev route` subprocess timeout is 20 seconds.
 
 ## Consumer map and intentional exception
