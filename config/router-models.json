@@ -22,14 +22,22 @@
     "rejected_reason": "Rejected 2026-11-16 at 5.47x the baseline ($4.100/M vs the list's own $0.750/M baseline at baseline_price_usd_per_m) for a medium coding turn; the suggested pool order put it first. The ratio is checkable inside THIS FILE at any time: the rejected entry for kimi-k2.7-code stores in_usd_per_m and out_usd_per_m whose sum IS its price_usd_per_m, and price_usd_per_m / baseline_price_usd_per_m IS its ratio_of_baseline (the entry is re-priced by every daily scan; it read 0.60 + 3.00 = $3.600/M = 4.8x on 2026-11-21). kimi is deliberately absent from this file's prices block because it is rejected by policy, not routed.",
     "rule": "Every pool must LEAD with a model cheaper than the baseline. Every model in a SIMPLE pool is cheaper than the baseline. A medium pool may carry the baseline as the in-pool fallback. `hard` may lead dearer - that is the exception for very complex work - but only from the hard whitelist and never above $3.00/M."
   },
-  "provider_exclusions": {
-    "amazon-bedrock": {
-      "reason": "Rejects replayed reasoning content: HTTP 400 'Provider returned error' with raw 'User messages cannot contain reasoning content. Please remove the reasoning content and try again.' The client's sanitizer returns early for non-assistant roles and its self-heal only matches UNKNOWN-FIELD phrasings, so the rejection is never recorded, the route is never narrowed, and every reasoning-bearing turn pays one wasted NON-retryable round-trip plus a user-visible fallback. Excluding the upstream is correct even though a single-upstream model would then have zero providers: with several upstreams the request simply lands on a usable one.",
-      "evidence": "docs/evidence/ + skills/devops/hermes-model-config/references/model-upstream-servability.md (probe: curl -s https://openrouter.ai/api/v1/models/<m>/endpoints); operator directive 2026-11-17 'You can ignore all Amazon bedrock'",
-      "scope": "all models - the incompatibility is a property of the upstream's request validation, not of one model",
-      "recorded": "2026-11-17"
-    }
-  },
+  "provider_inclusions": [
+    "amazon bedrock",
+    "anthropic",
+    "azure",
+    "baseten",
+    "cerebras",
+    "cohere",
+    "fireworks",
+    "google",
+    "groq",
+    "mistral",
+    "openai",
+    "relace",
+    "wafer"
+  ],
+  "provider_inclusions_note": "The account's allowed-providers list (openrouter.ai/settings/privacy, US/EU set per the 2026-11-26 operator directive) written as /endpoints feed provider names; matched case/space-insensitively by orch-model-market-scan.py, which prices endpoints ONLY from providers on this list. amazon-bedrock was RE-INCLUDED on the 2026-12-02 operator directive (the 2026-11-17 exclusion is retired); wafer + relace observed serving deepseek-v4-flash-0731 / glm-5.3-flash on this key 2026-11-30. KEEP IN SYNC with the account's privacy page: a provider missing here makes its single-provider models fail closed as unroutable; a provider wrongly present prices endpoints the key cannot reach.",
   "free_tier_policy": {
     "class": "flash",
     "junk_id_tokens": [
@@ -337,7 +345,7 @@
     "openrouter:amazon/nova-lite-v1": {
       "price_usd_per_m": 0.3,
       "ratio_of_baseline": 0.86,
-      "reason": "REMOVED from pools 2026-11-27 (live accessibility verification, cycle verify-pool-model-access): BOTH of its endpoints are Amazon Bedrock, which is excluded on this key (provider_exclusions.amazon-bedrock, 2026-11-17) — live probe 404'd 'All providers have been ignored' and every research turn silently fell back to deepseek/deepseek-v4-flash-0731. Was medium/research head. Re-promote with a one-file edit if an allowed provider starts serving it.",
+      "reason": "REMOVED from pools 2026-11-27 (live accessibility verification, cycle verify-pool-model-access): BOTH of its endpoints are Amazon Bedrock, which the account's routing ignored on this key at the time (old provider_exclusions.amazon-bedrock, 2026-11-17) — live probe 404'd 'All providers have been ignored' and every research turn silently fell back to deepseek/deepseek-v4-flash-0731. Was medium/research head. UPDATE 2026-12-02 (operator directive): the exclusions list is RETIRED and bedrock is back on provider_inclusions (the account's allowed-providers list) — the cost guard now prices bedrock endpoints. Re-probe reachability on the live key before re-promoting: the 2026-11-27 404 was the account ignore-list, which only the operator can confirm is lifted.",
       "in_usd_per_m": 0.06,
       "out_usd_per_m": 0.24
     },
