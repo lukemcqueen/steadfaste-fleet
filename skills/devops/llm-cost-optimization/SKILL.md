@@ -28,6 +28,20 @@ price spread between cache-hit and cache-miss input tokens is **~31×**
 driver. Every cost conversation starts with: **what is the cache-hit rate, and
 is the prefix stable?**
 
+> ⚠️ **MEASURED 2026-12-02 (live OpenRouter rates) — the 31× spread is HISTORY.**
+> Today's cache-read discounts are **23–50%** off input, not 90%+: `deepseek-v4-flash-0731`
+> $0.048/M in vs $0.035/M cache-read; `qwen3-coder-30b-a3b-instruct` $0.07/M in with
+> cache-read billed at ~50% (no `input_cache_read` field on the live API → billed near
+> input price). DeepSeek's Aug-2026 pricing (which produced the 31× table below) no longer
+> applies. **Consequence: re-sent context is now only 23–50% cheaper than fresh input, so the
+> dominant lever is TOTAL context re-sent (session length, compaction, byte-stable system
+> prompts), not the hit/miss ratio.** Recompute the table from live prices before claiming
+> cache discipline is the #1 lever. The one remaining 31×-class gap is OUTPUT-heavy
+> reasoning on `deepseek-v4-pro-0813` ($4.30/M out) vs the undated `deepseek-v4-pro` alias
+> ($1.51/M out) — but the undated alias's INPUT is 8× pricier ($0.888 vs $0.111/M), which
+> dominates for input-heavy surfaces like close-gate reviews. Always price the ACTUAL surface's
+> input/output mix, never the blended headline.
+
 | Scenario (50M prompt tokens/day) | $/day |
 |----------------------------------|-------|
 | 95% cache hit | ~$1.2 |
@@ -293,7 +307,26 @@ rules for a skip-class: `references/review-gate-spend.md`.
   `deepseek/deepseek-v4-pro` resolves to whatever OpenRouter currently maps it
   to, so a provider revision bump becomes a cost increase (and a
   behaviour change) with no config edit. To freeze a price/behaviour, pin a DATED
-  SNAPSHOT (`deepseek/deepseek-v4-pro-0813`). When you pin a default, sweep EVERY
+  SNAPSHOT (`deepseek/deepseek-v4-pro-0813`).
+  **Measured 2026-12-02: the undated `deepseek/deepseek-v4-pro` alias is "V4 Pro 0423"
+  (April build) at $0.888/M in / $1.51/M out — 8× the dated -0813's $0.111/M input.**
+  `REVIEWER_MODEL_DEFAULT` in `ops/scripts/fleet_lib/models.py` still carried the undated
+  alias, and every host where `jev route` fails closed (Jev `no_key` — see below) paid the
+  8× input price on all close/plan reviews. On titus this was ~$0.55/day of avoidable spend
+  (961 close reviews/week at ~6.5K prompt tokens each). Fix = pin the DATED snapshot in the
+  constant AND provision Jev keys so routing can pick the cheapest routed pro.
+- **`jev route` failing closed is a silent per-host cost trap (measured 2026-12-02).**
+  `get_reviewer_model()` routes via `jev route --prompt … --current …`; on a host with no Jev
+  key the call returns `{"routed": false, "reason": "Jev unavailable (no_key)", …}` and the
+  resolver fails closed to `REVIEWER_MODEL_DEFAULT`. If that constant is the undated alias,
+  the host pays the expensive fallback on EVERY review call while logging only a WARNING on
+  stderr. Diagnosis: `jev doctor` (key presence) + `get_reviewer_model()`; the per-host
+  reviewer model column in `review_calls` shows which model actually judged. Fix: set
+  `ADVERSARIAL_REVIEWER_MODEL=<dated-pin>` in the host .env as an immediate stopgap, change
+  the fleet constant to the dated pin so all no-key hosts fail closed cheap, and have the
+  operator run `jev setup-key` (per-host, private flow) to restore routing to the cheapest
+  routed pro (measured 11-30: hard/coding pool head `openai/gpt-6-luna`, several-fold cheaper
+  than the constant, comparable verdicts). When you pin a default, sweep EVERY
   surface that selects it — code default + `.env.example` + agent-facing
   skills/docs + tests (both the fixture/label literal AND the assertion literal)
   — because an env override beats the code default and a stale doc makes agents
