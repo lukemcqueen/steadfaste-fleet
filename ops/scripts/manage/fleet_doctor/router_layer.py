@@ -392,11 +392,12 @@ def check_provider_policy(res) -> None:
         return
     stale = [p for p in live if p not in want]
     if stale:
-        # The 2026-12-02 allow-list contract RETIRED provider_exclusions, so
-        # `want` is empty and the projection clears stale ignores. A live
-        # ignore the artifact no longer excludes means the host still blocks
-        # an ALLOWED upstream (e.g. amazon-bedrock) — the same 404/fallback
-        # break the exclusion was meant to stop, now in the other direction.
+        # `want` is excluded_providers() of THIS artifact (read above); for an
+        # artifact with no provider_exclusions block it is the empty list, so
+        # any live ignore is stale: the host blocks an upstream the artifact
+        # does not exclude. The deploy projection (fleet-update.sh ->
+        # provider-policy.py --write) would clear such ignores; this row fails
+        # until the host converges.
         res.add("Provider exclusions", "FAIL",
                 detail + f" — live config has STALE ignores {stale}; the artifact no longer "
                 "excludes them and the deploy's projection would clear them",

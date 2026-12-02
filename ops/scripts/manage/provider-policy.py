@@ -425,6 +425,9 @@ def _selftest(doc: dict) -> int:
         for f in failures:
             print("  -", f)
         return RC_FINDINGS
+    # All checks above append to `failures`; the FAILED branch returns, so
+    # reaching here means failures is provably empty — the PASSED message
+    # below cannot contradict a finding.
     implemented = sum(1 for a in adapters.values() if a.kind != "gap")
     gaps = sum(1 for a in adapters.values() if a.kind == "gap")
     n_inc = len(inc) if isinstance(inc, list) else 0
