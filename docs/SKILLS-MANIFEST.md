@@ -130,7 +130,7 @@ their domain.
 | `meme-generation` | 2.0.0 | Create meme PNGs from templates with Pillow text overlay. | `skill_view(name='meme-generation')` |
 | `pixel-art` | 2.0.0 | Pixel art w/ era palettes (NES, Game Boy, PICO-8). | `skill_view(name='pixel-art')` |
 
-## Devops (167 skills)
+## Devops (168 skills)
 
 | Skill | Version | Purpose | Load With |
 |-------|---------|---------|-----------|
@@ -236,6 +236,7 @@ their domain.
 | `linux-server-hardening` | 1.0.0 | Systematic Linux server hardening with tiered prioritization. Covers UFW firewall, SSH hardening (key-only... | `skill_view(name='linux-server-hardening')` |
 | `llm-cost-optimization` | 1.1.0 | Cut LLM API spend: cache-hit rate, thinking mode, telemetry. | `skill_view(name='llm-cost-optimization')` |
 | `llm-judge-scorer` | 1.0.0 | LLM-as-Judge trace quality scorer. Evaluates Hermes conversation traces in Langfuse using a local Ollama mo... | `skill_view(name='llm-judge-scorer')` |
+| `local-postfix-mail-relay` | 1.0.0 | Move a Rails app's outbound mail from a paid external SMTP relay (Brevo/SendGrid) to the host's local Postf... | `skill_view(name='local-postfix-mail-relay')` |
 | `loop-governance` | 1.5.0 | TDD cycle scoring, self-improvement, and governance system for Steadfaste Fleet. Scores completeness/qualit... | `skill_view(name='loop-governance')` |
 | `macbook-linux-maintenance` | 1.0.0 | Legacy MacBook Linux fixes: GPU wedge, reboot hang, thermal. | `skill_view(name='macbook-linux-maintenance')` |
 | `maintenance-scan` | 1.0.0 | Systematic system health survey run proactively when the user gives an open-ended directive to "find work"... | `skill_view(name='maintenance-scan')` |
