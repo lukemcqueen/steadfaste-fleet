@@ -1,0 +1,19 @@
+Running: /home/moses/.steadfaste-fleet/venv/bin/python -m pytest tests/test_provider_policy.py tests/test_provider_policy_adapters.py tests/test_model_market_scan.py tests/test_router_pools.py tests/test_doctor_provider_policy.py -q
+rc: 0
+when: 2026-12-02T04:25:58Z
+
+============================= test session starts ==============================
+platform linux -- Python 3.14.8, pytest-9.1.1, pluggy-1.6.0
+rootdir: /home/moses/steadfaste-fleet
+configfile: pytest.ini
+plugins: anyio-4.15.1
+collected 95 items
+
+tests/test_provider_policy.py .............                              [ 13%]
+tests/test_provider_policy_adapters.py ..................                [ 32%]
+tests/test_model_market_scan.py ............................             [ 62%]
+tests/test_router_pools.py ...........................                   [ 90%]
+tests/test_doctor_provider_policy.py .........                           [100%]
+
+============================= 95 passed in 31.64s ==============================
+sha256: f6f9677243c58cea1480b1c918a98aba175afd415b0b24395acc3b3402c7d7cf

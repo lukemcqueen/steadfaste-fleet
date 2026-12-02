@@ -1,0 +1,9 @@
+Running: bash -c ~/.steadfaste-fleet/venv/bin/python ops/scripts/manage/provider-policy.py --selftest && echo '---' && ~/.steadfaste-fleet/venv/bin/python ops/scripts/manage/router-pools.py --selftest
+rc: 0
+when: 2026-12-02T04:20:23Z
+
+provider_exclusions : none (nothing excluded)
+SELFTEST PASSED — 0 excluded provider(s), each with reason, evidence and scope; 13 included provider(s) (provider_inclusions); 1 projection mechanism(s) implemented, 9 harness(es) declared as gaps with a reason
+---
+SELFTEST PASSED — 3 tiers, 9 routed model(s), baseline $0.350/M, every non-hard head cheaper, every simple pool within its ceiling, 3 model(s) on the hard whitelist and nothing dearer than $3.00/M listed at all
+sha256: 1a90b176bd4f700495f1e8d414df83a4aac8399644e531e68b734040191e920c

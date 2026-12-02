@@ -4055,14 +4055,18 @@ print("in-sync" if (d.get("drifted") == [] and d.get("missing") == []
     fi
   fi
 
-  # ── Provider exclusions: policy projected per harness ─────
+  # ── Provider policy: exclusions projected per harness ────
   # cross-agent-design rule 9 — a deploy that COPIES provider-policy.py has
   # wired NOTHING; wiring is a step that RUNS. Project the ONE reviewable
-  # artifact (config/router-models.json -> provider_exclusions) through each
-  # present harness's OWN api, so every host's routing converges without an
-  # agent having to know the script by name. Fail-soft by design: a projection
-  # that cannot verify is WARNed here (never reported as agreement, never
-  # aborting the deploy) and the doctor's "Provider exclusions" row is the gate.
+  # artifact (config/router-models.json -> provider_exclusions; the block is
+  # RETIRED under the 2026-12-02 allow-list contract, so this projects an
+  # empty list and clears stale ignores) through each present harness's OWN
+  # api, so every host's routing converges without an agent having to know the
+  # script by name. The allow-list itself (provider_inclusions) is the cost
+  # guard's pricing basis, gated by the scan's own fail-closed selftest.
+  # Fail-soft by design: a projection that cannot verify is WARNed here (never
+  # reported as agreement, never aborting the deploy) and the doctor's
+  # "Provider exclusions" row is the gate.
   _pp_script="${FLEET_DEPLOY_HOME:-$HOME/.steadfaste-fleet}/scripts/manage/provider-policy.py"
   if [[ ! -f "$_pp_script" ]]; then
     _pp_script="${REPO_DIR:-$HOME/steadfaste-fleet}/ops/scripts/manage/provider-policy.py"

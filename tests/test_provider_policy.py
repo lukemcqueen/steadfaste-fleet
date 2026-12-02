@@ -49,11 +49,26 @@ def registry_harnesses():
 
 
 def test_every_exclusion_carries_reason_evidence_and_scope(artifact):
+    """Exclusions are now OPTIONAL (the 2026-12-02 contract retired the
+    provider_exclusions block in favour of provider_inclusions); when present,
+    each entry must still carry reason + evidence + scope."""
     block = artifact.get("provider_exclusions") or {}
-    assert block, "the Bedrock exclusion must live in the artifact, not only in a host config"
     for provider, entry in block.items():
         for field in ("reason", "evidence", "scope"):
             assert entry.get(field), f"provider_exclusions[{provider}] is missing {field}"
+
+
+def test_provider_inclusions_is_the_required_half(artifact):
+    """The cost guard's pricing basis: a non-empty allow-list of provider names
+    (the account's allowed-providers list), replacing the retired exclusions
+    block. Missing/empty is a contract violation — the guard fails closed."""
+    inc = artifact.get("provider_inclusions")
+    assert isinstance(inc, list) and inc, (
+        "provider_inclusions must be a non-empty list (the account's "
+        "allowed-providers list — see provider_inclusions_note)")
+    for provider in inc:
+        assert isinstance(provider, str) and provider.strip(), (
+            f"provider_inclusions entry must be a non-empty string: {provider!r}")
 
 
 def test_registry_harnesses_are_covered_or_declared(policy):
@@ -84,8 +99,13 @@ def test_hermes_surface_names_the_key_hermes_actually_reads(policy):
         "the write half must target the same key the read half and the surface claim")
 
 
-def test_excluded_providers_is_the_projection_target(policy, artifact):
-    assert policy.excluded_providers(artifact) == sorted(artifact["provider_exclusions"])
+def test_provider_inclusions_is_the_projection_target(policy, artifact):
+    assert policy.provider_inclusions(artifact) == artifact["provider_inclusions"]
+
+
+def test_excluded_providers_absent_block_is_empty(policy, artifact):
+    """The retired exclusions block reads as an empty projection, never a KeyError."""
+    assert policy.excluded_providers(artifact) == []
 
 
 def test_could_not_verify_is_never_reported_as_agreement(policy, artifact, monkeypatch):
@@ -124,13 +144,27 @@ def test_cli_selftest_passes_on_the_shipped_artifact():
 
 
 def test_cli_selftest_can_fail(tmp_path):
-    """A check that cannot fail is worthless: an exclusion with no reason must exit 1."""
-    bad = {"provider_exclusions": {"some-provider": {"scope": "all"}}}
+    """A check that cannot fail is worthless: an exclusion with no reason must exit 1
+    even when provider_inclusions (the required half) IS present."""
+    bad = {"provider_inclusions": ["fakeprov"],
+           "provider_exclusions": {"some-provider": {"scope": "all"}}}
     bad_path = tmp_path / "router-models.json"
     bad_path.write_text(json.dumps(bad), encoding="utf-8")
     proc = _run_cli("--selftest", "--list", str(bad_path))
     assert proc.returncode == 1, f"--selftest did not reject a reason-less exclusion: {proc.stdout}"
     assert "SELFTEST FAILED" in proc.stdout
+
+
+def test_cli_selftest_fails_closed_without_provider_inclusions(tmp_path):
+    """The REQUIRED half of the contract: an artifact with no provider_inclusions
+    (the cost guard's pricing basis) must be rejected — the scan fails closed
+    without it, so the policy's selftest must say so too."""
+    bad = {"provider_exclusions": {}}
+    bad_path = tmp_path / "router-models.json"
+    bad_path.write_text(json.dumps(bad), encoding="utf-8")
+    proc = _run_cli("--selftest", "--list", str(bad_path))
+    assert proc.returncode == 1, f"--selftest did not reject a missing provider_inclusions: {proc.stdout}"
+    assert "provider_inclusions must be a non-empty array" in proc.stdout
 
 
 def test_cli_exit_code_contract():
