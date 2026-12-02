@@ -109,6 +109,28 @@ The receipt is bound to the RANGE (base…tip), but the gate accepts ANY receipt
 `reviewed_blobs` cover every file the range changes — which is how a rebase that rewrote the
 tip can still push, and what `ops/scripts/lib/review-receipt-check.py` `--scan` decides.
 
+**Verify an old receipt still authorizes a REBASED tip before pushing.** After
+`git pull --rebase` moved origin/main (a peer pushed while you worked), the old tip-keyed
+receipt stays valid only if every blob it covers is unchanged AND it still covers every file
+the new range changes:
+
+```python
+import json, subprocess
+rec = json.load(open("<state>/.reviewed-<slug>-<oldtip>.json"))
+changed = [(f, a[:8], subprocess.run(["git", "rev-parse", f"HEAD:{f}"],
+           capture_output=True, text=True).stdout.strip()[:8])
+           for f, a in rec["reviewed_blobs"].items()
+           if subprocess.run(["git", "rev-parse", f"HEAD:{f}"],
+           capture_output=True, text=True).stdout.strip() != a]
+rng = subprocess.run(["git", "diff", "--name-only", "<new-base>", "HEAD"],
+      capture_output=True, text=True).stdout.split()
+missing = [f for f in rng if f not in rec["reviewed_files"]]
+print("blob mismatches:", changed or "NONE", "| uncovered range files:", missing or "NONE")
+```
+
+Zero of both = the old receipt authorizes the new tip; push. Any mismatch = the new blobs
+must be judged, so close again (the close gate re-prompts by content).
+
 ## The deploy chicken-and-egg — a deploy-only lock-carrier cycle
 
 The push gate also requires a doctor-clean DEPLOYED state, while the deploy
@@ -131,6 +153,39 @@ files` once the range is already pushed (benign: an empty range has nothing to a
 
 Deploy is the LAST content step: a commit made after the deploy leaves the deployed tree
 trailing HEAD, which fails `Deploy sync` and blocks the push.
+
+## Surviving the per-blob loop — rounds of findings are normal, converge by making each blob self-sufficient
+
+A wide range closes over SEVERAL rounds; 3-8 close-gate rounds is not a stall. Each round
+is one cheap wave, and each fold changes the blob's sha, which re-prompts the reviewer —
+but the loop only converges when the blob's OWN content answers the window's questions.
+
+- **"No tests exist" for tested code is a WINDOW ARTIFACT.** One window judges ONE file; a
+  finding that symbol X has no committed tests while the sibling test file IN THE SAME RANGE
+  pins it cannot see that sibling. The fix is not another round and not an argument in the
+  evidence doc — put the sibling evidence INTO the blob: a comment in the production file
+  naming the exact test functions (with the file path) that pin the claim. The next window
+  resolves it in one pass.
+- **A finding citing content that does not exist in the file cannot be "fixed" — there is
+  nothing to fix.** A hallucinated URL or fabricated line clears only when the blob's sha
+  changes (a genuine content edit is a fresh prompt). Never re-close identical bytes, and do
+  NOT rebut it in the evidence doc: a self-exculpatory paragraph ("this finding was a
+  hallucination, rejected on evidence") reads as an instruction to the reviewer and is
+  itself flagged as an injection-style finding. State facts only (the cited content does not
+  exist in the file), then let the next real content change clear it.
+- **Evidence docs are judged too — every pasted number is an unverified-claim finding.**
+  Test counts, transcripts, and rc=0 gate lines in prose are flagged ("a pasted transcript
+  cannot be re-executed"). Commit a re-runnable script AND its output file as artifacts in
+  the range, then point the doc at the artifacts instead of quoting numbers. Per-round
+  finding counts in the doc must be explicit and consistent — the doc's own narrative is
+  checked against itself.
+- **The reviewer re-litigates the same seam from each blob's window.** Sibling visibility
+  recurs per file; the estimator imports, the migration guard, the probe script each got the
+  same "unverifiable from this window" finding in turn. Pre-empt it with the contract header
+  and test-name comment in EVERY blob that calls a sibling, not just the first one flagged.
+- **The verdict store truncates `adversarial_reviews.summary` at ~2000 chars** — on a wide
+  diff the stored JSON is invalid and later findings are truncated mid-string. Read
+  verdicts from the store per round; do not rely on the stored summary for the last finding.
 
 ## Two more traps
 
