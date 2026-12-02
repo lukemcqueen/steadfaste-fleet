@@ -591,6 +591,17 @@ backend. `pi` itself needs no new adapter — it is DECLARED, not coded:
   Conflict** and the casualty is the LIVE channel. The guard confirms distinctness by
   fingerprint (sha256[:12], never the value) before the unit starts. A sibling unit on
   an ADDITIONAL bot needs no incumbent stopped — it coexists with Hermes by design.
+- **A gateway config defect must be closed by an AUDIT LAYER, not just a fixed example
+  and a skill note — documentation alone lets the next host repeat it silently.** When a
+  misconfigured bot was found by reading a live transcript (every existing audit layer
+  passed on the broken host), the fix is complete only when
+  `audit-pi-integration.sh` FAILS the broken shape with the remediation named, and a
+  discriminating test proves both directions (the broken config fails, the fixed one
+  passes). Audit layers are the fleet's enforcement surface: a host that passes every
+  server/skill check while serving a bot that cannot write is exactly the silent-failure
+  class the audit exists to catch. Layer 1.5 (gateway pi backend env must carry a
+  non-empty `FLEET_SESSION_REPO`; no pi backend or no gateway config is NA, never FAIL)
+  and its G4/G5 tests are the template.
 - **The sender allowlist IS the security perimeter** — a bot answered by pi can
   execute bash, so set `TELEGRAM_ALLOWED_USERS` (and `TELEGRAM_HOME_CHANNEL`) to
   the operator's chat id ONLY; likewise `GATEWAY_SECRET` (HMAC signing key) is
