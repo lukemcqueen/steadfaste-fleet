@@ -315,6 +315,17 @@ rules for a skip-class: `references/review-gate-spend.md`.
   8× input price on all close/plan reviews. On titus this was ~$0.55/day of avoidable spend
   (961 close reviews/week at ~6.5K prompt tokens each). Fix = pin the DATED snapshot in the
   constant AND provision Jev keys so routing can pick the cheapest routed pro.
+- **The fleet's DERIVED price table can disagree with the LIVE catalog by multiples — verify
+  against the live catalog before pinning or recording any cost (measured 2026-12-02).**
+  `config/router-models.json` (regenerated daily by the market scan from a derived basis)
+  listed `deepseek-v4-pro-0813` at $0.5808 in / $1.7424 out per M while the live catalog
+  billed $0.111 / $4.30 (input 5.2x HIGH, output 2.5x low) and `openai/gpt-6-luna` at the
+  BATCH rate ($0.05/$0.25) while the standard rate is $0.10/$0.50 — a cost ledger computed
+  from the table is wrong in both directions, and a pin decision justified by the table can
+  be off by 5x. The undated alias had no entry at all. Rule: for a decision or a recorded
+  number, fetch the live catalog (unkeyed models endpoint), not the derived table; and when
+  a ledger records cost, store the table revision AND the exact rates used in a per-row
+  snapshot so the row stays re-derivable the day the table is fixed.
 - **`jev route` failing closed is a silent per-host cost trap (measured 2026-12-02).**
   `get_reviewer_model()` routes via `jev route --prompt … --current …`; on a host with no Jev
   key the call returns `{"routed": false, "reason": "Jev unavailable (no_key)", …}` and the

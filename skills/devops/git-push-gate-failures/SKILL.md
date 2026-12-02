@@ -232,6 +232,25 @@ and delete every leftover line before `git rebase --continue` — a verified
 zero-marker file is the only safe state. When several files conflict, resolve
 all of them in one pass, then grep the set clean before continuing.
 
+**Verify every `git commit --amend --only` REPLACED its predecessor — a sideways amend
+stacks a child and shrinks the tree.** An amend that should rewrite HEAD can instead land
+as a NEW commit on top of the old one, carrying only the named paths (plus any stray staged
+file swept in from an earlier `git add` in the same command chain). The diff vs the true base
+then shows a fraction of your change while the old commit keeps the rest — and a push of the
+"amended" tip carries only part of the work. Check after EVERY amend: `git log --oneline -2`
+must show ONE commit for the change (not two), and `git diff --stat <base> HEAD` must list
+the FULL file set. Recovery when it went sideways: `git reset --soft <base>` (HEAD back to
+the merge-base, index keeps everything), `git restore --staged --worktree <stray>` for any
+file that does not belong to the change, then ONE `git commit --only -F <msg> -- <paths>`
+naming every path on the same command — the enforcer refuses a bare `git commit -F msg`.
+Never run `git add <file>` in the same command chain as an `--only` amend of different paths.
+
+**`fleet-update mutex held: another deploy is running` means a PEER session is mid-deploy on
+the shared host — stand down, do not race it.** fleet-update.sh exits rc=1 while the mutex
+is held, and `state/update-commit` stays stale. Poll `ps aux | grep fleet-update.sh` until
+the process exits (deploys take minutes), then re-run your deploy; a forced re-run against
+the peer's in-flight deploy interleaves the two deploy states and corrupts the marker.
+
 ## 5. Push blocked by a "PENDING cycles" governance leak (no live lock)
 **Symptom:** the doctor FAILs `❌ PENDING cycles` — "N unscored cycle(s) from finished task(s)" — and the pre-push gate blocks every push. The cycles listed are NOT yours; they are sibling/daemon/crashed sessions that called `begin_change` and never scored. Each has `decision='PENDING'`, `user_overrode IS NULL`, and its task's `.governance-*.json` lock is gone.
 
