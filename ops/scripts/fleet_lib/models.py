@@ -126,10 +126,26 @@ def get_model(env_var: str, default: str) -> str:
 # Fail-closed: routing failures (jev missing, pool missing, parse error) resolve
 # to REVIEWER_MODEL_DEFAULT — the measured, known-good safety net below — rather
 # than silently switching to an unverified judge.
-# The fallback measurement is recorded in cycle 15202 `reviewer-model-repoint-and-stale-docs`,
-# commits f57516e3: perfect recall 12/12 + 5/5 on a planted-defect battery,
-# p50 8.6s / max 9.6s; the repoint TO this id is that cycle's own close.
-REVIEWER_MODEL_DEFAULT = "deepseek/deepseek-v4-pro"
+# Quality measurement (cycle 15202, commits f57516e3): perfect recall 12/12 + 5/5
+# on a planted-defect battery, p50 8.6s / max 9.6s.
+# PINNED TO THE DATED SNAPSHOT (2026-12-02, cycle
+# `reviewer-cost-ledger-and-fallback-pin`, from the titus worker proposal "pin
+# reviewer model + review-cost capture"). Two reasons, both checkable in
+# config/router-models.json:
+#   1. The undated `deepseek/deepseek-v4-pro` alias has NO entry anywhere in that
+#      file — not in `prices`, not in `rejected` — so the daily
+#      orch-model-market-scan.py never prices it, and a close gate that falls
+#      back to it lands in a judge nothing in the fleet costs.
+#   2. The dated -0813 IS in the table: in $0.5808/M, out $1.7424/M, cache_read
+#      $0.097/M (2026-12-01 scan; blended $2.3232/M, under the hard $3.00/M cap).
+# NOTE for anyone reading the proposal: its "$0.111/M in, 8x cheaper input"
+# figures are the 2026-11-27/28 captures, stale against the repo's own table. On
+# the CURRENT rates the input advantage over the undated alias is ~1.5x and the
+# OUTPUT rate is ~1.15x dearer — so this pin is a TRACKED-PRICE decision, not the
+# 9x saving the proposal claims. The real saving stays routing: where a Jev key
+# exists, `jev route` selects the cheapest routed pro (measured 2026-11-30:
+# openai/gpt-6-luna at $0.05 in / $0.25 out), which is an operator-gated rollout.
+REVIEWER_MODEL_DEFAULT = "deepseek/deepseek-v4-pro-0813"
 
 # The standing prompt for the reviewer's `jev route` classification — the same
 # process the daily brief cron uses, with the REVIEW task as the prompt. Measured
@@ -291,6 +307,204 @@ def get_reviewer_model() -> str:
     if filename:
         return filename
     return get_reviewer_default()
+
+
+def _review_price_rates(model: str, router_models_path: str = "") -> dict:
+    """Per-MILLION rates for `model` from config/router-models.json, or {} if unpriced.
+
+    Reads the fleet's OWN price table — the one `orch-model-market-scan.py`
+    refreshes daily from the live catalog and `router-pools.py` applies under
+    governance — instead of a hand-copied snapshot. Both the `prices` block
+    (routed / priced candidates) and `rejected` (priced but no longer routed,
+    which is where the fail-closed reviewer constant lives) carry rates, so the
+    fallback judge is still costable. An absent model returns {} — the caller
+    records NULL, never a fabricated 0.
+    """
+    import json
+
+    path = router_models_path or _FLEET_ROUTER_MODELS
+    try:
+        with open(path) as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    key = model if str(model).startswith("openrouter:") else "openrouter:" + str(model)
+    entry = (doc.get("prices") or {}).get(key)
+    if isinstance(entry, dict):
+        rates = {"in": _rate(entry.get("in")), "out": _rate(entry.get("out")),
+                 "cr": _rate(entry.get("cache_read"))}
+        if rates["in"] is not None and rates["out"] is not None:
+            return rates
+        return {}
+    rej = (doc.get("rejected") or {}).get(key)
+    if isinstance(rej, dict):
+        # `rejected` entries carry no cache rate; bill cache-read at the input
+        # rate rather than dropping it (the split cannot flatter the estimate).
+        in_rate = _rate(rej.get("in_usd_per_m"))
+        out_rate = _rate(rej.get("out_usd_per_m"))
+        if in_rate is None or out_rate is None:
+            return {}
+        return {"in": in_rate, "out": out_rate,
+                "cr": _rate(rej.get("cache_read")) or in_rate}
+    return {}
+
+
+def _rate(value):
+    """A usable USD-per-million rate: a finite, non-negative number, else None.
+
+    A rate that is a string, a bool, NaN, infinite or negative is a broken price
+    table, not a cheap model. Refusing it here makes the whole row record NULL
+    rather than a price nobody can justify.
+    """
+    import math
+
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not math.isfinite(value) or value < 0:
+        return None
+    return float(value)
+
+
+def _price_table_rev(router_models_path: str = "") -> str:
+    """Date of the newest `price_refresh_note_<date>` in the table, else 'unknown'."""
+    import json
+
+    path = router_models_path or _FLEET_ROUTER_MODELS
+    try:
+        with open(path) as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        return "unknown"
+    notes = [k for k in (doc.get("derivation") or {})
+             if k.startswith("price_refresh_note_")]
+    return max(notes)[len("price_refresh_note_"):] if notes else "unknown"
+
+
+def estimate_review_cost(model: str, usage: dict | None,
+                         router_models_path: str = "") -> float | None:
+    """Best-effort USD for ONE reviewer call, from the provider's own usage.
+
+    Telemetry-only: never raises, and returns None (the ledger column stays
+    NULL) whenever the cost cannot be established — unknown model, missing
+    usage, or a malformed usage field. NEVER 0 for an unpriced model: a
+    fabricated zero reads downstream as "this review was free".
+
+    Reasoning tokens are billed at the output rate, and HOW they are counted depends
+    on the shape the provider reported: this fleet's ledger records them DISJOINT
+    from completion_tokens (measured on moses 2026-12-02: openai/gpt-6-luna 10,972
+    completion vs 261,672 reasoning), but the OpenRouter default shape reports
+    reasoning as a SUBSET of completion_tokens. Both shapes are handled — see
+    `_billable_output` — so neither double-counts nor credits the bill.
+
+    CONTRACT for consumers: when `review_price_snapshot` labels the row
+    `out=enveloped(lower-bill-assumed)` the usage fitted BOTH accounting shapes,
+    so the recorded USD is a LOWER BOUND on what was billed, not the bill. Any
+    report that SUMS estimated_cost_usd must either exclude those rows
+    (`WHERE price_snapshot NOT LIKE '%lower-bill-assumed%'`) or present the total
+    as a floor. The label exists precisely so a total never silently converts a
+    conservative assumption into a confident figure.
+    """
+    rates = _review_price_rates(model, router_models_path)
+    if not rates or not usage:
+        return None
+    in_rate, out_rate = rates.get("in"), rates.get("out")
+    if in_rate is None or out_rate is None:
+        return None
+    cr_rate = rates.get("cr")
+    if cr_rate is None:
+        cr_rate = in_rate
+    prompt = _as_count(usage, "prompt_tokens", required=True)
+    completion = _as_count(usage, "completion_tokens", required=True)
+    cache_read = _as_count(_details(usage, "prompt_tokens_details"), "cache_read_tokens")
+    reasoning = _as_count(_details(usage, "completion_tokens_details"), "reasoning_tokens")
+    if (prompt is None or completion is None
+            or cache_read is None or reasoning is None):
+        return None
+    cache_read = min(cache_read, prompt)
+    miss = prompt - cache_read
+    out_tokens, _shape = _billable_output(completion, reasoning)
+    return round(miss * in_rate / 1e6
+                 + cache_read * cr_rate / 1e6
+                 + out_tokens * out_rate / 1e6, 6)
+
+
+def _details(usage: dict, key: str) -> dict:
+    """The nested detail dict, or {} when the provider omitted or malformed it."""
+    val = usage.get(key)
+    return val if isinstance(val, dict) else {}
+
+
+def _as_count(usage: dict, field: str, required: bool = False):
+    """A token count as an INT, or None when the value cannot be trusted.
+
+    Deliberately strict: a float is refused rather than truncated (1.5 tokens is
+    not a rounding question, it is a usage blob nobody produced), a bool is not
+    a count, and a negative is malformed telemetry that would otherwise write a
+    CREDIT into the fleet's bill. An ABSENT optional field is 0 — providers
+    legitimately omit cache and reasoning details. An absent REQUIRED field
+    (prompt / completion) is None: without it the row cannot be priced, and
+    treating it as 0 would report a free review.
+    """
+    if field not in usage:
+        return None if required else 0
+    value = usage.get(field)
+    if value is None:
+        return None if required else 0
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
+
+
+def _billable_output(completion: int, reasoning: int):
+    """(billable output tokens, shape label) for a provider usage pair.
+
+    Two shapes are in the wild and they are indistinguishable by field name:
+      * DISJOINT — reasoning_tokens reported SEPARATELY from completion_tokens.
+        This host's ledger shows it (gpt-6-luna 10,972 completion / 261,672
+        reasoning): reasoning alone can exceed completion, which a subset shape
+        cannot produce. Bill the SUM.
+      * SUBSET — reasoning_tokens is a detail of completion_tokens (the
+        OpenRouter default envelope). Bill completion_tokens ONCE; adding
+        reasoning here would double-charge the thinking.
+
+    `reasoning > completion` is impossible under the subset shape, so it is the
+    one signal that separates them from the usage ALONE. When reasoning is
+    non-zero but does not exceed completion the shape is genuinely ambiguous
+    (disjoint usage can land there too), so this takes the LOWER bill and LABELS
+    the row: an assumption is fine, a silent one is not. The label rides in
+    price_snapshot, so every ambiguous row is identifiable after the fact and
+    under-reports spend rather than inflating a number an operator may act on.
+    """
+    if reasoning <= 0:
+        return completion, "out=completion"
+    if reasoning > completion:
+        return completion + reasoning, "out=disjoint"
+    return completion, "out=enveloped(lower-bill-assumed)"
+
+
+def review_price_snapshot(model: str, router_models_path: str = "",
+                          usage: dict | None = None) -> str:
+    """The exact rates behind one estimate, with the table revision that carried them.
+
+    Stored beside the cost so a row is self-verifying: a reader can re-open
+    router-models.json at that revision and reproduce the arithmetic. When
+    `usage` is supplied the OUTPUT SHAPE this estimate assumed is recorded too
+    (see `_billable_output`), so an ambiguous reasoning split is visible on the
+    row instead of being a silent choice. Empty string when the model is
+    unpriced (no claim to make).
+    """
+    rates = _review_price_rates(model, router_models_path)
+    if not rates:
+        return ""
+    snap = (f"router-models.json/{_price_table_rev(router_models_path)}"
+            f" in={rates.get('in')} out={rates.get('out')} cr={rates.get('cr')}")
+    if isinstance(usage, dict):
+        completion = _as_count(usage, "completion_tokens")
+        reasoning = _as_count(_details(usage, "completion_tokens_details"),
+                              "reasoning_tokens")
+        if completion is not None and reasoning is not None:
+            snap += " " + _billable_output(completion, reasoning)[1]
+    return snap
 
 
 def qualify_model(value: str, default: str, *, endpoint: str = "") -> str:

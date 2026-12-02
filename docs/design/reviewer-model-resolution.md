@@ -11,7 +11,9 @@ This is the canonical, current guide for changing or wiring a reviewer model. Re
    - `jev route` classifies the fixed adversarial-review prompt into a tier and specialty.
    - The resolver reads that tier/specialty pool from `config/router-models.json` (falls back to that tier's `general` pool).
    - It walks the configured order, skips members matching `free_tier_policy.class` (currently the flash class), strips routing labels, and selects the first remaining member. Pool ordering is expected to put the cheapest relevant pro first; the resolver does not compute or sort prices itself.
-3. Any routing failure returns the known-good `REVIEWER_MODEL_DEFAULT` (`deepseek/deepseek-v4-pro`) and emits a warning for failures that would otherwise be silent. It must never fail open to a flash model or an unverified default.
+3. Any routing failure returns the known-good `REVIEWER_MODEL_DEFAULT` (`deepseek/deepseek-v4-pro-0813`, the dated snapshot) and emits a warning for failures that would otherwise be silent. It must never fail open to a flash model or an unverified default.
+
+Every reviewer call also records its measured cost: both recorders (`loop-gov-mcp.py` and `adversarial-review.py`) write `estimated_cost_usd` and `price_snapshot` beside the token counts in `review_calls`, priced by `fleet_lib.models.estimate_review_cost()` from `config/router-models.json` — the same table the daily scan refreshes. An unpriced model records NULL rather than a fabricated 0.
 
 > ⚠️ **Measured failure mode 2026-12-02 (titus):** on a host with NO Jev key,
 > `jev route` returns `{"routed": false, "reason": "Jev unavailable (no_key)", …}`

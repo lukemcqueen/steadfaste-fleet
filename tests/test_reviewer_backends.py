@@ -321,10 +321,13 @@ def test_the_reviewer_is_the_canonical_model_on_every_path():
         canonical = mcp.REVIEWER_MODEL_DEFAULT
         # a LITERAL on purpose: this guards the canonical id against accidental change,
         # so deriving it from REVIEWER_MODEL_DEFAULT would make the check tautological.
-        # Repointed 2026-11-26 off the retired xiaomi/mimo-v2.6-pro. Still the fail-closed
-        # safety net after the 2026-11-30 ROUTED default landed: routing failure -> this id.
-        _check("the canonical reviewer model is deepseek/deepseek-v4-pro",
-               canonical == "deepseek/deepseek-v4-pro", canonical)
+        # Repointed 2026-11-26 off the retired xiaomi/mimo-v2.6-pro, then 2026-12-02 off
+        # the undated deepseek-v4-pro alias (which config/router-models.json does not
+        # price at all — not in `prices`, not in `rejected`) to the dated -0813 snapshot
+        # the daily scan tracks. Still the fail-closed safety net after the 2026-11-30
+        # ROUTED default landed: routing failure -> this id.
+        _check("the canonical reviewer model is deepseek/deepseek-v4-pro-0813",
+               canonical == "deepseek/deepseek-v4-pro-0813", canonical)
 
         # Cross-file guard for that literal. Without it the literal only drifts
         # silently after the next repoint - the stale-reference class this whole
@@ -335,7 +338,7 @@ def test_the_reviewer_is_the_canonical_model_on_every_path():
         _decl = [ln.strip() for ln in _src.splitlines()
                  if ln.startswith("REVIEWER_MODEL_DEFAULT")]
         _check("fleet_lib/models.py declares the canonical id this test guards",
-               _decl == ['REVIEWER_MODEL_DEFAULT = "deepseek/deepseek-v4-pro"'], _decl)
+               _decl == ['REVIEWER_MODEL_DEFAULT = "deepseek/deepseek-v4-pro-0813"'], _decl)
 
         # "Nothing configured" is now two states, and BOTH must agree on one judge:
         #   (a) routing available -> the ROUTED default on every path;

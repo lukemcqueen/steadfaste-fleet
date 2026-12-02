@@ -1,0 +1,11 @@
+DB         : copy of the live loop-governance.db
+CANONICAL  : deepseek/deepseek-v4-pro-0813
+RESOLVED   : openai/gpt-6-luna
+MODEL      : deepseek/deepseek-v4-pro-0813
+COLS       : ['review_id', 'source', 'reviewer_model', 'reviewer_id', 'prompt_tokens', 'completion_tokens', 'reasoning_tokens', 'ts', 'estimated_cost_usd', 'price_snapshot']
+PROBE ROW  : ('deepseek/deepseek-v4-pro-0813', 40000, 800, 6000, 0.030242, 'router-models.json/2026-12-02 in=0.5808 out=1.7424 cr=0.097 out=disjoint')
+ARITHMETIC : recorded=0.030242 recomputed=0.030242 (match)
+UNPRICED   : (None, '') (row must be (None, ''), never 0)
+ROWS       : total=363 priced=4
+
+OK: cost columns present, row written, arithmetic reproduces.

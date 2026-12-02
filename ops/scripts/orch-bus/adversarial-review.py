@@ -85,7 +85,11 @@ for _feel in (str(_SCRIPT_DIR),
     if os.path.isdir(os.path.join(_feel, "fleet_lib")):
         sys.path.insert(0, _feel)
         break
-from fleet_lib.models import get_reviewer_model  # noqa: E402
+from fleet_lib.models import (  # noqa: E402
+    estimate_review_cost,
+    get_reviewer_model,
+    review_price_snapshot,
+)
 
 
 def assemble_prompt(material: str) -> str:
@@ -171,19 +175,113 @@ def _record_review_call(db_path: Path, source: str, model: str,
             " prompt_tokens INTEGER,"
             " completion_tokens INTEGER,"
             " reasoning_tokens INTEGER,"
-            " ts TEXT NOT NULL)"
+            " ts TEXT NOT NULL,"
+            " estimated_cost_usd REAL,"
+            " price_snapshot TEXT)"
         )
+        # Cost columns (2026-12-02): the same two the close gate records, priced
+        # from the fleet's own router-models.json. An existing host DB predates
+        # them and CREATE IF NOT EXISTS will not add them, so migrate in place
+        # (PRAGMA-guarded, the blob_reviews.rules_rev pattern). Old rows keep
+        # NULL = "not priced", never 0.
+        try:
+            _cols = {r[1] for r in conn.execute("PRAGMA table_info(review_calls)").fetchall()}
+            if "estimated_cost_usd" not in _cols:
+                conn.execute("ALTER TABLE review_calls ADD COLUMN estimated_cost_usd REAL")
+            if "price_snapshot" not in _cols:
+                conn.execute("ALTER TABLE review_calls ADD COLUMN price_snapshot TEXT")
+        except sqlite3.Error as e:  # noqa: BLE001 — a failed migration falls through to
+            # the legacy-write path below instead of crashing or losing the row.
+            # Deliberately NOT re-raised: a locked or corrupt ledger must not stop
+            # reviews — the legacy path keeps the tokens, and the stderr line plus
+            # the telemetry-degraded event below make the state operator-visible.
+            # The re-read below decides the real state (which column landed, if
+            # any), so this message says one or both are missing, not which.
+            print(f"  [review-queue-sweep] could not migrate review_calls cost columns"
+                  f" (one or both missing): {e}", file=sys.stderr)
+        # Re-read AFTER the migration attempt: if the ALTER could not run, naming
+        # the cost columns in the INSERT would fail the whole write and lose the
+        # TOKENS too. Values are lost, never the row: fall back to the legacy
+        # column list and say so, rather than reporting nothing.
+        _cost_cols = {"estimated_cost_usd", "price_snapshot"} <= {
+            r[1] for r in conn.execute("PRAGMA table_info(review_calls)").fetchall()}
         usage = usage or {}
+        if not _cost_cols:
+            print("  [review-queue-sweep] OPERATOR: review_calls has no cost columns — "
+                  "recording the token-only legacy row (cost ledger stays unpriced "
+                  "until the schema issue is fixed)", file=sys.stderr)
+            try:
+                # task_events exists on loop-governance DBs whose schema loop-gov-mcp
+                # created; a sweep-only DB may lack it, so the alert must not fail the
+                # write either.
+                conn.execute(
+                    "INSERT INTO task_events (task_id, agent, event_type, detail)"
+                    " VALUES (?,?,?,?)",
+                    ("telemetry", "adversarial-review", "telemetry-degraded",
+                     "review_calls cost columns absent; token-only row recorded"),
+                )
+                conn.commit()
+            except sqlite3.Error as e:  # noqa: BLE001 — alerting must not fail the write
+                print(f"  [review-queue-sweep] could not record telemetry degradation: {e}",
+                      file=sys.stderr)
+            conn.execute(
+                "INSERT OR REPLACE INTO review_calls"
+                " (review_id, source, reviewer_model, reviewer_id,"
+                "  prompt_tokens, completion_tokens, reasoning_tokens, ts)"
+                " VALUES (?,?,?,?,?,?,?,?)",
+                (str(uuid.uuid4()), source, model, "",
+                 usage.get("prompt_tokens"), usage.get("completion_tokens"),
+                 (usage.get("completion_tokens_details") or {})
+                 .get("reasoning_tokens"),
+                 datetime.now(timezone.utc).isoformat()),
+            )
+            conn.commit()
+            return
+        # Pricing logic lives in fleet_lib.models (same range). Its behavior is
+        # pinned by tests IN THIS RANGE — tests/test_review_call_ledger.py:
+        # estimate_review_cost (reads_the_fleet_price_table,
+        # prices_a_rejected_but_routed_nowhere_model,
+        # is_none_when_the_model_is_unpriced, is_none_without_usage,
+        # bills_reasoning_as_output, does_not_double_count_enveloped_reasoning,
+        # refuses_negative_token_counts, refuses_non_numeric_usage,
+        # refuses_missing_required_counts, refuses_fractional_counts,
+        # refuses_a_broken_rate_table) and review_price_snapshot
+        # (names_the_table_revision_and_its_rates, labels_the_output_shape_it_assumed,
+        # is_a_stable_parseable_shape). Those tests are the evidence for the
+        # pricing claim this window cannot see.
+        try:
+            est_cost = estimate_review_cost(model, usage)
+            price_snap = review_price_snapshot(model, usage=usage)
+        except Exception as e:  # noqa: BLE001 — telemetry must never fail the review
+            print(f"  [review-queue-sweep] review-cost estimate failed for {model}: {e}"
+                  f" — recording the row without a cost", file=sys.stderr)
+            # price_snapshot carries WHY the cost is absent: NULL would be
+            # indistinguishable from 'unpriced', and '' from 'priced at zero'.
+            est_cost, price_snap = None, f"estimator-error: {type(e).__name__}"
+            try:
+                conn.execute(
+                    "INSERT INTO task_events (task_id, agent, event_type, detail)"
+                    " VALUES (?,?,?,?)",
+                    ("telemetry", "adversarial-review", "telemetry-degraded",
+                     f"review_cost_estimation: estimator raised for {model}"),
+                )
+                conn.commit()
+            except sqlite3.Error as e2:  # noqa: BLE001 — alerting must not fail the write
+                print(f"  [review-queue-sweep] could not record telemetry degradation: {e2}",
+                      file=sys.stderr)
         conn.execute(
             "INSERT OR REPLACE INTO review_calls"
             " (review_id, source, reviewer_model, reviewer_id,"
-            "  prompt_tokens, completion_tokens, reasoning_tokens, ts)"
-            " VALUES (?,?,?,?,?,?,?,?)",
+            "  prompt_tokens, completion_tokens, reasoning_tokens, ts,"
+            "  estimated_cost_usd, price_snapshot)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?)",
             (str(uuid.uuid4()), source, model, "",
              usage.get("prompt_tokens"), usage.get("completion_tokens"),
              (usage.get("completion_tokens_details") or {})
              .get("reasoning_tokens"),
-             datetime.now(timezone.utc).isoformat()),
+             datetime.now(timezone.utc).isoformat(),
+             est_cost,
+             price_snap),
         )
         conn.commit()
     except sqlite3.Error as e:  # noqa: BLE001 — telemetry must never fail the review
