@@ -158,6 +158,13 @@ evidence selects a wrong model with full confidence:
    hermes-gateway | grep Environment`), CLI and gateway share the same config, so
    the difference is request-time endpoint availability, not a second key —
    compare credentials by FINGERPRINT only, never print a key.
+   **The account's allowed/ignored list is NOT machine-readable:**
+   `GET https://openrouter.ai/api/v1/auth/key` (Bearer the real key) returns
+   `allowed_providers: null, ignored_providers: null` even when the 404
+   metadata simultaneously cites "your account's allowed-providers setting" —
+   the API simply does not expose the privacy-page list. Never burn a probe
+   trying to fetch it; the allowed set must be operator-maintained in config
+   (the `allowed_providers` design: `references/openrouter-account-provider-policy.md`).
    Detail: `references/model-upstream-servability.md`.
 6. **A model that IS live, priced and correctly written can still be UNservable
    — check the UPSTREAMS, not just the id.**
