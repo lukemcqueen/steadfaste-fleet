@@ -50,8 +50,14 @@ WHAT THIS SCRIPT DOES (deterministic, stdlib-only, portable to macOS):
   min-blended (input+output) endpoint's OWN pair from each model's /endpoints
   feed — a price a real upstream currently offers. The top-level value is kept
   ONLY as a marked fallback: state["price_basis"] records per model
-  "endpoints" | "top_level_fallback", the latter when the endpoint feed failed
-  (network/404/no valid endpoint) or when the offline cache is used. Brand-new
+  "endpoints" | "no_allowed_endpoint" | "top_level_fallback", the latter when
+  the endpoint feed failed (network/404/no valid endpoint) or when the offline
+  cache is used. PROVIDER FILTER: the endpoint price is taken ONLY from
+  providers on config/router-models.json -> provider_inclusions (the account's
+  allowed-providers list, operator-maintained); a model whose endpoints are ALL
+  outside the list gets basis "no_allowed_endpoint" and is reported unroutable
+  (fail closed) — it is never priced from a top-level value that may itself
+  come from a filtered upstream. Brand-new
   catalog models in the unvetted-candidate alert are still screened on the
   top-level price by design (alert-only figures, never applied).
 
@@ -275,26 +281,57 @@ def price_for(catalog: dict, model: str) -> dict:
     return {}
 
 
-def _endpoint_min_from_payload(payload) -> dict | None:
+def _norm_provider(name) -> str:
+    """Normalize a provider name for matching: lowercase, alphanumeric only.
+
+    The /endpoints feed reports DISPLAY names ('Amazon Bedrock', 'Google')
+    while config/router-models.json -> provider_inclusions is operator-written;
+    matching is case/space/punctuation-insensitive, so 'Amazon Bedrock' matches
+    'amazonbedrock' and 'Google Vertex AI' matches 'googlevertexai'.
+    """
+
+    return "".join(ch for ch in (name or "").lower() if ch.isalnum())
+
+
+def _endpoint_min_from_payload(payload, allowed=None) -> tuple:
     """Cheapest AVAILABLE endpoint of a model from its /endpoints feed.
 
     Feed shape: {"data": {"id": "provider/model", "endpoints": [
-        {"pricing": {"prompt": "0.000000017", "completion": "0.000000085", ...}}, ...]}}
+        {"pricing": {"prompt": "0.000000017", "completion": "0.000000085", ...},
+         "provider_name": "Azure", ...}}, ...]}
     — pricing values are STRINGS (hence the float()). Returns the min-BLENDED
     (input+output) endpoint's OWN {input, output} pair in raw $/TOKEN, so the
     price is one a real upstream currently offers (never per-axis minima from
     different endpoints). Endpoints priced below zero are dynamic-pricing
     sentinels (-1/-1) and are NOT a real price, so they are skipped; a genuinely
-    free endpoint (0/0) is kept. None when no valid endpoint exists — the caller
-    falls back to the top-level price (recorded in state["price_basis"]).
+    free endpoint (0/0) is kept.
+
+    PROVIDER FILTER: when `allowed` (config/router-models.json ->
+    provider_inclusions, the account's allowed-providers list) is given, an
+    endpoint whose normalized provider_name is not in the normalized allowed set
+    is skipped — the account cannot route to it, so its price must not feed the
+    cost guard. Returns (pair|None, filtered_all): filtered_all is True when
+    endpoints EXISTED but every one was filtered by the allowed set — the model
+    is unroutable on this key, and the caller records basis 'no_allowed_endpoint'
+    (never a top-level price, which may itself come from a filtered upstream).
     """
     if not isinstance(payload, dict):
-        return None
+        return None, False
     data = payload.get("data")
     eps = (data.get("endpoints") or []) if isinstance(data, dict) else []
+    if not eps:
+        return None, False
+    allowed_norm = {_norm_provider(x) for x in allowed} if allowed else None
     best = None
+    filtered_all = False
     for ep in eps:
-        pricing = ep.get("pricing") if isinstance(ep, dict) else None
+        if not isinstance(ep, dict):
+            continue
+        pname = ep.get("provider_name")
+        if allowed_norm is not None and _norm_provider(pname) not in allowed_norm:
+            filtered_all = True
+            continue
+        pricing = ep.get("pricing")
         if not isinstance(pricing, dict):
             continue
         try:
@@ -307,36 +344,53 @@ def _endpoint_min_from_payload(payload) -> dict | None:
         if best is None or (inp + out) < (best[0] + best[1]):
             best = (inp, out)
     if best is None:
-        return None
-    return {"input": best[0], "output": best[1]}
+        return None, filtered_all
+    return {"input": best[0], "output": best[1]}, False
 
 
-def endpoint_min_price(model_id: str, timeout: int = ENDPOINT_TIMEOUT) -> dict | None:
-    """Fetch one model's /endpoints feed and return the min-blended pair (raw
-    $/TOKEN). None on ANY failure (network, 404, unparsable, no valid endpoint):
-    the caller falls back to the top-level price and records the basis, so a
-    flaky endpoint feed can never fabricate a price and can never block a run.
+def endpoint_min_price(model_id: str, allowed=None, timeout: int = ENDPOINT_TIMEOUT) -> tuple:
+    """Fetch one model's /endpoints feed; returns (pair|None, reason).
+
+    reason ∈ {'ok', 'no_allowed_endpoint', 'no_valid_endpoint', 'fetch_failed'}:
+      * 'no_allowed_endpoint' — the feed resolved but every endpoint's provider
+        is outside `allowed`: the model cannot be served on this key.
+      * 'no_valid_endpoint' — the feed resolved but had no usable price
+        (dynamic sentinels only).
+      * 'fetch_failed' — ANY network/404/parse failure.
+    None is only ever returned with a non-'ok' reason, so the caller can never
+    mistake a filtered-out price for a real one, and a flaky feed can never
+    fabricate a price or block a run (it degrades to the marked fallback).
     """
     url = ENDPOINTS_URL % urllib.parse.quote(model_id, safe="/")
     req = urllib.request.Request(url, headers={"User-Agent": "steadfaste-fleet-model-scan"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return _endpoint_min_from_payload(json.loads(resp.read().decode("utf-8")))
-    except Exception:  # noqa: BLE001 - any fetch/parse failure degrades to the fallback
-        return None
+            payload = json.loads(resp.read().decode("utf-8"))
+    except Exception:  # noqa: BLE001 - any fetch/parse failure degrades to the marked fallback
+        return None, "fetch_failed"
+    pair, filtered_all = _endpoint_min_from_payload(payload, allowed)
+    if pair is not None:
+        return pair, "ok"
+    return None, ("no_allowed_endpoint" if filtered_all else "no_valid_endpoint")
 
 
-def enrich_endpoints(catalog: dict, model_ids: list) -> tuple[dict, dict, int]:
+def enrich_endpoints(catalog: dict, model_ids: list, allowed=None) -> tuple[dict, dict, int]:
     """Price-basis enrichment: fetch the /endpoints feed for every PRICED model
-    and store the min-blended pair under catalog[provider]["endpoints"][bare].
+    and store the min-blended ALLOWED-provider pair under
+    catalog[provider]["endpoints"][bare].
 
     Only the models the scan prices (listed + routed + candidate + rejected) are
-    fetched — never the whole catalog (hundreds of models). Returns
-    (catalog, basis, failures): basis maps each input id to "endpoints" |
-    "top_level_fallback"; failures counts the models whose feed did not resolve
-    (they are priced from the /models top-level value with the state marking the
-    basis, so a partial network outage degrades to the OLD basis visibly instead
-    of failing the run).
+    fetched — never the whole catalog (hundreds of models). `allowed` is
+    config/router-models.json -> provider_inclusions: an endpoint whose provider
+    is not on the list is skipped, so the stored price is one the account can
+    actually reach. Returns (catalog, basis, failures): basis maps each input id
+    to "endpoints" | "no_allowed_endpoint" | "top_level_fallback"; failures
+    counts the models whose feed did not resolve to a usable ALLOWED endpoint.
+    A model with NO allowed endpoint gets basis "no_allowed_endpoint" and NO
+    price — it is reported unroutable by the caller, never priced from the
+    top-level value (which may itself come from a filtered upstream). A
+    fetch/parse failure still degrades to the OLD top-level basis visibly, so a
+    partial network outage degrades instead of failing the run.
     """
     basis: dict = {}
     failures = 0
@@ -347,9 +401,11 @@ def enrich_endpoints(catalog: dict, model_ids: list) -> tuple[dict, dict, int]:
             basis[mid] = "top_level_fallback"
             failures += 1
             continue
-        ep = endpoint_min_price(bare)
+        ep, reason = endpoint_min_price(bare, allowed)
         if ep is None:
-            basis[mid] = "top_level_fallback"
+            basis[mid] = (
+                "no_allowed_endpoint" if reason == "no_allowed_endpoint"
+                else "top_level_fallback")
             failures += 1
             continue
         catalog.setdefault(provider, {}).setdefault("endpoints", {})[name] = {"cost": ep}
@@ -442,6 +498,18 @@ def main(argv=None) -> int:
         print(f"COULD NOT VERIFY: cannot read list: {err}", file=sys.stderr)
         return RC_COULD_NOT_VERIFY
 
+    # The cost guard prices from endpoints ONLY on the account's allowed
+    # providers. The list is operator-maintained in the artifact (the account's
+    # privacy page is not machine-readable): without it the guard cannot know
+    # which endpoints are reachable, so fail closed on a missing/empty list.
+    inclusions = doc.get("provider_inclusions")
+    if not isinstance(inclusions, list) or not inclusions:
+        print("COULD NOT VERIFY: config/router-models.json has no non-empty "
+              "provider_inclusions (the account's allowed-providers list) — the "
+              "cost guard cannot price only from reachable endpoints without it",
+              file=sys.stderr)
+        return RC_COULD_NOT_VERIFY
+
     try:
         catalog, src = get_catalog()
     except RuntimeError as exc:
@@ -463,14 +531,25 @@ def main(argv=None) -> int:
     if src == "live":
         # PRICE-BASIS: price from each model's /endpoints feed (min-blended
         # endpoint pair), not the /models top-level representative price.
-        catalog, price_basis, ep_failures = enrich_endpoints(catalog, models_to_price)
+        catalog, price_basis, ep_failures = enrich_endpoints(catalog, models_to_price, allowed=inclusions)
     else:
         # Offline cache has no endpoint feeds: everything is honestly marked.
         price_basis = {m: "top_level_fallback" for m in models_to_price}
         ep_failures = len(models_to_price)
+
+    # 2a. A model whose endpoints are ALL outside provider_inclusions cannot be
+    #     served on this key. It must never be priced from the top-level value
+    #     (which may itself come from a filtered upstream), so it is dropped
+    #     from the re-priced list entirely and reported as unroutable below —
+    #     the run fails closed, never silently priced from an unreachable
+    #     upstream. (Offline cache: every basis is top_level_fallback, so this
+    #     set is empty by construction — the degraded path cannot filter.)
+    no_allowed = {m for m, b in price_basis.items() if b == "no_allowed_endpoint"}
     prices_new = {}
     missing = []
     for model in models_to_price:
+        if model in no_allowed:
+            continue  # unroutable on this key — no endpoint on provider_inclusions
         price = price_for(catalog, model)
         if not price:
             missing.append(model)
@@ -480,6 +559,10 @@ def main(argv=None) -> int:
     # 3. Re-order pools cheapest-first within their existing candidate set.
     tiers_new = {}
     violations = []
+    for model in sorted(no_allowed):
+        violations.append(
+            f"{model} has no endpoint on an included provider (provider_inclusions) — "
+            "not routable on this key; remove it from pools or add its provider")
     base_price = blended(prices_new.get(baseline, {}))
     for tier, specs in tiers_old.items():
         ceiling = (policy.get(tier) or {}).get("max_multiple_of_baseline")
@@ -520,6 +603,8 @@ def main(argv=None) -> int:
     #     sank it to the back of its pool — leaving a dead id in the list AND in
     #     the host's model.default, with no gate anywhere in between.
     for model in missing:
+        if model in no_allowed:
+            continue  # already reported as unroutable (no endpoint on provider_inclusions)
         violations.append(
             f"{model} is not in the live catalog (no price) — cannot verify it is servable")
 
@@ -598,6 +683,8 @@ def main(argv=None) -> int:
         "catalog_source": src,
         "price_unit": "usd_per_million",
         "price_basis": {m: price_basis.get(m, "") for m in prices_new},
+        "provider_inclusions": inclusions,
+        "no_allowed_endpoint_models": sorted(no_allowed),
         "list": str(list_path),
         "prices": prices_new,
         "tiers": tiers_new,
