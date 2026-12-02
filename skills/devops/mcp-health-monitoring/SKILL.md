@@ -34,6 +34,13 @@ outage; the probe below catches the failure class in seconds.**
 `ops/scripts/health/agent-mcp-health-watchdog.py`) probes **every configured
 server** in `~/.hermes/config.yaml`:
 
+- **Run the DEPLOYED copy to re-probe immediately** — the deploy flattens the
+  repo path to `${FLEET_DEPLOY_HOME}/scripts/agent-mcp-health-watchdog.py`
+  (no `health/` segment at deploy home), run with the fleet venv python
+  (`~/.steadfaste-fleet/venv/bin/python`). It re-reads config each pass, so a
+  `hermes config set` fix is confirmed by the very next run printing the
+  recovered notice — no gateway restart needed for the probe itself.
+
 - Spawns each server's configured python → import → `list_tools` → verifies
   required tool names present
 - **Binary-CLI servers** (args[0] is a subcommand, not a file — e.g.
@@ -131,7 +138,7 @@ The captured diagnosis, repro and three-layer verification for the 2026-10-06 mo
 incident are in `references/otel-skew-incident-2026-10-06.md`.
 
 - **Every MCP server command must be an ABSOLUTE PATH — the gateway daemon runs under launchd's minimal PATH (`/usr/bin:/bin:/usr/sbin:/sbin`).** A bare-name command (`command: uvx`) is unresolvable there, so the server fails to spawn in the gateway AND the watchdog's own probe reproduces the same failure — "cannot execute uvx: [Errno 2] No such file or directory" (measured: `time` server, 2026-12-01, cycle #10682). The fleet surface (`install-hermes-mcp.sh` + `mcp-surface.inc.sh`) pins every fleet server to the absolute fleet-venv python — that is WHY fleet-owned servers never hit this. A host-local/third-party server added via `hermes mcp add` gets whatever command the user typed; the fix is `hermes config set mcp_servers.<name>.command /abs/path/to/bin` (sanctioned route, never a raw config.yaml write), then verify with the watchdog itself — it re-reads config each run and prints "MCP server recovered". The same class killed `agent-mycortex-sync` (bare `docker` in a cron): any binary a cron/gateway spawns must resolve by absolute path, never by PATH.
-- **Fleet-registration vs host-local is a SCOPE decision, and the absolute-path rule applies to both.** Fleet-owned servers (fleet-context, agent-bus, tasks, executor) belong in `mcp-surface.inc.sh` — that gives them the pinned interpreter, deploy-map, and doctor coverage. A third-party utility (e.g. `mcp-server-time` via uvx) is host-local UNLESS the fleet decides to run it on every host; adding it to the surface installs it fleet-wide, so that is an operator scope call, not an agent's unilateral move. Whatever the registry, the command field must be absolute.
+- **Fleet-registration vs host-local is a SCOPE decision, and the absolute-path rule applies to both.** Fleet-owned servers (fleet-context, agent-bus, tasks, executor, loop-governance, review) belong in `mcp-surface.inc.sh` — that gives them the pinned interpreter, deploy-map, and doctor coverage. A third-party utility that is NOT a fleet python script (e.g. `mcp-server-time` via uvx) cannot live in the surface format; the pattern for it is an explicit registration block in `ops/scripts/fleet-update.sh` that resolves an ABSOLUTE binary path (PATH then known locations), registers via `printf 'y\n' | hermes mcp add <name> --command <abs> --args …` if absent, and repoints a stale bare-name registration in place with `hermes config set mcp_servers.<name>.command <abs>` (non-interactive, sanctioned). `time` is fleet-owned this way (2026-12-01): the block sits after the loop-governance/review block and the watchdog `EXPECTED_TOOLS` map entry makes it a MANAGED WARNING server reported by name, never "(unmanaged)". A host-local personal server (e.g. `verse-of-the-day` = `uv run --directory ~/Developer/AI/mcp/…`) stays out of the fleet by design. Whatever the registry, the command field must be absolute.
 
 ## Pitfalls
 

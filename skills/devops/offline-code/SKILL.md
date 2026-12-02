@@ -29,8 +29,10 @@ A two-tier local coding assistant: **search** a curated corpus of algorithms and
 ## Installation
 
 ```bash
-# Step 1: Symlink the CLI wrapper
-ln -sf ~/steadfaste-fleet/ops/offline/offline_code.sh ~/.hermes/bin/offline_code
+# Step 1: Symlink the CLI wrapper — point at the DEPLOYED copy, never the
+# repo working tree (~/steadfaste-fleet/ops/... violates the never-repo-tree
+# convention; the deploy flattens ops/offline/ into ~/.steadfaste-fleet/offline/)
+ln -sf ~/.steadfaste-fleet/offline/offline_code.sh ~/.hermes/bin/offline_code
 
 # Step 2: Verify CLI
 offline_code stats
@@ -132,7 +134,7 @@ The corpus lives at `~/steadfaste-fleet/ops/offline/code-corpus/` (per-language 
 
 | Symptom | Fix |
 |---|---|
-| `offline_code: command not found` | `ln -sf ~/steadfaste-fleet/ops/offline/offline_code.sh ~/.hermes/bin/offline_code` (and ensure `~/.hermes/bin` is on PATH) |
+| `offline_code: command not found` | `ln -sf ~/.steadfaste-fleet/offline/offline_code.sh ~/.hermes/bin/offline_code` (deployed copy — never the repo tree; ensure `~/.hermes/bin` is on PATH) |
 | `nomic-embed-text:v1.5 not found` | `ollama pull nomic-embed-text:v1.5` |
 | `qwen2.5 not found` | `ollama pull qwen2.5:3b` (single fleet model; `CODING_MODEL` env pin wins) |
 | `Index is current` on `--force` | Use `--force` flag to rebuild |
