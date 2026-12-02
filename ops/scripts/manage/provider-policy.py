@@ -11,10 +11,18 @@ which the next agent to hit the same 400 would have had to rediscover.
 The three layers, per that doc:
 
   CONTRACT  config/router-models.json -> provider_exclusions[<provider>]
-            {reason, evidence, scope, recorded}. Every entry MUST carry a reason
-            and evidence (the same rule router-pools.py --selftest already
-            enforces for effort.excluded), so an exclusion can never be an
-            unexplained preference.
+            {reason, evidence, scope, recorded} (OPTIONAL — the block was
+            retired by the 2026-12-02 contract swap: the 2026-11-26 operator
+            directive recorded in provider_cleanup_note_2026-11-26 in that
+            file already lists bedrock among the allowed, so the allow-list
+            below replaces the exclusions) AND provider_inclusions[] (REQUIRED):
+            the account's allowed-providers list, mirrored from openrouter.ai
+            settings/privacy. The cost guard (orch-model-market-scan.py) prices
+            endpoints ONLY from providers on the allow-list, so a missing or
+            empty list fails the scan closed. Every exclusion entry MUST carry a
+            reason and evidence (the same rule router-pools.py --selftest
+            already enforces for effort.excluded), so an exclusion can never be
+            an unexplained preference.
 
   ADAPTER   the HARNESSES table below. Per harness it states HOW to read and
             write THAT harness's own knob. Two rules from the interop doc:
@@ -201,6 +209,11 @@ def excluded_providers(doc: dict) -> list:
     block = doc.get("provider_exclusions")
     return sorted(block) if isinstance(block, dict) else []
 
+def provider_inclusions(doc: dict) -> list:
+    """The providers the artifact includes (the cost guard's pricing basis)."""
+    inc = doc.get("provider_inclusions")
+    return inc if isinstance(inc, list) else []
+
 
 def _run(argv, timeout=30):
     """Run a harness's own CLI. Returns (stdout, error-or-None); never raises."""
@@ -380,17 +393,29 @@ def _selftest(doc: dict) -> int:
     failures = []
     block = doc.get("provider_exclusions")
     if block is None:
-        print("SELFTEST PASSED — no provider_exclusions block (nothing excluded)")
-        return RC_OK
-    if not isinstance(block, dict) or not block:
+        print("provider_exclusions : none (nothing excluded)")
+    elif not isinstance(block, dict) or not block:
         failures.append(f"provider_exclusions must be a non-empty object: {block!r}")
-    for provider, entry in (block or {}).items():
-        if not isinstance(entry, dict):
-            failures.append(f"provider_exclusions[{provider}] must be an object: {entry!r}")
-            continue
-        for field in ("reason", "evidence", "scope"):
-            if not entry.get(field):
-                failures.append(f"provider_exclusions[{provider}] must carry {field}")
+    else:
+        for provider, entry in block.items():
+            if not isinstance(entry, dict):
+                failures.append(f"provider_exclusions[{provider}] must be an object: {entry!r}")
+                continue
+            for field in ("reason", "evidence", "scope"):
+                if not entry.get(field):
+                    failures.append(f"provider_exclusions[{provider}] must carry {field}")
+    # provider_inclusions is now the REQUIRED half of the contract: the cost
+    # guard (orch-model-market-scan.py) prices endpoints ONLY from providers on
+    # this list, so a missing/empty/ill-typed list makes the scan fail closed.
+    inc = doc.get("provider_inclusions")
+    if not isinstance(inc, list) or not inc:
+        failures.append("provider_inclusions must be a non-empty array of provider names "
+                        "(the account's allowed-providers list — mirror openrouter.ai "
+                        "settings/privacy)")
+    else:
+        for provider in inc:
+            if not isinstance(provider, str) or not provider.strip():
+                failures.append(f"provider_inclusions entry must be a non-empty string: {provider!r}")
     adapters = {name: adapter_for(name, spec) for name, spec in HARNESSES.items()}
     for name, adapter in adapters.items():
         if adapter.kind == "gap" and not adapter.spec.get("why"):
@@ -402,8 +427,11 @@ def _selftest(doc: dict) -> int:
         return RC_FINDINGS
     implemented = sum(1 for a in adapters.values() if a.kind != "gap")
     gaps = sum(1 for a in adapters.values() if a.kind == "gap")
-    print(f"SELFTEST PASSED — {len(block)} excluded provider(s), each with reason, evidence "
-          f"and scope; {implemented} projection mechanism(s) implemented, "
+    n_inc = len(inc) if isinstance(inc, list) else 0
+    n_exc = len(block) if isinstance(block, dict) else 0
+    print(f"SELFTEST PASSED — {n_exc} excluded provider(s), each with reason, evidence "
+          f"and scope; {n_inc} included provider(s) (provider_inclusions); "
+          f"{implemented} projection mechanism(s) implemented, "
           f"{gaps} harness(es) declared as gaps with a reason")
     return RC_OK
 

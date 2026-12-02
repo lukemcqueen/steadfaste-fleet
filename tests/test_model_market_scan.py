@@ -51,6 +51,10 @@ def _list_doc(beta_first=True):
     return {
         "captured": "test",
         "baseline": "openrouter:fakeprov/gamma",  # baseline is the session default, above pool heads
+        # REQUIRED by the cost guard (main() fails closed without it): the
+        # account's allowed-providers list. The synthetic catalog's provider is
+        # 'fakeprov', which must be on the list or every model reads unroutable.
+        "provider_inclusions": ["fakeprov"],
         "policy": {
             "medium": {"max_multiple_of_baseline": 2.0},
             "hard": {"max_price_usd_per_m": 3.0, "whitelist_only": False},
@@ -521,9 +525,10 @@ ENDPOINTS_FEED = {
 
 def test_endpoint_min_parser_real_feed_shape():
     mod = load_scan()
-    got = mod._endpoint_min_from_payload(ENDPOINTS_FEED)
+    got, filtered_all = mod._endpoint_min_from_payload(ENDPOINTS_FEED)
     # the min-BLENDED endpoint's OWN pair (Darkbloom 0.017/0.085), not per-axis minima
     assert got == {"input": 1.7e-08, "output": 8.5e-08}
+    assert filtered_all is False  # no allowed-provider filter supplied -> nothing filtered
 
 
 def test_endpoint_min_parser_skips_dynamic_pricing_sentinels():
@@ -532,33 +537,60 @@ def test_endpoint_min_parser_skips_dynamic_pricing_sentinels():
         {"pricing": {"prompt": -1, "completion": -1}},
         {"pricing": {"prompt": "0.0000001", "completion": "0.0000002"}},
     ]}}
-    assert mod._endpoint_min_from_payload(feed) == {"input": 1e-07, "output": 2e-07}
-    # only sentinels -> None: the caller falls back (top-level price) / reports missing
+    got, filtered_all = mod._endpoint_min_from_payload(feed)
+    assert got == {"input": 1e-07, "output": 2e-07}
+    assert filtered_all is False
+    # only sentinels -> (None, False): the caller falls back (top-level price) / reports missing
     only = {"data": {"id": "x/y", "endpoints": [{"pricing": {"prompt": -1, "completion": -1}}]}}
-    assert mod._endpoint_min_from_payload(only) is None
+    assert mod._endpoint_min_from_payload(only) == (None, False)
 
 
 def test_endpoint_min_parser_keeps_genuinely_free_endpoint():
     mod = load_scan()
     feed = {"data": {"id": "x/y", "endpoints": [{"pricing": {"prompt": "0", "completion": "0"}}]}}
-    assert mod._endpoint_min_from_payload(feed) == {"input": 0.0, "output": 0.0}
+    assert mod._endpoint_min_from_payload(feed) == ({"input": 0.0, "output": 0.0}, False)
 
 
 def test_endpoint_min_parser_malformed_is_none():
     mod = load_scan()
-    assert mod._endpoint_min_from_payload(None) is None
-    assert mod._endpoint_min_from_payload({"data": {"id": "x/y"}}) is None
+    assert mod._endpoint_min_from_payload(None) == (None, False)
+    assert mod._endpoint_min_from_payload({"data": {"id": "x/y"}}) == (None, False)
     assert mod._endpoint_min_from_payload(
         {"data": {"id": "x/y", "endpoints": [{"pricing": {"prompt": "nan", "completion": "x"}}]}}
-    ) is None
+    ) == (None, False)
+
+
+def test_endpoint_min_parser_filters_to_allowed_providers():
+    """PROVIDER FILTER (the cost guard's basis): with `allowed` given, an
+    endpoint whose provider is not on the list is skipped. All-filtered =
+    (None, True) -> the caller records 'no_allowed_endpoint' (unroutable on
+    this key), never a price from a filtered upstream."""
+    mod = load_scan()
+    feed = {"data": {"id": "x/y", "endpoints": [
+        {"pricing": {"prompt": "0.0000005", "completion": "0.0000005"}, "provider_name": "azure"},
+        {"pricing": {"prompt": "0.0000001", "completion": "0.0000001"}, "provider_name": "Amazon Bedrock"},
+    ]}}
+    # cheapest is Amazon Bedrock; with azure allowed it must be skipped and
+    # the azure pair returned
+    got, filtered_all = mod._endpoint_min_from_payload(feed, allowed=["azure"])
+    assert got == {"input": 5e-07, "output": 5e-07}
+    assert filtered_all is False
+    # case/space-insensitive matching: 'amazon bedrock' matches 'amazonbedrock'
+    got2, _ = mod._endpoint_min_from_payload(feed, allowed=["amazonbedrock"])
+    assert got2 == {"input": 1e-07, "output": 1e-07}
+    # every endpoint filtered -> (None, True)
+    got3, filtered3 = mod._endpoint_min_from_payload(feed, allowed=["groq"])
+    assert got3 is None
+    assert filtered3 is True
 
 
 def test_enrich_endpoints_stores_min_pair_and_basis(monkeypatch):
     mod = load_scan()
     cat = {"fakeprov": {"models": {"alpha": {"cost": {"input": 1e-7, "output": 2e-7}}}}}
     monkeypatch.setattr(mod, "endpoint_min_price",
-                        lambda mid: {"input": 1.7e-08, "output": 8.5e-08})
-    out, basis, fails = mod.enrich_endpoints(cat, ["openrouter:fakeprov/alpha", "openrouter:fakeprov/beta"])
+                        lambda mid, allowed=None: ({"input": 1.7e-08, "output": 8.5e-08}, "ok"))
+    out, basis, fails = mod.enrich_endpoints(cat, ["openrouter:fakeprov/alpha", "openrouter:fakeprov/beta"],
+                                             allowed=["fakeprov"])
     assert fails == 0
     assert basis == {"openrouter:fakeprov/alpha": "endpoints",
                      "openrouter:fakeprov/beta": "endpoints"}
@@ -568,11 +600,25 @@ def test_enrich_endpoints_stores_min_pair_and_basis(monkeypatch):
 def test_enrich_endpoints_failure_falls_back_marked(monkeypatch):
     mod = load_scan()
     cat = {"fakeprov": {"models": {"alpha": {"cost": {"input": 1e-7, "output": 2e-7}}}}}
-    monkeypatch.setattr(mod, "endpoint_min_price", lambda mid: None)
+    monkeypatch.setattr(mod, "endpoint_min_price",
+                        lambda mid, allowed=None: (None, "no_valid_endpoint"))
     out, basis, fails = mod.enrich_endpoints(cat, ["openrouter:fakeprov/alpha"])
     assert fails == 1
     assert basis == {"openrouter:fakeprov/alpha": "top_level_fallback"}
     assert "endpoints" not in out["fakeprov"]  # price_for then uses the top-level price
+
+
+def test_enrich_endpoints_marks_no_allowed_endpoint(monkeypatch):
+    """A feed whose endpoints exist but are ALL outside provider_inclusions
+    must record 'no_allowed_endpoint' — never 'top_level_fallback', so the
+    caller drops the model instead of pricing it from a filtered upstream."""
+    mod = load_scan()
+    cat = {"fakeprov": {"models": {"alpha": {"cost": {"input": 1e-7, "output": 2e-7}}}}}
+    monkeypatch.setattr(mod, "endpoint_min_price",
+                        lambda mid, allowed=None: (None, "no_allowed_endpoint"))
+    out, basis, fails = mod.enrich_endpoints(cat, ["openrouter:fakeprov/alpha"], allowed=["azure"])
+    assert fails == 1
+    assert basis == {"openrouter:fakeprov/alpha": "no_allowed_endpoint"}
 
 
 def test_price_for_prefers_endpoint_over_top_level():
@@ -618,8 +664,8 @@ def test_state_records_price_basis_live(tmp_path, monkeypatch):
     monkeypatch.setattr(mod, "default_list", lambda: list_path)
     monkeypatch.setattr(mod, "get_catalog", lambda: (cat, "live"))
     monkeypatch.setattr(mod, "endpoint_min_price",
-                        lambda mid: {"input": 1.7e-08, "output": 8.5e-08}
-                        if mid == "fakeprov/alpha" else None)
+                        lambda mid, allowed=None: ({"input": 1.7e-08, "output": 8.5e-08}, "ok")
+                        if mid == "fakeprov/alpha" else (None, "no_valid_endpoint"))
     monkeypatch.setattr(mod, "STATE_PATH", str(state_path))
 
     rc = mod.main(["--json"])

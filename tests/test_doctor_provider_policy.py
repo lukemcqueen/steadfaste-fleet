@@ -88,6 +88,40 @@ def test_pass_when_live_config_matches_the_artifact(tmp_path, monkeypatch):
     assert res.checks[-1]["status"] == "PASS"
 
 
+def test_fail_on_stale_live_ignore_under_empty_artifact(tmp_path, monkeypatch):
+    """2026-12-02 allow-list contract: with provider_exclusions RETIRED the
+    artifact excludes nothing, so a live ignore the artifact no longer lists
+    (e.g. amazon-bedrock left over from the old contract) is a STALE ignore —
+    the host still blocks an ALLOWED upstream. FAIL, not PASS."""
+    mod = _load()
+    art = tmp_path / "router-models.json"
+    art.write_text(json.dumps({"provider_inclusions": ["amazon bedrock"]}),
+                   encoding="utf-8")
+    home = _home(tmp_path, ["amazon-bedrock"])
+    _wire(mod, monkeypatch, art, home)
+    res = FakeRes()
+    mod.check_provider_policy(res)
+    row = res.checks[-1]
+    assert row["name"] == "Provider exclusions"
+    assert row["status"] == "FAIL"
+    assert "STALE" in row["detail"]
+    assert "amazon-bedrock" in row["detail"]
+    assert "--write" in row["fix"]
+
+
+def test_pass_on_empty_artifact_and_empty_live(tmp_path, monkeypatch):
+    """The new contract's clean state: nothing excluded, nothing ignored."""
+    mod = _load()
+    art = tmp_path / "router-models.json"
+    art.write_text(json.dumps({"provider_inclusions": ["amazon bedrock"]}),
+                   encoding="utf-8")
+    home = _home(tmp_path, [])
+    _wire(mod, monkeypatch, art, home)
+    res = FakeRes()
+    mod.check_provider_policy(res)
+    assert res.checks[-1]["status"] == "PASS"
+
+
 def test_present_unwired_harness_is_warn_not_pass(tmp_path, monkeypatch):
     mod = _load()
     art = _artifact(tmp_path, ["amazon-bedrock"])

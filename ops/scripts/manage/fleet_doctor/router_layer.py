@@ -390,6 +390,18 @@ def check_provider_policy(res) -> None:
                 detail + f" — live config MISSING {missing}; those upstreams are still routable",
                 fix)
         return
+    stale = [p for p in live if p not in want]
+    if stale:
+        # The 2026-12-02 allow-list contract RETIRED provider_exclusions, so
+        # `want` is empty and the projection clears stale ignores. A live
+        # ignore the artifact no longer excludes means the host still blocks
+        # an ALLOWED upstream (e.g. amazon-bedrock) — the same 404/fallback
+        # break the exclusion was meant to stop, now in the other direction.
+        res.add("Provider exclusions", "FAIL",
+                detail + f" — live config has STALE ignores {stale}; the artifact no longer "
+                "excludes them and the deploy's projection would clear them",
+                fix)
+        return
     if gaps:
         res.add("Provider exclusions", "WARN",
                 detail + f" — declared gap(s) {gaps} present on this host: no verified "
