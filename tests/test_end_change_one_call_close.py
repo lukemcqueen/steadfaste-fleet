@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""end_change can close out its own cycle in ONE call (2026-12-03 friction review).
+
+60 days of Hermes history held 133 "Cannot release lock: this task's cycle is NOT
+scored" refusals and 157 "Refusing to close cycle with nothing measured": agents
+called end_change first, because its tool description said the lock "releases
+unconditionally". The requirement is unchanged — a close must carry a measurement
+or say why it is unscored — but end_change now ACCEPTS that measurement and
+records it through the same _feedback_accept path, so the close-out is one call.
+
+Run: ~/.steadfaste-fleet/venv/bin/python -m pytest tests/test_end_change_one_call_close.py -q
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import sqlite3
+import subprocess
+import tempfile
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("mcp")
+
+REPO = Path(__file__).resolve().parents[1]
+MCP = REPO / "mcp-servers" / "loop-gov-mcp.py"
+
+
+def _mkrepo(path: Path) -> Path:
+    path.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q"], cwd=path, capture_output=True)
+    for k, v in (("user.email", "agent@hermes.local"), ("user.name", "agent")):
+        subprocess.run(["git", "-C", str(path), "config", k, v], capture_output=True)
+    hooks = path / ".nohooks"
+    hooks.mkdir(exist_ok=True)
+    subprocess.run(["git", "-C", str(path), "config", "core.hooksPath", str(hooks)],
+                   capture_output=True)
+    return path
+
+
+@pytest.fixture()
+def gov(monkeypatch):
+    """A fresh server module bound to a throwaway HOME, with a begun change and a commit."""
+    spec = importlib.util.spec_from_file_location("loop_gov_one_call", MCP)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    home = Path(tempfile.mkdtemp(prefix="one-call-home-"))
+    _mkrepo(home / "steadfaste-fleet")
+    proj = _mkrepo(home / "projects" / "proj")
+    (proj / "work.txt").write_text("x\n")
+    subprocess.run(["git", "-C", str(proj), "add", "work.txt"], capture_output=True)
+    subprocess.run(["git", "-C", str(proj), "commit", "-q", "-m", "seed"], capture_output=True)
+
+    state = home / ".steadfaste-fleet" / "state"
+    state.mkdir(parents=True, exist_ok=True)
+    mod.HOME = home
+    mod.SESSION_FILE = home / ".hermes" / "session.id"
+    mod.GOVERNANCE_STATE_DIR = state
+    mod.LOOP_DB = home / ".steadfaste-fleet" / "data" / "loop-governance.db"
+    mod._PROCESS_SESSION_ID = ""
+    monkeypatch.chdir(proj)
+
+    mod._begin_change({"task_id": "oc-1", "description": "one-call close"})
+    (proj / "work.txt").write_text("x\ny\n")
+    subprocess.run(["git", "-C", str(proj), "add", "work.txt"], capture_output=True)
+    subprocess.run(["git", "-C", str(proj), "commit", "-q", "-m", "work"], capture_output=True)
+    return mod, state
+
+
+def _locks(state: Path):
+    return sorted(p.name for p in state.glob(".governance-*.json"))
+
+
+def _latest_cycle(mod):
+    conn = sqlite3.connect(str(mod.LOOP_DB))
+    conn.row_factory = sqlite3.Row
+    row = conn.execute("SELECT * FROM loop_cycles WHERE task_id='oc-1' "
+                       "ORDER BY id DESC LIMIT 1").fetchone()
+    conn.close()
+    return row
+
+
+def test_scores_on_end_change_close_and_release(gov):
+    mod, state = gov
+    text = mod._end_change({"task_id": "oc-1", "note": "done, tests pass",
+                            "completeness": 8, "quality": 7, "progress": 9}).content[0].text
+    assert "Cannot release" not in text, text
+    assert _locks(state) == [], text
+    row = _latest_cycle(mod)
+    assert row is not None and row["decision"] != "PENDING"
+    assert float(row["composite"]) > 0
+
+
+def test_unscored_reason_on_end_change_close_and_release(gov):
+    mod, state = gov
+    text = mod._end_change({"task_id": "oc-1", "note": "audit",
+                            "unscored_reason": "read-only audit — no diff to measure"}
+                           ).content[0].text
+    assert "Cannot release" not in text, text
+    assert _locks(state) == [], text
+
+
+def test_bare_end_change_still_refuses_and_keeps_lock(gov):
+    mod, state = gov
+    text = mod._end_change({"task_id": "oc-1"}).content[0].text
+    assert "Cannot release lock" in text
+    # the refusal now names the one-call form
+    assert "end_change(task_id=" in text
+    assert _locks(state), "lock must be kept while the cycle is unscored"
+
+
+def test_invalid_score_is_refused_and_keeps_lock(gov):
+    mod, state = gov
+    text = mod._end_change({"task_id": "oc-1", "completeness": 11, "quality": 5,
+                            "progress": 5}).content[0].text
+    assert "between 0 and 10" in text
+    assert _locks(state)
+
+
+def test_end_change_schema_tells_the_truth():
+    src = MCP.read_text()
+    start = src.index('name="end_change"')
+    block = src[start:start + 2500]
+    assert "releases unconditionally" not in block
+    for field in ("completeness", "quality", "progress", "unscored_reason"):
+        assert f'"{field}"' in block, field
+
+
+def test_partial_scores_are_refused_not_zero_filled(gov):
+    """A close with one or two of the three scores used to default the rest to 0,
+    writing a permanent understated record (task-orient warned agents about it).
+    It is now refused, naming what is missing, and the lock is kept."""
+    mod, state = gov
+    text = mod._end_change({"task_id": "oc-1", "completeness": 8,
+                            "quality": 8}).content[0].text
+    assert "progress" in text and ("missing" in text.lower() or "all three" in text.lower()), text
+    assert _locks(state)
+    row = _latest_cycle(mod)
+    assert row["decision"] == "PENDING"

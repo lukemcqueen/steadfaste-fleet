@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # ─────────────────────────────────────────────────────────────
 #  Steadfaste Fleet — Multi-Platform Service File Writer
 #  Source this from install.sh to get write_service().

@@ -12,9 +12,35 @@ This autouse session fixture points the scorer at a SCRATCH sqlite DB so test
 commits stay hermetic — same pattern as task-db/review-sweep hermetic tests.
 """
 
+import importlib.util
 import os
+import pathlib
 
 import pytest
+
+# ── Missing `mcp` must not abort the whole run (2026-12-03 friction review) ──
+# Many tests load mcp-servers/*.py, which `sys.exit(1)` at import when the `mcp`
+# package is absent. During collection that SystemExit is an INTERNALERROR that
+# aborts the ENTIRE session — so `python3 -m pytest tests/` on a bare python ran
+# nothing (CI red on every run; agents fell back to single files). Without `mcp`
+# those modules are skipped and NAMED in the report header; with the fleet venv
+# (`~/.steadfaste-fleet/venv/bin/python -m pytest tests/`) or CI
+# (`pip install -r requirements-dev.txt`) nothing is skipped.
+_HERE = pathlib.Path(__file__).parent
+collect_ignore = []
+if importlib.util.find_spec("mcp") is None:
+    collect_ignore = sorted(
+        str(p.relative_to(_HERE)) for p in _HERE.rglob("test_*.py")
+        if "mcp-servers" in p.read_text(errors="ignore")
+    )
+
+
+def pytest_report_header(config):
+    if collect_ignore:
+        return [f"WARNING: `mcp` not installed — {len(collect_ignore)} MCP-server test "
+                "module(s) NOT collected. Run with ~/.steadfaste-fleet/venv/bin/python "
+                "or `pip install -r requirements-dev.txt` for the full suite."]
+    return []
 
 
 @pytest.fixture(scope="session", autouse=True)

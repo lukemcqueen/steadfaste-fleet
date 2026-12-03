@@ -47,16 +47,17 @@ skill_view(name='task-orient')            # this file — sequence + router
 skill_view(name='execute-right')          # execution contract + survey + TDD
 skill_view(name='verify-and-ship')        # pre-ship checklist + reflexion
 
-# 4. ... work ... then score and release — scores IN THE SAME CALL (a bare note
-#    is refused): completeness, quality, progress — then:
-mcp__review__feedback_accept(task_id="<short-name>", note="verified: <evidence>",
+# 4. ... work ... then close out AND release in ONE call (2026-12-03) — the
+#    scores ride on end_change; a bare end_change on an unscored cycle is refused:
+mcp__loop_governance__end_change(task_id="<short-name>", note="verified: <evidence>",
     completeness=<0-10>, quality=<0-10>, progress=<0-10>)
-mcp__loop_governance__end_change(task_id="<short-name>")
+#    nothing measurable (read-only audit)? pass unscored_reason='…' instead.
+#    The two-call form (feedback_accept, then end_change) still works.
 ```
 
-**Pass all three scores, EVERY time.** `feedback_accept` ACCEPTS a call that carries only one or two of them and silently defaults the rest to **0**, so the slip writes a permanent understated record for that cycle — and `feedback_override` can only change the DECISION (STOP / LOOP / MOVE_ON), never the numbers. An omitted `quality`/`progress` is NOT recoverable after the close; the prose `note` is the only place the real evidence survives. Send `completeness`, `quality`, `progress` together.
-
-**Do not freehand this call — copy the block above and fill it in.** Knowing the rule is not sufficient: the slip repeats even on sessions that had just read it, because a long `note` is written first and the score arguments trail off the end of it. Read the three argument names off the template rather than recalling them. The tell is in the RESPONSE: `composite=4.0` (completeness 10 with the other two at 0) means you dropped scores, and by then the close has happened — check the echo, and if it reads 4.0 say so in the delivery rather than letting an understated record stand unremarked.
+**Pass all three scores together.** A partial set (one or two of them) is now
+REFUSED with the missing names (2026-12-03) — it used to be zero-filled into a
+permanent understated record. Copy the block above rather than freehanding it.
 
 **Harness note — `skill_view` is a Hermes tool.** A Pi session has no
 `skill_view`; its OWN system prompt says "Use the read tool to load a skill's
@@ -116,23 +117,30 @@ to <wrong repo>')` — zero work under it is exactly the unscored case), `end_ch
 
 ## Terminal classifier (what counts as a write)
 
-Any command with compound metacharacters (`; | & > < \` $()` or a newline —
-including `python3 -c "..."`) is write-capable even when it only reads, so it
-requires BOTH gates. Lock-free inspection: a single clean command (a listed
-primitive) or read_file/search_files; a PIPE joining two read primitives
-(`dmesg -T | tail -60`) runs without a lock.
+One contract decides (`ops/services/fleet-governance/write_class.py`, shared by
+Hermes, Pi and the CLI). **Lock-free** (2026-12-03): read primitives joined by
+`|`, `||`, `&&` or `;` — e.g. `cd ~/repo && git status 2>&1 | tail -5 || echo none`.
+These are fine inside a read:
+- discarding output or duplicating fds: `2>/dev/null`, `>/dev/null`, `&>/dev/null`, `2>&1`
+- a read-only substitution in an echo/ls/cat/grep/cd argument: `echo "HEAD=$(git rev-parse --short HEAD)"`
+- metacharacters inside quotes: `grep -E 'a|b'`, `grep -c '^```' f`
+- text tools: `cut tr jq awk column sort uniq wc head tail`, `sed -n '1,40p' f`,
+  `curl -s URL` (GET; no `-o/-d/-X/-F/-T/-K/-D`)
+
+Still write-class (needs the lock): a redirect to a real file (`> out`),
+interpreters (`python3 x.py`, `python3 -c`, `bash -c`), `for`/`while` loops,
+heredocs, `find -exec/-delete`, `sed` beyond the `-n 'N,Mp'` print form, and
+anything not in the read-primitive list. When unsure, ask the classifier
+(read-only): `python3 ~/.steadfaste-fleet/scripts/loop-gov-classify.py '<cmd>'`.
 
 Measured traps (each costs a turn):
-- A metacharacter INSIDE quotes still counts (`grep -iE "a|b"` → write-class);
-  use repeated `-e` flags instead (`grep -i -e "a" -e "b"`).
 - A command outside the read-primitive list is write-class even bare (`sensors`).
   `ssh-keygen -lf`, `getfacl`, `namei` are all read-only in spirit but NOT in the
   primitive list — they are refused bare; `stat -c '%a %U:%G %n' <paths>` IS
   allowed lock-free and covers the same verification for SSH-perms/ownership
   checks. Reach for `stat`/`ls`/`read_file` first when inspecting modes.
-- A metacharacter inside the COMMAND's arguments — a `|` in a regex pattern
-  (`grep -iE "a|b"`), a `>`/`<` in a file path, a `&` in a URL — counts the same
-  as a bare metacharacter; repeated flags (`-e`) or quoted single args avoid it.
+- An UNQUOTED metacharacter in an argument — a `&` in a URL, a `>` in a path —
+  is shell syntax; quote the argument.
 - An INTERPRETER pointed at a file is write-class, metacharacters or not
   (`python3 script.py`, `bash script.sh` — the classifier can't see inside).
   So any verification that must RUN a script happens INSIDE the cycle while the
@@ -150,9 +158,8 @@ Measured traps (each costs a turn):
   it can read, so a heredoc touching gateway state is refused with "a script the
   command executes must be scannable". Use `python3 -c "<one-liner>"` when the
   payload is inline text, or write the script to a file and run that.
-- **Any redirect promotes a read primitive to write-class.** `ls … 2>&1`, a
-  trailing `>`, or `2>/dev/null` makes an otherwise lock-free command need both
-  gates — drop the redirect when the goal is inspection.
+- **A redirect to a FILE promotes a read to write-class** (`ls > out.txt`);
+  `2>/dev/null` / `2>&1` do not (2026-12-03).
 - When a read is blocked, change the MECHANISM (listed primitive or
   read_file/search_files) — never re-run the same shape reworded.
 

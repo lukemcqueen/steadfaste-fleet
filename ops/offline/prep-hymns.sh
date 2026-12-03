@@ -401,7 +401,7 @@ MANIFEST="$HYMNS_DIR/MANIFEST.md"
     echo "## Contents"
     echo ""
     for f in "$HYMNS_DIR"/*; do
-        local name=$(basename "$f")
+        name=$(basename "$f")
         [[ "$name" == "MANIFEST.md" || "$name" == "INDEX.md" || "$name" == "00-hymns-corpus.txt" ]] && continue
         [[ -f "$f" ]] && echo "- \`$name\` ($(du -h "$f" | cut -f1))"
     done

@@ -1,0 +1,15 @@
+# Test/CI dependencies for steadfaste-fleet (2026-12-03).
+# The fleet venv (~/.steadfaste-fleet/venv) already carries these; CI installs
+# them so `python -m pytest tests/` collects the whole suite.
+pytest
+pytest-mock
+mcp
+pyyaml
+psutil
+psycopg[binary]
+requests
+fastapi
+uvicorn
+pillow
+python-docx
+reportlab

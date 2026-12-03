@@ -315,15 +315,28 @@ class TestReadonlyTerminalCommand:
         "git tag v1.0",
         "git branch newbranch",
         "git remote add origin url",
-        # Redirects / command substitution stay write-class.
+        # Redirects to a file, and a substitution whose INNER command is not a
+        # read, stay write-class. (2026-12-03: a read-only substitution such as
+        # `cat $(git rev-parse HEAD)` is now lock-free — see
+        # test_read_only_substitution_is_lock_free below.)
         "git rev-parse HEAD > /tmp/hash.txt",
-        "cat $(git rev-parse HEAD)",
+        "cat $(rm -rf /tmp/x)",
+        "find . $(echo -delete)",
         # A write appended after a read-only segment stays write-class.
         "git status; rm -rf /tmp/x",
     ])
     def test_write_commands_still_require_lock(self, cmd):
         assert _is_readonly_terminal_command(cmd) is False, \
             f"Should require a lock (write-class): {cmd}"
+
+    @pytest.mark.parametrize("cmd", [
+        "cat $(git rev-parse HEAD)",
+        "echo \"HEAD=$(git rev-parse --short HEAD)\"",
+        "ls $(git rev-parse --show-toplevel) 2>/dev/null",
+    ])
+    def test_read_only_substitution_is_lock_free(self, cmd):
+        assert _is_readonly_terminal_command(cmd) is True, \
+            f"A read-only substitution in a safe-argument command is a read: {cmd}"
 
 
 # ═════════════════════════════════════════════════════════════════════════════
