@@ -594,7 +594,10 @@ if [[ -d "${HOME}/steadfaste-fleet" ]]; then
     fi
     DOGFOOD_UNREADABLE=1
   fi
-  [[ -n "$DOGFOOD_HEAD" ]] || DOGFOOD_UNREADABLE=1
+  # No trailing catch-all here: every failure path above sets
+  # DOGFOOD_UNREADABLE=1 explicitly (mktemp, rev-parse, cat-file, sha256) —
+  # a belt-and-suspenders re-derivation would mask a future edit that drops
+  # the explicit assignment (ADV-15387-1).
   # Unconditional cleanup (covers every path through the block), then disarm.
   rm -f "$DOGFOOD_BLOB_TMP"
   DOGFOOD_BLOB_TMP=""
