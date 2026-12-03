@@ -366,8 +366,16 @@ _detect_orch() {
 # Unlike a true orchestrator, a committer does NOT get AGENT_NAME==hostname
 # forced (Titus's hostname is worker-4 but its identity is titus) — the
 # directory-services home row IS the binding. Any doubt/absent list -> no.
+#
+# Row format (one per line): <directory-services-home> [full]
+#   - plain row ("/Users/luke"): a COMMITTER — deny-list bound (2026-11-10):
+#     everything except the governance spine + CI/plugin surfaces.
+#   - row with the " full" token ("/Users/luke full"): a FULL COMMITTER
+#     (2026-12-03, Luke): may write ANY fleet path — hooks, enforcer,
+#     mcp-servers, AGENTS.md/SOUL.md, and the config files themselves.
+#     Repo write authority only; identity stays host-derived, never env.
 _is_fleet_committer() {
-  local _home _committers
+  local _home _row _rhome _committers
   _home=$(_read_dir_home)
   [[ -z "$_home" ]] && return 1
   # Read the COMMITTED list. Missing file = empty = fail closed. An unexpected
@@ -381,7 +389,28 @@ _is_fleet_committer() {
   [[ -z "$_committers" ]] && return 1
   while IFS=$'\n' read -r _row || [[ -n "$_row" ]]; do
     [[ "$_row" =~ ^#.*$ || -z "$_row" ]] && continue
-    [[ "$_home" == "$_row" ]] && return 0     # EXACT home match
+    _rhome="${_row%% *}"                    # first field = the home (token optional)
+    [[ "$_home" == "$_rhome" ]] && return 0 # EXACT home match
+  done <<< "$_committers"
+  return 1
+}
+
+_is_full_fleet_committer() {
+  local _home _row _rhome _rtok _committers
+  _home=$(_read_dir_home)
+  [[ -z "$_home" ]] && return 1
+  _committers=$("$_G_GIT" show HEAD:docs/fleet-committers.txt 2>/tmp/fleet-committers.err || true)
+  if [[ -z "$_committers" && -s /tmp/fleet-committers.err ]] \
+     && ! "$_G_GREP" -qE 'does not exist|exists on disk, but not in' /tmp/fleet-committers.err; then
+    echo "[fleet-committers] unexpected read error: $("$_G_HEAD" -1 /tmp/fleet-committers.err)" >&2
+  fi
+  "$_G_RM" -f /tmp/fleet-committers.err
+  [[ -z "$_committers" ]] && return 1
+  while IFS=$'\n' read -r _row || [[ -n "$_row" ]]; do
+    [[ "$_row" =~ ^#.*$ || -z "$_row" ]] && continue
+    _rhome="${_row%% *}"
+    _rtok="${_row#* }"                      # token after the home ("" if none)
+    [[ "$_rtok" == "full" && "$_home" == "$_rhome" ]] && return 0
   done <<< "$_committers"
   return 1
 }
@@ -786,6 +815,14 @@ ORCH_PATHS_FILE="$REPO_ROOT/docs/orchestrator-only-paths.txt"
 ORCH_VIOLATION=0
 STAGED_FILES=$(git diff --cached --name-only 2>/dev/null)
 
+# Committer capability flags — computed BEFORE the config-file guards below
+# because those guards must consult _IS_FULL_COMMITTER (a full committer may
+# edit the capability configs — that IS the grant; a plain committer may not).
+_IS_COMMITTER=0
+_is_fleet_committer && _IS_COMMITTER=1
+_IS_FULL_COMMITTER=0
+_is_full_fleet_committer && _IS_FULL_COMMITTER=1
+
 # Self-protection: the config file itself is always restricted
 # (hardcoded because it's self-referential — can't read from itself).
 # Two files are self-protecting this way: the orchestrator-only path list and
@@ -794,32 +831,34 @@ STAGED_FILES=$(git diff --cached --name-only 2>/dev/null)
 # home row in the commit that creates the file (the HEAD-read guard cannot yet see
 # a file that does not exist at HEAD — the hardcode is what closes that window).
 #
-# Enforcement note (2026-11-10, ADV-0-3): both config files are editable ONLY
-# by a TRUE orchestrator (moses/esther via _detect_orch) — NOT by a fleet-
-# committer. A committer must never edit the very files that define its
-# capability: editing orchestrator-only-paths.txt could lift a restriction and
-# editing fleet-committers.txt could add a home row (privilege escalation).
+# Enforcement note (2026-11-10, ADV-0-3; amended 2026-12-03, Luke): the config
+# files are editable ONLY by a TRUE orchestrator (moses/esther via _detect_orch)
+# or a FULL fleet-committer (the ' full' capability token — full repo write
+# authority INCLUDES the capability configs) — NOT by a plain fleet-committer.
+# A plain committer must never edit the very files that define its capability:
+# editing orchestrator-only-paths.txt could lift a restriction and editing
+# fleet-committers.txt could add a home row (privilege escalation).
 # So this guard checks _detect_orch directly, independent of the committer
 # IS_ORCH grant below (which deliberately widens path writes, not config authorship).
 if echo "$STAGED_FILES" | grep -q "^docs/orchestrator-only-paths.txt"; then
-  if ! _detect_orch; then
+  if ! _detect_orch && [[ "$_IS_FULL_COMMITTER" != "1" ]]; then
     [ "$SANCTIONED_PIPELINE" = "1" ] || {
       echo ""
-      echo "❌  docs/orchestrator-only-paths.txt — the restriction list is editable"
-      echo "    ONLY by canonical orchestrators (moses/esther). A fleet-committer"
-      echo "    may not rewrite the paths it is permitted to write (no escalation)."
+      echo "❌  docs/orchestrator-only-paths.txt — restriction list editable ONLY"
+      echo "    by canonical orchestrators (moses/esther) or a FULL fleet-committer."
+      echo "    A plain committer may not rewrite it (no escalation)."
       exit 1
     }
   fi
   ORCH_VIOLATION=1
 fi
 if echo "$STAGED_FILES" | grep -q "^docs/fleet-committers.txt"; then
-  if ! _detect_orch; then
+  if ! _detect_orch && [[ "$_IS_FULL_COMMITTER" != "1" ]]; then
     [ "$SANCTIONED_PIPELINE" = "1" ] || {
       echo ""
-      echo "❌  docs/fleet-committers.txt — the committer list is editable ONLY by"
-      echo "    canonical orchestrators (moses/esther). A committer may not edit the"
-      echo "    very list that grants its capability (privilege escalation)."
+      echo "❌  docs/fleet-committers.txt — committer list editable ONLY by"
+      echo "    canonical orchestrators (moses/esther) or a FULL fleet-committer."
+      echo "    A plain committer may not edit it (privilege escalation)."
       exit 1
     }
   fi
@@ -844,9 +883,8 @@ _detect_orch && IS_ORCH=1
 # reviewer writer), record-review.py (verdict-as-input writer, forgeable),
 # plan-review-check.py (gate reader), review-provenance-check.py (provenance gate).
 # A committer editing any of these could mint or waive review receipts.
-_IS_COMMITTER=0
-_is_fleet_committer && _IS_COMMITTER=1
-# Deny-list: exact files a committer may never write (fixed-string, whole-line).
+# (_IS_COMMITTER / _IS_FULL_COMMITTER computed above, before the config guards.)
+# Deny-list: exact files a PLAIN committer may never write (fixed-string, whole-line).
 _COMMITTER_DENY_FILES=(
   # core fleet MCP servers (run in agent runtimes — orchestrator-authored)
   "mcp-servers/loop-gov-mcp.py"      "mcp-servers/fleet-bus-mcp.py"
@@ -873,8 +911,13 @@ if [[ "$IS_ORCH" != "1" ]]; then
   case "${AGENT_ID:-}" in
     moses|esther) _log_impersonation "$AGENT_ID" ;;
   esac
-  if [[ "$_IS_COMMITTER" == "1" ]]; then
-    # Committer: blocked ONLY by the deny-list (exact files + protected dirs).
+  if [[ "$_IS_FULL_COMMITTER" == "1" ]]; then
+    :  # FULL committer (2026-12-03, Luke): ALL fleet paths open — hooks,
+       # enforcer, mcp-servers, AGENTS.md/SOUL.md, config files, plugins,
+       # workflows. No deny-list, no config list: the capability IS the grant.
+       # (Still host-derived: only the home row carrying the ' full' token.)
+  elif [[ "$_IS_COMMITTER" == "1" ]]; then
+    # PLAIN committer: blocked ONLY by the deny-list (exact files + protected dirs).
     # grep -Fxq = fixed-string literal whole-line (a dot in a filename is NOT a
     # wildcard); a staged file that IS an exact deny entry, or lives under a
     # deny dir, is a denial; anything else passes.
@@ -1612,6 +1655,24 @@ else
   echo "    Spoof check: ${_SPOOF_PROMOTES:-$_SPOOF_DEMOTES}"
   echo "    GOVERNANCE IS BROKEN — blocking all commits until fixed."
   exit 1
+fi
+# Test 3: the FULL-committer capability is host-derived too (home row with the
+# ' full' token) — env never flips it. A full committer is NOT an orchestrator
+# (IS_ORCH stays 0); this only proves the capability detection is env-immune.
+if _is_full_fleet_committer; then
+  # On a full-committer host: claiming a different AGENT_ID must NOT demote.
+  _FULL_DEMOTE=$(AGENT_ID=moses _is_full_fleet_committer && echo "ok-still-full (env ignored)" || echo "DEMOTED-BY-ENV")
+  echo "✅  Self-test passed: full-committer capability detected (home+token)"
+  echo "    Env spoof check: $_FULL_DEMOTE"
+else
+  # On a non-full host: claiming AGENT_ID=titus must NOT promote to full.
+  _FULL_PROMOTE=$(AGENT_ID=titus _is_full_fleet_committer && echo "SPOOFED" || echo "ok-still-not-full")
+  if [[ "$_FULL_PROMOTE" == "ok-still-not-full" ]]; then
+    echo "✅  Self-test passed: non-full host stays non-full even with AGENT_ID=titus"
+  else
+    echo "❌  Self-test FAILED! Full-committer capability is env-influenced."
+    exit 1
+  fi
 fi
 
 # ── Adversarial scan (staged files only, A2 default / A4 security) ──

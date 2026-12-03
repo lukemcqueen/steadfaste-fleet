@@ -1,7 +1,7 @@
 # Host-derived fleet-committer identities — the directory-services home of each
 # host that may update the otherwise-orchestrator-only fleet repo paths.
 #
-# @format: one <directory-services-home> per line, EXACT match only.
+# @format: one <directory-services-home> [full] per line, EXACT match only.
 # Canonical orchestrators (moses, esther) are granted via pre-commit-score's
 # hostname+home case; a committer host is granted the SAME write privilege via
 # its home here.
@@ -16,5 +16,16 @@
 # host-derived home is the verifiable anchor the predicate matches (a named
 # home is the capability token here, exactly as orchestrator hostnames are).
 #
+# Capability tokens (second field, optional):
+#   (none)            PLAIN committer (2026-11-10, Luke): deny-list bound —
+#                     may write any fleet path EXCEPT the governance spine,
+#                     review pipeline, CI/plugin surfaces (enforced by
+#                     _COMMITTER_DENY_* in pre-commit-score).
+#   full              FULL committer (2026-12-03, Luke): may write ANY fleet
+#                     path — hooks, enforcer plugin, mcp-servers, AGENTS.md,
+#                     SOUL.md, and the two capability config files themselves.
+#                     Repo write authority only; orchestrator identity stays
+#                     host-derived and unchanged (full != orchestrator).
+#
 # Committer hosts (one directory-services home per line):
-/Users/luke
+/Users/luke full
