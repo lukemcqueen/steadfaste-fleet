@@ -317,17 +317,21 @@ def test_example_config_is_a_valid_command_spec():
 INSTALLER = _REPO / "ops" / "scripts" / "install" / "install-gateway-agent.sh"
 
 
-def _installer_check(tmp_path, agent, configs, env_lines):
+def _installer_check(tmp_path, agent, configs, env_lines, hermes_lines=("TELEGRAM_BOT_TOKEN=999:hermes",)):
     deploy = tmp_path / "deploy"
     (deploy / "templates").mkdir(parents=True)
     (deploy / "templates" / "com.hermes.fleet-gateway.plist").write_text("<plist/>")
     for name, cfg in configs.items():
-        (deploy / name).write_text(json.dumps(cfg))
+        path = deploy / name
+        path.write_text(cfg if isinstance(cfg, str) else json.dumps(cfg))
     env_file = tmp_path / "fleet.env"
     env_file.write_text("\n".join(env_lines) + "\n")
+    hermes_env = tmp_path / "hermes.env"
+    if hermes_lines is not None:
+        hermes_env.write_text("\n".join(hermes_lines) + "\n")
     env = {k: v for k, v in os.environ.items() if not k.startswith("TELEGRAM")}
     env.update(FLEET_DEPLOY_HOME=str(deploy), FLEET_ENV_FILE=str(env_file),
-               HOME=str(tmp_path / "home"))
+               HERMES_ENV_FILE=str(hermes_env), HOME=str(tmp_path / "home"))
     return subprocess.run(["bash", str(INSTALLER), agent, "--check"],
                           capture_output=True, text=True, env=env)
 
@@ -398,6 +402,7 @@ esac
         for a in loaded:
             (state / f"com.hermes.fleet-gateway-{a}").touch()
         env = dict(os.environ, HOME=str(home), PATH=f"{bindir}:{os.environ['PATH']}",
+                   GATEWAY_LOAD_RETRY_S="0",
                    STUB_BOOTSTRAP_FAILS=f"com.hermes.fleet-gateway-{fails}" if fails else "")
         r = subprocess.run(["bash", str(INSTALLER), "--restart-loaded"],
                            capture_output=True, text=True, env=env)
@@ -466,6 +471,72 @@ def test_a_compact_whose_claude_failed_is_could_not_run(fake_claude, tmp_path, s
     r = _run("compact", "--session-id", "fleet-claude-8", "--model", "opus", env=env)
     assert r.returncode == CC.COULD_NOT_RUN
     assert why in r.stderr
+
+
+def test_installer_refuses_when_a_sibling_config_cannot_be_read(tmp_path):
+    """Close finding: an unparseable gateway config was SKIPPED, then the success line
+    claimed the bot was distinct from every other gateway."""
+    r = _installer_check(tmp_path, "claude", {
+        "gateway-claude.yaml": _cfg("TELEGRAM_BOT_TOKEN_CLAUDE", "claude"),
+        "gateway.yaml": "bots:\n  - token_ref: PI_TELEGRAM_BOT_TOKEN\n",   # real YAML, not JSON
+    }, ["TELEGRAM_BOT_TOKEN_CLAUDE=111:claude", "PI_TELEGRAM_BOT_TOKEN=111:claude"])
+    assert r.returncode == 1
+    assert "gateway.yaml cannot be read" in r.stderr and "✓" not in r.stdout
+
+
+def test_installer_refuses_the_hermes_bot(tmp_path):
+    r = _installer_check(tmp_path, "claude", {
+        "gateway-claude.yaml": _cfg("TELEGRAM_BOT_TOKEN_CLAUDE", "claude"),
+    }, ["TELEGRAM_BOT_TOKEN_CLAUDE=999:hermes"])
+    assert r.returncode == 1 and "is the Hermes bot" in r.stderr
+
+
+def test_installer_does_not_claim_a_hermes_check_it_could_not_make(tmp_path):
+    r = _installer_check(tmp_path, "claude", {
+        "gateway-claude.yaml": _cfg("TELEGRAM_BOT_TOKEN_CLAUDE", "claude"),
+    }, ["TELEGRAM_BOT_TOKEN_CLAUDE=111:claude"], hermes_lines=None)
+    assert r.returncode == 0
+    assert "NOT checked" in r.stderr
+    assert "Hermes NOT checked" in r.stdout and "distinct from Hermes and" not in r.stdout
+
+
+def test_install_path_fails_when_the_job_does_not_load(stub_launchctl, tmp_path):
+    """Close finding: the install path printed '✓ loaded' without verifying it."""
+    _stub, _calls, _state = stub_launchctl(plists=())       # builds HOME + stub launchctl
+    deploy = tmp_path / "deploy"
+    (deploy / "templates").mkdir(parents=True)
+    (deploy / "templates" / "com.hermes.fleet-gateway.plist").write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>'
+        '<key>Label</key><string>com.hermes.fleet-gateway</string>'
+        '<key>Program</key><string>/bin/true --config .steadfaste-fleet/gateway.yaml '
+        'com.hermes.fleet-gateway.log</string></dict></plist>\n')
+    (deploy / "gateway-claude.yaml").write_text(json.dumps(_cfg("TELEGRAM_BOT_TOKEN_CLAUDE", "claude")))
+    env_file = tmp_path / "fleet.env"
+    env_file.write_text("TELEGRAM_BOT_TOKEN_CLAUDE=111:claude\n")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("TELEGRAM")}
+    env.update(HOME=str(tmp_path / "home"), FLEET_DEPLOY_HOME=str(deploy),
+               FLEET_ENV_FILE=str(env_file), HERMES_ENV_FILE=str(tmp_path / "none"),
+               PATH=f"{tmp_path / 'bin'}:{os.environ['PATH']}", GATEWAY_LOAD_RETRY_S="0")
+    ok = subprocess.run(["bash", str(INSTALLER), "claude"], capture_output=True, text=True, env=env)
+    assert ok.returncode == 0, ok.stderr
+    assert "✓ loaded com.hermes.fleet-gateway-claude" in ok.stdout
+    env["STUB_BOOTSTRAP_FAILS"] = "com.hermes.fleet-gateway-claude"
+    bad = subprocess.run(["bash", str(INSTALLER), "claude"], capture_output=True, text=True, env=env)
+    assert bad.returncode == 1
+    assert "not loaded after bootstrap" in bad.stderr and "✓ loaded" not in bad.stdout
+
+
+def test_resume_is_chosen_for_a_transcript_in_another_project_dir(fake_claude):
+    """Close finding ADV-11344-1 (pass 4): pinned on purpose — `--resume <uuid>` resolves
+    across project dirs (measured: docs/evidence/claude-telegram-gateway-2026-12-03/
+    claude-cli-session-probes.txt, probe 4), so a moved work dir keeps the chat."""
+    sid = CC.claude_session_uuid("fleet-claude-77")
+    other = fake_claude["projects"] / "-some-other-project"
+    other.mkdir()
+    (other / f"{sid}.jsonl").write_text('{"type":"user"}\n')
+    _run("turn", "--session-id", "fleet-claude-77", "--model", "opus", "hi")
+    argv = fake_claude["calls"]()[0]["argv"]
+    assert argv[argv.index("--resume") + 1] == sid and "--session-id" not in argv
 
 
 def test_installer_refuses_an_unset_token(tmp_path):

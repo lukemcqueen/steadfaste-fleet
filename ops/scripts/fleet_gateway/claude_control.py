@@ -89,6 +89,10 @@ def transcript_path(session_uuid: str) -> str:
 
     Searched rather than derived: Claude Code's cwd → directory encoding is its own
     business (it is not only '/' → '-'), and a uuid is unique across projects.
+    Searching EVERY project dir is correct, not just the work dir's: `--resume <uuid>`
+    resolves a session created under another cwd (measured — probe 4 in
+    docs/evidence/claude-telegram-gateway-2026-12-03/claude-cli-session-probes.txt),
+    so a changed CLAUDE_GATEWAY_WORKDIR still continues the chat.
     """
     hits = sorted(glob.glob(os.path.join(glob.escape(projects_dir()), "*",
                                          f"{session_uuid}.jsonl")))
