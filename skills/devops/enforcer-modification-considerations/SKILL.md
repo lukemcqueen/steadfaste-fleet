@@ -324,6 +324,19 @@ design; `docs/orchestrator-only-paths.txt` governs plain non-committer
 agents only — opening a path for committers needs no change to the config
 list.
 
+**The ` full` capability token (2026-12-03, Luke).** A committer row may
+carry an optional second field: `<directory-services-home> full`. A FULL
+committer bypasses the deny-list AND the two config-file guards entirely —
+every fleet path opens, including `ops/scripts/pre-commit-score` itself,
+`plugins/`, `mcp-servers/`, `.github/workflows/`, AGENTS.md/SOUL.md, and
+the two capability config files. It is still host-derived (the home row
+with the token; env never flips it) and it is NOT an orchestrator: the
+full predicate must never set `IS_ORCH` (`test_hook_full_committer_branch_skips_deny_list`
+pins the branch order and the no-promotion rule). A full committer's push
+of enforcement/deploy files also runs the pre-push doctor + mandatory
+dogfood gates (`pre-push-pull` consults `_detect_orch ||
+_is_full_fleet_committer`, pinned by `test_pre_push_gates_fire_for_full_committer`).
+
 Moving a path out of (or into) the deny boundary:
 
 - **Flip the tests FIRST.** `tests/test_orchestrator_identity.py` extracts
@@ -341,9 +354,11 @@ the opened path still runs the full chain (adversarial scan, review
 receipt, doctor, PII).
 - **The two config files are self-protecting** (`docs/fleet-committers.txt`,
 `docs/orchestrator-only-paths.txt`): editable ONLY by a true orchestrator
-(`_detect_orch`), never by the committer-widened IS_ORCH — otherwise a
-committer adds its own home row or lifts a restriction (privilege
-escalation). Keep that gate where it is.
+(`_detect_orch`) or a FULL committer (`_IS_FULL_COMMITTER`) — never by a
+PLAIN committer and never via the committer-widened IS_ORCH — otherwise a
+plain committer adds its own home row or lifts a restriction (privilege
+escalation). The full-committer opening IS the operator grant: full write
+authority includes the capability configs. Keep that gate shape.
 
 ---
 

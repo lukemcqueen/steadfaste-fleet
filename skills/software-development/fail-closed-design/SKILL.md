@@ -89,6 +89,26 @@ that is satisfied.
 - **Do not discard a cleanup's stderr.** `2>/dev/null` on a step whose failure
   leaves the system in the state the step existed to prevent hides the one
   signal that explains the next failure; capture it and report it.
+- **Never hash a command's stdout through a pipe — a failed read hashes to a REAL
+  digest.** `cmd | sha256sum` discards `cmd`'s status, and the digest of EMPTY input
+  (`e3b0c442…`) is a valid-looking value, so a read that returned nothing compares as a
+  mismatch — or a false block — instead of failing closed. Resolve the object first
+  (`rev-parse --verify -q HEAD:<path>`), stage the content into a `mktemp` file with the
+  read's status CHECKED, hash that file, and treat an EMPTY result as its own failure: a
+  `_sha256`-style helper can exit 0 and print a blank line, so test the output too.
+- **Set the fail-closed sentinel in EACH failure branch, never in one trailing
+  catch-all.** A re-derivation after the block (`[[ -n "$OUT" ]] || UNREADABLE=1`) reads as
+  belt-and-suspenders but is a swallowed error: it hides the branch that forgot its
+  assignment, so a later edit can drop one and the guard still passes. Every failing path
+  sets the marker where it fails, and a comment states that contract.
+- **A read that resolves against the WRONG tree is a masked failure too.** Never
+  `cd <fixed-repo> && git show`: git exports `GIT_DIR` / `GIT_WORK_TREE` / `GIT_INDEX_FILE`
+  / `GIT_COMMON_DIR` (absolute) into hooks, so inside a linked worktree of another repo
+  the read answers from the repo being committed. Unset them —
+  `env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u
+  GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_PREFIX git -C "$REPO" …`.
+  Fixtures and hook-test recipes: the `shell-scripting` skill's
+git-hook-and-fixture-recipes reference.
 
 ## Fail closed WITHOUT dead-ending anyone — pick the disposition per caller
 
@@ -168,6 +188,11 @@ the verdict: "not found" is a dead end when the truth may be "the detector itsel
   them.** One needs a PATH/binary fix, the other a different folder. Keep the subprocess's stderr,
   exit code and message, and print every path the lookup tried, so the next attempt says which it
   was (an ENOENT means the tool is unreachable, NOT that the answer is negative).
+- **Separate "the value is absent" from "the store is unreadable" with a PEEL.**
+  `rev-parse --verify -q HEAD` SUCCEEDS on a dangling ref — it resolves at the ref level — so a
+  lookup built on it reports a missing path when the repo is actually corrupt. Peel instead
+  (`rev-parse --verify -q 'HEAD^{commit}'`) to make the check object-aware, and give each outcome
+  its own reason string so the refusal names the real cause.
 - **`catch { return null }` around a lookup is the same hole as a masked exit code.** Discarding the
   error makes a fail-closed refusal unfixable from the outside — the caller cannot act on it and
   reaches for a bypass — and it guarantees the same report arrives again unchanged.

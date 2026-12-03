@@ -438,6 +438,17 @@ reads as a finding. Then drive the parser with a fixture BOTH ways (well-formed
 extracts exactly; truncated returns None) and ship that as a committed test; a
 probe you retype each time cannot be re-run by the next reader, a test can.
 
+**A test that extracts the code under test with LINE ANCHORS has no contract with the
+file it reads.** `sed -n '/^fn() {/,/^}/p'` — or an exact `if`-line +N range — silently
+yields EMPTY or truncated text after a reflow, and the test then passes against nothing:
+a false green that survives review because every line reads as success. Extract the live
+text, then ASSERT it contains every load-bearing token before using it (the initialisers,
+the staging command, the call under test, the cleanup) and fail loudly, naming the missing
+token. Assert the extracted functions are callable (`command -v <fn>`) before driving them.
+When a `case` pattern chains two literals (`*'a'*'b'*`), keep them in DOCUMENT order — a
+reversed pair fails against text that contains both. Fixture and extraction recipes: the
+`shell-scripting` skill's git-hook-and-fixture-recipes reference.
+
 **A detector whose positive branch has never fired on REAL output is untested — and its
 "could not verify" fallback then eats every real finding.** A row detector anchored on the
 id shape someone remembered (`^[0-9a-f]{8}\s`) matched NEITHER shape the tool actually
