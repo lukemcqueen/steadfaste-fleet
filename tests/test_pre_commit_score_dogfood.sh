@@ -120,12 +120,27 @@ command -v _sha256 >/dev/null 2>&1 && command -v _dogfood_git >/dev/null 2>&1 \
   || { echo "function extraction did not define the code under test"; exit 1; }
 # The read block: from `DOGFOOD_HEAD=""` through its closing `fi` (the inner
 # ifs are indented, so `^fi$` matches only the block's own close).
-DOGFOOD_READ=$(sed -n '/^DOGFOOD_HEAD=""$/,/^fi$/p' "$HOOK")
+DOGFOOD_READ=$(sed -n '/^DOGFOOD_HEAD=""/,/^fi$/p' "$HOOK")
 [ -n "$DOGFOOD_READ" ] || { echo "extract dogfood read block failed"; exit 1; }
+# Content-completeness contract (ADV-15387-1): the extraction is load-bearing,
+# so a future hook edit must fail LOUDLY here, not silently test stale code.
+# Every token below is a behavior the scenarios depend on.
+for _tok in 'DOGFOOD_HEAD=""' 'DOGFOOD_UNREADABLE=0' 'DOGFOOD_FAIL_REASON=""' \
+            'mktemp ' 'rev-parse --verify -q HEAD:' 'cat-file blob' \
+            '_sha256 "$DOGFOOD_BLOB_TMP"' 'trap - EXIT'; do
+  case "$DOGFOOD_READ" in
+    *"$_tok"*) : ;;
+    *) echo "extract dogfood read block: missing token '$_tok'"; exit 1;;
+  esac
+done
 # The fail-closed conditional (exact match — the later compare-if shares only
 # the `if [[ "$_DOGFOOD_TOPLEVEL"` prefix, not this full condition).
 DOGFOOD_GUARD=$(sed -n '/^if \[\[ "\$_DOGFOOD_TOPLEVEL" == "\${HOME}\/steadfaste-fleet" && "\$DOGFOOD_UNREADABLE" == "1" ]]; then/,+6p' "$HOOK")
 [ -n "$DOGFOOD_GUARD" ] || { echo "extract dogfood guard failed"; exit 1; }
+case "$DOGFOOD_GUARD" in
+  *'refusing to compare against an unreadable source'*'exit 1'*) : ;;
+  *) echo "extract dogfood guard: missing fail-closed exit/diagnostic"; exit 1;;
+esac
 
 echo "== Scenario A: the OLD read under a polluted worktree env (documents the bug) =="
 cd "$FLEET"
