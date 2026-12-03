@@ -1,0 +1,21 @@
+> `provenance: not-a-review`
+
+qwen default reachability probe — 2026-12-03 (cycle provider-endpoint-audit-us-only)
+
+One-shot chat call to the fleet default model with the live OpenRouter key:
+
+  POST https://openrouter.ai/api/v1/chat/completions
+  model: qwen/qwen3-coder-30b-a3b-instruct  (max_tokens: 1)
+
+  STATUS 200 — qwen ROUTES OK
+  served_by: Amazon Bedrock
+
+Prior state (errors.log 2026-12-02 19:43 / 2026-12-03 09:18): HTTP 404 "All
+providers have been ignored" — routing_funnel: Initial Endpoints: 2 ->
+Filter by Allowed Providers: 1 (Bedrock; SiliconFlow excluded as non-US) ->
+failed: Filter by Ignored Providers. The account's ignored-providers list
+blocked Amazon Bedrock, the model's only US endpoint.
+
+Resolution: Luke un-ignored Amazon Bedrock in the OpenRouter privacy settings.
+The default now routes via a US provider. Hermes provider_routing.ignore is and
+was empty — the block was purely account-side.
