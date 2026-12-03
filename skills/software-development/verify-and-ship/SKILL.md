@@ -565,6 +565,14 @@ workflow change → AGENTS.md/SOUL.md.
   count, not just the ✅ lines. Warnings and info are not a licence to move on:
   fix or dispose (`--disposition ... --as deferred|deliberate`), BATCHED and
   LAST, after the push.
+- **A push refused with "doctor reports N failures" naming Deploy sync / Checksum: <file> / Hook
+  drift is cleared by the sanctioned dogfood, not by a disposition** — dispositions cover warn/info
+  only, never FAIL, and there is no bypass. Run `bash ~/.steadfaste-fleet/scripts/fleet-dogfood.sh
+  --force` (pull → deploy → doctor → verify; it skips the pull when unpushed local commits are
+  present and exits 1 on any FAIL), then re-issue the push ALONE. That FAIL class is the deploy
+  reporting that a mapped file's deployed copy no longer matches the source you just committed, so
+  it appears whenever the change touched a deploy-mapped file (a hook, an installer, a registry, a
+  router config) and running the dogfood IS the fix.
 - Deploy, THEN push — that order, nothing committed in between (deploy-map
   files must match deployed tree). Run the doctor after deploy.
   **Evidence that can only be captured POST-deploy is the exception that proves

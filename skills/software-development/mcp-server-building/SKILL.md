@@ -394,6 +394,23 @@ A picked up repo B's work.)
 
 ---
 
+## 12. Verifying a REGISTERED transport — "registered" is not "works"
+
+A registration proves only that a CONFIG ENTRY EXISTS; a stale interpreter path, a missing
+dependency or a wrong argument list all read exactly like a working entry until something
+calls it. Drive the transport yourself — recipe, the `env`-inheritance rule, the
+`ExceptionGroup` unwrap, and the `isError`/`is_error` trap:
+**`references/verifying-registered-transports.md`**.
+
+The two rules worth carrying inline, because they are what a probe gets wrong:
+
+- **A probe that reports 0/N must be suspected before the N.** A failing check can be
+testing the wrong thing, and a probe bug that mimics total failure is the most expensive
+kind — the natural next move is to go debug working servers.
+- **Count a tool-level error separately from a transport failure.** A call can return
+cleanly with `isError` set. A summary that folds `isError=True` into "returned" reports a
+broken operation as a pass.
+
 ## Protocol reference — minimal wire shapes
 
 `initialize` → `{protocolVersion, capabilities: {tools: {}}, serverInfo: {name, version}};

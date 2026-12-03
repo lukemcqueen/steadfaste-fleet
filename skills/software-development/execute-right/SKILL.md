@@ -63,6 +63,22 @@ The non-negotiable rules of doing the work. Route (`task-orient`) → execute
    with "did not match any file(s) known to git" — `git add` the new files
    first, then `--only -F msg -- <all three paths>`; the pathspec keeps peer
    in-flight edits out of the commit.
+   **Resolve a conflicting file HUNK BY HUNK — a wholesale side-pick clobbers the
+   other side's already-merged changes in that same file.** `git checkout --ours`
+   / `--theirs <path>` replaces the WHOLE file with one side, silently dropping
+   the hunks git had auto-merged from the other side (a peer's unrelated entry in
+   the same registry file vanished, and nothing failed loudly). Recover with
+   `git checkout -m <path>`, which recreates the conflict markers, then resolve
+   each block on its merits — keep yours where your version is the
+   tested/deployed superset, keep theirs where it is newer, and UNION genuinely
+   complementary blocks. Afterwards diff the file against the peer's pre-rebase
+   version and confirm their unique tokens survive; a silent revert passes every
+   test.
+   **When a CONFLICTED file is GENERATED from another file, resolve the SOURCE and
+   re-run the generator — never hand-merge generated output.** Registry-derived
+   READMEs, INDEX tables and manifests conflict only because their source did;
+   resolve the source, run the generator, and assert its `--check` is clean, so
+   the derived files come out consistent by construction rather than by hand.
    **Pass the message with `-F <file>`, never a multi-line `-m`** — the commit-scope
    guard reads a newline inside `-m` as a BARE commit and refuses it, because a bare
    commit would sweep whatever a peer has staged. Write the message to a file and

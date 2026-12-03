@@ -219,6 +219,19 @@ The base interface may omit a field that only the concrete variants carry (a
 tool name present only on the per-tool variants is the common trap) — read such
 fields defensively and skip events you cannot identify.
 
+### Verify an adapter INSTALLER against the REAL harness CLI — never only the fake
+
+A fake-CLI test proves the installer's logic; it does not prove the installer's
+contract with the harness (flag syntax, JSON read-back shapes, config-home
+behaviour). When the harness binary is absent from the host (or must not touch
+the live one), install the real CLI into a scratch npm prefix and drive the
+installer against an isolated HOME + the harness's config-home var —
+`$CONFIG_HOME/config.toml` present AND the default-home config absent is the
+assertion that settles a "config home not honored" finding. The codex example
+(`codex mcp add` works authless, list/get shapes, the two-run register+verify
+sequence, the scratch-prefix npm recipe) is in
+`references/verify-foreign-harness-cli.md`.
+
 ## Consolidating a design that has grown — see `references/adversarial-consolidation.md`
 
 When the covenant/spec has accumulated many later principles, consolidate it
@@ -361,3 +374,4 @@ skill-description per skill per session — decide that cost deliberately.
 - `references/adversarial-loop-and-interface.md` — the leveled in-loop adversarial reviewer (L0–L3), its budget-aware loop (bounded decaying retries, failure-classed stop, honest `UNENDORSED`/`UNDECIDABLE` exits), loop-budget-as-reputation, and the Core Interface surface contract (ACP + granular data + drive verbs + authority model; the interface is the moat, not the TUI)
 - `references/skills-distribution-and-enumeration.md` — where each harness looks for skills, the tier-1 catalog cost, the MEASURED visibility of a symlinked root vs a per-skill symlink farm vs a real copy (pathlib, os.walk, find), the probe recipe, and the one-owner/derived-mirror rules. Read before wiring skills into a harness or moving where they live.
 - `references/adapter-layer.md` — grounded (2026-09-11): how foreign coding agents/harnesses hook in — every agent is a delegated CLI with `-p`/`exec`/`run` + MCP seam, collapsing to TWO reusable seams (sandboxed delegated-CLI + MCP); per-family provider-adapter pattern; market-reality notes (Windsurf→Devin, Roo Code down, Continue frozen). Read before designing any adapter/hook layer.
+- `references/verify-foreign-harness-cli.md` — installing the real harness CLI into a scratch npm prefix and driving an adapter installer against an isolated HOME + harness config-home; the assertions that settle a "config home not honored" review finding.

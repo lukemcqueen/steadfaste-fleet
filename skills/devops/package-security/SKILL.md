@@ -160,6 +160,51 @@ python3 ~/.hermes/scripts/check-package-age.py pip package==X.Y.Z
 pip-safe install package==X.Y.Z
 ```
 
+### Scoped npm packages (`@scope/name`) and non-default install targets
+
+The `pkg==ver` form is how the checker pins a version — passing `@scope/name@ver`
+as the npm version resolves the wrong field and reads as no timestamp. For a
+scoped package, quote the whole token and pin with `==`:
+
+```bash
+python3 ops/scripts/health/check-package-age.py npm '@openai/codex==0.169.0'
+# → ✅ OK: @openai/codex==0.169.0 is 18.1d old (≥14d)
+```
+
+The `*-safe` wrapper passes every install argument after the subcommand straight
+through to the age check, so it cannot take npm flags (`--prefix`, `--global`
+with a prefix, `--ignore-scripts`) — those are parsed as package names and the
+check fails. For an install into a custom location, run the age check as its own
+step (which is what the wrapper does internally), then hand the flags to `npm`
+itself:
+
+```bash
+python3 ops/scripts/health/check-package-age.py npm '@scope/tool==VERSION' && \
+  NPM_CONFIG_PREFIX="$SCRATCH" npm install --global --ignore-scripts --no-audit --no-fund '@scope/tool@VERSION'
+"$SCRATCH/bin/tool" --version
+```
+
+`NPM_CONFIG_PREFIX` redirects a global install to an arbitrary directory; the
+binary then runs from `$PREFIX/bin/<name>` with no PATH surgery. Add
+`--ignore-scripts` so no install hook runs, and check `npm view <pkg> scripts
+maintainers engines` (the maintainer domain is a solid publisher-identity
+signal) before trusting the package. The age gate applies to scoped packages
+exactly as to unscoped ones.
+
+**A custom prefix hides the CLI from the fleet — symlink it into `~/.local/bin`.**
+A fleet harness adapter resolves its CLI by NAME (`resolve_cli`: `command -v` first,
+then `~/.local/bin/<name>`, `~/bin/<name>`, Homebrew, `/usr/local/bin`), so a binary
+that lives only at `$PREFIX/bin/<name>` is invisible to it: the adapter reports the
+harness ABSENT and no-ops, which reads exactly like "the tool is not installed" even
+though it is installed and working. Link it into the searched path as part of the
+install, then confirm with `command -v <name>` — do not add PATH surgery to the
+adapter to work around an install location.
+
+```bash
+ln -s "$PREFIX/bin/<name>" ~/.local/bin/<name>
+command -v <name>        # must now print ~/.local/bin/<name>
+```
+
 ### CI pipeline blocked by a fresh dependency
 
 In CI, the age gate could block fresh builds of a project that depends
