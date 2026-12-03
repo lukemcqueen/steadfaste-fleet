@@ -1,0 +1,54 @@
+{
+  "_comment": "A Telegram bot answered by CLAUDE CODE — one of the fleet's coding agents, each on its own bot (pi: gateway.yaml / gateway-pi; claude: this file). Copy to ~/.steadfaste-fleet/gateway-claude.yaml, put the bot token in ~/steadfaste-fleet/.env as TELEGRAM_BOT_TOKEN_CLAUDE, then `bash ~/.steadfaste-fleet/scripts/install-gateway-agent.sh claude`. How a turn runs: claude_control.py maps the gateway's per-chat session id to a UUID (claude requires one), RESUMES that session when its transcript exists (claude refuses --session-id for an id already in use) and otherwise creates it, in CLAUDE_GATEWAY_WORKDIR with --permission-mode CLAUDE_GATEWAY_PERMISSION_MODE (auto: the operator's choice, 2026-12-03 — a headless turn cannot prompt, so risky actions are refused, not asked). state_namespace is REQUIRED for a second bot: every bot sees the same chat id, so shared state let /new on one bot rotate another agent's session. `menu` adds agent-native commands to the Telegram / menu; they are forwarded to Claude as prompts, where Claude Code runs them as slash commands / skills (names must be [a-z0-9_]).",
+  "state_namespace": "claude",
+  "backends": [
+    {
+      "name": "claude",
+      "kind": "command",
+      "command": ["/usr/bin/python3", "/Users/<user>/.steadfaste-fleet/scripts/fleet_gateway/claude_control.py", "turn"],
+      "output": "raw",
+      "timeout_s": 1800,
+      "reply_mode": "sync",
+      "model": "opus",
+      "model_args": ["--model", "{model}"],
+      "session": "per_chat",
+      "session_args": ["--session-id", "{session_id}"],
+      "env": {
+        "CLAUDE_GATEWAY_WORKDIR": "/Users/<user>/steadfaste-fleet",
+        "CLAUDE_GATEWAY_PERMISSION_MODE": "auto",
+        "FLEET_SESSION_HARNESS": "claude-code",
+        "FLEET_SESSION_KEY": "{session_id}",
+        "FLEET_SESSION_REPO": "/Users/<user>/steadfaste-fleet"
+      },
+      "commands": {
+        "compact": {
+          "argv": ["/usr/bin/python3", "/Users/<user>/.steadfaste-fleet/scripts/fleet_gateway/claude_control.py",
+                   "compact", "--session-id", "{session_id}", "--model", "{model}"],
+          "timeout_s": 450,
+          "description": "manual context compaction (claude -p --resume <id> /compact)"
+        },
+        "check_model": {
+          "argv": ["/usr/bin/python3", "/Users/<user>/.steadfaste-fleet/scripts/fleet_gateway/claude_control.py",
+                   "check-model", "{model}"],
+          "timeout_s": 30,
+          "description": "is this a Claude model name? (offline)"
+        }
+      },
+      "capabilities": ["code", "review"]
+    }
+  ],
+  "models": ["opus", "sonnet", "haiku", "fable"],
+  "menu": {
+    "review": "review the current changes",
+    "init": "write a CLAUDE.md for the project"
+  },
+  "bots": [
+    {
+      "token_ref": "TELEGRAM_BOT_TOKEN_CLAUDE",
+      "channel": "telegram",
+      "initial_offset": 0,
+      "routing": {"default": "claude", "overrides": {}}
+    }
+  ],
+  "routing": {"default": "claude", "overrides": {}}
+}

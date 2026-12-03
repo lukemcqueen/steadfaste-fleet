@@ -55,6 +55,7 @@ from __future__ import annotations
 import json
 import os
 import plistlib
+import re
 import subprocess
 import sys
 import threading
@@ -102,6 +103,82 @@ LAUNCHD_RELAUNCH_EXIT_CODE = 75
 # condition, which leaves launchd with no reason to restart the job at all.
 LAUNCHD_KEEPALIVE_CONDITIONS = frozenset(
     {"SuccessfulExit", "NetworkState", "PathState", "OtherJobEnabled", "Crashed"})
+
+# The Telegram `/` menu (setMyCommands). Before 2026-12-03 no fleet-gateway bot
+# registered one, so a coding-agent bot showed an empty menu while Hermes showed 60.
+# These are the commands THIS daemon handles itself, for EVERY coding agent; agent-
+# native commands (forwarded to the agent as prompts — e.g. Claude Code skills) are
+# added per bot with `menu:` in that bot's gateway config.
+GATEWAY_MENU = (
+    ("new", "start a fresh session (the old one is archived)"),
+    ("stop", "stop: drop queued messages for this chat"),
+    ("status", "gateway status"),
+    ("model", "show or switch this chat's model"),
+    ("compact", "compact this chat's context"),
+    ("restart", "restart the gateway (your session continues)"),
+    ("help", "list commands"),
+)
+# Telegram's rule for a command name. ONE name outside it makes setMyCommands refuse
+# the whole list, so entries are filtered (and named) instead of sent.
+_TG_COMMAND_NAME = re.compile(r"^[a-z0-9_]{1,32}$")
+# A gateway config's `state_namespace` becomes part of state filenames.
+_STATE_NAMESPACE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+
+
+def build_menu(extra=None) -> list:
+    """GATEWAY_MENU + the config's `menu:` → [(name, description)], Telegram-valid only.
+
+    `extra` accepts {"name": "description"}, [{"command":, "description":}] or
+    ["name", ...]. An invalid or duplicate name is dropped WITH a warning naming it.
+    """
+    items = list(GATEWAY_MENU)
+    if isinstance(extra, dict):
+        raw = list(extra.items())
+    elif isinstance(extra, list):
+        raw = [((e.get("command") or e.get("name")), e.get("description"))
+               if isinstance(e, dict) else (e, None) for e in extra]
+    else:
+        raw = []
+    for name, desc in raw:
+        name = str(name or "").strip().lstrip("/")
+        if not _TG_COMMAND_NAME.match(name):
+            print(f"⚠️  gateway menu: {name!r} is not a valid Telegram command "
+                  "name ([a-z0-9_], 1-32 chars) — left out of the / menu",
+                  file=sys.stderr)
+            continue
+        items.append((name, (str(desc or "").strip() or f"/{name}")[:256]))
+    out, seen = [], set()
+    for name, desc in items:
+        if name in seen:
+            print(f"⚠️  gateway menu: /{name} listed twice — kept the first",
+                  file=sys.stderr)
+            continue
+        seen.add(name)
+        out.append((name, desc))
+    return out
+
+
+def state_paths(state_dir: Path, deploy_home: Path, namespace: str = "") -> dict:
+    """Where this gateway keeps per-chat state.
+
+    One gateway process serves one bot, and several coding agents each get their own
+    bot (pi, claude, ...). Every one of those bots sees the SAME chat id for one human,
+    so per-chat state must not be shared: on a shared book, `/new` on the Claude bot
+    rotated the Pi chat's session and `/model opus` switched Pi's model. The empty
+    namespace keeps the exact filenames used before namespaces existed, so the
+    original gateway needs no migration.
+    """
+    if namespace and not _STATE_NAMESPACE.match(namespace):
+        raise SystemExit(
+            f"gateway config: state_namespace {namespace!r} must match "
+            f"{_STATE_NAMESPACE.pattern} (it becomes part of state filenames)")
+    tag = f"-{namespace}" if namespace else ""
+    return {
+        "sessions": state_dir / f"gateway{tag}-sessions.json",
+        "models": state_dir / f"gateway{tag}-models.json",
+        "restarts": state_dir / f"gateway{tag}-restarts.json",
+        "pairing": deploy_home / f"paired_chats{tag}.json",
+    }
 
 
 def _as_chat_id(chat):
@@ -425,9 +502,10 @@ class Gateway:
             self._reply(chat, self._status_line())
             return True
         if command == "/help":
-            self._reply(chat, "gateway commands: /stop · /status · /help · /new · "
-                              "/model · /compact · /restart — anything else is "
-                              "forwarded to the agent")
+            menu = getattr(self, "menu", None) or build_menu()
+            lines = "\n".join(f"/{n} — {d}" for n, d in menu)
+            self._reply(chat, f"{lines}\n\nAnything else (including other /commands) "
+                              "is sent to the agent.")
             return True
         if command == "/new":
             return self._handle_new(chat, envelope, backend)
@@ -1278,8 +1356,11 @@ def build_gateway(config_path: Path) -> Gateway:
 
     # The poll offset is persisted NEXT TO the deploy and keyed by token_ref, so two
     # gateways on one host never share a resume point (and a deploy never clobbers it).
-    _state_dir = Path(os.environ.get(
-        "FLEET_DEPLOY_HOME", str(Path.home() / ".steadfaste-fleet"))) / "state"
+    _deploy_home = Path(os.environ.get(
+        "FLEET_DEPLOY_HOME", str(Path.home() / ".steadfaste-fleet")))
+    _state_dir = _deploy_home / "state"
+    _paths = state_paths(_state_dir, _deploy_home,
+                         str(data.get("state_namespace") or "").strip())
     transport = TelegramAdapter(
         token=token, initial_offset=bot.initial_offset, home_channel=home,
         state_path=_state_dir / f"gateway-offset-{bot.token_ref}.json")
@@ -1289,12 +1370,12 @@ def build_gateway(config_path: Path) -> Gateway:
     # rotation survives a restart (the unit comes back after any crash) — an
     # in-memory counter would silently resume the archived conversation.
     from . import sessions as _sessions
-    sessions = _sessions.SessionBook(_state_dir / "gateway-sessions.json")
+    sessions = _sessions.SessionBook(_paths["sessions"])
     # Per-chat model overrides for `/model`, persisted for the same reason: the unit
     # is Restart=always, and a switch that evaporates on restart is one a human will
     # (correctly) stop trusting.
     from . import models as _models
-    models = _models.ModelBook(_state_dir / "gateway-models.json")
+    models = _models.ModelBook(_paths["models"])
     # The picker's list. Curated on purpose: `pi --list-models` prints hundreds of
     # entries, and a menu of hundreds is worse than a text command. Either form works:
     #     "models": ["openrouter/a/b", "openrouter/c/d"]
@@ -1311,21 +1392,23 @@ def build_gateway(config_path: Path) -> Gateway:
     # Unseen /restart markers, for the confirmation the chat gets once the gateway
     # is back. Persisted for the same reason: the process that marks it exits.
     from . import restarts as _restarts
-    restarts = _restarts.RestartBook(_state_dir / "gateway-restarts.json")
+    restarts = _restarts.RestartBook(_paths["restarts"])
     # Pairing is opt-in and its approvals persist NEXT TO the deploy, not in the repo.
     pairing = None
     from . import pairing as _pairing
     if _pairing.enabled():
-        store_path = Path(os.environ.get("FLEET_DEPLOY_HOME", str(Path.home() / ".steadfaste-fleet"))) / "paired_chats.json"
+        store_path = _paths["pairing"]
         pairing = _pairing.PairingStore(store_path)
         print(f"🔐 DM pairing enabled ({len(pairing.approved)} approved chat(s))",
               file=sys.stderr)
-    return Gateway(transport=transport, backends=backends,
-                   default_agent=routing.get("default", DEFAULT_BACKEND_AGENT),
-                   routing_overrides=routing.get("overrides", {}),
-                   allowed_users=allowed, pairing=pairing, sessions=sessions,
-                   models=models, restarts=restarts,
-                   model_menu=menu_list, model_page_size=menu_page_size)
+    gw = Gateway(transport=transport, backends=backends,
+                 default_agent=routing.get("default", DEFAULT_BACKEND_AGENT),
+                 routing_overrides=routing.get("overrides", {}),
+                 allowed_users=allowed, pairing=pairing, sessions=sessions,
+                 models=models, restarts=restarts,
+                 model_menu=menu_list, model_page_size=menu_page_size)
+    gw.menu = build_menu(data.get("menu"))
+    return gw
 
 
 def main() -> int:
@@ -1345,6 +1428,9 @@ def main() -> int:
         # a chat that the process which wrote it cannot tell, because it was exiting.
         # This is where the chat finally hears "back, and your session continues".
         gw.announce_restarts()
+        publish = getattr(gw.transport, "set_commands", None)
+        if publish is not None and publish(gw.menu):
+            print(f"📋 / menu published ({len(gw.menu)} commands)", file=sys.stderr)
         gw.run_locked()
     return 0
 
