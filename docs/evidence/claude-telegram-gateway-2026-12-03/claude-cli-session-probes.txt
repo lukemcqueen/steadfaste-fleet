@@ -1,0 +1,35 @@
+Claude Code CLI session behaviour, measured 2026-12-03 on claude 2.1.335 (macOS).
+Basis for ops/scripts/fleet_gateway/claude_control.py. Probe session uuid
+377986f1-14bb-5eae-b036-89a983981dcb (uuid5 of a throwaway name, model haiku).
+
+1. Create, then reuse --session-id (cwd ~/steadfaste-fleet)
+   $ claude -p --model haiku --permission-mode auto --session-id $U "Remember the word PELICAN. Reply only OK."
+   OK                                                                    rc=0
+   transcript: ~/.claude/projects/-Users-luke-steadfaste-fleet/$U.jsonl
+   $ claude -p ... --session-id $U "again"
+   Error: Session ID 377986f1-14bb-5eae-b036-89a983981dcb is already in use.
+   => continuing a session needs --resume; --session-id only creates.
+
+2. Resume (same cwd)
+   $ claude -p ... --resume $U "What word did I ask you to remember? One word."
+   PELICAN                                                               rc=0
+
+3. Headless /compact
+   $ claude -p --model haiku --resume $U "/compact"
+   (no stdout)                                                           rc=0
+   transcript gained: type=system subtype=compact_boundary
+     compactMetadata.trigger=manual preTokens=29796 postTokens=8392
+   => success is proven by a NEW compact_boundary, not by stdout.
+
+4. Resume from a DIFFERENT cwd (close-review finding ADV-11344-1, pass 4)
+   $ cd <session scratchpad dir, a different project>
+   $ claude -p --model haiku --resume $U "What word did I ask you to remember? One word."
+   PELICAN                                                               rc=0
+   => --resume <uuid> resolves the session across project dirs, so looking the
+      transcript up in ANY ~/.claude/projects/* dir to choose --resume is correct.
+
+5. Deployed backend end to end (gateway-claude.yaml, chat id = negative int, model haiku)
+   [4.3s] 'Remember the codeword HERON. Reply with just OK.' -> 'OK'
+   [3.4s] 'What codeword did I give you? Reply with the word only.' -> 'HERON'
+   compact: 0 context compacted: 29,808 → 8,241 tokens.
+   check_model gpt-5: 1 'gpt-5' is not a Claude model ...

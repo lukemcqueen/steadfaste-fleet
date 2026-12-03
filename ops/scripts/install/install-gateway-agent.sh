@@ -24,6 +24,24 @@
 # pollers on one bot 409 and the live channel loses).
 set -euo pipefail
 
+# Bootstrap a job and PROVE it is loaded: `launchctl` can exit 0 while printing an
+# error, and a bootstrap issued right after a bootout can race the teardown — so the
+# result is read back with `launchctl list`, retrying a few times before failing.
+# Prints the last launchctl output on failure. Usage: load_verified <label> <plist>
+load_verified() {
+  local label="$1" plist="$2" out=""
+  launchctl bootout "gui/$(id -u)/$label" >/dev/null 2>&1 || true
+  for _ in 1 2 3 4 5; do
+    out="$(launchctl bootstrap "gui/$(id -u)" "$plist" 2>&1)" || true
+    if launchctl list "$label" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep "${GATEWAY_LOAD_RETRY_S:-1}"
+  done
+  [[ -n "$out" ]] && echo "$out" >&2
+  return 1
+}
+
 # --restart-loaded: called by fleet-update.sh after a deploy, because every
 # per-agent gateway runs the deployed daemon code. Restarts ONLY the jobs launchd
 # has loaded right now: a job an operator unloaded (a bot paused for a token
@@ -39,12 +57,10 @@ if [[ "${1:-}" == "--restart-loaded" ]]; then
       echo "  ⊘ $label is not loaded — left as it is (load it with install-gateway-agent.sh)"
       continue
     fi
-    launchctl bootout "gui/$(id -u)/$label" >/dev/null 2>&1 || true
-    out="$(launchctl bootstrap "gui/$(id -u)" "$plist" 2>&1)" || true
-    if launchctl list "$label" >/dev/null 2>&1; then
+    if load_verified "$label" "$plist"; then
       echo "  ✓ restarted $label"
     else
-      echo "  ✗ $label did not come back after restart${out:+: $out}" >&2
+      echo "  ✗ $label did not come back after restart" >&2
       rc=1
     fi
   done
@@ -69,9 +85,10 @@ PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 [[ -f "$TEMPLATE" ]] || { echo "✗ no plist template at $TEMPLATE (run fleet-update.sh)" >&2; exit 1; }
 
 # Validate the config against the env — fingerprints only, a token is never printed.
-python3 - "$CONFIG" "$ENV_FILE" "$DEPLOY" "$agent" <<'PY'
+HERMES_ENV="${HERMES_ENV_FILE:-$HOME/.hermes/.env}"
+python3 - "$CONFIG" "$ENV_FILE" "$DEPLOY" "$agent" "$HERMES_ENV" <<'PY'
 import glob, hashlib, json, os, sys
-config, env_file, deploy, agent = sys.argv[1:5]
+config, env_file, deploy, agent, hermes_env = sys.argv[1:6]
 
 def env_values(path):
     vals = {}
@@ -106,9 +123,16 @@ token = env.get(ref, "")
 if not token:
     sys.exit(f"✗ {config}: token_ref {ref!r} is not set in {env_file}")
 
-hermes = env_values(os.path.expanduser("~/.hermes/.env")).get("TELEGRAM_BOT_TOKEN", "")
-if hermes and hermes == token:
+# The Hermes bot is TELEGRAM_BOT_TOKEN — in Hermes's own env, and the primary of the
+# family in the fleet env (docs/env-vars.md). A check that found NEITHER did not
+# happen, and the success line must not claim it did.
+hermes_tokens = {t for t in (env_values(hermes_env).get("TELEGRAM_BOT_TOKEN", ""),
+                             env.get("TELEGRAM_BOT_TOKEN", "")) if t}
+if token in hermes_tokens:
     sys.exit(f"✗ {ref} is the Hermes bot (sha {fp(token)}) — it already has a poller")
+if not hermes_tokens:
+    print(f"⚠ Hermes bot token not found (TELEGRAM_BOT_TOKEN in {hermes_env} or "
+          f"{env_file}) — NOT checked against it", file=sys.stderr)
 for other in sorted(glob.glob(os.path.join(deploy, "gateway*.yaml"))):
     # Examples are deployed beside the live configs (gateway-claude.example.yaml)
     # and are never run, so they are not "another gateway".
@@ -116,16 +140,21 @@ for other in sorted(glob.glob(os.path.join(deploy, "gateway*.yaml"))):
         continue
     try:
         o = json.load(open(other, encoding="utf-8"))
-    except (OSError, ValueError):
-        continue
+    except (OSError, ValueError) as e:
+        # A gateway whose config cannot be read cannot be checked for the same bot
+        # or namespace — the one collision this script exists to refuse.
+        sys.exit(f"✗ {os.path.basename(other)} cannot be read as JSON ({e}) — cannot "
+                 "prove this bot differs from it; fix or move that file first")
     oref = ((o.get("bots") or [{}])[0]).get("token_ref", "")
     if oref and env.get(oref) == token:
         sys.exit(f"✗ {ref} is the same bot as {os.path.basename(other)} ({oref}, "
                  f"sha {fp(token)}) — one bot per agent")
     if str(o.get("state_namespace") or "") == ns:
         sys.exit(f"✗ state_namespace {ns!r} is already used by {os.path.basename(other)}")
+against = ("Hermes and every other gateway" if hermes_tokens
+           else "every other gateway (Hermes NOT checked)")
 print(f"✓ {os.path.basename(config)}: token_ref {ref} (sha {fp(token)}), "
-      f"state_namespace {ns}, distinct from Hermes and every other gateway")
+      f"state_namespace {ns}, distinct from {against}")
 PY
 
 if [[ "$mode" == "--check" ]]; then
@@ -143,6 +172,8 @@ grep -q "<string>$LABEL</string>" "$PLIST.tmp" && grep -q "gateway-$agent.yaml" 
 plutil -lint "$PLIST.tmp" >/dev/null
 mv "$PLIST.tmp" "$PLIST"
 
-launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
-launchctl bootstrap "gui/$(id -u)" "$PLIST"
+if ! load_verified "$LABEL" "$PLIST"; then
+  echo "✗ $LABEL is not loaded after bootstrap — see ~/Library/Logs/$LABEL.log" >&2
+  exit 1
+fi
 echo "✓ loaded $LABEL — log: ~/Library/Logs/$LABEL.log"
