@@ -79,7 +79,7 @@ def _mkrepo(path: Path, with_commit: bool = True) -> Path:
 def _sandbox_home(two_repos: bool = True):
     """(home, started_at): `started_at` is the instant the lock OPENED — taken
     before the work commits, as in production."""
-    home = Path(tempfile.mkdtemp(prefix="loop-gov-review-repo-"))
+    home = Path(tempfile.mkdtemp(prefix="loop-gov-review-repo-")).resolve()
     _mkrepo(home / "steadfaste-fleet", with_commit=False)      # canonical, EMPTY
     started_at = _iso(time.time())                          # ← the lock opens here
     if two_repos:
@@ -156,10 +156,16 @@ def test_derive_slug_prefers_the_injected_repo():
     )
 
 
-def test_derive_slug_ignores_an_injected_slug_that_is_not_a_repo():
+def test_derive_slug_ignores_an_injected_slug_that_is_not_a_repo(monkeypatch):
     """An injected slug must be a real repo, else fall back — a bogus value
     must not be able to point the review at an arbitrary directory."""
     home, _started = _sandbox_home()
+    # The fallback is the host-canonical repo. Give the sandbox one and run from
+    # a NON-repo cwd: a non-Hermes caller's own cwd repo outranks the canonical
+    # one (priority 0c), so the old answer depended on where pytest started (a
+    # worktree named steadfaste-fleet-wt-* failed it).
+    _mkrepo(home / "steadfaste-fleet", with_commit=True)
+    monkeypatch.chdir(home)
     mcp.HOME = home
     resolved = mcp._derive_slug({"repo_slug": "not-a-repo"})
     assert resolved != "not-a-repo", "a non-repo slug was accepted as the lock's repo"
@@ -169,7 +175,7 @@ def test_derive_slug_ignores_an_injected_slug_that_is_not_a_repo():
 # ── Part 2b: the enforcer learns the session's repo and injects it ──
 
 def test_enforcer_records_session_repo_from_touched_paths():
-    home = Path(tempfile.mkdtemp(prefix="enf-repo-hint-"))
+    home = Path(tempfile.mkdtemp(prefix="enf-repo-hint-")).resolve()
     proj = _mkrepo(home / "repos" / "proj", with_commit=True)
     enf.GOVERNANCE_STATE_DIR = home / ".steadfaste-fleet" / "state"
     enf.GOVERNANCE_STATE_DIR.mkdir(parents=True, exist_ok=True)
@@ -182,7 +188,7 @@ def test_enforcer_records_session_repo_from_touched_paths():
 
 
 def test_enforcer_injects_recorded_repo_into_governance_calls():
-    home = Path(tempfile.mkdtemp(prefix="enf-repo-inject-"))
+    home = Path(tempfile.mkdtemp(prefix="enf-repo-inject-")).resolve()
     proj = _mkrepo(home / "repos" / "proj", with_commit=True)
     enf.GOVERNANCE_STATE_DIR = home / ".steadfaste-fleet" / "state"
     enf.GOVERNANCE_STATE_DIR.mkdir(parents=True, exist_ok=True)
@@ -198,7 +204,7 @@ def test_enforcer_injects_recorded_repo_into_governance_calls():
 
 
 def test_enforcer_does_not_inject_a_repo_it_never_learned():
-    home = Path(tempfile.mkdtemp(prefix="enf-repo-none-"))
+    home = Path(tempfile.mkdtemp(prefix="enf-repo-none-")).resolve()
     enf.GOVERNANCE_STATE_DIR = home / ".steadfaste-fleet" / "state"
     enf.GOVERNANCE_STATE_DIR.mkdir(parents=True, exist_ok=True)
     args = {}
@@ -219,7 +225,7 @@ def _iso(ts: float) -> str:
 # review. The repo's absolute path now travels in the lock alongside the slug.
 
 def _nested(tmp_prefix="nested-repo-"):
-    home = Path(tempfile.mkdtemp(prefix=tmp_prefix))
+    home = Path(tempfile.mkdtemp(prefix=tmp_prefix)).resolve()
     deep = home / "projects" / "deep" / "foo"
     mcp.HOME = home
     mcp.GOVERNANCE_STATE_DIR = home / "state"
@@ -298,7 +304,7 @@ def test_a_lock_write_never_touches_the_nested_repo():
 
 
 def test_enforcer_records_and_injects_an_absolute_repo_path():
-    home = Path(tempfile.mkdtemp(prefix="enf-nested-"))
+    home = Path(tempfile.mkdtemp(prefix="enf-nested-")).resolve()
     deep = home / "projects" / "deep" / "foo"
     _mkrepo(deep, with_commit=True)
     enf.GOVERNANCE_STATE_DIR = home / "state"
@@ -326,7 +332,7 @@ def test_enforcer_records_and_injects_an_absolute_repo_path():
 # in every repo. Reading a file is not evidence of WORKING in a repo.
 
 def test_a_READ_of_another_repo_does_not_re_home_the_session():
-    home = Path(tempfile.mkdtemp(prefix="enf-read-hint-"))
+    home = Path(tempfile.mkdtemp(prefix="enf-read-hint-")).resolve()
     proj = _mkrepo(home / "repos" / "proj", with_commit=True)
     other = _mkrepo(home / "repos" / "other", with_commit=True)
     enf.GOVERNANCE_STATE_DIR = home / "state"
@@ -348,7 +354,7 @@ def test_a_READ_of_another_repo_does_not_re_home_the_session():
 
 def test_an_empty_hint_still_learns_from_a_read():
     """First-touch learning is untouched: a session that knows nothing learns from any path."""
-    home = Path(tempfile.mkdtemp(prefix="enf-first-touch-"))
+    home = Path(tempfile.mkdtemp(prefix="enf-first-touch-")).resolve()
     seed = _mkrepo(home / "repos" / "seed", with_commit=True)
     enf.GOVERNANCE_STATE_DIR = home / "state"
     enf.GOVERNANCE_STATE_DIR.mkdir(parents=True, exist_ok=True)
@@ -361,7 +367,7 @@ def test_an_empty_hint_still_learns_from_a_read():
 
 def test_an_explicit_workdir_outranks_a_bare_file_path():
     """The ordering half: `path` was consulted FIRST, so the weakest signal always won."""
-    home = Path(tempfile.mkdtemp(prefix="enf-order-"))
+    home = Path(tempfile.mkdtemp(prefix="enf-order-")).resolve()
     here = _mkrepo(home / "repos" / "here", with_commit=True)
     elsewhere = _mkrepo(home / "repos" / "elsewhere", with_commit=True)
     enf.GOVERNANCE_STATE_DIR = home / "state"
@@ -386,7 +392,7 @@ def test_an_explicit_workdir_outranks_a_bare_file_path():
 # session's own authorship is required before concluding anything).
 
 def _sandbox(tmp_prefix: str):
-    home = Path(tempfile.mkdtemp(prefix=tmp_prefix))
+    home = Path(tempfile.mkdtemp(prefix=tmp_prefix)).resolve()
     mcp.HOME = home
     mcp.SESSION_FILE = home / ".hermes" / "session.id"
     mcp.GOVERNANCE_STATE_DIR = home / ".steadfaste-fleet" / "state"

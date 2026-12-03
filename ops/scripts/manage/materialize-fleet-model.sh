@@ -31,7 +31,7 @@ PY=""
 for _cand in "$FLEET_DEPLOY/venv/bin/python" "$FLEET_DEPLOY/venv/bin/python3" \
              "$REPO_DIR/.venv/bin/python3" python3; do
   if command -v "$_cand" >/dev/null 2>&1 && "$_cand" -c \
-     'import sys; sys.path.insert(0,"'$HOME_DIR'/steadfaste-fleet/ops/scripts"); import fleet_lib.models' \
+     'import sys; sys.path.insert(0,"'"$REPO_DIR"'/ops/scripts"); import fleet_lib.models' \
      >/dev/null 2>&1; then
     PY="$_cand"; break
   fi
@@ -78,8 +78,11 @@ rm -f "$_dec_tmp"
 
 MODEL="$(printf '%s' "$DECISION" | sed -n 's/.*"model": *"\([^"]*\)".*/\1/p')"
 PROVIDER="$(printf '%s' "$DECISION" | sed -n 's/.*"provider": *"\([^"]*\)".*/\1/p')"
-WRITE="$(printf '%s' "$DECISION" | sed -n 's/.*"write": *\(true\|false\).*/\1/p')"
-LABEL="$(printf '%s' "$DECISION" | sed -n 's/.*"label": *\(true\|false\).*/\1/p')"
+# sed -E: BSD sed (macOS) has no `\|` in a basic regex, so the old BRE form left
+# WRITE/LABEL empty on every macOS host — a silent permanent no-op, and a label
+# target was never refused (2026-12-03). -E alternation is portable.
+WRITE="$(printf '%s' "$DECISION" | sed -nE 's/.*"write": *(true|false).*/\1/p')"
+LABEL="$(printf '%s' "$DECISION" | sed -nE 's/.*"label": *(true|false).*/\1/p')"
 
 # Fail closed on a routing label — never write a label into model.default.
 if [ "$LABEL" = "true" ]; then

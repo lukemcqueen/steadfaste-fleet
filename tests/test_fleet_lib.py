@@ -32,10 +32,20 @@ def hermetic_scripts_path():
     pulled in transitively. Isolated enough to prove the module does not
     import from the Hermes runtime."""
     added = []
-    for p in (SCRIPTS_DIR, SCRIPTS_DIR / "fleet_lib"):
+    # Start from a clean import state (2026-12-03): another test may already
+    # have cached `fleet_lib` / a shim from a DIFFERENT path (the deployed
+    # ~/.steadfaste-fleet/scripts copy), so the shim and the canonical module
+    # resolved to two distinct objects and the identity asserts failed only in
+    # some test orders.
+    for name in [m for m in sys.modules
+                 if m.split(".")[0] == "fleet_lib" or m.startswith("hermes_")]:
+        del sys.modules[name]
+    for p in (SCRIPTS_DIR / "fleet_lib", SCRIPTS_DIR):
         if str(p) not in sys.path:
-            sys.path.insert(0, str(p))
             added.append(str(p))
+        else:
+            sys.path.remove(str(p))  # re-inserted first: THIS tree must win
+        sys.path.insert(0, str(p))
     yield SCRIPTS_DIR
     for p in added:
         try:

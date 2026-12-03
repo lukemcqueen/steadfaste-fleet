@@ -89,7 +89,7 @@ def _sandbox(with_project_commit: bool = True):
     child's working directory is the session's project — exactly the pi/Claude
     Code layout.
     """
-    home = Path(tempfile.mkdtemp(prefix="non-hermes-repo-id-"))
+    home = Path(tempfile.mkdtemp(prefix="non-hermes-repo-id-")).resolve()
     _mkrepo(home / "steadfaste-fleet", with_commit=False)      # canonical, EMPTY
     proj = _mkrepo(home / "projects" / "proj", with_commit=with_project_commit)
 

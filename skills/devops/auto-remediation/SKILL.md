@@ -96,12 +96,13 @@ code fences. The agent-fixer has stripped trailing ``` fences from skills
 that loads the skill. The HARD GUARD above prevents fixing; this step detects.
 
 ```bash
-cd "${FLEET_REPO:-$HOME/steadfaste-fleet}"
-for f in $(find skills -name 'SKILL.md'); do
-  n=$(grep -c '^```' "$f")
-  if [ $((n % 2)) -ne 0 ]; then echo "UNBALANCED: $f ($n fences)"; fi
-done
+grep -rc --include=SKILL.md '^```' ~/steadfaste-fleet/skills | awk -F: '$2 % 2 {print "UNBALANCED: " $1 " (" $2 " fences)"}'
 ```
+
+Run it EXACTLY as written — it is one lock-free read (grep piped to awk). The
+old `cd "${FLEET_REPO:-…}" && for f in $(find …)` form was a shell loop, which
+is write-class, behind a `cd` the gate cannot resolve, so every run was
+refused "No governed repo" (2026-12-03 friction review).
 
 - **0 output lines** → balanced. Proceed to Phase 1.
 - **Any UNBALANCED lines** → emit a WARN:

@@ -53,7 +53,13 @@ def test_artifact_inspector_revision_matches_git():
         return  # git/repo unavailable (e.g. exported tree) — not this test's target
     m = re.search(r"^# inspector_last_commit: (\S+)$", _artifact_text(), re.M)
     assert m, "artifact is missing the '# inspector_last_commit: <rev>' line"
-    assert m.group(1) == expected, (
+    # Compare full object names: `%h` length is git's per-repo auto-abbrev, so a
+    # repo that grew printed 9 chars where the artifact recorded 8 (2026-12-03).
+    def _full(rev: str) -> str:
+        return subprocess.run(["git", "-C", str(REPO), "rev-parse", "--verify", "-q",
+                               rev + "^{commit}"], capture_output=True, text=True
+                              ).stdout.strip()
+    assert _full(m.group(1)) and _full(m.group(1)) == _full(expected), (
         f"artifact inspector_last_commit={m.group(1)!r} != git {expected!r}")
 
 

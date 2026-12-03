@@ -393,6 +393,7 @@ register "ops/scripts/manage/materialize-fleet-model.sh" "${FLEET_DEPLOY_HOME}/s
 register "ops/scripts/manage/gen-skills-manifest.py"      "${FLEET_DEPLOY_HOME}/scripts/gen-skills-manifest.py"
 register "ops/scripts/manage/gen-skills-manifest.sh"      "${FLEET_DEPLOY_HOME}/scripts/gen-skills-manifest.sh"
 register "ops/scripts/manage/task-db.py"                "${FLEET_DEPLOY_HOME}/scripts/task-db.py"
+register "ops/scripts/manage/agent-janitor.py"          "${FLEET_DEPLOY_HOME}/scripts/agent-janitor.py"
 # Ledger repair tool (issue #188). Each host owns its own loop-governance ledger and
 # each host's pre-commit hook minted the malformed ids, so every host needs the repair
 # path, not just the orchestrator. Registering it also keeps it out of the doctor's
@@ -1024,6 +1025,10 @@ register "ops/install/harnesses/pi/extensions/fleet-governance.ts" "${FLEET_DEPL
 # The self-contained implementation guide for the Pi agent (hand-written).
 register "ops/install/harnesses/pi/IMPLEMENT.md"           "${FLEET_DEPLOY_HOME}/harnesses/pi/IMPLEMENT.md"
 register "ops/install/harnesses/README.md"                 "${FLEET_DEPLOY_HOME}/harnesses/README.md"
+# Claude Code PostToolUse hook (2026-12-03): records a real Read of <skill>/SKILL.md
+# for the reflexion gate, the Claude half of pi/extensions/fleet-context.ts.
+# install-claude-governance.sh merges it into ~/.claude/settings.json.
+register "ops/install/harnesses/claude-code/skill-load-hook.py" "${FLEET_DEPLOY_HOME}/harnesses/claude-code/skill-load-hook.py"
 register "ops/scripts/manage/mycortex-parity.py"      "${FLEET_DEPLOY_HOME}/scripts/mycortex-parity.py"
 register "ops/scripts/manage/mycortex"                "${FLEET_DEPLOY_HOME}/scripts/mycortex"
 # mycortex-postgres compose (dedicated steadfaste-fleet-owned Postgres, NOT langfuse)
@@ -3292,11 +3297,22 @@ main() {
   echo -e "${BOLD}━━━ Fleet Update ━━━${RESET}"
   echo ""
 
-  # Verify we're in the repo
+  # Verify we're in the repo. A linked worktree (.git is a FILE) may run the
+  # read-only --status; a DEPLOY still requires the main checkout, so a branch
+  # under review is never deployed from its worktree (2026-12-03: --status used
+  # to fail in every worktree with a misleading "Not a git repository").
   if [[ ! -d "${REPO_DIR}/.git" ]]; then
-    error "Not a git repository: ${REPO_DIR}"
-    echo "  Set REPO_DIR=<path> or run from the steadfaste-fleet repo directory."
-    exit 1
+    if $STATUS_ONLY && [[ -f "${REPO_DIR}/.git" ]]; then
+      :
+    elif [[ -f "${REPO_DIR}/.git" ]]; then
+      error "Refusing to deploy from a git worktree: ${REPO_DIR}"
+      echo "  Deploys run from the main checkout (~/steadfaste-fleet) after merge; --status works here."
+      exit 1
+    else
+      error "Not a git repository: ${REPO_DIR}"
+      echo "  Set REPO_DIR=<path> or run from the steadfaste-fleet repo directory."
+      exit 1
+    fi
   fi
 
   # Git pull
@@ -4394,6 +4410,18 @@ except: print('error')
         printf '%s\n' "$_pi_out" | sed 's/^/  /'
       fi
     done
+  fi
+
+  # ── Agent janitor: clean up landed work (2026-12-03) ─────
+  # Agents clean up after themselves MECHANICALLY: worktrees + branches whose
+  # work is provably on origin/main (and clean), and dead worktree registrations,
+  # are removed on every sync — so a merge is the cleanup trigger, not an agent's
+  # memory. Never fatal; never touches uncommitted work or the task queue here
+  # (releasing stale task hand-offs stays an explicit --release-stale-tasks call).
+  if ! $DRY_RUN && [[ -f "${FLEET_DEPLOY_HOME}/scripts/agent-janitor.py" ]]; then
+    _jan_py="${_fleet_venv:-}"; [[ -x "$_jan_py" ]] || _jan_py="python3"
+    "$_jan_py" "${FLEET_DEPLOY_HOME}/scripts/agent-janitor.py" --apply --no-tasks --quiet \
+      --repo "$REPO_DIR" 2>&1 | sed 's/^/  /' || warn "agent-janitor failed (non-fatal)"
   fi
 
   # ── Auto-run doctor after update ─────────────────────────

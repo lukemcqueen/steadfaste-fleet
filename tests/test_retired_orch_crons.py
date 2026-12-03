@@ -64,27 +64,42 @@ def test_the_installer_is_syntactically_valid():
     assert r.returncode == 0, f"bash -n failed:\n{r.stdout}\n{r.stderr}"
 
 
-def test_the_manifest_check_accepts_the_retirement():
-    """Runnable proof that dropping the manifest entry keeps the check green.
+def test_the_manifest_check_accepts_the_retirement(monkeypatch):
+    """The manifest check stays green with the entry dropped — and a host that
+    still carries the retired job is told about it (ORPHAN), so it gets removed.
 
-    The check resolves `jobs.json` from $HERMES_HOME (and the repo from $FLEET_REPO),
-    so this run is PINNED to this host's real values: a leaky HOME/HERMES_HOME in the
-    ambient test environment made it read a jobs.json that does not exist, report every
-    in-scope cron MISSING, and fail this test — twice in full-suite runs while it was
-    green in isolation. The failure message now prints the env it used, so the next
-    occurrence is diagnosable instead of mysterious.
+    Hermetic (2026-12-03): this used to run `--check` against THIS host's real
+    jobs.json, so any unrelated drift on the host (an operator-created
+    orch-model-market-scan with no manifest row) failed it. The check's own
+    functions run here against a synthetic live set built from the manifest.
     """
-    env = dict(os.environ)
-    env["HOME"] = str(Path.home())
-    env["HERMES_HOME"] = str(Path.home() / ".hermes")
-    env.pop("FLEET_REPO", None)
-    r = subprocess.run(
-        [sys.executable, str(_REPO / "ops" / "scripts" / "manage" / "cron_manifest.py"), "--check"],
-        capture_output=True, text=True, cwd=str(_REPO), env=env)
-    assert r.returncode == 0, (
-        f"cron_manifest.py --check failed with HOME={env['HOME']} "
-        f"HERMES_HOME={env['HERMES_HOME']}:\n{r.stdout}\n{r.stderr}")
-    assert "OK" in (r.stdout + r.stderr), r.stdout + r.stderr
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "cron_manifest_retired", _REPO / "ops" / "scripts" / "manage" / "cron_manifest.py")
+    cm = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cm)
+    monkeypatch.setattr(cm, "_bridge_owned", lambda: set())
+    in_scope = [c for c in cm.load_manifest() if c.get("name") and cm.is_in_scope(c)]
+
+    def live_set(extra=()):
+        live = {}
+        for c in in_scope:
+            d = cm.desired_state(c)
+            d["name"] = c["name"]
+            d["schedule"] = {"kind": "cron", "expr": d["schedule"], "display": d["schedule"]}
+            live[c["name"]] = d
+        for n in extra:
+            live[n] = {"name": n}
+        return live
+
+    monkeypatch.setattr(cm, "load_live_jobs", lambda: live_set())
+    drifted, missing, orphans = cm.check_drift()
+    assert not missing and not orphans, (missing, orphans)
+    assert RETIRED not in {c.get("name") for c in cm.load_manifest()}
+
+    monkeypatch.setattr(cm, "load_live_jobs", lambda: live_set([RETIRED]))
+    _, _, orphans = cm.check_drift()
+    assert orphans == [RETIRED], "a host still carrying the retired job must be told"
 
 
 def test_no_comment_inside_the_backslash_continued_uninstall_list():

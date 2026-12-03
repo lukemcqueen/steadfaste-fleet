@@ -110,17 +110,24 @@ def main(date_str: str, out_dir: Path | None = None) -> int:
     add("## 3. Canonical checker output")
     add("")
     checker = REPO / "ops" / "scripts" / "sustainability" / "verify_briefing.py"
-    add(f"Command: python3 {checker.relative_to(REPO)} {date_str}")
+    # Check the COMMITTED artifacts — the same files section 5 hashes — so any
+    # reviewer can re-run this on any host. The checker's default dir is the
+    # producing host's ~/.hermes/cron/output, which exists nowhere else
+    # (2026-12-03: every other host recorded "FAILURES PRESENT").
+    art_dir = EVID.relative_to(REPO) if EVID.is_relative_to(REPO) else EVID
+    add(f"Command: python3 {checker.relative_to(REPO)} {date_str} --dir {art_dir}")
     add("")
     add("```")
-    add(sh("python3", str(checker), date_str))
+    add(sh("python3", str(checker), date_str, "--dir", str(EVID)))
     add("```")
     add("")
 
     add("## 4. Test output (the 18 tests)")
     add("")
     venv = Path.home() / ".hermes/cron/output/.venv-brief/bin/python"
-    py = str(venv) if venv.exists() else "python3"
+    # Fall back to THIS interpreter, as write_test_results.py does — a bare
+    # "python3" is whatever PATH holds and may lack the suites' imports.
+    py = str(venv) if venv.exists() else sys.executable
     for t in ("tests/test_gen_briefing.py", "tests/test_capture_evidence.py"):
         add(f"Command: {py} -W error::ResourceWarning {t}")
         add("")

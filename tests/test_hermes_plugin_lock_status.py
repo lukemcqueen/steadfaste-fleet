@@ -53,8 +53,23 @@ def _targets() -> list:
         f"{home}/.steadfaste-fleet/hooks/post-merge",
         f"{home}/.steadfaste-fleet/tools/loop-governance/loop-gov-mcp.py",
         f"{home}/.steadfaste-fleet/hooks",
+        # macOS also locks the /usr/local/bin copy (the script's Darwin branch)
+        *(["/usr/local/bin/hermes-plugin-lock"] if sys.platform == "darwin" else []),
         f"{home}/.steadfaste-fleet/scripts/hermes-plugin-lock",
     ]
+
+
+def _independent_locked(t: str):
+    """The immutable bit read WITHOUT the script: `lsattr -d` (Linux, flag `i`)
+    or `ls -ldO` (macOS, flag `uchg`/`schg`). None when unreadable."""
+    import shutil
+    if shutil.which("lsattr"):
+        out = subprocess.run(["lsattr", "-d", t], capture_output=True, text=True).stdout.strip()
+        return ("i" in out.split()[0]) if out else None
+    if sys.platform == "darwin":
+        out = subprocess.run(["ls", "-ldO", t], capture_output=True, text=True).stdout.split()
+        return (len(out) > 4 and any(f in out[4].split(",") for f in ("uchg", "schg"))) if out else None
+    return None
 
 
 def test_old_form_really_did_report_a_child_control():
@@ -63,6 +78,10 @@ def test_old_form_really_did_report_a_child_control():
     If this ever stops holding (e.g. lsattr starts being dir-aware by default) the
     'bug' framing in the commit is wrong and this test should be re-examined.
     """
+    import shutil
+    if shutil.which("lsattr") is None:
+        import pytest
+        pytest.skip("lsattr is Linux-only; the macOS branch is covered statically and behaviorally")
     hooks = os.path.expanduser("~/.steadfaste-fleet/hooks")
     if not os.path.isdir(hooks):
         print("  (hooks dir absent on this host — control skipped)")
@@ -107,18 +126,17 @@ def test_real_status_output_has_no_duplicates_and_agrees_with_lsattr():
     for p in verdicts:
         assert p in targets, f"status reported a non-target path: {p}"
 
-    # 3. The verdict must be TRUE — compare against an independent lsattr -d.
+    # 3. The verdict must be TRUE — compare against an independent read of the bit.
     for t in targets:
-        actual = subprocess.run(["lsattr", "-d", t], capture_output=True, text=True).stdout.strip()
-        if not actual:
+        real_locked = _independent_locked(t)
+        if real_locked is None:
             continue
-        real_locked = "i" in actual.split()[0]          # immutable bit
         got = verdicts[t]
         if got in ("locked", "not locked"):
             assert (got == "locked") == real_locked, \
-                f"{t}: status says {got!r} but lsattr -d says {actual!r}"
+                f"{t}: status says {got!r} but the flag read says locked={real_locked}"
         else:
             assert ("i" in got) == real_locked, \
-                f"{t}: status reported {got!r} but lsattr -d says {actual!r}"
+                f"{t}: status reported {got!r} but the flag read says locked={real_locked}"
     print(f"  behavioral ✓ {len(verdicts)} existing targets, one verdict each, "
           f"every verdict agrees with lsattr -d (no spurious 'not locked' → no re-lock loop)")

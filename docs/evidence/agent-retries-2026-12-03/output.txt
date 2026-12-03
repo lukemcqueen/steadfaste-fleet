@@ -1,0 +1,14 @@
+signature           count  identical-retry  same-tool-retry
+lock-required        2223               35              390
+refused-generic       906               44              129
+no-repo               712               46              224
+error-generic         539              123               60
+blocked-generic       258               11               23
+adv-fail              174               19                0
+nothing-measured      157               29                0
+not-scored            135              130                2
+close-prev             45               35                1
+bare-commit            38                0               24
+skills-gate            12                0                0
+consent                 1                0                0
+sessions with >=3 refusals in a row: 341 of 591

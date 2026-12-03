@@ -184,7 +184,8 @@ def test_unsafe_characters_are_sanitised_into_one_path_component():
         for bad in ("/", "\\", " ", "\n", "\t", ".."):
             assert bad not in sid, f"{bad!r} survived sanitisation: {sid!r}"
         assert Path(td).resolve() in lock_path.resolve().parents, lock_path
-        assert lock_path.parent == Path(td).resolve()
+        # resolved on both sides: macOS temp dirs live behind the /var -> /private/var symlink
+        assert lock_path.parent.resolve() == Path(td).resolve()
 
 
 def test_no_env_falls_back_to_the_per_repo_file():

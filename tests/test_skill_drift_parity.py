@@ -55,6 +55,9 @@ def test_parity_check_discriminates(tmp_path, monkeypatch):
             ["git", "-C", str(_REPO), "worktree", "remove", "--force", str(worktree)],
             check=False,
         )
+        # Also drop registrations whose tmp dir is already gone (an interrupted
+        # earlier run) — they otherwise sit in the REAL repo as `prunable`.
+        subprocess.run(["git", "-C", str(_REPO), "worktree", "prune"], check=False)
 
     # POSITIVE CONTROLS, hermetic. The live tree is deliberately NOT asserted: deployed-vs-
     # repo drift is a ROUTINE pipeline condition (a lesson written on the deployed copy is

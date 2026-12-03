@@ -121,7 +121,10 @@ def test_cli_malformed_json_exits_nonzero():
 
 
 def test_cli_reaches_the_store_and_exits_zero():
-    """Real store, real call — the point is that a HARNESS can rely on exit 0."""
+    """Real store, real call — the point is that a HARNESS can rely on exit 0.
+
+    The minimal PATH is deliberate: it is what a launchd/cron-started harness
+    gets. On macOS that PATH has no psql, which is exactly the bug it caught."""
     r = run_cli("mem_context", "{}",
                 env={"PATH": "/usr/bin:/bin", "HOME": str(Path.home()),
                      "FLEET_SESSION_HARNESS": "pytest"})
@@ -269,11 +272,12 @@ def test_codex_registry_matches_its_installer():
     assert "install-codex-mcp.sh" in gov["register"]
     assert "loop-governance" in installer and "--role" in installer
     assert "review" in installer
-    # The fleet model provider block is a measured requirement (wire_api
-    # responses; supports_websockets false) — the installer must carry it.
-    assert "model_providers.openrouter" in installer
-    assert "wire_api = \"responses\"" in installer
-    assert "supports_websockets = false" in installer
+    # Since ce8c7d721 (2026-12-01) the adapter registers through Codex's OWN CLI
+    # and never writes ~/.codex/config.toml (the old [model_providers.openrouter]
+    # append is gone — provider config is the operator's, not the adapter's).
+    # Pin that design rather than the retired block.
+    assert "codex mcp add" in installer
+    assert "model_providers" not in installer, "the adapter must not write provider config"
 
 
 def test_pi_extension_EXECUTES():
@@ -463,7 +467,9 @@ def test_macos_parity_for_the_context_layers():
     pc._is_macos = True
     cmd, env = pc._cmd("mycortex_mem_reader")
     assert "sg" not in cmd and "docker" not in cmd, f"Linux path leaked to macOS: {cmd}"
-    assert cmd[0] == "psql" and "-h" in cmd and "localhost" in cmd, cmd
+    # psql by name or by a resolved path (Homebrew's keg-only libpq is off PATH
+    # for launchd/cron harnesses, so the store resolves it — 2026-12-03).
+    assert Path(cmd[0]).name == "psql" and "-h" in cmd and "localhost" in cmd, cmd
     assert "-w" in cmd, "macOS psql must be --no-password (-w): it must never prompt on /dev/tty"
     assert "PGPASSFILE" in env and env["PGPASSFILE"].endswith(".pgpass"), env
     # The Linux branch must still be the docker one — DIRECT first, because it

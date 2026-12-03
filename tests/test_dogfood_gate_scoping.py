@@ -20,6 +20,8 @@ comparison the IS_FLEET_REPO guard uses.
 
 Run: python3 -m pytest tests/test_dogfood_gate_scoping.py -q
 """
+from __future__ import annotations
+
 import re
 import subprocess
 import tempfile
@@ -61,17 +63,30 @@ def test_unguarded_dogfood_condition_is_gone():
 
 # ── Real behavior: run the actual guard expression ────────────
 
-def _run_guard(cwd: Path) -> int:
+def _run_guard(cwd: Path, home: Path | None = None) -> int:
+    import os
+    env = dict(os.environ)
+    if home is not None:
+        env["HOME"] = str(home)
     r = subprocess.run(["bash", "-c", _GUARD_EXPR], cwd=str(cwd),
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, env=env)
     return r.returncode
 
 
-def test_scope_guard_passes_in_the_cortex_repo():
-    """In the real steadfaste-fleet repo the guard is satisfied (rc 0)."""
-    if not (_REPO / ".git").exists():
-        pytest.skip("not a git checkout")
-    assert _run_guard(_REPO) == 0, "guard must be true in ~/steadfaste-fleet"
+def test_scope_guard_passes_in_the_cortex_repo(tmp_path):
+    """In a checkout at ${HOME}/steadfaste-fleet the guard is satisfied (rc 0).
+
+    Built under a throwaway HOME (2026-12-03): the suite also runs from
+    worktrees (~/steadfaste-fleet-wt-*), where the guard is CORRECTLY false —
+    a branch's enforcer differs from the deployed copy by design."""
+    home = tmp_path.resolve()
+    fleet = home / "steadfaste-fleet"
+    fleet.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=fleet, check=True)
+    assert _run_guard(fleet, home) == 0, "guard must be true in ~/steadfaste-fleet"
+    sub = fleet / "docs"
+    sub.mkdir()
+    assert _run_guard(sub, home) == 0, "guard keys on the toplevel, not the cwd"
 
 
 def test_scope_guard_rejects_a_foreign_repo():

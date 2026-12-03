@@ -110,3 +110,15 @@ def test_double_slash_and_dot_escape_blocked():
     assert _no("rm -rf /tmp/../repo/x")
     assert _no("rm -rf /tmp/foo/../../repo/x")
     assert _no("rm -rf /tmp/a/../b")   # . still resolves inside, but .. refused
+
+def test_a_lone_echo_is_not_a_sanctioned_cleanup_2026_12_03():
+    """The classifier labelled `echo "X=$Y"` as a sanctioned tmp_cleanup because no
+    rm segment was required. A cleanup must remove something."""
+    import importlib.util
+    from pathlib import Path
+    p = Path(__file__).resolve().parents[1] / "ops/services/fleet-governance/write_class.py"
+    spec = importlib.util.spec_from_file_location("wc_echo", p)
+    wc = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(wc)
+    assert not wc.is_sanctioned_tmp_cleanup_command('echo "HERMES_PROFILE"')
+    assert not wc.is_sanctioned_tmp_cleanup_command("echo done")

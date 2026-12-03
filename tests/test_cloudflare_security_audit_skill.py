@@ -141,4 +141,11 @@ def test_shipped_validator_suites_pass(suite):
         pytest.skip("no node on PATH — validator suites NOT run on this host")
     r = subprocess.run([node, str(SKILL_DIR / suite)], capture_output=True, text=True, timeout=300)
     assert r.returncode == 0, f"{suite} exited {r.returncode}:\n{r.stdout[-2000:]}\n{r.stderr[-2000:]}"
-    assert "# fail 0" in r.stdout, f"{suite} reported failures:\n{r.stdout[-2000:]}"
+    # Node's runner prints its tally as TAP ("# fail 0") or, since Node 23's
+    # spec-reporter default, as "ℹ fail 0" (2026-12-03: Node 26 failed this
+    # test on a fully green 34/34 run). Read either form; require real passes.
+    import re
+    fail = re.search(r"^(?:#|ℹ) fail (\d+)\s*$", r.stdout, re.M)
+    passed = re.search(r"^(?:#|ℹ) pass (\d+)\s*$", r.stdout, re.M)
+    assert fail and fail.group(1) == "0", f"{suite} reported failures:\n{r.stdout[-2000:]}"
+    assert passed and int(passed.group(1)) > 0, f"{suite} ran no tests:\n{r.stdout[-2000:]}"

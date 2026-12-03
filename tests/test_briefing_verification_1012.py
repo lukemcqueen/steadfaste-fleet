@@ -76,11 +76,24 @@ def test_delivered_artifact_present_and_nonempty(ext):
 def test_verify_script_passes_on_the_committed_artifacts():
     """End-to-end: the verification script must exit 0 against the committed
     artifacts. This is the assertion that a reviewer can re-run."""
-    # the script resolves paths relative to $HOME/.hermes/cron/output, so run
-    # its checks against the committed repo copies in a temp HOME is overkill;
-    # instead run it directly and require a clean exit.
-    r = subprocess.run([sys.executable, str(VERIFY_PY)],
-                       capture_output=True, text=True, timeout=180)
+    # The script reads $HOME/.hermes/cron/output — which exists only on the host
+    # that produced the briefing, so running it bare failed on every other host
+    # (2026-12-03). Stage the COMMITTED copies under a throwaway HOME and run it
+    # there: the assertion is now about the artifacts a reviewer actually has.
+    import os
+    import shutil
+    import tempfile
+    for tool in ("file", "pdfinfo", "pdftotext"):
+        if shutil.which(tool) is None:
+            pytest.skip(f"{tool} not installed (poppler-utils)")
+    with tempfile.TemporaryDirectory() as home:
+        out = Path(home) / ".hermes" / "cron" / "output"
+        out.mkdir(parents=True)
+        for ext in ("md", "docx", "pdf"):
+            shutil.copy2(BRIEF_DIR / f"sustainability-briefing-{DATE}.{ext}", out)
+        env = dict(os.environ, HOME=home)
+        r = subprocess.run([sys.executable, str(VERIFY_PY)], env=env,
+                           capture_output=True, text=True, timeout=180)
     assert r.returncode == 0, (
         "verification failed:\n%s\n%s" % (r.stdout[-3000:], r.stderr[-2000:]))
 
