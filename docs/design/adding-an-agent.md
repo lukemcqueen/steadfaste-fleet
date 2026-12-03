@@ -74,6 +74,75 @@ which are now spec fields rather than gotchas to rediscover:
 Verified end to end on a second bot token: the bot's message → the command backend spawned
 pi → pi's last line became the reply → Telegram returned `message_id 12`.
 
+## Several coding agents on Telegram: one bot each (2026-12-03)
+
+The pi example above serves ONE bot. To put another coding agent (Claude Code, Codex,
+OpenCode, …) on Telegram, give it its **own bot and its own gateway process**. One
+daemon serves one bot (`bots[0]`), so you never route two agents through one bot.
+
+| | Pi | Claude Code | your agent |
+|---|---|---|---|
+| bot | @TitusPiBot | @TitusCBot | BotFather `/newbot` |
+| config | `~/.steadfaste-fleet/gateway.yaml` | `gateway-claude.yaml` | `gateway-<agent>.yaml` |
+| token env (`~/steadfaste-fleet/.env`) | `PI_TELEGRAM_BOT_TOKEN` | `TELEGRAM_BOT_TOKEN_CLAUDE` | `TELEGRAM_BOT_TOKEN_<AGENT>` |
+| `state_namespace` | none (original filenames) | `claude` | `<agent>` (**required**) |
+| launchd job | `com.hermes.fleet-gateway` | `com.hermes.fleet-gateway-claude` | `com.hermes.fleet-gateway-<agent>` |
+| adapter | `fleet_gateway/pi_control.py` | `fleet_gateway/claude_control.py` | only if the CLI needs one |
+
+**Steps** (worked example: `ops/install/harnesses/claude-code/ADDON-telegram-gateway.md`):
+
+1. Copy the closest example (`ops/scripts/gateway-claude.example.yaml` or
+   `gateway-pi.example.yaml`) to `~/.steadfaste-fleet/gateway-<agent>.yaml`. Set a
+   unique `state_namespace`, `bots[0].token_ref`, absolute paths, and `models:`/`menu:`.
+2. Put the token in `~/steadfaste-fleet/.env` (mode 600, never in git).
+3. `bash ~/.steadfaste-fleet/scripts/install-gateway-agent.sh <agent> --check`, then the
+   same command without `--check`. The installer renders the launchd job from the
+   gateway plist template and verifies that it loaded. It refuses the config when:
+   - it has no namespace, or the namespace is already taken;
+   - the token is unset;
+   - the token is the Hermes bot or another gateway's bot (two pollers on one bot get a 409);
+   - a sibling config it cannot read.
+4. `fleet-update.sh` restarts every LOADED per-agent job with the primary gateway.
+   A job you unloaded stays unloaded.
+
+**Why `state_namespace` is required.** Every bot sees the SAME chat id for one person.
+With shared books, `/new` on the Claude bot rotated Pi's session, and `/model opus`
+switched Pi's model. `daemon.state_paths()` gives each namespace its own
+`gateway-<ns>-{sessions,models,restarts}.json` and `paired_chats-<ns>.json`.
+
+**Commands come free.** Every bot gets the gateway's `/new /stop /status /model
+/compact /restart /help` and a Telegram `/` menu (`setMyCommands`). `menu:` adds
+agent-native commands, which are forwarded to the agent as prompts. Names must be
+`[a-z0-9_]`; one invalid name makes Telegram reject the whole menu, so invalid names
+are dropped with a warning.
+
+**Writing an adapter (`<agent>_control.py`) — the checklist the Claude one had to meet.**
+Write one when the CLI's flags do not fit `session_args`/`model_args`, or when
+`/compact` and model checks are not plain prompts. Measure the CLI first; record the
+measurements under `docs/evidence/`, as in
+`docs/evidence/claude-telegram-gateway-2026-12-03/claude-cli-session-probes.txt`.
+
+- **Session ids.** The gateway's id is `fleet-<agent>-<chat>[-gN]`. If the CLI wants a
+  UUID, map it deterministically (uuid5 with a fixed namespace), or every restart
+  starts a new conversation.
+- **Create vs continue.** Check whether reusing the create flag fails. Claude's
+  `--session-id` refuses an id already in use, so the adapter resumes when a
+  transcript exists. Check whether resume crosses work dirs (Claude's does).
+- **The prompt is the LAST argv element.** Never parse it as an option, so a message
+  like `--help me` stays text.
+- **Exit codes:** 0 ok · 1 a genuine negative answer (an unknown model, ran but did
+  nothing) · 3 could not run (missing binary, timeout, the CLI exited non-zero or was
+  killed). A failed run is never reported as "refused".
+- **Prove `/compact` happened.** Claude prints nothing for it, so the adapter counts
+  `compact_boundary` records before and after the run. A boundary that already
+  existed must not pass for a new one.
+- **Hooks.** Mark gateway turns in the child env (Claude: `CLAUDE_GATEWAY_TURN=1`) so
+  the operator's hooks can tell them from desk sessions.
+- **Permissions.** A headless turn cannot prompt, so choose a mode deliberately and
+  record who chose it. Claude uses `auto`, by operator decision.
+- Register the adapter in `fleet-update.sh` and cover it with a stub CLI that records
+  argv (`tests/test_gateway_multi_agent.py`).
+
 ## Add a new KIND (one class, one line)
 
 A different protocol (a hosted API, a websocket agent, an agent that answers on a callback
