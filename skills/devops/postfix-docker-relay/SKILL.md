@@ -1,8 +1,8 @@
 ---
-name: local-postfix-mail-relay
-aliases: [postfix-mail-relay, rails-local-postfix-mail]
+name: postfix-docker-relay
+aliases: [local-postfix-mail-relay, postfix-mail-relay, rails-local-postfix-mail]
 description: Move a dockerized (Rails) app's outbound mail off a paid external SMTP relay (Brevo/SendGrid) onto the host's own Postfix — app config, a tested idempotent hardening script, verification, and a symptom→cause table for the failures that are silent (ufw drops, reload-not-rebind, global mandatory TLS, hostname MAIL FROM). Use when switching ActionMailer off an external relay, hardening a host relay for containers, or debugging "mail stopped sending after a postfix change".
-version: 1.1.0
+version: 1.1.1
 author: Titus
 license: MIT
 category: devops
@@ -11,8 +11,9 @@ metadata:
   hermes:
     tags: [postfix, mail, smtp, actionmailer, rails, docker, ufw, tls, relay]
 ---
+<!-- Renamed from skills/devops/local-postfix-mail-relay (v1.1.0, commit 39927691d): the `local-` prefix is reserved for host-only skills that never live in this repo. Old name kept as an alias. Content unchanged apart from name/version. -->
 
-# Local Postfix Mail Relay for a dockerized app
+# Postfix relay for a dockerized app
 
 Use the **host's own Postfix** as the outbound relay. You need no credentials
 and pay no third party, and you can enforce TLS to the MX domains you care

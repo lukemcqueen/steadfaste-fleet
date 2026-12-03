@@ -1,8 +1,10 @@
-# Local Postfix Mail Relay (outbound)
+# Postfix Relay for Docker Apps (outbound)
+
+<!-- Renamed from docs/local-postfix-mail-relay.md (commit 39927691d) with the skill rename; content unchanged apart from title and paths. -->
 
 This page is a summary. The full procedure, the hardening script and its
 hermetic test live in the skill, which is the single source of truth:
-**`skills/devops/local-postfix-mail-relay/`** (`SKILL.md`, `scripts/`).
+**`skills/devops/postfix-docker-relay/`** (`SKILL.md`, `scripts/`).
 
 ## What it is
 
