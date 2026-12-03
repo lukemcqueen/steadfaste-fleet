@@ -154,7 +154,7 @@ the DB is the only place to settle it:
    substance another way and LABEL which route you used. Cite evidence the
    reader can REACH (a path they can open).
 3. **Did I follow governance for every change?** Every file created/modified:
-   begin_change → work → feedback_accept → end_change, scored, no orphans. If
+   begin_change → work → end_change(…, scores), scored, no orphans. If
    NO: score the missing cycle or confess the gap.
 4. **Did I handle all edge cases and failure paths?** Error path, empty state,
    malformed input, sibling call sites. Probe the GATE itself: point the

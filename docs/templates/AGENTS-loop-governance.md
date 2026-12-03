@@ -3,7 +3,7 @@
 > **⚠️ TWO HARD RULES — Every Agent Must Follow**
 >
 > **RULE 1: USE LOOP GOVERNANCE ALWAYS**
-> Every code/config/cron change REQUIRES: `begin_change` → work → `cycle_query` → `feedback_accept/override` → `end_change`. No exceptions. If `end_change` rejects, confess and force-clear — never silently skip the loop. The MCP server blocks write tools without an active lock — this is enforced at the tool level, not optional.
+> Every code/config/cron change REQUIRES: `begin_change` → work → `end_change(task_id, note, completeness, quality, progress)` (the scores ride on `end_change`; the longer `cycle_query` → `feedback_accept/override` → `end_change` form also works). No exceptions. If `end_change` rejects, confess and force-clear — never silently skip the loop. The MCP server blocks write tools without an active lock — this is enforced at the tool level, not optional.
 >
 > **RULE 2: SHARE IMPROVEMENTS TO THE PUBLIC REPO**
 > Every improvement you make that benefits other agents MUST go into the `steadfaste-fleet` repo — template files, skills, scripts, docs, config patterns. Not just your local profile. The repo is how every agent benefits from each other's work. If you built something useful, upstream it.
@@ -31,10 +31,11 @@ loop-governance DB. Two paths:
 **Path A — MCP tools (PRIMARY — enforced by the MCP server):**
 - Before coding: `mcp__loop_governance__begin_change(task_id="<task>", description="...")`
 - `mcp__review__cache_search(query="task description")` — learn from past
-- After change: `mcp__review__cycle_query(task_id="<task>")`
-- Provide feedback: `mcp__review__feedback_accept(cycle_id=N)`
-  or `mcp__review__feedback_override(cycle_id=N, correct_decision="...", note="...")`
-- Release lock: `mcp__loop_governance__end_change(task_id="<task>")`
+- Close out AND release in one call: `mcp__loop_governance__end_change(task_id="<task>", note="<evidence>", completeness=<0-10>, quality=<0-10>, progress=<0-10>)`
+  — or `unscored_reason="…"` instead of the three scores when nothing could be measured.
+- Equivalent long form: `mcp__review__feedback_accept(cycle_id=N, note=…, completeness=…, quality=…, progress=…)`
+  (or `feedback_override(cycle_id=N, correct_decision="...", note="...")`), then `end_change(task_id="<task>")`.
+- Reading never needs the lock: read primitives joined by `| || && ;`, with `2>/dev/null`/`2>&1`, are lock-free.
 
 **Path B — CLI tools (secondary, for manual scoring or script use):**
 ```bash

@@ -2510,7 +2510,7 @@ _restart_pending() {
   fi
   if [[ "$deployed_hash" != "$stored_hash" ]]; then
     change_epoch=$(date +%s)
-    if ! err=$(echo "$deployed_hash $change_epoch" > "$GOV_ENFORCER_STATE" 2>&1); then
+    if ! err=$( { echo "$deployed_hash $change_epoch" > "$GOV_ENFORCER_STATE"; } 2>&1 ); then
       warn "  Restart check: cannot write state file ${GOV_ENFORCER_STATE} — banner will re-check next run: ${err}"
     fi
   else

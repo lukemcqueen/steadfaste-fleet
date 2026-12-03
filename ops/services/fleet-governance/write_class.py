@@ -141,16 +141,68 @@ READONLY_COMMAND_PATTERNS = [
     r"^\s*(hermes)\s+(--version|doctor|config\s+get|config\s+show|config\s+path|config\s+check|env-path)",
     r"^\s*(systemctl)\s+(is-active|is-enabled|is-failed|status|show|list-units|list-timers|list-sockets|list-services|list-jobs|list-dependencies|get-default|show-environment|cat)",
     r"^\s*(systemctl)\s+list-unit-files\b",
-    r"^\s*curl\s+(-s\s+)?(-o\s+/dev/null\s+)?-s?I\s+",
-    r"^\s*curl\s+(-s\s+)?-s\s+(https?://|file:///dev/|localhost:|127\.0\.0\.1:)",
+    # curl is a READ unless a flag makes it upload, write a file or load a
+    # config — every such flag is refused by _READONLY_MUTATION_GUARDS (single
+    # flags AND short-flag clusters like -so / -sSO). 2026-12-03: the old
+    # shape-specific patterns refused `curl -s --max-time 3 URL`.
+    r"^\s*curl\s+",
     r"^\s*(hermes)\s+mcp\s+(list|test)\b",
     r"^\s*(mycortex)\s+(list|search|stats|doctor)\b",
     r"^\s*(mycortex)\s+sources\s+list\b",
     r"^\s*(mycortex)\s+answer\s+(search|stats)\b",
+    # 2026-12-03 friction review: pure text/inspection tools agents pipe into
+    # (`printenv X | cut`, `cat f | jq`) that were refused for want of a row.
+    # None can write a file or run a command (tree -o is guarded below; xxd is
+    # deliberately absent — `xxd in out` writes `out`).
+    r"^\s*(cut|tr|jq|column|nl|rev|tac|basename|dirname|realpath|readlink|cmp|seq|type|tree|lsof|od|hexdump|strings|md5|md5sum|shasum|sha1sum|sha256sum|cksum|sw_vers|vm_stat)(?:\s|$)",
+    r"^\s*memory_pressure(?:\s+-Q)?\s*$",  # -l/-S SIMULATE pressure
+    r"^\s*launchctl\s+(list|print)(?:\s|$)",
+    r"^\s*defaults\s+read(?:\s|$)",
+    r"^\s*plutil\s+-p(?:\s|$)",
+    r"^\s*(hermes)\s+cron\s+(list|show|status)\b",
+    r"^\s*(hermes)\s+cron\s+notepad\s+\S+\s+(list|get|show)\b",
+    r"^\s*(hermes)\s+memory\s+status\b",
+    # awk prints; its escape hatches (system(), -f program files, gawk's
+    # -i inplace / -l extensions) are guarded below, and `print > file` /
+    # `"cmd" | getline` already fail on the redirect / segment checks.
+    r"^\s*awk(?:\s|$)",
+    # sed ONLY in its line-print form: `sed -n '<N>[,<M>|,$]p' file`. Any other
+    # script (s///, w, e, -i) stays write-class — sed scripts can write/execute.
+    # (Matched AFTER quote neutralization, which drops `$` inside quotes — so
+    # `sed -n '$p'` arrives as `sed -n p`.) Extra scripts/in-place flags are
+    # refused by _READONLY_MUTATION_GUARDS.
+    r"^\s*sed\s+-n\s+(?:\d+|\$)?(?:,(?:\d+|\$)?)?p(?:\s|$)",
 ]
+
+# Harmless redirections — discarded output or an fd duplicate. Removed BEFORE
+# the metacharacter check so `cmd 2>/dev/null` / `cmd 2>&1` / `&>/dev/null`
+# classify by `cmd` alone (2026-12-03: 720 of 2,001 lock refusals in 60 days of
+# Hermes history were read-only commands carrying one of these). The target must
+# be exactly /dev/null, bounded by whitespace / a separator / end, so
+# `>/dev/null2` and `>/dev/null/../x` are untouched and still refuse.
+_HARMLESS_REDIRECT = re.compile(
+    r"(?:(?<=\s)|^)(?:[012]?>>?|&>>?)\s*/dev/null(?=$|[\s;|&)])"
+    r"|(?:(?<=\s)|^)[012]?>&[012](?=$|[\s;|&)])"
+    r"|(?:(?<=\s))(?:-o|--output)\s+/dev/null(?=$|[\s;|&)])"
+)
+
+# A `$(...)` whose inner text is itself a read-only command (no nesting, no
+# backtick, no redirect) is replaced by a placeholder; the segment holding it
+# must then start with a command whose ARGUMENTS cannot turn it into a write
+# (`find . $(echo -delete)` must still refuse, so find is not in this set).
+_READONLY_SUBST = re.compile(r"\$\(([^()`$<>]*)\)")
+_SUBST_PLACEHOLDER = "__READONLY_SUBST__"
+_SUBST_SAFE_HEADS = {
+    "echo", "printf", "cd", "ls", "cat", "head", "tail", "wc", "stat", "file",
+    "du", "grep", "basename", "dirname", "readlink", "realpath", "which", "test", "[",
+}
 
 _COMMAND_FORBIDDEN_METACHARS = re.compile(r"[<>`]|\$\(|\|\||\n|(?<!&)&(?!&)")
 _COMMAND_SEPARATORS = re.compile(r"&&|;|\|")
+# `||` between segments is no riskier than `&&`: every segment is still checked
+# on its own (2026-12-03 — `ls x || echo none` was refused).
+_READONLY_FORBIDDEN_METACHARS = re.compile(r"[<>`]|\$\(|\n|(?<![&|])&(?![&>])")
+_READONLY_SEPARATORS = re.compile(r"\|\||&&|;|\|")
 
 _READONLY_MUTATION_GUARDS = [
     re.compile(r"\bfind\b[^|;]*\s-(exec|execdir|ok|okdir|delete|fprint|fprintf|fls)\b"),
@@ -170,34 +222,136 @@ _READONLY_MUTATION_GUARDS = [
     # entries — they can orphan commits, so those verbs stay write-class.
     re.compile(r"\bgit\b[^|;]*\breflog\b[^|;]*\b(expire|delete)\b"),
     re.compile(r"\benv\b[^|;&]*(?:\s+(?:-{1,2}[\w-]+|\w+=\S*))*\s+(?![- \w]+=)(?!-)[^|;&\s]"),
+    # curl: config files can carry any option; -D/--trace*/--libcurl/--stderr/
+    # --etag-save/--hsts/--alt-svc write files; --json uploads. A short-flag
+    # CLUSTER (-so, -sSO, -sd) is checked letter by letter.
+    re.compile(
+        r"\bcurl\b[^|;]*\s(-K|--config|-D|--dump-header|--trace[\w-]*|--libcurl"
+        r"|--stderr|--etag-save|--hsts|--alt-svc|--json|--remote-name-all)\b"
+    ),
+    re.compile(r"\bcurl\b[^|;]*\s-[a-zA-Z]*[oOdFTKDcXJ][a-zA-Z]*(?=\s|$)"),
+    re.compile(r"\bawk\b[^|;]*(system\s*\(|\s-(f|i|l|E)\b|--(file|include|load|exec|source)\b)"),
+    re.compile(r"\btree\b[^|;]*\s-[a-zA-Z]*o"),
+    re.compile(r"\bsed\b[^|;]*\s(-[a-zA-Z]*[ief][a-zA-Z]*|--in-place[=\w]*|--expression|--file)(?=\s|$|=)"),
 ]
+
+
+# Quote handling (2026-12-03). Text inside single quotes is literal to the
+# shell; inside double quotes only `$`, backtick and backslash stay special. So
+# before the syntax checks, metacharacters INSIDE quotes are dropped and the
+# quote characters themselves removed: `grep -E 'a|b'` is one segment, and
+# `find . '-delete'` exposes `-delete` to the mutation guards (it used to hide
+# behind the quote and classify read-only). An unterminated quote refuses.
+_SQ_DROP = set("<>`$|;&()")
+_DQ_DROP = set("<>|;&")
+
+
+def _neutralize_quotes(command: str):
+    out = []
+    i, n, state = 0, len(command), None
+    while i < n:
+        ch = command[i]
+        if state is None:
+            if ch == "\\" and i + 1 < n:
+                out.append(command[i:i + 2])
+                i += 2
+                continue
+            if ch == "'":
+                state = "s"
+            elif ch == '"':
+                state = "d"
+            else:
+                out.append(ch)
+        elif state == "s":
+            if ch == "'":
+                state = None
+            elif ch not in _SQ_DROP:
+                out.append(ch)
+        else:
+            if ch == "\\" and i + 1 < n:
+                nxt = command[i + 1]
+                if nxt not in _DQ_DROP:
+                    out.append(nxt)
+                i += 2
+                continue
+            if ch == '"':
+                state = None
+            elif ch not in _DQ_DROP:
+                out.append(ch)
+        i += 1
+    return None if state else "".join(out)
+
+
+# awk's quoted PROGRAM is its own language: `print > "f"` writes, `print | "sh"`
+# and `"cmd" | getline` execute, system() executes. Checked on the ORIGINAL text,
+# because quote neutralization would otherwise hide exactly these.
+_AWK_PROGRAM = re.compile(r"\bawk\b[^'\"|;&]*(['\"])(.*?)\1", re.S)
+_AWK_PROGRAM_WRITE = re.compile(r"[>|]|\bsystem\s*\(|\bgetline\b")
+
+
+def _awk_program_writes(command: str) -> bool:
+    return any(_AWK_PROGRAM_WRITE.search(m.group(2)) for m in _AWK_PROGRAM.finditer(command))
+
+
+def _strip_readonly_substitutions(command: str):
+    """Replace each read-only `$(...)` with a placeholder.
+
+    Returns the rewritten command, or None when a substitution is NOT read-only
+    (the caller then refuses). Anything the narrow pattern cannot parse — a
+    nested `$(`, a backtick, a paren inside — is left in place and the
+    forbidden-metacharacter check refuses it (fail closed).
+    """
+    while True:
+        m = _READONLY_SUBST.search(command)
+        if not m:
+            return command
+        inner = m.group(1).strip()
+        if not inner or not is_readonly_command(inner):
+            return None
+        command = command[:m.start()] + _SUBST_PLACEHOLDER + command[m.end():]
 
 
 def is_readonly_command(command: str) -> bool:
     """Fail-closed read-only terminal check (compound-aware).
 
-    Lock-free ONLY when: no forbidden metacharacter (>, <, `, $(), ||, lone
-    &, newline); every `|`/`&&`/`;` segment independently matches the strict
-    read-only allowlist; and no mutating flag rides inside an allowlisted
-    primitive.
+    Lock-free ONLY when, after discarding harmless redirections (to /dev/null,
+    fd dups) and read-only `$(...)` substitutions: no forbidden metacharacter
+    (>, <, `, $(), lone &, newline) remains; every `|`/`||`/`&&`/`;` segment
+    independently matches the strict read-only allowlist; no mutating flag rides
+    inside an allowlisted primitive; and a segment holding a substitution starts
+    with a command whose arguments cannot make it write.
     """
     if not command:
         return False
     if re.search(r"hermes\s+doctor", command) and re.search(r"--fix|-f\b", command):
         return False
-    if _COMMAND_FORBIDDEN_METACHARS.search(command):
-        return False
     if "\n" in command:
+        return False
+    if _awk_program_writes(command):
+        return False
+    neutral = _neutralize_quotes(command)
+    if neutral is None:
+        return False
+    command = _HARMLESS_REDIRECT.sub(" ", neutral)
+    stripped = _strip_readonly_substitutions(command)
+    if stripped is None:
+        return False
+    command = stripped
+    if _READONLY_FORBIDDEN_METACHARS.search(command):
         return False
     for guard in _READONLY_MUTATION_GUARDS:
         if guard.search(command):
             return False
-    segments = [s.strip() for s in _COMMAND_SEPARATORS.split(command)]
+    segments = [s.strip() for s in _READONLY_SEPARATORS.split(command)]
     if not segments or any(not s for s in segments):
         return False
     for segment in segments:
         if not any(re.search(pattern, segment) for pattern in READONLY_COMMAND_PATTERNS):
             return False
+        if _SUBST_PLACEHOLDER in segment:
+            head = segment.split()[0]
+            if head not in _SUBST_SAFE_HEADS:
+                return False
     return True
 
 

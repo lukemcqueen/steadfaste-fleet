@@ -70,11 +70,43 @@ research inside that item proceeds normally.
 >
 > **RULE 1: LOAD TASK-ORIENT FIRST — `skill_view('task-orient')` is your first tool call on every task.** Nothing precedes it; a task not preceded by it is a trust violation. It bundles the pre-task sequence: `mcp__review__cache_search` → `mcp__loop_governance__begin_change` → the always-skills (task-orient, execute-right, verify-and-ship) in one turn → classify → work. A block message states its gate and the exact call — follow it, don't read the enforcer source. If `begin_change` is absent the MCP server isn't registered: check `hermes mcp list` (lock-free), report to your orchestrator, never hand-write a lock file. Stuck-on-a-gate vs broken-plumbing diagnostic: `python3 ~/.steadfaste-fleet/scripts/probe-gate-logic.py` (read-only, exit 0 = matches docs).
 >
-> **RULE 2: USE LOOP GOVERNANCE ALWAYS.** Every change: `mcp__loop_governance__begin_change` → work → `mcp__review__cycle_query` → `feedback_accept/override` → `mcp__loop_governance__end_change`. Write tools block without a lock. **Close out (2026-08-08; tightened 2026-09-23):** `end_change()` refuses until the cycle is closed out — meaning `composite > 0` **or** an explicit `unscored_reason` recorded by `feedback_accept`/`feedback_override`. An unscored close must say why. Decisions are compared by **class** (`LOOP 🔄 — keep iterating` counts as LOOP). `begin_change()` refuses while unclosed cycles exist. Never stack PENDING. **Hook bypass blocked:** `git -c core.hooksPath=...` / `GIT_CONFIG_*=...` blocked — NOT the `--no-verify` hatch (3 tolerated, 4th+ mandated).
+> **RULE 2: USE LOOP GOVERNANCE ALWAYS.** Every change: `mcp__loop_governance__begin_change` → work → `mcp__loop_governance__end_change(task_id, note, completeness, quality, progress)` — the close-out rides on `end_change` (2026-12-03; the separate `cycle_query` → `feedback_accept/override` → `end_change` form still works). Write tools block without a lock. **Close out (2026-08-08; tightened 2026-09-23):** `end_change()` refuses until the cycle is closed out — meaning all three scores **or** an explicit `unscored_reason` (passed to `end_change` itself or recorded by `feedback_accept`/`feedback_override`). An unscored close must say why. Decisions are compared by **class** (`LOOP 🔄 — keep iterating` counts as LOOP). `begin_change()` refuses while unclosed cycles exist. Never stack PENDING. **Hook bypass blocked:** `git -c core.hooksPath=...` / `GIT_CONFIG_*=...` blocked — NOT the `--no-verify` hatch (3 tolerated, 4th+ mandated).
 >
 > **RULE 3: SHARE IMPROVEMENTS TO THE PUBLIC REPO.** Every improvement that benefits other agents goes into `steadfaste-fleet`. See [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ---
+
+## Governed Change — the Happy Path (copy this)
+
+```text
+mcp__loop_governance__begin_change(task_id="<short-name>", description="<what>")
+skill_view('task-orient'); skill_view('execute-right'); skill_view('verify-and-ship')   # one turn
+... work: read freely, write under the lock, run the tests ...
+git commit -m "<type(scope): what>" -- <the files you changed>      # always name the paths
+mcp__loop_governance__end_change(task_id="<short-name>", note="<evidence>",
+    completeness=<0-10>, quality=<0-10>, progress=<0-10>)          # or unscored_reason="…"
+```
+
+**Reading never needs the lock.** Read primitives joined by `|`, `||`, `&&`, `;` are lock-free,
+including `2>/dev/null`, `2>&1`, `$(git rev-parse HEAD)` inside an `echo`/`ls`/`cat`/`grep`/`cd`
+argument, and metacharacters inside quotes (`grep -E 'a|b'`). Unsure? Ask the classifier (itself
+lock-free): `python3 ~/.steadfaste-fleet/scripts/loop-gov-classify.py '<command>'`.
+
+**Run the tests with the fleet interpreter** (the bare `python3` lacks `mcp`; without it the
+MCP-server tests are skipped and named in the report header):
+`~/.steadfaste-fleet/venv/bin/python -m pytest tests/ -q`. CI runs the same suite on every push.
+
+### If you are blocked — the most common refusals and the one fix
+
+| Refusal (60-day count, 2026-12-03) | Do this |
+|---|---|
+| `GOVERNANCE LOCK REQUIRED` (2,001) | Writing? `begin_change` first. Only reading? Reshape it as read primitives (above) or use `read_file`/`search_files`. |
+| `No governed repo could be resolved` (723) | Pass `workdir="/path/to/repo"` on the call, or make the command's own path point inside the checkout. |
+| `session skills not fully loaded` (217) | Load the three always-skills in ONE turn (batched `skill_view`). The message names any stale ones. |
+| `Self-adversarial review FAILED` (170) | Fix the findings it lists, then call `end_change` again — the verdict is per cycle, rewording does not reset it. |
+| `nothing measured` / `cycle is NOT scored` (290) | Pass all three scores (or `unscored_reason`) on `end_change` itself. |
+| `Close out your previous task` (41) | `end_change` the PENDING task it names (with scores), then `begin_change`. |
+| `BARE COMMIT REFUSED` (37) | `git commit -m "…" -- <paths>` — name the files; never commit "whatever is staged". |
 
 ## Excellence — Core Value, Every Action
 

@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # ─────────────────────────────────────────────────────────────
 #  Steadfaste Fleet — OS Configuration & Detection
 #  Source this from install.sh to get OS-agnostic variables.

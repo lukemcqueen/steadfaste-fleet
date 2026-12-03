@@ -297,7 +297,7 @@ if [[ ! -f "$PARSE_SCRIPT" ]]; then
 else
     for txt_file in "$BIBLE_DIR"/*.txt; do
         [[ -f "$txt_file" ]] || continue
-        local json_file="${txt_file%.txt}.json"
+        json_file="${txt_file%.txt}.json"
         # Skip if JSON already exists and is newer than the txt
         if [[ -f "$json_file" && "$json_file" -nt "$txt_file" ]]; then
             info "JSON already up-to-date: $(basename "$json_file")"

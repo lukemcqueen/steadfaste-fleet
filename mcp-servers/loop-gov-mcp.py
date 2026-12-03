@@ -4079,11 +4079,16 @@ async def _list_all_tools(ctx, params=None) -> ListToolsResult:
         ),
         Tool(
             name="end_change",
-            description="RELEASE the governance lock. Check is informational only — scoring/acceptance handled by log_cycle() at write time (STOP auto-accepts). Lock releases unconditionally.",
+            description="CLOSE OUT the task and RELEASE the governance lock — in one call. The lock is released only when this task's latest cycle carries a measurement or says why it is unscored, so pass it HERE: completeness/quality/progress (0-10) with a note, OR unscored_reason. They are recorded exactly as feedback_accept would record them (same validation, same review gates), then the lock is released. A bare end_change on an unscored cycle is refused and the lock is kept.",
             inputSchema={
                 "type": "object",
                 "properties": {
                     "task_id": {"type": "string", "description": "Task ID matching the begin_change call"},
+                    "note": {"type": "string", "description": "What was done and how it was verified"},
+                    "completeness": {"type": "number", "description": "Self-reported 0-10: did the work cover the stated scope?"},
+                    "quality": {"type": "number", "description": "Self-reported 0-10: was it verified (tests, real output, docs)?"},
+                    "progress": {"type": "number", "description": "Self-reported 0-10: how much of the goal advanced?"},
+                    "unscored_reason": {"type": "string", "description": "Instead of scores: why nothing could be measured (e.g. 'read-only audit — no diff')."},
                 },
                 "required": ["task_id"],
             },
@@ -7988,6 +7993,36 @@ def _end_change(args: dict) -> CallToolResult:
             text=f"Error: Lock belongs to task '{stored_task}', not '{task_id}'. Use end_change('{stored_task}')."
         )])
 
+    # Step 2b (2026-12-03 friction review): ONE-CALL CLOSE-OUT. When the caller
+    # passes the measurement here, record it through _feedback_accept — the same
+    # validation and gates as calling feedback_accept separately — then fall
+    # through to the unchanged Step 3 check. 133 "cycle is NOT scored" and 157
+    # "nothing measured" refusals in 60 days came from the two-call ordering.
+    _close_fields = ("completeness", "quality", "progress", "unscored_reason")
+    if any(args.get(f) not in (None, "") for f in _close_fields):
+        _row = None
+        try:
+            _c = _db()
+            _row = _c.execute(
+                "SELECT id, decision, composite, unscored_reason FROM loop_cycles "
+                "WHERE task_id = ? ORDER BY id DESC LIMIT 1", (task_id,)).fetchone()
+            _c.close()
+        except Exception as e:  # the Step 3 lookup reports a missing cycle
+            log.warning("end_change: one-call close lookup failed: %s", e)
+        if _row is not None:
+            _needs_close = (
+                _decision_class(_row["decision"]) == "PENDING"
+                or (float(_row["composite"] or 0.0) <= 0.0
+                    and not (_row["unscored_reason"] or "").strip())
+            )
+            if _needs_close:
+                _acc = {k: v for k, v in args.items() if k != "task_id"}
+                _acc["cycle_id"] = _row["id"]
+                _res = _feedback_accept(_acc)
+                _txt = _res.content[0].text if _res.content else ""
+                if not _txt.lstrip().startswith("✅"):
+                    return _res
+
     # Step 3: Require a SCORED cycle before releasing the lock
     # (2026-08-08: upgraded from warning to BLOCK — Luke directive: agents
     # must close out/score before moving on. The old warning-only path let
@@ -8034,7 +8069,11 @@ def _end_change(args: dict) -> CallToolResult:
                         "it was never closed out.\n\n"
                         f"  Cycle #{row['id']} for task '{task_id}' is still PENDING "
                         "(no feedback recorded).\n\n"
-                        "Close it out (AGENTS.md RULE 2 — score before moving on):\n"
+                        "Close it out in ONE call (AGENTS.md RULE 2 — score before moving on):\n"
+                        f"  end_change(task_id='{task_id}', note='…',\n"
+                        "      completeness=<0-10>, quality=<0-10>, progress=<0-10>)\n"
+                        f"  or end_change(task_id='{task_id}', note='…', unscored_reason='…')\n"
+                        "Equivalent two-call form:\n"
                         f"  mcp__review__cycle_query(task_id='{task_id}')\n"
                         "  mcp__review__feedback_accept(cycle_id=" + str(row['id']) + ", note='…',\n"
                         "      completeness=<0-10>, quality=<0-10>, progress=<0-10>)\n"
@@ -8054,7 +8093,10 @@ def _end_change(args: dict) -> CallToolResult:
                         f"  Cycle #{row['id']} for task '{task_id}' reads "
                         f"'{row['decision']}' with composite 0.0 and no unscored_reason —\n"
                         "  an unscored close has to say WHY (2026-09-23).\n\n"
-                        "Record the measurement:\n"
+                        "Record the measurement in ONE call:\n"
+                        f"  end_change(task_id='{task_id}', note='…',\n"
+                        "      completeness=<0-10>, quality=<0-10>, progress=<0-10>)\n"
+                        "or with the review tool:\n"
                         "  mcp__review__feedback_accept(cycle_id=" + str(row['id']) + ", note='…',\n"
                         "      completeness=<0-10>, quality=<0-10>, progress=<0-10>)\n"
                         "or state the reason it is unscored:\n"
@@ -8901,6 +8943,17 @@ def _feedback_accept(args: dict) -> CallToolResult:
             reported[field] = value
 
         unscored_reason = (args.get("unscored_reason") or "").strip()
+        # 2026-12-03: a PARTIAL score set used to be zero-filled from the row
+        # (composite understated forever). Refuse it and name what is missing.
+        if reported and len(reported) < 3:
+            missing = [f for f in ("completeness", "quality", "progress") if f not in reported]
+            conn.close()
+            return CallToolResult(content=[TextContent(
+                type="text",
+                text=(f"Error: pass all three scores — missing {', '.join(missing)}. "
+                      "A partial set would record the missing ones as 0. Pass "
+                      "completeness, quality and progress (0-10), or unscored_reason instead.")
+            )])
         if not reported and not unscored_reason:
             conn.close()
             return CallToolResult(content=[TextContent(
