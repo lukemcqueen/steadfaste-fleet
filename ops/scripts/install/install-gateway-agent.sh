@@ -24,6 +24,33 @@
 # pollers on one bot 409 and the live channel loses).
 set -euo pipefail
 
+# --restart-loaded: called by fleet-update.sh after a deploy, because every
+# per-agent gateway runs the deployed daemon code. Restarts ONLY the jobs launchd
+# has loaded right now: a job an operator unloaded (a bot paused for a token
+# problem) stays unloaded — a deploy must never re-enable it. Each restart is
+# VERIFIED by `launchctl list <label>` afterwards, because `launchctl` can exit 0
+# while printing an error. Exit 1 if any loaded job did not come back.
+if [[ "${1:-}" == "--restart-loaded" ]]; then
+  rc=0
+  for plist in "$HOME"/Library/LaunchAgents/com.hermes.fleet-gateway-*.plist; do
+    [[ -f "$plist" ]] || continue
+    label="$(basename "$plist" .plist)"
+    if ! launchctl list "$label" >/dev/null 2>&1; then
+      echo "  ⊘ $label is not loaded — left as it is (load it with install-gateway-agent.sh)"
+      continue
+    fi
+    launchctl bootout "gui/$(id -u)/$label" >/dev/null 2>&1 || true
+    out="$(launchctl bootstrap "gui/$(id -u)" "$plist" 2>&1)" || true
+    if launchctl list "$label" >/dev/null 2>&1; then
+      echo "  ✓ restarted $label"
+    else
+      echo "  ✗ $label did not come back after restart${out:+: $out}" >&2
+      rc=1
+    fi
+  done
+  exit "$rc"
+fi
+
 agent="${1:-}"
 mode="${2:-install}"
 if [[ ! "$agent" =~ ^[a-z0-9][a-z0-9_-]{0,31}$ ]]; then

@@ -1232,17 +1232,14 @@ restart_dashboard() {
 
 restart_fleet_gateway() {
   # Per-agent gateways (com.hermes.fleet-gateway-<agent>, one bot per coding
-  # agent — install-gateway-agent.sh) run the SAME daemon code, so they restart
-  # with it. Same unload/load idiom as the primary gateway below.
-  local _gw_plist
-  for _gw_plist in "${HOME}"/Library/LaunchAgents/com.hermes.fleet-gateway-*.plist; do
-    [[ -f "$_gw_plist" ]] || continue
-    info "  Restarting $(basename "$_gw_plist" .plist)…"
-    launchctl unload "$_gw_plist" 2>/dev/null || true
-    if ! launchctl load "$_gw_plist" 2>&1 | sed 's/^/    /'; then
-      warn "  launchctl load reported a failure for $(basename "$_gw_plist")"
+  # agent) run the SAME daemon code, so they restart with it. The installer owns
+  # their lifecycle: it restarts only LOADED jobs (an operator-paused bot stays
+  # paused) and verifies each came back. Tested: tests/test_gateway_multi_agent.py.
+  if [[ "$(uname -s)" == "Darwin" ]] && [[ -f "${FLEET_DEPLOY_HOME}/scripts/install-gateway-agent.sh" ]]; then
+    if ! bash "${FLEET_DEPLOY_HOME}/scripts/install-gateway-agent.sh" --restart-loaded; then
+      warn "  a per-agent gateway did not come back after restart (see above)"
     fi
-  done
+  fi
   # macOS launchd: unload then load so launchd re-reads the installed plist.
   if launchctl list com.hermes.fleet-gateway &>/dev/null 2>&1; then
     info "  Restarting Fleet Gateway…"
