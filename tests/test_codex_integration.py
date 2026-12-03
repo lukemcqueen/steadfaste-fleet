@@ -281,17 +281,19 @@ def test_codex_partial_add_failure_is_reported_and_exits_nonzero(tmp_path):
     """
     env, state = _fake_codex_env(tmp_path)
     env["AGENT_NAME"] = "codex-test"
-    env["CODEX_FAIL_ADD"] = "executor"
+    # `review` is registered on EVERY host; the old target is orchestrator-only,
+    # so failing it on a worker host exercised nothing (2026-12-03).
+    env["CODEX_FAIL_ADD"] = "review"
     run = subprocess.run(["bash", str(INSTALLER)], env=env, text=True,
                          capture_output=True, timeout=120)
     assert run.returncode != 0, run.stdout + run.stderr
-    assert "executor" in run.stderr, run.stdout + run.stderr
+    assert "review" in run.stderr, run.stdout + run.stderr
     assert "1 failed" in run.stdout, run.stdout
     # The failing surface is absent; the others registered.
     names = {row["name"] for row in json.loads(state.read_text(encoding="utf-8"))}
-    assert "executor" not in names, names
+    assert "review" not in names, names
     assert "fleet-context" in names, names
-    assert "executor: registered and read back" not in run.stdout, run.stdout
+    assert "review: registered and read back" not in run.stdout, run.stdout
 
 
 def test_codex_registry_presence_does_not_depend_on_the_default_config_path():
@@ -627,7 +629,9 @@ def test_codex_presence_gate_is_a_noop_not_a_failure(tmp_path):
     empty_bin.mkdir()
     env = os.environ.copy()
     env.update({"PATH": f"{empty_bin}:/usr/bin:/bin", "HOME": str(tmp_path),
-                "AGENT_NAME": "codex-test", "REPO_ROOT": str(REPO)})
+                "AGENT_NAME": "codex-test", "REPO_ROOT": str(REPO),
+                # no /opt/homebrew or /usr/local fallback: model a host WITHOUT codex
+                "MCP_CLI_FALLBACK_DIRS": ""})
     for mode in ([], ["--check"], ["--verify"]):
         run = subprocess.run(["bash", str(INSTALLER), *mode], env=env, text=True,
                              capture_output=True, timeout=90)
@@ -662,7 +666,11 @@ def test_registered_transports_answer_mcp_calls(tmp_path):
     from mcp.client.stdio import stdio_client, StdioServerParameters
 
     env, state = _fake_codex_env(tmp_path)
-    env.pop("FLEET_PYTHON", None)  # let the installer use its documented default
+    # The installer's documented default is ${HOME}/.steadfaste-fleet/venv — but
+    # the fake env points HOME at tmp_path, so that default did not exist there and
+    # the installer fell back to a python3 without `mcp`: every transport died on
+    # initialize (2026-12-03). Hand it the SAME deployed venv by name.
+    env["FLEET_PYTHON"] = str(FLEET_VENV_PY)
     env["AGENT_NAME"] = "codex-test"
     run = subprocess.run(["bash", str(INSTALLER)], env=env, text=True,
                          capture_output=True, timeout=120)

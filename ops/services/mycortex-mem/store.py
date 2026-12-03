@@ -86,6 +86,31 @@ def resolve_mem_password(env_paths: Optional[list[Path]] = None) -> str:
     return ""
 
 
+
+# Homebrew's libpq is keg-only: its psql is NOT linked onto PATH, and a harness
+# launched by launchd/cron gets PATH=/usr/bin:/bin. Bare "psql" then failed and
+# memory silently went "unavailable" for that harness (2026-12-03).
+_MACOS_PSQL_CANDIDATES = (
+    "/opt/homebrew/opt/libpq/bin/psql",
+    "/opt/homebrew/bin/psql",
+    "/usr/local/opt/libpq/bin/psql",
+    "/usr/local/bin/psql",
+)
+
+
+def _psql_bin() -> str:
+    """psql from PATH, else the usual macOS install locations, else bare "psql"
+    (so the failure message stays the familiar one)."""
+    import shutil
+    found = shutil.which("psql")
+    if found:
+        return found
+    for cand in _MACOS_PSQL_CANDIDATES:
+        if os.access(cand, os.X_OK):
+            return cand
+    return "psql"
+
+
 class StoreUnavailable(RuntimeError):
     """The store cannot be reached. Callers fail open, never crash."""
 
@@ -166,7 +191,7 @@ class PgConnection:
             f.close()
             os.chmod(f.name, 0o600)
             return [(
-                ["psql", "-h", "localhost", "-p", str(self._port), "-U", role,
+                [_psql_bin(), "-h", "localhost", "-p", str(self._port), "-U", role,
                  "-d", self._db_name, "-w", "-v", "ON_ERROR_STOP=1", "-t", "-A"],
                 {"PGPASSFILE": f.name},
             )]

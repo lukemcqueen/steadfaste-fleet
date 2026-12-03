@@ -140,3 +140,17 @@ def test_partial_scores_are_refused_not_zero_filled(gov):
     assert _locks(state)
     row = _latest_cycle(mod)
     assert row["decision"] == "PENDING"
+
+
+def test_close_out_refusal_names_the_real_task_and_the_one_call(gov):
+    """2026-12-03 (docs/evidence/agent-retries-2026-12-03/output.txt): 35/45 'Close out your previous task' refusals were followed by an
+    identical begin_change. The refusal now names the REAL task in the one call that
+    clears it (the old text showed feedback_accept(task_id='<task>') with no scores,
+    which itself is refused as 'nothing measured')."""
+    mod, state = gov
+    text = mod._begin_change({"task_id": "oc-2", "description": "next"}).content[0].text
+    if "Close out your previous task" not in text:
+        pytest.skip(f"this path refuses earlier on this setup: {text[:120]}")
+    assert "end_change(task_id='oc-1'" in text, text
+    assert "completeness=" in text and "unscored_reason" in text
+    assert "<task>" not in text

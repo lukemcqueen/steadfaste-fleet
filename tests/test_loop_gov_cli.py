@@ -362,7 +362,7 @@ def test_cli_stamps_the_cwd_repo_not_the_host_canonical():
     The helper must resolve the git root of the cwd and stamp BOTH `repo_path`
     (absolute) and `repo_slug` (name) — the same pair `_derive_slug` Priority 0
     and `_lock_repo` consume, so a nested checkout resolves correctly."""
-    home = Path(_tempfile.mkdtemp(prefix="cli-stamp-home-"))
+    home = Path(_tempfile.mkdtemp(prefix="cli-stamp-home-")).resolve()
     canonical = _mkrepo(home / "steadfaste-fleet", with_commit=False)
     proj = _mkrepo(home / "repos" / "steadfaste-s1-model", with_commit=True)
     mod = _load(CLI, "loop_gov_cli_stamp")
@@ -378,7 +378,7 @@ def test_cli_stamps_the_cwd_repo_not_the_host_canonical():
 def test_cli_stamp_does_not_override_an_injected_path():
     """If a caller already supplied repo identity (e.g. the enforcer on a gateway
     path, or an explicit --repo caller), the helper must not clobber it."""
-    home = Path(_tempfile.mkdtemp(prefix="cli-stamp-override-"))
+    home = Path(_tempfile.mkdtemp(prefix="cli-stamp-override-")).resolve()
     proj = _mkrepo(home / "proj", with_commit=True)
     mod = _load(CLI, "loop_gov_cli_stamp2")
 
@@ -392,7 +392,7 @@ def test_cli_stamp_does_not_override_an_injected_path():
 def test_cli_stamp_is_a_noop_outside_a_git_repo():
     """No cwd repo → stamp nothing; let the server fall back to its own logic
     (single-repo hosts / a non-repo cwd). Never invent a path."""
-    tmp = Path(_tempfile.mkdtemp(prefix="cli-stamp-norepo-"))
+    tmp = Path(_tempfile.mkdtemp(prefix="cli-stamp-norepo-")).resolve()
     mod = _load(CLI, "loop_gov_cli_stamp3")
     payload = {"task_id": "t"}
     stamped = _stamp(mod, payload, tmp)
@@ -405,7 +405,7 @@ def test_cli_stamp_warns_when_git_is_an_unexpected_failure():
     hung / unreadable) MUST fail closed (return \"unexpected\", never silently
     swallow) so begin_change cannot fall back to the host-canonical repo and
     recreate the exact wrong-repo lock this fix exists to prevent."""
-    tmp = Path(_tempfile.mkdtemp(prefix="cli-stamp-warn-"))
+    tmp = Path(_tempfile.mkdtemp(prefix="cli-stamp-warn-")).resolve()
     mod = _load(CLI, "loop_gov_cli_stamp_warn")
     import subprocess as _sp
 
@@ -442,7 +442,7 @@ def test_cli_begin_change_fails_closed_when_repo_unresolvable(monkeypatch, capsy
     def _boom(*a, **kw):
         raise _sp.TimeoutExpired(cmd="git", timeout=5)
     monkeypatch.setattr(_sp, "run", _boom)
-    tmp = str(Path(_tempfile.mkdtemp(prefix="cli-failclosed-")))
+    tmp = str(Path(_tempfile.mkdtemp(prefix="cli-failclosed-")).resolve())
     monkeypatch.chdir(tmp)
     monkeypatch.setattr(
         _sys, "argv", ["loop-gov", "begin_change",
@@ -616,7 +616,7 @@ def test_cli_begin_change_locks_the_cwd_repo_end_to_end():
     A decoy `~/steadfaste-fleet` repo is present to prove the canonical fallback
     does NOT win when the session works elsewhere.
     """
-    home = Path(_tempfile.mkdtemp(prefix="cli-e2e-home-"))
+    home = Path(_tempfile.mkdtemp(prefix="cli-e2e-home-")).resolve()
     _mkrepo(home / "steadfaste-fleet", with_commit=False)   # decoy canonical repo
     proj = _mkrepo(home / "repos" / "steadfaste-s1-model", with_commit=True)
     cli_mod = _load(CLI, "loop_gov_cli_e2e")

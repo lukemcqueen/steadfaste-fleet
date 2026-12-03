@@ -88,6 +88,10 @@ def test_get_reviewer_model_returns_canonical_with_env_unset():
         # test is hermetic: env unset must resolve the routed pick, and routing
         # failure must fail CLOSED to the known constant (a gate that loses its
         # router keeps its judge).
+        # Also pin the env FILE empty: load_models_env() reads the host's
+        # ~/steadfaste-fleet/.env, so a host that sets the reviewer there made
+        # this test fail by host (2026-12-03). An empty cache = no file entry.
+        mod._CACHE = {}  # type: ignore[attr-defined]
         mod.route_reviewer_model = lambda *a, **k: "fleet/routed-reviewer-sentinel"  # type: ignore[attr-defined]
         assert mod.get_reviewer_model() == "fleet/routed-reviewer-sentinel"
         mod.route_reviewer_model = lambda *a, **k: ""  # type: ignore[attr-defined]

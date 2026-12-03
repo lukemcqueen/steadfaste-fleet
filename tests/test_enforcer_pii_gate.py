@@ -554,3 +554,41 @@ def test_home_variable_forms_are_allowed_on_the_shared_surface():
 
 def test_hardcoded_absolute_home_path_is_allowed_off_the_shared_surface():
     assert not gate_home("cd /home/alice/project && make")
+
+
+# ── worktrees of the fleet repo ARE the shared surface (2026-12-03) ──────────
+# Governance mandates worktrees (~/steadfaste-fleet-wt-*), but the gate matched
+# only the exact ~/steadfaste-fleet path — so PII written in a worktree, which
+# lands in the PUBLIC repo on push, skipped the shared-surface scan entirely.
+def test_a_worktree_of_the_fleet_repo_is_shared_surface(tmp_path, monkeypatch):
+    import subprocess
+    fleet = tmp_path / "steadfaste-fleet"
+    fleet.mkdir()
+    run = lambda *a, cwd=fleet: subprocess.run(["git", *a], cwd=cwd, capture_output=True, check=True)
+    run("init", "-q")
+    run("-c", "user.email=a@b.c", "-c", "user.name=a", "commit", "-q", "--allow-empty", "-m", "seed")
+    wt = tmp_path / "steadfaste-fleet-wt-x"
+    run("worktree", "add", "-q", "-b", "wt-x", str(wt))
+    other = tmp_path / "unrelated"
+    other.mkdir()
+    run("init", "-q", cwd=other)
+    monkeypatch.setattr(enf, "_HERMES_FLEET_REPO", fleet)
+
+    assert enf._is_shared_surface_path(str(fleet / "docs" / "a.md"))
+    assert enf._is_shared_surface_path(str(wt / "docs" / "new-file.md")), \
+        "a worktree of the fleet repo must be the shared surface"
+    assert not enf._is_shared_surface_path(str(other / "x.md"))
+    assert not enf._is_shared_surface_path(str(tmp_path / "loose.md"))
+
+
+def test_the_block_names_the_line_but_never_echoes_the_value():
+    """2026-12-03: the block named only the class, so agents re-sent unchanged
+    content. It now names the LINE (never the matched value)."""
+    text = "line one\nline two\ncall 010-1234-5678 now\n"
+    res = enf._check_pii_content_gate(
+        "write_file", {"path": str(_REPO / "docs" / "test.md"), "content": text})
+    assert res is not None
+    msg = res["message"]
+    assert "phone number (line 3)" in msg, msg
+    assert "1234-5678" not in msg
+    assert "refused the same way" in msg

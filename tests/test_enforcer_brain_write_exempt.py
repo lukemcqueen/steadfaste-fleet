@@ -44,6 +44,33 @@ HOME = Path.home()
 BRAIN = HOME / "brain"
 
 
+@pytest.fixture(autouse=True)
+def _hermetic_home(tmp_path, monkeypatch):
+    """Run against a throwaway HOME (2026-12-03). The real ~/brain may hold
+    symlinks out of the tree (an operator's `lessons -> ~/Dropbox/brain/lessons`),
+    which made these tests pass or fail by host. The helper reads Path.home() at
+    call time, so pointing HOME at a plain directory pins the contract itself."""
+    global HOME, BRAIN
+    home = tmp_path / "home"
+    (home / "brain").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    old = HOME, BRAIN
+    HOME, BRAIN = home, home / "brain"
+    yield
+    HOME, BRAIN = old
+
+
+def test_a_symlink_out_of_the_brain_is_not_sanctioned():
+    """The exemption follows the RESOLVED target: a link inside ~/brain that
+    points at a governed checkout must not launder a write into it."""
+    outside = HOME / "steadfaste-fleet"
+    outside.mkdir()
+    (BRAIN / "escape").symlink_to(outside)
+    assert enf._is_sanctioned_brain_write(
+        {"path": str(BRAIN / "escape" / "AGENTS.md")}) is False
+
+
 def test_dream_write_back_path_is_sanctioned():
     """The exact call the nightly dream makes in Phase 4."""
     assert enf._is_sanctioned_brain_write(

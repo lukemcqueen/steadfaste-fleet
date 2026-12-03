@@ -143,5 +143,17 @@ with open(claude_json, "w") as f:
     f.write("\n")
 print(f"Wrote {claude_json}")
 PYEOF
+# Skill-load hook (2026-12-03): Claude Code has no skill_view, so the reflexion
+# gate saw no skill load until the harness recorded its SKILL.md reads. Merge
+# the PostToolUse/Read hook into ~/.claude/settings.json (idempotent, other
+# hooks kept). Removal is a manual settings edit: --remove leaves it alone.
+SKILL_HOOK="${HOME}/.steadfaste-fleet/harnesses/claude-code/skill-load-hook.py"
+CLAUDE_SETTINGS="${HOME}/.claude/settings.json"
+if [[ "$MODE" == "add" && -f "$SKILL_HOOK" ]]; then
+  [[ -f "$CLAUDE_SETTINGS" ]] && cp -p "$CLAUDE_SETTINGS" "${CLAUDE_SETTINGS}.bak.governance"
+  "$PY_CMD" "$SKILL_HOOK" --install "$CLAUDE_SETTINGS" "$PY_CMD $SKILL_HOOK"
+elif [[ "$MODE" == "add" ]]; then
+  echo "Warning: $SKILL_HOOK not deployed — run fleet-update.sh, then this script."
+fi
 echo "Done. Restart the Claude Code session to load the new servers."
 echo "Verify: bash $(cd "$(dirname "$0")" && pwd)/install-claude-governance.sh --check"

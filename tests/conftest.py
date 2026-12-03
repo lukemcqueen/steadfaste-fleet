@@ -110,3 +110,23 @@ def _no_host_wide_hooks(tmp_path_factory):
     cfg.write_text(f"[user]\n\tname = {name}\n\temail = {email}\n")
     os.environ["GIT_CONFIG_GLOBAL"] = str(cfg)
     yield
+
+
+# ── Harness-neutral environment for every test (2026-12-03) ──────────────────
+# A suite launched from inside an agent session inherits that session's identity
+# and model routing: CLAUDE_CODE_SESSION_ID made the per-repo-fallback tests
+# resolve "env:CLAUDE_CODE_SESSION_ID", and ANTHROPIC_MODEL / *_DEFAULT_*_MODEL
+# leaked a host model into reviewer-model resolution. Tests that need one of
+# these set it themselves with monkeypatch, which still works on top of this.
+_HARNESS_ENV = (
+    "FLEET_SESSION_KEY", "PI_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CODEX_SESSION_ID",
+    "ANTHROPIC_MODEL", "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL",
+)
+
+
+@pytest.fixture(autouse=True)
+def _harness_neutral_env(monkeypatch):
+    for name in _HARNESS_ENV:
+        monkeypatch.delenv(name, raising=False)

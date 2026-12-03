@@ -18,6 +18,11 @@ cs = importlib.util.module_from_spec(_spec)
 _loader.exec_module(cs)
 
 
+
+def _r(p: str) -> str:
+    """Resolved form — the sandbox resolves symlinks (macOS: /tmp -> /private/tmp)."""
+    return str(Path(p).resolve())
+
 class TestDefaultConfig:
     """When no config is set, level=full — all paths allowed."""
 
@@ -45,7 +50,7 @@ class TestSpecificConfig:
     def test_specific_is_restricted(self):
         config = cs.SandboxConfig(level="specific", allowed_paths=["/tmp/test-area"])
         assert config.is_restricted
-        assert config.allowed_paths == (Path("/tmp/test-area"),)
+        assert config.allowed_paths == (Path("/tmp/test-area").resolve(),)
 
     def test_allowed_path_passes(self):
         sandbox = cs.Sandbox(cs.SandboxConfig(level="specific", allowed_paths=["/tmp/test-area"]))
@@ -107,7 +112,7 @@ class TestMultiplePaths:
     def test_to_dict_lists_all(self):
         config = cs.SandboxConfig(level="specific", allowed_paths=["/tmp/area-a", "/tmp/area-b"])
         d = config.to_dict()
-        assert d["allowed_paths"] == ["/tmp/area-a", "/tmp/area-b"]
+        assert d["allowed_paths"] == [_r("/tmp/area-a"), _r("/tmp/area-b")]
 
 
 class TestReadOpen:
@@ -175,7 +180,7 @@ class TestConfigDict:
         config = cs.SandboxConfig(level="specific", allowed_paths=["/tmp/test-area"])
         d = config.to_dict()
         assert d["level"] == "specific"
-        assert d["allowed_paths"] == ["/tmp/test-area"]
+        assert d["allowed_paths"] == [_r("/tmp/test-area")]
         assert d["is_restricted"]
 
 
@@ -195,7 +200,7 @@ class TestLoadConfigFromFile:
         try:
             config = cs.load_config(path)
             assert config.level == "specific"
-            assert config.allowed_paths == (Path("/tmp/my-dir"), Path("/tmp/other"))
+            assert config.allowed_paths == (Path("/tmp/my-dir").resolve(), Path("/tmp/other").resolve())
         finally:
             path.unlink()
 
@@ -207,7 +212,7 @@ class TestLoadConfigFromFile:
         try:
             config = cs.load_config(path)
             assert config.level == "specific"
-            assert config.allowed_paths == (Path("/tmp/my-dir"),)
+            assert config.allowed_paths == (Path("/tmp/my-dir").resolve(),)
         finally:
             path.unlink()
 

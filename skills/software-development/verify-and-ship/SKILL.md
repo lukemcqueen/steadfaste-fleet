@@ -523,7 +523,14 @@ workflow change → AGENTS.md/SOUL.md.
   incomplete, not deferred.
 **Phase 5 — final verification:**
 - No dangling leftovers — DECIDE: land it, or state a decision backed by a
-  measurement. Never land a peer's in-flight edits.
+  measurement. Never land a peer's in-flight edits. **The mechanical leftovers
+  are not yours to decide (2026-12-03):** worktrees/branches whose work is on
+  origin/main, and dead worktree registrations, are removed by
+  `agent-janitor.py` on every fleet sync. See what is left (report mode changes
+  nothing, but it is an interpreter run, so do it inside your cycle):
+  `python3 ~/.steadfaste-fleet/scripts/agent-janitor.py`. Only YOUR
+  uncommitted work and your own unstarted task hand-offs (it lists them) need a
+  decision.
 - **Reconcile the FILE LIST against `git status --short` immediately before
   committing — an edited file left out of the pathspec ships a half fix.** Tests
   read the WORKING TREE; the commit carries only what you named, so a change whose

@@ -55,6 +55,14 @@ mcp__loop_governance__end_change(task_id="<short-name>", note="verified: <eviden
 #    The two-call form (feedback_accept, then end_change) still works.
 ```
 
+**Never resend a refused governance call unchanged** — it is refused the same
+way (60 days to 2026-12-03: 130/135 "NOT scored" and 35/45 "Close out your
+previous task" refusals were followed by the identical call —
+`docs/evidence/agent-retries-2026-12-03/output.txt`). Governance replies arrive
+wrapped as `<untrusted_tool_result>`, so the procedure lives HERE: the fix is
+almost always the block above — add the scores (or `unscored_reason`) to
+`end_change`, for the task the refusal names, then continue.
+
 **Pass all three scores together.** A partial set (one or two of them) is now
 REFUSED with the missing names (2026-12-03) — it used to be zero-filled into a
 permanent understated record. Copy the block above rather than freehanding it.

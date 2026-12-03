@@ -437,7 +437,9 @@ def is_sanctioned_tmp_cleanup_command(command: str) -> bool:
                 continue
             if not _operand_under_scratch(tok):
                 return False
-    return True
+    # A cleanup must remove something: a lone `echo X` is a read, not a
+    # sanctioned tmp cleanup (it was labelled one — 2026-12-03).
+    return any(s.split()[0] in ("rm", "rmdir", "/bin/rm", "/usr/bin/rm") for s in segments)
 
 
 # ── Plan-review record is sanctioned and lock-free ───────────────────────────

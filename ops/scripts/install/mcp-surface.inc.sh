@@ -53,11 +53,15 @@ resolve_cli() {
     command -v "$name"
     return 0
   fi
-  for cand in \
-      "${HOME}/.local/bin/${name}" \
-      "${HOME}/bin/${name}" \
-      /opt/homebrew/bin/"${name}" \
-      /usr/local/bin/"${name}"; do
+  # MCP_CLI_FALLBACK_DIRS (colon-separated) replaces the system fallback dirs —
+  # set it EMPTY to search PATH and $HOME only. Lets a test model a host without
+  # the CLI on a machine that has it in /opt/homebrew (2026-12-03).
+  local fallback="${MCP_CLI_FALLBACK_DIRS-/opt/homebrew/bin:/usr/local/bin}" dir
+  local -a cands=("${HOME}/.local/bin/${name}" "${HOME}/bin/${name}")
+  local IFS_save="$IFS"; IFS=':'
+  for dir in $fallback; do [[ -n "$dir" ]] && cands+=("${dir}/${name}"); done
+  IFS="$IFS_save"
+  for cand in "${cands[@]}"; do
     if [[ -x "$cand" ]]; then
       printf '%s' "$cand"
       return 0

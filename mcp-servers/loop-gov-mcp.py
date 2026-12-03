@@ -4025,7 +4025,7 @@ async def _list_all_tools(ctx, params=None) -> ListToolsResult:
         ),
         Tool(
             name="begin_change",
-            description="MANDATORY: Call before making any code/config change. Creates a governance lock AND a pending cycle in the loop-governance DB. Scoring is handled by log_cycle() — STOP decisions auto-accept. After work, call end_change() to release.",
+            description="MANDATORY before any code/config change: creates the governance lock and a PENDING cycle for this repo (derived from the cwd — run it from the repo you will edit). Reads never need it. Finish with ONE call: end_change(task_id, note, completeness, quality, progress) — or unscored_reason instead of the scores; a close without either is refused. REFUSED while this session still has a PENDING cycle from an earlier task: close that one first with the same end_change call (its task_id is named in the refusal), then call begin_change again — an unchanged retry is refused the same way.",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -4556,17 +4556,28 @@ def _begin_change(args: dict) -> CallToolResult:
             prior = [r for r in prior if _decision_class(r["decision"]) == "PENDING"]
             if prior:
                 listing = ", ".join(f"#{r['id']} ({r['task_id']})" for r in prior)
+                # 2026-12-03: name the REAL task and the ONE call that clears it.
+                # The old text showed feedback_accept(task_id='<task>', note=...)
+                # with no scores — following it verbatim hit the "nothing
+                # measured" refusal next — and 35 of 45 of these refusals were
+                # followed by an identical begin_change retry
+                # (docs/evidence/agent-retries-2026-12-03/output.txt).
+                fixes = "\n".join(
+                    f"  mcp__loop_governance__end_change(task_id='{r['task_id']}', "
+                    "note='<what was done>', completeness=<0-10>, quality=<0-10>, "
+                    "progress=<0-10>)"
+                    for r in prior)
                 return CallToolResult(content=[TextContent(
                     type="text",
                     text=(
                         "❌ Close out your previous task before starting a new one.\n\n"
                         "This session still has unscored PENDING cycles:\n"
                         f"  {listing}\n\n"
-                        "Score them first (AGENTS.md RULE 2 — score before moving on):\n"
-                        "  mcp__review__feedback_accept(task_id='<task>', note='...')\n"
-                        "  or mcp__review__feedback_override(task_id='<task>', "
-                        "correct_decision='...', note='...')\n"
-                        "  then mcp__loop_governance__end_change(task_id='<task>')\n\n"
+                        "Close each in ONE call (scores ride on end_change), then call "
+                        "begin_change again — repeating begin_change unchanged is refused "
+                        "the same way:\n"
+                        f"{fixes}\n"
+                        "  (no work to measure? pass unscored_reason='<why>' instead of the scores)\n\n"
                         "No new lock is acquired until prior cycles are scored."
                     )
                 )])

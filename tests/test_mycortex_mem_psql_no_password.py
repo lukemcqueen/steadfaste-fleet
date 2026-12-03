@@ -84,7 +84,7 @@ def _plugin_cmd(plugin_module, is_macos: bool):
 def test_store_macos_invocation_forbids_password_prompt(store_module):
     cmd = _store_macos_cmd(store_module)
 
-    assert cmd[0] == "psql"
+    assert Path(cmd[0]).name == "psql"  # by name or resolved keg-only path
     assert "-w" in cmd
     # -w belongs with the other option flags, before the trailing format flags.
     assert cmd.index("-w") < cmd.index("-t")
@@ -114,7 +114,7 @@ def test_store_linux_invocation_forbids_password_prompt(store_module):
 def test_plugin_macos_invocation_forbids_password_prompt(plugin_module):
     cmd = _plugin_cmd(plugin_module, is_macos=True)
 
-    assert cmd[0] == "psql"
+    assert Path(cmd[0]).name == "psql"  # by name or resolved keg-only path
     assert "-w" in cmd
 
 

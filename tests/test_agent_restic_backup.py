@@ -26,8 +26,15 @@ def backup_mod():
 
 
 def test_platform_detection_arch(backup_mod):
-    assert backup_mod.OS_FAMILY == "linux"
-    assert backup_mod.DISTRO_FAMILY in ("arch", "debian", "rhel", "other")
+    """The detected family matches the host this runs on (it hard-coded "linux",
+    so it failed on every macOS host the docstring promises to support)."""
+    import platform
+    expected = "macos" if platform.system() == "Darwin" else "linux"
+    assert backup_mod.OS_FAMILY == expected
+    if expected == "linux":
+        assert backup_mod.DISTRO_FAMILY in ("arch", "debian", "rhel", "other")
+    else:
+        assert backup_mod.DISTRO_FAMILY == "other"
 
 
 def test_repo_targets_are_both_defined(backup_mod):

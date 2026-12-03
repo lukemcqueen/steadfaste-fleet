@@ -2462,7 +2462,56 @@ def _is_shared_surface_path(path: str) -> bool:
         p == repo
         or p.startswith(repo + os.sep)
         or p.startswith(skills + os.sep)
+        or _is_fleet_worktree_path(Path(p))
     )
+
+
+def _is_fleet_worktree_path(p: Path) -> bool:
+    """True when `p` sits in a linked WORKTREE of the fleet repo (2026-12-03).
+
+    Governance mandates worktrees (~/steadfaste-fleet-wt-*), and their commits
+    land in the same PUBLIC repo — but the prefix test above matched only the
+    main checkout, so PII written in a worktree skipped the shared-surface scan.
+    A linked worktree's `.git` is a FILE `gitdir: <main>/.git/worktrees/<name>`;
+    match it against the fleet repo's git dir. No subprocess; `p` may not exist
+    yet (a new file), so only its ancestors are inspected.
+    """
+    try:
+        fleet_git = (_HERMES_FLEET_REPO / ".git").resolve()
+    except OSError:
+        return False
+    for d in (p, *p.parents):
+        marker = d / ".git"
+        try:
+            if marker.is_dir():
+                return False  # an ordinary checkout (the main fleet checkout is matched above)
+            if not marker.is_file():
+                continue
+            text = marker.read_text(errors="ignore").strip()
+        except OSError:
+            return False
+        if not text.startswith("gitdir:"):
+            return False
+        gitdir = Path(text[len("gitdir:"):].strip())
+        if not gitdir.is_absolute():
+            gitdir = d / gitdir
+        try:
+            return fleet_git in gitdir.resolve().parents
+        except OSError:
+            return False
+    return False
+
+
+def _pii_where(content: str, pos) -> str:
+    """' (line N)' for a match offset — locates the hit WITHOUT echoing it.
+
+    2026-12-03: the block named only the class ("phone number"), so in a long
+    file the agent could not find what to change and re-sent the same content
+    (the PII guard is among the verbatim-retried refusals measured in
+    docs/evidence/agent-retries-2026-12-03/)."""
+    if pos is None or not isinstance(content, str):
+        return ""
+    return f" (line {content.count(chr(10), 0, pos) + 1})"
 
 
 def _pii_block_message(tool_name: str, violations: list, shared: bool) -> dict:
@@ -2497,6 +2546,8 @@ def _pii_block_message(tool_name: str, violations: list, shared: bool) -> dict:
             "  example.com               (not a real domain)\n"
             "  'the fleet operator'      (not a real name)\n\n"
             + scope
+            + "Edit the line(s) named above, then write again — the same "
+              "content is refused the same way.\n"
         ),
     }
 
@@ -2557,33 +2608,41 @@ def _check_pii_content_gate(tool_name: str, args: dict) -> Optional[dict]:
                 continue
         # Never echo the matched term: it is deny-listed precisely so it does
         # not travel, and this message is written into logs and transcripts.
-        violations.append("personal identifier (deny-list entry)")
+        violations.append("personal identifier (deny-list entry)"
+                          + _pii_where(content, start))
         break  # one report per class is enough
 
     if not shared:
         return _pii_block_message(tool_name, violations, shared) if violations else None
 
     bad_domains = set()
-    for email in _PII_EMAIL_RE.findall(content):
-        domain = email.split("@", 1)[1]
+    first_email = None
+    for em in _PII_EMAIL_RE.finditer(content):
+        domain = em.group(0).split("@", 1)[1]
         if not _PLACEHOLDER_DOMAIN_RE.match(domain):
             bad_domains.add(domain)
+            first_email = em.start() if first_email is None else first_email
 
     if bad_domains:
         violations.append(
             "real email address(es) on non-placeholder domain(s): "
-            + ", ".join(sorted(bad_domains))
+            + ", ".join(sorted(bad_domains)) + _pii_where(content, first_email)
         )
 
     # Phone numbers. Canonical UUIDs are removed first: they are identifiers, and
     # their hex groups can align to this shape by chance (see _PII_UUID_RE).
     if _PII_PHONE_RE.search(_PII_UUID_RE.sub(" ", content)):
-        violations.append("phone number")
+        _ph_lines = [i for i, ln in enumerate(content.splitlines(), 1)
+                     if _PII_PHONE_RE.search(_PII_UUID_RE.sub(" ", ln))]
+        violations.append("phone number" + (
+            f" (line {', '.join(map(str, _ph_lines[:5]))})" if _ph_lines else ""))
 
     # Hardcoded absolute home paths: machine-specific, expose the account, and
     # a home write is one deploy/copy from the public repo — use ~/$HOME/Path.home().
-    if _HOME_ABS_RE.search(content):
-        violations.append("hardcoded absolute home path (use ~, $HOME, or Path.home())")
+    _home_m = _HOME_ABS_RE.search(content)
+    if _home_m:
+        violations.append("hardcoded absolute home path (use ~, $HOME, or Path.home())"
+                          + _pii_where(content, _home_m.start()))
 
     # Private server URLs (host not on the public allowlist). NOTE: the
     # placeholder regex allows `internal` as a doc-host — but .internal is
@@ -2591,10 +2650,10 @@ def _check_pii_content_gate(tool_name: str, args: dict) -> Optional[dict]:
     for m in _PII_SERVER_URL_RE.finditer(content):
         host = m.group(1)
         if host.endswith(".internal") or host == "internal":
-            violations.append(f"non-public server URL host: {host}")
+            violations.append(f"non-public server URL host: {host}" + _pii_where(content, m.start()))
             break
         if not _PLACEHOLDER_DOMAIN_RE.match(host) and not _PUBLIC_HOST_RE.match(host):
-            violations.append(f"non-public server URL host: {host}")
+            violations.append(f"non-public server URL host: {host}" + _pii_where(content, m.start()))
             break
 
     if not violations:

@@ -29,6 +29,18 @@ _SPEC.loader.exec_module(_bus)
 _FLEET = ["moses", "esther", "joseph", "gisu", "kustos", "titus"]
 
 
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _fleet_registry(monkeypatch):
+    """Pin the registry the fan-out resolves (2026-12-03). It used to read the
+    HOST's state registry file, so on a host whose file is empty or absent the
+    fan-out had no targets and these tests failed by host, not by code."""
+    monkeypatch.setattr(_bus, "_load_agent_registry",
+                        lambda: {"agents": {a: {"name": a.capitalize()} for a in _FLEET}})
+
+
 def _text(result) -> str:
     return result.content[0].text
 
