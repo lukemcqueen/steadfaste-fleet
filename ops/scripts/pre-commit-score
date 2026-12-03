@@ -574,10 +574,14 @@ if [[ -d "${HOME}/steadfaste-fleet" ]]; then
     DOGFOOD_UNREADABLE=1
   elif DOGFOOD_BLOB=$(_dogfood_git rev-parse --verify -q HEAD:plugins/governance-enforcer/__init__.py 2>/dev/null); then
     if _dogfood_git cat-file blob "$DOGFOOD_BLOB" > "$DOGFOOD_BLOB_TMP" 2>/dev/null; then
-      # Hash failure is explicit: _sha256 prints nothing on failure, and the
-      # `||` sets the fail-closed marker right here — never a silent empty HEAD
-      # that could read as a clean read.
-      DOGFOOD_HEAD=$(_sha256 "$DOGFOOD_BLOB_TMP") || { DOGFOOD_FAIL_REASON="sha256 failed on staged blob"; DOGFOOD_UNREADABLE=1; }
+      # Explicit empty-check, not a hidden catch-all: _sha256 can both exit
+      # nonzero AND print a blank line with rc=0 — either way an empty
+      # DOGFOOD_HEAD must fail closed right here (ADV-15387-1).
+      DOGFOOD_HEAD=$(_sha256 "$DOGFOOD_BLOB_TMP") || DOGFOOD_FAIL_REASON="sha256 failed on staged blob"
+      if [[ -z "$DOGFOOD_HEAD" ]]; then
+        DOGFOOD_FAIL_REASON="${DOGFOOD_FAIL_REASON:-sha256 produced empty digest}"
+        DOGFOOD_UNREADABLE=1
+      fi
     else
       DOGFOOD_FAIL_REASON="cat-file failed for blob ${DOGFOOD_BLOB}"
       DOGFOOD_UNREADABLE=1
