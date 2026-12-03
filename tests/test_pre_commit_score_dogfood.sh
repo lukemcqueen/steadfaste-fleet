@@ -81,13 +81,23 @@ git init -q -b main "$FAKE2/steadfaste-fleet"
 CZ=$(cat "$SCRATCH/cz.txt")
 BZ=$(git -C "$SCRATCH/other-repo" rev-parse "$CZ:plugins/governance-enforcer/__init__.py")
 # copy every object reachable from CZ EXCEPT the enforcer blob (content-addressed
-# loose objects — copying preserves them verbatim)
-git -C "$SCRATCH/other-repo" rev-list --objects "$CZ" | while read -r OBJ _; do
+# loose objects — copying preserves them verbatim). The loop runs in the MAIN
+# shell (no pipeline subshell) and every cp failure aborts the test: a silently
+# truncated store would make the fixture pass for the wrong reason.
+git -C "$SCRATCH/other-repo" rev-list --objects "$CZ" > "$SCRATCH/fake2-objects.txt"
+COPIED=0
+while read -r OBJ _; do
   [ "$OBJ" = "$BZ" ] && continue
   D="${OBJ:0:2}"; F="${OBJ:2}"
   mkdir -p "$FAKE2/steadfaste-fleet/.git/objects/$D"
-  cp "$SCRATCH/other-repo/.git/objects/$D/$F" "$FAKE2/steadfaste-fleet/.git/objects/$D/$F"
-done
+  cp "$SCRATCH/other-repo/.git/objects/$D/$F" "$FAKE2/steadfaste-fleet/.git/objects/$D/$F" \
+    || { echo "FAKE2 object copy FAILED for $OBJ"; exit 1; }
+  COPIED=$((COPIED + 1))
+done < "$SCRATCH/fake2-objects.txt"
+# the enforcer blob must have been the ONLY skip — the fixture depends on it
+SKIPPED=$(grep -c "^$BZ " "$SCRATCH/fake2-objects.txt")
+[ "$SKIPPED" -eq 1 ] || { echo "FAKE2 FIXTURE INVALID: enforcer blob not in object list (skipped=$SKIPPED)"; exit 1; }
+[ "$COPIED" -ge 2 ] || { echo "FAKE2 FIXTURE INVALID: copied only $COPIED objects"; exit 1; }
 ( cd "$FAKE2/steadfaste-fleet" \
   && git config user.email t@t \
   && git config user.name t \
@@ -164,6 +174,13 @@ else
 fi
 OLD=$(cd "$FLEET" && git show HEAD:plugins/governance-enforcer/__init__.py 2>/dev/null | _sha256 | cut -d' ' -f1 || echo "")
 EMPTY=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+# Scenario A documents the empty-pipe MECHANISM and its hash, not the full
+# hard-block chain (compare → mismatch → exit 1). The false block was first
+# observed by Titus Claude's dogfood pass on pre-commit-score (2026-12-02) and
+# reproduced with the committed linked-worktree fixture; the mechanism here is
+# the sha256-of-nothing on an empty pipe. The hash e3b0c442… IS the sha256 of
+# the empty string, which is what makes an empty pipe a nonempty digest — that
+# is the whole reason the old read could not fail closed.
 if [ "$OLD" = "$EMPTY" ]; then
   ok "old read produced sha256-of-nothing (e3b0c442) — the false HARD BLOCK hash"
 else
@@ -171,6 +188,11 @@ else
 fi
 
 echo "== Scenario A: the NEW read (REAL hook block) under the same pollution =="
+# _dogfood_git isolation proof (ADV-15387-2): the SAME polluted env (absolute
+# GIT_DIR into another repo's worktree) that makes the unprefixed read return
+# e3b0c442 must leave the env-stripped read producing the clean ground-truth
+# hash. That contrast IS the behavior under test — the strip is exercised
+# under exactly the conditions the bug report describes.
 ( cd "$FLEET" \
   && export GIT_DIR="$SCRATCH/other-repo/.git/worktrees/other-wt" \
   && export GIT_WORK_TREE="$SCRATCH/other-wt" \
