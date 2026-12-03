@@ -541,7 +541,56 @@ _sha256() {
 #     No silent drift acceptance.
 DOGFOOD_REPO="${HOME}/steadfaste-fleet/plugins/governance-enforcer/__init__.py"
 DOGFOOD_DEPLOY="${HOME}/.hermes/plugins/governance-enforcer/__init__.py"
-DOGFOOD_HEAD=$(cd "${HOME}/steadfaste-fleet" && git show HEAD:plugins/governance-enforcer/__init__.py 2>/dev/null | _sha256 | cut -d' ' -f1 || echo "")
+# Read the committed enforcer from ~/steadfaste-fleet itself. git exports
+# GIT_DIR/GIT_INDEX_FILE into hooks; in a linked worktree of ANOTHER repo
+# GIT_DIR is absolute, so a bare cd ~/steadfaste-fleet && git show reads
+# the repo being committed instead, the lookup fails, and the empty pipe
+# hashes to e3b0c442… (sha256 of nothing) — a false HARD BLOCK on every
+# worktree commit. Strip the git env, and resolve the blob before hashing
+# so a failed read is detected (fail closed), never hashed.
+_dogfood_git() {
+  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+      -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_PREFIX \
+      git -C "${HOME}/steadfaste-fleet" "$@"
+}
+# An unreadable source is only acted on inside the scope guard below (fleet
+# repo), so this read never blocks a commit in an unrelated repo.
+DOGFOOD_HEAD=""
+DOGFOOD_UNREADABLE=0
+DOGFOOD_FAIL_REASON=""
+# Hash from a temp file with cat-file's exit status CHECKED, not piped: a
+# pipeline failure could otherwise feed empty input to _sha256 and hash to
+# e3b0c442 (a nonempty digest that leaves UNREADABLE=0) wherever pipefail is
+# not in force. Status-checked → a failed read is detected, never hashed.
+# The temp file is created only inside the fleet-dir branch (never on
+# unrelated hosts); a mktemp failure IS an unreadable source (fail closed);
+# the scoped EXIT trap cleans up on early exit, cleared after the read.
+if [[ -d "${HOME}/steadfaste-fleet" ]]; then
+  DOGFOOD_BLOB_TMP=$(mktemp "${TMPDIR:-/tmp}/dogfood-blob.XXXXXX" 2>/dev/null) || DOGFOOD_BLOB_TMP=""
+  trap '[ -n "$DOGFOOD_BLOB_TMP" ] && rm -f "$DOGFOOD_BLOB_TMP"' EXIT
+  if [[ -z "$DOGFOOD_BLOB_TMP" ]]; then
+    # Cannot stage the blob for hashing → refuse to compare (fail closed).
+    DOGFOOD_FAIL_REASON="mktemp failed (TMPDIR=${TMPDIR:-/tmp})"
+    DOGFOOD_UNREADABLE=1
+  elif DOGFOOD_BLOB=$(_dogfood_git rev-parse --verify -q HEAD:plugins/governance-enforcer/__init__.py 2>/dev/null); then
+    if _dogfood_git cat-file blob "$DOGFOOD_BLOB" > "$DOGFOOD_BLOB_TMP" 2>/dev/null; then
+      # Hash failure is explicit: _sha256 prints nothing on failure, and the
+      # `||` sets the fail-closed marker right here — never a silent empty HEAD
+      # that could read as a clean read.
+      DOGFOOD_HEAD=$(_sha256 "$DOGFOOD_BLOB_TMP") || { DOGFOOD_FAIL_REASON="sha256 failed on staged blob"; DOGFOOD_UNREADABLE=1; }
+    else
+      DOGFOOD_FAIL_REASON="cat-file failed for blob ${DOGFOOD_BLOB}"
+      DOGFOOD_UNREADABLE=1
+    fi
+  else
+    DOGFOOD_FAIL_REASON="enforcer path not found at ~/steadfaste-fleet HEAD"
+  fi
+  [[ -n "$DOGFOOD_HEAD" ]] || DOGFOOD_UNREADABLE=1
+  # Unconditional cleanup (covers every path through the block), then disarm.
+  rm -f "$DOGFOOD_BLOB_TMP"
+  DOGFOOD_BLOB_TMP=""
+  trap - EXIT
+fi
 # ── Scope guard (2026-10-01): the steadfaste-fleet repo ONLY ─────
 # core.hooksPath is GLOBAL (~/.steadfaste-fleet/hooks), so this hook runs in
 # EVERY repo on the host — client repos, projects, steadfaste. The DOGFOOD
@@ -552,6 +601,13 @@ DOGFOOD_HEAD=$(cd "${HOME}/steadfaste-fleet" && git show HEAD:plugins/governance
 # the "gates are scoped to what they govern" rule. Same ${HOME}/steadfaste-fleet
 # pattern as the IS_FLEET_REPO guard further down.
 _DOGFOOD_TOPLEVEL=$(git rev-parse --show-toplevel 2>/dev/null || echo "")
+if [[ "$_DOGFOOD_TOPLEVEL" == "${HOME}/steadfaste-fleet" && "$DOGFOOD_UNREADABLE" == "1" ]]; then
+  echo ""
+  echo "❌  DOGFOOD — cannot read plugins/governance-enforcer/__init__.py at ~/steadfaste-fleet HEAD."
+  echo "    ${DOGFOOD_FAIL_REASON:-unknown source-read failure} — refusing to compare against an unreadable source (fail closed)."
+  echo ""
+  exit 1
+fi
 if [[ "$_DOGFOOD_TOPLEVEL" == "${HOME}/steadfaste-fleet" && -n "$DOGFOOD_HEAD" && -f "$DOGFOOD_DEPLOY" ]]; then
   DEPLOY_HASH=$(_sha256 "$DOGFOOD_DEPLOY" | cut -d' ' -f1)
   STAGED_ENFORCER=$(git diff --cached --name-only 2>/dev/null | grep -c '^plugins/governance-enforcer/__init__.py$' || true)
