@@ -193,7 +193,16 @@ def cmd_turn(args: list) -> int:
     except OSError as e:
         print(f"could not run claude: {e}", file=sys.stderr)
         return COULD_NOT_RUN
-    return proc.returncode
+    if proc.returncode != 0:
+        # A failed `claude -p` (API/auth error, a crash, a signal) is a turn that did
+        # not RUN — never a refusal. claude's own exit 1 would read as "1 = negative
+        # answer" under this file's contract, and a signal's negative code would leave
+        # the convention entirely (-15 → 241). Whatever it printed is already relayed.
+        how = (f"killed by signal {-proc.returncode}" if proc.returncode < 0
+               else f"exited {proc.returncode}")
+        print(f"claude {how}", file=sys.stderr)
+        return COULD_NOT_RUN
+    return 0
 
 
 def cmd_compact(args: list) -> int:

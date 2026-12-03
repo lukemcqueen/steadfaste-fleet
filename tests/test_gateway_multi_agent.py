@@ -367,6 +367,89 @@ def test_installer_refuses_a_config_without_a_namespace(tmp_path):
     assert r.returncode == 1 and "state_namespace" in r.stderr
 
 
+@pytest.fixture
+def stub_launchctl(tmp_path):
+    """A launchctl that keeps 'loaded' state as files and logs every call.
+    STUB_BOOTSTRAP_FAILS=<label> makes that label's bootstrap print an error and
+    exit 0 without loading — the silent failure the restart must catch."""
+    home = tmp_path / "home"
+    agents = home / "Library" / "LaunchAgents"
+    agents.mkdir(parents=True)
+    state = tmp_path / "loaded"
+    state.mkdir()
+    log = tmp_path / "launchctl.log"
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (bindir / "launchctl").write_text(f"""#!/bin/bash
+echo "$*" >> {log}
+case "$1" in
+  list)      [[ -f {state}/"$2" ]] ;;
+  bootout)   rm -f {state}/"${{2##*/}}" ;;
+  bootstrap) label="$(basename "$3" .plist)"
+             if [[ "${{STUB_BOOTSTRAP_FAILS:-}}" == "$label" ]]; then echo "Bootstrap failed: 5: Input/output error"; exit 0; fi
+             touch {state}/"$label" ;;
+esac
+""")
+    (bindir / "launchctl").chmod(0o755)
+
+    def run(*loaded, plists=("claude", "codex"), fails=""):
+        for a in plists:
+            (agents / f"com.hermes.fleet-gateway-{a}.plist").write_text("<plist/>")
+        for a in loaded:
+            (state / f"com.hermes.fleet-gateway-{a}").touch()
+        env = dict(os.environ, HOME=str(home), PATH=f"{bindir}:{os.environ['PATH']}",
+                   STUB_BOOTSTRAP_FAILS=f"com.hermes.fleet-gateway-{fails}" if fails else "")
+        r = subprocess.run(["bash", str(INSTALLER), "--restart-loaded"],
+                           capture_output=True, text=True, env=env)
+        return r, log.read_text() if log.exists() else "", state
+    return run
+
+
+def test_restart_loaded_restarts_loaded_jobs_and_leaves_a_paused_one_alone(stub_launchctl):
+    """ADV-11344 close finding: a deploy must not re-enable a bot an operator unloaded."""
+    r, calls, state = stub_launchctl("claude")          # codex installed but unloaded
+    assert r.returncode == 0, r.stderr
+    assert "restarted com.hermes.fleet-gateway-claude" in r.stdout
+    assert "com.hermes.fleet-gateway-codex is not loaded" in r.stdout
+    assert "bootstrap" in calls and "fleet-gateway-codex.plist" not in calls
+    assert not (state / "com.hermes.fleet-gateway-codex").exists()
+
+
+def test_restart_loaded_reports_a_job_that_did_not_come_back(stub_launchctl):
+    """launchctl exiting 0 while printing an error must not pass for a restart."""
+    r, _calls, _state = stub_launchctl("claude", fails="claude")
+    assert r.returncode == 1
+    assert "did not come back" in r.stderr and "Input/output error" in r.stderr
+
+
+def test_restart_loaded_with_no_agent_jobs_is_a_no_op(stub_launchctl):
+    r, calls, _state = stub_launchctl(plists=())
+    assert r.returncode == 0 and calls == ""
+
+
+def test_fleet_update_delegates_per_agent_restarts_to_the_installer():
+    src = (_REPO / "ops" / "scripts" / "fleet-update.sh").read_text()
+    body = src[src.index("restart_fleet_gateway() {"):]
+    body = body[:body.index("\n}\n")]
+    assert "install-gateway-agent.sh\" --restart-loaded" in body
+
+
+@pytest.mark.parametrize("script,why", [
+    ("import sys; sys.exit(1)", "exited 1"),
+    ("import os, signal; os.kill(os.getpid(), signal.SIGTERM)", "killed by signal 15"),
+])
+def test_a_failed_claude_run_is_could_not_run_not_a_refusal(fake_claude, tmp_path, script, why):
+    """ADV-11344 close finding: claude's own exit 1 must not read as '1 = negative answer'."""
+    bad = tmp_path / "bad-claude"
+    bad.write_text(f"#!{sys.executable}\n{script}\n")
+    bad.chmod(0o755)
+    env = os.environ.copy()
+    env["CLAUDE_BIN"] = str(bad)
+    r = _run("turn", "--session-id", "fleet-claude-5", "--model", "opus", "hi", env=env)
+    assert r.returncode == CC.COULD_NOT_RUN
+    assert why in r.stderr
+
+
 def test_installer_refuses_an_unset_token(tmp_path):
     r = _installer_check(tmp_path, "claude", {
         "gateway-claude.yaml": _cfg("TELEGRAM_BOT_TOKEN_CLAUDE", "claude"),
