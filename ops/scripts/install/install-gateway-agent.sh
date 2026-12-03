@@ -83,7 +83,9 @@ hermes = env_values(os.path.expanduser("~/.hermes/.env")).get("TELEGRAM_BOT_TOKE
 if hermes and hermes == token:
     sys.exit(f"✗ {ref} is the Hermes bot (sha {fp(token)}) — it already has a poller")
 for other in sorted(glob.glob(os.path.join(deploy, "gateway*.yaml"))):
-    if os.path.samefile(other, config):
+    # Examples are deployed beside the live configs (gateway-claude.example.yaml)
+    # and are never run, so they are not "another gateway".
+    if ".example" in os.path.basename(other) or os.path.samefile(other, config):
         continue
     try:
         o = json.load(open(other, encoding="utf-8"))

@@ -310,3 +310,65 @@ def test_example_config_is_a_valid_command_spec():
     assert set(spec.commands) == {"compact", "check_model"}
     menu = DAEMON.build_menu(cfg["menu"])
     assert all(DAEMON._TG_COMMAND_NAME.match(n) for n, _ in menu)
+
+
+# ── install-gateway-agent.sh --check (validation only, loads nothing) ────
+
+INSTALLER = _REPO / "ops" / "scripts" / "install" / "install-gateway-agent.sh"
+
+
+def _installer_check(tmp_path, agent, configs, env_lines):
+    deploy = tmp_path / "deploy"
+    (deploy / "templates").mkdir(parents=True)
+    (deploy / "templates" / "com.hermes.fleet-gateway.plist").write_text("<plist/>")
+    for name, cfg in configs.items():
+        (deploy / name).write_text(json.dumps(cfg))
+    env_file = tmp_path / "fleet.env"
+    env_file.write_text("\n".join(env_lines) + "\n")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("TELEGRAM")}
+    env.update(FLEET_DEPLOY_HOME=str(deploy), FLEET_ENV_FILE=str(env_file),
+               HOME=str(tmp_path / "home"))
+    return subprocess.run(["bash", str(INSTALLER), agent, "--check"],
+                          capture_output=True, text=True, env=env)
+
+
+def _cfg(ref, ns=None):
+    c = {"bots": [{"token_ref": ref}]}
+    if ns:
+        c["state_namespace"] = ns
+    return c
+
+
+def test_installer_ignores_the_deployed_example_of_the_same_bot(tmp_path):
+    """Regression (found on the first live --check): gateway-claude.example.yaml
+    sits next to the live config and names the same token_ref."""
+    r = _installer_check(tmp_path, "claude", {
+        "gateway-claude.yaml": _cfg("TELEGRAM_BOT_TOKEN_CLAUDE", "claude"),
+        "gateway-claude.example.yaml": _cfg("TELEGRAM_BOT_TOKEN_CLAUDE", "claude"),
+        "gateway.yaml": _cfg("PI_TELEGRAM_BOT_TOKEN"),
+    }, ["TELEGRAM_BOT_TOKEN_CLAUDE=111:claude", "PI_TELEGRAM_BOT_TOKEN=222:pi"])
+    assert r.returncode == 0, r.stderr
+    assert "111:claude" not in r.stdout + r.stderr          # never prints the token
+
+
+def test_installer_refuses_a_second_gateway_on_the_same_bot(tmp_path):
+    r = _installer_check(tmp_path, "claude", {
+        "gateway-claude.yaml": _cfg("TELEGRAM_BOT_TOKEN_CLAUDE", "claude"),
+        "gateway.yaml": _cfg("PI_TELEGRAM_BOT_TOKEN"),
+    }, ["TELEGRAM_BOT_TOKEN_CLAUDE=222:same", "PI_TELEGRAM_BOT_TOKEN=222:same"])
+    assert r.returncode == 1 and "same bot as gateway.yaml" in r.stderr
+    assert "222:same" not in r.stdout + r.stderr
+
+
+def test_installer_refuses_a_config_without_a_namespace(tmp_path):
+    r = _installer_check(tmp_path, "claude", {
+        "gateway-claude.yaml": _cfg("TELEGRAM_BOT_TOKEN_CLAUDE"),
+    }, ["TELEGRAM_BOT_TOKEN_CLAUDE=111:claude"])
+    assert r.returncode == 1 and "state_namespace" in r.stderr
+
+
+def test_installer_refuses_an_unset_token(tmp_path):
+    r = _installer_check(tmp_path, "claude", {
+        "gateway-claude.yaml": _cfg("TELEGRAM_BOT_TOKEN_CLAUDE", "claude"),
+    }, [])
+    assert r.returncode == 1 and "not set" in r.stderr
