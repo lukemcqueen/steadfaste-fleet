@@ -396,6 +396,25 @@ class TelegramAdapter(TransportAdapter):
             return False
         return bool(data.get("ok"))
 
+    def set_commands(self, commands: list) -> bool:
+        """Publish the bot's `/` menu (setMyCommands). Best-effort, never raises.
+
+        `commands` is [(name, description)]. The CALLER filters names Telegram
+        would reject; one bad entry makes Telegram refuse the whole list.
+        """
+        payload = [{"command": n, "description": d} for n, d in commands]
+        try:
+            data = self._api("setMyCommands", {"commands": json.dumps(payload)})
+        except Exception as e:  # noqa: BLE001 — a menu must never stop the gateway
+            print(f"⚠️  setMyCommands failed: {e} — the / menu was NOT published",
+                  file=sys.stderr)
+            return False
+        if not data.get("ok"):
+            print(f"⚠️  setMyCommands refused: {data.get('description')} — the / menu "
+                  "was NOT published", file=sys.stderr)
+            return False
+        return True
+
     def parse_mode(self, envelope: dict) -> str:
         """Formatting mode: the envelope wins, else TELEGRAM_PARSE_MODE, else none.
 

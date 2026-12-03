@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# install-gateway-agent.sh — run ONE MORE coding agent on Telegram, on its own bot.
+#
+# The fleet gateway serves one bot per process. Every coding agent (pi, claude,
+# codex, opencode, …) gets:
+#
+#   config   ~/.steadfaste-fleet/gateway-<agent>.yaml   (a `kind: command` backend,
+#            its own `state_namespace`, its own `bots[0].token_ref`)
+#   job      com.hermes.fleet-gateway-<agent>            (launchd, rendered here from
+#            docs/templates/com.hermes.fleet-gateway.plist — the same guard, venv
+#            and /restart exit-75 policy as the original gateway)
+#   log      ~/Library/Logs/com.hermes.fleet-gateway-<agent>.log
+#
+# Adding agent #N is therefore: an adapter if its CLI needs one (pi_control.py,
+# claude_control.py), a config, a bot token in ~/steadfaste-fleet/.env, and
+#
+#   bash install-gateway-agent.sh <agent>            # render + (re)load the job
+#   bash install-gateway-agent.sh <agent> --check    # validate only, change nothing
+#
+# Refuses (exit 1, nothing loaded) when: the config is missing or not JSON; it has
+# no state_namespace (two bots see the same chat id — shared per-chat state makes
+# /new on one bot rotate another agent's session); its token_ref is unset; or that
+# token is the SAME bot as the Hermes gateway or any other gateway-*.yaml (two
+# pollers on one bot 409 and the live channel loses).
+set -euo pipefail
+
+agent="${1:-}"
+mode="${2:-install}"
+if [[ ! "$agent" =~ ^[a-z0-9][a-z0-9_-]{0,31}$ ]]; then
+  echo "usage: install-gateway-agent.sh <agent> [--check]   (agent: [a-z0-9_-])" >&2
+  exit 1
+fi
+
+DEPLOY="${FLEET_DEPLOY_HOME:-$HOME/.steadfaste-fleet}"
+ENV_FILE="${FLEET_ENV_FILE:-$HOME/steadfaste-fleet/.env}"
+CONFIG="$DEPLOY/gateway-$agent.yaml"
+LABEL="com.hermes.fleet-gateway-$agent"
+TEMPLATE="${GATEWAY_PLIST_TEMPLATE:-$DEPLOY/templates/com.hermes.fleet-gateway.plist}"
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+
+[[ -f "$CONFIG" ]] || { echo "✗ no config at $CONFIG (start from gateway-$agent.example.yaml)" >&2; exit 1; }
+[[ -f "$TEMPLATE" ]] || { echo "✗ no plist template at $TEMPLATE (run fleet-update.sh)" >&2; exit 1; }
+
+# Validate the config against the env — fingerprints only, a token is never printed.
+python3 - "$CONFIG" "$ENV_FILE" "$DEPLOY" "$agent" <<'PY'
+import glob, hashlib, json, os, sys
+config, env_file, deploy, agent = sys.argv[1:5]
+
+def env_values(path):
+    vals = {}
+    try:
+        for line in open(path, encoding="utf-8"):
+            line = line.strip()
+            if line.startswith("export "):
+                line = line[7:]
+            if "=" in line and not line.startswith("#"):
+                k, v = line.split("=", 1)
+                vals[k.strip()] = v.strip().strip('"').strip("'")
+    except FileNotFoundError:
+        pass
+    return vals
+
+env = {**env_values(env_file), **{k: v for k, v in os.environ.items() if k.startswith("TELEGRAM")}}
+fp = lambda s: hashlib.sha256(s.encode()).hexdigest()[:12]
+
+def load(path):
+    try:
+        return json.load(open(path, encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        sys.exit(f"✗ {path}: not readable JSON ({e})")
+
+cfg = load(config)
+ns = str(cfg.get("state_namespace") or "")
+if not ns:
+    sys.exit(f"✗ {config}: set \"state_namespace\": \"{agent}\" — without it this bot "
+             "shares /new, /model and /restart state with the other gateway")
+ref = ((cfg.get("bots") or [{}])[0]).get("token_ref", "")
+token = env.get(ref, "")
+if not token:
+    sys.exit(f"✗ {config}: token_ref {ref!r} is not set in {env_file}")
+
+hermes = env_values(os.path.expanduser("~/.hermes/.env")).get("TELEGRAM_BOT_TOKEN", "")
+if hermes and hermes == token:
+    sys.exit(f"✗ {ref} is the Hermes bot (sha {fp(token)}) — it already has a poller")
+for other in sorted(glob.glob(os.path.join(deploy, "gateway*.yaml"))):
+    if os.path.samefile(other, config):
+        continue
+    try:
+        o = json.load(open(other, encoding="utf-8"))
+    except (OSError, ValueError):
+        continue
+    oref = ((o.get("bots") or [{}])[0]).get("token_ref", "")
+    if oref and env.get(oref) == token:
+        sys.exit(f"✗ {ref} is the same bot as {os.path.basename(other)} ({oref}, "
+                 f"sha {fp(token)}) — one bot per agent")
+    if str(o.get("state_namespace") or "") == ns:
+        sys.exit(f"✗ state_namespace {ns!r} is already used by {os.path.basename(other)}")
+print(f"✓ {os.path.basename(config)}: token_ref {ref} (sha {fp(token)}), "
+      f"state_namespace {ns}, distinct from Hermes and every other gateway")
+PY
+
+if [[ "$mode" == "--check" ]]; then
+  exit 0
+fi
+
+# Render: the template's label, log and config become this agent's.
+mkdir -p "$(dirname "$PLIST")"
+sed -e "s#<string>com.hermes.fleet-gateway</string>#<string>$LABEL</string>#" \
+    -e "s#com.hermes.fleet-gateway.log#$LABEL.log#" \
+    -e "s#\.steadfaste-fleet/gateway.yaml#.steadfaste-fleet/gateway-$agent.yaml#" \
+    "$TEMPLATE" > "$PLIST.tmp"
+grep -q "<string>$LABEL</string>" "$PLIST.tmp" && grep -q "gateway-$agent.yaml" "$PLIST.tmp" \
+  || { rm -f "$PLIST.tmp"; echo "✗ template did not render (label/config not substituted)" >&2; exit 1; }
+plutil -lint "$PLIST.tmp" >/dev/null
+mv "$PLIST.tmp" "$PLIST"
+
+launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+launchctl bootstrap "gui/$(id -u)" "$PLIST"
+echo "✓ loaded $LABEL — log: ~/Library/Logs/$LABEL.log"

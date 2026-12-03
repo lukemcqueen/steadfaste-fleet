@@ -948,6 +948,13 @@ register "ops/scripts/fleet_gateway/usage.py"      "${FLEET_DEPLOY_HOME}/scripts
 # prompt (`/compact` lives in pi's RPC mode). Declared per host in gateway.yaml under
 # backends[].commands, and run with the stock python3 — stdlib only.
 register "ops/scripts/fleet_gateway/pi_control.py" "${FLEET_DEPLOY_HOME}/scripts/fleet_gateway/pi_control.py"
+# The CLAUDE CODE harness adapter: uuid session ids, resume-vs-create, headless
+# /compact. Run by gateway-claude.yaml with the stock python3 — stdlib only.
+register "ops/scripts/fleet_gateway/claude_control.py" "${FLEET_DEPLOY_HOME}/scripts/fleet_gateway/claude_control.py"
+# One more coding agent on its own Telegram bot = a config + this installer
+# (renders com.hermes.fleet-gateway-<agent> from the gateway plist template).
+register "ops/scripts/install/install-gateway-agent.sh" "${FLEET_DEPLOY_HOME}/scripts/install-gateway-agent.sh"
+register "ops/scripts/gateway-claude.example.yaml" "${FLEET_DEPLOY_HOME}/gateway-claude.example.yaml"
 # Re-runnable acceptance check for /new, deployed so it can be re-run ON the host:
 #   python3 ~/.steadfaste-fleet/scripts/fleet_gateway/new_command_evidence.py
 # The runner .sh beside it is repo-only (like run-cutover-evidence.sh) — a .sh cannot
@@ -1224,6 +1231,18 @@ restart_dashboard() {
 }
 
 restart_fleet_gateway() {
+  # Per-agent gateways (com.hermes.fleet-gateway-<agent>, one bot per coding
+  # agent — install-gateway-agent.sh) run the SAME daemon code, so they restart
+  # with it. Same unload/load idiom as the primary gateway below.
+  local _gw_plist
+  for _gw_plist in "${HOME}"/Library/LaunchAgents/com.hermes.fleet-gateway-*.plist; do
+    [[ -f "$_gw_plist" ]] || continue
+    info "  Restarting $(basename "$_gw_plist" .plist)…"
+    launchctl unload "$_gw_plist" 2>/dev/null || true
+    if ! launchctl load "$_gw_plist" 2>&1 | sed 's/^/    /'; then
+      warn "  launchctl load reported a failure for $(basename "$_gw_plist")"
+    fi
+  done
   # macOS launchd: unload then load so launchd re-reads the installed plist.
   if launchctl list com.hermes.fleet-gateway &>/dev/null 2>&1; then
     info "  Restarting Fleet Gateway…"

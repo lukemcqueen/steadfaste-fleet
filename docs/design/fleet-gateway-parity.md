@@ -69,6 +69,14 @@ One deliberate difference remains, and it is strictly narrower than the incumben
 pairing path can be switched off per host (`TELEGRAM_PAIRING=off`), which the incumbent
 cannot do. Additive, never a capability removed.
 
+### Several coding agents, one bot each (2026-12-03)
+
+| Capability | incumbent | target | Evidence |
+|---|---|---|---|
+| Telegram `/` command menu | ✅ (60 commands) | ✅ `setMyCommands` at startup: the gateway's commands plus per-bot `menu:` agent commands; names Telegram would reject are filtered with a warning; a failure never stops the gateway | `tests/test_gateway_multi_agent.py` |
+| More than one coding agent on Telegram | ➖ | ✅ one gateway process per bot (`gateway-<agent>.yaml`, `com.hermes.fleet-gateway-<agent>` via `install-gateway-agent.sh`); `state_namespace` keeps per-chat state per bot (same chat id on every bot), and the default namespace keeps the original filenames | `tests/test_gateway_multi_agent.py` |
+| Claude Code backend | ➖ | ✅ `kind: command` + `claude_control.py`: uuid5 session ids, resume-or-create, headless `/compact` proven by a new `compact_boundary`, offline `/model` check | `tests/test_gateway_multi_agent.py`, `ops/install/harnesses/claude-code/ADDON-telegram-gateway.md` |
+
 ### Where the target wins (unchanged)
 
 Agent **out-of-process** (survives a gateway restart, unlike the in-process loop);

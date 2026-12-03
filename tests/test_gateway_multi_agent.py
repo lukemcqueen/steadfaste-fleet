@@ -1,0 +1,312 @@
+#!/usr/bin/env python3
+"""Several coding agents on Telegram, one bot each — and Claude Code as one of them.
+
+What is held here:
+
+- PER-BOT STATE. Every bot sees the same chat id for one human, so two gateways that
+  share the per-chat books cross-talk: `/new` on the Claude bot rotated the Pi chat's
+  session, `/model opus` switched Pi's model. `state_namespace` separates them, and
+  the empty namespace keeps the original filenames (no migration for Pi).
+- THE `/` MENU. setMyCommands is published for every bot; a name Telegram would
+  reject is filtered (one bad name makes Telegram refuse the whole list), and a
+  failure never stops the gateway.
+- claude_control.py, the Claude Code adapter: uuid session ids, resume-vs-create
+  (claude refuses --session-id for an id in use), a prompt that looks like a flag
+  stays a prompt, /compact proven by a NEW compact_boundary, offline model check.
+  The claude binary is a fake script that records its argv, so the argv built is
+  what is asserted.
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+_REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(_REPO / "ops" / "scripts"))
+sys.path.insert(0, str(_REPO / "ops" / "scripts" / "fleet_gateway"))
+
+import claude_control as CC                 # noqa: E402
+import fleet_gateway.daemon as DAEMON      # noqa: E402
+import fleet_gateway.transport as TRANSPORT  # noqa: E402
+
+CLAUDE_CONTROL = _REPO / "ops" / "scripts" / "fleet_gateway" / "claude_control.py"
+
+
+# ── per-bot state ────────────────────────────────────────────────────────
+
+def test_default_namespace_keeps_the_original_filenames(tmp_path):
+    p = DAEMON.state_paths(tmp_path / "state", tmp_path)
+    assert p["sessions"].name == "gateway-sessions.json"
+    assert p["models"].name == "gateway-models.json"
+    assert p["restarts"].name == "gateway-restarts.json"
+    assert p["pairing"] == tmp_path / "paired_chats.json"
+
+
+def test_a_namespace_gives_every_book_its_own_file(tmp_path):
+    base = DAEMON.state_paths(tmp_path / "state", tmp_path)
+    claude = DAEMON.state_paths(tmp_path / "state", tmp_path, "claude")
+    assert claude["sessions"].name == "gateway-claude-sessions.json"
+    assert claude["pairing"].name == "paired_chats-claude.json"
+    assert set(base.values()).isdisjoint(claude.values())
+
+
+@pytest.mark.parametrize("bad", ["../x", "Claude", "a/b", "-x", "x" * 40])
+def test_a_namespace_that_is_not_a_filename_part_is_refused(tmp_path, bad):
+    with pytest.raises(SystemExit):
+        DAEMON.state_paths(tmp_path, tmp_path, bad)
+
+
+def _write_config(tmp_path, namespace=None, menu=None):
+    cfg = {
+        "backends": [{"name": "claude", "kind": "command", "command": ["/bin/echo"],
+                      "session": "per_chat"}],
+        "bots": [{"token_ref": "TEST_BOT_TOKEN", "channel": "telegram"}],
+        "routing": {"default": "claude"},
+        "secret": "s3cret",
+    }
+    if namespace is not None:
+        cfg["state_namespace"] = namespace
+    if menu is not None:
+        cfg["menu"] = menu
+    path = tmp_path / "gateway-claude.yaml"
+    path.write_text(json.dumps(cfg))
+    return path
+
+
+@pytest.fixture
+def gateway_env(tmp_path, monkeypatch):
+    monkeypatch.setenv("TEST_BOT_TOKEN", "123:abc")
+    monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "42")
+    monkeypatch.setenv("TELEGRAM_HOME_CHANNEL", "42")
+    monkeypatch.setenv("TELEGRAM_API_BASE", "https://example.invalid")
+    monkeypatch.setenv("FLEET_DEPLOY_HOME", str(tmp_path / "deploy"))
+    monkeypatch.setenv("TELEGRAM_PAIRING", "off")
+    return tmp_path
+
+
+def test_two_bots_never_share_a_chats_session_or_model(gateway_env):
+    """The cross-talk itself: same chat id, two gateways, independent state."""
+    (gateway_env / "pi").mkdir()
+    pi = DAEMON.build_gateway(_write_config(gateway_env / "pi"))           # legacy: no namespace
+    claude = DAEMON.build_gateway(_write_config(gateway_env, namespace="claude"))
+    claude.sessions.rotate(42)
+    claude.models.set(42, "opus")
+    # Re-read from disk, as the other process would.
+    pi_again = DAEMON.build_gateway(_write_config(gateway_env / "pi"))
+    assert pi_again.sessions.generation(42) == 0
+    assert pi_again.models.get(42) == ""
+    assert pi.sessions.path.name == "gateway-sessions.json"
+    assert claude.sessions.path.name == "gateway-claude-sessions.json"
+
+
+# ── the / menu ───────────────────────────────────────────────────────────
+
+def test_menu_lists_every_gateway_command():
+    names = [n for n, _ in DAEMON.build_menu()]
+    for cmd in ("new", "stop", "status", "model", "compact", "restart", "help"):
+        assert cmd in names
+
+
+def test_menu_adds_agent_commands_and_drops_names_telegram_rejects(capsys):
+    menu = DAEMON.build_menu({"review": "review changes", "code-review": "x",
+                              "Init": "y", "new": "dup", "security_review": ""})
+    names = [n for n, _ in menu]
+    assert "review" in names and "security_review" in names
+    assert "code-review" not in names and "Init" not in names
+    assert names.count("new") == 1
+    err = capsys.readouterr().err
+    assert "code-review" in err and "Init" in err and "twice" in err
+    assert all(DAEMON._TG_COMMAND_NAME.match(n) for n in names)
+
+
+def test_menu_accepts_list_shapes():
+    menu = DAEMON.build_menu(["review", {"command": "/init", "description": "d"}])
+    assert ("init", "d") in menu and ("review", "/review") in menu
+
+
+def test_build_gateway_attaches_the_menu(gateway_env):
+    gw = DAEMON.build_gateway(_write_config(gateway_env, "claude", {"review": "r"}))
+    assert ("review", "r") in gw.menu
+
+
+def test_set_commands_sends_the_list_and_never_raises(monkeypatch):
+    t = TRANSPORT.TelegramAdapter(token="123:abc", home_channel="1")
+    calls = []
+
+    def ok(method, params, attempts=4):
+        calls.append((method, json.loads(params["commands"])))
+        return {"ok": True}
+    monkeypatch.setattr(t, "_api", ok)
+    assert t.set_commands([("new", "fresh"), ("help", "list")]) is True
+    assert calls == [("setMyCommands", [{"command": "new", "description": "fresh"},
+                                        {"command": "help", "description": "list"}])]
+
+    def boom(method, params, attempts=4):
+        raise RuntimeError("HTTP 400")
+    monkeypatch.setattr(t, "_api", boom)
+    assert t.set_commands([("new", "x")]) is False
+    monkeypatch.setattr(t, "_api", lambda *a, **k: {"ok": False, "description": "bad"})
+    assert t.set_commands([("new", "x")]) is False
+
+
+# ── claude_control.py ────────────────────────────────────────────────────
+
+def test_session_uuid_is_deterministic_and_per_chat():
+    a = CC.claude_session_uuid("fleet-claude-42")
+    assert a == CC.claude_session_uuid("fleet-claude-42")
+    assert a != CC.claude_session_uuid("fleet-claude-42-g1")
+    import uuid
+    uuid.UUID(a)
+
+
+@pytest.mark.parametrize("name,ok", [
+    ("opus", True), ("sonnet", True), ("haiku", True), ("fable", True),
+    ("opus[1m]", True), ("claude-opus-5-5", True), ("claude-sonnet-5-5[1m]", True),
+    ("gpt-5", False), ("openrouter/x/y", False), ("", False), ("opus; rm -rf", False),
+])
+def test_check_model(name, ok):
+    assert CC.valid_model(name) is ok
+
+
+@pytest.fixture
+def fake_claude(tmp_path, monkeypatch):
+    """A `claude` that records argv/cwd/env, prints an answer, and (for /compact)
+    appends a compact_boundary to the transcript like the real one."""
+    log = tmp_path / "calls.jsonl"
+    projects = tmp_path / "projects"
+    (projects / "-work").mkdir(parents=True)
+    exe = tmp_path / "claude"
+    exe.write_text(f"""#!/usr/bin/env python3
+import json, os, sys
+argv = sys.argv[1:]
+open({str(log)!r}, "a").write(json.dumps({{"argv": argv, "cwd": os.getcwd(),
+    "turn": os.environ.get("CLAUDE_GATEWAY_TURN")}}) + "\\n")
+sid = argv[argv.index("--resume") + 1] if "--resume" in argv else argv[argv.index("--session-id") + 1]
+t = os.path.join({str(projects)!r}, "-work", sid + ".jsonl")
+if argv[-1] == "/compact":
+    if os.environ.get("FAKE_COMPACT_NOOP"):
+        sys.exit(0)
+    open(t, "a").write(json.dumps({{"type": "system", "subtype": "compact_boundary",
+        "compactMetadata": {{"preTokens": 30000, "postTokens": 8000}}}}) + "\\n")
+    sys.exit(0)
+open(t, "a").write(json.dumps({{"type": "user"}}) + "\\n")
+print("answer to: " + argv[-1])
+""")
+    exe.chmod(0o755)
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.setenv("CLAUDE_BIN", str(exe))
+    monkeypatch.setenv("CLAUDE_PROJECTS_DIR", str(projects))
+    monkeypatch.setenv("CLAUDE_GATEWAY_WORKDIR", str(work))
+    monkeypatch.delenv("CLAUDE_GATEWAY_PERMISSION_MODE", raising=False)
+    monkeypatch.delenv("FAKE_COMPACT_NOOP", raising=False)
+
+    def calls():
+        return [json.loads(l) for l in log.read_text().splitlines()] if log.exists() else []
+    return {"calls": calls, "work": work, "projects": projects}
+
+
+def _run(*args, env=None):
+    return subprocess.run([sys.executable, str(CLAUDE_CONTROL), *args],
+                          capture_output=True, text=True, env=env or os.environ.copy())
+
+
+def test_first_turn_creates_the_session_later_turns_resume_it(fake_claude):
+    r1 = _run("turn", "--session-id", "fleet-claude-42", "--model", "opus", "hello")
+    r2 = _run("turn", "--session-id", "fleet-claude-42", "--model", "opus", "again")
+    assert r1.returncode == 0 and r1.stdout.strip() == "answer to: hello"
+    assert r2.stdout.strip() == "answer to: again"
+    first, second = fake_claude["calls"]()
+    sid = CC.claude_session_uuid("fleet-claude-42")
+    assert first["argv"][first["argv"].index("--session-id") + 1] == sid
+    assert "--resume" not in first["argv"]
+    assert second["argv"][second["argv"].index("--resume") + 1] == sid
+    assert "--session-id" not in second["argv"]
+    for c in (first, second):
+        assert c["argv"][:5] == ["-p", "--output-format", "text", "--permission-mode", "auto"]
+        assert c["argv"][c["argv"].index("--model") + 1] == "opus"
+        assert c["cwd"] == str(fake_claude["work"].resolve())
+        assert c["turn"] == "1"      # hooks can tell a gateway turn from a desk session
+
+
+def test_a_prompt_that_looks_like_a_flag_is_still_the_prompt(fake_claude):
+    r = _run("turn", "--session-id", "fleet-claude-7", "--model", "opus", "--help me")
+    assert r.returncode == 0
+    assert fake_claude["calls"]()[0]["argv"][-1] == "--help me"
+
+
+def test_stop_never_starts_a_model_turn(fake_claude):
+    r = _run("turn", "--session-id", "fleet-claude-7", "--model", "opus", "/stop")
+    assert r.returncode == 0 and r.stdout == ""
+    assert fake_claude["calls"]() == []
+
+
+def test_permission_mode_comes_from_env(fake_claude, monkeypatch):
+    env = os.environ.copy()
+    env["CLAUDE_GATEWAY_PERMISSION_MODE"] = "acceptEdits"
+    _run("turn", "--session-id", "fleet-claude-7", "--model", "opus", "hi", env=env)
+    argv = fake_claude["calls"]()[0]["argv"]
+    assert argv[argv.index("--permission-mode") + 1] == "acceptEdits"
+
+
+def test_compact_with_no_conversation_says_so_without_running_claude(fake_claude):
+    r = _run("compact", "--session-id", "fleet-claude-99", "--model", "opus")
+    assert r.returncode == 0 and "no conversation yet" in r.stdout
+    assert fake_claude["calls"]() == []
+
+
+def test_compact_reports_the_new_boundarys_token_counts(fake_claude):
+    _run("turn", "--session-id", "fleet-claude-42", "--model", "opus", "hello")
+    r = _run("compact", "--session-id", "fleet-claude-42", "--model", "opus")
+    assert r.returncode == 0, r.stderr
+    assert "30,000 → 8,000" in r.stdout
+    last = fake_claude["calls"]()[-1]["argv"]
+    assert last[-1] == "/compact" and "--resume" in last
+
+
+def test_compact_that_writes_no_new_boundary_is_not_reported_as_success(fake_claude):
+    """An OLD boundary must not pass for a new one (reviewer finding ADV-11344-4)."""
+    _run("turn", "--session-id", "fleet-claude-42", "--model", "opus", "hello")
+    assert _run("compact", "--session-id", "fleet-claude-42", "--model", "opus").returncode == 0
+    env = os.environ.copy()
+    env["FAKE_COMPACT_NOOP"] = "1"
+    r = _run("compact", "--session-id", "fleet-claude-42", "--model", "opus", env=env)
+    assert r.returncode == CC.REFUSED
+    assert "did not happen" in r.stderr
+
+
+def test_missing_claude_is_could_not_run(fake_claude, tmp_path):
+    env = os.environ.copy()
+    env["CLAUDE_BIN"] = str(tmp_path / "nope")
+    env["PATH"] = "/nonexistent"
+    r = subprocess.run([sys.executable, str(CLAUDE_CONTROL), "turn", "--session-id", "x",
+                        "--model", "opus", "hi"], capture_output=True, text=True, env=env)
+    # /opt/homebrew/bin/claude may exist on a dev Mac; only assert when it does not.
+    if not any(os.access(p, os.X_OK) for p in ("/opt/homebrew/bin/claude",
+                                               "/usr/local/bin/claude",
+                                               os.path.expanduser("~/.local/bin/claude"))):
+        assert r.returncode == CC.COULD_NOT_RUN
+
+
+def test_check_model_cli_exit_codes():
+    assert _run("check-model", "sonnet").returncode == 0
+    assert _run("check-model", "gpt-5").returncode == CC.REFUSED
+
+
+# ── the shipped example config builds ────────────────────────────────────
+
+def test_example_config_is_a_valid_command_spec():
+    from fleet_gateway.agents import AgentSpec
+    cfg = json.loads((_REPO / "ops" / "scripts" / "gateway-claude.example.yaml").read_text())
+    assert cfg["state_namespace"] == "claude"
+    spec = AgentSpec.from_dict(cfg["backends"][0])
+    spec.validate()
+    assert spec.session == "per_chat" and spec.model_args == ["--model", "{model}"]
+    assert set(spec.commands) == {"compact", "check_model"}
+    menu = DAEMON.build_menu(cfg["menu"])
+    assert all(DAEMON._TG_COMMAND_NAME.match(n) for n, _ in menu)
