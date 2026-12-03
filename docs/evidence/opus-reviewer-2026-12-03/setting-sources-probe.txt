@@ -1,0 +1,49 @@
+Running: <HOME>/.steadfaste-fleet/venv/bin/python <settings_probe.py, source below>
+rc: 0
+when: 2026-12-03T05:06:57Z
+
+CONTROL --setting-sources project : rc=0 apiKeySource=apiKeyHelper permissionMode=acceptEdits is_error=False | OK
+REAL    --setting-sources ''      : rc=0 apiKeySource=none permissionMode=default is_error=False | OK
+control visibly affected by the settings file: True
+real flags ignored it (subscription, no error): True
+
+--- settings_probe.py (run from the repo root of feat/opus-reviewer) ---
+"""Does `--setting-sources ""` really load NO settings file? Discriminating pair on fields the
+init event itself reports: a throwaway project whose .claude/settings.json sets an apiKeyHelper
+that prints a FAKE key (would surface as apiKeySource='apiKeyHelper'; a fake key cannot bill —
+the API answers 401) and permissions.defaultMode=acceptEdits (surfaces as permissionMode).
+CONTROL (--setting-sources project) must show both; the reviewer's real flags must show neither
+and run on the subscription. An earlier env-block-only variant did not discriminate (the control
+was unaffected), so it proved nothing and was replaced by this one."""
+import json, subprocess, sys, tempfile
+from pathlib import Path
+sys.path.insert(0, "ops/scripts")
+from fleet_lib import claude_reviewer as cr
+
+def run(cmd, cwd):
+    p = subprocess.run(cmd, input="Say OK", capture_output=True, text=True, timeout=120,
+                       env=cr.child_env(), cwd=cwd)
+    init = next((json.loads(l) for l in p.stdout.splitlines()
+                 if l.strip().startswith("{") and '"init"' in l), {})
+    res = next((json.loads(l) for l in p.stdout.splitlines()
+                if l.strip().startswith("{") and '"type":"result"' in l.replace(" ", "")), {})
+    return p.returncode, init.get("apiKeySource"), init.get("permissionMode"), \
+        bool(res.get("is_error")), (str(res.get("result")) if res else p.stderr.strip())[:100]
+
+with tempfile.TemporaryDirectory() as d:
+    (Path(d) / ".claude").mkdir()
+    (Path(d) / ".claude" / "settings.json").write_text(json.dumps(
+        {"apiKeyHelper": "echo sk-ant-fake-probe-key-not-real",
+         "permissions": {"defaultMode": "acceptEdits"}}))
+    real = cr.build_command()
+    control = list(real); control[control.index("--setting-sources") + 1] = "project"
+    c = run(control, d)
+    r = run(real, d)
+print("CONTROL --setting-sources project : rc=%s apiKeySource=%s permissionMode=%s is_error=%s | %s" % c)
+print("REAL    --setting-sources ''      : rc=%s apiKeySource=%s permissionMode=%s is_error=%s | %s" % r)
+control_affected = (c[1] == "apiKeyHelper" or c[2] == "acceptEdits")
+real_clean = (r[0] == 0 and r[1] == "none" and not r[3])
+print("control visibly affected by the settings file:", control_affected)
+print("real flags ignored it (subscription, no error):", real_clean)
+sys.exit(0 if control_affected and real_clean else 1)
+sha256: 03ca64d5b0b19e4bfec2e991b901589f633d07280fde5d13e9940ef9ce33ae1d

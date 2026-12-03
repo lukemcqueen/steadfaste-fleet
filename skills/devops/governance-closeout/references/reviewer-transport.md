@@ -50,7 +50,7 @@ operator who changes a reviewer: one host must not run a subtly different
 reviewer than the fleet, because verdicts and close-gate expectations should be
 comparable across hosts.
 
-## Two transports, one contract
+## Three transports, one contract
 
 `ADVERSARIAL_REVIEW_BACKEND` selects it. Default: `llm`.
 
@@ -58,6 +58,7 @@ comparable across hosts.
 |---|---|
 | `llm` | `ADVERSARIAL_REVIEWER_MODEL` (keep it DIFFERENT from the worker's model), `ADVERSARIAL_REVIEW_BASE_URL` (default OpenRouter — point it at a local or self-hosted endpoint to review offline), `ADVERSARIAL_REVIEW_API_KEY_ENV`, `ADVERSARIAL_REVIEW_TIMEOUT` |
 | `agent` | `ADVERSARIAL_REVIEW_AGENT_CMD` (the CLI invocation; the prompt is passed on **stdin**), `ADVERSARIAL_REVIEW_AGENT_NAME`, `ADVERSARIAL_REVIEW_AGENT_TIMEOUT` |
+| `claude` | Claude Opus via the `claude` CLI's subscription login — every tier AND the plan review, never OpenRouter, refused unless the CLI reports `apiKeySource=none` (`fleet_lib/claude_reviewer.py`). `CLAUDE_REVIEWER_MODEL` (default `opus`), `CLAUDE_REVIEWER_TOOLS` (default none; subset of `Read,Grep,Glob`), `CLAUDE_REVIEWER_CLI`. A refusal naming `apiKeySource` means this host's `claude` is not logged in with the subscription: run `claude` and `/login` — retrying unchanged is refused the same way. |
 
 Why an agent transport exists at all: an agent can open the repo, run the tests and
 check the claims, which a single completion cannot. The recurring finding on this gate

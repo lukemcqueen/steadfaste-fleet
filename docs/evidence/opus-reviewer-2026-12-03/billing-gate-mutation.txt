@@ -1,0 +1,37 @@
+Running: <HOME>/.steadfaste-fleet/venv/bin/python <mutation.py, source below>
+rc: 0
+when: 2026-12-03T05:00:45Z
+
+MUTANT pytest rc: 1
+  caught by: test_any_billed_init_among_several_is_refused
+  caught by: test_any_non_subscription_credential_is_refused[ANTHROPIC_API_KEY]
+  caught by: test_any_non_subscription_credential_is_refused[]
+  caught by: test_any_non_subscription_credential_is_refused[apiKeyHelper]
+  caught by: test_any_non_subscription_credential_is_refused[user]
+  caught by: test_call_refuses_a_billed_credential_end_to_end
+  caught by: test_init_without_the_field_is_refused_with_an_accurate_message
+RESTORED pytest rc: 0 | ============================== 39 passed in 2.38s ==============================
+
+--- mutation.py (run from the repo root of feat/opus-reviewer) ---
+"""Disable the billing gate in a mutated module and show exactly which tests catch it."""
+import re, shutil, subprocess, sys
+from pathlib import Path
+mod = Path("ops/scripts/fleet_lib/claude_reviewer.py")
+keep = mod.read_text()
+assert keep.count("    bad = [s for s in sources if s != SUBSCRIPTION_SOURCE]\n") == 1
+try:
+    mod.write_text(keep.replace("    bad = [s for s in sources if s != SUBSCRIPTION_SOURCE]\n",
+                                "    bad = []  # MUTATION: billing gate disabled\n"))
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                        "tests/test_claude_reviewer.py"], capture_output=True, text=True)
+    failed = sorted(set(re.findall(r"^FAILED (\S+)", r.stdout, re.M)))
+    print("MUTANT pytest rc:", r.returncode)
+    for f in failed:
+        print("  caught by:", f.split("::", 1)[1])
+finally:
+    mod.write_text(keep)
+r2 = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                     "tests/test_claude_reviewer.py"], capture_output=True, text=True)
+print("RESTORED pytest rc:", r2.returncode, "|", r2.stdout.strip().splitlines()[-1])
+sys.exit(0 if failed and r2.returncode == 0 else 1)
+sha256: 1dbfcf9cce1ebd7825be29880582345938f81d36afdd728012f9194827629cda

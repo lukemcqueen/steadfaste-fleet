@@ -4841,6 +4841,14 @@ REVIEWER_LIGHT_FILE_THRESHOLD = 10   # files that force the deep reviewer
 # deploy — refuse loudly rather than silently re-picking a different judge (a
 # gate that quietly changes what it checks is not a gate). Any routing failure
 # resolves to REVIEWER_MODEL_DEFAULT, the known-good measured constant.
+# Claude reviewer (2026-12-03, operator directive): ADVERSARIAL_REVIEW_BACKEND=claude
+# runs EVERY tier on Claude Opus via the claude CLI's subscription login — never
+# OpenRouter, never a billed API key. One implementation, shared with the plan review.
+from fleet_lib.claude_reviewer import (  # noqa: E402
+    ReviewerError,
+    call_claude_reviewer,
+    reviewer_label as _claude_reviewer_label,
+)
 from fleet_lib.models import (  # noqa: E402
     REVIEWER_MODEL_DEFAULT as REVIEWER_MODEL_DEFAULT,
     estimate_review_cost as estimate_review_cost,
@@ -5792,7 +5800,10 @@ def _reviewer_label(cx: Optional[dict] = None) -> str:
     cannot be re-derived from the record. When a light-but-complex change was
     routed to the fast chat-completions model (cx passed and tier light on an
     `agent`-backend host), record THAT model so the stored row is truthful.
+    The claude backend runs every tier on Claude, so it is checked first.
     """
+    if _reviewer_backend() == "claude":
+        return _claude_reviewer_label()
     if cx is not None and _tier(cx) == "light":
         # Checked BEFORE the backend branch so the label matches what _call_reviewer actually runs on
         # every backend. Previously this was only honoured for the `agent` backend, so on the default
@@ -5924,6 +5935,11 @@ def _call_reviewer(prompt: str, author: Optional[str] = None,
     proportional review window instead of a flat per-backend cutoff.
     """
     backend = _reviewer_backend()
+    if backend == "claude":
+        # EVERY tier, light included: the light-tier shortcut below calls OpenRouter,
+        # which this backend exists to rule out. A failure raises (refusing the
+        # close); there is deliberately no fallback to another provider.
+        return _call_reviewer_claude(prompt, timeout=_reviewer_timeout(cx, "agent"))
     if cx is not None and _tier(cx) == "light":
         # Light-but-complex is served by the CHEAP llm reviewer on EVERY backend: on an `agent` host
         # because the slow agent hits the 300s client ceiling, and on the default `llm` host because
@@ -5942,8 +5958,21 @@ def _call_reviewer(prompt: str, author: Optional[str] = None,
     if backend == "llm":
         return _call_reviewer_llm(prompt, timeout=wait)
     raise RuntimeError(
-        f"unknown ADVERSARIAL_REVIEW_BACKEND {backend!r} (expected llm|agent) — "
+        f"unknown ADVERSARIAL_REVIEW_BACKEND {backend!r} (expected llm|agent|claude) — "
         "refusing to guess a reviewer")
+
+
+def _call_reviewer_claude(prompt: str, timeout: Optional[int] = None) -> str:
+    """Review on Claude via the subscription login (fleet_lib.claude_reviewer).
+
+    Runs in a neutral empty dir with no tools by default: the close template judges
+    only the material ("no file access"), and the working tree may differ from the
+    reviewed range (review ADV-11181-2). Records the call in review_calls under the
+    `claude:<model>` label; ReviewerError propagates and refuses the close.
+    """
+    text, usage = call_claude_reviewer(prompt, timeout=timeout)
+    _record_review_call("close", _claude_reviewer_label(), usage)
+    return text
 
 
 def _reviewer_reasoning_effort() -> str:

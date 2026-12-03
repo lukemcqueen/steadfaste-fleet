@@ -1,0 +1,26 @@
+Running: <HOME>/.steadfaste-fleet/venv/bin/python <timing.py, source below>
+rc: 0
+when: 2026-12-03T04:47:20Z
+
+prompt chars: 4030
+seconds: 27.9 ; usage: {'prompt_tokens': 5170, 'completion_tokens': 2634} ; verdict: FINDINGS
+under the 240s close ceiling: True
+
+--- timing.py (run from the repo root of feat/opus-reviewer) ---
+import json, subprocess, sys, time
+sys.path.insert(0, "ops/scripts")
+from fleet_lib import claude_reviewer as cr
+diff = subprocess.run(["git", "diff", "HEAD", "--", "mcp-servers/loop-gov-mcp.py"],
+                      capture_output=True, text=True).stdout
+prompt = ("You are an adversarial code reviewer with no file access. Judge ONLY this diff for "
+          "fabrication, swallowed errors and unverified claims. Emit ONLY a JSON object "
+          '{"verdict": "CLEAN"|"FINDINGS", "findings": [...], "summary": str}.\n\n' + diff)
+print("prompt chars:", len(prompt))
+t = time.time()
+text, usage = cr.call_claude_reviewer(prompt, timeout=240)
+secs = round(time.time() - t, 1)
+j = json.loads(text[text.index("{"):text.rindex("}") + 1])
+print("seconds:", secs, "; usage:", usage, "; verdict:", j["verdict"])
+print("under the 240s close ceiling:", secs < 240)
+sys.exit(0 if secs < 240 else 1)
+sha256: 85ef8b51488ce89eec21a0268c0a0bfe0e7214d5c3601fbd8c21aef7b9d79b7e
