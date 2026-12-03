@@ -40,6 +40,31 @@ The routed result is cached for 300 seconds so a close window uses one stable ju
 | Close-gate light-but-complex judge | `get_reviewer_default()` — routed default, **without** `ADVERSARIAL_REVIEWER_MODEL` override | `mcp-servers/loop-gov-mcp.py` (`_light_reviewer_model`) |
 | Optional Pi agent-backend script | Direct `ADVERSARIAL_REVIEWER_MODEL` env var (required); does **not** import the shared resolver | `ops/scripts/manage/reviewer-agent-pi.sh` |
 
+### Claude backend (subscription, no API fees) — 2026-12-03
+
+`ADVERSARIAL_REVIEW_BACKEND=claude` (per host, in the fleet `.env`) replaces the table above for
+the close gate (heavy AND light tiers) and the plan review: both call
+`ops/scripts/fleet_lib/claude_reviewer.py`, which runs `claude -p --model opus` (override with
+`CLAUDE_REVIEWER_MODEL`) with every `ANTHROPIC_*` variable stripped, no user settings/hooks, no MCP
+servers, no plan mode (its injected instructions conflict with a JSON-only verdict), and NO tools
+in a fresh empty directory by default — the tool set is checked from the CLI's own init event,
+not only the argv — the templates judge only the material, and the working tree
+may differ from the reviewed range. `CLAUDE_REVIEWER_TOOLS` may opt in to a subset of
+`Read,Grep,Glob`; any other tool is refused. It refuses any run whose init event reports an
+`apiKeySource` other than `none` (the subscription login), and every failure refuses the review —
+there is no fallback to OpenRouter. Rows record `claude:<model>` with no price (not billed). A
+host may set it only after `claude` is installed there and logged in with the subscription
+account. Managed (enterprise) settings files load regardless of `--setting-sources`, so each run
+first refuses if one sets an `apiKeyHelper` or a provider-switch/credential variable (only the macOS and Linux managed-settings file paths are inspected; a host whose policy arrives
+by other means, e.g. MDM, must be checked by hand before enabling this backend).
+**Independence waiver:** the fleet rule "keep the reviewer model DIFFERENT from the worker's" is
+deliberately waived on this backend by the operator directive of 2026-12-03 (Opus reviewers, no API
+fees) — the directive was given to Titus in its Claude Code session and is recorded as
+loop-governance cycle 11181 (task `opus-reviewer`), whose description and close note quote it: a Claude worker is reviewed by Opus in a fresh, tool-less context — a different session,
+not a different model family. The agent backend's author-name self-review check does not apply
+here. The DeepSeek review MCP server is a separate, explicitly named tool and is NOT routed.
+Tests: `tests/test_claude_reviewer.py`.
+
 The Pi shell script is a separate opt-in `ADVERSARIAL_REVIEW_BACKEND=agent` adapter, not one of the Python consumers. Keep its required model variable documented; do not claim it automatically follows the routed resolver.
 
 The light tier changes transport/budget, not the choice of a cheap judge. Its exclusion of the per-host override is deliberate and tested; do not replace `get_reviewer_default()` with `get_reviewer_model()` there without an explicit product decision and test updates.

@@ -1,0 +1,38 @@
+Running: <HOME>/.steadfaste-fleet/venv/bin/python <probe.py, source below>
+rc: 0
+when: 2026-12-03T05:00:54Z
+
+process env has ANTHROPIC_* vars: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_MODEL']
+child env ANTHROPIC_* after scrub: []
+command: claude -p --model opus --setting-sources '' --strict-mcp-config --tools '' --output-format stream-json --verbose
+real init event: apiKeySource = none ; tools = [] ; mcp_servers = [] ; model = claude-opus-5-5
+accepted: apiKeySource == 'none' (subscription); label claude:opus ; seconds 4.5
+usage: {'prompt_tokens': 3566, 'completion_tokens': 57}
+parsed verdict: FINDINGS ; findings: 1
+
+--- probe.py (run from the repo root of feat/opus-reviewer) ---
+import json, os, sys, time
+sys.path.insert(0, "ops/scripts")
+from fleet_lib import claude_reviewer as cr
+print("process env has ANTHROPIC_* vars:", sorted(k for k in os.environ if k.startswith("ANTHROPIC_")))
+print("child env ANTHROPIC_* after scrub:", sorted(k for k in cr.child_env() if k.startswith("ANTHROPIC_")))
+print("command:", " ".join(repr(a) if a == "" else a for a in cr.build_command()))
+import subprocess, tempfile
+with tempfile.TemporaryDirectory() as d:
+    raw = subprocess.run(cr.build_command(), input="Say OK", capture_output=True, text=True,
+                         timeout=120, env=cr.child_env(), cwd=d).stdout
+init = [json.loads(l) for l in raw.splitlines() if '"subtype":"init"' in l.replace(" ", "")][0]
+print("real init event: apiKeySource =", init.get("apiKeySource"), "; tools =", init.get("tools"),
+      "; mcp_servers =", init.get("mcp_servers"), "; model =", init.get("model"))
+t = time.time()
+text, usage = cr.call_claude_reviewer(
+    'You are a reviewer with no file access. Material: "def add(a, b): return a - b  # adds two numbers". '
+    'Emit ONLY a JSON object {"verdict": "CLEAN"|"FINDINGS", "findings": [{"finding_id": str, "severity": str}]}.',
+    timeout=300)
+print("accepted: apiKeySource == 'none' (subscription); label", cr.reviewer_label(), "; seconds", round(time.time() - t, 1))
+print("usage:", usage)
+body = text[text.index("{"):text.rindex("}") + 1]
+j = json.loads(body)
+print("parsed verdict:", j["verdict"], "; findings:", len(j["findings"]))
+sys.exit(0 if j["verdict"] == "FINDINGS" and j["findings"] else 1)
+sha256: 715f4ed5ea1205ccbc7dc3c37212085e5fec49332dec8f30c80dcf210e44b9ff

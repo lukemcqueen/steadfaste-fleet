@@ -907,6 +907,9 @@ register "ops/scripts/hermes_tz.py"                "${FLEET_DEPLOY_HOME}/scripts
 # NOTE: the cortex_lib one-release shim (__init__.py / paths.py) was DELETED
 # 2026-11-12 when the old name retired; no register lines remain for it.
 register "ops/scripts/fleet_lib/__init__.py"      "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/__init__.py"
+# Claude Opus reviewer on the subscription login (2026-12-03) — shared by loop-gov and
+# adversarial-review.py; ADVERSARIAL_REVIEW_BACKEND=claude turns it on per host.
+register "ops/scripts/fleet_lib/claude_reviewer.py" "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/claude_reviewer.py"
 register "ops/scripts/fleet_lib/tz.py"            "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/tz.py"
 register "ops/scripts/fleet_lib/paths.py"         "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/paths.py"
 register "ops/scripts/fleet_lib/session_repo.py"  "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/session_repo.py"

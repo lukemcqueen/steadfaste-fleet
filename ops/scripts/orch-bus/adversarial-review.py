@@ -85,6 +85,12 @@ for _feel in (str(_SCRIPT_DIR),
     if os.path.isdir(os.path.join(_feel, "fleet_lib")):
         sys.path.insert(0, _feel)
         break
+from fleet_lib.claude_reviewer import (  # noqa: E402
+    ReviewerError,
+    call_claude_reviewer,
+    is_claude_backend,
+    reviewer_label as claude_reviewer_label,
+)
 from fleet_lib.models import (  # noqa: E402
     estimate_review_cost,
     get_reviewer_model,
@@ -303,7 +309,27 @@ _RETRY_BACKOFF = (2, 8)
 _RETRY_STATUSES = frozenset({408, 425, 429, 500, 502, 503, 504})
 
 
+def _reviewer_name() -> str:
+    """The judge the verdict row records: the model that actually ran. On the claude
+    backend that is claude:<model>, never the OpenRouter model the llm path uses."""
+    return claude_reviewer_label() if is_claude_backend() else get_reviewer_model()
+
+
 def _call_model(prompt: str, db_path: str | None = None) -> str:
+    # Claude reviewer (2026-12-03, operator directive): on
+    # ADVERSARIAL_REVIEW_BACKEND=claude the plan review runs on Claude Opus via the
+    # claude CLI's subscription login (fleet_lib.claude_reviewer, shared with the
+    # close gate) and never reaches OpenRouter. A ReviewerError exits non-zero with
+    # NO review row written — there is no fallback to another provider.
+    if is_claude_backend():
+        try:
+            text, usage = call_claude_reviewer(prompt, timeout=900)
+        except ReviewerError as exc:
+            raise SystemExit(f"Error: claude reviewer failed — {exc}. No review row "
+                             "was written.") from exc
+        _record_review_call(Path(db_path or DEFAULT_DB).expanduser(), "plan",
+                            claude_reviewer_label(), usage)
+        return text
     model = get_reviewer_model()
     api_key = os.environ.get("OPENROUTER_API_KEY")
     if not api_key:
@@ -656,13 +682,13 @@ def main() -> int:
             print("silent: no unreviewed completed cycles")
             return 0
         reviewer_id = args.reviewer_id or f"adv-review-{uuid.uuid4().hex[:8]}"
-        model = get_reviewer_model()
+        model = _reviewer_name()
         print(f"sweep: {len(pending)} cycle(s) to review (reviewer {reviewer_id})")
         failed = 0
         for row in pending:
             try:
                 prompt = assemble_prompt(_material_for(row))
-                text = _call_model(prompt)
+                text = _call_model(prompt, db_path=str(db_path))
                 rc = _record(db_path, row["id"], reviewer_id, model, text)
                 if rc != 0:
                     failed += 1
@@ -705,8 +731,8 @@ def main() -> int:
     if not args.review and not args.re_review:
         p.error("nothing to do: pass --dry-run, --review, --re-review, or --sweep")
 
-    model = get_reviewer_model()
-    text = _call_model(prompt)
+    model = _reviewer_name()
+    text = _call_model(prompt, db_path=args.db)
     reviewer_id = args.reviewer_id or f"adv-review-{uuid.uuid4().hex[:8]}"
     return _record(Path(args.db).expanduser(), args.cycle_id, reviewer_id,
                    model, text, re_review=args.re_review)
