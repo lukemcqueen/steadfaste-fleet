@@ -451,12 +451,13 @@ done
 # (2026-08-05: dogfood surfaced 7b false-positive AFTER doc-only
 # pushes because the gate only fired on fleet_doctor/* changes —
 # closed.)
-# ⚠️  SCOPE (Luke corrections 2026-08-05): this gate fires ONLY when
-# (a) the push is in the steadfaste-fleet repo AND (b) the host is an
-# orchestrator (moses/esther). Non-fleet repos (client-mwi,
-# client-works, ebm-website, pinned repos, ...) must NOT run the
-# steadfaste-fleet doctor — a failing steadfaste-fleet state must never
-# block a client repo's push. Non-orchestrator hosts never run it.
+# ⚠️  SCOPE (Luke corrections 2026-08-05; amended 2026-12-03): this gate fires
+# ONLY when (a) the push is in the steadfaste-fleet repo AND (b) the host is an
+# orchestrator (moses/esther) OR a FULL fleet-committer (the ' full' capability
+# token — it can now modify the enforcement files this gate exists to verify).
+# Non-fleet repos (client-mwi, client-works, ebm-website, pinned repos, ...)
+# must NOT run the steadfaste-fleet doctor — a failing steadfaste-fleet state
+# must never block a client repo's push. Plain hosts never run it.
 _detect_orch() {
   local _host _home _user
   _host=$(hostname -s 2>/dev/null || echo "unknown")
@@ -471,9 +472,33 @@ _detect_orch() {
   return 1
 }
 
+# ── Full-committer identity (2026-12-03, Luke) ──────────────
+# Same host-derived rule as pre-commit-score: a row "<home> full" in the
+# COMMITTED docs/fleet-committers.txt. Env never flips it. A full committer
+# may write ANY fleet path at commit time, so its pushes of enforcement/
+# deploy files must run the same doctor + dogfood gates as orchestrator
+# pushes (2026-08-05 mandate: "a push that touches ANY non-doc file in
+# steadfaste-fleet MUST dogfood-deploy BEFORE it lands").
+_is_full_fleet_committer() {
+  local _home _row _rhome _rtok _committers _user
+  _user=$(id -un 2>/dev/null || echo "$USER")
+  _home=$(getent passwd "$_user" 2>/dev/null | cut -d: -f6)
+  _home="${_home:-$HOME}"
+  [[ -z "$_home" ]] && return 1
+  _committers=$(git -C "$FLEET_REPO_TOP" show HEAD:docs/fleet-committers.txt 2>/dev/null || true)
+  [[ -z "$_committers" ]] && return 1
+  while IFS=$'\n' read -r _row || [[ -n "$_row" ]]; do
+    [[ "$_row" =~ ^#.*$ || -z "$_row" ]] && continue
+    _rhome="${_row%% *}"
+    _rtok="${_row#* }"
+    [[ "$_rtok" == "full" && "$_home" == "$_rhome" ]] && return 0
+  done <<< "$_committers"
+  return 1
+}
+
 DOCTOR_BLOCKED=0
 FLEET_DOCTOR="${HOME}/steadfaste-fleet/ops/scripts/manage/fleet-doctor.py"
-if [[ "$_REPO_TOP" == "$FLEET_REPO_TOP" ]] && _detect_orch && [[ -f "$FLEET_DOCTOR" ]]; then
+if [[ "$_REPO_TOP" == "$FLEET_REPO_TOP" ]] && { _detect_orch || _is_full_fleet_committer; } && [[ -f "$FLEET_DOCTOR" ]]; then
   DOCTOR_OUTPUT=$(cd "${HOME}/steadfaste-fleet/ops/scripts/manage" && python3 fleet-doctor.py --quiet 2>&1 || true)
   # Real failure = any ❌ check line that is NOT the "Overall: FAILING"
   # summary line (counted via its own ❌). Matches on the ❌ marker, not
@@ -510,8 +535,10 @@ fi
 #     irrelevant to non-HC repos (client-mwi, client-works, projects)
 #     — a non-HC push redeploys nothing. (Luke correction 2026-08-05.)
 #   - Only DOCS are exempt (*.md, docs/) — no deployed state changes.
-#   - Orchestrator hosts only (moses/esther).
-if [[ "$_REPO_TOP" == "$FLEET_REPO_TOP" ]] && _detect_orch && [[ -n "$CHANGED_FILES" ]]; then
+#   - Orchestrator hosts (moses/esther) and FULL fleet-committers only
+#     (2026-12-03: a full committer may write the enforcement/deploy files
+#     this gate exists to verify, so its pushes must dogfood too).
+if [[ "$_REPO_TOP" == "$FLEET_REPO_TOP" ]] && { _detect_orch || _is_full_fleet_committer; } && [[ -n "$CHANGED_FILES" ]]; then
   _DOGFOOD_RELEVANT=0
   while IFS= read -r cf; do
     case "$cf" in

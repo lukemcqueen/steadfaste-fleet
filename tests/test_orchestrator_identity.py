@@ -47,6 +47,7 @@ def _extract_body(name: str) -> str:
 
 _READ = _extract_body("_read_dir_home")
 _IS_FC = _extract_body("_is_fleet_committer")
+_IS_FFC = _extract_body("_is_full_fleet_committer")
 
 HARNESS = """#!/bin/bash
 read_dir_home() {
@@ -55,16 +56,21 @@ read_dir_home() {
 is_fleet_committer() {
 %(is_fc)s
 }
+is_full_fleet_committer() {
+%(is_ffc)s
+}
 %(inject)s
 """
 
 
 def _run(repo: str, read_home_override: str, committers_content: str,
-         home_env_spoof: str | None = None) -> subprocess.CompletedProcess:
-    """Drive the real is_fleet_committer() in a bash harness with the repo's
-    committed committers file and a simulated directory-services home."""
+         home_env_spoof: str | None = None,
+         fn: str = "is_fleet_committer") -> subprocess.CompletedProcess:
+    """Drive the real is_fleet_committer()/is_full_fleet_committer() in a bash
+    harness with the repo's committed committers file and a simulated
+    directory-services home."""
     inject = (
-        # The extracted body needs the _G_* command-pin assignments the source
+        # The extracted body needs the _G_* command-pin definitions the source
         # hook defines at the top (they are the PATH-shadow defense) PLUS a
         # _read_dir_home that returns the simulated host home.
         "_G_ID=/usr/bin/id; _G_GETENT=/usr/bin/getent; _G_DSCL=/usr/bin/dscl\n"
@@ -73,14 +79,15 @@ def _run(repo: str, read_home_override: str, committers_content: str,
         f"_read_dir_home() {{ echo {read_home_override}; }}\n"
     )
     script = ("%s\n%s\n" % (
-        HARNESS % {"read": _READ, "is_fc": _IS_FC, "inject": inject},
+        HARNESS % {"read": _READ, "is_fc": _IS_FC, "is_ffc": _IS_FFC,
+                   "inject": inject},
         ""
     ))
     extra = {}
     if home_env_spoof:
         extra["HOME"] = home_env_spoof
     with open(f"{repo}/_harness.sh", "w") as f:
-        f.write(script + f"\ncd '{repo}' && is_fleet_committer; echo rc=$?\n")
+        f.write(script + f"\ncd '{repo}' && {fn}; echo rc=$?\n")
     p = subprocess.run(
         ["bash", f"{repo}/_harness.sh"],
         capture_output=True, text=True, env={**os.environ, **extra},
@@ -161,12 +168,16 @@ def test_committers_doc_contains_luke_row():
     # /Users/luke — the row must match it EXACTLY or the capability never fires
     # but fails silent. See docs/evidence/fleet-update-3-final-2026-10-14.txt
     # and enforcement-plumbing-verify-2026-10-23.md for /Users/luke as the home.
-    assert rows == ["/Users/luke"], f"committers doc must contain exactly '/Users/luke', got {rows}"
+    # The ' full' capability token (Luke 2026-12-03) makes the row a FULL
+    # committer: all fleet paths open (governance spine included) — see
+    # test_full_committer_row_grants_full_capability below.
+    assert rows == ["/Users/luke full"], \
+        f"committers doc must contain exactly '/Users/luke full', got {rows}"
 
 
 def test_hook_uses_only_absolute_command_paths_for_identity():
     """The extracted identity body must not resolve getent/id/dscl/git via PATH."""
-    body = _IS_FC + _READ
+    body = _IS_FC + _IS_FFC + _READ
     for tool in ("getent", "id", "dscl", "git", "cut", "awk", "grep", "head", "rm"):
         # any bare appearance would be a PATH-shadowable identity call
         assert f"/usr/bin/{tool}" in body or f"/bin/{tool}" in body or f"_G_{tool.upper()}" in body, \
@@ -174,25 +185,29 @@ def test_hook_uses_only_absolute_command_paths_for_identity():
 
 
 def test_hook_fails_closed_never_uses_dollar_home_for_identity():
-    body = _READ + _IS_FC
+    body = _READ + _IS_FC + _IS_FFC
     # "HOME" must appear only inside the pin definitions or comments, never as a
     # fallback identity source. We assert the resolved home never falls back to $HOME.
     assert "${HOME}" not in body and "$HOME" not in body.replace("${HOME}", ""), \
         "identity must never fall back to $HOME (env-settable)"
 
 
-def test_config_file_edits_gate_on_true_orch_not_committer():
-    """ADV-0-3 regression: a fleet-COMMITTER must NOT be able to edit the two
-    config files that define its capability (docs/fleet-committers.txt,
-    docs/orchestrator-only-paths.txt). Those edits must be gated on `_detect_orch`
-    (true moses/esther), independent of the IS_ORCH grant that committers receive
-    for ordinary path writes. Without this, Titus could rewrite the committer list
-    to add its own escalated rows — a privilege-escalation hole."""
+def test_config_file_edits_gate_on_true_orch_or_full_committer():
+    """ADV-0-3 regression, amended 2026-12-03 (Luke): a PLAIN fleet-COMMITTER
+    must NOT be able to edit the two config files that define its capability
+    (docs/fleet-committers.txt, docs/orchestrator-only-paths.txt) — that would
+    be privilege escalation. The FULL committer (the ' full' capability token
+    on its row, granted by the operator) MAY edit them: full ability to change
+    anything on the fleet repo INCLUDES the config files that encode the
+    capability. The guard decision must consult `_detect_orch` OR
+    `_IS_FULL_COMMITTER` — never the plain-committer `_IS_COMMITTER` (which
+    stays escalation-blocked)."""
     src = HOOK.read_text()
     assert "ORCH_VIOLATION" in src  # both blocks still set the violation
     # Each config-file edit is gated by `if echo "$STAGED_FILES" | grep -q "^docs/<file>"`.
     # Find those exact guard lines by `grep -q "^docs/<file>"` and inspect the block
-    # they open — the decision must consult _detect_orch, never the committer-widened IS_ORCH.
+    # they open — the decision must consult _detect_orch / _IS_FULL_COMMITTER,
+    # never the plain-committer _IS_COMMITTER.
     for fname in ("docs/orchestrator-only-paths.txt", "docs/fleet-committers.txt"):
         needle = f'grep -q "^{fname}"'
         idx = src.find(needle)
@@ -205,10 +220,13 @@ def test_config_file_edits_gate_on_true_orch_not_committer():
             close = idx + 500  # fallback bound
         block = src[idx: close + 4]
         assert "_detect_orch" in block, f"{fname} guard must gate on _detect_orch (true orch)"
-        # The committer-widened IS_ORCH / _IS_COMMITTER must not be consulted
-        # inside the config-guard decision; only true-orch _detect_orch decides.
+        # The plain-committer _IS_COMMITTER / widened IS_ORCH must not be
+        # consulted inside the config-guard decision; only true-orch _detect_orch
+        # or the explicit FULL capability decides.
         assert "IS_ORCH" not in block, f"{fname} guard must not use the committer-widened IS_ORCH"
-        assert "_IS_COMMITTER" not in block, f"{fname} guard must not use _IS_COMMITTER (committer)"
+        assert "_IS_COMMITTER" not in block, f"{fname} guard must not use plain _IS_COMMITTER"
+        assert "_IS_FULL_COMMITTER" in block, \
+            f"{fname} guard must open to _IS_FULL_COMMITTER (operator full grant)"
         # and ORCH_VIOLATION must still be set for the sanctioned/skip bookkeeping.
         assert "ORCH_VIOLATION" in block, f"{fname} guard must still set ORCH_VIOLATION"
 
@@ -312,3 +330,111 @@ if [[ -n "$denied" ]]; then echo DENIED; else echo ALLOWED; fi
 """
     p = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
     return p.stdout.strip()
+
+
+# ── FULL committer capability (Luke 2026-12-03) ──────────────
+# Titus's row in docs/fleet-committers.txt carries the ' full' token → the
+# FULL committer may write ANY fleet path (governance spine, hooks, enforcer,
+# mcp-servers, AGENTS.md/SOUL.md, config files). A plain row (no token) keeps
+# the 2026-11-10 deny-list boundary. Both predicates are host-derived (home),
+# exact-match, fail-closed, env-immune.
+
+def test_full_committer_row_grants_full_capability():
+    repo = _make_repo("# header\n/luke full\n")
+    p = _run(repo, read_home_override="/luke", committers_content="",
+             fn="is_full_fleet_committer")
+    assert "rc=0" in p.stdout, p.stdout + p.stderr
+
+
+def test_plain_committer_row_is_not_full():
+    """A row WITHOUT the ' full' token is a plain committer — the full
+    predicate must fail closed for it (the deny-list still binds it)."""
+    repo = _make_repo("/luke\n")
+    p = _run(repo, read_home_override="/luke", committers_content="",
+             fn="is_full_fleet_committer")
+    assert "rc=1" in p.stdout, p.stdout + p.stderr
+
+
+def test_full_prefix_does_not_match():
+    repo = _make_repo("/luke full\n")
+    p = _run(repo, read_home_override="/luke2", committers_content="",
+             fn="is_full_fleet_committer")
+    assert "rc=1" in p.stdout, "prefix-like home must fail closed for full too"
+
+
+def test_full_unresolvable_home_fails_closed_ignoring_env():
+    repo = _make_repo("/luke full\n")
+    # env-spoof HOME=/luke must NOT grant full — identity is the
+    # directory-services home only, same as the plain predicate.
+    p = _run(repo, read_home_override="", committers_content="",
+             home_env_spoof="/luke", fn="is_full_fleet_committer")
+    assert "rc=1" in p.stdout, "unresolved home (/luke via env) must fail closed for full"
+
+
+def test_full_committer_absent_list_fails_closed():
+    import tempfile
+    repo = tempfile.mkdtemp(prefix="orchident-nofull-")
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True,
+                   capture_output=True, text=True)
+    subprocess.run(["git", "config", "core.hooksPath", f"{repo}/.git/hooks"],
+                   cwd=repo, capture_output=True, text=True)
+    (pathlib.Path(repo) / "x.txt").write_text("x\n")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "no list"],
+                   cwd=repo, check=True, capture_output=True, text=True,
+                   env={**os.environ,
+                        "GIT_AUTHOR_EMAIL": "e@t", "GIT_AUTHOR_NAME": "e",
+                        "GIT_COMMITTER_EMAIL": "e@t", "GIT_COMMITTER_NAME": "e"})
+    p = _run(repo, read_home_override="/luke", committers_content="",
+             fn="is_full_fleet_committer")
+    assert "rc=1" in p.stdout, "absent committed list must fail closed for full"
+
+
+def test_hook_full_committer_branch_skips_deny_list():
+    """The hook's committer branch must check _IS_FULL_COMMITTER BEFORE the
+    deny-list loop: a full committer bypasses _COMMITTER_DENY_FILES/DIRS
+    entirely (all paths open), a plain committer still hits the deny-list.
+    Source-shape check: the full-capability branch precedes the deny match."""
+    src = HOOK.read_text()
+    assert "_IS_FULL_COMMITTER=0" in src, "full-committer flag init missing"
+    full_branch = src.find('if [[ "$_IS_FULL_COMMITTER" == "1" ]]')
+    assert full_branch != -1, "full-committer bypass branch missing"
+    deny_loop = src.find('for _deny in "${_COMMITTER_DENY_FILES[@]}"')
+    assert deny_loop != -1, "plain-committer deny loop missing"
+    assert full_branch < deny_loop, \
+        "full-committer branch must come BEFORE the plain deny-list loop"
+    # And the full predicate must never set IS_ORCH (no blanket orchestrator
+    # identity grant — repo write authority only, identity stays host-derived).
+    assert "_is_full_fleet_committer && IS_ORCH=1" not in src
+    assert "_is_full_fleet_committer && _IS_COMMITTER=1" not in src
+
+
+# ── FULL committer on the PUSH side (2026-12-03, Luke) ──────
+# A full committer may write the enforcement/deploy files the pre-push doctor
+# + mandatory-dogfood gates exist to verify — so its pushes of those files
+# must run the SAME gates as an orchestrator's push (the 2026-08-05 mandate
+# text is unqualified: "a push that touches ANY non-doc file in steadfaste-
+# fleet MUST dogfood-deploy BEFORE it lands"). pre-push-pull must consult
+# `_detect_orch || _is_full_fleet_committer`, and the predicate must stay
+# host-derived (home row with the ' full' token), env-immune.
+
+def test_pre_push_gates_fire_for_full_committer():
+    ppp = (REPO / "ops" / "scripts" / "pre-push-pull").read_text()
+    assert "_is_full_fleet_committer()" in ppp, \
+        "pre-push-pull must define the full-committer predicate"
+    # The doctor gate and the mandatory-dogfood gate must both consult
+    # orchestrator OR full-committer — never the orch-only form again.
+    gates = [ln for ln in ppp.splitlines()
+             if "_detect_orch" in ln and "FLEET_REPO_TOP" in ln]
+    assert gates, "no pre-push fleet gates found"
+    for ln in gates:
+        assert "_detect_orch || _is_full_fleet_committer" in ln, \
+            f"gate must fire for orch OR full committer: {ln.strip()}"
+    # The predicate must be host-derived: home row + ' full' token, exact match.
+    body = ppp.split("_is_full_fleet_committer() {", 1)[1].split("\n}", 1)[0]
+    assert '"full"' in body, "full token check missing in predicate"
+    assert '${_row%% *}' in body, "home-first-field parse missing"
+    assert '${_row#* }' in body, "token parse missing"
+    # Env never flips it: the predicate body must not consult env identity.
+    assert "AGENT_ID" not in body and "AGENT_TYPE" not in body, \
+        "full-committer predicate must never consult env identity"
