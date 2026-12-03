@@ -3038,6 +3038,38 @@ def check_services(res):
           "systemctl --user status hermes-agent-worker")
 
 
+# Canonical user-unit table per agent role (units/1 evidence 2026-12-03:
+# docs/evidence/units1-canonical-names-2026-12-03.md — four-host survey, corr
+# units1-{selftest,joseph,kustos,mosesc}-20261203, all exit 0). The stale-units
+# check exempts these from the "stale leftover" FAIL: a canonical unit in
+# failed state is a real service issue handled by the service checks, not a
+# duplicate file. `steadfaste-fleet-langfuse.service` was REMOVED — absent on
+# all four hosts (langfuse = docker compose), so it exempted nothing real.
+CANONICAL_USER_UNITS = {
+  "orchestrator": {
+    "fleet-bus.service",              # esther, moses
+    "fleet-dashboard.service",        # esther, moses
+    "fleet-gateway.service",          # esther, moses (+ host-specific -<host>0001 at runtime)
+    "hermes-gateway.service",         # all surveyed hosts
+    "health-vector.service",          # all surveyed hosts
+    "ollama.service",                 # esther, joseph, kustos
+    "moses-restic-backup.service",    # moses
+  },
+  "server": {
+    "hermes-gateway.service",         # all surveyed hosts
+    "health-vector.service",          # all surveyed hosts
+    "ollama.service",                 # joseph, kustos
+    "com.ollama.serve.service",       # kustos
+    "hermes-agent-worker.service",    # joseph
+    "cortex-dashboard.service",       # joseph
+    "gbrain-autopilot.service",       # joseph
+    "com.gbrain.sync-watch.service",  # joseph
+    "homebrew.postgresql@14.service", # joseph
+    "com.hermes.cortex-update.timer", # joseph
+  },
+}
+
+
 def check_system(res):
   """5. System resources: disk, memory, systemd service scope."""
   if IS_LINUX:
@@ -3163,16 +3195,20 @@ def check_system(res):
 
   # ── Stale systemd units check ──
   # Catches duplicate/stale .service files still enabled and hitting restart limits.
-  # The expected active services below are the canonical Cortex user services.
+  # The expected set is the canonical user-unit table per role (CANONICAL_USER_UNITS
+  # above, driven from units/1 evidence 2026-12-03). A canonical unit in failed
+  # state is a real service issue handled by the service checks — NOT a stale
+  # leftover, so it must not be reported here. Host-specific orchestrator gateway
+  # (fleet-gateway-<host>0001.service) is added at runtime.
   # Units that are DISABLED (intentionally stopped — e.g. decommissioned
   # legacy brain autopilot/sync) are skipped: a disabled unit in failed
   # state is the intended post-decommission state, not an operational issue.
-  expected_user_units = {
-    "fleet-dashboard.service",
-    "steadfaste-fleet-langfuse.service",
-    "fleet-bus.service",
-  }
+  expected_user_units = set(CANONICAL_USER_UNITS.get(AGENT_ROLE, ()))
   if IS_LINUX:
+    if AGENT_ROLE == "orchestrator":
+      host = (run_bg(["hostname", "-s"], timeout=5) or "").strip()
+      if host:
+        expected_user_units.add(f"fleet-gateway-{host}0001.service")
     failed = run_bg(["systemctl", "--user", "list-units", "--state=failed",
              "--no-legend", "--no-pager"], timeout=5)
     stale = []
