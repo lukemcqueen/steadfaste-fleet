@@ -107,7 +107,8 @@ git init -q -b main "$FAKE3/steadfaste-fleet"
   && git config user.email t@t \
   && git config user.name t \
   && mkdir -p .git/refs/heads \
-  && printf '1111111111111111111111111111111111111111\n' > .git/refs/heads/main ) \
+  && SHA_DANGLING=$(printf '1%.0s' $(seq 1 40)) \
+  && printf '%s\n' "$SHA_DANGLING" > .git/refs/heads/main ) \
   || { echo "FAKE3 SETUP FAILED"; exit 1; }
 git -C "$FAKE3/steadfaste-fleet" rev-parse --verify -q 'HEAD^{commit}' >/dev/null 2>&1 \
   && { echo "FAKE3 FIXTURE INVALID: HEAD unexpectedly resolves"; exit 1; }
