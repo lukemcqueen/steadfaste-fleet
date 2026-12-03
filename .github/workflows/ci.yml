@@ -17,7 +17,10 @@ jobs:
   lint:
     # Gating. Scans the scripts that actually exist (the old job pointed at a
     # nonexistent ./src/scripts and so never checked anything). Severity
-    # `error` is clean today; the ~220 warnings are a follow-up ratchet.
+    # `error` measured clean on 2026-12-03 (shellcheck 0.11, this exact command):
+    #   "shellcheck -S error: 0 findings over 370 tracked .sh files + 2 hooks", rc 0
+    # Capture: docs/evidence/ci-shellcheck-2026-12-03/shellcheck-errors.txt
+    # (make-evidence.sh --verify re-checks its hash). Warning level is not gated.
     name: ShellCheck (errors) — tracked shell scripts + hooks
     runs-on: ubuntu-latest
     steps:
@@ -30,11 +33,12 @@ jobs:
             | xargs -0 shellcheck -S error ops/scripts/pre-commit-score ops/scripts/pre-push-pull
 
   test:
-    # The suite now COLLECTS on a clean runner (conftest skips the MCP-server
-    # tests, by name, when `mcp` is absent; requirements-dev.txt installs it).
-    # Some tests still read host state that a runner does not have (the live
-    # task DB, a deployed ~/.steadfaste-fleet). Until that ratchet is done this
-    # job reports without gating — the summary names every failure.
+    # NOT GATING, deliberately and visibly: some tests read host state a runner
+    # does not have (the live task DB, a deployed ~/.steadfaste-fleet), and this
+    # workflow has not yet been run on a clean runner. A red run therefore does
+    # not fail CI; instead the last step writes the pass/fail tally and every
+    # failing test id to the run's summary page, so a failure is never silent.
+    # Ratchet: once a run here is green, delete `continue-on-error`.
     name: pytest — Python 3.12
     runs-on: ubuntu-latest
     continue-on-error: true
@@ -54,4 +58,16 @@ jobs:
           git config --global user.email ci@example.com
           git config --global user.name ci
       - name: Run tests
-        run: python -m pytest tests/ core/governance/tests/ -q -rf --tb=short
+        id: pytest
+        run: |
+          set -o pipefail
+          python -m pytest tests/ core/governance/tests/ -q -rf --tb=short 2>&1 | tee pytest.log
+      - name: Failure summary (visible even though the job does not gate)
+        if: always()
+        run: |
+          {
+            echo "### pytest: ${{ steps.pytest.outcome }}"
+            echo '```'
+            grep -E '^(FAILED|ERROR) |[0-9]+ (passed|failed)' pytest.log || echo "no pytest output captured"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

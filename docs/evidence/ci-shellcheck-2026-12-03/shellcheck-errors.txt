@@ -1,0 +1,6 @@
+Running: bash -c git ls-files -z '*.sh' ':!:archive/**' | xargs -0 shellcheck -S error ops/scripts/pre-commit-score ops/scripts/pre-push-pull && echo 'shellcheck -S error: 0 findings over' $(git ls-files '*.sh' ':!:archive/**' | wc -l) 'tracked .sh files + 2 hooks'
+rc: 0
+when: 2026-12-03T04:26:41Z
+
+shellcheck -S error: 0 findings over 370 tracked .sh files + 2 hooks
+sha256: e020a67e08faeb0267ba70d60b70ecd421332c9f9488b67eefc5dacafd99a092
