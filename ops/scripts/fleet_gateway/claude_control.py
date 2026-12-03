@@ -231,11 +231,19 @@ def cmd_compact(args: list) -> int:
     except OSError as e:
         print(f"could not run claude: {e}", file=sys.stderr)
         return COULD_NOT_RUN
+    detail = (proc.stderr or proc.stdout or "").strip()
+    if proc.returncode != 0:
+        # Same rule as `turn`: a claude that failed or was killed did not RUN the
+        # compaction — that is COULD_NOT_RUN, never "the agent refused it".
+        how = (f"killed by signal {-proc.returncode}" if proc.returncode < 0
+               else f"exited {proc.returncode}")
+        print(f"claude {how}{': ' + detail if detail else ''}", file=sys.stderr)
+        return COULD_NOT_RUN
     after = compact_boundaries(path)
-    if proc.returncode != 0 or len(after) <= before:
-        detail = (proc.stderr or proc.stdout or "").strip()
-        print(f"compaction did not happen (exit {proc.returncode}, no new compact "
-              f"boundary){': ' + detail if detail else ''}", file=sys.stderr)
+    if len(after) <= before:
+        # It ran and wrote no new boundary: a genuine negative answer.
+        print(f"compaction did not happen (no new compact boundary)"
+              f"{': ' + detail if detail else ''}", file=sys.stderr)
         return REFUSED
     meta = after[-1]
     pre, post = meta.get("preTokens"), meta.get("postTokens")

@@ -450,6 +450,24 @@ def test_a_failed_claude_run_is_could_not_run_not_a_refusal(fake_claude, tmp_pat
     assert why in r.stderr
 
 
+@pytest.mark.parametrize("script,why", [
+    ("import sys; sys.exit(1)", "exited 1"),
+    ("import os, signal; os.kill(os.getpid(), signal.SIGTERM)", "killed by signal 15"),
+])
+def test_a_compact_whose_claude_failed_is_could_not_run(fake_claude, tmp_path, script, why):
+    """Second close finding: /compact must not report 'refused' for a run that never
+    happened; REFUSED stays for 'ran, but wrote no new boundary'."""
+    _run("turn", "--session-id", "fleet-claude-8", "--model", "opus", "hello")  # transcript exists
+    bad = tmp_path / "bad-claude"
+    bad.write_text(f"#!{sys.executable}\n{script}\n")
+    bad.chmod(0o755)
+    env = os.environ.copy()
+    env["CLAUDE_BIN"] = str(bad)
+    r = _run("compact", "--session-id", "fleet-claude-8", "--model", "opus", env=env)
+    assert r.returncode == CC.COULD_NOT_RUN
+    assert why in r.stderr
+
+
 def test_installer_refuses_an_unset_token(tmp_path):
     r = _installer_check(tmp_path, "claude", {
         "gateway-claude.yaml": _cfg("TELEGRAM_BOT_TOKEN_CLAUDE", "claude"),
