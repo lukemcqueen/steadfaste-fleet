@@ -583,7 +583,16 @@ if [[ -d "${HOME}/steadfaste-fleet" ]]; then
       DOGFOOD_UNREADABLE=1
     fi
   else
-    DOGFOOD_FAIL_REASON="enforcer path not found at ~/steadfaste-fleet HEAD"
+    # Distinguish 'path missing' from 'repo broken' so the diagnostic is not
+    # misleading when HEAD itself cannot be resolved (ADV-15387-1). The peel
+    # (^{commit}) is object-aware: a dangling ref resolves at the ref level,
+    # but a missing object fails the peel.
+    if ! _dogfood_git rev-parse --verify -q 'HEAD^{commit}' >/dev/null 2>&1; then
+      DOGFOOD_FAIL_REASON="HEAD unreadable at ~/steadfaste-fleet (broken or corrupt)"
+    else
+      DOGFOOD_FAIL_REASON="enforcer path not found at ~/steadfaste-fleet HEAD"
+    fi
+    DOGFOOD_UNREADABLE=1
   fi
   [[ -n "$DOGFOOD_HEAD" ]] || DOGFOOD_UNREADABLE=1
   # Unconditional cleanup (covers every path through the block), then disarm.

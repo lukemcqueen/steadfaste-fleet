@@ -98,6 +98,20 @@ if [ -z "$RESOLVED" ] || git -C "$FAKE2/steadfaste-fleet" cat-file -e "$RESOLVED
   echo "FAKE2 FIXTURE INVALID: resolved=$RESOLVED (blob unexpectedly present)"; exit 1
 fi
 
+# ── fake HOME #3: HEAD points at a commit object NOT in the store (broken
+#    repo — rev-parse HEAD fails, so the diagnostic must not blame the path) ──
+FAKE3="$SCRATCH/fake-home-3"
+mkdir -p "$FAKE3"
+git init -q -b main "$FAKE3/steadfaste-fleet"
+( cd "$FAKE3/steadfaste-fleet" \
+  && git config user.email t@t \
+  && git config user.name t \
+  && mkdir -p .git/refs/heads \
+  && printf '1111111111111111111111111111111111111111\n' > .git/refs/heads/main ) \
+  || { echo "FAKE3 SETUP FAILED"; exit 1; }
+git -C "$FAKE3/steadfaste-fleet" rev-parse --verify -q 'HEAD^{commit}' >/dev/null 2>&1 \
+  && { echo "FAKE3 FIXTURE INVALID: HEAD unexpectedly resolves"; exit 1; }
+
 # ── extract the LIVE code under test from the hook file ──
 eval "$(sed -n '/^_sha256() {/,/^}/p' "$HOOK")"      || { echo "extract _sha256 failed"; exit 1; }
 eval "$(sed -n '/^_dogfood_git() {/,/^}/p' "$HOOK")" || { echo "extract _dogfood_git failed"; exit 1; }
@@ -202,6 +216,20 @@ if grep -q '^UNREADABLE=1$' "$SCRATCH/b4.txt" && grep -q '^REASON=mktemp failed'
   ok "mktemp failure → UNREADABLE=1 + mktemp reason (no compare against an unstaged source)"
 else
   bad "B4 misbehaved:"; cat "$SCRATCH/b4.txt"
+fi
+
+echo "== Scenario B5: broken HEAD → UNREADABLE=1 + 'HEAD unreadable' reason =="
+( cd "$FAKE3/steadfaste-fleet" \
+  && export HOME="$FAKE3" \
+  && unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
+         GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_PREFIX \
+  && eval "$DOGFOOD_READ" \
+  && printf 'HEAD=%s\nUNREADABLE=%s\nREASON=%s\n' "$DOGFOOD_HEAD" "$DOGFOOD_UNREADABLE" "$DOGFOOD_FAIL_REASON" ) > "$SCRATCH/b5.txt" 2>&1
+if grep -q '^UNREADABLE=1$' "$SCRATCH/b5.txt" \
+   && grep -q '^REASON=HEAD unreadable' "$SCRATCH/b5.txt"; then
+  ok "broken HEAD → UNREADABLE=1 + 'HEAD unreadable' reason (not blamed on the path)"
+else
+  bad "B5 misbehaved:"; cat "$SCRATCH/b5.txt"
 fi
 
 echo "== Scenario B3: READABLE source falls through the REAL guard (rc=0) =="
