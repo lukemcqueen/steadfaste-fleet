@@ -273,7 +273,13 @@ def cmd_turn_stream(argv: list) -> int:
         print(f"could not run claude: {e}", file=sys.stderr)
         return COULD_NOT_RUN
     printed: list = []
-    for line in proc.stdout or []:
+    if proc.stdout is None:
+        # Cannot happen with stdout=PIPE, but a None here would silently swallow
+        # the whole stream and turn an empty reply into a clean one — fail loudly.
+        print("claude produced no stdout stream", file=sys.stderr)
+        proc.kill()
+        return COULD_NOT_RUN
+    for line in proc.stdout:
         line = line.strip()
         if not line:
             continue

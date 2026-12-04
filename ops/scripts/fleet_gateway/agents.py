@@ -199,7 +199,8 @@ class AgentSpec:
     # kind=command: also route child STDERR lines to the stream sink as progress
     # (a coding agent's tool activity), keeping stdout alone as the reply. The
     # adapter (claude_control) writes progress to its stderr; without this flag
-    # stderr stays DEVNULL exactly as before.
+    # stderr stays DEVNULL exactly as before (pinned by
+    # test_gateway_streaming.py::test_stderr_stays_silent_without_stream_stderr).
     stream_stderr: bool = False
     capabilities: list = field(default_factory=list)  # free-form, for operators/health
     model: str = ""
@@ -836,6 +837,8 @@ class CommandBackend:
                     except Exception as e:  # noqa: BLE001 — UX only, never the turn
                         log.debug("stream sink failed: %s", e)
                 else:
+                    # Progress lines are ALWAYS raw (never `_shape_output`): they are
+                    # display-only activity, not the reply (see `_shape_output`).
                     progress = line.strip()
                     if progress:
                         try:
@@ -844,7 +847,12 @@ class CommandBackend:
                             log.debug("stream sink failed: %s", e)
 
     def _shape_output(self, stdout: str) -> str:
-        """Turn the agent's stdout into the reply text (spec-declared, never guessed)."""
+        """Turn the agent's stdout into the reply text (spec-declared, never guessed).
+
+        Applies ONLY to stdout (the reply). STDERR progress lines are ALWAYS raw —
+        they are display-only activity, never shaped as a reply, and never enter
+        ``acc`` (pinned by test_gateway_streaming.py: stderr→sink tests).
+        """
         text = (stdout or "").strip()
         if self.spec.output == "last_line":
             lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
