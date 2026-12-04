@@ -683,3 +683,79 @@ def test_state_records_price_basis_cache_fallback(tmp_path, monkeypatch):
     assert rc == 2  # unchanged behavior for the offline path: alert only, no apply pending
     assert st["price_basis"]["openrouter:fakeprov/alpha"] == "top_level_fallback"
     assert st["prices"]["openrouter:fakeprov/alpha"] == {"in": 0.1, "out": 0.2}
+
+
+def _list_doc_with_unroutable(parked=True):
+    """A list whose `delta` has no endpoint on an allowed provider. `parked=True`
+    keeps it in `rejected` (policy-parked, NOT routed); `parked=False` puts it in a
+    live pool so the list genuinely routes a model this key cannot reach."""
+    doc = _list_doc(beta_first=True)
+    if parked:
+        doc["rejected"] = {"openrouter:fakeprov/delta": {"reason": "policy-parked"}}
+    else:
+        doc["tiers"]["medium"]["coding"] = [
+            "openrouter:fakeprov/delta",
+            "openrouter:fakeprov/beta",
+            "openrouter:fakeprov/alpha",
+        ]
+    return doc
+
+
+def _run_unroutable(tmp_path, monkeypatch, parked):
+    mod = load_scan()
+    list_path = tmp_path / "router-models.json"
+    list_path.write_text(json.dumps(_list_doc_with_unroutable(parked)), encoding="utf-8")
+    state_path = tmp_path / "state.json"
+    cat = {
+        "fakeprov": {
+            "models": {
+                "alpha": {"cost": {"input": 1e-7, "output": 2e-7}},
+                "beta": {"cost": {"input": 5e-8, "output": 1e-7}},
+                "gamma": {"cost": {"input": 4e-7, "output": 5e-7}},
+                "delta": {"cost": {"input": 1e-7, "output": 1e-7}},
+            },
+        }
+    }
+    monkeypatch.setattr(mod, "default_list", lambda: list_path)
+    monkeypatch.setattr(mod, "get_catalog", lambda: (cat, "live"))
+    # Each model keeps its own catalog pair (so nothing reads as a price move and
+    # no head trips the baseline rule); ONLY delta is unroutable, which is the
+    # condition under test.
+    pairs = {"fakeprov/alpha": {"input": 1e-7, "output": 2e-7},
+             "fakeprov/beta": {"input": 5e-8, "output": 1e-7},
+             "fakeprov/gamma": {"input": 4e-7, "output": 5e-7}}
+
+    def fake_endpoint_min(mid, allowed=None):
+        if mid == "fakeprov/delta":
+            return (None, "no_allowed_endpoint")
+        return (pairs[mid], "ok")
+
+    monkeypatch.setattr(mod, "endpoint_min_price", fake_endpoint_min)
+    monkeypatch.setattr(mod, "STATE_PATH", str(state_path))
+    rc = mod.main(["--json"])
+    return rc, json.loads(state_path.read_text(encoding="utf-8"))
+
+
+def test_parked_unroutable_model_is_recorded_not_a_violation(tmp_path, monkeypatch):
+    """SCOPE of the no-allowed-endpoint gate. A model parked in `rejected` (or
+    `candidates`) is not routed BY DESIGN, so "not routable on this key" is its
+    expected state and must NOT gate the run: the remedy the violation message
+    asks for ("remove it from pools") is already applied. Gating on it wedged
+    rc=3 on every run for a condition nobody could clear, which silently stopped
+    the daily apply for every model (2026-12-03/04: the eight models the provider
+    audit parked). It must still be RECORDED for the operator."""
+    rc, st = _run_unroutable(tmp_path, monkeypatch, parked=True)
+    assert rc != 3, "a policy-parked model must not fail the run closed"
+    assert st["violations"] == []
+    assert "openrouter:fakeprov/delta" in st["no_allowed_endpoint_models"]
+
+
+def test_routed_unroutable_model_still_fails_closed(tmp_path, monkeypatch):
+    """The gate must keep its teeth: a model the list actually ROUTES but which
+    has no endpoint on an allowed provider is unservable, so the run fails closed
+    (rc=3) and names it. Otherwise the daily apply would write a pool head that
+    404s on every turn."""
+    rc, st = _run_unroutable(tmp_path, monkeypatch, parked=False)
+    assert rc == 3
+    assert any("fakeprov/delta" in v and "no endpoint on an included provider" in v
+               for v in st["violations"])
