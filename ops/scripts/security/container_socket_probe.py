@@ -256,7 +256,10 @@ def classify(identity: dict, direct: dict, restricted: dict, escape: dict) -> di
     # Fail CLOSED. A context that could not be measured is "cannot determine",
     # never "clean", whenever it could matter, i.e. the agent user can reach a
     # socket by group membership or a socket is world-accessible. A socket whose
-    # state is `error` is likewise undetermined.
+    # state is `error` (or missing/unknown) is likewise undetermined, in the
+    # direct and escape contexts always, and in the restricted context only when
+    # exposed. The restricted unit is the control experiment, not an agent
+    # context; with no exposure its gaps cannot change the answer.
     exposed = bool(identity.get("listed_in_docker_group")) or any(
         int(s.get("mode", "0o0"), 8) & 0o006
         for c in (direct, escape) if c.get("ran", True)

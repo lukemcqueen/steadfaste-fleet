@@ -513,5 +513,37 @@ def test_read_only_assertion_is_not_blind(line):
     with pytest.raises(AssertionError):
         _assert_read_only(Fake())
 
+
+# ── conflicting lookups: any positive route wins ─────────────────────────────
+
+@pytest.mark.parametrize("pw_gid,gr_mem,expect_via", [
+    (DOCKER_GID, [], "primary group"),     # primary gid says member
+    (1000, ["agent"], "gr_mem"),           # gr_mem says member
+])
+def test_membership_holds_when_getgrouplist_omits_docker(pw_gid, gr_mem, expect_via):
+    # getgrouplist SUCCEEDS but leaves the docker gid out (e.g. a stale NSS cache).
+    member, via = _membership(PW("agent", pw_gid), gr_mem=gr_mem, grouplist=[1000])
+    assert member is True and expect_via in via and "getgrouplist" not in via
+
+
+# ── restricted-context gaps: blocking only when they could matter ────────────
+
+@pytest.mark.parametrize("state", ["error", "weird", None])
+def test_restricted_gap_without_exposure_does_not_block(state):
+    r = ctx()
+    r["sockets"]["docker"]["state"] = state
+    rep = probe.classify(ID_NOT_IN_GROUP, ctx(), r, ctx())
+    assert rep["exit_code"] == 0
+    assert rep["restricted_control_effective"] is None   # never claimed effective
+
+
+@pytest.mark.parametrize("state", ["error", "weird", None])
+def test_restricted_gap_with_exposure_is_indeterminate(state):
+    r = ctx()
+    r["sockets"]["docker"]["state"] = state
+    rep = probe.classify(ID, ctx(), r, ctx())
+    assert rep["exit_code"] == 2
+    assert any(x.startswith("restricted:docker state=") for x in rep["indeterminate"])
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))
