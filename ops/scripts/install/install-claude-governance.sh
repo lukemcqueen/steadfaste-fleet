@@ -190,6 +190,67 @@ with open(path, "w") as f:
 print("Approved MCP servers for unattended use:", ", ".join(names))
 PYEOF
 fi
+
+# ─────────────────────────────────────────────────────────────
+#  Repair step (2026-12-04, moses): a repo-root .mcp.json may hardcode ANOTHER
+#  host's absolute paths (titus's /Users/luke on Linux). Claude Code feeds
+#  command/args to posix_spawn and interpolates NOTHING, so those servers ENOENT
+#  at spawn — and because project scope shadows user scope for same-named
+#  servers, they silently replace the correct user-scope registrations we just
+#  wrote (the Claude bot lost begin_change/end_change exactly this way).
+#  If any .mcp.json server under the fleet checkout references a path whose
+#  home directory does not exist on THIS host, disable that project's file via
+#  disabledMcpjsonServers in ~/.claude.json so the good user-scope servers are
+#  used. Idempotent; a host whose file is correct gets no disable entries.
+#  MCP_REPO_ROOT overridable so tests can point at a temp checkout.
+REPO_ROOT="${MCP_REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
+REPO_MCP="$REPO_ROOT/.mcp.json"
+if [[ "$MODE" == "add" && -f "$REPO_MCP" ]]; then
+  "$PYTHON" - "$CLAUDE_JSON" "$REPO_MCP" "$REPO_ROOT" <<'PYEOF2'
+import json, os, sys
+claude_json, repo_mcp, repo_root = sys.argv[1:]
+
+def local_abs(tok: str) -> bool:
+    # Absolute path whose home component (e.g. /home, /Users) exists locally.
+    # Anything that is not an absolute path (python3, uvx, --role, bare names)
+    # is treated as local: it resolves via PATH or is not a path at all.
+    if not tok.startswith("/"):
+        return True
+    return os.path.isdir("/" + tok.split("/")[1])
+
+try:
+    doc = json.load(open(repo_mcp))
+except (OSError, ValueError):
+    sys.exit(0)
+foreign = []
+for name, cfg in (doc.get("mcpServers") or {}).items():
+    cfg = cfg or {}
+    toks = [cfg.get("command", "")] + list(cfg.get("args") or [])
+    if any(tok and not local_abs(tok) for tok in toks):
+        foreign.append(name)
+if not foreign:
+    print("mcp repair: repo .mcp.json paths all resolve on this host - nothing disabled")
+    sys.exit(0)
+
+data = {}
+if os.path.exists(claude_json):
+    with open(claude_json) as f:
+        data = json.load(f)
+if not isinstance(data, dict):
+    data = {}
+projects = data.setdefault("projects", {})
+entry = projects.setdefault(repo_root, {})
+disabled = set(entry.get("disabledMcpjsonServers") or [])
+disabled.update(foreign)
+entry["disabledMcpjsonServers"] = sorted(disabled)
+entry["enabledMcpjsonServers"] = entry.get("enabledMcpjsonServers") or []
+with open(claude_json, "w") as f:
+    json.dump(data, f, indent=2)
+print("mcp repair: disabled foreign-path .mcp.json servers for " + repo_root + ": "
+      + ", ".join(sorted(foreign)))
+PYEOF2
+fi
+
 # Skill-load hook (2026-12-03): Claude Code has no skill_view, so the reflexion
 # gate saw no skill load until the harness recorded its SKILL.md reads. Merge
 # the PostToolUse/Read hook into ~/.claude/settings.json (idempotent, other
