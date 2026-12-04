@@ -8,7 +8,7 @@ Declared harnesses: **10**
 
 | Harness | Layer | Status | Surface |
 |---|---|---|---|
-| `claude-code` | `mcp` | shipped | `~/.claude.json (user scope) — no tracked repo .mcp.json (2026-12-04)` |
+| `claude-code` | `mcp` | shipped | `.mcp.json (host-agnostic bash -c wrappers) + ~/.claude.json user scope` |
 | `codex` | `mcp` | shipped | `codex mcp add / codex mcp list --json (user scope, ~/.codex/config.toml; honours $CODEX_HOME)` |
 | `hermes` | `mcp` | shipped | `hermes mcp add` |
 | `pi` | `mcp` | shipped | `MCP (fleet-context) + pi.on("tool_call" write gate | "turn_end" | "before_agent_start" | "session_before_compact")` |
