@@ -810,5 +810,27 @@ def test_full_run_probe_bounded_on_silent_docker_daemon(daemon, monkeypatch):
     assert rep["restricted_control_effective"] is True
     assert rep["exit_code"] == 1 and rep["daemon_rootful"] is None
 
+
+# ── precedence: a proven violation wins over an incomplete report ────────────
+
+@pytest.mark.parametrize("gap", ["containerd-missing", "containerd-error",
+                                 "containerd-unknown", "containerd-non-dict"])
+@pytest.mark.parametrize("where", ["direct", "escape"])
+def test_incomplete_report_with_reachable_socket_still_exits_1(gap, where):
+    c = ctx(docker="reachable", nnp="0" if where == "escape" else "1")
+    if gap == "containerd-missing":
+        del c["sockets"]["containerd"]
+    elif gap == "containerd-error":
+        c["sockets"]["containerd"]["state"] = "error"
+    elif gap == "containerd-unknown":
+        c["sockets"]["containerd"]["state"] = "weird"
+    else:
+        c["sockets"]["containerd"] = "garbage"
+    direct, escape = (c, ctx()) if where == "direct" else (ctx(), c)
+    rep = probe.classify(ID, direct, ctx(), escape)
+    assert f"{where}:docker" in rep["violations"]
+    assert rep["exit_code"] == 1                       # violation wins over 2
+    assert any(x.startswith(f"{where}:containerd") for x in rep["indeterminate"])
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))
