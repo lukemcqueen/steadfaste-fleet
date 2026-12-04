@@ -222,7 +222,7 @@ def _gateway_with(backends, model_menu):
 def test_gateway_warns_when_no_backend_can_take_a_model(capsys):
     """A shim backend (no model_args) makes the menu a silent no-op — say so at startup."""
     shim = types.SimpleNamespace(spec=types.SimpleNamespace(model_args=[]))
-    _gateway_with({"titusclaude": shim}, ["a/b", "c/d"])
+    _gateway_with({"claude-agent": shim}, ["a/b", "c/d"])
     err = capsys.readouterr().err
     assert "model_args" in err, f"expected a startup warning, got: {err!r}"
     assert "no-op" in err
@@ -237,5 +237,5 @@ def test_gateway_is_silent_when_a_backend_takes_a_model(capsys):
 def test_gateway_is_silent_without_a_menu(capsys):
     """No models: configured means the text form — nothing to warn about."""
     shim = types.SimpleNamespace(spec=types.SimpleNamespace(model_args=[]))
-    _gateway_with({"titusclaude": shim}, [])
+    _gateway_with({"claude-agent": shim}, [])
     assert capsys.readouterr().err == ""

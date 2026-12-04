@@ -33,6 +33,8 @@
 set -euo pipefail
 
 # Capability detection (see header): which job runner does this host have?
+# macOS runner — launchd jobs (darwin). systemd user units are the Linux
+# equivalent (see header). Capability detection below, not uname guessing.
 if command -v launchctl >/dev/null 2>&1; then
   RUNNER=launchd
 elif command -v systemctl >/dev/null 2>&1; then

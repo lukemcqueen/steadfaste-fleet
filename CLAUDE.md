@@ -10,12 +10,13 @@
 
 ## Identity
 
-You (titusclaude) operate under the **same governance rules as every Hermes
-agent in this fleet**. Nothing below is optional. These rules are enforced at
+You (the Claude Code agent on this host) operate under the **same governance
+rules as every Hermes agent in this fleet**. Nothing below is optional. These
+rules are enforced at
 the repo boundary (git hooks) and the MCP boundary (servers) — the same
 mechanisms that govern Hermes agents. Bypassing them is a security incident.
 
-## Mandatory rules (Claude-agent specific)
+## Mandatory rules (Claude Code specific)
 
 1. **Loop governance for every change.** Every code/config change REQUIRES:
    `begin_change` → work → `cycle_query` → `feedback_accept`/`feedback_override`
@@ -31,7 +32,8 @@ mechanisms that govern Hermes agents. Bypassing them is a security incident.
 
 4. **Git hooks are the guard.** Commit only through the enforced hooks
    (PII guard, adversarial gate, identity check, fence balance). Do NOT
-   bypass them. Your commits are attributed to `titusclaude`.
+   bypass them. Your commits are attributed to this host's agent name —
+   `AGENT_NAME` in `~/.steadfaste-fleet/agent.env`.
 
 5. **Data tier is capped.** `data_tier: projects` is your maximum. The
    `full` tier (brain personal data — people/, notes/) is orchestrator-only

@@ -18,8 +18,10 @@
 #    bash install-claude-governance.sh --remove   # remove our servers only
 #
 #  Supports macOS + Linux. Writes ~/.claude.json, preserving every
-#  existing key (it backs up the file first). Set AGENT_NAME to
-#  attribute cycles to the right agent (default: titusclaude).
+#  existing key (it backs up the file first). AGENT_NAME attributes cycles
+#  to the host's agent: it is READ from the canonical
+#  ~/.steadfaste-fleet/agent.env, with a generic `claude` fallback — never a
+#  hardcoded name from another host (2026-12-04).
 # ─────────────────────────────────────────────────────────────
 set -euo pipefail
 
@@ -31,7 +33,13 @@ LOOP_GOV="${HOME}/.steadfaste-fleet/tools/loop-governance/loop-gov-mcp.py"
 TASK_MCP="${HOME}/.steadfaste-fleet/scripts/task-mcp.py"
 EXECUTOR_MCP="${HOME}/.steadfaste-fleet/scripts/executor-mcp.py"
 BUS_MCP="${HOME}/.steadfaste-fleet/scripts/fleet-bus-mcp.py"
-AGENT_NAME="${AGENT_NAME:-titusclaude}"
+# Host identity comes from the canonical agent.env — never a hardcoded agent
+# name from another host (2026-12-04). Generic fallback when the file is absent.
+DEPLOY_DIR="${FLEET_DEPLOY_HOME:-$HOME/.steadfaste-fleet}"
+if [[ -z "${AGENT_NAME:-}" && -f "$DEPLOY_DIR/agent.env" ]]; then
+  AGENT_NAME="$(sed -n 's/^AGENT_NAME=//p' "$DEPLOY_DIR/agent.env" | head -1)"
+fi
+AGENT_NAME="${AGENT_NAME:-claude}"
 # Python that has the `mcp` package: prefer the cortex venv, fall back to PATH.
 PY_CMD="${HOME}/.steadfaste-fleet/venv/bin/python3"
 [[ -x "$PY_CMD" ]] || PY_CMD="${PYTHON}"
@@ -143,12 +151,50 @@ with open(claude_json, "w") as f:
     f.write("\n")
 print(f"Wrote {claude_json}")
 PYEOF
+CLAUDE_SETTINGS="${HOME}/.claude/settings.json"
+# Headless approvals (2026-12-04): the committed project-scope .mcp.json is NOT
+# approved automatically — without these two settings every governance tool sits
+# at "Pending approval" and an unattended Claude Code run (gateway, cron, -p)
+# cannot call begin_change/end_change at all. Merge, never overwrite: other keys
+# and other servers are preserved.
+if [[ "$MODE" == "add" ]]; then
+  [[ -f "$CLAUDE_SETTINGS" ]] && cp -p "$CLAUDE_SETTINGS" "${CLAUDE_SETTINGS}.bak.mcp-approvals"
+  "$PY_CMD" - "$CLAUDE_SETTINGS" loop-governance review tasks executor agent-bus <<'PYEOF'
+import json, os, sys
+path, names = sys.argv[1], sys.argv[2:]
+data = {}
+if os.path.exists(path):
+    try:
+        with open(path) as f:
+            data = json.load(f)
+    except (json.JSONDecodeError, OSError):
+        data = {}
+if not isinstance(data, dict):
+    data = {}
+enabled = data.setdefault("enabledMcpjsonServers", [])
+for n in names:
+    if n not in enabled:
+        enabled.append(n)
+perms = data.setdefault("permissions", {})
+if not isinstance(perms, dict):
+    perms = data["permissions"] = {}
+allow = perms.setdefault("allow", [])
+for n in names:
+    rule = "mcp__" + n
+    if rule not in allow:
+        allow.append(rule)
+os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+with open(path, "w") as f:
+    json.dump(data, f, indent=2)
+    f.write("\n")
+print("Approved MCP servers for unattended use:", ", ".join(names))
+PYEOF
+fi
 # Skill-load hook (2026-12-03): Claude Code has no skill_view, so the reflexion
 # gate saw no skill load until the harness recorded its SKILL.md reads. Merge
 # the PostToolUse/Read hook into ~/.claude/settings.json (idempotent, other
 # hooks kept). Removal is a manual settings edit: --remove leaves it alone.
 SKILL_HOOK="${HOME}/.steadfaste-fleet/harnesses/claude-code/skill-load-hook.py"
-CLAUDE_SETTINGS="${HOME}/.claude/settings.json"
 if [[ "$MODE" == "add" && -f "$SKILL_HOOK" ]]; then
   [[ -f "$CLAUDE_SETTINGS" ]] && cp -p "$CLAUDE_SETTINGS" "${CLAUDE_SETTINGS}.bak.governance"
   "$PY_CMD" "$SKILL_HOOK" --install "$CLAUDE_SETTINGS" "$PY_CMD $SKILL_HOOK"

@@ -1044,7 +1044,7 @@ def check_dev_repo_agents(res: "Results") -> None:
 def check_dev_repo_claude(res: "Results") -> None:
   """1c. Dev repos: CLAUDE.md present when a Claude agent is configured.
 
-  Luke 2026-08-24: titusclaude (Claude Code agent) runs under the SAME
+  Luke 2026-08-24: the Claude Code agent runs under the SAME
   governance as Hermes agents. CLAUDE.md is Claude Code's instruction file
   (the equivalent of AGENTS.md) — it carries the governance contract. Claude
   usually works on NON-steadfaste-fleet repos, so this check scans dev repos
@@ -1118,7 +1118,7 @@ def check_dev_repo_claude(res: "Results") -> None:
         + ", ".join(missing[:6]),
         "REQUIRED: copy ~/steadfaste-fleet/CLAUDE.md to each repo and adapt the "
         "project-specific parts. CLAUDE.md is Claude Code's governance "
-        "contract — without it titusclaude is ungoverned in that repo.")
+        "contract — without it the Claude agent is ungoverned in that repo.")
   elif drifted:
     res.add("CLAUDE.md (dev repos)", "WARN",
         f"{len(drifted)} dev repo(s) have a stale CLAUDE.md missing the fleet's "
@@ -3062,10 +3062,12 @@ CANONICAL_USER_UNITS = {
     "com.ollama.serve.service",       # kustos
     "hermes-agent-worker.service",    # joseph
     "cortex-dashboard.service",       # joseph
-    "gbrain-autopilot.service",       # joseph
-    "com.gbrain.sync-watch.service",  # joseph
     "homebrew.postgresql@14.service", # joseph
     "com.hermes.cortex-update.timer", # joseph
+    # Pre-mycortex units are NOT exempt: the brain was renamed to mycortex
+    # (2026-08-21 sweep; the autopilot is superseded by the
+    # agent-mycortex-sync cron — see docs/cron-schedules.md). Any legacy-named
+    # unit still present is a stale leftover and must be flagged, not exempted.
   },
 }
 

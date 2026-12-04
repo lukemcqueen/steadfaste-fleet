@@ -6,7 +6,7 @@
 # at ${HOME}/steadfaste-fleet and contain plugins/governance-enforcer/__init__.py
 # at HEAD. Run from anywhere: bash tests/test_pre_commit_score_dogfood.sh
 #
-# Bug (Titus Claude report): in a linked worktree of another repo, git exports an
+# Bug (Claude Code agent report): in a linked worktree of another repo, git exports an
 # ABSOLUTE GIT_DIR/GIT_INDEX_FILE. The old read did `cd ~/steadfaste-fleet && git
 # show HEAD:plugins/governance-enforcer/__init__.py` — under that env, `git`
 # reads the repo being committed instead, the lookup fails, and the empty pipe
@@ -176,7 +176,7 @@ OLD=$(cd "$FLEET" && git show HEAD:plugins/governance-enforcer/__init__.py 2>/de
 EMPTY=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 # Scenario A documents the empty-pipe MECHANISM and its hash, not the full
 # hard-block chain (compare → mismatch → exit 1). The false block was first
-# observed by Titus Claude's dogfood pass on pre-commit-score (2026-12-02) and
+# observed by the Claude Code agent's dogfood pass on pre-commit-score (2026-12-02) and
 # reproduced with the committed linked-worktree fixture; the mechanism here is
 # the sha256-of-nothing on an empty pipe. The hash e3b0c442… IS the sha256 of
 # the empty string, which is what makes an empty pipe a nonempty digest — that
