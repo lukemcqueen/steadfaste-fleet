@@ -147,7 +147,7 @@ def probe_socket(path: str, http_ping: bool = False, _socket=None) -> dict:
     deadline = time.monotonic() + HTTP_TIMEOUT
     try:
         s = (_socket or socket.socket)(socket.AF_UNIX, socket.SOCK_STREAM)
-        s.settimeout(HTTP_TIMEOUT)
+        s.settimeout(max(deadline - time.monotonic(), 0.001))  # shared deadline
         try:
             s.connect(path)
         finally:

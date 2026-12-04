@@ -664,8 +664,10 @@ def test_silent_daemon_end_to_end_completes_and_reports_violation(daemon, monkey
 
 
 def test_connect_check_uses_the_same_configurable_timeout(sockdir, monkeypatch):
-    """The reachability connect() must honour HTTP_TIMEOUT too (one bound for all
-    socket I/O), not a separate hard-coded value."""
+    """The reachability connect() is bounded by the configurable HTTP_TIMEOUT
+    budget (the remaining time of the one shared deadline), never a separate
+    hard-coded value. The timed proof that the whole call stays within one
+    budget is test_reachability_and_http_share_one_deadline."""
     seen = []
     real = socket.socket
 
@@ -680,7 +682,7 @@ def test_connect_check_uses_the_same_configurable_timeout(sockdir, monkeypatch):
         assert probe.probe_socket(str(sockdir / "d.sock"))["state"] == "reachable"
     finally:
         s.close()
-    assert seen and all(v == 0.25 for v in seen), seen
+    assert seen and all(0.2 < v <= 0.25 for v in seen), seen
 
 
 # ── evidence generator: live outcome from structured report; refuses on failure ─
@@ -1062,6 +1064,10 @@ def test_reachability_and_http_share_one_deadline(sockdir, monkeypatch):
     assert r["daemon_rootless"] is None
     assert elapsed < budget + 0.15, f"probe_socket took {elapsed:.2f}s on a {budget}s budget"
     # Every HTTP socket was only ever given the time left after the slow connect.
+    # The reachability connect() itself was given the shared deadline's
+    # remaining time (never a fresh, separate HTTP_TIMEOUT reset).
+    first = cls.made[0].timeouts
+    assert first and all(0 < t <= budget for t in first), first
     later = [t for s in cls.made[1:] for t in s.timeouts]
     assert later and all(0 < t <= budget - cls.first_delay + 0.02 for t in later), later
 
