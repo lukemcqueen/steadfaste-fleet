@@ -1,0 +1,11 @@
+Running: /tmp/claude-stream-verify.sh
+rc: 0
+when: 2026-12-04T03:59:21Z
+
+rc=0
+=== STDERR (progress, in order) ===
+🔧 Bash: ls /etc | head -3
+🔧 Bash: cat /etc/hostname
+=== STDOUT (answer) ===
+The hostname is still `moses`.
+sha256: c6ab679e51a4e5413e6f5d7732c4b7c56f36f9cf54a3bb0271ecbf0d70ae082a
