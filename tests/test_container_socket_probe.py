@@ -636,5 +636,28 @@ def test_http_oserror_after_connect_is_still_reachable(sockdir, monkeypatch, exc
     finally:
         s.close()
 
+
+def test_silent_daemon_end_to_end_completes_and_reports_violation(daemon, monkeypatch):
+    """A daemon that accepts but never answers must not hang the probe or abort
+    it: the full inner report completes in bounded time, and the verdict is
+    exit 1 (reachable means access exists), with daemon facts unknown."""
+    import time
+    monkeypatch.setattr(probe, "HTTP_TIMEOUT", 0.3)
+    d = daemon({})
+    d.responses = _Silent()
+    monkeypatch.setattr(probe, "DOCKER_SOCK", d.path)
+    monkeypatch.setattr(probe, "CONTAINERD_SOCK", d.path + ".absent")
+    t0 = time.monotonic()
+    inner = probe.inner_report()
+    elapsed = time.monotonic() - t0
+    assert elapsed < 5, f"probe stalled {elapsed:.1f}s on a silent daemon"
+    assert inner["sockets"]["docker"]["state"] == "reachable"
+    assert inner["sockets"]["containerd"]["state"] == "absent"
+    rep = probe.classify(ID_NOT_IN_GROUP, inner, ctx(), ctx())
+    assert rep["exit_code"] == 1 and rep["violations"] == ["direct:docker"]
+    assert rep["daemon_rootful"] is None
+    assert set(rep) >= {"identity", "contexts", "violations", "indeterminate",
+                        "exit_code", "daemon_rootful"}
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))
