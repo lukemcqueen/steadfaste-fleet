@@ -1430,5 +1430,46 @@ def test_real_reachable_vs_error_contract_and_exit_codes(sockdir, monkeypatch, c
         assert rep["exit_code"] == 2 and rep["violations"] == [], rep
         assert rep["indeterminate"] == [f"direct:docker state='error' ({r['error']})"], rep
 
+
+def test_real_first_connect_ok_then_http_connect_refused_stays_reachable(sockdir):
+    """r29: the reachability connect() SUCCEEDS on a real listener, which is
+    then closed, so the HTTP exchange's OWN connect() is really refused by the
+    kernel (ECONNREFUSED). Per the documented contract, reachability is decided
+    by the first connect alone: the state stays 'reachable', the HTTP failure
+    is recorded, daemon facts stay unknown, and classify() reports a violation
+    (exit 1)."""
+    path = sockdir / "once.sock"
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(str(path))
+    srv.listen(1)
+    connects = []
+
+    class CloseListenerAfterFirstConnect(socket.socket):
+        """The REAL socket; after the first successful connect() it closes the
+        listener, so every later connect() hits a real, unlistened socket."""
+        def connect(self, addr):
+            try:
+                r = super().connect(addr)
+                connects.append("ok")
+                return r
+            except OSError as e:
+                connects.append(errno.errorcode.get(e.errno, str(e.errno)))
+                raise
+            finally:
+                if len(connects) == 1:
+                    srv.close()
+    try:
+        r = probe.probe_socket(str(path), http_ping=True,
+                               _socket=CloseListenerAfterFirstConnect)
+    finally:
+        srv.close()
+    assert connects == ["ok", "ECONNREFUSED"], connects
+    assert r["state"] == "reachable", r
+    assert r["http_error"] == "ConnectionRefusedError", r
+    assert r["daemon_rootless"] is None and "ping_status" not in r, r
+    rep = probe.classify(ID_NOT_IN_GROUP, {"no_new_privs": "1", "sockets": {
+        "docker": r, "containerd": {"state": "absent"}}}, ctx(), ctx(nnp="0"))
+    assert rep["exit_code"] == 1 and rep["violations"] == ["direct:docker"], rep
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))

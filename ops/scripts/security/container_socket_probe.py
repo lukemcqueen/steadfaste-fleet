@@ -139,6 +139,14 @@ def probe_socket(path: str, http_ping: bool = False, _socket=None) -> dict:
     is proven on real sockets versus with a socket double, see
     _http_over_unix.
 
+    Connections: the reachability check is ONE connect() on its own socket,
+    which is closed at once. Each HTTP exchange (/_ping, then /info) opens its
+    OWN new connection (HTTP/1.0, one request each). This is intentional:
+    reachability is decided by the first connect ALONE. A later failure,
+    including the HTTP exchange's own connect() being refused, only adds
+    http_error and never changes the state
+    (test_real_first_connect_ok_then_http_connect_refused_stays_reachable).
+
     State contract (pinned by
     test_real_reachable_vs_error_contract_and_exit_codes):
     - connect() SUCCEEDED -> "reachable", whatever the HTTP exchange then does
