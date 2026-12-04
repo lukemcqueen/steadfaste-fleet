@@ -159,10 +159,18 @@ rule and leads to guessing. Decide per key:
   diagnosing: `grep -e '^FLEET_BUS_URL=' -e '^FLEET_BUS_FALLBACK_URL=' .env`. Note
   that `grep -E` with an alternation, or any pattern containing `|`, is classified
   write-capable by the shell gate (metacharacters inside quotes still count) — use
-  repeated `-e` flags so the read stays lock-free.
+  repeated `-e` flags so the read stays lock-free. The same gate refuses `sleep` and
+  multi-line `for` loops outright (write-class, refused without a governance lock), so
+  a presence survey over several files is one read primitive per file — a single
+  `grep -q` per path, or read_file/search_files — never a shell loop.
 - **Token / password / credential keys** — print presence only: `search_files` with
   `output_mode='count'` over the file, or `grep -c KEY .env` in the shell, or a
   length, or compare against an expected hash with a tool. Never the value.
+- **Verify a bot token's PRESENCE and SHAPE without printing it: one anchored `grep -q`.** A
+  Telegram-style bot token is `<digits>:<alnum>_` — `grep -qE '^[0-9]{6,}:[A-Za-z0-9_-]{20,}$' <file>`
+  then `&& echo "bot-token shape OK" || echo "not bot-token shape"` prints only the verdict; the
+  value never reaches the transcript. A shape mismatch tells you the file holds something else (a URL,
+  a bare key) without revealing what — report the verdict, never the content.
 - **A `.env.bak-*` sibling holds the same secrets as the live file**, so the same
   classification applies to it — it is a recovery source, not a public file.
 - The rule is therefore not "never read the file" but **"know which of its lines
