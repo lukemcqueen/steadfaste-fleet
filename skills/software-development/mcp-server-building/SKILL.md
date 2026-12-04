@@ -400,7 +400,9 @@ A registration proves only that a CONFIG ENTRY EXISTS; a stale interpreter path,
 dependency or a wrong argument list all read exactly like a working entry until something
 calls it. Drive the transport yourself — recipe, the `env`-inheritance rule, the
 `ExceptionGroup` unwrap, and the `isError`/`is_error` trap:
-**`references/verifying-registered-transports.md`**.
+**`references/verifying-registered-transports.md`**. Wiring MCP servers into Claude Code as a
+CLIENT (portable `.mcp.json` via `$HOME`-at-spawn, host-derived identity, headless-approval
+settings merge): **`references/claude-code-mcp-wiring.md`**.
 
 The two rules worth carrying inline, because they are what a probe gets wrong:
 

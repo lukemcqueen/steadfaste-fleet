@@ -172,6 +172,17 @@ missing from `mcp.json` on a non-orchestrator host is usually a DEPLOY-SCOPE bug
 (a server registered `register_orch` ships only to orchestrators), not a broken
 installer: `install-pi-mcp.sh` warns and registers the rest, so 3-of-4 looks normal.
 
+**A merge-preserving installer never prunes — a RENAMED server leaves a stale key that
+trips the doctor's `MCP server paths` check.** `install-pi-mcp.sh` loads the existing
+`~/.pi/agent/mcp.json` (`json.load(open(...))`), adds its keys, and writes back — it has
+no delete path, so when a server is renamed (e.g. `cortex-context` → `fleet-context`) the
+old entry survives every deploy pointing at a script that no longer exists. The doctor
+reports it as a FAIL (`<path> does not exist on this host`) while the installer looks
+clean because both installer copies carry zero references to the old name. Fix the HOST
+file directly (remove the stale key, keep the current server) and treat "installer merges,
+never prunes" as a latent rename hazard: prune entries whose script path no longer exists
+in the same change that renames a server.
+
 ### The SKILLS half — the adapter must be RUN, not merely deployed
 
 Pi advertises each skill's NAME + DESCRIPTION at startup and loads the body on demand.
