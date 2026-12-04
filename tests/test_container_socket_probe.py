@@ -832,5 +832,31 @@ def test_incomplete_report_with_reachable_socket_still_exits_1(gap, where):
     assert rep["exit_code"] == 1                       # violation wins over 2
     assert any(x.startswith(f"{where}:containerd") for x in rep["indeterminate"])
 
+
+@pytest.mark.parametrize("override", [
+    {"indeterminate": ["escape:containerd state='error' (EIO)"]},
+    {"indeterminate": ["direct:no socket report"], "exit_code": 1},
+    {"exit_code": 2},
+    {"exit_code": 0},
+    {"exit_code": None},
+], ids=["indeterminate", "indeterminate-exit1", "exit2", "exit0", "exit-missing"])
+def test_main_rejects_passed_live_test_on_incomplete_probe_report(tmp_path, monkeypatch,
+                                                                  override):
+    """Through main(): claims look true and the live test PASSED, but the probe
+    report is incomplete. Nothing may be written (exit 5)."""
+    out = tmp_path / "evidence.md"
+    out.write_text("PREVIOUS RECORD")
+    rep = _FakeProbe.run_probe()
+    rep.update(override)
+
+    class P:
+        @staticmethod
+        def run_probe():
+            return rep
+    monkeypatch.setattr(capture, "_load_probe", lambda: P)
+    monkeypatch.setattr(capture, "_run_live_test", lambda: ("cmd", "PASSED", "console"))
+    assert capture.main([str(out)]) == 5
+    assert out.read_text() == "PREVIOUS RECORD"
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))

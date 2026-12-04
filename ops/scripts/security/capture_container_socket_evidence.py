@@ -74,6 +74,12 @@ def claims_demonstrated(rep: dict) -> tuple:
         why.append(f"escape_drops_no_new_privs={rep.get('escape_drops_no_new_privs')!r}")
     if rep.get("user_manager_reachable") is not True:
         why.append("user manager not reachable")
+    # The record claims a COMPLETE measurement showing a violation: anything the
+    # probe could not determine, or any exit code other than 1, voids it.
+    if rep.get("indeterminate"):
+        why.append(f"indeterminate contexts: {rep.get('indeterminate')!r}")
+    if rep.get("exit_code") != 1:
+        why.append(f"probe exit_code={rep.get('exit_code')!r}, expected 1")
     return (not why), why
 
 
