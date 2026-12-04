@@ -5,12 +5,29 @@
 > home directory, user name and host name (`<HOME>`, `<agent-user>`, `<host>`)
 > before writing. Re-run the generator to reproduce. Never hand-edit this file.
 
-- Captured: 2026-12-04T11:09:15Z
+- Captured: 2026-12-04T11:13:02Z
 - Probe: `ops/scripts/security/container_socket_probe.py` (tests:
   `tests/test_container_socket_probe.py`; live re-run with `FLEET_SECURITY_LIVE=1`)
 - Run from: a systemd unit (INVOCATION_ID set)
 - Platform: Linux 7.0.0-43-generic · systemd 255 (255.4-1ubuntu8.19)
 - Plan this evidences: `docs/plans/container-socket-isolation.md`
+
+## Provenance
+
+- Governance cycle: 15428
+- Source commit (the code that produced this record): `84bd0074c6cc0e274c11d1e23a42aa65a7bffeb7`
+  (the generator refuses to run from uncommitted source)
+- Source files at that commit (sha256); re-verify with
+  `git show 84bd0074c6cc0e274c11d1e23a42aa65a7bffeb7:<path> | sha256sum`:
+
+| File | sha256 |
+|---|---|
+| `ops/scripts/security/container_socket_probe.py` | `3245c4bb4f526bdcd4b79732af381b48bce40735cb3aa5e6f9112219542539dd` |
+| `ops/scripts/security/capture_container_socket_evidence.py` | `158901f17a0b98e906755e2984e515afb9d7f3566d4d50b44457c98453e72dd5` |
+| `tests/test_container_socket_probe.py` | `592232d0cf32f9e9149badde5737b14e59987bcad9c4bf54ef214f12078f08cd` |
+
+The commit that adds this record to the repository is its publication point:
+`git log --format='%H %cI' -- <this file>`.
 
 ## Summary
 
@@ -62,10 +79,10 @@ collecting ... collected 1 item
 tests/test_container_socket_probe.py::test_live_claims_reproduce PASSED  [100%]
 
 ==================================== PASSES ====================================
----------------- generated xml file: /tmp/tmpspidsuob/live.xml -----------------
+---------------- generated xml file: /tmp/tmp3472nfuh/live.xml -----------------
 =========================== short test summary info ============================
 PASSED tests/test_container_socket_probe.py::test_live_claims_reproduce
-============================== 1 passed in 0.41s ===============================
+============================== 1 passed in 0.42s ===============================
 ```
 
 ## Full probe report (JSON)
