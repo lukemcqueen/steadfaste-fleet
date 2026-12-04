@@ -107,37 +107,44 @@ def probe_socket(path: str, http_ping: bool = False) -> dict:
         out["state"] = "denied" if e.errno in (errno.EACCES, errno.EPERM) else "error"
         out["error"] = f"{errno.errorcode.get(e.errno, e.errno)}"
         return out
+    # Reachability is decided by connect() alone. A process that can connect
+    # can talk to the daemon, whatever the HTTP exchange returns, so a non-200
+    # or malformed reply never downgrades `reachable` (fail closed). The HTTP
+    # exchange only adds daemon facts.
     try:
-        if http_ping:
-            status, body = _http_over_unix(path, "/_ping")
-            out["ping_status"] = status
-            out["state"] = "reachable" if status == 200 else "error"
-            if status == 200:
-                st2, info = _http_over_unix(path, "/info")
-                if st2 == 200:
-                    try:
-                        d = json.loads(info)
-                        opts = d.get("SecurityOptions") or []
-                        out["daemon_root_dir"] = d.get("DockerRootDir")
-                        out["daemon_rootless"] = any("rootless" in o for o in opts)
-                        out["daemon_version"] = d.get("ServerVersion")
-                    except ValueError:
-                        pass
-        else:
-            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            s.settimeout(3.0)
-            try:
-                s.connect(path)
-            finally:
-                s.close()
-            out["state"] = "reachable"
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(3.0)
+        try:
+            s.connect(path)
+        finally:
+            s.close()
+        out["state"] = "reachable"
     except PermissionError:
         out["state"] = "denied"
+        return out
     except FileNotFoundError:
         out["state"] = "absent"
+        return out
     except OSError as e:
         out["state"] = "denied" if e.errno in (errno.EACCES, errno.EPERM) else "error"
         out["error"] = f"{errno.errorcode.get(e.errno, e.errno)}"
+        return out
+    if http_ping:
+        out["daemon_rootless"] = None   # unknown until /info says otherwise
+        try:
+            status, _ = _http_over_unix(path, "/_ping")
+            out["ping_status"] = status
+            if status == 200:
+                st2, info = _http_over_unix(path, "/info")
+                out["info_status"] = st2
+                if st2 == 200:
+                    d = json.loads(info)
+                    opts = d.get("SecurityOptions") or []
+                    out["daemon_root_dir"] = d.get("DockerRootDir")
+                    out["daemon_rootless"] = any("rootless" in str(o) for o in opts)
+                    out["daemon_version"] = d.get("ServerVersion")
+        except (OSError, ValueError, AttributeError) as e:
+            out["http_error"] = e.__class__.__name__
     return out
 
 
@@ -297,15 +304,24 @@ def docker_group_membership(uid: int, *, getpwuid=pwd.getpwuid,
     user namespace an unmapped gid shows as 65534, so getgroups() alone is not
     trusted. A lookup that fails while the group exists counts as a member
     (fail closed)."""
+    # Contract: KeyError from getgrnam means "no such group" -> not a member.
+    # ANY other failure, from ANY lookup, means membership cannot be ruled out,
+    # so the answer is "member" (fail closed) with the failing step recorded.
+    def closed(step, e):
+        return True, via + [f"{step} failed ({e.__class__.__name__}): "
+                            "treated as member (fail closed)"]
+
+    via: list = []
     try:
         g = getgrnam(CONTAINER_GROUPS[0])
     except KeyError:
         return False, ["no docker group on this host"]
-    via = []
+    except Exception as e:  # noqa: BLE001 (deliberately broad: fail closed)
+        return closed("getgrnam", e)
     try:
         pw = getpwuid(uid)
-    except KeyError:
-        return True, ["user record not resolvable: treated as member (fail closed)"]
+    except Exception as e:  # noqa: BLE001
+        return closed("getpwuid", e)
     if pw.pw_gid == g.gr_gid:
         via.append("primary group")
     if pw.pw_name in (g.gr_mem or []):
@@ -313,10 +329,13 @@ def docker_group_membership(uid: int, *, getpwuid=pwd.getpwuid,
     try:
         if g.gr_gid in getgrouplist(pw.pw_name, pw.pw_gid):
             via.append("getgrouplist")
-    except OSError:
-        return True, via + ["getgrouplist failed: treated as member (fail closed)"]
-    if g.gr_gid in getgroups():
-        via.append("process groups")
+    except Exception as e:  # noqa: BLE001
+        return closed("getgrouplist", e)
+    try:
+        if g.gr_gid in getgroups():
+            via.append("process groups")
+    except Exception as e:  # noqa: BLE001
+        return closed("getgroups", e)
     return bool(via), via
 
 

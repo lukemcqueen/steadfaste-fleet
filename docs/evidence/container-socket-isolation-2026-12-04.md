@@ -5,7 +5,7 @@
 > home directory, user name and host name (`<HOME>`, `<agent-user>`, `<host>`)
 > before writing. Re-run the generator to reproduce. Never hand-edit this file.
 
-- Captured: 2026-12-04T10:24:42Z
+- Captured: 2026-12-04T10:26:37Z
 - Probe: `ops/scripts/security/container_socket_probe.py` (tests:
   `tests/test_container_socket_probe.py`; live re-run with `FLEET_SECURITY_LIVE=1`)
 - Run from: a systemd unit (INVOCATION_ID set)
@@ -33,7 +33,11 @@ What this record does and does not show:
   in a user namespace (PrivateTmp) where unmapped root shows as 65534/nogroup.
   The escape context shows the real host ownership.
 - No container was created. The probe performs connect(), `GET /_ping` and
-  `GET /info` only.
+  `GET /info` only. This is pinned against a mock daemon that records every
+  request (`test_docker_exchange_is_ping_then_info_and_read_only`, and
+  `test_read_only_assertion_is_not_blind` proves that check fires).
+- Reachability is decided by connect(). A non-200 or malformed daemon reply
+  is still `reachable` (fail closed).
 
 ## Full probe report (JSON)
 
@@ -62,10 +66,11 @@ What this record does and does not show:
           "owner_uid": 65534,
           "owner_gid": 65534,
           "group": "nogroup",
-          "ping_status": 200,
           "state": "reachable",
-          "daemon_root_dir": "/var/lib/docker",
           "daemon_rootless": false,
+          "ping_status": 200,
+          "info_status": 200,
+          "daemon_root_dir": "/var/lib/docker",
           "daemon_version": "29.10.1"
         },
         "containerd": {
@@ -109,10 +114,11 @@ What this record does and does not show:
           "owner_uid": 0,
           "owner_gid": 986,
           "group": "docker",
-          "ping_status": 200,
           "state": "reachable",
-          "daemon_root_dir": "/var/lib/docker",
           "daemon_rootless": false,
+          "ping_status": 200,
+          "info_status": 200,
+          "daemon_root_dir": "/var/lib/docker",
           "daemon_version": "29.10.1"
         },
         "containerd": {

@@ -296,6 +296,145 @@ def test_lookup_failures_fail_closed():
     assert _membership(PW("agent", 1000), pw_missing=True)[0] is True
 
 
+@pytest.mark.parametrize("step", ["getgrnam", "getpwuid", "getgrouplist", "getgroups"])
+@pytest.mark.parametrize("exc", [OSError("nss down"), RuntimeError("boom"), PermissionError()])
+def test_any_lookup_exception_fails_closed(step, exc):
+    def boom(*a, **k):
+        raise exc
+    fns = dict(getpwuid=lambda uid: PW("agent", 1000),
+               getgrnam=lambda n: GR("docker", DOCKER_GID, []),
+               getgrouplist=lambda n, g: [1000], getgroups=lambda: [1000])
+    fns[step] = boom
+    member, via = probe.docker_group_membership(1000, **fns)
+    assert member is True
+    assert any(v.startswith(f"{step} failed") for v in via)
+
+
+def test_missing_group_keyerror_is_the_only_not_member_failure():
+    def no_group(n):
+        raise KeyError(n)
+    member, via = probe.docker_group_membership(
+        1000, getgrnam=no_group, getpwuid=lambda u: PW("agent", 1000),
+        getgrouplist=lambda n, g: [1000], getgroups=lambda: [1000])
+    assert member is False and via == ["no docker group on this host"]
+
+
+# ── Docker HTTP exchange against a mock daemon on a real unix socket ──────────
+
+import threading  # noqa: E402
+
+
+class MockDaemon:
+    """Unix-socket HTTP server that records every request line it receives."""
+
+    def __init__(self, path, responses):
+        self.path, self.responses, self.requests = str(path), responses, []
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.bind(self.path)
+        self.sock.listen(8)
+        self.stop = False
+        self.t = threading.Thread(target=self._serve, daemon=True)
+        self.t.start()
+
+    def _serve(self):
+        while not self.stop:
+            try:
+                c, _ = self.sock.accept()
+            except OSError:
+                return
+            with c:
+                data = b""
+                c.settimeout(2)
+                try:
+                    while b"\r\n\r\n" not in data:
+                        b = c.recv(4096)
+                        if not b:
+                            break
+                        data += b
+                except OSError:
+                    pass
+                if not data:          # bare connect() from the reachability check
+                    continue
+                line = data.split(b"\r\n", 1)[0].decode()
+                self.requests.append(line)
+                path = line.split(" ")[1] if " " in line else ""
+                c.sendall(self.responses.get(path, b"HTTP/1.0 404 Not Found\r\n\r\n"))
+
+    def close(self):
+        self.stop = True
+        self.sock.close()
+
+
+def _ok(body: str) -> bytes:
+    return f"HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n{body}".encode()
+
+
+INFO = json.dumps({"DockerRootDir": "/var/lib/docker", "ServerVersion": "29.0",
+                   "SecurityOptions": ["name=seccomp,profile=builtin"]})
+
+
+@pytest.fixture
+def daemon(sockdir):
+    made = []
+
+    def make(responses):
+        d = MockDaemon(sockdir / "docker.sock", responses)
+        made.append(d)
+        return d
+    yield make
+    for d in made:
+        d.close()
+
+
+def _assert_read_only(d):
+    assert d.requests, "probe sent no HTTP request at all"
+    for line in d.requests:
+        method, path = line.split(" ")[:2]
+        assert method == "GET", f"mutating request sent: {line}"
+        assert path in ("/_ping", "/info"), f"unexpected endpoint: {line}"
+
+
+def test_docker_exchange_is_ping_then_info_and_read_only(daemon):
+    d = daemon({"/_ping": _ok("OK"), "/info": _ok(INFO)})
+    r = probe.probe_socket(d.path, http_ping=True)
+    assert r["state"] == "reachable" and r["ping_status"] == 200
+    assert r["daemon_rootless"] is False and r["daemon_root_dir"] == "/var/lib/docker"
+    assert [l.split(" ")[1] for l in d.requests] == ["/_ping", "/info"]
+    _assert_read_only(d)
+
+
+def test_rootless_daemon_detected_from_info(daemon):
+    info = json.dumps({"SecurityOptions": ["name=rootless", "name=seccomp"]})
+    d = daemon({"/_ping": _ok("OK"), "/info": _ok(info)})
+    assert probe.probe_socket(d.path, http_ping=True)["daemon_rootless"] is True
+    _assert_read_only(d)
+
+
+@pytest.mark.parametrize("reply", [
+    b"HTTP/1.0 500 Internal Server Error\r\n\r\n",   # non-200
+    b"garbage-not-http",                              # malformed
+    b"",                                              # closes without a reply
+])
+def test_non_200_or_malformed_ping_is_still_reachable_fail_closed(daemon, reply):
+    d = daemon({"/_ping": reply})
+    r = probe.probe_socket(d.path, http_ping=True)
+    assert r["state"] == "reachable"           # connect() succeeded: access exists
+    assert r["daemon_rootless"] is None        # daemon facts unknown, not guessed
+    assert all("/info" not in l for l in d.requests)  # nothing more after a bad ping
+    _assert_read_only(d)
+    rep = probe.classify(ID_NOT_IN_GROUP, {"no_new_privs": "1", "sockets": {
+        "docker": r, "containerd": {"state": "absent"}}}, ctx(), ctx())
+    assert rep["exit_code"] == 1 and rep["daemon_rootful"] is None
+
+
+def test_malformed_info_json_keeps_reachable_and_records_error(daemon):
+    d = daemon({"/_ping": _ok("OK"), "/info": _ok("{not json")})
+    r = probe.probe_socket(d.path, http_ping=True)
+    assert r["state"] == "reachable" and r["http_error"] == "JSONDecodeError"
+    assert r["daemon_rootless"] is None
+    _assert_read_only(d)
+
+
 def test_main_exit_code_follows_report(monkeypatch):
     for code in (0, 1, 2):
         monkeypatch.setattr(probe, "run_probe", lambda c=code: {
@@ -363,6 +502,16 @@ def test_live_claims_reproduce():
     assert "escape:docker" in rep["violations"], rep["contexts"]["escape"]
     assert rep["contexts"]["escape"]["no_new_privs"] == "0"
 
+
+
+@pytest.mark.parametrize("line", ["POST /containers/create HTTP/1.0",
+                                  "GET /containers/json HTTP/1.0",
+                                  "DELETE /images/x HTTP/1.0"])
+def test_read_only_assertion_is_not_blind(line):
+    class Fake:
+        requests = [line]
+    with pytest.raises(AssertionError):
+        _assert_read_only(Fake())
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))

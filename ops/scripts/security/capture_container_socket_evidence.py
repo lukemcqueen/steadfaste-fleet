@@ -105,7 +105,11 @@ What this record does and does not show:
   in a user namespace (PrivateTmp) where unmapped root shows as 65534/nogroup.
   The escape context shows the real host ownership.
 - No container was created. The probe performs connect(), `GET /_ping` and
-  `GET /info` only.
+  `GET /info` only. This is pinned against a mock daemon that records every
+  request (`test_docker_exchange_is_ping_then_info_and_read_only`, and
+  `test_read_only_assertion_is_not_blind` proves that check fires).
+- Reachability is decided by connect(). A non-200 or malformed daemon reply
+  is still `reachable` (fail closed).
 
 ## Full probe report (JSON)
 
