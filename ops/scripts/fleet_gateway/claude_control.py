@@ -139,9 +139,17 @@ def workdir() -> str:
     return os.path.expanduser(os.environ.get("CLAUDE_GATEWAY_WORKDIR") or "~/steadfaste-fleet")
 
 
-def base_argv(exe: str, session_uuid: str, model: str, resume: bool) -> list:
-    argv = [exe, "-p", "--output-format", "text",
-            "--permission-mode", os.environ.get("CLAUDE_GATEWAY_PERMISSION_MODE") or "auto"]
+def base_argv(exe: str, session_uuid: str, model: str, resume: bool, *,
+              stream: bool = False) -> list:
+    if stream:
+        # --verbose is REQUIRED for --output-format stream-json in -p mode
+        # (measured 2026-12-04); the JSONL events carry tool_use + text, which
+        # cmd_turn_stream translates to progress (stderr) and answer (stdout).
+        argv = [exe, "-p", "--verbose", "--output-format", "stream-json",
+                "--permission-mode", os.environ.get("CLAUDE_GATEWAY_PERMISSION_MODE") or "auto"]
+    else:
+        argv = [exe, "-p", "--output-format", "text",
+                "--permission-mode", os.environ.get("CLAUDE_GATEWAY_PERMISSION_MODE") or "auto"]
     if model:
         argv += ["--model", model]
     argv += (["--resume", session_uuid] if resume else ["--session-id", session_uuid])
@@ -172,6 +180,39 @@ def _child_env() -> dict:
     return env
 
 
+# ── stream mode (CLAUDE_GATEWAY_STREAM=1) ───────────────────────────────
+# The gateway can show a turn's progress (one edited message, throttled): our
+# STDOUT stays the answer (the gateway's reply contract), and our STDERR
+# carries progress lines — tool_use events become one human line each, so a
+# long coding turn is visible "as the conversation happens". claude runs with
+# --verbose --output-format stream-json (newline-delimited events; --verbose
+# is REQUIRED in -p mode, measured 2026-12-04), and claude's OWN stderr is
+# captured so the progress channel never carries raw claude noise.
+
+_TOOL_EMOJI = {"Bash": "🔧", "Read": "📖", "Write": "✏️", "Edit": "✏️",
+               "MultiEdit": "✏️", "NotebookEdit": "📓", "WebSearch": "🌐",
+               "WebFetch": "🌐", "Task": "🧩", "TodoWrite": "✅", "Skill": "🧠"}
+_TOOL_SUMMARY_KEYS = ("command", "file_path", "query", "description", "url",
+                      "path", "prompt")
+
+
+def tool_progress(block: dict) -> str:
+    """One human line for a tool_use block: '🔧 Bash: date -u' (bounded)."""
+    name = str(block.get("name") or "?")
+    inp = block.get("input") or {}
+    summary = ""
+    for key in _TOOL_SUMMARY_KEYS:
+        val = inp.get(key)
+        if val:
+            summary = str(val)
+            break
+    summary = " ".join(summary.split())
+    if len(summary) > 87:
+        summary = summary[:87] + "…"
+    emoji = _TOOL_EMOJI.get(name, "🔌")
+    return f"{emoji} {name}: {summary}" if summary else f"{emoji} {name}"
+
+
 # ── subcommands ──────────────────────────────────────────────────────────
 
 def cmd_turn(args: list) -> int:
@@ -186,11 +227,15 @@ def cmd_turn(args: list) -> int:
         print("claude executable not found (set CLAUDE_BIN)", file=sys.stderr)
         return COULD_NOT_RUN
     sid = claude_session_uuid(opts["session-id"]) if opts["session-id"] else ""
+    stream = os.environ.get("CLAUDE_GATEWAY_STREAM") == "1"
     if sid:
-        argv = base_argv(exe, sid, opts["model"], resume=bool(transcript_path(sid)))
+        argv = base_argv(exe, sid, opts["model"], resume=bool(transcript_path(sid)),
+                         stream=stream)
     else:
-        argv = base_argv(exe, "", opts["model"], resume=False)[:-2]
+        argv = base_argv(exe, "", opts["model"], resume=False, stream=stream)[:-2]
     argv.append(prompt)
+    if stream:
+        return cmd_turn_stream(argv)
     try:
         proc = subprocess.run(argv, cwd=workdir(), env=_child_env(),
                               stdin=subprocess.DEVNULL)
@@ -205,6 +250,58 @@ def cmd_turn(args: list) -> int:
         how = (f"killed by signal {-proc.returncode}" if proc.returncode < 0
                else f"exited {proc.returncode}")
         print(f"claude {how}", file=sys.stderr)
+        return COULD_NOT_RUN
+    return 0
+
+
+def cmd_turn_stream(argv: list) -> int:
+    """Run one turn in STREAM mode (CLAUDE_GATEWAY_STREAM=1).
+
+    claude emits ``--verbose --output-format stream-json`` — newline-delimited
+    events. We translate: tool_use blocks become progress lines on OUR stderr
+    (the gateway routes those to the stream sink), assistant text blocks stream
+    to OUR stdout (the gateway's reply contract: stdout is the answer), and the
+    terminal ``result`` event's text is the authoritative answer when the text
+    blocks missed it. claude's OWN stderr is captured and surfaced only on
+    failure, so the progress channel never carries raw claude noise.
+    """
+    try:
+        proc = subprocess.Popen(argv, cwd=workdir(), env=_child_env(),
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, bufsize=1)
+    except OSError as e:
+        print(f"could not run claude: {e}", file=sys.stderr)
+        return COULD_NOT_RUN
+    printed: list = []
+    for line in proc.stdout or []:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue                       # a stray non-JSON line is not an event
+        if rec.get("type") == "assistant":
+            for block in (rec.get("message") or {}).get("content") or []:
+                kind = block.get("type")
+                if kind == "tool_use":
+                    print(tool_progress(block), file=sys.stderr, flush=True)
+                elif kind == "text" and block.get("text"):
+                    print(block["text"], flush=True)
+                    printed.append(block["text"])
+        elif rec.get("type") == "result":
+            result = rec.get("result")
+            if (result and str(result).strip()
+                    and str(result).strip() != "".join(printed).strip()):
+                print(result, flush=True)  # the authoritative answer, once
+    err = proc.stderr.read() if proc.stderr else ""
+    rc = proc.wait()
+    if rc != 0:
+        # Same rule as `turn`: a failed `claude -p` is a turn that did not RUN —
+        # never a refusal. Whatever it printed (its own stderr) is surfaced.
+        how = (f"killed by signal {-rc}" if rc < 0 else f"exited {rc}")
+        detail = " ".join(err.split())[:300]
+        print(f"claude {how}{': ' + detail if detail else ''}", file=sys.stderr)
         return COULD_NOT_RUN
     return 0
 

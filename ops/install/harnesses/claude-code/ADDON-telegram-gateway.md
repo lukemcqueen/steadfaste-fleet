@@ -56,6 +56,13 @@ out with a warning, because Telegram would otherwise reject the whole menu.
   which is the documented asymmetry for sync backends. `/stop` drops queued messages
   but cannot interrupt a running turn. Other bots are separate processes and are
   not affected.
+- **Streaming (2026-12-04).** With `stream: true` + `stream_stderr: true` +
+  `CLAUDE_GATEWAY_STREAM=1` (the shipped example), a turn is NOT silent: claude runs
+  `--verbose --output-format stream-json`, the adapter translates each `tool_use`
+  event into a one-line progress message (`🔧 Bash: date -u`) and streams the answer
+  text; the gateway shows ONE message, edited in place and throttled, and the final
+  answer lands on that same message. Progress never pollutes the reply — stdout
+  stays the answer, stderr carries the progress.
 
 ## Install
 

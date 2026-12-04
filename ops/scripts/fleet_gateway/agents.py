@@ -196,6 +196,11 @@ class AgentSpec:
     # prompt). Templated on {session_id}, {model}, {agent}, {channel}, {user}.
     commands: dict = field(default_factory=dict)
     stream: bool = False                          # kind=command: show output as it arrives
+    # kind=command: also route child STDERR lines to the stream sink as progress
+    # (a coding agent's tool activity), keeping stdout alone as the reply. The
+    # adapter (claude_control) writes progress to its stderr; without this flag
+    # stderr stays DEVNULL exactly as before.
+    stream_stderr: bool = False
     capabilities: list = field(default_factory=list)  # free-form, for operators/health
     model: str = ""
     subject: str = "USER_MESSAGE"                 # kind=hermes inbound subject
@@ -222,7 +227,7 @@ class AgentSpec:
             raise ValueError(f"backend spec must be a mapping or a name, got {type(d).__name__}")
         allowed = {"name", "kind", "command", "prompt_template", "timeout_s", "reply_mode",
                    "capabilities", "model", "subject", "output", "session", "session_args",
-                   "model_args", "commands", "stream", "env", "extra",
+                   "model_args", "commands", "stream", "stream_stderr", "env", "extra",
                    "usage_notice", "usage_interval_s", "usage_command"}
         unknown = set(d) - allowed
         if unknown:
@@ -245,6 +250,7 @@ class AgentSpec:
             model_args=_argv_list(d.get("model_args")),
             commands=_commands_map(d.get("commands") or {}),
             stream=bool(d.get("stream", False)),
+            stream_stderr=bool(d.get("stream_stderr", False)),
             capabilities=list(d.get("capabilities", []) or []),
             model=str(d.get("model", "") or ""),
             subject=str(d.get("subject", "USER_MESSAGE") or "USER_MESSAGE"),
@@ -754,7 +760,9 @@ class CommandBackend:
         failure = ""
         try:
             proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
-                                    stderr=subprocess.DEVNULL, text=True, bufsize=1,
+                                    stderr=subprocess.PIPE if self.spec.stream_stderr
+                                    else subprocess.DEVNULL,
+                                    text=True, bufsize=1,
                                     env=child_env)
         except (OSError, ValueError, TypeError) as e:
             log.warning("command backend %s: could not start %r (%s)",
@@ -763,7 +771,8 @@ class CommandBackend:
         try:
             stream = proc.stdout
             if stream is not None:
-                if self._drain_stream(stream, sink, acc):
+                if self._drain_stream(stream, proc.stderr if self.spec.stream_stderr else None,
+                                      sink, acc):
                     # The DEADLINE hit while reading: the agent had the pipe open and
                     # was still talking (or hung). Report it — partial output must
                     # never be presented as a complete answer.
@@ -782,36 +791,57 @@ class CommandBackend:
             failure = f"exited {proc.returncode} with no output"
         return out, failure
 
-    def _drain_stream(self, stream, sink, acc: list) -> bool:
+    def _drain_stream(self, stdout, stderr, sink, acc: list) -> bool:
         """Accumulate stdout lines until EOF or the spec deadline. True = deadline hit.
 
         `timeout_s` must bound the READ, not just the final wait: the previous version
         read with a plain ``for line in stream`` and applied the timeout only to the
         closing ``wait()``, so a streaming agent that kept its pipe open (a hung turn)
         was never bounded at all — the gateway would block on it indefinitely.
+
+        With a stderr pipe (``stream_stderr``), stderr lines are fed to the sink as
+        PROGRESS and never into ``acc`` — the reply is stdout only, so a long coding
+        turn shows its tool calls without polluting the final answer. stderr EOF only
+        drops that pipe; stdout EOF ends the turn.
         """
         deadline = time.monotonic() + self.spec.timeout_s
+        streams = [stdout] + ([stderr] if stderr is not None else [])
         use_select = True
+        ready = ()
         while True:
             if use_select:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return True
                 try:
-                    ready, _, _ = select.select([stream], [], [], min(remaining, 1.0))
+                    ready, _, _ = select.select(streams, [], [], min(remaining, 1.0))
                 except (OSError, ValueError):   # no select on this pipe/platform
                     use_select = False
                     continue
                 if not ready:
                     continue
-            line = stream.readline()
-            if not line:
-                return False                    # EOF — the agent finished on its own
-            acc.append(line)
-            try:
-                sink(self._shape_output("".join(acc)))
-            except Exception as e:  # noqa: BLE001 — UX only, never the turn
-                log.debug("stream sink failed: %s", e)
+            for stream in list(streams):
+                if use_select and stream not in ready:
+                    continue
+                line = stream.readline()
+                if not line:
+                    if stream is stdout:
+                        return False            # EOF — the agent finished on its own
+                    streams.remove(stream)      # stderr closed; keep draining stdout
+                    continue
+                if stream is stdout:
+                    acc.append(line)
+                    try:
+                        sink(self._shape_output("".join(acc)))
+                    except Exception as e:  # noqa: BLE001 — UX only, never the turn
+                        log.debug("stream sink failed: %s", e)
+                else:
+                    progress = line.strip()
+                    if progress:
+                        try:
+                            sink(progress)
+                        except Exception as e:  # noqa: BLE001 — UX only, never the turn
+                            log.debug("stream sink failed: %s", e)
 
     def _shape_output(self, stdout: str) -> str:
         """Turn the agent's stdout into the reply text (spec-declared, never guessed)."""
