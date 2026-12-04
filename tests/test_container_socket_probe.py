@@ -1471,5 +1471,91 @@ def test_real_first_connect_ok_then_http_connect_refused_stays_reachable(sockdir
         "docker": r, "containerd": {"state": "absent"}}}, ctx(), ctx(nnp="0"))
     assert rep["exit_code"] == 1 and rep["violations"] == ["direct:docker"], rep
 
+
+# ── r30: evidence provenance (commit + file hashes + cycle id) ────────────────
+
+_REAL_PROVENANCE = capture._provenance
+_CLEAN_PROV = {"commit": "a" * 40, "sources_clean": True,
+               "sha256": {s: "b" * 64 for s in capture.SOURCES}}
+
+
+@pytest.fixture(autouse=True)
+def _stub_provenance(monkeypatch):
+    """Generator unit tests must not depend on the worktree's git state; the
+    real _provenance() is tested directly below."""
+    monkeypatch.setattr(capture, "_provenance", lambda: dict(_CLEAN_PROV))
+
+
+def test_real_provenance_names_head_and_true_file_hashes():
+    import hashlib, subprocess
+    prov = _REAL_PROVENANCE()
+    head = subprocess.run(["git", "-C", str(REPO_ROOT), "rev-parse", "HEAD"],
+                          capture_output=True, text=True).stdout.strip()
+    assert prov["commit"] == head and len(head) == 40
+    assert set(prov["sha256"]) == set(capture.SOURCES)
+    for s, h in prov["sha256"].items():
+        assert h == hashlib.sha256((REPO_ROOT / s).read_bytes()).hexdigest()
+    assert isinstance(prov["sources_clean"], bool)
+
+
+@pytest.mark.parametrize("prov", [
+    {"commit": None, "sources_clean": True, "sha256": {}},
+    {"commit": "a" * 40, "sources_clean": False, "sha256": {}},
+    {"commit": "short", "sources_clean": True, "sha256": {}},
+    {},
+], ids=["no-commit", "dirty-sources", "bad-commit", "empty"])
+def test_generator_refuses_without_provenance(tmp_path, monkeypatch, prov):
+    out = tmp_path / "evidence.md"
+    out.write_text("PREVIOUS RECORD")
+    monkeypatch.setattr(capture, "_provenance", lambda: prov)
+    ran = []
+    monkeypatch.setattr(capture, "_load_probe", lambda: ran.append(1) or _FakeProbe)
+    monkeypatch.setattr(capture, "_run_live_test", lambda: ("cmd", "PASSED", "console"))
+    assert capture.main([str(out)]) == 6
+    assert out.read_text() == "PREVIOUS RECORD" and ran == []
+
+
+def test_real_provenance_reports_dirty_source(tmp_path):
+    """Against a throwaway git repo laid out like this one: a committed source
+    is clean; modifying it makes sources_clean False."""
+    import shutil, subprocess
+    repo = tmp_path / "r"
+    for s in capture.SOURCES:
+        (repo / s).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(REPO_ROOT / s, repo / s)
+    g = lambda *a: subprocess.run(["git", "-C", str(repo), *a], check=True,
+                                  capture_output=True, text=True)
+    g("init", "-q")
+    g("add", "-A")
+    g("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "x")
+    here = capture.HERE
+    try:
+        capture.HERE = repo / "ops" / "scripts" / "security"
+        clean = _REAL_PROVENANCE()
+        (repo / capture.SOURCES[0]).write_text("# modified\n")
+        dirty = _REAL_PROVENANCE()
+    finally:
+        capture.HERE = here
+    assert clean["sources_clean"] is True and len(clean["commit"]) == 40
+    assert dirty["sources_clean"] is False
+
+
+def test_generator_records_provenance_and_cycle_id(tmp_path, monkeypatch):
+    out = tmp_path / "evidence.md"
+    monkeypatch.setattr(capture, "_load_probe", lambda: _FakeProbe)
+    monkeypatch.setattr(capture, "_run_live_test", lambda: ("cmd", "PASSED", "console"))
+    assert capture.main([str(out), "--cycle-id", "15428"]) == 0
+    text = out.read_text()
+    assert "- Governance cycle: 15428" in text
+    assert f"Source commit (the code that produced this record): `{'a' * 40}`" in text
+    for s in capture.SOURCES:
+        assert f"| `{s}` | `{'b' * 64}` |" in text
+
+
+@pytest.mark.parametrize("argv", [[], ["a", "b"], ["o", "--cycle-id"],
+                                  ["o", "--cycle-id", "x"], ["o", "--cycle", "1"]])
+def test_generator_usage_errors(argv):
+    assert capture.main(argv) == 2
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))

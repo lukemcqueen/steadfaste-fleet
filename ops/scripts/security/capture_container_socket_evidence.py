@@ -7,7 +7,12 @@ a hand-edit afterwards: the home directory, user name and host name are
 replaced with <HOME>, <agent-user> and <host>, and the body is re-checked for
 all three BEFORE anything is written.
 
-Usage:  capture_container_socket_evidence.py <output.md>
+Usage:  capture_container_socket_evidence.py <output.md> [--cycle-id N]
+
+Provenance: the record names the exact git commit whose probe, generator and
+test produced it, with the sha256 of each of those files, and the governance
+cycle id when given. The generator REFUSES to run from uncommitted source
+(exit 6), so every record points at code anyone can check out and re-run.
 
 Exit codes: 0 written · 2 usage · 3 redaction check failed (not written)
             4 live re-demonstration test not PASSED (not written)
@@ -15,10 +20,13 @@ Exit codes: 0 written · 2 usage · 3 redaction check failed (not written)
               host is already fixed (not written; this dated record
               evidences the vulnerability, so it must not be refreshed
               from a host where it no longer reproduces)
+            6 provenance unavailable: not a git checkout, or the probe,
+              generator or test has uncommitted changes (not written)
 """
 from __future__ import annotations
 
 import datetime as _dt
+import hashlib
 import importlib.util
 import json
 import os
@@ -58,6 +66,35 @@ def redactor():
 
 
 LIVE_TEST = "tests/test_container_socket_probe.py::test_live_claims_reproduce"
+
+# The code whose behaviour the record evidences (repo-relative).
+SOURCES = ("ops/scripts/security/container_socket_probe.py",
+           "ops/scripts/security/capture_container_socket_evidence.py",
+           "tests/test_container_socket_probe.py")
+
+
+def _provenance() -> dict:
+    """Commit + per-file sha256 of SOURCES, and whether they are committed.
+
+    `commit` is None if git cannot name HEAD. `sources_clean` is True only
+    when git positively reports no uncommitted change to any SOURCES file.
+    Any failure leaves the record unprovable (the caller refuses)."""
+    repo = HERE.parents[2]
+
+    def git(*a):
+        return subprocess.run(["git", "-C", str(repo), *a], capture_output=True,
+                              text=True, timeout=30)
+    try:
+        head = git("rev-parse", "--verify", "HEAD")
+        status = git("status", "--porcelain", "--untracked-files=all", "--", *SOURCES)
+        sha = {s: hashlib.sha256((repo / s).read_bytes()).hexdigest() for s in SOURCES}
+    except Exception as e:  # recorded, not hidden
+        return {"commit": None, "sources_clean": False, "sha256": {},
+                "error": e.__class__.__name__}
+    commit = head.stdout.strip() if head.returncode == 0 else None
+    return {"commit": commit if commit and len(commit) == 40 else None,
+            "sources_clean": status.returncode == 0 and status.stdout.strip() == "",
+            "sha256": sha}
 
 
 def claims_demonstrated(rep: dict) -> tuple:
@@ -143,10 +180,20 @@ def _systemd_version() -> str:
 
 
 def main(argv: list) -> int:
-    if len(argv) != 1:
+    cycle_id = None
+    if len(argv) == 3 and argv[1] == "--cycle-id" and argv[2].isdigit():
+        cycle_id = int(argv[2])
+    elif len(argv) != 1:
         print(__doc__, file=sys.stderr)
         return 2
     out = Path(argv[0])
+    prov = _provenance()
+    commit = prov.get("commit")
+    if not (isinstance(commit, str) and len(commit) == 40) or prov.get("sources_clean") is not True:
+        print(f"refusing to write: provenance unavailable (commit="
+              f"{prov.get('commit')!r}, sources_clean={prov.get('sources_clean')!r}). "
+              f"Commit {', '.join(SOURCES)} first.", file=sys.stderr)
+        return 6
     probe = _load_probe()
     rep = probe.run_probe()
     live_cmd, live_outcome, live_out = _run_live_test()
@@ -178,6 +225,21 @@ def main(argv: list) -> int:
 - Run from: {unit}
 - Platform: {platform.system()} {platform.release()} · {_systemd_version()}
 - Plan this evidences: `docs/plans/container-socket-isolation.md`
+
+## Provenance
+
+- Governance cycle: {cycle_id if cycle_id is not None else "not given"}
+- Source commit (the code that produced this record): `{prov["commit"]}`
+  (the generator refuses to run from uncommitted source)
+- Source files at that commit (sha256); re-verify with
+  `git show {prov["commit"]}:<path> | sha256sum`:
+
+| File | sha256 |
+|---|---|
+{chr(10).join(f"| `{s}` | `{h}` |" for s, h in prov["sha256"].items())}
+
+The commit that adds this record to the repository is its publication point:
+`git log --format='%H %cI' -- <this file>`.
 
 ## Summary
 
