@@ -4,10 +4,13 @@
 Runs container_socket_probe.run_probe() on this host and writes a markdown
 record with the full JSON report. Redaction is a step of this generator, never
 a hand-edit afterwards: the home directory, user name and host name are
-replaced with <HOME>, <agent-user> and <host> before the file is written, and
-the written file is re-checked for all three.
+replaced with <HOME>, <agent-user> and <host>, and the body is re-checked for
+all three BEFORE anything is written.
 
 Usage:  capture_container_socket_evidence.py <output.md>
+
+Exit codes: 0 written · 2 usage · 3 redaction check failed (not written)
+            4 live re-demonstration test not PASSED (not written)
 """
 from __future__ import annotations
 
@@ -53,26 +56,55 @@ def redactor():
 LIVE_TEST = "tests/test_container_socket_probe.py::test_live_claims_reproduce"
 
 
-def _run_live_test() -> tuple:
-    """Run the live re-demonstration test verbosely and return
-    (command_string, outcome, output). outcome is PASSED/SKIPPED/FAILED/ERROR as
-    reported by pytest for exactly this test id, never inferred from counts."""
-    repo = HERE.parents[2]
-    cmd = [sys.executable, "-m", "pytest", LIVE_TEST, "-v", "-rA", "-p", "no:cacheprovider"]
-    env = dict(os.environ, FLEET_SECURITY_LIVE="1")
+def outcome_from_junit(xml_text: str, test_name: str = LIVE_TEST.split("::")[1]) -> str:
+    """Outcome of exactly one test from pytest's structured JUnit XML report.
+
+    Text in the console output, including a failure message that happens to
+    contain "PASSED", can never decide the outcome. Rules: no matching
+    <testcase> -> ERROR; more than one -> ERROR; a <failure> child -> FAILED;
+    an <error> child -> ERROR; a <skipped> child -> SKIPPED; no child -> PASSED.
+    Unparseable XML -> ERROR."""
+    import xml.etree.ElementTree as ET
     try:
-        p = subprocess.run(cmd, cwd=repo, env=env, capture_output=True, text=True, timeout=300)
-        out = p.stdout + p.stderr
-    except Exception as e:  # recorded, not hidden
-        return "FLEET_SECURITY_LIVE=1 " + " ".join(cmd[1:]), "ERROR", repr(e)
-    outcome = "ERROR"
-    for line in out.splitlines():
-        if LIVE_TEST.split("::")[1] in line:
-            for word in ("PASSED", "SKIPPED", "FAILED", "ERROR"):
-                if word in line:
-                    outcome = word
-    shown = "FLEET_SECURITY_LIVE=1 python -m pytest " + LIVE_TEST + " -v -rA"
-    return shown, outcome, out.strip()
+        root = ET.fromstring(xml_text)
+    except ET.ParseError:
+        return "ERROR"
+    cases = [c for c in root.iter("testcase") if c.get("name") == test_name]
+    if len(cases) != 1:
+        return "ERROR"
+    tags = {child.tag for child in cases[0]}
+    if "failure" in tags:
+        return "FAILED"
+    if "error" in tags:
+        return "ERROR"
+    if "skipped" in tags:
+        return "SKIPPED"
+    return "PASSED"
+
+
+def _run_live_test() -> tuple:
+    """Run the live re-demonstration test and return (command_string, outcome,
+    console_output). The outcome comes from pytest's JUnit XML for exactly this
+    test id (outcome_from_junit), never from console text or a pass count."""
+    import tempfile
+    repo = HERE.parents[2]
+    shown = "FLEET_SECURITY_LIVE=1 python -m pytest " + LIVE_TEST + " -v -rA --junitxml=<tmp>"
+    with tempfile.TemporaryDirectory() as td:
+        junit = Path(td) / "live.xml"
+        cmd = [sys.executable, "-m", "pytest", LIVE_TEST, "-v", "-rA",
+               "-p", "no:cacheprovider", f"--junitxml={junit}"]
+        env = dict(os.environ, FLEET_SECURITY_LIVE="1")
+        try:
+            p = subprocess.run(cmd, cwd=repo, env=env, capture_output=True,
+                               text=True, timeout=300)
+        except Exception as e:  # recorded, not hidden
+            return shown, "ERROR", repr(e)
+        out = (p.stdout + p.stderr).strip()
+        try:
+            outcome = outcome_from_junit(junit.read_text())
+        except OSError:
+            outcome = "ERROR"
+    return shown, outcome, out
 
 
 def _systemd_version() -> str:
@@ -141,8 +173,10 @@ What this record does and does not show:
 ## Live re-demonstration test (run by this generator)
 
 Command (from the repo root): `{live_cmd}`.
-Outcome for exactly this test id: **{live_outcome}**. That is read from pytest's
-per-test line below, not inferred from a pass count. It runs a second, independent
+Outcome for exactly this test id: **{live_outcome}**. It is read from pytest's
+structured JUnit XML report for this test id (`outcome_from_junit`), not from
+console text or a pass count. The generator refuses to write this record unless
+the outcome is PASSED. It runs a second, independent
 probe pass and asserts the restriction holds AND the escape reproduces. It skips,
 and says so, if the preconditions are absent.
 
@@ -161,6 +195,12 @@ and says so, if the preconditions are absent.
     if leaks:
         print(f"refusing to write: {len(leaks)} unredacted value(s) remain", file=sys.stderr)
         return 3
+    if live_outcome != "PASSED":
+        # Never produce a success-looking record when the live re-demonstration
+        # did not pass. The existing record (if any) is left untouched.
+        print(f"refusing to write: live re-demonstration test outcome is "
+              f"{live_outcome}, not PASSED\n{redact(live_out)}", file=sys.stderr)
+        return 4
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(body)
     print(f"wrote {out} (probe exit {rep['exit_code']})")

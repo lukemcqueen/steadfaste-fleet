@@ -679,5 +679,72 @@ def test_connect_check_uses_the_same_configurable_timeout(sockdir, monkeypatch):
         s.close()
     assert seen and all(v == 0.25 for v in seen), seen
 
+
+# ── evidence generator: live outcome from structured report; refuses on failure ─
+
+CAPTURE_PATH = REPO_ROOT / "ops" / "scripts" / "security" / "capture_container_socket_evidence.py"
+
+
+def _load_capture():
+    spec = importlib.util.spec_from_file_location("capture_cse", CAPTURE_PATH)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+capture = _load_capture()
+TN = "test_live_claims_reproduce"
+
+
+def _junit(body: str, name: str = TN) -> str:
+    return (f'<testsuites><testsuite name="pytest"><testcase classname="tests.x" '
+            f'name="{name}" time="0.1">{body}</testcase></testsuite></testsuites>')
+
+
+@pytest.mark.parametrize("xml,expected", [
+    (_junit(""), "PASSED"),
+    (_junit('<failure message="assert PASSED == x">PASSED tests/x::' + TN + '</failure>'),
+     "FAILED"),                                       # misleading PASSED inside a failure
+    (_junit('<error message="PASSED">setup PASSED</error>'), "ERROR"),
+    (_junit('<skipped message="set FLEET_SECURITY_LIVE=1 ... PASSED"/>'), "SKIPPED"),
+    (_junit("", name="test_something_else"), "ERROR"),   # our test absent
+    (_junit("") .replace("</testsuite>", '<testcase name="' + TN + '"/></testsuite>'),
+     "ERROR"),                                         # ambiguous: two matches
+    ("PASSED tests/test_container_socket_probe.py::" + TN, "ERROR"),  # console text, not XML
+    ("", "ERROR"),
+])
+def test_live_outcome_comes_only_from_structured_report(xml, expected):
+    assert capture.outcome_from_junit(xml) == expected
+
+
+class _FakeProbe:
+    @staticmethod
+    def run_probe():
+        return {"identity": {"user": "u", "listed_in_docker_group": True},
+                "daemon_rootful": True, "contexts": {"direct": {"no_new_privs": "1"}},
+                "restricted_control_effective": True, "user_manager_reachable": True,
+                "escape_drops_no_new_privs": True, "violations": ["escape:docker"],
+                "indeterminate": [], "exit_code": 1}
+
+
+@pytest.mark.parametrize("outcome", ["FAILED", "ERROR", "SKIPPED"])
+def test_generator_refuses_to_write_unless_live_test_passed(tmp_path, monkeypatch, outcome):
+    out = tmp_path / "evidence.md"
+    out.write_text("PREVIOUS RECORD")
+    monkeypatch.setattr(capture, "_load_probe", lambda: _FakeProbe)
+    monkeypatch.setattr(capture, "_run_live_test", lambda: ("cmd", outcome, "console"))
+    assert capture.main([str(out)]) == 4
+    assert out.read_text() == "PREVIOUS RECORD"          # untouched, not overwritten
+
+
+def test_generator_writes_when_live_test_passed(tmp_path, monkeypatch):
+    out = tmp_path / "evidence.md"
+    monkeypatch.setattr(capture, "_load_probe", lambda: _FakeProbe)
+    monkeypatch.setattr(capture, "_run_live_test", lambda: ("cmd", "PASSED", "console"))
+    assert capture.main([str(out)]) == 0
+    text = out.read_text()
+    assert "| Live re-demonstration test (`test_live_claims_reproduce`) | PASSED |" in text
+    assert "Redacted copy, not verbatim" in text
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))
