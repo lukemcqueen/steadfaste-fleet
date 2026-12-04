@@ -1,0 +1,31 @@
+Running: bash -c rc=0; a=$(systemctl --user is-active fleet-gateway-claude.service); b=$(systemctl --user is-enabled fleet-gateway-claude.service); echo "unit state: is-active=$a is-enabled=$b"; { [ "$a" = active ] && [ "$b" = enabled ]; } || rc=$((rc+1)); echo "== log tail =="; j=$(journalctl --user -u fleet-gateway-claude.service --no-pager | tail -4); echo "$j"; echo "$j" | grep -q "menu published" || rc=$((rc+1)); echo "== daemon-required env, presence only (1 = set) =="; for k in TELEGRAM_BOT_TOKEN_CLAUDE TELEGRAM_ALLOWED_USERS TELEGRAM_HOME_CHANNEL GATEWAY_SECRET TELEGRAM_API_BASE FLEET_BUS_PG_HOST FLEET_BUS_PG_PORT FLEET_BUS_PG_USER FLEET_BUS_PG_PASS; do printf "%s: " "$k"; grep -c "^$k=" "$HOME/steadfaste-fleet/.env"; done; echo "== the config the unit runs (command + workdir) =="; grep -n -E "claude_control.py|CLAUDE_GATEWAY_WORKDIR|FLEET_SESSION_REPO" "$HOME/.steadfaste-fleet/gateway-claude.yaml" | head -6; echo "== installer --check against THIS config =="; bash "$HOME/.steadfaste-fleet/scripts/install-gateway-agent.sh" claude --check || rc=$((rc+1)); echo "FAILED CLAIMS: $rc"; exit $rc
+rc: 0
+when: 2026-12-04T10:03:44Z
+
+unit state: is-active=active is-enabled=enabled
+== log tail ==
+Dec 04 18:58:59 luke-server bash[290260]: guard: ok — TELEGRAM_BOT_TOKEN_CLAUDE (29be416d7136) distinct from TELEGRAM_BOT_TOKEN
+Dec 04 18:58:59 luke-server systemd[949]: Started Steadfaste Fleet Gateway (fleet-gateway-claude).
+Dec 04 18:58:59 luke-server bash[290268]: 🔐 DM pairing enabled (0 approved chat(s))
+Dec 04 18:59:04 luke-server bash[290268]: 📋 / menu published (9 commands)
+== daemon-required env, presence only (1 = set) ==
+TELEGRAM_BOT_TOKEN_CLAUDE: 1
+TELEGRAM_ALLOWED_USERS: 1
+TELEGRAM_HOME_CHANNEL: 1
+GATEWAY_SECRET: 1
+TELEGRAM_API_BASE: 1
+FLEET_BUS_PG_HOST: 1
+FLEET_BUS_PG_PORT: 1
+FLEET_BUS_PG_USER: 1
+FLEET_BUS_PG_PASS: 1
+== the config the unit runs (command + workdir) ==
+2:  "_comment": "A Telegram bot answered by CLAUDE CODE \u2014 one of the fleet's coding agents, each on its own bot (pi: gateway.yaml / gateway-pi; claude: this file). Copy to ~/.steadfaste-fleet/gateway-claude.yaml, put the bot token in ~/steadfaste-fleet/.env as TELEGRAM_BOT_TOKEN_CLAUDE, then `bash ~/.steadfaste-fleet/scripts/install-gateway-agent.sh claude`. How a turn runs: claude_control.py maps the gateway's per-chat session id to a UUID (claude requires one), RESUMES that session when its transcript exists (claude refuses --session-id for an id already in use) and otherwise creates it, in CLAUDE_GATEWAY_WORKDIR with --permission-mode CLAUDE_GATEWAY_PERMISSION_MODE (auto: the operator's choice, 2026-12-03 \u2014 a headless turn cannot prompt, so risky actions are refused, not asked). STREAMING (2026-12-04): stream+stream_stderr+CLAUDE_GATEWAY_STREAM=1 make a long turn visible \u2014 claude runs --verbose --output-format stream-json, tool calls are surfaced as one-line progress (the gateway edits ONE message, throttled) and the answer alone is the reply. state_namespace is REQUIRED for a second bot: every bot sees the same chat id, so shared state let /new on one bot rotate another agent's session. `menu` adds agent-native commands to the Telegram / menu; they are forwarded to Claude as prompts, where Claude Code runs them as slash commands / skills (names must be [a-z0-9_]). CLAUDE_BIN (optional, backends[0].env): absolute path to the claude executable when it is not on the gateway unit's PATH (e.g. a mise/nix wrapper on Linux) \u2014 the adapter checks CLAUDE_BIN before PATH/Homebrew.",
+10:        "<HOME>/.steadfaste-fleet/scripts/fleet_gateway/claude_control.py",
+29:        "CLAUDE_GATEWAY_WORKDIR": "<HOME>/steadfaste-fleet",
+34:        "FLEET_SESSION_REPO": "<HOME>/steadfaste-fleet"
+40:            "<HOME>/.steadfaste-fleet/scripts/fleet_gateway/claude_control.py",
+53:            "<HOME>/.steadfaste-fleet/scripts/fleet_gateway/claude_control.py",
+== installer --check against THIS config ==
+✓ gateway-claude.yaml: token_ref TELEGRAM_BOT_TOKEN_CLAUDE (sha 29be416d7136), state_namespace claude, distinct from Hermes and every other gateway
+FAILED CLAIMS: 0
+sha256: fdd3f631377a93b92b15ce570e9dce37eb972d68605d2f04d32008911b4e2520
