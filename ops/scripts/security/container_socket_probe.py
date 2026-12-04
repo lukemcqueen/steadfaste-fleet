@@ -62,10 +62,13 @@ Runner = Callable[[list, int], "tuple[int, str, str]"]
 
 # ── inner probe: runs inside each context ───────────────────────────────────
 
-def _http_over_unix(path: str, req_path: str, timeout: float = 3.0) -> tuple[int, str]:
+HTTP_TIMEOUT = 3.0
+
+
+def _http_over_unix(path: str, req_path: str, timeout: float | None = None) -> tuple[int, str]:
     """Minimal read-only HTTP/1.0 GET over a unix socket. Returns (status, body)."""
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.settimeout(timeout)
+    s.settimeout(HTTP_TIMEOUT if timeout is None else timeout)
     try:
         s.connect(path)
         s.sendall(f"GET {req_path} HTTP/1.0\r\nHost: docker\r\n\r\n".encode())
@@ -208,6 +211,18 @@ def run_in_transient_unit(runner: Runner, props: list) -> dict:
 KNOWN_STATES = ("reachable", "denied", "absent")
 
 
+def _world_accessible(s: dict) -> bool:
+    """Could users outside the group reach this socket? True if the mode grants
+    other-users rw. A socket that is not known to be absent but has a missing or
+    unparseable mode cannot be ruled out, so it also counts (fail closed)."""
+    if s.get("state") == "absent":
+        return False
+    try:
+        return bool(int(str(s["mode"]), 8) & 0o006)
+    except (KeyError, TypeError, ValueError):
+        return True
+
+
 def _incomplete(ctx: dict) -> list:
     """Problems that make a context's report unusable as evidence of safety:
     a missing socket entry, a missing or unknown state, or state `error`.
@@ -260,11 +275,13 @@ def classify(identity: dict, direct: dict, restricted: dict, escape: dict) -> di
     # direct and escape contexts always, and in the restricted context only when
     # exposed. The restricted unit is the control experiment, not an agent
     # context; with no exposure its gaps cannot change the answer.
-    exposed = bool(identity.get("listed_in_docker_group")) or any(
-        int(s.get("mode", "0o0"), 8) & 0o006
-        for c in (direct, escape) if c.get("ran", True)
-        for s in (c.get("sockets") if isinstance(c.get("sockets"), dict) else {}).values()
-        if isinstance(s, dict) and s.get("mode"))
+    exposed = (not isinstance(identity, dict)
+               or identity.get("listed_in_docker_group") is not False
+               or any(_world_accessible(s)
+                      for c in (direct, escape) if c.get("ran", True)
+                      for s in (c.get("sockets") if isinstance(c.get("sockets"), dict)
+                                else {}).values()
+                      if isinstance(s, dict)))
     indeterminate = []
     # The direct context is always measured, so any gap in it is indeterminate.
     indeterminate += [f"direct:{p}" for p in _incomplete(direct)]

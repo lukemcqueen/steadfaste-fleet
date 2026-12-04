@@ -98,10 +98,12 @@ ID = {"user": "agent", "uid": 1000, "groups_in_this_context": ["agent"],
       "listed_in_docker_group": True}
 
 
-def ctx(docker="denied", containerd="denied", nnp="1", ran=True, rootless=False):
+def ctx(docker="denied", containerd="denied", nnp="1", ran=True, rootless=False,
+        mode="0o660"):
+    # A realistic report: the probe records the mode whenever stat() succeeds.
     c = {"ran": ran, "no_new_privs": nnp, "sockets": {
-        "docker": {"state": docker, "daemon_rootless": rootless},
-        "containerd": {"state": containerd}}}
+        "docker": {"state": docker, "daemon_rootless": rootless, "mode": mode},
+        "containerd": {"state": containerd, "mode": mode}}}
     return c
 
 
@@ -567,6 +569,72 @@ def test_escape_ran_but_malformed_sockets_is_indeterminate(bad, ident):
         esc["sockets"] = bad
     rep = probe.classify(ident, ctx(), ctx(), esc)
     assert rep["exit_code"] == 2 and "escape:no socket report" in rep["indeterminate"]
+
+
+# ── malformed mode / identity: fail closed, never crash ──────────────────────
+
+@pytest.mark.parametrize("mode", ["rw-rw----", "0o9", "", None, 660.0, [], "<missing>"],
+                         ids=repr)
+def test_malformed_mode_counts_as_exposure_and_never_crashes(mode):
+    d = ctx()
+    for s in d["sockets"].values():
+        if mode == "<missing>":
+            s.pop("mode")
+        else:
+            s["mode"] = mode
+    rep = probe.classify(ID_NOT_IN_GROUP, d, NOT_RUN, NOT_RUN)
+    assert rep["exit_code"] == 2      # unmeasured escape + exposure unknown
+
+
+def test_absent_socket_without_mode_is_not_exposure():
+    d = ctx(docker="absent", containerd="absent")
+    for s in d["sockets"].values():
+        s.pop("mode")
+    assert probe.classify(ID_NOT_IN_GROUP, d, NOT_RUN, NOT_RUN)["exit_code"] == 0
+
+
+@pytest.mark.parametrize("ident", [{}, {"user": "a"}, {"listed_in_docker_group": None},
+                                   {"listed_in_docker_group": "no"}, None, "agent"],
+                         ids=repr)
+def test_malformed_identity_counts_as_exposure(ident):
+    rep = probe.classify(ident, ctx(), NOT_RUN, NOT_RUN)
+    assert rep["exit_code"] == 2
+
+
+# ── HTTP exchange failures after a successful connect() ──────────────────────
+
+class _Silent(dict):
+    """Responses mapping whose replies never arrive in time."""
+    def get(self, path, default=None):
+        import time
+        time.sleep(2)
+        return b""
+
+
+def test_http_timeout_after_connect_is_still_reachable(daemon, monkeypatch):
+    monkeypatch.setattr(probe, "HTTP_TIMEOUT", 0.3)
+    d = daemon({})
+    d.responses = _Silent()               # accept the request, never answer in time
+    r = probe.probe_socket(d.path, http_ping=True)
+    assert r["state"] == "reachable"
+    assert r["http_error"] in ("TimeoutError", "timeout")
+    assert r["daemon_rootless"] is None
+
+
+@pytest.mark.parametrize("exc", [ConnectionResetError(), BrokenPipeError(), OSError("x")],
+                         ids=lambda e: e.__class__.__name__)
+def test_http_oserror_after_connect_is_still_reachable(sockdir, monkeypatch, exc):
+    s = _listen(sockdir / "d.sock")
+    try:
+        def boom(*a, **k):
+            raise exc
+        monkeypatch.setattr(probe, "_http_over_unix", boom)
+        r = probe.probe_socket(str(sockdir / "d.sock"), http_ping=True)
+        assert r["state"] == "reachable"
+        assert r["http_error"] == exc.__class__.__name__
+        assert r["daemon_rootless"] is None
+    finally:
+        s.close()
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))
