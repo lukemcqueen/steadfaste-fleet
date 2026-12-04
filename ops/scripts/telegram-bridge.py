@@ -27,7 +27,7 @@ dedups crash redelivery; outbound archives only after sendMessage succeeds
 (at-least-once).
 
 Usage (run under the agent's own env — NOT hermes's):
-    AGENT_NAME=titusclaude \
+    AGENT_NAME=claude-agent \
     TELEGRAM_BOT_TOKEN=<own bot token> \
     FLEET_BUS_URL=... FLEET_BUS_TOKEN=... \
     python3 telegram-bridge.py [--state-dir ~/.<agent>/state]

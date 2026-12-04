@@ -20,7 +20,7 @@ CHAT = int("987" + "654" + "321")  # runtime-built (PII gate)
 
 def _env(**over):
     e = ENV.make_envelope(
-        to_agent="titusclaude", channel="telegram", channel_user_id=CHAT,
+        to_agent="claude-agent", channel="telegram", channel_user_id=CHAT,
         body="hello from luke")
     e.update(over)
     return e

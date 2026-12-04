@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Tests for pre-commit-score monorepo test-discovery fix.
 
-TitusClaude smoke test (2026-08-24, verified by Esther): pre-commit-score
+Claude Code agent smoke test (2026-08-24, verified by Esther): pre-commit-score
 fabricates pass-pct=100 for monorepos. It only measures when a ROOT-level
 pytest.ini/setup.cfg/pyproject.toml exists AND tests live in tests/ at root.
 Repos with apps/<svc>/ layout (client-av: tests in apps/api/tests, config in
 apps/api/pyproject.toml, runner `./run test`) never trigger measurement —
 every cycle scores pass-pct=100 unmeasured, inflating governance scores.
 
-Fix (TitusClaude proposal, verified sound):
+Fix (Claude Code agent proposal, verified sound):
 1. Per-repo opt-in: ops/scripts/test-command.sh at repo root — the repo
    declares how tests run (e.g. `./run test`). Executed if present.
 2. Fallback discovery: find test configs up to depth 3 (pytest.ini,
@@ -93,7 +93,7 @@ def test_measure_pass_pct_from_output():
 
 
 def test_parse_pass_pct_counts_errors_as_failures():
-    """TitusClaude finding (verified): 'N passed, M errors' scored 100."""
+    """Claude Code agent finding (verified): 'N passed, M errors' scored 100."""
     assert ptd.parse_pass_pct("598 passed, 69 warnings, 15 errors in 13.38s") == 98
     assert ptd.parse_pass_pct("612 passed in 10.5s") == 100
     assert ptd.parse_pass_pct("598 passed, 14 failed in 13.38s") == 98

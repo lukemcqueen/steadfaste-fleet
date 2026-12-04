@@ -45,12 +45,12 @@ def test_text_update_maps_to_bus_send():
             "from": {"first_name": "Luke", "username": "luke"},
         },
     }
-    payload = _bridge.update_to_bus_payload(update, agent="titusclaude")
-    assert payload["queue"] == "inbox_titusclaude"
+    payload = _bridge.update_to_bus_payload(update, agent="claude-agent")
+    assert payload["queue"] == "inbox_claude-agent"
     msg = json.loads(payload["message"])  # message is a JSON string per bus contract
     body = json.loads(msg["body"])  # body is a JSON string too (nested contract)
     assert body["text"] == "hello from telegram"
-    assert msg["to"] == "titusclaude"
+    assert msg["to"] == "claude-agent"
     assert body["topic"] == "telegram"
     assert msg["from"] == "telegram:luke"
     assert msg["subject"] == "Luke"
@@ -162,7 +162,7 @@ def test_409_conflict_detected():
 def test_outbound_queue_name():
     """The agent replies via the bus to telegram_out_<AGENT>; the bridge
     polls that queue and forwards to Telegram sendMessage."""
-    assert _bridge.outbound_queue("titusclaude") == "telegram_out_titusclaude"
+    assert _bridge.outbound_queue("claude-agent") == "telegram_out_claude-agent"
 
 
 def test_bus_reply_maps_to_telegram_payload():

@@ -1,29 +1,39 @@
 {
   "mcpServers": {
     "loop-governance": {
-      "command": "/Users/luke/.steadfaste-fleet/venv/bin/python3",
-      "args": ["/Users/luke/.steadfaste-fleet/tools/loop-governance/loop-gov-mcp.py", "--role", "loop-governance"],
-      "env": {"AGENT_NAME": "titusclaude"}
+      "command": "/bin/bash",
+      "args": [
+        "-c",
+        "AGENT_NAME=\"${AGENT_NAME:-$(sed -n 's/^AGENT_NAME=//p' \"$HOME/.steadfaste-fleet/agent.env\" 2>/dev/null | head -1)}\"; export AGENT_NAME=\"${AGENT_NAME:-claude}\"; exec \"$HOME/.steadfaste-fleet/venv/bin/python3\" \"$HOME/.steadfaste-fleet/tools/loop-governance/loop-gov-mcp.py\" --role loop-governance"
+      ]
     },
     "review": {
-      "command": "/Users/luke/.steadfaste-fleet/venv/bin/python3",
-      "args": ["/Users/luke/.steadfaste-fleet/tools/loop-governance/loop-gov-mcp.py", "--role", "review"],
-      "env": {"AGENT_NAME": "titusclaude"}
+      "command": "/bin/bash",
+      "args": [
+        "-c",
+        "AGENT_NAME=\"${AGENT_NAME:-$(sed -n 's/^AGENT_NAME=//p' \"$HOME/.steadfaste-fleet/agent.env\" 2>/dev/null | head -1)}\"; export AGENT_NAME=\"${AGENT_NAME:-claude}\"; exec \"$HOME/.steadfaste-fleet/venv/bin/python3\" \"$HOME/.steadfaste-fleet/tools/loop-governance/loop-gov-mcp.py\" --role review"
+      ]
     },
     "tasks": {
-      "command": "/Users/luke/.steadfaste-fleet/venv/bin/python3",
-      "args": ["/Users/luke/.steadfaste-fleet/scripts/task-mcp.py"],
-      "env": {"AGENT_NAME": "titusclaude"}
+      "command": "/bin/bash",
+      "args": [
+        "-c",
+        "AGENT_NAME=\"${AGENT_NAME:-$(sed -n 's/^AGENT_NAME=//p' \"$HOME/.steadfaste-fleet/agent.env\" 2>/dev/null | head -1)}\"; export AGENT_NAME=\"${AGENT_NAME:-claude}\"; exec \"$HOME/.steadfaste-fleet/venv/bin/python3\" \"$HOME/.steadfaste-fleet/scripts/task-mcp.py\""
+      ]
     },
     "executor": {
-      "command": "/Users/luke/.steadfaste-fleet/venv/bin/python3",
-      "args": ["/Users/luke/.steadfaste-fleet/scripts/executor-mcp.py"],
-      "env": {"AGENT_NAME": "titusclaude"}
+      "command": "/bin/bash",
+      "args": [
+        "-c",
+        "AGENT_NAME=\"${AGENT_NAME:-$(sed -n 's/^AGENT_NAME=//p' \"$HOME/.steadfaste-fleet/agent.env\" 2>/dev/null | head -1)}\"; export AGENT_NAME=\"${AGENT_NAME:-claude}\"; exec \"$HOME/.steadfaste-fleet/venv/bin/python3\" \"$HOME/.steadfaste-fleet/scripts/executor-mcp.py\""
+      ]
     },
     "agent-bus": {
-      "command": "/Users/luke/.steadfaste-fleet/venv/bin/python3",
-      "args": ["/Users/luke/.steadfaste-fleet/scripts/fleet-bus-mcp.py"],
-      "env": {"AGENT_NAME": "titusclaude"}
+      "command": "/bin/bash",
+      "args": [
+        "-c",
+        "AGENT_NAME=\"${AGENT_NAME:-$(sed -n 's/^AGENT_NAME=//p' \"$HOME/.steadfaste-fleet/agent.env\" 2>/dev/null | head -1)}\"; export AGENT_NAME=\"${AGENT_NAME:-claude}\"; exec \"$HOME/.steadfaste-fleet/venv/bin/python3\" \"$HOME/.steadfaste-fleet/scripts/fleet-bus-mcp.py\""
+      ]
     }
   }
 }

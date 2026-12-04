@@ -43,6 +43,13 @@ EOF
 export HOME="$HOME_T" PYTHON="$(command -v python3)"
 unset AGENT_NAME 2>/dev/null || true
 
+# The canonical host identity lives in ~/.steadfaste-fleet/agent.env. The
+# installer must READ it — never hardcode one host's agent name (2026-12-04).
+mkdir -p "$HOME_T/.steadfaste-fleet"
+cat > "$HOME_T/.steadfaste-fleet/agent.env" <<'EOF'
+AGENT_NAME=testagent
+EOF
+
 bash "$SCRIPT" >/dev/null 2>&1
 python3 - "$CJ" <<'EOF'
 import json, sys
@@ -51,10 +58,55 @@ assert d["machineID"] == "abc123", "existing key lost"
 assert d["mcpServers"]["user-own-server"]["command"] == "uvx", "user server clobbered"
 for n in ("loop-governance", "review", "tasks", "executor", "agent-bus"):
     assert n in d["mcpServers"], f"{n} missing"
-assert d["mcpServers"]["review"]["env"]["AGENT_NAME"] == "titusclaude"
-assert d["mcpServers"]["loop-governance"]["env"]["AGENT_NAME"] == "titusclaude"
+assert d["mcpServers"]["review"]["env"]["AGENT_NAME"] == "testagent", (
+    "AGENT_NAME not read from agent.env: " + d["mcpServers"]["review"]["env"]["AGENT_NAME"])
+assert d["mcpServers"]["loop-governance"]["env"]["AGENT_NAME"] == "testagent"
 EOF
-check "run1: user keys preserved + 5 governance servers + AGENT_NAME" "$([ $? -eq 0 ] && echo 1 || echo 0)"
+check "run1: user keys preserved + 5 governance servers + AGENT_NAME from agent.env" "$([ $? -eq 0 ] && echo 1 || echo 0)"
+
+# No agent.env on the host → a GENERIC default, never another host's agent name.
+rm -f "$HOME_T/.steadfaste-fleet/agent.env"
+bash "$SCRIPT" >/dev/null 2>&1
+python3 - "$CJ" <<'EOF'
+import json, sys
+d = json.load(open(sys.argv[1]))
+name = d["mcpServers"]["review"]["env"]["AGENT_NAME"]
+assert name == "claude", f"generic fallback expected, got {name!r}"
+assert name != "titusclaude", "another host's agent name must never be the default"
+EOF
+check "run1b: no agent.env -> generic AGENT_NAME=claude (never a host literal)" "$([ $? -eq 0 ] && echo 1 || echo 0)"
+
+# Restore the identity file for the remaining runs.
+cat > "$HOME_T/.steadfaste-fleet/agent.env" <<'EOF'
+AGENT_NAME=testagent
+EOF
+
+# Headless approvals: the installer must MERGE settings.json, never overwrite it,
+# or a project-scope .mcp.json leaves every governance tool at "Pending approval".
+mkdir -p "$HOME_T/.claude"
+cat > "$HOME_T/.claude/settings.json" <<'EOF'
+{"theme":"light","permissions":{"allow":["Bash(ls)"]}}
+EOF
+bash "$SCRIPT" >/dev/null 2>&1
+python3 - "$HOME_T/.claude/settings.json" <<'EOF'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["theme"] == "light", "existing settings clobbered"
+assert "Bash(ls)" in d["permissions"]["allow"], "existing allow rule clobbered"
+for n in ("loop-governance", "review", "tasks", "executor", "agent-bus"):
+    assert n in d["enabledMcpjsonServers"], f"{n} not approved"
+    assert f"mcp__{n}" in d["permissions"]["allow"], f"{n} tool not allowed"
+EOF
+check "run1c: headless MCP approvals merged, existing settings preserved" "$([ $? -eq 0 ] && echo 1 || echo 0)"
+
+bash "$SCRIPT" >/dev/null 2>&1
+python3 - "$HOME_T/.claude/settings.json" <<'EOF'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["enabledMcpjsonServers"].count("review") == 1, "duplicate approval"
+assert d["permissions"]["allow"].count("mcp__review") == 1, "duplicate allow rule"
+EOF
+check "run1d: approvals idempotent (no duplicates)" "$([ $? -eq 0 ] && echo 1 || echo 0)"
 
 BEFORE="$(python3 -c "import json;print(sorted(json.load(open('$CJ'))['mcpServers']))")"
 bash "$SCRIPT" >/dev/null 2>&1

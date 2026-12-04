@@ -14,7 +14,7 @@ origin/main is the clean history. The fork is real (all hashes changed).
 | Joseph | web/infra | ✅ needs reset |
 | Kustos | (security) | ✅ needs reset |
 | Gisu | (comms) | ✅ needs reset |
-| titusclaude | Titus (new) | ✅ fresh clone — no reset needed (nothing local) |
+| claude-agent | Titus (new) | ✅ fresh clone — no reset needed (nothing local) |
 
 ## The tool: `fleet-git-reset.py` (fixed 2026-08-24)
 

@@ -61,10 +61,10 @@ def test_rotate_changes_token_for_one_agent_only(tmp_path, monkeypatch):
            "token_hash = EXCLUDED.token_hash, rotated_at = now(), "
            "is_active = true")
     _pg_execute = lambda s, p: calls.append((s, p)) or []
-    _pg_execute(sql, ("titusclaude", new_hash))
+    _pg_execute(sql, ("claude-agent", new_hash))
     # Assert: exactly one statement, targets one agent by name (not ALL)
     assert len(calls) == 1
-    assert calls[0][1][0] == "titusclaude"
+    assert calls[0][1][0] == "claude-agent"
     assert "UPDATE bus.tokens SET" not in calls[0][0] or "WHERE agent_name = %s" in calls[0][0]
 
 
@@ -72,5 +72,5 @@ def test_validate_agent_name_rejects_bad(tmp_path, monkeypatch):
     import re
     bad = "titus claude!"
     assert re.fullmatch(r"[a-z][a-z0-9_-]{1,31}", bad) is None
-    good = "titusclaude"
+    good = "claude-agent"
     assert re.fullmatch(r"[a-z][a-z0-9_-]{1,31}", good) is not None

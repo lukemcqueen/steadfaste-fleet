@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """precommit_test_discovery.py — monorepo test discovery for pre-commit-score.
 
-Extracted from pre-commit-score's inline pass-rate measurement (TitusClaude
+Extracted from pre-commit-score's inline pass-rate measurement (Claude Code agent
 proposal 2026-08-24, verified by Esther). Solves the monorepo blind spot:
 repos with apps/<svc>/ layout (tests in apps/api/tests, config in
 apps/api/pyproject.toml, runner `./run test`) never triggered measurement,
@@ -90,7 +90,7 @@ def resolve_test_command(repo_root: str) -> str | None:
 def parse_pass_pct(pytest_output: str) -> int | None:
     """Parse pytest summary into a pass percentage.
 
-    Searches each summary token INDEPENDENTLY (TitusClaude finding
+    Searches each summary token INDEPENDENTLY (Claude Code agent finding
     2026-08-24, verified): 'N passed' (required), plus optional 'N failed'
     and 'N errors' — errors count as failures. Junk tokens between
     ('69 warnings') must not break parsing. No passed token but

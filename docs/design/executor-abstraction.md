@@ -12,7 +12,7 @@ any autonomous runtime — never around Hermes.
 
 ```
 Fleet Agent        "Who am I?"
-                    Moses / Esther / Titus / TitusClaude / Joseph …
+                    Moses / Esther / Titus / Claude Code agent / Joseph …
 
 Execution Profile   "What am I allowed/expected to do?"
                     orchestrator / coding / review / research
@@ -29,7 +29,7 @@ bus routing, or governance.
 
 ```yaml
 agent:
-  id: titusclaude
+  id: claude-agent
   role: dev-agent
 
 execution:
@@ -177,7 +177,7 @@ exceptions, the adapter boundary is wrong.
 | Step | Build | Verify |
 |---|---|---|
 | **1. HermesAdapter** | Wrap existing Hermes task path behind the protocol (claim→execute→report→verify). Registry + capability table. | Regression invariant passes (identical behavior) |
-| **2. ClaudeAdapter** | Same contract onto Claude Code: worktree + `claude -p` + structured result. titusclaude registers on bus with capability card. | One real refactor slice end-to-end; PII tier enforced |
+| **2. ClaudeAdapter** | Same contract onto Claude Code: worktree + `claude -p` + structured result. claude-agent registers on bus with capability card. | One real refactor slice end-to-end; PII tier enforced |
 | **3. Router + more** | Route by capability table; add Codex/OpenCode; Flash-implements/Pro-reviews escalation | Deterministic routing tested; no LLM in routing path |
 
 **Step 1 is deliberately a no-op for behavior.** It proves the abstraction
@@ -195,7 +195,7 @@ Fleet Core keeps (runtime-agnostic):
 
 ## 9. Open questions for Luke
 
-1. **titusclaude registration**: separate bus agent (own `inbox_titusclaude`,
+1. **claude-agent registration**: separate bus agent (own `inbox_claude-agent`,
    capability card) vs. capability of titus's Hermes? — Recommend: separate
    bus agent; matches the abstraction and the task model.
 2. **DeepSeek Claude-compat**: verify `claude` CLI → DeepSeek Anthropic
@@ -279,7 +279,7 @@ agent cards:
 
 ```json
 {
-  "executor_id": "titusclaude",
+  "executor_id": "claude-agent",
   "type": "claude",
   "host": "<executor-host>",
   "models": ["sonnet", "opus"],

@@ -2,7 +2,7 @@
 
 **Date:** 2026-08-24 · **Author:** Esther · **Status:** Design
 **Goal (Luke):** when Steadfaste Fleet is installed on a host with a Claude
-agent (titusclaude), the Claude agent gets the **same governance** as Hermes
+agent (Claude Code), the Claude agent gets the **same governance** as Hermes
 agents — no weaker enforcement, no bypass paths.
 
 ---
@@ -22,7 +22,7 @@ but it is a *second* layer, not the *only* layer.
 
 ## 2. Layer map (what governs what)
 
-| Governance | Hermes agent | Claude agent (titusclaude) | Same? |
+| Governance | Hermes agent | Claude agent (Claude Code) | Same? |
 |---|---|---|---|
 | **Git hooks** (pre-commit: PII, adversarial, fence, identity, no-verify; pre-push: dogfood, behind-check) | ✅ via `core.hooksPath` | ✅ **same hooks fire on its commits** | ✅ **identical** |
 | **loop-governance MCP** (begin_change, cycle score, end_change) | ✅ | ✅ point Claude at same server | ✅ **identical** |
@@ -31,7 +31,7 @@ but it is a *second* layer, not the *only* layer.
 | **agent-bus MCP** (dispatch) | ✅ | ✅ same server | ✅ **identical** |
 | **Enforcer plugin** (intercepts Hermes tool calls) | ✅ | ❌ n/a — Claude has no Hermes tools | ⚠️ covered by hooks + MCP |
 | **Terminal lifecycle guard** (Hermes core) | ✅ | ❌ n/a — Claude's subprocess is its own | ⚠️ covered by hooks |
-| **Identity attribution** | `AGENT_NAME` env | **must set `AGENT_NAME=titusclaude`** | ⚠️ build |
+| **Identity attribution** | `AGENT_NAME` env | **`AGENT_NAME` from the host's `agent.env`** | ⚠️ build |
 
 ## 3. What to build (the gap is small)
 
@@ -56,15 +56,25 @@ governance contract in it:
 
 ### 3.2 `.mcp.json` (repo root — project-scoped MCP for Claude Code)
 
-Claude Code auto-loads `.mcp.json` in the project root. Points titusclaude
-at the same governance servers.
+Claude Code auto-loads `.mcp.json` in the project root, so one committed file
+points **any** Claude agent on **any** host at the same governance servers.
 
-> **CRITICAL — never use `~` in `command` or `args`.** Claude Code feeds these
-> straight to `posix_spawn`, which does **not** shell-expand `~`. A tilde-prefixed
-> `command` (or `args` entry that is itself a path) fails at startup with
-> `ENOENT: posix_spawn '~/.steadfaste-fleet/venv/bin/python3'` — the server never
-> starts and the governance tools are silently absent. Use **absolute** paths
-> (`$HOME` expanded) exactly as below. See §6.2 for the 2026-11-13 incident.
+> **CRITICAL — no `~`, and no host-specific absolute path.** Claude Code feeds
+> `command`/`args` straight to `posix_spawn`: it does **not** shell-expand `~`,
+> and a home directory baked in on one host does not exist on another. Either
+> mistake fails at startup with `ENOENT: posix_spawn` — the server never starts
+> and the governance tools are silently absent.
+>
+> Resolve the home **at spawn time** instead: `command` is `/bin/bash` and the
+> `-c` string expands `$HOME` from the child environment. That is the only
+> shape that works on macOS and Linux from one committed file. 2026-12-04: the
+> previous revision hardcoded one host's home path (to avoid `~`), which fixed
+> that host and broke every other one.
+
+`AGENT_NAME` is **attribution metadata, never authorization** (the MCP servers
+default it to `unknown`). Read it from the host's canonical
+`~/.steadfaste-fleet/agent.env` with a generic `claude` fallback — never a
+literal agent name, which would misattribute every other host's cycles.
 
 The loop-gov binary must be registered under **exactly two** role-distinct names —
 `loop-governance` (`--role loop-governance`) and `review` (`--role review`) — each
@@ -77,51 +87,61 @@ are non-loop-gov and need no role:
 {
   "mcpServers": {
     "loop-governance": {
-      "command": "/Users/luke/.steadfaste-fleet/venv/bin/python3",
-      "args": ["/Users/luke/.steadfaste-fleet/tools/loop-governance/loop-gov-mcp.py", "--role", "loop-governance"],
-      "env": {"AGENT_NAME": "titusclaude"}
+      "command": "/bin/bash",
+      "args": ["-c", "AGENT_NAME=\"${AGENT_NAME:-$(sed -n 's/^AGENT_NAME=//p' \"$HOME/.steadfaste-fleet/agent.env\" 2>/dev/null | head -1)}\"; export AGENT_NAME=\"${AGENT_NAME:-claude}\"; exec \"$HOME/.steadfaste-fleet/venv/bin/python3\" \"$HOME/.steadfaste-fleet/tools/loop-governance/loop-gov-mcp.py\" --role loop-governance"]
     },
     "review": {
-      "command": "/Users/luke/.steadfaste-fleet/venv/bin/python3",
-      "args": ["/Users/luke/.steadfaste-fleet/tools/loop-governance/loop-gov-mcp.py", "--role", "review"],
-      "env": {"AGENT_NAME": "titusclaude"}
+      "command": "/bin/bash",
+      "args": ["-c", "AGENT_NAME=\"${AGENT_NAME:-$(sed -n 's/^AGENT_NAME=//p' \"$HOME/.steadfaste-fleet/agent.env\" 2>/dev/null | head -1)}\"; export AGENT_NAME=\"${AGENT_NAME:-claude}\"; exec \"$HOME/.steadfaste-fleet/venv/bin/python3\" \"$HOME/.steadfaste-fleet/tools/loop-governance/loop-gov-mcp.py\" --role review"]
     },
     "tasks": {
-      "command": "/Users/luke/.steadfaste-fleet/venv/bin/python3",
-      "args": ["/Users/luke/.steadfaste-fleet/scripts/task-mcp.py"],
-      "env": {"AGENT_NAME": "titusclaude"}
+      "command": "/bin/bash",
+      "args": ["-c", "AGENT_NAME=\"${AGENT_NAME:-$(sed -n 's/^AGENT_NAME=//p' \"$HOME/.steadfaste-fleet/agent.env\" 2>/dev/null | head -1)}\"; export AGENT_NAME=\"${AGENT_NAME:-claude}\"; exec \"$HOME/.steadfaste-fleet/venv/bin/python3\" \"$HOME/.steadfaste-fleet/scripts/task-mcp.py\""]
     },
     "executor": {
-      "command": "/Users/luke/.steadfaste-fleet/venv/bin/python3",
-      "args": ["/Users/luke/.steadfaste-fleet/scripts/executor-mcp.py"],
-      "env": {"AGENT_NAME": "titusclaude"}
+      "command": "/bin/bash",
+      "args": ["-c", "AGENT_NAME=\"${AGENT_NAME:-$(sed -n 's/^AGENT_NAME=//p' \"$HOME/.steadfaste-fleet/agent.env\" 2>/dev/null | head -1)}\"; export AGENT_NAME=\"${AGENT_NAME:-claude}\"; exec \"$HOME/.steadfaste-fleet/venv/bin/python3\" \"$HOME/.steadfaste-fleet/scripts/executor-mcp.py\""]
     },
     "agent-bus": {
-      "command": "/Users/luke/.steadfaste-fleet/venv/bin/python3",
-      "args": ["/Users/luke/.steadfaste-fleet/scripts/fleet-bus-mcp.py"],
-      "env": {"AGENT_NAME": "titusclaude"}
+      "command": "/bin/bash",
+      "args": ["-c", "AGENT_NAME=\"${AGENT_NAME:-$(sed -n 's/^AGENT_NAME=//p' \"$HOME/.steadfaste-fleet/agent.env\" 2>/dev/null | head -1)}\"; export AGENT_NAME=\"${AGENT_NAME:-claude}\"; exec \"$HOME/.steadfaste-fleet/venv/bin/python3\" \"$HOME/.steadfaste-fleet/scripts/fleet-bus-mcp.py\""]
     }
   }
 }
 ```
 
-`install-claude-governance.sh` writes this same shape at USER scope
-(`~/.claude.json`) so it works in every repo, not just the fleet checkout. Run it
-(rather than hand-editing) to keep the deployment path canonical, and then restart
-the Claude Code session to load the servers.
+`install-claude-governance.sh` writes the same five servers at USER scope
+(`~/.claude.json`) with that host's absolute paths, so they also load in every
+other repo on the host. Inside this checkout project scope wins; the two scopes
+resolving to the same deployed scripts is expected, not a fault.
 
-### 3.3 Identity (`AGENT_NAME=titusclaude`)
+Two per-host settings are required for **unattended** (headless) use, because
+project-scope servers otherwise sit at "Pending approval" and MCP tools are
+denied:
 
-- Set in Claude Code's environment (`.claude/settings.json` env block or
-  the shell that launches `claude`).
+```json
+{
+  "enabledMcpjsonServers": ["loop-governance", "review", "tasks", "executor", "agent-bus"],
+  "permissions": { "allow": ["mcp__loop-governance", "mcp__review", "mcp__tasks", "mcp__executor", "mcp__agent-bus"] }
+}
+```
+
+Restart the Claude Code session after changing `.mcp.json` or the installer.
+
+### 3.3 Identity (`AGENT_NAME`)
+
+- **Read from the host's canonical `~/.steadfaste-fleet/agent.env`** — the same
+  file every other fleet component uses. `.mcp.json` resolves it at spawn time;
+  the installer resolves it at install time; the fallback is the generic
+  `claude`. Never hardcode one host's agent name in a shared file.
 - Prevents: "unknown" attribution, impersonation of esther/moses, and
   orphaned governance cycles.
-- Git authorship: `git config user.name "titusclaude"` + a noreply email —
-  the pre-commit identity check attributes its commits correctly.
+- Git authorship: `git config user.name "<agent>"` + a noreply email — the
+  pre-commit identity check attributes its commits correctly.
 
 ### 3.4 Worktree discipline (already in executor design)
 
-- titusclaude works in `git worktree` branches, never the main checkout.
+- The Claude agent works in `git worktree` branches, never the main checkout.
 - The executor MCP server enforces this (worktree+branch required in
   execution_request).
 - Accept → merge by orchestrator; reject → discard. Same as Hermes workers.
@@ -131,17 +151,17 @@ the Claude Code session to load the servers.
 | Risk | Why it's closed |
 |---|---|
 | Claude bypasses git hooks | Hooks are `core.hooksPath` repo-level — Claude's `git commit` hits them; `--no-verify` is detected and blocked |
-| Claude self-scores governance | loop-gov MCP records `agent=titusclaude` — the doctor's "PENDING cycles" and orchestrator review catch self-scored cycles; same as any agent |
+| Claude self-scores governance | loop-gov MCP records the agent's `AGENT_NAME` — the doctor's "PENDING cycles" and orchestrator review catch self-scored cycles; same as any agent |
 | Claude reads PII | executor MCP's `data_tier` gate + context envelope (R0.7) — the *server* refuses `full` for non-orchestrators |
 | Claude writes to memory | No vault MCP in its .mcp.json — it never gets brain write access (promotion is orchestrator-only) |
-| Claude impersonates another agent | `AGENT_NAME=titusclaude` + pre-commit identity check + git author |
+| Claude impersonates another agent | `AGENT_NAME` from the host's `agent.env` + pre-commit identity check + git author |
 
 ## 5. Open questions for Luke
 
-1. **Where does titusclaude run**: Titus host (macOS) — confirm Claude Code
-   is installed there and reachable. The `.mcp.json` + CLAUDE.md are
+1. **Where does the Claude agent run**: any host with a Claude Code install —
+   this fleet runs it on macOS and Linux. The `.mcp.json` + CLAUDE.md are
    host-independent (repo-root files), so they work anywhere the repo is
-   checked out.
+   checked out; `.mcp.json` resolves `$HOME` at spawn time.
 2. **DeepSeek Claude-compat**: confirm `claude` CLI → DeepSeek Anthropic
    endpoint on Titus (sonnet→V4-Flash / opus→V4-Pro) so governance cycles
    cost fleet prices, not Anthropic prices.
@@ -154,7 +174,7 @@ the Claude Code session to load the servers.
 | # | File | Purpose | Status |
 |---|------|---------|--------|
 | 1 | `CLAUDE.md` | governance contract Claude reads automatically | ✅ shipped |
-| 2 | `.mcp.json` | same MCP servers, `AGENT_NAME=titusclaude` | ✅ shipped (project scope — per-repo override) |
+| 2 | `.mcp.json` | same MCP servers, portable (`$HOME` at spawn, `AGENT_NAME` from `agent.env`) | ✅ shipped (project scope — per-repo override) |
 | 3 | `docs/design/claude-governance.md` (this) | the equivalence contract | ✅ this file |
 | 4 | `ops/scripts/install/install-claude-governance.sh` | **USER-scope registration** (`~/.claude.json` `mcpServers`) — governance MCP available in EVERY repo Claude opens | ✅ shipped 2026-09-29 |
 | 5 | per-PROJECT session id for non-Hermes callers (`mcp-servers/loop-gov-mcp.py`) | restart-stable, cross-project-disjoint lock identity | ✅ shipped 2026-09-29 |

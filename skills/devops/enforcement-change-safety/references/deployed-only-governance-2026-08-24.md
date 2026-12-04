@@ -1,6 +1,6 @@
 # Deployed-Only Governance — No Repo Copies, No Overrides (2026-08-24)
 
-Two Luke corrections after TitusClaude's TASK 4b proposal:
+Two Luke corrections after Claude Code agent's TASK 4b proposal:
 - **"Governance should always be HC root files, not other repo"**
 - **"i don't like overrides"**
 
@@ -34,7 +34,7 @@ diverge; fleet-wide enforcement becomes best-effort.
 
 ## Measurement must never silently score 100
 
-TitusClaude finding (verified before fixing): the pass-rate regex
+Claude Code agent finding (verified before fixing): the pass-rate regex
 `(\d+)\s+passed(?:,\s*(\d+)\s+failed)?` silently ignored error tokens —
 "598 passed, 69 warnings, 15 errors in 13.38s" scored **100**. Fix:
 search each summary token INDEPENDENTLY (passed + failed + errors,

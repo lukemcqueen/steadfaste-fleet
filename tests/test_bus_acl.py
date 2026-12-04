@@ -46,14 +46,14 @@ def test_full_wildcard():
 
 def test_prefix_wildcard_inbox():
     """The gateway's write grant: inbox_* covers any agent's inbox."""
-    assert _queue_allowed("inbox_titusclaude", ["inbox_*"]) is True
+    assert _queue_allowed("inbox_claude-agent", ["inbox_*"]) is True
     assert _queue_allowed("inbox_codex", ["inbox_*"]) is True
     assert _queue_allowed("out_esther", ["inbox_*"]) is False  # not inbox
 
 
 def test_prefix_wildcard_out():
     """The gateway's read grant: out_* covers any agent's outbound."""
-    assert _queue_allowed("out_titusclaude", ["out_*"]) is True
+    assert _queue_allowed("out_claude-agent", ["out_*"]) is True
     assert _queue_allowed("out_codex", ["out_*"]) is True
     assert _queue_allowed("inbox_esther", ["out_*"]) is False  # not out
 
