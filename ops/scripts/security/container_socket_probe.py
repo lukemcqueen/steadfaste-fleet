@@ -1,0 +1,293 @@
+#!/usr/bin/env python3
+"""Container-socket isolation probe: can an agent context reach a ROOTFUL
+container daemon?
+
+Reaching the Docker or containerd API socket of a rootful daemon is
+root-equivalent: `docker run -v /:/host --privileged ...` (or the containerd
+equivalent) gives a root shell on the host. A unit-level restriction such as
+`InaccessiblePaths=` only helps if the agent cannot simply start a NEW process
+outside that unit. This probe measures three contexts:
+
+  direct      the process running the probe (e.g. an agent gateway unit)
+  restricted  a transient `systemd-run --user` unit WITH
+              InaccessiblePaths= on both sockets + NoNewPrivileges=yes
+              -> shows whether the proposed unit control works on this host
+  escape      a transient `systemd-run --user` unit with NO extra properties
+              -> shows whether an agent can step outside its own unit's
+                 restrictions by asking its user manager for a fresh unit
+
+Each context runs this same file with `--inner`. That connects to each socket
+(a connect() plus a `GET /_ping` / `GET /info` on Docker: read-only, no
+container is created) and reports reachability and its own NoNewPrivs flag.
+
+Exit codes:  0 = no agent context reaches a socket
+             1 = at least one context (direct or escape) reaches a socket
+             2 = probe error (could not determine)
+
+Usage:  container_socket_probe.py [--json]
+        container_socket_probe.py --inner          (used by the probe itself)
+
+Tests: tests/test_container_socket_probe.py (hermetic; a live re-run is behind
+FLEET_SECURITY_LIVE=1).
+"""
+from __future__ import annotations
+
+import argparse
+import errno
+import grp
+import json
+import os
+import pwd
+import socket
+import stat
+import subprocess
+import sys
+from typing import Callable
+
+DOCKER_SOCK = "/run/docker.sock"
+CONTAINERD_SOCK = "/run/containerd/containerd.sock"
+SOCKETS = {"docker": DOCKER_SOCK, "containerd": CONTAINERD_SOCK}
+CONTAINER_GROUPS = ("docker",)
+
+Runner = Callable[[list, int], "tuple[int, str, str]"]
+
+
+# ── inner probe: runs inside each context ───────────────────────────────────
+
+def _http_over_unix(path: str, req_path: str, timeout: float = 3.0) -> tuple[int, str]:
+    """Minimal read-only HTTP/1.0 GET over a unix socket. Returns (status, body)."""
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(timeout)
+    try:
+        s.connect(path)
+        s.sendall(f"GET {req_path} HTTP/1.0\r\nHost: docker\r\n\r\n".encode())
+        chunks = []
+        while True:
+            b = s.recv(65536)
+            if not b:
+                break
+            chunks.append(b)
+    finally:
+        s.close()
+    raw = b"".join(chunks).decode("utf-8", "replace")
+    head, _, body = raw.partition("\r\n\r\n")
+    try:
+        status = int(head.split(" ", 2)[1])
+    except (IndexError, ValueError):
+        status = 0
+    return status, body
+
+
+def probe_socket(path: str, http_ping: bool = False) -> dict:
+    """Classify one socket from THIS process: reachable / denied / absent / error."""
+    out: dict = {"path": path}
+    try:
+        st = os.stat(path)
+        out["mode"] = oct(stat.S_IMODE(st.st_mode))
+        out["owner_uid"], out["owner_gid"] = st.st_uid, st.st_gid
+        try:
+            out["group"] = grp.getgrgid(st.st_gid).gr_name
+        except KeyError:
+            out["group"] = str(st.st_gid)
+    except FileNotFoundError:
+        out["state"] = "absent"
+        return out
+    except PermissionError:
+        out["state"] = "denied"
+        return out
+    except OSError as e:  # InaccessiblePaths can surface as EACCES or ENOENT
+        out["state"] = "denied" if e.errno in (errno.EACCES, errno.EPERM) else "error"
+        out["error"] = f"{errno.errorcode.get(e.errno, e.errno)}"
+        return out
+    try:
+        if http_ping:
+            status, body = _http_over_unix(path, "/_ping")
+            out["ping_status"] = status
+            out["state"] = "reachable" if status == 200 else "error"
+            if status == 200:
+                st2, info = _http_over_unix(path, "/info")
+                if st2 == 200:
+                    try:
+                        d = json.loads(info)
+                        opts = d.get("SecurityOptions") or []
+                        out["daemon_root_dir"] = d.get("DockerRootDir")
+                        out["daemon_rootless"] = any("rootless" in o for o in opts)
+                        out["daemon_version"] = d.get("ServerVersion")
+                    except ValueError:
+                        pass
+        else:
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.settimeout(3.0)
+            try:
+                s.connect(path)
+            finally:
+                s.close()
+            out["state"] = "reachable"
+    except PermissionError:
+        out["state"] = "denied"
+    except FileNotFoundError:
+        out["state"] = "absent"
+    except OSError as e:
+        out["state"] = "denied" if e.errno in (errno.EACCES, errno.EPERM) else "error"
+        out["error"] = f"{errno.errorcode.get(e.errno, e.errno)}"
+    return out
+
+
+def _no_new_privs() -> str:
+    try:
+        with open("/proc/self/status") as f:
+            for line in f:
+                if line.startswith("NoNewPrivs:"):
+                    return line.split()[1]
+    except OSError:
+        pass
+    return "unknown"
+
+
+def inner_report() -> dict:
+    return {
+        "no_new_privs": _no_new_privs(),
+        "sockets": {
+            "docker": probe_socket(DOCKER_SOCK, http_ping=True),
+            "containerd": probe_socket(CONTAINERD_SOCK),
+        },
+    }
+
+
+# ── outer probe: drives the three contexts ──────────────────────────────────
+
+def _default_runner(argv: list, timeout: int) -> tuple[int, str, str]:
+    try:
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+        return p.returncode, p.stdout, p.stderr
+    except FileNotFoundError as e:
+        return 127, "", str(e)
+    except subprocess.TimeoutExpired:
+        return 124, "", "timeout"
+
+
+RESTRICT_PROPS = [
+    f"InaccessiblePaths=-{DOCKER_SOCK}",
+    f"InaccessiblePaths=-{CONTAINERD_SOCK}",
+    "NoNewPrivileges=yes",
+]
+
+
+def run_in_transient_unit(runner: Runner, props: list) -> dict:
+    """Run `--inner` in a fresh systemd --user transient unit; parse its JSON."""
+    argv = ["systemd-run", "--user", "--wait", "--pipe", "--quiet", "--collect"]
+    for p in props:
+        argv += ["-p", p]
+    argv += [sys.executable, "-I", os.path.abspath(__file__), "--inner"]
+    rc, out, err = runner(argv, 60)
+    if rc != 0:
+        return {"ran": False, "rc": rc, "error": (err or out).strip()[-300:]}
+    try:
+        rep = json.loads(out)
+    except ValueError:
+        return {"ran": False, "rc": rc, "error": "unparseable inner output"}
+    rep["ran"] = True
+    return rep
+
+
+def _reachable(ctx: dict) -> list:
+    if not ctx.get("ran", True):
+        return []
+    return [n for n, s in ctx.get("sockets", {}).items() if s.get("state") == "reachable"]
+
+
+def classify(identity: dict, direct: dict, restricted: dict, escape: dict) -> dict:
+    """Pure verdict logic, kept separate from I/O so tests can plant every case."""
+    violations = []
+    for ctx_name, ctx in (("direct", direct), ("escape", escape)):
+        for sock in _reachable(ctx):
+            violations.append(f"{ctx_name}:{sock}")
+    restricted_ok = None
+    if restricted.get("ran"):
+        restricted_ok = not _reachable(restricted)
+    escape_nnp_dropped = bool(
+        escape.get("ran") and direct.get("no_new_privs") == "1"
+        and escape.get("no_new_privs") == "0")
+    # Daemon facts only exist where the Docker API was actually reached.
+    any_docker = next((d for c in (direct, escape, restricted)
+                       if c.get("ran", True)
+                       for d in [c.get("sockets", {}).get("docker", {})]
+                       if d.get("state") == "reachable"
+                       and d.get("daemon_rootless") is not None), {})
+    error = not direct.get("sockets")
+    return {
+        "identity": identity,
+        "contexts": {"direct": direct, "restricted": restricted, "escape": escape},
+        "daemon_rootful": (None if not any_docker
+                           else not any_docker.get("daemon_rootless")),
+        "restricted_control_effective": restricted_ok,
+        "user_manager_reachable": bool(escape.get("ran")),
+        "escape_drops_no_new_privs": escape_nnp_dropped,
+        "violations": violations,
+        "exit_code": 2 if error else (1 if violations else 0),
+    }
+
+
+def identity_facts() -> dict:
+    uid = os.getuid()
+    groups = []
+    for g in os.getgroups():
+        try:
+            groups.append(grp.getgrgid(g).gr_name)
+        except KeyError:
+            groups.append(str(g))
+    try:
+        user = pwd.getpwuid(uid).pw_name
+    except KeyError:
+        user = str(uid)
+    try:
+        members = grp.getgrnam("docker").gr_mem
+    except KeyError:
+        members = []
+    return {
+        "user": user,
+        "uid": uid,
+        "groups_in_this_context": sorted(set(groups)),
+        "listed_in_docker_group": user in members,
+    }
+
+
+def run_probe(runner: Runner = _default_runner) -> dict:
+    direct = inner_report()
+    restricted = run_in_transient_unit(runner, RESTRICT_PROPS)
+    escape = run_in_transient_unit(runner, [])
+    return classify(identity_facts(), direct, restricted, escape)
+
+
+def _human(rep: dict) -> str:
+    lines = [f"user={rep['identity']['user']} "
+             f"in-docker-group={rep['identity']['listed_in_docker_group']} "
+             f"daemon-rootful={rep['daemon_rootful']}"]
+    for name, ctx in rep["contexts"].items():
+        if not ctx.get("ran", True):
+            lines.append(f"  {name:<10} not run: {ctx.get('error')}")
+            continue
+        socks = ", ".join(f"{k}={v.get('state')}" for k, v in ctx["sockets"].items())
+        lines.append(f"  {name:<10} NoNewPrivs={ctx.get('no_new_privs')}  {socks}")
+    lines.append(f"restricted-control-effective={rep['restricted_control_effective']} "
+                 f"user-manager-reachable={rep['user_manager_reachable']} "
+                 f"escape-drops-NoNewPrivs={rep['escape_drops_no_new_privs']}")
+    lines.append("VIOLATIONS: " + (", ".join(rep["violations"]) or "none"))
+    return "\n".join(lines)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--inner", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--json", action="store_true", help="emit the full JSON report")
+    a = ap.parse_args(argv)
+    if a.inner:
+        print(json.dumps(inner_report()))
+        return 0
+    rep = run_probe()
+    print(json.dumps(rep, indent=2) if a.json else _human(rep))
+    return rep["exit_code"]
+
+
+if __name__ == "__main__":
+    sys.exit(main())
