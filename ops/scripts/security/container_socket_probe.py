@@ -20,9 +20,17 @@ Each context runs this same file with `--inner`. That connects to each socket
 (a connect() plus a `GET /_ping` / `GET /info` on Docker: read-only, no
 container is created) and reports reachability and its own NoNewPrivs flag.
 
-Exit codes:  0 = no agent context reaches a socket
+Exit codes:  0 = no agent context reaches a socket, and every context that
+                 could matter was measured
              1 = at least one context (direct or escape) reaches a socket
-             2 = probe error (could not determine)
+                 (wins over 2: a proven violation is reported as such)
+             2 = cannot determine (fail closed): the direct report is empty,
+                 a socket probe returned `error`, or the restricted/escape
+                 unit could not run while the agent user is in `docker` or a
+                 socket is world-accessible. An unmeasured context is never
+                 read as clean. If the user is in no container group and no
+                 socket is world-accessible, a unit that could not run cannot
+                 change the answer; that is recorded but does not block.
 
 Usage:  container_socket_probe.py [--json]
         container_socket_probe.py --inner          (used by the probe itself)
@@ -214,7 +222,31 @@ def classify(identity: dict, direct: dict, restricted: dict, escape: dict) -> di
                        for d in [c.get("sockets", {}).get("docker", {})]
                        if d.get("state") == "reachable"
                        and d.get("daemon_rootless") is not None), {})
-    error = not direct.get("sockets")
+    # Fail CLOSED. A context that could not be measured is "cannot determine",
+    # never "clean", whenever it could matter, i.e. the agent user can reach a
+    # socket by group membership or a socket is world-accessible. A socket whose
+    # state is `error` is likewise undetermined.
+    exposed = bool(identity.get("listed_in_docker_group")) or any(
+        int(s.get("mode", "0o0"), 8) & 0o006
+        for c in (direct, escape) if c.get("ran", True)
+        for s in c.get("sockets", {}).values() if s.get("mode"))
+    indeterminate = []
+    if not direct.get("sockets"):
+        indeterminate.append("direct context produced no socket report")
+    for ctx_name, ctx in (("restricted", restricted), ("escape", escape)):
+        if not ctx.get("ran") and exposed:
+            indeterminate.append(f"{ctx_name} unit did not run: {ctx.get('error')}")
+    for ctx_name, ctx in (("direct", direct), ("escape", escape)):
+        if ctx.get("ran", True):
+            for n, s in ctx.get("sockets", {}).items():
+                if s.get("state") == "error":
+                    indeterminate.append(f"{ctx_name}:{n} state=error ({s.get('error')})")
+    if violations:
+        exit_code = 1
+    elif indeterminate:
+        exit_code = 2
+    else:
+        exit_code = 0
     return {
         "identity": identity,
         "contexts": {"direct": direct, "restricted": restricted, "escape": escape},
@@ -224,7 +256,8 @@ def classify(identity: dict, direct: dict, restricted: dict, escape: dict) -> di
         "user_manager_reachable": bool(escape.get("ran")),
         "escape_drops_no_new_privs": escape_nnp_dropped,
         "violations": violations,
-        "exit_code": 2 if error else (1 if violations else 0),
+        "indeterminate": indeterminate,
+        "exit_code": exit_code,
     }
 
 
@@ -273,6 +306,8 @@ def _human(rep: dict) -> str:
                  f"user-manager-reachable={rep['user_manager_reachable']} "
                  f"escape-drops-NoNewPrivs={rep['escape_drops_no_new_privs']}")
     lines.append("VIOLATIONS: " + (", ".join(rep["violations"]) or "none"))
+    if rep.get("indeterminate"):
+        lines.append("INDETERMINATE: " + "; ".join(rep["indeterminate"]))
     return "\n".join(lines)
 
 

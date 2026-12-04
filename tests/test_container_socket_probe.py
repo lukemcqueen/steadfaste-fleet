@@ -136,12 +136,61 @@ def test_restricted_unit_reaching_socket_marks_control_ineffective():
     assert rep["violations"] == []
 
 
-def test_user_manager_unreachable_is_reported_not_hidden():
-    rep = probe.classify(ID, ctx(), {"ran": False, "error": "x"},
-                         {"ran": False, "error": "x"})
+NOT_RUN = {"ran": False, "error": "Failed to connect to bus"}
+ID_NOT_IN_GROUP = dict(ID, listed_in_docker_group=False)
+
+
+def test_unrun_units_while_in_docker_group_is_indeterminate_not_clean():
+    # Fail closed: the escape could not be measured and it could matter.
+    rep = probe.classify(ID, ctx(), NOT_RUN, NOT_RUN)
     assert rep["user_manager_reachable"] is False
     assert rep["restricted_control_effective"] is None
-    assert rep["exit_code"] == 0
+    assert rep["exit_code"] == 2
+    assert any("escape unit did not run" in r for r in rep["indeterminate"])
+
+
+def test_unrun_escape_alone_is_indeterminate():
+    rep = probe.classify(ID, ctx(), ctx(), NOT_RUN)
+    assert rep["exit_code"] == 2
+
+
+def test_unrun_restricted_alone_is_indeterminate():
+    rep = probe.classify(ID, ctx(), NOT_RUN, ctx())
+    assert rep["exit_code"] == 2
+    assert any("restricted unit did not run" in r for r in rep["indeterminate"])
+
+
+def test_unrun_units_without_any_exposure_is_clean():
+    rep = probe.classify(ID_NOT_IN_GROUP, ctx(), NOT_RUN, NOT_RUN)
+    assert rep["exit_code"] == 0 and rep["indeterminate"] == []
+
+
+def test_world_accessible_socket_counts_as_exposure():
+    direct = ctx()
+    direct["sockets"]["docker"]["mode"] = "0o666"
+    rep = probe.classify(ID_NOT_IN_GROUP, direct, NOT_RUN, NOT_RUN)
+    assert rep["exit_code"] == 2
+
+
+def test_socket_error_state_is_indeterminate():
+    rep = probe.classify(ID, ctx(), ctx(), ctx(docker="error"))
+    assert rep["exit_code"] == 2
+    assert any("escape:docker state=error" in r for r in rep["indeterminate"])
+
+
+def test_violation_wins_over_indeterminate():
+    rep = probe.classify(ID, ctx(docker="reachable"), NOT_RUN, NOT_RUN)
+    assert rep["exit_code"] == 1
+
+
+def test_main_exit_code_follows_report(monkeypatch):
+    for code in (0, 1, 2):
+        monkeypatch.setattr(probe, "run_probe", lambda c=code: {
+            "exit_code": c, "identity": {"user": "a", "listed_in_docker_group": False},
+            "daemon_rootful": None, "contexts": {}, "restricted_control_effective": None,
+            "user_manager_reachable": False, "escape_drops_no_new_privs": False,
+            "violations": [], "indeterminate": []})
+        assert probe.main(["--json"]) == code
 
 
 def test_rootless_daemon_reported():

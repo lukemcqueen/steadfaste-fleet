@@ -5,7 +5,7 @@
 > home directory, user name and host name (`<HOME>`, `<agent-user>`, `<host>`)
 > before writing. Re-run the generator to reproduce. Never hand-edit this file.
 
-- Captured: 2026-12-04T10:21:00Z
+- Captured: 2026-12-04T10:22:57Z
 - Probe: `ops/scripts/security/container_socket_probe.py` (tests:
   `tests/test_container_socket_probe.py`; live re-run with `FLEET_SECURITY_LIVE=1`)
 - Run from: a systemd unit (INVOCATION_ID set)
@@ -131,6 +131,7 @@ What this record does and does not show:
     "direct:docker",
     "escape:docker"
   ],
+  "indeterminate": [],
   "exit_code": 1
 }
 ```
