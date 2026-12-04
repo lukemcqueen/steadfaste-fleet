@@ -189,8 +189,11 @@ print("foreign-path server disabled")
 EOF
 check "8a: foreign-path repo .mcp.json servers get disabled per-project" "$([ $? -eq 0 ] && echo 1 || echo 0)"
 
-cat > "$MCP_T/.mcp.json" <<'EOF'
-{"mcpServers": {"tasks": {"command": "/usr/bin/python3", "args": ["/opt/fleet/scripts/task-mcp.py"], "env": {"AGENT_NAME": "x"}}}}
+# 8b. A repo .mcp.json whose paths resolve locally must NOT be disabled.
+mkdir -p "$MCP_T/scripts"
+touch "$MCP_T/scripts/task-mcp.py"
+cat > "$MCP_T/.mcp.json" <<EOF
+{"mcpServers": {"tasks": {"command": "/usr/bin/python3", "args": ["$MCP_T/scripts/task-mcp.py"], "env": {"AGENT_NAME": "x"}}}}
 EOF
 MCP_REPO_ROOT="$MCP_T" bash "$SCRIPT" >/dev/null 2>&1
 python3 - "$CJ" "$MCP_T" <<'EOF'

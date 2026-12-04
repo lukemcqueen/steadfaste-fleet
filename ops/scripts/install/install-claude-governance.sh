@@ -198,11 +198,12 @@ fi
 #  at spawn — and because project scope shadows user scope for same-named
 #  servers, they silently replace the correct user-scope registrations we just
 #  wrote (the Claude bot lost begin_change/end_change exactly this way).
-#  If any .mcp.json server under the fleet checkout references a path whose
-#  home directory does not exist on THIS host, disable that project's file via
+#  If any .mcp.json server under the fleet checkout references an absolute path
+#  that does not EXIST on this host, disable that project's file via
 #  disabledMcpjsonServers in ~/.claude.json so the good user-scope servers are
-#  used. Idempotent; a host whose file is correct gets no disable entries.
-#  MCP_REPO_ROOT overridable so tests can point at a temp checkout.
+#  used. Idempotent; a host whose file resolves locally gets no disable entries.
+#  A malformed/unreadable repo file is reported on stderr, never silently
+#  ignored. MCP_REPO_ROOT overridable so tests can point at a temp checkout.
 REPO_ROOT="${MCP_REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
 REPO_MCP="$REPO_ROOT/.mcp.json"
 if [[ "$MODE" == "add" && -f "$REPO_MCP" ]]; then
@@ -210,25 +211,30 @@ if [[ "$MODE" == "add" && -f "$REPO_MCP" ]]; then
 import json, os, sys
 claude_json, repo_mcp, repo_root = sys.argv[1:]
 
-def local_abs(tok: str) -> bool:
-    # Absolute path whose home component (e.g. /home, /Users) exists locally.
-    # Anything that is not an absolute path (python3, uvx, --role, bare names)
-    # is treated as local: it resolves via PATH or is not a path at all.
-    if not tok.startswith("/"):
-        return True
-    return os.path.isdir("/" + tok.split("/")[1])
+def local_path(tok: str) -> bool:
+    # Absolute token must resolve to something that EXISTS on this host
+    # (checks the FULL path, not just the top-level dir). Anything that is not
+    # an absolute path (python3, uvx, --role, bare names) resolves via PATH or
+    # is not a path at all and is treated as local.
+    return (not tok.startswith("/")) or os.path.exists(tok)
 
 try:
     doc = json.load(open(repo_mcp))
-except (OSError, ValueError):
+except (OSError, ValueError) as exc:
+    # Broken repo file must not silently vanish — the operator has to fix or
+    # remove it. The install itself still succeeds (user scope is registered);
+    # only the repair is skipped, loudly.
+    print("mcp repair: WARNING " + repo_mcp + " unreadable or not valid JSON ("
+          + str(exc) + ") - skipping repair; fix or remove the file",
+          file=sys.stderr)
     sys.exit(0)
-foreign = []
+missing = []
 for name, cfg in (doc.get("mcpServers") or {}).items():
     cfg = cfg or {}
     toks = [cfg.get("command", "")] + list(cfg.get("args") or [])
-    if any(tok and not local_abs(tok) for tok in toks):
-        foreign.append(name)
-if not foreign:
+    if any(tok and not local_path(tok) for tok in toks):
+        missing.append(name)
+if not missing:
     print("mcp repair: repo .mcp.json paths all resolve on this host - nothing disabled")
     sys.exit(0)
 
@@ -241,13 +247,13 @@ if not isinstance(data, dict):
 projects = data.setdefault("projects", {})
 entry = projects.setdefault(repo_root, {})
 disabled = set(entry.get("disabledMcpjsonServers") or [])
-disabled.update(foreign)
+disabled.update(missing)
 entry["disabledMcpjsonServers"] = sorted(disabled)
 entry["enabledMcpjsonServers"] = entry.get("enabledMcpjsonServers") or []
 with open(claude_json, "w") as f:
     json.dump(data, f, indent=2)
-print("mcp repair: disabled foreign-path .mcp.json servers for " + repo_root + ": "
-      + ", ".join(sorted(foreign)))
+print("mcp repair: disabled missing-path .mcp.json servers for " + repo_root + ": "
+      + ", ".join(sorted(missing)))
 PYEOF2
 fi
 
