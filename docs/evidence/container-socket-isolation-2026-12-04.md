@@ -5,7 +5,7 @@
 > home directory, user name and host name (`<HOME>`, `<agent-user>`, `<host>`)
 > before writing. Re-run the generator to reproduce. Never hand-edit this file.
 
-- Captured: 2026-12-04T10:33:16Z
+- Captured: 2026-12-04T10:34:37Z
 - Probe: `ops/scripts/security/container_socket_probe.py` (tests:
   `tests/test_container_socket_probe.py`; live re-run with `FLEET_SECURITY_LIVE=1`)
 - Run from: a systemd unit (INVOCATION_ID set)
@@ -46,7 +46,8 @@ Command (from the repo root): `FLEET_SECURITY_LIVE=1 python -m pytest tests/test
 Outcome for exactly this test id: **PASSED**. It is read from pytest's
 structured JUnit XML report for this test id (`outcome_from_junit`), not from
 console text or a pass count. The generator refuses to write this record unless
-the outcome is PASSED. It runs a second, independent
+the outcome is PASSED AND its own probe run (the JSON below) shows the restricted
+unit blocked, plus `escape:docker` with NoNewPrivs dropped (`claims_demonstrated`). It runs a second, independent
 probe pass and asserts the restriction holds AND the escape reproduces. It skips,
 and says so, if the preconditions are absent.
 
@@ -61,10 +62,10 @@ collecting ... collected 1 item
 tests/test_container_socket_probe.py::test_live_claims_reproduce PASSED  [100%]
 
 ==================================== PASSES ====================================
----------------- generated xml file: /tmp/tmpl449bwlh/live.xml -----------------
+---------------- generated xml file: /tmp/tmpu0_il3yr/live.xml -----------------
 =========================== short test summary info ============================
 PASSED tests/test_container_socket_probe.py::test_live_claims_reproduce
-============================== 1 passed in 0.37s ===============================
+============================== 1 passed in 0.38s ===============================
 ```
 
 ## Full probe report (JSON)

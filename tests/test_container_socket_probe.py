@@ -746,5 +746,69 @@ def test_generator_writes_when_live_test_passed(tmp_path, monkeypatch):
     assert "| Live re-demonstration test (`test_live_claims_reproduce`) | PASSED |" in text
     assert "Redacted copy, not verbatim" in text
 
+
+@pytest.mark.parametrize("override,why", [
+    ({"restricted_control_effective": False}, "restricted_control_effective"),
+    ({"restricted_control_effective": None}, "restricted_control_effective"),
+    ({"violations": ["direct:docker"]}, "escape:docker"),
+    ({"violations": []}, "escape:docker"),
+    ({"escape_drops_no_new_privs": False}, "escape_drops_no_new_privs"),
+    ({"user_manager_reachable": False}, "user manager"),
+])
+def test_generator_rejects_passed_live_test_when_probe_lacks_claims(tmp_path, monkeypatch,
+                                                                    override, why):
+    out = tmp_path / "evidence.md"
+    rep = _FakeProbe.run_probe()
+    rep.update(override)
+
+    class P:
+        @staticmethod
+        def run_probe():
+            return rep
+    monkeypatch.setattr(capture, "_load_probe", lambda: P)
+    monkeypatch.setattr(capture, "_run_live_test", lambda: ("cmd", "PASSED", "console"))
+    assert capture.main([str(out)]) == 5
+    assert not out.exists()
+    ok, reasons = capture.claims_demonstrated(rep)
+    assert not ok and any(why in r for r in reasons)
+
+
+def test_full_run_probe_bounded_on_silent_docker_daemon(daemon, monkeypatch):
+    """End to end through run_probe(): every context (direct, restricted, escape)
+    runs the REAL inner probe against the Docker socket path in use, here a
+    silent Docker-compatible daemon that accepts and never answers. The runner
+    stands in for systemd-run only by executing the inner probe in-process. The
+    restricted unit's InaccessiblePaths is honoured by reporting the socket
+    denied. The complete run must finish in bounded time, classify the socket
+    reachable, exit 1, and leave daemon facts unknown."""
+    import time
+    monkeypatch.setattr(probe, "HTTP_TIMEOUT", 0.3)
+    d = daemon({})
+    d.responses = _Silent()
+    monkeypatch.setattr(probe, "DOCKER_SOCK", d.path)
+    monkeypatch.setattr(probe, "CONTAINERD_SOCK", d.path + ".absent")
+    calls = []
+
+    def runner(argv, timeout):
+        calls.append(argv)
+        rep = probe.inner_report()
+        if any(a.startswith("InaccessiblePaths=") for a in argv):
+            for s in rep["sockets"].values():
+                s.update(state="denied")
+        rep["no_new_privs"] = "1" if "NoNewPrivileges=yes" in argv else "0"
+        return 0, json.dumps(rep), ""
+
+    monkeypatch.setattr(probe, "identity_facts", lambda: dict(ID))
+    t0 = time.monotonic()
+    rep = probe.run_probe(runner)
+    elapsed = time.monotonic() - t0
+    assert elapsed < 10, f"full probe stalled {elapsed:.1f}s"
+    assert len(calls) == 2 and calls[0][:2] == ["systemd-run", "--user"]
+    assert rep["contexts"]["direct"]["sockets"]["docker"]["state"] == "reachable"
+    assert rep["contexts"]["escape"]["sockets"]["docker"]["state"] == "reachable"
+    assert rep["violations"] == ["direct:docker", "escape:docker"]
+    assert rep["restricted_control_effective"] is True
+    assert rep["exit_code"] == 1 and rep["daemon_rootful"] is None
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))

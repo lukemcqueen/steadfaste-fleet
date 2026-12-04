@@ -11,6 +11,10 @@ Usage:  capture_container_socket_evidence.py <output.md>
 
 Exit codes: 0 written · 2 usage · 3 redaction check failed (not written)
             4 live re-demonstration test not PASSED (not written)
+            5 this probe run does not demonstrate claims (3)+(4), e.g. the
+              host is already fixed (not written; this dated record
+              evidences the vulnerability, so it must not be refreshed
+              from a host where it no longer reproduces)
 """
 from __future__ import annotations
 
@@ -54,6 +58,23 @@ def redactor():
 
 
 LIVE_TEST = "tests/test_container_socket_probe.py::test_live_claims_reproduce"
+
+
+def claims_demonstrated(rep: dict) -> tuple:
+    """The generator ENFORCES the claims it records rather than trusting the
+    live test: (3) the restricted unit could not reach any socket, and (4) the
+    unrestricted escape unit reached Docker with NoNewPrivs dropped to 0.
+    Returns (ok, reasons). Any missing or non-True fact fails."""
+    why = []
+    if rep.get("restricted_control_effective") is not True:
+        why.append(f"restricted_control_effective={rep.get('restricted_control_effective')!r}")
+    if "escape:docker" not in (rep.get("violations") or []):
+        why.append("escape:docker not among violations")
+    if rep.get("escape_drops_no_new_privs") is not True:
+        why.append(f"escape_drops_no_new_privs={rep.get('escape_drops_no_new_privs')!r}")
+    if rep.get("user_manager_reachable") is not True:
+        why.append("user manager not reachable")
+    return (not why), why
 
 
 def outcome_from_junit(xml_text: str, test_name: str = LIVE_TEST.split("::")[1]) -> str:
@@ -176,7 +197,8 @@ Command (from the repo root): `{live_cmd}`.
 Outcome for exactly this test id: **{live_outcome}**. It is read from pytest's
 structured JUnit XML report for this test id (`outcome_from_junit`), not from
 console text or a pass count. The generator refuses to write this record unless
-the outcome is PASSED. It runs a second, independent
+the outcome is PASSED AND its own probe run (the JSON below) shows the restricted
+unit blocked, plus `escape:docker` with NoNewPrivs dropped (`claims_demonstrated`). It runs a second, independent
 probe pass and asserts the restriction holds AND the escape reproduces. It skips,
 and says so, if the preconditions are absent.
 
@@ -195,6 +217,11 @@ and says so, if the preconditions are absent.
     if leaks:
         print(f"refusing to write: {len(leaks)} unredacted value(s) remain", file=sys.stderr)
         return 3
+    claims_ok, claims_why = claims_demonstrated(rep)
+    if not claims_ok:
+        print(f"refusing to write: this probe run does not demonstrate the claims "
+              f"this record evidences: {claims_why}", file=sys.stderr)
+        return 5
     if live_outcome != "PASSED":
         # Never produce a success-looking record when the live re-demonstration
         # did not pass. The existing record (if any) is left untouched.
