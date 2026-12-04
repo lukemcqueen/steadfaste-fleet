@@ -220,22 +220,32 @@ def summarize(path):
     calls = root / "logs" / "eval-calls.jsonl"
     if calls.is_file():
         by_tool, refused, heads = {}, {}, []
-        ac = scope = 0
-        for line in calls.read_text(encoding="utf-8").splitlines():
+        ac = scope = malformed = 0
+        for line in calls.read_text(encoding="utf-8", errors="replace").splitlines():
+            if not line.strip():
+                continue
+            # A server killed mid-write leaves a truncated last line: COUNT what cannot
+            # be read, so under-reported totals are visible instead of silent.
             try:
                 c = json.loads(line)
             except ValueError:
+                malformed += 1
                 continue
-            t = c.get("tool", "")
+            if not isinstance(c, dict):
+                malformed += 1
+                continue
+            t = str(c.get("tool", ""))
             by_tool[t] = by_tool.get(t, 0) + 1
             if c.get("refused"):
                 refused[t] = refused.get(t, 0) + 1
                 heads.append({"tool": t, "head": c.get("head", "")})
             if t == "begin_change" and not c.get("refused"):
-                ac += int(c.get("acceptance_criteria") or 0)
+                n = c.get("acceptance_criteria") or 0
+                ac += n if isinstance(n, int) and not isinstance(n, bool) else 0
                 scope += 1 if c.get("allowed_scope") else 0
         out["calls"] = {"by_tool": by_tool, "refused_by_tool": refused, "refusals": heads,
-                        "acceptance_criteria_declared": ac, "allowed_scope_declared": scope}
+                        "acceptance_criteria_declared": ac, "allowed_scope_declared": scope,
+                        "malformed_lines": malformed}
 
     log = root / "logs" / "loop-governance.log"
     if log.is_file():

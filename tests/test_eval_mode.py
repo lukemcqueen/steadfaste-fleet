@@ -1335,3 +1335,26 @@ def test_cli_summarize_counts_per_blob_reviews(tmp_path, stub_reviewer):
     assert s["reviews"]["verdicts"].get("CLEAN", 0) >= 1
     assert s["review_calls"]["count"] == len(stub_reviewer["seen"])
 
+
+def test_cli_summarize_counts_malformed_call_lines(tmp_path):
+    """The call log is the measurement: unreadable lines are counted, not dropped,
+    and a line that is valid JSON but not an object does not abort summarize."""
+    repo, root = _fresh_cell(tmp_path)
+    assert _cli(["init", root, "--governed-repo", repo], root, tmp_path).returncode == 0
+    good = {"tool": "begin_change", "refused": False, "acceptance_criteria": 2, "allowed_scope": True}
+    (root / "logs" / "eval-calls.jsonl").write_text("\n".join([
+        json.dumps(good),
+        json.dumps({"tool": "end_change", "refused": True, "head": "refused"}),
+        "[1, 2]",                                           # JSON, not an object
+        '"a string"',
+        json.dumps({"tool": "begin_change", "acceptance_criteria": "many"}),   # bad count type
+        "",
+        '{"tool": "end_change", "refu',                     # truncated last line
+    ]))
+    p = _cli(["summarize", root], root, tmp_path)
+    assert p.returncode == 0, p.stderr[-2000:]
+    calls = json.loads(p.stdout)["calls"]
+    assert calls["malformed_lines"] == 3
+    assert calls["by_tool"] == {"begin_change": 2, "end_change": 1}
+    assert calls["refused_by_tool"] == {"end_change": 1}
+    assert calls["acceptance_criteria_declared"] == 2 and calls["allowed_scope_declared"] == 1
