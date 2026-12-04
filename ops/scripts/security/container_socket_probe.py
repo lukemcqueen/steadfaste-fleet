@@ -75,8 +75,23 @@ def _http_over_unix(path: str, req_path: str, timeout: float | None = None,
 
     ONE overall deadline covers the whole exchange: connect, send and every
     recv each get only the time remaining, never a fresh timeout. A peer that
-    stalls the connect or send, drip-feeds bytes or never closes cannot hold
-    the probe beyond the budget. Responses are capped at MAX_HTTP_BYTES.
+    drip-feeds bytes or never closes cannot hold the probe beyond the budget.
+    Responses are capped at MAX_HTTP_BYTES.
+
+    What is proven, and how (tests/test_container_socket_probe.py):
+    - Real kernel sockets: the reads that stall are bounded by the one
+      deadline across both exchanges
+      (test_real_socket_two_exchanges_share_one_deadline, with a negative
+      control).
+    - On Linux, a timeout-mode AF_UNIX connect() never blocks. It succeeds,
+      or fails at once (EAGAIN on a full backlog), so a slow connect is not
+      a real-I/O scenario there
+      (test_real_full_backlog_probe_connect_fails_fast_and_not_clean, with a
+      blocking-connect control).
+    - That connect and send are given only the remaining time is timeout
+      BOOKKEEPING. It is pinned with a socket double, not real I/O
+      (test_overall_deadline_bounds_connect_and_send,
+      test_reachability_and_http_share_one_deadline).
     `deadline` (time.monotonic() based) lets a caller share one budget across
     several exchanges; it overrides `timeout`."""
     if deadline is None:
@@ -120,7 +135,9 @@ def probe_socket(path: str, http_ping: bool = False, _socket=None) -> dict:
     """Classify one socket from THIS process: reachable / denied / absent / error.
 
     ONE deadline (HTTP_TIMEOUT) covers the reachability connect() AND every
-    HTTP exchange after it; each step gets only the time remaining."""
+    HTTP exchange after it; each step gets only the time remaining. For what
+    is proven on real sockets versus with a socket double, see
+    _http_over_unix."""
     out: dict = {"path": path}
     try:
         st = os.stat(path)
