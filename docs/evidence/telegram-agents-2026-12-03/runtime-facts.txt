@@ -1,0 +1,248 @@
+# runtime-facts.txt — slice 1a of the telegram-agents kit
+# Generated 2026-12-04T06:27:08Z by gen-runtime-facts.sh.
+# Repo quotes are read at the commit named in each section; home paths are shown as ~.
+
+## Gateway code at worktree commit d631ab35b
+$ sed -n '1248,1269p' ops/scripts/fleet_gateway/daemon.py
+    def run_locked(self) -> None:
+        """run() with per-bot advisory locks (no double-poll on cutover)."""
+        import bot_locks
+        key = bot_locks.bot_key(
+            getattr(self.transport, "token_ref",
+                    getattr(self.transport, "token", "bot")),
+            getattr(self.transport, "channel", "telegram"))
+        # The typing keeper is REQUIRED here, not a nicety: a synchronous backend
+        # blocks this loop for the whole turn, so nothing else can refresh the
+        # indicator. Without it a long CLI-agent turn shows no typing prompt at all.
+        keeper = _TypingKeeper(self, self.TYPING_REFRESH_S)
+        keeper.start()
+        while True:
+            with bot_locks.BotLock(bot_locks._connect, key) as acquired:
+                if not acquired:
+                    print("⏸️  lock held by another gateway — standby",
+                          file=sys.stderr)
+                else:
+                    self.poll_once()
+            self._refresh_typing()
+            self.drain_outbound()
+            time.sleep(self._poll_delay())
+
+$ sed -n '1202,1226p' ops/scripts/fleet_gateway/daemon.py
+    def _poll_delay(self) -> float:
+        """Normal cadence when healthy; exponential backoff while polls fail.
+
+        The target used to `return` on any poll error and immediately poll again —
+        an error loop that spins a CPU and floods the log — and treated a
+        transient conflict as fatal. Backoff bounds both, capped at a minute.
+        """
+        bad = max(self.consecutive_failures, self.consecutive_conflicts)
+        if bad <= 0:
+            return DEFAULT_POLL_SECONDS
+        return min(60.0, DEFAULT_POLL_SECONDS * (2 ** min(bad, 6)))
+
+    def _note_conflict(self, err) -> None:
+        """A second getUpdates consumer. Transient → stand by; persistent → exit.
+
+        Holding the bot lock should make this impossible. If it persists, another
+        process genuinely owns the bot and polling on would STEAL its updates —
+        so give it a few cycles to clear, then refuse to continue.
+        """
+        self.consecutive_conflicts += 1
+        if self.consecutive_conflicts >= self.max_conflicts:
+            print(f"⛔ {self.consecutive_conflicts} consecutive poll conflicts — "
+                  "another poller owns this bot", file=sys.stderr)
+            raise SystemExit(4)
+        print(f"⏸️  poll conflict {self.consecutive_conflicts}/{self.max_conflicts}: "
+
+$ grep -n 'consecutive_conflicts = 0' ops/scripts/fleet_gateway/daemon.py
+366:        self.consecutive_conflicts = 0
+396:        self.consecutive_conflicts = 0
+
+$ sed -n '1339p' ops/scripts/fleet_gateway/daemon.py
+    token = os.environ.get(bot.token_ref, "")
+
+$ sed -n '1,60p' ops/scripts/bot_locks.py
+#!/usr/bin/env python3
+"""bot_locks.py — per-bot advisory locks for the messaging gateway.
+
+SRE finding (party 2026-08-24): one daemon does NOT solve the 409 class —
+ANY second poller (old adapter during cutover, second gateway on another
+server, a stray bridge) gets 409 and the bot goes silently dark. The fix
+is exclusive per-bot ownership at the DATABASE: `pg_try_advisory_lock`
+held for the poller's lifetime. A gateway that cannot acquire the lock
+stands down (bot stays unowned/standby) instead of polling.
+
+This one mechanism covers:
+  - 409 avoidance: only the lock holder polls the bot
+  - migration cutover: old adapter can't poll while the gateway holds it
+  - multi-server: active-passive via the same lock (standby waits)
+
+Usage (inside msg-gateway):
+    from bot_locks import BotLock
+    with BotLock(pg_conn_factory, bot_id_hash) as acquired:
+        if not acquired:
+            stand down (bot unowned) — do NOT poll
+        else:
+            poll the bot for the whole session
+"""
+from __future__ import annotations
+
+from contextlib import contextmanager
+from typing import Callable, Iterator, Optional
+
+
+def _connect():
+    """Reuse the bus core's psycopg connection (same seam as queue.py)."""
+    import importlib.util
+    from pathlib import Path
+    # The bus core lives at core/fleet_bus/queue.py (repo) or
+    # ~/.steadfaste-fleet/queue.py (deployed). Try the deployed first, then
+    # the repo relative path.
+    candidates = [
+        Path.home() / ".steadfaste-fleet" / "queue.py",
+        Path(__file__).resolve().parent.parent.parent
+        / "core" / "fleet_bus" / "queue.py",
+    ]
+    for path in candidates:
+        if path.exists():
+            spec = importlib.util.spec_from_file_location("fleet_bus_queue", path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod._connect()
+    raise RuntimeError("fleet_bus queue.py not found (bus core missing)")
+
+
+def _try_lock(conn, key: int) -> bool:
+    """pg_try_advisory_lock — non-blocking, session-scoped (auto-released
+    when the connection closes, so a crashed gateway never leaks a lock)."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT pg_try_advisory_lock(%s)", (key,))
+        return bool(cur.fetchone()[0])
+
+
+def _unlock(conn, key: int) -> None:
+    with conn.cursor() as cur:
+
+$ sed -n '8p;51-66p;78-79p;89p;92-107p;121-122p' ops/scripts/install/install-gateway-agent.sh
+sed: 1: "8p;51-66p;78-79p;89p;92 ...": invalid command code -
+
+$ grep -c '/launchctl' ops/scripts/install/install-gateway-agent.sh
+0
+
+## fleet-update.sh at main commit 51e080245
+$ sed -n '923p;956p' ops/scripts/fleet-update.sh
+register "ops/scripts/fleet_gateway/daemon.py"      "${FLEET_DEPLOY_HOME}/scripts/fleet_gateway/daemon.py"
+register "ops/scripts/install/install-gateway-agent.sh" "${FLEET_DEPLOY_HOME}/scripts/install-gateway-agent.sh"
+
+$ sed -n '1233,1239p' ops/scripts/fleet-update.sh
+restart_fleet_gateway() {
+  # Per-agent gateways (com.hermes.fleet-gateway-<agent>, one bot per coding
+  # agent) run the SAME daemon code, so they restart with it. The installer owns
+  # their lifecycle: it restarts only LOADED jobs (an operator-paused bot stays
+  # paused) and verifies each came back. Tested: tests/test_gateway_multi_agent.py.
+  if [[ "$(uname -s)" == "Darwin" ]] && [[ -f "${FLEET_DEPLOY_HOME}/scripts/install-gateway-agent.sh" ]]; then
+    if ! bash "${FLEET_DEPLOY_HOME}/scripts/install-gateway-agent.sh" --restart-loaded; then
+
+$ grep -n 'check_each_mapped_file\b' ops/scripts/fleet-update.sh | head -5
+762:# Mode overrides are applied in check_each_mapped_file() AFTER the
+1463:check_each_mapped_file() {
+3382:    check_each_mapped_file "full"
+3402:    check_each_mapped_file "delta"
+
+$ grep -n 'restart_fleet_gateway' ops/scripts/fleet-update.sh
+976:           "fleet-gateway" "restart_fleet_gateway"
+1233:restart_fleet_gateway() {
+3821:        restart_fleet_gateway) restart_fleet_gateway ;;
+
+## Host facts (read-only, 2026-12-04)
+$ plutil -extract ProgramArguments json -o - ~/Library/LaunchAgents/com.hermes.fleet-update.plist
+["\/bin\/bash","~\/.steadfaste-fleet\/scripts\/fleet-update.sh"]
+$ grep -n 'UPDATE_SCRIPT=' ~/.steadfaste-fleet/hooks/post-merge
+29:UPDATE_SCRIPT="${HOME}/steadfaste-fleet/ops/scripts/fleet-update.sh"
+
+$ grep -cE '(^|[{,"[:space:]])(lock|on_conflict|env_file|state_dir|kit)"?[[:space:]]*:' ~/.steadfaste-fleet/gateway-*.yaml ~/steadfaste-fleet/ops/scripts/gateway-*.example.yaml
+~/.steadfaste-fleet/gateway-claude.example.yaml:0
+~/.steadfaste-fleet/gateway-claude.yaml:0
+~/steadfaste-fleet/ops/scripts/gateway-claude.example.yaml:0
+~/steadfaste-fleet/ops/scripts/gateway-pi.example.yaml:0
+
+## Outage tracebacks: all through the lock (counting script, verbatim)
+$ python3 count.py   # script:
+    import os
+    for f in ["com.hermes.fleet-gateway.log","com.hermes.fleet-gateway-claude.log"]:
+        t=open(os.path.expanduser("~/Library/Logs/"+f),errors="replace").read()
+        tbs=t.split("Traceback (most recent call last):")[1:]
+        rec=[x.split("\n🔐")[0] for x in tbs if "recovery mode" in x.split("Traceback")[0]]
+        print(f,len(rec),"recovery tracebacks;",sum("BotLock" in x for x in rec),"through BotLock;",sum("poll_once" in x for x in rec),"through poll_once")
+The live gateway logs were emptied on 2026-12-04 (not by this work), so the count can no longer be
+re-run against them:
+$ stat -f '%N: %z bytes, modified %Sm' ~/Library/Logs/com.hermes.fleet-gateway.log ~/Library/Logs/com.hermes.fleet-gateway-claude.log
+~/Library/Logs/com.hermes.fleet-gateway.log: 0 bytes, modified Dec  4 14:48:16 2026
+~/Library/Logs/com.hermes.fleet-gateway-claude.log: 0 bytes, modified Dec  4 14:48:16 2026
+
+The script above WAS run before that, and its output and one full traceback are recorded in the session
+transcript ~/.claude/projects/<repo-slug>/ebde330c-ddfc-4425-834b-17bd7a9fc095.jsonl;
+quoted here verbatim from the named entries. The surviving outage record is postgres-outage-capture.txt
+(17 'recovery mode' lines; captured 2026-12-03 with grep -B2 -A3, so it holds no BotLock frames).
+--- transcript entry ec652177-a332-4a23-a90b-b51c252d9c79 (2026-12-04T04:43:23.966Z), verbatim:
+  File "~/.steadfaste-fleet/queue.py", line 86, in _connect
+    return psycopg.connect(
+           ^^^^^^^^^^^^^^^^
+  File "~/.steadfaste-fleet/venv/lib/python3.12/site-packages/psycopg/connection.py", line 126, in connect
+    raise last_ex.with_traceback(None)
+psycopg.OperationalError: connection failed: connection to server at "127.0.0.1", port 15432 failed: FATAL:  the database system is in recovery mode
+🔐 DM pairing enabled (0 approved chat(s))
+Traceback (most recent call last):
+  File "~/.steadfaste-fleet/scripts/fleet_gateway/daemon.py", line 1356, in <module>
+    raise SystemExit(main())
+                     ^^^^^^
+  File "~/.steadfaste-fleet/scripts/fleet_gateway/daemon.py", line 1351, in main
+    gw.run_locked()
+  File "~/.steadfaste-fleet/scripts/fleet_gateway/daemon.py", line 1186, in run_locked
+    with bot_locks.BotLock(bot_locks._connect, key) as acquired:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+--- transcript entry c9fe9e9a-28f6-41d8-87a8-883b2e5b223e (2026-12-04T04:43:31.052Z), verbatim:
+com.hermes.fleet-gateway.log 11 recovery tracebacks; 11 through BotLock; 0 through poll_once
+com.hermes.fleet-gateway-claude.log 5 recovery tracebacks; 5 through BotLock; 0 through poll_once
+
+## Connect-phase errors carry no SQLSTATE (psycopg probe, fleet venv)
+$ ~/.steadfaste-fleet/venv/bin/python -c "
+import psycopg
+print('psycopg',psycopg.__version__,'libpq',psycopg.pq.version())
+for dsn in ['host=127.0.0.1 port=15432 dbname=no_such_db_xyz user=postgres connect_timeout=3','host=127.0.0.1 port=1 connect_timeout=3']:
+    try: psycopg.connect(dsn)
+    except psycopg.OperationalError as e: print(repr(e.sqlstate), type(e).__name__)
+"
+psycopg 3.3.6 libpq 180006
+None OperationalError
+None OperationalError
+
+## psycopg 3 maps SQLSTATE 57P03 to a subclass (so a plain OperationalError had none)
+$ ~/.steadfaste-fleet/venv/bin/python -c 'import psycopg.errors as e; print(e.lookup("57P03").__name__)'
+CannotConnectNow
+
+## Lazy bot_locks / no psycopg at gateway import (stdlib python)
+$ /usr/bin/python3 -c 'import sys; sys.path[:0]=["ops/scripts"]; import fleet_gateway.daemon; print(sys.version.split()[0]); print("psycopg" in sys.modules, "bot_locks" in sys.modules)'
+3.9.6
+False False
+
+## Operator answers, verbatim (session transcript ebde330c-ddfc-4425-834b-17bd7a9fc095)
+2026-12-03 scope answers (four): Standalone kit; Windows via WSL2, documented;
+  Claude Code, Codex, OpenCode, Pi plus Hermes; uninstall also covers the fleet's agent integrations.
+2026-12-04 split answer: "Split again (Recommended)"
+2026-12-04 P0.1 question as asked: "Fleet change 1 of 2 (P0.1, Postgres outage): today a Postgres
+  outage (e.g. the recovery restarts on 2026-12-03) makes every fleet gateway crash and launchd
+  restart it; all 16 crashes in the logs came from the lock connection. With the change, a running
+  gateway stands by and resumes when Postgres returns. Trade-off: once a gateway has connected, ANY
+  later lock-connect failure (incl. a rotated password or dropped DB) also stands by instead of
+  crashing, because psycopg gives connect errors no error code. A gateway STARTED during a full
+  outage still crash-loops as today. Approve?"
+  Answer: "Approve + re-log (Recommended)"
+2026-12-04 P0.3 question as asked: "Fleet change 2 of 2 (P0.3, token check): installing a fleet
+  gateway would refuse if its Telegram token is already used by a kit install on this machine (two
+  pollers on one token fight and both fail). If the check can't verify (unreadable kit file,
+  missing helper), installs are refused until fixed. The daily restart only WARNS, after all
+  restarts, so it never blocks or delays one. Also: install token reads get a 10 s limit;
+  fleet-update.sh gains one line deploying the helper; the first daily run after merge warns once,
+  because it runs the old installed copy. Approve?"
+  Answer: "Approve (Recommended)"

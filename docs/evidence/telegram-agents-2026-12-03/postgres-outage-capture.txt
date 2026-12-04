@@ -1,0 +1,118 @@
+$ docker logs mycortex-postgres 2>&1 | grep -E "exited with exit code 2"
+2026-10-21 09:26:17.556 UTC [1] LOG:  server process (PID 591044) exited with exit code 2
+2026-12-03 05:51:44.127 UTC [1] LOG:  server process (PID 37935) exited with exit code 2
+2026-12-03 07:02:52.652 UTC [1] LOG:  server process (PID 47333) exited with exit code 2
+2026-12-03 07:37:07.551 UTC [1] LOG:  server process (PID 51567) exited with exit code 2
+2026-12-03 07:37:45.001 UTC [1] LOG:  server process (PID 51593) exited with exit code 2
+
+$ grep -n -B2 -A3 "recovery mode" ~/Library/Logs/com.hermes.fleet-gateway.log ~/Library/Logs/com.hermes.fleet-gateway-claude.log
+~/Library/Logs/com.hermes.fleet-gateway-claude.log-52-  File "~/.steadfaste-fleet/venv/lib/python3.12/site-packages/psycopg/connection.py", line 126, in connect
+~/Library/Logs/com.hermes.fleet-gateway-claude.log-53-    raise last_ex.with_traceback(None)
+~/Library/Logs/com.hermes.fleet-gateway-claude.log:54:psycopg.OperationalError: connection failed: connection to server at "127.0.0.1", port 15432 failed: FATAL:  the database system is in recovery mode
+~/Library/Logs/com.hermes.fleet-gateway-claude.log-55-🔐 DM pairing enabled (0 approved chat(s))
+~/Library/Logs/com.hermes.fleet-gateway-claude.log-56-📋 / menu published (9 commands)
+~/Library/Logs/com.hermes.fleet-gateway-claude.log-57-Traceback (most recent call last):
+--
+~/Library/Logs/com.hermes.fleet-gateway-claude.log-78-  File "~/.steadfaste-fleet/venv/lib/python3.12/site-packages/psycopg/connection.py", line 126, in connect
+~/Library/Logs/com.hermes.fleet-gateway-claude.log-79-    raise last_ex.with_traceback(None)
+~/Library/Logs/com.hermes.fleet-gateway-claude.log:80:psycopg.OperationalError: connection failed: connection to server at "127.0.0.1", port 15432 failed: FATAL:  the database system is in recovery mode
+~/Library/Logs/com.hermes.fleet-gateway-claude.log-81-🔐 DM pairing enabled (0 approved chat(s))
+~/Library/Logs/com.hermes.fleet-gateway-claude.log-82-📋 / menu published (9 commands)
+~/Library/Logs/com.hermes.fleet-gateway-claude.log-83-Traceback (most recent call last):
+--
+~/Library/Logs/com.hermes.fleet-gateway-claude.log-104-  File "~/.steadfaste-fleet/venv/lib/python3.12/site-packages/psycopg/connection.py", line 126, in connect
+~/Library/Logs/com.hermes.fleet-gateway-claude.log-105-    raise last_ex.with_traceback(None)
+~/Library/Logs/com.hermes.fleet-gateway-claude.log:106:psycopg.OperationalError: connection failed: connection to server at "127.0.0.1", port 15432 failed: FATAL:  the database system is in recovery mode
+~/Library/Logs/com.hermes.fleet-gateway-claude.log-107-🔐 DM pairing enabled (0 approved chat(s))
+~/Library/Logs/com.hermes.fleet-gateway-claude.log-108-📋 / menu published (9 commands)
+~/Library/Logs/com.hermes.fleet-gateway-claude.log-109-Traceback (most recent call last):
+--
+~/Library/Logs/com.hermes.fleet-gateway-claude.log-158-  File "~/.steadfaste-fleet/venv/lib/python3.12/site-packages/psycopg/connection.py", line 126, in connect
+~/Library/Logs/com.hermes.fleet-gateway-claude.log-159-    raise last_ex.with_traceback(None)
+~/Library/Logs/com.hermes.fleet-gateway-claude.log:160:psycopg.OperationalError: connection failed: connection to server at "127.0.0.1", port 15432 failed: FATAL:  the database system is in recovery mode
+~/Library/Logs/com.hermes.fleet-gateway-claude.log-161-🔐 DM pairing enabled (0 approved chat(s))
+~/Library/Logs/com.hermes.fleet-gateway-claude.log-162-📋 / menu published (9 commands)
+~/Library/Logs/com.hermes.fleet-gateway-claude.log-163-Traceback (most recent call last):
+--
+~/Library/Logs/com.hermes.fleet-gateway-claude.log-184-  File "~/.steadfaste-fleet/venv/lib/python3.12/site-packages/psycopg/connection.py", line 126, in connect
+~/Library/Logs/com.hermes.fleet-gateway-claude.log-185-    raise last_ex.with_traceback(None)
+~/Library/Logs/com.hermes.fleet-gateway-claude.log:186:psycopg.OperationalError: connection failed: connection to server at "127.0.0.1", port 15432 failed: FATAL:  the database system is in recovery mode
+~/Library/Logs/com.hermes.fleet-gateway-claude.log-187-🔐 DM pairing enabled (0 approved chat(s))
+~/Library/Logs/com.hermes.fleet-gateway-claude.log-188-📋 / menu published (9 commands)
+~/Library/Logs/com.hermes.fleet-gateway-claude.log-189-🔐 DM pairing enabled (0 approved chat(s))
+~/Library/Logs/com.hermes.fleet-gateway.log-33-  File "~/.steadfaste-fleet/venv/lib/python3.12/site-packages/psycopg/connection.py", line 126, in connect
+~/Library/Logs/com.hermes.fleet-gateway.log-34-    raise last_ex.with_traceback(None)
+~/Library/Logs/com.hermes.fleet-gateway.log:35:psycopg.OperationalError: connection failed: connection to server at "127.0.0.1", port 15432 failed: FATAL:  the database system is in recovery mode
+~/Library/Logs/com.hermes.fleet-gateway.log-36-🔐 DM pairing enabled (0 approved chat(s))
+~/Library/Logs/com.hermes.fleet-gateway.log-37-Traceback (most recent call last):
+~/Library/Logs/com.hermes.fleet-gateway.log-38-  File "~/.steadfaste-fleet/scripts/fleet_gateway/daemon.py", line 1356, in <module>
+--
+~/Library/Logs/com.hermes.fleet-gateway.log-58-  File "~/.steadfaste-fleet/venv/lib/python3.12/site-packages/psycopg/connection.py", line 126, in connect
+~/Library/Logs/com.hermes.fleet-gateway.log-59-    raise last_ex.with_traceback(None)
+~/Library/Logs/com.hermes.fleet-gateway.log:60:psycopg.OperationalError: connection failed: connection to server at "127.0.0.1", port 15432 failed: FATAL:  the database system is in recovery mode
+~/Library/Logs/com.hermes.fleet-gateway.log-61-🔐 DM pairing enabled (0 approved chat(s))
+~/Library/Logs/com.hermes.fleet-gateway.log-62-Traceback (most recent call last):
+~/Library/Logs/com.hermes.fleet-gateway.log-63-  File "~/.steadfaste-fleet/scripts/fleet_gateway/daemon.py", line 1356, in <module>
+--
+~/Library/Logs/com.hermes.fleet-gateway.log-83-  File "~/.steadfaste-fleet/venv/lib/python3.12/site-packages/psycopg/connection.py", line 126, in connect
+~/Library/Logs/com.hermes.fleet-gateway.log-84-    raise last_ex.with_traceback(None)
+~/Library/Logs/com.hermes.fleet-gateway.log:85:psycopg.OperationalError: connection failed: connection to server at "127.0.0.1", port 15432 failed: FATAL:  the database system is in recovery mode
+~/Library/Logs/com.hermes.fleet-gateway.log-86-🔐 DM pairing enabled (0 approved chat(s))
+~/Library/Logs/com.hermes.fleet-gateway.log-87-Traceback (most recent call last):
+~/Library/Logs/com.hermes.fleet-gateway.log-88-  File "~/.steadfaste-fleet/scripts/fleet_gateway/daemon.py", line 1356, in <module>
+--
+~/Library/Logs/com.hermes.fleet-gateway.log-108-  File "~/.steadfaste-fleet/venv/lib/python3.12/site-packages/psycopg/connection.py", line 126, in connect
+~/Library/Logs/com.hermes.fleet-gateway.log-109-    raise last_ex.with_traceback(None)
+~/Library/Logs/com.hermes.fleet-gateway.log:110:psycopg.OperationalError: connection failed: connection to server at "127.0.0.1", port 15432 failed: FATAL:  the database system is in recovery mode
+~/Library/Logs/com.hermes.fleet-gateway.log-111-🔐 DM pairing enabled (0 approved chat(s))
+~/Library/Logs/com.hermes.fleet-gateway.log-112-Traceback (most recent call last):
+~/Library/Logs/com.hermes.fleet-gateway.log-113-  File "~/.steadfaste-fleet/scripts/fleet_gateway/daemon.py", line 1356, in <module>
+--
+~/Library/Logs/com.hermes.fleet-gateway.log-133-  File "~/.steadfaste-fleet/venv/lib/python3.12/site-packages/psycopg/connection.py", line 126, in connect
+~/Library/Logs/com.hermes.fleet-gateway.log-134-    raise last_ex.with_traceback(None)
+~/Library/Logs/com.hermes.fleet-gateway.log:135:psycopg.OperationalError: connection failed: connection to server at "127.0.0.1", port 15432 failed: FATAL:  the database system is in recovery mode
+~/Library/Logs/com.hermes.fleet-gateway.log-136-🔐 DM pairing enabled (0 approved chat(s))
+~/Library/Logs/com.hermes.fleet-gateway.log-137-Traceback (most recent call last):
+~/Library/Logs/com.hermes.fleet-gateway.log-138-  File "~/.steadfaste-fleet/scripts/fleet_gateway/daemon.py", line 1356, in <module>
+--
+~/Library/Logs/com.hermes.fleet-gateway.log-158-  File "~/.steadfaste-fleet/venv/lib/python3.12/site-packages/psycopg/connection.py", line 126, in connect
+~/Library/Logs/com.hermes.fleet-gateway.log-159-    raise last_ex.with_traceback(None)
+~/Library/Logs/com.hermes.fleet-gateway.log:160:psycopg.OperationalError: connection failed: connection to server at "127.0.0.1", port 15432 failed: FATAL:  the database system is in recovery mode
+~/Library/Logs/com.hermes.fleet-gateway.log-161-🔐 DM pairing enabled (0 approved chat(s))
+~/Library/Logs/com.hermes.fleet-gateway.log-162-🔐 DM pairing enabled (0 approved chat(s))
+~/Library/Logs/com.hermes.fleet-gateway.log-163-📋 / menu published (7 commands)
+--
+~/Library/Logs/com.hermes.fleet-gateway.log-213-  File "~/.steadfaste-fleet/venv/lib/python3.12/site-packages/psycopg/connection.py", line 126, in connect
+~/Library/Logs/com.hermes.fleet-gateway.log-214-    raise last_ex.with_traceback(None)
+~/Library/Logs/com.hermes.fleet-gateway.log:215:psycopg.OperationalError: connection failed: connection to server at "127.0.0.1", port 15432 failed: FATAL:  the database system is in recovery mode
+~/Library/Logs/com.hermes.fleet-gateway.log-216-🔐 DM pairing enabled (0 approved chat(s))
+~/Library/Logs/com.hermes.fleet-gateway.log-217-📋 / menu published (7 commands)
+~/Library/Logs/com.hermes.fleet-gateway.log-218-Traceback (most recent call last):
+--
+~/Library/Logs/com.hermes.fleet-gateway.log-239-  File "~/.steadfaste-fleet/venv/lib/python3.12/site-packages/psycopg/connection.py", line 126, in connect
+~/Library/Logs/com.hermes.fleet-gateway.log-240-    raise last_ex.with_traceback(None)
+~/Library/Logs/com.hermes.fleet-gateway.log:241:psycopg.OperationalError: connection failed: connection to server at "127.0.0.1", port 15432 failed: FATAL:  the database system is in recovery mode
+~/Library/Logs/com.hermes.fleet-gateway.log-242-🔐 DM pairing enabled (0 approved chat(s))
+~/Library/Logs/com.hermes.fleet-gateway.log-243-📋 / menu published (7 commands)
+~/Library/Logs/com.hermes.fleet-gateway.log-244-Traceback (most recent call last):
+--
+~/Library/Logs/com.hermes.fleet-gateway.log-265-  File "~/.steadfaste-fleet/venv/lib/python3.12/site-packages/psycopg/connection.py", line 126, in connect
+~/Library/Logs/com.hermes.fleet-gateway.log-266-    raise last_ex.with_traceback(None)
+~/Library/Logs/com.hermes.fleet-gateway.log:267:psycopg.OperationalError: connection failed: connection to server at "127.0.0.1", port 15432 failed: FATAL:  the database system is in recovery mode
+~/Library/Logs/com.hermes.fleet-gateway.log-268-🔐 DM pairing enabled (0 approved chat(s))
+~/Library/Logs/com.hermes.fleet-gateway.log-269-📋 / menu published (7 commands)
+~/Library/Logs/com.hermes.fleet-gateway.log-270-Traceback (most recent call last):
+--
+~/Library/Logs/com.hermes.fleet-gateway.log-319-  File "~/.steadfaste-fleet/venv/lib/python3.12/site-packages/psycopg/connection.py", line 126, in connect
+~/Library/Logs/com.hermes.fleet-gateway.log-320-    raise last_ex.with_traceback(None)
+~/Library/Logs/com.hermes.fleet-gateway.log:321:psycopg.OperationalError: connection failed: connection to server at "127.0.0.1", port 15432 failed: FATAL:  the database system is in recovery mode
+~/Library/Logs/com.hermes.fleet-gateway.log-322-🔐 DM pairing enabled (0 approved chat(s))
+~/Library/Logs/com.hermes.fleet-gateway.log-323-📋 / menu published (7 commands)
+~/Library/Logs/com.hermes.fleet-gateway.log-324-Traceback (most recent call last):
+--
+~/Library/Logs/com.hermes.fleet-gateway.log-345-  File "~/.steadfaste-fleet/venv/lib/python3.12/site-packages/psycopg/connection.py", line 126, in connect
+~/Library/Logs/com.hermes.fleet-gateway.log-346-    raise last_ex.with_traceback(None)
+~/Library/Logs/com.hermes.fleet-gateway.log:347:psycopg.OperationalError: connection failed: connection to server at "127.0.0.1", port 15432 failed: FATAL:  the database system is in recovery mode
+~/Library/Logs/com.hermes.fleet-gateway.log-348-🔐 DM pairing enabled (0 approved chat(s))
+~/Library/Logs/com.hermes.fleet-gateway.log-349-📋 / menu published (7 commands)
+~/Library/Logs/com.hermes.fleet-gateway.log-350-⚠️  poll error (1 in a row): getUpdates: failed after 4 attempts: <urlopen error [Errno 8] nodename nor servname provided, or not known> — backing off 4s
