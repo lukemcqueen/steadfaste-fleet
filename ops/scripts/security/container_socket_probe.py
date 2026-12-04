@@ -69,24 +69,32 @@ HTTP_TIMEOUT = 3.0
 MAX_HTTP_BYTES = 1 << 20   # /info is a few KB; anything near 1 MiB is not a daemon
 
 
-def _http_over_unix(path: str, req_path: str, timeout: float | None = None) -> tuple[int, str]:
-    """Minimal read-only HTTP/1.0 GET over a unix socket. Returns (status, body)."""
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.settimeout(HTTP_TIMEOUT if timeout is None else timeout)
+def _http_over_unix(path: str, req_path: str, timeout: float | None = None,
+                    _socket=None) -> tuple[int, str]:
+    """Minimal read-only HTTP/1.0 GET over a unix socket. Returns (status, body).
+
+    ONE overall deadline covers the whole exchange: connect, send and every
+    recv each get only the time remaining, never a fresh timeout. A peer that
+    stalls the connect or send, drip-feeds bytes or never closes cannot hold
+    the probe beyond the budget. Responses are capped at MAX_HTTP_BYTES."""
+    budget = HTTP_TIMEOUT if timeout is None else timeout
+    deadline = time.monotonic() + budget
+
+    def remaining() -> float:
+        r = deadline - time.monotonic()
+        if r <= 0:
+            raise TimeoutError("HTTP exchange exceeded overall deadline")
+        return r
+
+    s = (_socket or socket.socket)(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
+        s.settimeout(remaining())
         s.connect(path)
+        s.settimeout(remaining())
         s.sendall(f"GET {req_path} HTTP/1.0\r\nHost: docker\r\n\r\n".encode())
-        # ONE overall deadline and a size cap: a peer that drip-feeds bytes or
-        # never closes cannot hold the probe beyond `budget` seconds, because
-        # each recv() gets only the time remaining, not a fresh timeout.
-        budget = HTTP_TIMEOUT if timeout is None else timeout
-        deadline = time.monotonic() + budget
         chunks, total = [], 0
         while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError("HTTP exchange exceeded overall deadline")
-            s.settimeout(remaining)
+            s.settimeout(remaining())
             b = s.recv(65536)
             if not b:
                 break
@@ -158,7 +166,11 @@ def probe_socket(path: str, http_ping: bool = False) -> dict:
                 out["info_status"] = st2
                 if st2 == 200:
                     d = json.loads(info)
+                    if not isinstance(d, dict):
+                        raise ValueError("/info is not a JSON object")
                     opts = d.get("SecurityOptions") or []
+                    if not isinstance(opts, list):
+                        raise ValueError("SecurityOptions is not a list")
                     out["daemon_root_dir"] = d.get("DockerRootDir")
                     out["daemon_rootless"] = any("rootless" in str(o) for o in opts)
                     out["daemon_version"] = d.get("ServerVersion")

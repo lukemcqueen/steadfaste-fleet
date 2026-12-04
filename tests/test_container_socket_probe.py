@@ -947,5 +947,70 @@ def test_oversized_response_is_capped(sockdir, monkeypatch):
         s.close()
     assert r["state"] == "reachable" and r["http_error"] == "ValueError"
 
+
+class _StallSocket:
+    """Socket stand-in whose connect/sendall stall far longer than the budget,
+    honouring whatever timeout was set (as a real blocking socket would)."""
+    stall_on = "connect"
+
+    def __init__(self, *a):
+        self.t = None
+        self.timeouts = []
+
+    def settimeout(self, t):
+        self.t = t
+        self.timeouts.append(t)
+
+    def _stall(self):
+        import time
+        time.sleep(min(self.t, 5))
+        raise TimeoutError("timed out")
+
+    def connect(self, path):
+        if self.stall_on == "connect":
+            self._stall()
+
+    def sendall(self, data):
+        if self.stall_on == "send":
+            self._stall()
+
+    def recv(self, n):
+        return b""
+
+    def close(self):
+        pass
+
+
+@pytest.mark.parametrize("stage", ["connect", "send"])
+def test_overall_deadline_bounds_connect_and_send(stage):
+    import time
+    sock = type("S", (_StallSocket,), {"stall_on": stage})
+    made = []
+
+    def factory(*a):
+        made.append(sock())
+        return made[-1]
+    t0 = time.monotonic()
+    with pytest.raises(TimeoutError):
+        probe._http_over_unix("/nonexistent", "/_ping", timeout=0.3, _socket=factory)
+    elapsed = time.monotonic() - t0
+    assert elapsed < 0.8, f"{stage} stall held {elapsed:.2f}s against a 0.3s budget"
+    assert all(0 < t <= 0.3 for t in made[0].timeouts), made[0].timeouts
+
+
+@pytest.mark.parametrize("info", ['["a", "b"]', '"scalar"', "42", "null", "true",
+                                  '{"SecurityOptions": "name=rootless"}',
+                                  '{"SecurityOptions": 7}'])
+def test_non_object_info_json_never_crashes_and_stays_fail_closed(daemon, info):
+    d = daemon({"/_ping": _ok("OK"), "/info": _ok(info)})
+    r = probe.probe_socket(d.path, http_ping=True)
+    assert r["state"] == "reachable"
+    assert r["http_error"] == "ValueError"
+    assert r["daemon_rootless"] is None        # unknown, never guessed
+    _assert_read_only(d)
+    rep = probe.classify(ID_NOT_IN_GROUP, {"no_new_privs": "1", "sockets": {
+        "docker": r, "containerd": {"state": "absent"}}}, ctx(), ctx())
+    assert rep["exit_code"] == 1 and rep["daemon_rootful"] is None
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))
