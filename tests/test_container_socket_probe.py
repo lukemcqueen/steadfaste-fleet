@@ -1103,6 +1103,20 @@ def test_shared_deadline_check_is_not_blind(sockdir, monkeypatch):
 # successful connect, the stalls that remain are real reads, and those are
 # bounded by the one shared deadline.
 
+# Full-backlog AF_UNIX semantics (listen(0) + EAGAIN on a non-blocking
+# connect) are Linux kernel behaviour; the probe itself targets Linux/systemd.
+_LINUX_ONLY = pytest.mark.skipif(not sys.platform.startswith("linux"),
+                                 reason="AF_UNIX full-backlog semantics are Linux-specific")
+
+# Real-socket shared-deadline timings. Shared deadline: about BUDGET (ping uses
+# PING_DELAY of it, /info gets the rest). Fresh budget per exchange: about
+# PING_DELAY + BUDGET. The pass bound and the control floor each keep a wide
+# margin (>=0.15s) from the value they bound.
+REAL_BUDGET, REAL_PING_DELAY = 0.6, 0.5
+REAL_SHARED_MAX = REAL_BUDGET + 0.15            # expected ~0.60s
+REAL_CONTROL_MIN = REAL_BUDGET + 0.3            # expected ~1.10s
+
+
 def _full_backlog_listener(path):
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     srv.bind(str(path))
@@ -1121,6 +1135,7 @@ def _full_backlog_listener(path):
     return srv, fillers
 
 
+@_LINUX_ONLY
 def test_real_full_backlog_blocking_connect_really_blocks(sockdir):
     """Control: on this kernel a BLOCKING connect() to a full-backlog listener
     genuinely blocks, so the next test is not vacuous."""
@@ -1151,6 +1166,7 @@ def test_real_full_backlog_blocking_connect_really_blocks(sockdir):
         srv.close()
 
 
+@_LINUX_ONLY
 def test_real_full_backlog_probe_connect_fails_fast_and_not_clean(sockdir):
     """The same real full-backlog listener: the probe's timeout-mode connect()
     returns at once (EAGAIN), never waits, and the result is never clean."""
@@ -1238,31 +1254,32 @@ def _real_slow_probe(sockdir, monkeypatch, budget, ping_delay):
 
 
 def test_real_socket_two_exchanges_share_one_deadline(sockdir, monkeypatch):
-    """Real sockets end to end: /_ping takes 0.25s of the 0.3s budget, then
-    /info stalls. The /info read only gets the ~0.05s left, so the WHOLE
+    """Real sockets end to end: /_ping takes 0.5s of the 0.6s budget, then
+    /info stalls. The /info read only gets the ~0.1s left, so the WHOLE
     probe_socket call (connect + both exchanges) stays within one budget."""
-    budget = 0.3
-    r, elapsed, reqs = _real_slow_probe(sockdir, monkeypatch, budget, ping_delay=0.25)
+    r, elapsed, reqs = _real_slow_probe(sockdir, monkeypatch, REAL_BUDGET,
+                                        ping_delay=REAL_PING_DELAY)
     assert reqs == ["GET /_ping HTTP/1.0", "GET /info HTTP/1.0"], reqs
     assert r["state"] == "reachable" and r["ping_status"] == 200
     assert r["http_error"] == "TimeoutError" and r["daemon_rootless"] is None
-    assert elapsed < budget + 0.15, f"{elapsed:.2f}s on a {budget}s budget"
+    assert elapsed < REAL_SHARED_MAX, f"{elapsed:.2f}s on a {REAL_BUDGET}s budget"
 
 
 def test_real_socket_shared_deadline_check_is_not_blind(sockdir, monkeypatch):
     """Negative control on the same real sockets: a FRESH budget per exchange
-    (pre-r19) lets /info stall a full 0.3s after the 0.25s ping, so the call
-    exceeds the bound the test above enforces."""
+    (pre-r19) lets /info stall a full 0.6s after the 0.5s ping (~1.1s), well
+    above REAL_SHARED_MAX (0.75s) that the test above enforces."""
     real = probe._http_over_unix
 
     def fresh_budget(path, req, **kw):
         kw.pop("deadline", None)
         return real(path, req, **kw)
     monkeypatch.setattr(probe, "_http_over_unix", fresh_budget)
-    budget = 0.3
-    r, elapsed, reqs = _real_slow_probe(sockdir, monkeypatch, budget, ping_delay=0.25)
+    r, elapsed, reqs = _real_slow_probe(sockdir, monkeypatch, REAL_BUDGET,
+                                        ping_delay=REAL_PING_DELAY)
     assert reqs == ["GET /_ping HTTP/1.0", "GET /info HTTP/1.0"], reqs
-    assert elapsed >= budget + 0.15 + 0.05, f"control not slow enough: {elapsed:.2f}s"
+    assert REAL_CONTROL_MIN > REAL_SHARED_MAX
+    assert elapsed >= REAL_CONTROL_MIN, f"control not slow enough: {elapsed:.2f}s"
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))
