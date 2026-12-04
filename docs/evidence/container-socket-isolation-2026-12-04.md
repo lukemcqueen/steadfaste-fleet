@@ -5,7 +5,7 @@
 > home directory, user name and host name (`<HOME>`, `<agent-user>`, `<host>`)
 > before writing. Re-run the generator to reproduce. Never hand-edit this file.
 
-- Captured: 2026-12-04T10:29:29Z
+- Captured: 2026-12-04T10:31:01Z
 - Probe: `ops/scripts/security/container_socket_probe.py` (tests:
   `tests/test_container_socket_probe.py`; live re-run with `FLEET_SECURITY_LIVE=1`)
 - Run from: a systemd unit (INVOCATION_ID set)
@@ -24,6 +24,7 @@
 | Escape unit NoNewPrivs dropped to 0 | True |
 | Violations | direct:docker, escape:docker |
 | Probe exit code | 1 |
+| Live re-demonstration test (`test_live_claims_reproduce`) | PASSED |
 
 What this record does and does not show:
 - It shows the Docker socket reachability and the NoNewPrivs value of three
@@ -38,6 +39,30 @@ What this record does and does not show:
   `test_read_only_assertion_is_not_blind` proves that check fires).
 - Reachability is decided by connect(). A non-200 or malformed daemon reply
   is still `reachable` (fail closed).
+
+## Live re-demonstration test (run by this generator)
+
+Command (from the repo root): `FLEET_SECURITY_LIVE=1 python -m pytest tests/test_container_socket_probe.py::test_live_claims_reproduce -v -rA`.
+Outcome for exactly this test id: **PASSED**. That is read from pytest's
+per-test line below, not inferred from a pass count. It runs a second, independent
+probe pass and asserts the restriction holds AND the escape reproduces. It skips,
+and says so, if the preconditions are absent.
+
+```text
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-9.1.1, pluggy-1.6.0 -- <HOME>/.steadfaste-fleet/venv/bin/python
+rootdir: <HOME>/steadfaste-fleet-wt/container-socket-evidence
+configfile: pytest.ini
+plugins: anyio-4.15.1
+collecting ... collected 1 item
+
+tests/test_container_socket_probe.py::test_live_claims_reproduce PASSED  [100%]
+
+==================================== PASSES ====================================
+=========================== short test summary info ============================
+PASSED tests/test_container_socket_probe.py::test_live_claims_reproduce
+============================== 1 passed in 0.38s ===============================
+```
 
 ## Full probe report (JSON)
 

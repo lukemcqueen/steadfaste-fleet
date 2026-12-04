@@ -50,6 +50,31 @@ def redactor():
     return apply, [p[0] for p in pairs if p[0]]
 
 
+LIVE_TEST = "tests/test_container_socket_probe.py::test_live_claims_reproduce"
+
+
+def _run_live_test() -> tuple:
+    """Run the live re-demonstration test verbosely and return
+    (command_string, outcome, output). outcome is PASSED/SKIPPED/FAILED/ERROR as
+    reported by pytest for exactly this test id, never inferred from counts."""
+    repo = HERE.parents[2]
+    cmd = [sys.executable, "-m", "pytest", LIVE_TEST, "-v", "-rA", "-p", "no:cacheprovider"]
+    env = dict(os.environ, FLEET_SECURITY_LIVE="1")
+    try:
+        p = subprocess.run(cmd, cwd=repo, env=env, capture_output=True, text=True, timeout=300)
+        out = p.stdout + p.stderr
+    except Exception as e:  # recorded, not hidden
+        return "FLEET_SECURITY_LIVE=1 " + " ".join(cmd[1:]), "ERROR", repr(e)
+    outcome = "ERROR"
+    for line in out.splitlines():
+        if LIVE_TEST.split("::")[1] in line:
+            for word in ("PASSED", "SKIPPED", "FAILED", "ERROR"):
+                if word in line:
+                    outcome = word
+    shown = "FLEET_SECURITY_LIVE=1 python -m pytest " + LIVE_TEST + " -v -rA"
+    return shown, outcome, out.strip()
+
+
 def _systemd_version() -> str:
     try:
         return subprocess.run(["systemd", "--version"], capture_output=True,
@@ -65,6 +90,7 @@ def main(argv: list) -> int:
     out = Path(argv[0])
     probe = _load_probe()
     rep = probe.run_probe()
+    live_cmd, live_outcome, live_out = _run_live_test()
     redact, secrets = redactor()
     now = _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     unit = os.environ.get("INVOCATION_ID") and "a systemd unit (INVOCATION_ID set)" or "an interactive shell"
@@ -78,6 +104,7 @@ def main(argv: list) -> int:
         f"| Escape unit NoNewPrivs dropped to 0 | {rep['escape_drops_no_new_privs']} |",
         f"| Violations | {', '.join(rep['violations']) or 'none'} |",
         f"| Probe exit code | {rep['exit_code']} |",
+        f"| Live re-demonstration test (`test_live_claims_reproduce`) | {live_outcome} |",
     ])
     body = f"""# Evidence: container-socket isolation probe
 
@@ -110,6 +137,18 @@ What this record does and does not show:
   `test_read_only_assertion_is_not_blind` proves that check fires).
 - Reachability is decided by connect(). A non-200 or malformed daemon reply
   is still `reachable` (fail closed).
+
+## Live re-demonstration test (run by this generator)
+
+Command (from the repo root): `{live_cmd}`.
+Outcome for exactly this test id: **{live_outcome}**. That is read from pytest's
+per-test line below, not inferred from a pass count. It runs a second, independent
+probe pass and asserts the restriction holds AND the escape reproduces. It skips,
+and says so, if the preconditions are absent.
+
+```text
+{live_out}
+```
 
 ## Full probe report (JSON)
 
