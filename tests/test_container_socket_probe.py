@@ -545,5 +545,28 @@ def test_restricted_gap_with_exposure_is_indeterminate(state):
     assert rep["exit_code"] == 2
     assert any(x.startswith("restricted:docker state=") for x in rep["indeterminate"])
 
+
+# ── malformed `sockets` containers never read as clean ───────────────────────
+
+BAD_CONTAINERS = [None, {}, [], "reachable", 0, ["docker"]]
+
+
+@pytest.mark.parametrize("bad", BAD_CONTAINERS, ids=repr)
+@pytest.mark.parametrize("ident", [ID, ID_NOT_IN_GROUP], ids=["exposed", "not-exposed"])
+def test_direct_malformed_sockets_container_is_indeterminate(bad, ident):
+    direct = {"no_new_privs": "1", "sockets": bad}
+    rep = probe.classify(ident, direct, ctx(), ctx())
+    assert rep["exit_code"] == 2 and "direct:no socket report" in rep["indeterminate"]
+
+
+@pytest.mark.parametrize("bad", BAD_CONTAINERS + ["<missing>"], ids=repr)
+@pytest.mark.parametrize("ident", [ID, ID_NOT_IN_GROUP], ids=["exposed", "not-exposed"])
+def test_escape_ran_but_malformed_sockets_is_indeterminate(bad, ident):
+    esc = {"ran": True, "no_new_privs": "0"}
+    if bad != "<missing>":
+        esc["sockets"] = bad
+    rep = probe.classify(ident, ctx(), ctx(), esc)
+    assert rep["exit_code"] == 2 and "escape:no socket report" in rep["indeterminate"]
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))
