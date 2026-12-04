@@ -913,6 +913,9 @@ register "ops/scripts/fleet_lib/claude_reviewer.py" "${FLEET_DEPLOY_HOME}/script
 register "ops/scripts/fleet_lib/tz.py"            "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/tz.py"
 register "ops/scripts/fleet_lib/paths.py"         "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/paths.py"
 register "ops/scripts/fleet_lib/session_repo.py"  "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/session_repo.py"
+# Eval mode CLI (docs/design/eval-mode.md). The arena runs it from the fleet TREE under
+# evaluation, never this deployed copy; registered because every fleet_lib member is.
+register "ops/scripts/fleet_lib/eval_mode.py"     "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/eval_mode.py"
 register "ops/scripts/fleet-bus-bridge-run.py"      "${FLEET_DEPLOY_HOME}/scripts/fleet-bus-bridge-run.py"
 register "ops/scripts/fleet-bus-bridge-generate.py" "${FLEET_DEPLOY_HOME}/scripts/fleet-bus-bridge-generate.py"
 # fleet-gateway — the decoupled gateway package (CR1 transport + CR2 backend seam)

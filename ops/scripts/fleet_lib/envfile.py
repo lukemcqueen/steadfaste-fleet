@@ -59,6 +59,10 @@ def env_file_paths(env: dict | None = None) -> list:
     explicit = (env.get("FLEET_ENV_FILE") or "").strip()
     if explicit:
         paths.append(Path(explicit))
+    if "FLEET_EVAL_ROOT" in env:
+        # Eval mode (docs/design/eval-mode.md, Fleet side §3): only the process
+        # environment and FLEET_ENV_FILE — never the operator's env files.
+        return paths
     repo = (env.get("FLEET_REPO") or "").strip()
     paths.append((Path(repo) if repo else Path.home() / "steadfaste-fleet") / ".env")
     deploy = (env.get("FLEET_DEPLOY_HOME") or "").strip()
@@ -108,3 +112,18 @@ def env_value(name: str, env: dict | None = None, paths: list | None = None) -> 
     if direct:
         return direct
     return env_file_value(name, env=source, paths=paths)
+
+def env_file_has(name: str, path) -> bool:
+    """True when `path` DEFINES `name`, even with an empty value.
+
+    Same line grammar as env_file_value (a line starting with ``NAME=``), but it
+    reports presence rather than the value, so a present-but-empty definition is
+    still seen. Raises OSError when the file cannot be read: callers that use it
+    as a guard must fail closed on that (eval mode refuses to start).
+    """
+    if not name:
+        return False
+    for line in Path(path).read_text(errors="ignore").splitlines():
+        if line.startswith(f"{name}="):
+            return True
+    return False

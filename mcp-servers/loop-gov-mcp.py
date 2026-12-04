@@ -18,6 +18,62 @@ Tools:
     feedback_override Override a decision
     cache_search    Search the embedding cache
 """
+# ── Eval mode: the reviewer key's fd (docs/design/eval-mode.md, Fleet side §3) ──
+# FIRST, before any other import or module-level work: several later imports and
+# statements run code at import time, and the key fd is inheritable here (the
+# launcher cleared close-on-exec so it survives exec). Reading and closing it
+# before anything else means no subprocess started by THIS file's code can ever
+# hold it. os, sys and stat are already in sys.modules from interpreter startup.
+import os
+import stat
+import sys
+
+
+def _eval_refuse(reason: str) -> None:
+    """Start refusal contract (ii): one stderr line, exit 3 via SystemExit."""
+    sys.stderr.write(f"eval-start-refused: {reason}\n")
+    sys.stderr.flush()
+    sys.exit(3)
+
+
+_EVAL_REVIEW_KEY = ""
+_kfd_raw = os.environ.get("FLEET_EVAL_KEY_FD")
+if _kfd_raw is not None:
+    # Validate FIRST, before any branch closes or reads: 0/1/2 are the MCP stdio
+    # streams and must never be closed or read.
+    _kfd = int(_kfd_raw) if _kfd_raw.isdigit() else -1
+    try:
+        _kfd_ok = _kfd >= 3 and stat.S_ISFIFO(os.fstat(_kfd).st_mode)
+    except OSError:
+        _kfd_ok = False
+    if not _kfd_ok:
+        _eval_refuse(f"invalid key fd {_kfd_raw!r} (need a decimal fd >= 3 naming an open pipe)")
+    if not (os.environ.get("FLEET_EVAL_ROOT") or "").strip():
+        os.close(_kfd)
+        _eval_refuse("key fd outside eval mode")
+    _kfd_backend = os.environ.get("ADVERSARIAL_REVIEW_BACKEND")
+    if (_kfd_backend or "").strip().lower() != "llm":
+        os.close(_kfd)
+        _eval_refuse(f"key fd with backend {_kfd_backend.strip() if _kfd_backend else '<unset>'}")
+    _kfd_chunks = []
+    try:
+        while True:
+            _kfd_chunk = os.read(_kfd, 65536)
+            if not _kfd_chunk:
+                break
+            _kfd_chunks.append(_kfd_chunk)
+    except OSError as _kfd_err:
+        os.close(_kfd)
+        _eval_refuse(f"key fd unreadable ({type(_kfd_err).__name__})")
+    os.close(_kfd)
+    try:
+        _EVAL_REVIEW_KEY = b"".join(_kfd_chunks).decode("utf-8")
+    except UnicodeDecodeError:
+        _eval_refuse("key fd content is not UTF-8")
+    if not _EVAL_REVIEW_KEY:
+        _eval_refuse("key fd is empty")
+    del os.environ["FLEET_EVAL_KEY_FD"]
+    del _kfd_chunks
 import asyncio
 import importlib.util
 import hashlib
@@ -82,7 +138,10 @@ _HERMES_SCRIPTS = _HERMES_HOME / "scripts"
 _FLEET_DEPLOY_SCRIPTS = Path.home() / ".steadfaste-fleet" / "scripts"
 _SCRIPT_DIR = Path(__file__).resolve().parent
 _REPO_SCRIPTS = _SCRIPT_DIR.parent / "scripts"
-for _candidate in (_HERMES_SCRIPTS, _FLEET_DEPLOY_SCRIPTS, _REPO_SCRIPTS):
+# Eval mode (design Fleet side §3): the deployed script dirs are never put on
+# sys.path, so the server runs only the fleet commit under evaluation.
+for _candidate in ((_REPO_SCRIPTS,) if "FLEET_EVAL_ROOT" in os.environ
+                   else (_HERMES_SCRIPTS, _FLEET_DEPLOY_SCRIPTS, _REPO_SCRIPTS)):
     if _candidate.exists():
         sys.path.insert(0, str(_candidate))
 
@@ -109,23 +168,46 @@ try:
 except ImportError:
     pass
 
+# ── Eval mode: FLEET_EVAL_ROOT (docs/design/eval-mode.md) ─────────────────
+# Present in the environment = eval mode requested. A refused root never falls
+# back to real state: the process refuses to start (contract (ii)).
+EVAL_ROOT: "Path | None" = None
+if "FLEET_EVAL_ROOT" in os.environ:
+    try:
+        from fleet_lib.paths import EvalRootRefused as _EvalRootRefused  # noqa: E402
+        from fleet_lib.paths import eval_root as _fl_eval_root  # noqa: E402
+    except ImportError as _evr_err:
+        _eval_refuse(f"fleet_lib.paths not importable ({_evr_err})")
+    try:
+        EVAL_ROOT = _fl_eval_root()
+    except _EvalRootRefused as _evr_err:
+        _eval_refuse(str(_evr_err))
+EVAL_MODE = EVAL_ROOT is not None
+if EVAL_MODE:
+    # Belt and braces with the launcher: git status/diff never refresh the
+    # governed repo's index or take index.lock.
+    os.environ["GIT_OPTIONAL_LOCKS"] = "0"
+
 # Fail-soft: hermes_models is a model-name LOOKUP with a documented default —
 # NOT an enforcement gate. If it cannot be imported (e.g. macOS host without
 # the ~/.hermes/scripts symlink), degrade to the default instead of killing the
 # MCP server at import (Titus 2026-08-25: "subprocess has exited", governance
 # lockout). The embedding model only affects scoring quality, never enforcement.
 try:
+    if EVAL_MODE:
+        raise ImportError("eval mode: the deployed hermes_models is not consulted")
     from hermes_models import get_model
 
     NOMIC_MODEL = get_model("EMBEDDING_MODEL", "nomic-embed-text:v1.5")
 except Exception as _model_lookup_err:
     NOMIC_MODEL = "nomic-embed-text:v1.5"
-    print(
-        "[mcp-server] WARNING: hermes_models.py not importable "
-        f"({_model_lookup_err.__class__.__name__}: {_model_lookup_err}) — "
-        f"using default embedding model '{NOMIC_MODEL}'",
-        file=sys.stderr,
-    )
+    if not EVAL_MODE:
+        print(
+            "[mcp-server] WARNING: hermes_models.py not importable "
+            f"({_model_lookup_err.__class__.__name__}: {_model_lookup_err}) — "
+            f"using default embedding model '{NOMIC_MODEL}'",
+            file=sys.stderr,
+        )
 
 # ── Dependency Check: mcp package ────────────────────────────
 _HAVE_MCP = importlib.util.find_spec("mcp")
@@ -160,7 +242,9 @@ logging.basicConfig(level=logging.DEBUG, format=_LOG_FORMAT, stream=sys.stderr, 
 try:
     from logging.handlers import RotatingFileHandler
 
-    _log_dir = Path(os.environ.get("FLEET_DEPLOY_HOME") or (Path.home() / ".steadfaste-fleet")) / "logs"
+    # Eval mode: the eval root, never FLEET_DEPLOY_HOME (design Fleet side §2).
+    _log_dir = (EVAL_ROOT if EVAL_MODE else
+                Path(os.environ.get("FLEET_DEPLOY_HOME") or (Path.home() / ".steadfaste-fleet"))) / "logs"
     _log_dir.mkdir(parents=True, exist_ok=True)
     _file_handler = RotatingFileHandler(
         str(_log_dir / "loop-governance.log"),
@@ -285,10 +369,13 @@ HOME = Path.home()
 # last wrote them and are the collision source. If no per-call id was injected
 # we are a non-Hermes caller; use our own process id.
 _PROCESS_SESSION_ID: str = ""
-LOOP_DB = HOME / ".steadfaste-fleet" / "data" / "loop-governance.db"
-CONFIG_PATH = HOME / ".steadfaste-fleet" / "data" / "loop-governance-config.json"
-CACHE_DB = HOME / ".steadfaste-fleet" / "data" / "session-embeddings.db"
-GOVERNANCE_STATE_DIR = HOME / ".steadfaste-fleet" / "state"
+# Eval mode: every state path lives under the eval root (design Fleet side §2;
+# Appendix A lists each writer). Unset, these are exactly today's paths.
+_STATE_ROOT = EVAL_ROOT if EVAL_MODE else HOME / ".steadfaste-fleet"
+LOOP_DB = _STATE_ROOT / "data" / "loop-governance.db"
+CONFIG_PATH = _STATE_ROOT / "data" / "loop-governance-config.json"
+CACHE_DB = _STATE_ROOT / "data" / "session-embeddings.db"
+GOVERNANCE_STATE_DIR = _STATE_ROOT / "state"
 DEFAULT_TTL = 3600  # 1 hour
 # Provenance tag written by the orphan-cycle reaper's unscored_reason. The
 # doctor's "Orphan-cycle resolution" check matches this exact string and a test
@@ -451,6 +538,11 @@ def get_session_id(args: dict | None = None) -> str:
 
 # ── Governance Lock Path ─────────────────────────────────────
 
+def _eval_governed_repo() -> Path:
+    """Eval mode's ONE repo: FLEET_SESSION_REPO, validated at start (an absolute git repo)."""
+    return Path(os.environ["FLEET_SESSION_REPO"])
+
+
 def _derive_slug(args: dict | None = None, session_repo: Optional[Path] = None) -> str:
     """Derive repo slug matching the enforcer plugin's approach.
 
@@ -490,6 +582,8 @@ def _derive_slug(args: dict | None = None, session_repo: Optional[Path] = None) 
     # "~/.hermes/hermes-agent"`. The close gate resolves the lock's
     # repo from `repo_path`, so it audited hermes-agent — a tree that session
     # never touched — and returned permanent FINDINGS for work it could not see.
+    if EVAL_MODE:
+        return _eval_governed_repo().name
     observed = _derive_repo_path(args)
     if observed is not None:
         return observed.name
@@ -540,6 +634,8 @@ def _derive_repo_path(args: dict | None = None) -> Optional[Path]:
     A non-Hermes caller has no enforcer: its repo comes from
     ``_session_repo_path``, which is what ``_begin_change`` records.
     """
+    if EVAL_MODE:
+        return _eval_governed_repo()
     if isinstance(args, dict):
         raw = str(args.get("repo_path") or "").strip()
         if raw:
@@ -685,6 +781,8 @@ def _session_repo_env_path() -> Optional[Path]:
     that is not a real git repo is rejected, so a bogus one cannot point a review
     at an arbitrary directory.
     """
+    if EVAL_MODE:
+        return _eval_governed_repo()
     # 2026-11-13: FLEET-only (gateway repointed; no FLEET_SESSION_REPO fallback).
     raw = (os.environ.get("FLEET_SESSION_REPO") or "").strip()
     if not raw:
@@ -705,6 +803,8 @@ def _cwd_repo_path() -> Optional[Path]:
     shared-daemon cwd problem (a launch artifact) is a HERMES property, and
     Hermes always injects its repo, so it never reaches here.
     """
+    if EVAL_MODE:
+        return _eval_governed_repo()
     try:
         root = subprocess.check_output(  # noqa: S603,S404 — fixed argv; timeout=3 below
             ["git", "rev-parse", "--show-toplevel"], timeout=3, stderr=subprocess.DEVNULL,
@@ -736,6 +836,8 @@ def _session_repo_path(args: dict | None = None) -> Optional[Path]:
        the consequence is a push gate that cannot be satisfied until the session
        re-acquires a lock that resolves a repo.
     """
+    if EVAL_MODE:
+        return _eval_governed_repo()
     injected = _derive_repo_path(args)
     if injected is not None:
         return injected
@@ -755,6 +857,11 @@ def _lock_repo(lock: dict) -> Optional[Path]:
     existed. Returns None when neither resolves to a real git repo — the caller
     must then fail CLOSED rather than guess a tree to review.
     """
+    if EVAL_MODE:
+        # Only the governed repo, never a HOME/<slug> lookup.
+        raw = str(lock.get("repo_path") or "").strip()
+        repo = _eval_governed_repo()
+        return repo if raw and Path(raw) == repo else None
     raw = str(lock.get("repo_path") or "").strip()
     if raw:
         candidate = Path(raw)
@@ -2589,8 +2696,10 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
 
     ``require_full`` is set when the whole-range review could NOT finish (its material
     exceeded one reasoning budget): then every blob must be judged, not only the ones
-    in an always-review range, because no whole-range verdict exists to stand behind.
+    in an always-review range.
     """
+    if _eval_review_off():
+        return None                      # eval `off`: the range gate recorded the skip
     repo = _lock_repo(lock)
     if repo is None:
         return None                      # the gate already refused a repo-less close
@@ -2843,9 +2952,10 @@ def _range_blobs(repo: Path, base: str, head: str):
         import importlib.util
         candidates = [
             Path(__file__).resolve().parent.parent / _REVIEW_RECEIPT_CHECK_REL,   # repo layout
+        ] + ([] if EVAL_MODE else [   # eval mode: the fleet code tree under evaluation only
             Path(os.environ.get("FLEET_REPO") or (HOME / "steadfaste-fleet")) / _REVIEW_RECEIPT_CHECK_REL,
             Path(os.environ.get("FLEET_DEPLOY_HOME") or (HOME / ".steadfaste-fleet")) / _REVIEW_RECEIPT_CHECK_REL,
-        ]
+        ])
         path = next((c for c in candidates if c.is_file()), None)
         if path is None:
             log.warning("review receipt: helper %s not found in ANY of %s — writing no reviewed_blobs "
@@ -3666,10 +3776,12 @@ def _resolve_orphaned_pending_cycles(task_ids: set[str] | None = None) -> int:
 
 # ── Embedding helpers ────────────────────────────────────────
 
-OLLAMA_URL = "http://localhost:11434/api/embeddings"
+OLLAMA_URL = os.environ.get("FLEET_OLLAMA_URL") or "http://localhost:11434/api/embeddings"
 
 
 def _embed(text: str) -> list[float] | None:
+    if EVAL_MODE:
+        return None   # eval mode: no ollama (embeddings are a scoring aid, not a gate)
     try:
         payload = json.dumps({"model": NOMIC_MODEL, "prompt": text[:2000]}).encode()
         req = urllib.request.Request(OLLAMA_URL, payload, {"Content-Type": "application/json"})
@@ -4340,6 +4452,45 @@ async def _list_all_tools(ctx, params=None) -> ListToolsResult:
 
 
 async def call_tool(ctx, params=None) -> CallToolResult:
+    """Dispatch a tool call. In eval mode EVERY result (refusals included) carries
+    `{"eval_mode": true}` (design Fleet side, Required tests)."""
+    result = await _call_tool_inner(ctx, params)
+    if EVAL_MODE:
+        _eval_record_call(params.name if params else "",
+                          (getattr(params, "arguments", None) or {}) if params else {}, result)
+        result.content.append(TextContent(type="text", text='{"eval_mode": true}'))
+    return result
+
+
+_EVAL_REFUSAL_PREFIXES = ("❌", "⏳", "⛔", "🚫")
+
+
+def _eval_record_call(name: str, args: dict, result: CallToolResult) -> None:
+    """Eval telemetry: one JSON line per tool call in <root>/logs/eval-calls.jsonl,
+    read by fleet_lib/eval_mode.py summarize. Never raises (telemetry, not a gate)."""
+    try:
+        first = ""
+        for c in result.content or []:
+            if getattr(c, "text", ""):
+                first = c.text.strip().splitlines()[0] if c.text.strip() else ""
+                break
+        refused = bool(getattr(result, "isError", False)) or first.startswith(_EVAL_REFUSAL_PREFIXES) \
+            or "is not exposed by the" in first
+        rec = {"time": _now_iso(), "role": _current_role() or "full", "tool": name,
+               "refused": refused, "head": first[:200]}
+        if name == "begin_change" and isinstance(args, dict):
+            # The lock (which holds these) is cleared at close, so note them here.
+            ac = args.get("acceptance_criteria")
+            rec["acceptance_criteria"] = len(ac) if isinstance(ac, list) else 0
+            rec["allowed_scope"] = bool(args.get("allowed_scope"))
+        line = json.dumps(rec)
+        with open(EVAL_ROOT / "logs" / "eval-calls.jsonl", "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except Exception as e:  # noqa: BLE001
+        log.warning("eval mode: could not record the call: %s", e)
+
+
+async def _call_tool_inner(ctx, params=None) -> CallToolResult:
     name = params.name if params else ""
     args = (params.arguments or {}) if params else {}
     if name and not _role_allows(name):
@@ -5092,6 +5243,10 @@ def _git_capture(repo: Path, *args: str, timeout: int = 15) -> str:
     if not str(repo):
         log.warning("_git_capture called with an empty repo — refusing to guess")
         return ""
+    if EVAL_MODE and args and args[0] in ("diff", "log", "show"):
+        # Eval mode (design Fleet side §3): agent-written repo config must not
+        # make the server run an external diff or textconv command.
+        args = (args[0], "--no-ext-diff", "--no-textconv") + tuple(args[1:])
     try:
         p = subprocess.run(  # noqa: S603,S404 — fixed argv, git -C
             ["git", "-C", str(repo)] + list(args),
@@ -5307,6 +5462,8 @@ def _candidate_repos(max_depth: int = 3) -> list:
     the wrong-repo guard, which needs a cheap second opinion about WHERE the
     work actually landed.
     """
+    if EVAL_MODE:
+        return [_eval_governed_repo()]    # eval mode: never walk HOME (design test (e))
     out: list = []
     queue = [(HOME, 1)]
     while queue:
@@ -5709,6 +5866,12 @@ def _material_scope(repo: Path, base: str, author: str, authored: bool, cx: dict
 
 def _review_template_text(repo: Path) -> str:
     """The fixed reviewer prompt, from the repo (or the deployed copy)."""
+    if EVAL_MODE:
+        # Never the governed repo's copy (an agent could write it): the fleet
+        # code tree under evaluation only (design Fleet side §3, test (f)).
+        from fleet_lib.paths import code_tree
+        cand = code_tree() / REVIEW_TEMPLATE_REL
+        return cand.read_text() if cand.is_file() else ""
     for cand in (
         repo / REVIEW_TEMPLATE_REL,
         HOME / ".steadfaste-fleet" / "templates" / "adversarial-reviewer-prompt.md",
@@ -5764,6 +5927,9 @@ def _reviewer_api_key() -> str:
     strictly — if it is absent the result is empty and the caller refuses, rather
     than silently reviewing with a different key.
     """
+    if EVAL_MODE:
+        # Delivered over FLEET_EVAL_KEY_FD at startup; never from any environment.
+        return _EVAL_REVIEW_KEY
     key_env = _env_value("ADVERSARIAL_REVIEW_API_KEY_ENV")
     if key_env:
         return _env_value(key_env)
@@ -5791,6 +5957,8 @@ def _reviewer_model() -> str:
     failure falls back to REVIEWER_MODEL_DEFAULT, so this gate never silently
     changes its judge.
     """
+    if EVAL_MODE:
+        return os.environ["ADVERSARIAL_REVIEWER_MODEL"]   # required at start; no jev route
     return get_reviewer_model()
 
 
@@ -5845,6 +6013,8 @@ def _light_reviewer_model() -> str:
     heavy tier to an expensive model must not drag the light judge with it.
     Routing failure falls back to REVIEWER_MODEL_DEFAULT.
     """
+    if EVAL_MODE:
+        return os.environ["ADVERSARIAL_REVIEW_LIGHT_MODEL"]  # required at start; no jev route
     return (_env_value("ADVERSARIAL_REVIEW_LIGHT_MODEL") or "").strip() or get_reviewer_default()
 
 
@@ -5935,6 +6105,10 @@ def _call_reviewer(prompt: str, author: Optional[str] = None,
     proportional review window instead of a flat per-backend cutoff.
     """
     backend = _reviewer_backend()
+    if EVAL_MODE and backend != "llm":
+        # `off` never reaches a reviewer call (the gates skip first); `claude` and
+        # `agent` are refused at start. Fail closed if anything gets here anyway.
+        raise RuntimeError(f"eval mode: reviewer backend {backend!r} cannot be called")
     if backend == "claude":
         # EVERY tier, light included: the light-tier shortcut below calls OpenRouter,
         # which this backend exists to rule out. A failure raises (refusing the
@@ -7538,6 +7712,21 @@ def _bound_diff(diff_text: str, budget: int | None = None) -> str:
     return policy + diff_text[:head] + notice + "\n" + diff_text[total - tail:]
 
 
+def _eval_review_off() -> bool:
+    """Backend `off` exists ONLY in eval mode (design Fleet side §3): outside it the
+    value is an unknown backend and the review call refuses the close, as today."""
+    return EVAL_MODE and _reviewer_backend() == "off"
+
+
+def _eval_record_review_skipped(cycle: dict) -> None:
+    """Record that eval mode skipped the review, so the level is visible in the data."""
+    try:
+        _record_review(cycle.get("id", 0), "eval-off", "off", "SKIPPED", "[]",
+                       "review skipped (eval)", replace=True)
+    except Exception as e:  # recording is telemetry; the skip itself is the rule
+        log.warning("eval mode: could not record the skipped review: %s", e)
+
+
 def _adversarial_review_gate(lock: dict, cycle: dict,
                             force: bool = False,
                             session_repo: Optional[Path] = None) -> Optional[CallToolResult]:
@@ -7706,6 +7895,11 @@ def _adversarial_review_gate(lock: dict, cycle: dict,
                  "class %s) — no model judge", cycle.get("id"),
                  "A0 docs-only" if _cls == "A0" else "simple",
                  cx["lines"], cx["files"], _cls)
+        return None
+    if _eval_review_off():
+        # Eval level `fleet-noreview`: a change that WOULD be reviewed is not, and
+        # the skip is recorded so it is visible in the data (design Fleet side §3).
+        _eval_record_review_skipped(cycle)
         return None
 
     task_id = lock.get("task_id", "")
@@ -8519,6 +8713,13 @@ def _check_repo_lock(args: dict | None = None) -> CallToolResult:
             if out:
                 resolved = Path(out)
 
+    if EVAL_MODE and resolved is not None:
+        try:
+            if resolved.resolve() != _eval_governed_repo().resolve():
+                resolved = None           # eval mode answers for the governed repo only
+        except OSError:
+            resolved = None
+
     if resolved is None:
         return CallToolResult(content=[TextContent(type="text", text=(
             "❌ Cannot verify: no repo could be resolved from "
@@ -9112,6 +9313,9 @@ def _feedback_override(args: dict) -> CallToolResult:
 
 
 def _cache_search(args: dict) -> CallToolResult:
+    if EVAL_MODE:
+        return CallToolResult(content=[TextContent(type="text", text=json.dumps(
+            {"results": [], "note": "eval mode: cache_search is disabled (no embeddings)"}))])
     if not CACHE_DB.exists():
         return CallToolResult(content=[TextContent(type="text", text="Cache DB not found. Run session-cache build first.")])
     query = args.get("query", "")
@@ -9725,7 +9929,7 @@ server = Server("loop-governance", on_list_tools=list_tools, on_call_tool=call_t
 
 # ── Main ─────────────────────────────────────────────────────
 
-DAEMON_STAMP = Path.home() / ".steadfaste-fleet" / "state" / "loop-gov-daemon.json"
+DAEMON_STAMP = _STATE_ROOT / "state" / "loop-gov-daemon.json"
 
 
 def _write_daemon_stamp() -> None:
@@ -9780,6 +9984,72 @@ def _write_daemon_stamp() -> None:
               f"the doctor will fall back to mtime", file=sys.stderr)
 
 
+def _eval_start_checks() -> None:
+    """Eval mode's fail-closed start (design Required tests, "Fail-closed starts").
+    Each failure is one `eval-start-refused:` line and exit 3; nothing is served."""
+    for var in ("AGENT_NAME", "FLEET_SESSION_KEY", "FLEET_SESSION_REPO"):
+        if not (os.environ.get(var) or "").strip():
+            _eval_refuse(f"{var} is required in eval mode")
+    repo = Path(os.environ["FLEET_SESSION_REPO"])
+    if not repo.is_absolute() or not (repo / ".git").exists():
+        _eval_refuse("FLEET_SESSION_REPO must be an absolute path to a git repo")
+    # The push range is what the per-blob pass and the receipt judge. With no remote
+    # ref, or a base that is the root commit, the range resolves EMPTY and a wide
+    # change would close with no reviewer call — a level silently weaker than the one
+    # being measured. So the governed repo must look like a clone: an origin ref at a
+    # non-root task base (deviation from the design, recorded in tests/test_eval_mode.py).
+    if not any(_git_capture(repo, "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{b}").strip()
+               for b in ("HEAD", "main", "master")) or _push_base_is_root_fallback(repo):
+        _eval_refuse("FLEET_SESSION_REPO has no push base: it needs refs/remotes/origin/main "
+                     "(or HEAD/master) at a non-root commit")
+    backend = os.environ.get("ADVERSARIAL_REVIEW_BACKEND")
+    if backend is None or not backend.strip():
+        _eval_refuse("ADVERSARIAL_REVIEW_BACKEND is unset (eval mode needs llm or off)")
+    backend = backend.strip().lower()
+    if backend not in ("llm", "off"):
+        _eval_refuse(f"reviewer backend {backend!r} is refused in eval mode (llm or off only)")
+    if backend == "off":
+        return
+    key_name = (os.environ.get("ADVERSARIAL_REVIEW_API_KEY_ENV") or "").strip()
+    if not key_name:
+        _eval_refuse("ADVERSARIAL_REVIEW_API_KEY_ENV is required with backend llm")
+    for var in ("ADVERSARIAL_REVIEWER_MODEL", "ADVERSARIAL_REVIEW_LIGHT_MODEL"):
+        if not (os.environ.get(var) or "").strip():
+            _eval_refuse(f"{var} is required with backend llm in eval mode")
+    if not _EVAL_REVIEW_KEY:
+        _eval_refuse("FLEET_EVAL_KEY_FD is missing (backend llm takes its key only from the fd)")
+    if key_name in os.environ:
+        _eval_refuse(f"{key_name} is present in the environment (the key comes only from the fd)")
+    env_file = (os.environ.get("FLEET_ENV_FILE") or "").strip()
+    if env_file:
+        from fleet_lib.envfile import env_file_has
+        f = Path(env_file)
+        if not f.is_file():
+            _eval_refuse("FLEET_ENV_FILE is set but is not a readable regular file")
+        try:
+            present = env_file_has(key_name, f)
+        except OSError:
+            _eval_refuse("FLEET_ENV_FILE is set but unreadable")
+        if present:
+            _eval_refuse(f"{key_name} is defined in FLEET_ENV_FILE (the key comes only from the fd)")
+
+
+def _eval_write_ready() -> None:
+    """Contract (i): written only after EVERY start check passed, before serving."""
+    from fleet_lib.paths import code_tree
+    try:
+        commit = subprocess.run(  # noqa: S603,S404 — fixed argv
+            ["git", "-C", str(code_tree()), "rev-parse", "HEAD"],
+            capture_output=True, text=True, timeout=5).stdout.strip()
+    except Exception:
+        commit = ""
+    marker = EVAL_ROOT / f"ready-{_current_role() or 'full'}.json"
+    tmp = marker.with_name(marker.name + f".{os.getpid()}.tmp")
+    tmp.write_text(json.dumps({"role": _current_role() or "full", "pid": os.getpid(),
+                               "fleet_commit": commit, "time": _now_iso()}))
+    os.replace(tmp, marker)
+
+
 async def main():
     if not MCP_AVAILABLE:
         print("loop-governance: this interpreter has no USABLE MCP SDK — it is absent, or too "
@@ -9789,7 +10059,11 @@ async def main():
               "this with a python that has mcp>=2.0.",
               file=sys.stderr)
         sys.exit(1)
+    if EVAL_MODE:
+        _eval_start_checks()
     _write_daemon_stamp()
+    if EVAL_MODE:
+        _eval_write_ready()
     async with stdio_server() as (read_stream, write_stream):
         await server.run(read_stream, write_stream, server.create_initialization_options())
 
@@ -9797,6 +10071,10 @@ async def main():
 if __name__ == "__main__":
     try:
         asyncio.run(main())
-    except Exception:
+    except Exception as _main_err:
         traceback.print_exc(file=sys.stderr)
+        if EVAL_MODE:
+            log.error("eval-shutdown: error %s", type(_main_err).__name__)   # contract (iii)
         sys.exit(1)
+    if EVAL_MODE:
+        log.info("eval-shutdown: clean")                                     # contract (iii)

@@ -562,6 +562,13 @@ def _clear_cache() -> None:
 
 _FLEET_ROUTER_MODELS = os.path.expanduser("~/steadfaste-fleet/config/router-models.json")
 
+# Eval mode (docs/design/eval-mode.md, Fleet side §3): never read the operator's
+# model files. Every reader treats "" as absent (isfile("") is False, open("")
+# raises OSError, which each caller already handles), so models come only from
+# the process environment.
+if "FLEET_EVAL_ROOT" in os.environ:
+    _HERMES_FLEET_ENV = _LEGACY_MODELS_ENV = _FLEET_ROUTER_MODELS = ""
+
 
 def _router_models_baseline(router_models_path: str = "") -> str:
     """Return the `baseline` field of the fleet router-models.json, or '' if absent."""

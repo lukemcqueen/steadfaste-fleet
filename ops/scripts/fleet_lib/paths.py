@@ -17,6 +17,7 @@ Usage at the top of any script that imports from the scripts dir:
     from fleet_lib.models import get_model
 """
 
+import os
 import sys
 from pathlib import Path
 
@@ -133,3 +134,101 @@ def repo_resource_candidates(rel: str) -> list:
     out.append(Path(deployed) if deployed
                else Path(f"<{_MANIFEST_NAME}: no entry for {rel!r}>"))
     return out
+
+
+# ── Eval mode: FLEET_EVAL_ROOT (docs/design/eval-mode.md) ────────────────
+#
+# One env var turns eval mode on for a process. It names a directory that plays
+# the role of ~/.steadfaste-fleet for STATE, so the arena can run the governance
+# loop for a contestant without touching the operator's real fleet state. Code is
+# still found where it is (this file's location), so any fleet commit can be
+# evaluated. Unset, every function below returns exactly today's paths.
+
+
+class EvalRootRefused(ValueError):
+    """FLEET_EVAL_ROOT names a location eval mode must not use. Fail closed: a
+    process with a refused eval root must not start, never fall back to real state."""
+
+
+def passwd_home() -> Path:
+    """The REAL home, from the password database — never $HOME, which the arena
+    launcher sets to the eval root and an agent may have changed."""
+    import pwd
+    return Path(pwd.getpwuid(os.getuid()).pw_dir)
+
+
+def code_tree() -> Path:
+    """The fleet code tree this module belongs to: the repo root in the repo
+    layout (the ancestor holding ops/scripts), else the deploy root."""
+    roots = _repo_roots()
+    if roots:
+        return roots[0]
+    return Path(__file__).resolve().parent.parent.parent
+
+
+def _overlaps(root: Path, loc: Path) -> bool:
+    """root is loc, is inside loc, or contains loc (both already resolved)."""
+    return root == loc or loc in root.parents or root in loc.parents
+
+
+def eval_root(env=None, passwd_home=None, code_tree=None):
+    """``FLEET_EVAL_ROOT`` resolved, or None when unset. Raises EvalRootRefused.
+
+    THE refusal order (the single statement of it, design Fleet side §1):
+      1. not set (absent) -> None, eval mode off;
+      2. set but empty/whitespace, or not an existing directory owned by the caller;
+      3. is, is inside, or contains (symlinks followed), in this order:
+         a. <real home>/.steadfaste-fleet   b. <real home>/.hermes
+         c. <real home>/steadfaste-fleet    d. FLEET_DEPLOY_HOME and
+            FLEET_EVAL_REFUSE_DEPLOY_HOME    e. the fleet code tree
+         f. FLEET_SESSION_REPO (the governed repo).
+    When a path falls under several locations the first match names the error.
+    """
+    env = os.environ if env is None else env
+    if "FLEET_EVAL_ROOT" not in env:
+        return None
+    raw = env.get("FLEET_EVAL_ROOT") or ""
+    if not raw.strip():
+        raise EvalRootRefused("FLEET_EVAL_ROOT is set but empty (step 2): refusing, an empty "
+                              "path would resolve to the cwd")
+    root = Path(raw).expanduser()
+    if not root.is_dir():
+        raise EvalRootRefused(f"FLEET_EVAL_ROOT {raw!r} is not an existing directory (step 2)")
+    if os.stat(root).st_uid != os.getuid():
+        raise EvalRootRefused(f"FLEET_EVAL_ROOT {raw!r} is not owned by this user (step 2)")
+    root = root.resolve()
+    ph = Path(passwd_home) if passwd_home is not None else globals()["passwd_home"]()
+    ct = Path(code_tree) if code_tree is not None else globals()["code_tree"]()
+    checks = [("3a", ph / ".steadfaste-fleet"), ("3b", ph / ".hermes"),
+              ("3c", ph / "steadfaste-fleet")]
+    for var in ("FLEET_DEPLOY_HOME", "FLEET_EVAL_REFUSE_DEPLOY_HOME"):
+        val = (env.get(var) or "").strip()
+        if val:
+            checks.append(("3d", Path(val).expanduser()))
+    checks.append(("3e", ct))
+    repo = (env.get("FLEET_SESSION_REPO") or "").strip()
+    if repo:
+        checks.append(("3f", Path(repo).expanduser()))
+    for step, loc in checks:
+        if _overlaps(root, loc.resolve()):
+            raise EvalRootRefused(f"FLEET_EVAL_ROOT {str(root)!r} overlaps {str(loc)!r} "
+                                  f"(step {step}): eval state must never touch it")
+    return root
+
+
+def state_root(env=None) -> Path:
+    """Where governance STATE lives: the eval root in eval mode, else
+    ~/.steadfaste-fleet (today's location, unchanged)."""
+    root = eval_root(env)
+    return root if root is not None else Path.home() / ".steadfaste-fleet"
+
+
+def log_root(env=None) -> Path:
+    """Where the rotating log dir lives (``<log_root>/logs``). Eval mode: the eval
+    root, ignoring FLEET_DEPLOY_HOME. Otherwise today's rule: FLEET_DEPLOY_HOME,
+    else ~/.steadfaste-fleet."""
+    env = os.environ if env is None else env
+    root = eval_root(env)
+    if root is not None:
+        return root
+    return Path(env.get("FLEET_DEPLOY_HOME") or (Path.home() / ".steadfaste-fleet"))
