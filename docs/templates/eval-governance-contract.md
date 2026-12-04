@@ -18,10 +18,13 @@ same loop, without the fleet's host-specific setup.
 3. **Evidence before done.** Do not call the change done until you have run
    the checks and seen them pass. Put the evidence (the commands you ran and
    their results) in the note.
-4. **Close it** with one `end_change` call: `task_id`, `note` (the evidence),
+4. **Commit the change** before you close it:
+   `git add -A && git commit -m "<what changed>"`. The review judges the
+   committed change, so uncommitted work is not reviewed.
+5. **Close it** with one `end_change` call: `task_id`, `note` (the evidence),
    and three honest self-scores from 0 to 10: `completeness`, `quality`,
    `progress`. If you cannot score, pass `unscored_reason` instead and say why.
-5. If `end_change` refuses (for example because a review found problems), read
+6. If `end_change` refuses (for example because a review found problems), read
    what it says, fix it, and call `end_change` again. Never leave a change open.
 
 Every tool result carries `{"eval_mode": true}`: this governance record belongs
