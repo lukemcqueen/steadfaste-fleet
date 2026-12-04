@@ -78,17 +78,14 @@ machine reader.
 
 | Measure | Value |
 |---|---|
-| Stranded in place (path in repo, content only deployed) | 1 |
+| Stranded in place (path in repo, content only deployed) | 0 |
 | Absent from the repo (deployed under a repo-owned skill) | 0 |
 |   ↳ path dropped from repo history | 0 |
 |   ↳ path never committed | 0 |
-| Files in sync | 1084 |
-| Skipped (Hermes defaults, or repo ahead) | 572 |
+| Files in sync | 1089 |
+| Skipped (Hermes defaults, or repo ahead) | 569 |
 
-**Verdict: FAIL**
-
-Stranded in place:
-- devops/shared-repo-push-gates/references/close-review-bounds.md
+**Verdict: PASS**
 
 ## Resolution trace (2026-11-26 soul-refine pass)
 
