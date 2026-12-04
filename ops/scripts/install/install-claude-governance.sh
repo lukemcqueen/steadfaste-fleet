@@ -195,8 +195,9 @@ fi
 #  Repair step (2026-12-04, moses): a repo-root .mcp.json may hardcode ANOTHER
 #  host's absolute paths (a macOS /Users/... tree on Linux). Claude Code feeds
 #  command/args to posix_spawn and interpolates NOTHING (measured 2026-12-04,
-#  cycle #8803: docs/evidence/mcp-no-interpolation-2026-12-04.txt; repo
-#  precedent §6.2 of docs/design/claude-governance.md, commit 61a01a4ff), so
+#  cycle #8803: docs/evidence/mcp-no-interpolation-2026-12-04.txt; same
+#  failure mode as commit 61a01a4ff, which unexpanded ~ after MCP servers
+#  ENOENTed at startup), so
 #  those servers ENOENT
 #  at spawn — and because project scope shadows user scope for same-named
 #  servers, they silently replace the correct user-scope registrations we just
