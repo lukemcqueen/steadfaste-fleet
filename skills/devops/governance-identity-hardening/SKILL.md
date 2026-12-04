@@ -127,6 +127,37 @@ disk, but not in" must emit an observable stderr line — otherwise a broken
 git silently answers "not a committer" and the guard fails closed for a reason
 the operator never sees.
 
+**Capability tokens: a FULL committer is a third tier, not an orchestrator.**
+When an operator grants "change anything" to a host that can never be an
+orchestrator (Darwin host, wrong home shape), do NOT stretch `_detect_orch` —
+add an optional second field to the committer row
+(`<directory-services-home> full`) and a separate `_is_full_fleet_committer`
+predicate. Full = repo write authority on EVERY fleet path, including the two
+capability config files and the guard itself; it is NOT orchestrator identity.
+Rules that made this safe:
+
+- Parse the home as the FIRST field (`_rhome="${_row%% *}"`) so the existing
+  plain predicate stays backwards compatible AND the full row still matches
+  it — ORCHESTRATOR_ONLY_PATHS pass-through and other `_is_fleet_committer`
+  gates then keep working with zero changes.
+- The full predicate must NEVER set `IS_ORCH` (pin with a test: no
+  `_is_full_fleet_committer && IS_ORCH=1`, no `&& _IS_COMMITTER=1`).
+- Config-file self-protection opens to `_detect_orch OR _IS_FULL_COMMITTER` —
+  never to the plain `_IS_COMMITTER` and never via a widened `IS_ORCH`.
+- Branch order is load-bearing: the full-capability bypass branch must come
+  BEFORE the plain deny-list loop, or the deny-list swallows the grant.
+- Compute the committer capability flags BEFORE the config-file guards that
+  consult them — a flag computed later in the flow makes the guard read a
+  stale default ("not full") and blocks the very grant being configured.
+- Extend every verification gate that exists because of what the capability
+  can now modify: a full committer pushing enforcement/deploy files must run
+  the same doctor + mandatory-dogfood gates as an orchestrator push
+  (`_detect_orch || _is_full_fleet_committer`), or the grant recreates the
+  exact hole the gate was built to close.
+- Capability flags are read from the COMMITTED list (`git show HEAD:`) — the
+  grant lands only when the row is committed, and the guard cannot be
+  talked into a bootstrap edit of its own list.
+
 ## Spoofable Unlock Tokens
 
 `hermes-plugin-lock unlock --fleet-update` historically accepted the token
@@ -178,6 +209,22 @@ root-owned, and be <60s old. `--orchestrator` stays account-bound
 - **Deploy ordering:** fleet-update.sh sources os-config.sh at runtime; on
   the FIRST run after a fix it sources the OLD deployed copy. Re-run the
   deploy once to confirm the identity line self-heals.
+- **`--self-test` exits at the FIRST self-test block.** In pre-commit-score the
+  commit-scope guard self-test exits before the identity guard self-test,
+  which runs only on real hook invocations — so grepping `--self-test` output
+  for identity lines proves nothing. To verify new identity self-test logic,
+  extract and run that region directly or drive a real commit.
+- **Env-spoof probes prove only the NEGATIVE.** `HOME=/Users/luke` does not
+  flip a host-derived predicate (it resolves the REAL directory-services home),
+  so a standalone spoof probe can never exercise the positive match — a
+  "still not full" result is the env-immunity working, not a broken predicate.
+  The positive path needs the fixture harness that injects
+  `_read_dir_home` overrides (pytest with a simulated home), not a $HOME trick.
+- **Keep guard-block echo lines compact when a test inspects the block.** A
+  test that bounds its window (e.g. `close - idx > 500` fallback) to read one
+  guard block will silently cut off at the bound — a longer message pushes
+  `ORCH_VIOLATION=1` past the window and the test fails even though the guard
+  is correct. Shorten the messages, don't widen the test.
 
 ## Verification Checklist
 

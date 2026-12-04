@@ -388,6 +388,20 @@ git diff --cached --name-only                                     # only YOUR fi
       a fresh random id per spawn (unstable across an MCP-child restart, so locks orphan) and
       orphaned `state/.session-tmp.*.id` files accumulate.
 
+13. **A peer's fresh lock cannot be waited out with `sleep`, and it does not block your own cycle.**
+   When `check_lock` reports a live PEER lock (their `session_id`, heartbeat recent), do not reclaim it
+   and do not try to pass the wait with `sleep N` in the terminal — `sleep` is not a read primitive, so
+   the command is refused with "GOVERNANCE LOCK REQUIRED" and the wait buys nothing. The write gate is
+   satisfied by ANY live lock for the repo (pitfall 10), so an operator-directed update proceeds
+   normally: `begin_change` mints your OWN lock file, `git -c rebase.autoStash=true pull --rebase`
+   tolerates the peer's dirty tree, and the sanctioned `fleet-update.sh` absorbs whatever the peer
+   commits mid-cycle — the cycle then closes with an EMPTY range ("HEAD is already origin/main", no
+   receipt, nothing to push). This is the operator-directed exception to pitfall 7's stand-down: the
+   pull is a pure fast-forward/merge of origin — it integrates the peer's commit rather than racing
+   it — and you still never touch their uncommitted paths. The line that holds: touch only your own
+   paths; never release, purge, or reclaim the peer's lock file (their file, their cycle), and never
+   reclaim on a FRESH heartbeat — reclaim is for provably-dead owners only.
+
 ## What a shared-server fix must also preserve
 
 - **A shared fixed-path file is only removed by its owner.** The in-repo
