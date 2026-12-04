@@ -152,7 +152,9 @@ def check_mcp_command_paths(res) -> None:
     host's home absolute paths (a macOS /Users/... tree on Linux), so on Linux
     every governance server ENOENT'd at spawn and the Claude bot silently lost
     begin_change / end_change. Claude Code interpolates NOTHING in
-    command/args, so an absolute path that does not EXIST locally is a hard
+    command/args (measured 2026-12-04:
+    docs/evidence/mcp-no-interpolation-2026-12-04.txt), so an absolute path
+    that does not EXIST locally is a hard
     failure — the server can never start (checked on the FULL path, not just
     the top-level dir). Scan every claude registration (user scope
     ~/.claude.json, repo project scope .mcp.json) plus the pi harness mcp.json

@@ -193,8 +193,10 @@ fi
 
 # ─────────────────────────────────────────────────────────────
 #  Repair step (2026-12-04, moses): a repo-root .mcp.json may hardcode ANOTHER
-#  host's absolute paths (titus's /Users/luke on Linux). Claude Code feeds
-#  command/args to posix_spawn and interpolates NOTHING, so those servers ENOENT
+#  host's absolute paths (a macOS /Users/... tree on Linux). Claude Code feeds
+#  command/args to posix_spawn and interpolates NOTHING (measured 2026-12-04:
+#  docs/evidence/mcp-no-interpolation-2026-12-04.txt; repo precedent §6.2 of
+#  docs/design/claude-governance.md, commit 61a01a4ff), so those servers ENOENT
 #  at spawn — and because project scope shadows user scope for same-named
 #  servers, they silently replace the correct user-scope registrations we just
 #  wrote (the Claude bot lost begin_change/end_change exactly this way).
@@ -202,8 +204,10 @@ fi
 #  that does not EXIST on this host, disable that project's file via
 #  disabledMcpjsonServers in ~/.claude.json so the good user-scope servers are
 #  used. Idempotent; a host whose file resolves locally gets no disable entries.
-#  A malformed/unreadable repo file is reported on stderr, never silently
-#  ignored. MCP_REPO_ROOT overridable so tests can point at a temp checkout.
+#  A malformed/unreadable repo file FAILS the install (exit 1, message on
+#  stderr): user scope was still registered, but the broken file can keep
+#  shadowing it, so the operator must fix or remove the file — never silent.
+#  MCP_REPO_ROOT overridable so tests can point at a temp checkout.
 REPO_ROOT="${MCP_REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
 REPO_MCP="$REPO_ROOT/.mcp.json"
 if [[ "$MODE" == "add" && -f "$REPO_MCP" ]]; then
@@ -221,13 +225,13 @@ def local_path(tok: str) -> bool:
 try:
     doc = json.load(open(repo_mcp))
 except (OSError, ValueError) as exc:
-    # Broken repo file must not silently vanish — the operator has to fix or
-    # remove it. The install itself still succeeds (user scope is registered);
-    # only the repair is skipped, loudly.
-    print("mcp repair: WARNING " + repo_mcp + " unreadable or not valid JSON ("
-          + str(exc) + ") - skipping repair; fix or remove the file",
+    # Broken repo file keeps shadowing the good user-scope servers, so the
+    # operator must fix or remove it — signal failure (exit 1), never silent.
+    print("mcp repair: ERROR " + repo_mcp + " unreadable or not valid JSON ("
+          + str(exc) + ") - user scope was registered but the broken project "
+          "file can still shadow it; fix or remove the file, then re-run",
           file=sys.stderr)
-    sys.exit(0)
+    sys.exit(1)
 missing = []
 for name, cfg in (doc.get("mcpServers") or {}).items():
     cfg = cfg or {}

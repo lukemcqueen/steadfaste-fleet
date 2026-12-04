@@ -191,7 +191,7 @@ check "8a: foreign-path repo .mcp.json servers get disabled per-project" "$([ $?
 
 # 8b. A repo .mcp.json whose paths resolve locally must NOT be disabled.
 mkdir -p "$MCP_T/scripts"
-touch "$MCP_T/scripts/task-mcp.py"
+printf '#!/usr/bin/env python3\n# minimal valid fixture (no-op)\npass\n' > "$MCP_T/scripts/task-mcp.py"
 cat > "$MCP_T/.mcp.json" <<EOF
 {"mcpServers": {"tasks": {"command": "/usr/bin/python3", "args": ["$MCP_T/scripts/task-mcp.py"], "env": {"AGENT_NAME": "x"}}}}
 EOF
@@ -205,6 +205,15 @@ assert "tasks" not in dis, f"local server wrongly disabled: {dis}"
 print("local-path server untouched")
 EOF
 check "8b: local-path repo .mcp.json servers are never disabled" "$([ $? -eq 0 ] && echo 1 || echo 0)"
+
+# 8c. A MALFORMED repo .mcp.json must FAIL the install loudly (exit 1, stderr
+#     message) — user scope is registered, but the broken file can still shadow
+#     it, so silence would leave the agent broken.
+printf '{ not valid json !!!' > "$MCP_T/.mcp.json"
+MCP_REPO_ROOT="$MCP_T" bash "$SCRIPT" >/dev/null 2>"$TD/repair.err"
+RC=$?
+grep -q "mcp repair: ERROR" "$TD/repair.err" || { echo "  FAIL  8c: no stderr ERROR for malformed repo file"; FAILS=$((FAILS+1)); }
+check "8c: malformed repo .mcp.json exits non-zero with a loud stderr ERROR" "$([ $RC -ne 0 ] && echo 1 || echo 0)"
 
 echo
 if [[ "$FAILS" -gt 0 ]]; then echo "$FAILS FAILED"; exit 1; fi
