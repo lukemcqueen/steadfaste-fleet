@@ -164,9 +164,21 @@ def test_unrun_restricted_alone_is_indeterminate():
     assert any("restricted unit did not run" in r for r in rep["indeterminate"])
 
 
-def test_unrun_units_without_any_exposure_is_clean():
-    rep = probe.classify(ID_NOT_IN_GROUP, ctx(), NOT_RUN, NOT_RUN)
+def test_unrun_restricted_control_without_any_exposure_is_clean():
+    """The restricted unit is only the control experiment: with no exposure
+    and the escape context MEASURED clean, its absence cannot change the answer."""
+    rep = probe.classify(ID_NOT_IN_GROUP, ctx(), NOT_RUN, ctx(nnp="0"))
     assert rep["exit_code"] == 0 and rep["indeterminate"] == []
+
+
+def test_unrun_escape_is_indeterminate_even_without_exposure():
+    """r26: the escape unit measures the real boundary. Access the exposure
+    heuristic cannot see (a POSIX ACL, a socket hidden from the agent's own
+    unit) shows only there, so an unmeasured escape is never read as clean."""
+    for restricted in (NOT_RUN, ctx()):
+        rep = probe.classify(ID_NOT_IN_GROUP, ctx(), restricted, NOT_RUN)
+        assert rep["exit_code"] == 2, rep
+        assert any(i.startswith("escape unit did not run") for i in rep["indeterminate"])
 
 
 def test_world_accessible_socket_counts_as_exposure():
@@ -594,7 +606,8 @@ def test_absent_socket_without_mode_is_not_exposure():
     d = ctx(docker="absent", containerd="absent")
     for s in d["sockets"].values():
         s.pop("mode")
-    assert probe.classify(ID_NOT_IN_GROUP, d, NOT_RUN, NOT_RUN)["exit_code"] == 0
+    esc = ctx(docker="absent", containerd="absent", nnp="0")
+    assert probe.classify(ID_NOT_IN_GROUP, d, NOT_RUN, esc)["exit_code"] == 0
 
 
 @pytest.mark.parametrize("ident", [{}, {"user": "a"}, {"listed_in_docker_group": None},
@@ -1294,6 +1307,88 @@ def test_real_socket_shared_deadline_check_is_not_blind(sockdir, monkeypatch):
     assert reqs == ["GET /_ping HTTP/1.0", "GET /info HTTP/1.0"], reqs
     assert REAL_CONTROL_MIN > REAL_SHARED_MAX
     assert elapsed >= REAL_CONTROL_MIN, f"control not slow enough: {elapsed:.2f}s"
+
+
+# ── r26: unexpected HTTP exceptions; systemd-run timeout path ────────────────
+
+@pytest.mark.parametrize("exc", [RuntimeError("x"), KeyError("k"), TypeError("t"),
+                                 UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad"),
+                                 IndexError("i"), LookupError("l")],
+                         ids=lambda e: e.__class__.__name__)
+def test_unexpected_http_exception_never_aborts_and_stays_reachable(sockdir, monkeypatch, exc):
+    """Any exception from the HTTP exchange, including types outside the
+    usual OSError/ValueError family, is recorded; the probe returns a report
+    with the socket still reachable and daemon facts unknown (fail closed)."""
+    s = _listen(sockdir / "d.sock")
+    try:
+        def boom(*a, **k):
+            raise exc
+        monkeypatch.setattr(probe, "_http_over_unix", boom)
+        r = probe.probe_socket(str(sockdir / "d.sock"), http_ping=True)
+    finally:
+        s.close()
+    assert r["state"] == "reachable"
+    assert r["http_error"] == exc.__class__.__name__
+    assert r["daemon_rootless"] is None
+    rep = probe.classify(ID_NOT_IN_GROUP, {"no_new_privs": "1", "sockets": {
+        "docker": r, "containerd": {"state": "absent"}}}, ctx(), ctx())
+    assert rep["exit_code"] == 1 and rep["daemon_rootful"] is None
+
+
+def test_default_runner_real_timeout_returns_124():
+    """The REAL subprocess timeout path of _default_runner: a child that
+    outlives its timeout is killed and reported as rc 124, in bounded time."""
+    import time
+    t0 = time.monotonic()
+    rc, out, err = probe._default_runner(
+        [sys.executable, "-c", "import time; time.sleep(30)"], 1)
+    elapsed = time.monotonic() - t0
+    assert (rc, out, err) == (124, "", "timeout")
+    assert elapsed < 5, f"timeout path took {elapsed:.1f}s"
+
+
+@pytest.mark.parametrize("exposed", [False, True], ids=["not-in-group", "in-group"])
+@pytest.mark.parametrize("which", ["restricted", "escape", "both"])
+def test_systemd_run_timeout_makes_report_indeterminate(monkeypatch, which, exposed):
+    """End to end through run_probe(): the timed-out transient unit goes through
+    the REAL _default_runner timeout (a sleeping child stands in for a hung
+    systemd-run). With the direct context clean, a timed-out unit whose
+    context could matter makes the report INDETERMINATE (exit 2), never clean:
+    the escape unit always matters; the restricted control matters when the
+    agent is exposed. The one exit-0 case is a timed-out restricted control
+    with no exposure and a measured, clean escape context."""
+    calls = []
+
+    def runner(argv, timeout):
+        restricted = any(a.startswith("InaccessiblePaths=") for a in argv)
+        name = "restricted" if restricted else "escape"
+        calls.append(name)
+        if which in (name, "both"):
+            return probe._default_runner(
+                [sys.executable, "-c", "import time; time.sleep(30)"], 1)
+        return 0, json.dumps(ctx(nnp="1" if restricted else "0")), ""
+
+    monkeypatch.setattr(probe, "inner_report", lambda: ctx())
+    monkeypatch.setattr(probe, "identity_facts",
+                        lambda: dict(ID if exposed else ID_NOT_IN_GROUP))
+    rep = probe.run_probe(runner)
+    assert calls == ["restricted", "escape"]
+    timed_out = ["restricted", "escape"] if which == "both" else [which]
+    for name in timed_out:
+        c = rep["contexts"][name]
+        assert c["ran"] is False and c["rc"] == 124 and c["error"] == "timeout", c
+    assert rep["violations"] == []
+    if which == "restricted" and not exposed:
+        assert rep["exit_code"] == 0 and rep["restricted_control_effective"] is None, rep
+    else:
+        assert rep["exit_code"] == 2, rep
+        assert any("did not run: timeout" in i for i in rep["indeterminate"]), rep
+
+
+@pytest.mark.parametrize("out", ["[]", '"x"', "42", "null", "true"])
+def test_non_object_inner_json_is_not_run(out):
+    r = probe.run_in_transient_unit(lambda argv, t: (0, out, ""), [])
+    assert r == {"ran": False, "rc": 0, "error": "inner output is not a JSON object"}
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))

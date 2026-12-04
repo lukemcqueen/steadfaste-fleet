@@ -183,7 +183,11 @@ def probe_socket(path: str, http_ping: bool = False, _socket=None) -> dict:
                     out["daemon_root_dir"] = d.get("DockerRootDir")
                     out["daemon_rootless"] = any("rootless" in str(o) for o in opts)
                     out["daemon_version"] = d.get("ServerVersion")
-        except (OSError, ValueError, AttributeError) as e:
+        except Exception as e:  # noqa: BLE001 - deliberate, see below
+            # connect() already succeeded, so the socket IS reachable. ANY
+            # failure while reading daemon facts (timeouts, resets, malformed
+            # or unusual replies, an unexpected exception type) is recorded
+            # and never aborts the probe or downgrades `reachable`.
             out["http_error"] = e.__class__.__name__
     return out
 
@@ -241,6 +245,8 @@ def run_in_transient_unit(runner: Runner, props: list) -> dict:
         rep = json.loads(out)
     except ValueError:
         return {"ran": False, "rc": rc, "error": "unparseable inner output"}
+    if not isinstance(rep, dict):
+        return {"ran": False, "rc": rc, "error": "inner output is not a JSON object"}
     rep["ran"] = True
     return rep
 
@@ -322,9 +328,15 @@ def classify(identity: dict, direct: dict, restricted: dict, escape: dict) -> di
     indeterminate = []
     # The direct context is always measured, so any gap in it is indeterminate.
     indeterminate += [f"direct:{p}" for p in _incomplete(direct)]
+    # The ESCAPE context is the measurement of the real boundary: what a fresh
+    # unit outside the agent's own restrictions can reach. Access the exposure
+    # heuristic cannot see (a POSIX ACL, a socket the agent's own unit hides
+    # from it) shows up only there, so an unmeasured escape context is ALWAYS
+    # indeterminate. The restricted unit is the control experiment; its gaps
+    # matter only when exposed.
     for ctx_name, ctx in (("restricted", restricted), ("escape", escape)):
         if not ctx.get("ran"):
-            if exposed:
+            if ctx_name == "escape" or exposed:
                 indeterminate.append(f"{ctx_name} unit did not run: {ctx.get('error')}")
         elif ctx_name == "escape" or exposed:
             indeterminate += [f"{ctx_name}:{p}" for p in _incomplete(ctx)]
