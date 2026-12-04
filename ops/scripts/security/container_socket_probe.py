@@ -198,10 +198,34 @@ def run_in_transient_unit(runner: Runner, props: list) -> dict:
     return rep
 
 
+KNOWN_STATES = ("reachable", "denied", "absent")
+
+
+def _incomplete(ctx: dict) -> list:
+    """Problems that make a context's report unusable as evidence of safety:
+    a missing socket entry, a missing or unknown state, or state `error`.
+    An entry that is not a dict counts as missing."""
+    socks = ctx.get("sockets")
+    if not isinstance(socks, dict) or not socks:
+        return ["no socket report"]
+    problems = []
+    for name in SOCKETS:
+        s = socks.get(name)
+        if not isinstance(s, dict):
+            problems.append(f"{name} missing")
+        elif s.get("state") not in KNOWN_STATES:
+            problems.append(f"{name} state={s.get('state')!r} ({s.get('error')})")
+    return problems
+
+
 def _reachable(ctx: dict) -> list:
     if not ctx.get("ran", True):
         return []
-    return [n for n, s in ctx.get("sockets", {}).items() if s.get("state") == "reachable"]
+    socks = ctx.get("sockets")
+    if not isinstance(socks, dict):
+        return []
+    return [n for n, s in socks.items()
+            if isinstance(s, dict) and s.get("state") == "reachable"]
 
 
 def classify(identity: dict, direct: dict, restricted: dict, escape: dict) -> dict:
@@ -211,7 +235,7 @@ def classify(identity: dict, direct: dict, restricted: dict, escape: dict) -> di
         for sock in _reachable(ctx):
             violations.append(f"{ctx_name}:{sock}")
     restricted_ok = None
-    if restricted.get("ran"):
+    if restricted.get("ran") and not _incomplete(restricted):
         restricted_ok = not _reachable(restricted)
     escape_nnp_dropped = bool(
         escape.get("ran") and direct.get("no_new_privs") == "1"
@@ -219,8 +243,8 @@ def classify(identity: dict, direct: dict, restricted: dict, escape: dict) -> di
     # Daemon facts only exist where the Docker API was actually reached.
     any_docker = next((d for c in (direct, escape, restricted)
                        if c.get("ran", True)
-                       for d in [c.get("sockets", {}).get("docker", {})]
-                       if d.get("state") == "reachable"
+                       for d in [(c.get("sockets") or {}).get("docker") if isinstance(c.get("sockets"), dict) else None]
+                       if isinstance(d, dict) and d.get("state") == "reachable"
                        and d.get("daemon_rootless") is not None), {})
     # Fail CLOSED. A context that could not be measured is "cannot determine",
     # never "clean", whenever it could matter, i.e. the agent user can reach a
@@ -229,18 +253,17 @@ def classify(identity: dict, direct: dict, restricted: dict, escape: dict) -> di
     exposed = bool(identity.get("listed_in_docker_group")) or any(
         int(s.get("mode", "0o0"), 8) & 0o006
         for c in (direct, escape) if c.get("ran", True)
-        for s in c.get("sockets", {}).values() if s.get("mode"))
+        for s in (c.get("sockets") if isinstance(c.get("sockets"), dict) else {}).values()
+        if isinstance(s, dict) and s.get("mode"))
     indeterminate = []
-    if not direct.get("sockets"):
-        indeterminate.append("direct context produced no socket report")
+    # The direct context is always measured, so any gap in it is indeterminate.
+    indeterminate += [f"direct:{p}" for p in _incomplete(direct)]
     for ctx_name, ctx in (("restricted", restricted), ("escape", escape)):
-        if not ctx.get("ran") and exposed:
-            indeterminate.append(f"{ctx_name} unit did not run: {ctx.get('error')}")
-    for ctx_name, ctx in (("direct", direct), ("escape", escape)):
-        if ctx.get("ran", True):
-            for n, s in ctx.get("sockets", {}).items():
-                if s.get("state") == "error":
-                    indeterminate.append(f"{ctx_name}:{n} state=error ({s.get('error')})")
+        if not ctx.get("ran"):
+            if exposed:
+                indeterminate.append(f"{ctx_name} unit did not run: {ctx.get('error')}")
+        elif ctx_name == "escape" or exposed:
+            indeterminate += [f"{ctx_name}:{p}" for p in _incomplete(ctx)]
     if violations:
         exit_code = 1
     elif indeterminate:
@@ -261,6 +284,42 @@ def classify(identity: dict, direct: dict, restricted: dict, escape: dict) -> di
     }
 
 
+def docker_group_membership(uid: int, *, getpwuid=pwd.getpwuid,
+                            getgrnam=grp.getgrnam,
+                            getgrouplist=os.getgrouplist,
+                            getgroups=os.getgroups) -> tuple:
+    """Is the user a member of the container group, by ANY route?
+
+    Returns (member: bool, via: list[str]). `gr_mem` alone is not enough: it
+    omits users whose PRIMARY group is `docker`. The authoritative answer is
+    the NSS group list (`getgrouplist`), which also covers primary and
+    directory-service groups. The live process groups are checked too. Inside a
+    user namespace an unmapped gid shows as 65534, so getgroups() alone is not
+    trusted. A lookup that fails while the group exists counts as a member
+    (fail closed)."""
+    try:
+        g = getgrnam(CONTAINER_GROUPS[0])
+    except KeyError:
+        return False, ["no docker group on this host"]
+    via = []
+    try:
+        pw = getpwuid(uid)
+    except KeyError:
+        return True, ["user record not resolvable: treated as member (fail closed)"]
+    if pw.pw_gid == g.gr_gid:
+        via.append("primary group")
+    if pw.pw_name in (g.gr_mem or []):
+        via.append("gr_mem")
+    try:
+        if g.gr_gid in getgrouplist(pw.pw_name, pw.pw_gid):
+            via.append("getgrouplist")
+    except OSError:
+        return True, via + ["getgrouplist failed: treated as member (fail closed)"]
+    if g.gr_gid in getgroups():
+        via.append("process groups")
+    return bool(via), via
+
+
 def identity_facts() -> dict:
     uid = os.getuid()
     groups = []
@@ -273,15 +332,13 @@ def identity_facts() -> dict:
         user = pwd.getpwuid(uid).pw_name
     except KeyError:
         user = str(uid)
-    try:
-        members = grp.getgrnam("docker").gr_mem
-    except KeyError:
-        members = []
+    member, via = docker_group_membership(uid)
     return {
         "user": user,
         "uid": uid,
         "groups_in_this_context": sorted(set(groups)),
-        "listed_in_docker_group": user in members,
+        "listed_in_docker_group": member,
+        "docker_group_via": via,
     }
 
 

@@ -26,6 +26,7 @@ Run:  ~/.steadfaste-fleet/venv/bin/python -m pytest tests/test_container_socket_
       FLEET_SECURITY_LIVE=1 ...same...   (live re-demonstration)
 """
 import importlib.util
+import json
 import os
 import shutil
 import socket
@@ -175,12 +176,124 @@ def test_world_accessible_socket_counts_as_exposure():
 def test_socket_error_state_is_indeterminate():
     rep = probe.classify(ID, ctx(), ctx(), ctx(docker="error"))
     assert rep["exit_code"] == 2
-    assert any("escape:docker state=error" in r for r in rep["indeterminate"])
+    assert any(r.startswith("escape:docker state='error'") for r in rep["indeterminate"])
 
 
 def test_violation_wins_over_indeterminate():
     rep = probe.classify(ID, ctx(docker="reachable"), NOT_RUN, NOT_RUN)
     assert rep["exit_code"] == 1
+
+
+# ── partial / malformed reports never read as clean ─────────────────────────
+
+def _without(c, sock):
+    c = json.loads(json.dumps(c))
+    del c["sockets"][sock]
+    return c
+
+
+@pytest.mark.parametrize("sock", ["docker", "containerd"])
+def test_direct_missing_socket_entry_is_indeterminate(sock):
+    rep = probe.classify(ID_NOT_IN_GROUP, _without(ctx(), sock), ctx(), ctx())
+    assert rep["exit_code"] == 2
+    assert f"direct:{sock} missing" in rep["indeterminate"]
+
+
+@pytest.mark.parametrize("state", [None, "", "weird", "REACHABLE"])
+def test_direct_unknown_state_is_indeterminate(state):
+    d = ctx()
+    d["sockets"]["docker"]["state"] = state
+    rep = probe.classify(ID_NOT_IN_GROUP, d, ctx(), ctx())
+    assert rep["exit_code"] == 2
+
+
+def test_direct_non_dict_entry_is_indeterminate():
+    d = ctx()
+    d["sockets"]["docker"] = "reachable"
+    assert probe.classify(ID, d, ctx(), ctx())["exit_code"] == 2
+
+
+def test_escape_partial_report_is_indeterminate():
+    rep = probe.classify(ID, ctx(), ctx(), _without(ctx(nnp="0"), "docker"))
+    assert rep["exit_code"] == 2 and "escape:docker missing" in rep["indeterminate"]
+
+
+def test_restricted_partial_report_is_not_called_effective():
+    rep = probe.classify(ID, ctx(), _without(ctx(), "docker"), ctx())
+    assert rep["restricted_control_effective"] is None
+    assert rep["exit_code"] == 2
+
+
+def test_complete_denied_reports_are_clean():
+    # Control for the cases above: a full report with known states is clean.
+    assert probe.classify(ID, ctx(), ctx(), ctx(docker="absent"))["exit_code"] == 0
+
+
+# ── docker-group membership: every route, not just gr_mem ────────────────────
+
+from collections import namedtuple  # noqa: E402
+
+PW = namedtuple("PW", "pw_name pw_gid")
+GR = namedtuple("GR", "gr_name gr_gid gr_mem")
+DOCKER_GID = 986
+
+
+def _membership(pw, gr_mem=(), grouplist=(), procgroups=(), group_exists=True,
+                grouplist_raises=False, pw_missing=False):
+    def getpwuid(uid):
+        if pw_missing:
+            raise KeyError(uid)
+        return pw
+
+    def getgrnam(name):
+        if not group_exists:
+            raise KeyError(name)
+        return GR("docker", DOCKER_GID, list(gr_mem))
+
+    def getgrouplist(name, gid):
+        if grouplist_raises:
+            raise OSError("nss")
+        return list(grouplist)
+
+    return probe.docker_group_membership(
+        1000, getpwuid=getpwuid, getgrnam=getgrnam,
+        getgrouplist=getgrouplist, getgroups=lambda: list(procgroups))
+
+
+def test_primary_group_docker_counts_even_if_absent_from_gr_mem():
+    member, via = _membership(PW("agent", DOCKER_GID), gr_mem=[])
+    assert member and "primary group" in via
+
+
+def test_supplementary_via_nss_counts_even_if_absent_from_gr_mem():
+    # e.g. membership from a directory service: gr_mem empty, NSS list has it
+    member, via = _membership(PW("agent", 1000), gr_mem=[], grouplist=[1000, DOCKER_GID])
+    assert member and via == ["getgrouplist"]
+
+
+def test_live_process_group_counts():
+    member, via = _membership(PW("agent", 1000), procgroups=[DOCKER_GID])
+    assert member and via == ["process groups"]
+
+
+def test_gr_mem_counts():
+    member, via = _membership(PW("agent", 1000), gr_mem=["agent"], grouplist=[1000])
+    assert member and "gr_mem" in via
+
+
+def test_not_a_member_by_any_route():
+    assert _membership(PW("agent", 1000), gr_mem=["other"], grouplist=[1000],
+                       procgroups=[1000, 65534]) == (False, [])
+
+
+def test_no_docker_group_is_not_member():
+    member, _ = _membership(PW("agent", 1000), group_exists=False)
+    assert member is False
+
+
+def test_lookup_failures_fail_closed():
+    assert _membership(PW("agent", 1000), grouplist_raises=True)[0] is True
+    assert _membership(PW("agent", 1000), pw_missing=True)[0] is True
 
 
 def test_main_exit_code_follows_report(monkeypatch):

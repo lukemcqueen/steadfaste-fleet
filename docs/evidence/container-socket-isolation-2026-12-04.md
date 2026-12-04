@@ -5,7 +5,7 @@
 > home directory, user name and host name (`<HOME>`, `<agent-user>`, `<host>`)
 > before writing. Re-run the generator to reproduce. Never hand-edit this file.
 
-- Captured: 2026-12-04T10:22:57Z
+- Captured: 2026-12-04T10:24:42Z
 - Probe: `ops/scripts/security/container_socket_probe.py` (tests:
   `tests/test_container_socket_probe.py`; live re-run with `FLEET_SECURITY_LIVE=1`)
 - Run from: a systemd unit (INVOCATION_ID set)
@@ -46,7 +46,11 @@ What this record does and does not show:
       "<host>",
       "nogroup"
     ],
-    "listed_in_docker_group": true
+    "listed_in_docker_group": true,
+    "docker_group_via": [
+      "gr_mem",
+      "getgrouplist"
+    ]
   },
   "contexts": {
     "direct": {
