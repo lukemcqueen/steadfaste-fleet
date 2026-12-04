@@ -1,5 +1,5 @@
 {
-  "_comment": "A Telegram bot answered by CLAUDE CODE — one of the fleet's coding agents, each on its own bot (pi: gateway.yaml / gateway-pi; claude: this file). Copy to ~/.steadfaste-fleet/gateway-claude.yaml, put the bot token in ~/steadfaste-fleet/.env as TELEGRAM_BOT_TOKEN_CLAUDE, then `bash ~/.steadfaste-fleet/scripts/install-gateway-agent.sh claude`. How a turn runs: claude_control.py maps the gateway's per-chat session id to a UUID (claude requires one), RESUMES that session when its transcript exists (claude refuses --session-id for an id already in use) and otherwise creates it, in CLAUDE_GATEWAY_WORKDIR with --permission-mode CLAUDE_GATEWAY_PERMISSION_MODE (auto: the operator's choice, 2026-12-03 — a headless turn cannot prompt, so risky actions are refused, not asked). state_namespace is REQUIRED for a second bot: every bot sees the same chat id, so shared state let /new on one bot rotate another agent's session. `menu` adds agent-native commands to the Telegram / menu; they are forwarded to Claude as prompts, where Claude Code runs them as slash commands / skills (names must be [a-z0-9_]). CLAUDE_BIN (optional, backends[0].env): absolute path to the claude executable when it is not on the gateway unit's PATH (e.g. a mise/nix wrapper on Linux) — the adapter checks CLAUDE_BIN before PATH/Homebrew.",
+  "_comment": "A Telegram bot answered by CLAUDE CODE — one of the fleet's coding agents, each on its own bot (pi: gateway.yaml / gateway-pi; claude: this file). Copy to ~/.steadfaste-fleet/gateway-claude.yaml, put the bot token in ~/steadfaste-fleet/.env as TELEGRAM_BOT_TOKEN_CLAUDE, then `bash ~/.steadfaste-fleet/scripts/install-gateway-agent.sh claude`. How a turn runs: claude_control.py maps the gateway's per-chat session id to a UUID (claude requires one), RESUMES that session when its transcript exists (claude refuses --session-id for an id already in use) and otherwise creates it, in CLAUDE_GATEWAY_WORKDIR with --permission-mode CLAUDE_GATEWAY_PERMISSION_MODE (auto: the operator's choice, 2026-12-03 — a headless turn cannot prompt, so risky actions are refused, not asked). STREAMING (2026-12-04): stream+stream_stderr+CLAUDE_GATEWAY_STREAM=1 make a long turn visible — claude runs --verbose --output-format stream-json, tool calls are surfaced as one-line progress (the gateway edits ONE message, throttled) and the answer alone is the reply. state_namespace is REQUIRED for a second bot: every bot sees the same chat id, so shared state let /new on one bot rotate another agent's session. `menu` adds agent-native commands to the Telegram / menu; they are forwarded to Claude as prompts, where Claude Code runs them as slash commands / skills (names must be [a-z0-9_]). CLAUDE_BIN (optional, backends[0].env): absolute path to the claude executable when it is not on the gateway unit's PATH (e.g. a mise/nix wrapper on Linux) — the adapter checks CLAUDE_BIN before PATH/Homebrew.",
   "state_namespace": "claude",
   "backends": [
     {
@@ -7,6 +7,8 @@
       "kind": "command",
       "command": ["/usr/bin/python3", "/Users/<user>/.steadfaste-fleet/scripts/fleet_gateway/claude_control.py", "turn"],
       "output": "raw",
+      "stream": true,
+      "stream_stderr": true,
       "timeout_s": 1800,
       "reply_mode": "sync",
       "model": "opus",
@@ -16,6 +18,7 @@
       "env": {
         "CLAUDE_GATEWAY_WORKDIR": "/Users/<user>/steadfaste-fleet",
         "CLAUDE_GATEWAY_PERMISSION_MODE": "auto",
+        "CLAUDE_GATEWAY_STREAM": "1",
         "FLEET_SESSION_HARNESS": "claude-code",
         "FLEET_SESSION_KEY": "{session_id}",
         "FLEET_SESSION_REPO": "/Users/<user>/steadfaste-fleet"

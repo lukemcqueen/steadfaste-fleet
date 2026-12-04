@@ -166,3 +166,33 @@ def test_stream_is_declared_in_the_registry_not_hardcoded():
     except ValueError:
         pass
     print("  stream is spec-declared and unknown keys stay rejected ✓")
+
+
+def test_stream_stderr_feeds_sink_progress_and_keeps_the_reply_clean():
+    """stream_stderr=True: child stderr lines reach the sink as progress, while
+    stdout alone remains the reply — a long claude turn shows its tool calls
+    without polluting the final answer."""
+    spec = _spec(command=["sh", "-c", "printf 'PROG>\\n' >&2; printf 'one\\ntwo\\n'"],
+                 stream=True, stream_stderr=True)
+    backend = A.CommandBackend(spec)
+    partials = []
+    out, failure = backend._run_streaming("", "", partials.append, child_env=None, model="")
+    assert failure == ""
+    assert out == "one\ntwo", f"the reply is stdout only: {out!r}"
+    assert any("PROG>" in p for p in partials), \
+        f"stderr progress reached the sink: {partials!r}"
+    print(f"  stream_stderr → sink saw {len(partials)} partial(s) incl. progress; reply clean ✓")
+
+
+def test_stderr_stays_silent_without_stream_stderr():
+    """Control: no stream_stderr → stderr is discarded exactly as before
+    (pi's behaviour must not change when claude opts in)."""
+    spec = _spec(command=["sh", "-c", "printf 'PROG>\\n' >&2; printf 'one\\ntwo\\n'"],
+                 stream=True, stream_stderr=False)
+    backend = A.CommandBackend(spec)
+    partials = []
+    out, failure = backend._run_streaming("", "", partials.append, child_env=None, model="")
+    assert failure == "" and out == "one\ntwo"
+    assert all("PROG>" not in p for p in partials), \
+        f"no progress when the spec does not ask for it: {partials!r}"
+    print("  stream_stderr=false → stderr discarded, stream output unchanged ✓")
