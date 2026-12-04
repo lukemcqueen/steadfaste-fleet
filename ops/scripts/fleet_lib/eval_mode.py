@@ -54,6 +54,17 @@ DEFAULT_CONFIG = {  # identical to loop-gov-mcp.py's _config() default
 }
 
 
+def only_client_hangup(err):
+    """True when a server's exit error is nothing but the client closing its stdio
+    pipes (an agent such as codex exits without waiting for the last flush): a
+    disconnect, not a server fault. Anything else in the group keeps it an error."""
+    if isinstance(err, (BrokenPipeError, ConnectionResetError)):
+        return True
+    if isinstance(err, BaseExceptionGroup):
+        return all(only_client_hangup(e) for e in err.exceptions)
+    return False
+
+
 def _git(*args):
     env = {"PATH": "/usr/bin:/bin", "GIT_OPTIONAL_LOCKS": "0", "LANG": "C.UTF-8"}
     try:

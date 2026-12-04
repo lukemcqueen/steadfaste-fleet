@@ -581,6 +581,36 @@ def test_good_start_ready_flag_and_clean_shutdown(cell, role):
 
 
 @_needs_mcp
+def test_client_hangup_is_a_clean_shutdown(cell):
+    """codex exits without reading the last reply: the server's flush hits a closed
+    pipe. That is the client leaving, not a server fault (seen live in the arena):
+    the log says clean and the exit code is 0. A real error still says error."""
+    env = _launcher_env(cell["root"], cell["repo"], cell["home"])
+    m = Mcp("loop-governance", env, cell["cwd"])
+    m.p.stdout.close()                       # the client stops reading...
+    for i in range(50):                      # ...while replies are still owed
+        try:
+            m._send({"jsonrpc": "2.0", "id": 1000 + i, "method": "tools/list", "params": {}})
+        except BrokenPipeError:
+            break
+    m.p.stdin.close()
+    rc = m.p.wait(timeout=60)
+    err = m.p.stderr.read()
+    m.p.stderr.close()
+    log = (cell["root"] / "logs" / "loop-governance.log").read_text()
+    assert "eval-shutdown: clean (client closed the pipe)" in log, err[-2000:]
+    assert "eval-shutdown: error" not in log and rc == 0
+
+
+def test_only_client_hangup_classifier():
+    from fleet_lib.eval_mode import only_client_hangup as f
+    assert f(BrokenPipeError()) and f(ConnectionResetError())
+    assert f(ExceptionGroup("g", [BrokenPipeError(), ExceptionGroup("h", [ConnectionResetError()])]))
+    assert not f(ExceptionGroup("g", [BrokenPipeError(), ValueError()]))
+    assert not f(RuntimeError()) and not f(OSError())
+
+
+@_needs_mcp
 def test_eval_root_refusal_at_start(cell):
     """A refused root (here: inside the governed repo, 3f) never falls back."""
     bad = cell["repo"] / "gov"

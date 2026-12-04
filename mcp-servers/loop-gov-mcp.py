@@ -10072,6 +10072,11 @@ if __name__ == "__main__":
     try:
         asyncio.run(main())
     except Exception as _main_err:
+        if EVAL_MODE:
+            from fleet_lib.eval_mode import only_client_hangup   # fleet_lib is on sys.path (paths import above)
+            if only_client_hangup(_main_err):
+                log.info("eval-shutdown: clean (client closed the pipe)")   # contract (iii)
+                sys.exit(0)
         traceback.print_exc(file=sys.stderr)
         if EVAL_MODE:
             log.error("eval-shutdown: error %s", type(_main_err).__name__)   # contract (iii)
