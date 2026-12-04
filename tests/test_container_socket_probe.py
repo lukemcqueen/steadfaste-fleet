@@ -1557,5 +1557,38 @@ def test_generator_records_provenance_and_cycle_id(tmp_path, monkeypatch):
 def test_generator_usage_errors(argv):
     assert capture.main(argv) == 2
 
+
+@pytest.mark.parametrize("ctx_name", ["direct", "escape"])
+def test_real_socket_vanishing_between_stat_and_connect_is_not_absent(sockdir, ctx_name):
+    """r31: stat() finds a real listening socket; the path is then removed
+    before connect(), which really fails with ENOENT. The socket existed during
+    measurement, so this must NOT read as 'absent' (safe): it is 'error', and
+    the report is indeterminate (exit 2), never clean, in direct or escape."""
+    path = sockdir / "vanish.sock"
+    srv = _listen(path)
+
+    class UnlinkBeforeConnect(socket.socket):
+        """The REAL socket; removes the path just before connecting."""
+        def connect(self, addr):
+            os.unlink(addr)
+            return super().connect(addr)
+    try:
+        r = probe.probe_socket(str(path), http_ping=True, _socket=UnlinkBeforeConnect)
+    finally:
+        srv.close()
+    assert "mode" in r                                  # stat() did succeed
+    assert r["state"] == "error" and r["error"] == "ENOENT", r
+    assert r["note"] == "present at stat, gone at connect"
+    measured = {"no_new_privs": "1", "sockets": {"docker": r,
+                                                 "containerd": {"state": "absent"}}}
+    clean = ctx(docker="absent", containerd="absent")
+    if ctx_name == "direct":
+        rep = probe.classify(ID_NOT_IN_GROUP, measured, ctx(), dict(clean, no_new_privs="0"))
+    else:
+        measured["ran"], measured["no_new_privs"] = True, "0"
+        rep = probe.classify(ID_NOT_IN_GROUP, clean, ctx(), measured)
+    assert rep["violations"] == [] and rep["exit_code"] == 2, rep
+    assert rep["indeterminate"] == [f"{ctx_name}:docker state='error' (ENOENT)"], rep
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))

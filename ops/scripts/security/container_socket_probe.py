@@ -153,8 +153,11 @@ def probe_socket(path: str, http_ping: bool = False, _socket=None) -> dict:
       (no reply, reset, malformed, any exception: recorded as http_error).
       This process proved it can open the daemon's socket. That is the access
       being measured, so classify() reports a VIOLATION (exit 1).
-    - connect() FAILED with EACCES/EPERM -> "denied"; the path is missing ->
-      "absent". Either way access is positively ruled out (not a violation).
+    - connect() FAILED with EACCES/EPERM -> "denied"; stat() finds no such
+      path -> "absent". Either way access is positively ruled out (not a
+      violation). A path that stat() FOUND but connect() then reports missing
+      (removed or replaced mid-measurement) is "error", never "absent"
+      (test_real_socket_vanishing_between_stat_and_connect_is_not_absent).
     - connect() FAILED any other way (EAGAIN, ECONNREFUSED, timeout, ...) ->
       "error". Access was neither proven nor ruled out, so classify() reports
       INDETERMINATE (exit 2), never clean."""
@@ -194,7 +197,12 @@ def probe_socket(path: str, http_ping: bool = False, _socket=None) -> dict:
         out["state"] = "denied"
         return out
     except FileNotFoundError:
-        out["state"] = "absent"
+        # stat() just SUCCEEDED, so the socket existed a moment ago: it was
+        # removed or replaced during measurement. That is not evidence of
+        # absence; it is "could not determine" (fail closed).
+        out["state"] = "error"
+        out["error"] = "ENOENT"
+        out["note"] = "present at stat, gone at connect"
         return out
     except OSError as e:
         out["state"] = "denied" if e.errno in (errno.EACCES, errno.EPERM) else "error"
