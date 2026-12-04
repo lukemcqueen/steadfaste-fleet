@@ -78,25 +78,17 @@ machine reader.
 
 | Measure | Value |
 |---|---|
-| Stranded in place (path in repo, content only deployed) | 4 |
-| Absent from the repo (deployed under a repo-owned skill) | 3 |
+| Stranded in place (path in repo, content only deployed) | 1 |
+| Absent from the repo (deployed under a repo-owned skill) | 0 |
 |   ↳ path dropped from repo history | 0 |
-|   ↳ path never committed | 3 |
-| Files in sync | 1073 |
-| Skipped (Hermes defaults, or repo ahead) | 566 |
+|   ↳ path never committed | 0 |
+| Files in sync | 1084 |
+| Skipped (Hermes defaults, or repo ahead) | 572 |
 
 **Verdict: FAIL**
 
 Stranded in place:
-- software-development/adversarial-verifier/SKILL.md
-- software-development/execute-right/SKILL.md
-- software-development/fail-closed-design/SKILL.md
-- software-development/verify-and-ship/SKILL.md
-
-Absent from the repo (deployed under a repo-owned skill):
-- devops/agent-harness-design/references/verify-foreign-harness-cli.md (never-committed)
-- devops/shell-scripting/references/git-hook-and-fixture-recipes.md (never-committed)
-- software-development/mcp-server-building/references/verifying-registered-transports.md (never-committed)
+- devops/shared-repo-push-gates/references/close-review-bounds.md
 
 ## Resolution trace (2026-11-26 soul-refine pass)
 
