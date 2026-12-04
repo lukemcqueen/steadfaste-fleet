@@ -5,7 +5,7 @@
 > home directory, user name and host name (`<HOME>`, `<agent-user>`, `<host>`)
 > before writing. Re-run the generator to reproduce. Never hand-edit this file.
 
-- Captured: 2026-12-04T11:13:02Z
+- Captured: 2026-12-04T11:16:40Z
 - Probe: `ops/scripts/security/container_socket_probe.py` (tests:
   `tests/test_container_socket_probe.py`; live re-run with `FLEET_SECURITY_LIVE=1`)
 - Run from: a systemd unit (INVOCATION_ID set)
@@ -15,16 +15,16 @@
 ## Provenance
 
 - Governance cycle: 15428
-- Source commit (the code that produced this record): `84bd0074c6cc0e274c11d1e23a42aa65a7bffeb7`
+- Source commit (the code that produced this record): `c7ef852143963e4de8f98217ba48a98b6eb6276f`
   (the generator refuses to run from uncommitted source)
 - Source files at that commit (sha256); re-verify with
-  `git show 84bd0074c6cc0e274c11d1e23a42aa65a7bffeb7:<path> | sha256sum`:
+  `git show c7ef852143963e4de8f98217ba48a98b6eb6276f:<path> | sha256sum`:
 
 | File | sha256 |
 |---|---|
-| `ops/scripts/security/container_socket_probe.py` | `3245c4bb4f526bdcd4b79732af381b48bce40735cb3aa5e6f9112219542539dd` |
+| `ops/scripts/security/container_socket_probe.py` | `b0d49403b7b91554ee47a8f4759a19060168fc9322ee9fa3604ca874d9624d0b` |
 | `ops/scripts/security/capture_container_socket_evidence.py` | `158901f17a0b98e906755e2984e515afb9d7f3566d4d50b44457c98453e72dd5` |
-| `tests/test_container_socket_probe.py` | `592232d0cf32f9e9149badde5737b14e59987bcad9c4bf54ef214f12078f08cd` |
+| `tests/test_container_socket_probe.py` | `e233dd045182b5d30e2d3f3f42989d41131a6ce5275c7021b3d73243a82b3781` |
 
 The commit that adds this record to the repository is its publication point:
 `git log --format='%H %cI' -- <this file>`.
@@ -79,10 +79,10 @@ collecting ... collected 1 item
 tests/test_container_socket_probe.py::test_live_claims_reproduce PASSED  [100%]
 
 ==================================== PASSES ====================================
----------------- generated xml file: /tmp/tmp3472nfuh/live.xml -----------------
+---------------- generated xml file: /tmp/tmpi8gnvejj/live.xml -----------------
 =========================== short test summary info ============================
 PASSED tests/test_container_socket_probe.py::test_live_claims_reproduce
-============================== 1 passed in 0.42s ===============================
+============================== 1 passed in 0.39s ===============================
 ```
 
 ## Full probe report (JSON)
