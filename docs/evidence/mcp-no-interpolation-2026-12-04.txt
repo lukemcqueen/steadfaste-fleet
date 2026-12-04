@@ -1,6 +1,12 @@
 MCP .mcp.json path interpolation — measured 2026-12-04 on moses (Linux)
 ======================================================================
 
+Record: measured inside loop-governance cycle #8803 (session
+20261202_191407_4f5961c8), the same cycle that produced the fix; the
+triggering defect was recorded as issue event #86 (tracked .mcp.json with
+foreign-host paths). This file is the committed measurement artifact the
+cycle's adversarial review required.
+
 Claim under test: Claude Code does NOT interpolate ${VAR} (or ~) inside
 .mcp.json command/args; values are fed to posix_spawn verbatim.
 
