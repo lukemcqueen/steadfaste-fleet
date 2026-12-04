@@ -62,6 +62,8 @@ Runner = Callable[[list, int], "tuple[int, str, str]"]
 
 # ── inner probe: runs inside each context ───────────────────────────────────
 
+# One bound for every socket operation: the connect() reachability check and
+# the HTTP exchange. Tests shrink it, so a silent peer can never stall the probe.
 HTTP_TIMEOUT = 3.0
 
 
@@ -116,7 +118,7 @@ def probe_socket(path: str, http_ping: bool = False) -> dict:
     # exchange only adds daemon facts.
     try:
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        s.settimeout(3.0)
+        s.settimeout(HTTP_TIMEOUT)
         try:
             s.connect(path)
         finally:

@@ -659,5 +659,25 @@ def test_silent_daemon_end_to_end_completes_and_reports_violation(daemon, monkey
     assert set(rep) >= {"identity", "contexts", "violations", "indeterminate",
                         "exit_code", "daemon_rootful"}
 
+
+def test_connect_check_uses_the_same_configurable_timeout(sockdir, monkeypatch):
+    """The reachability connect() must honour HTTP_TIMEOUT too (one bound for all
+    socket I/O), not a separate hard-coded value."""
+    seen = []
+    real = socket.socket
+
+    class Spy(real):
+        def settimeout(self, v):
+            seen.append(v)
+            return super().settimeout(v)
+    monkeypatch.setattr(probe.socket, "socket", Spy)
+    monkeypatch.setattr(probe, "HTTP_TIMEOUT", 0.25)
+    s = _listen(sockdir / "d.sock")
+    try:
+        assert probe.probe_socket(str(sockdir / "d.sock"))["state"] == "reachable"
+    finally:
+        s.close()
+    assert seen and all(v == 0.25 for v in seen), seen
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))
