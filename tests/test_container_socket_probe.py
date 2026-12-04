@@ -1056,7 +1056,13 @@ def test_reachability_and_http_share_one_deadline(sockdir, monkeypatch):
     """r19/r20: a deliberately SLOW blocking connect() (0.25s of a 0.3s budget)
     followed by a deliberately STALLING HTTP exchange. The TOTAL probe_socket
     wall time stays within ONE budget (+0.15s scheduling slack), because the
-    HTTP exchanges only get the time the connect left over."""
+    HTTP exchanges only get the time the connect left over.
+
+    Scope: this uses an injected socket double, so it pins the probe's
+    timeout BOOKKEEPING (each step gets only the remaining time). The
+    real-kernel proof is test_real_socket_two_exchanges_share_one_deadline;
+    a real AF_UNIX connect in timeout mode cannot stall at all
+    (test_real_full_backlog_probe_connect_fails_fast_and_not_clean)."""
     budget = 0.3
     r, elapsed, cls = _timed_slow_probe(sockdir, monkeypatch, budget)
     assert r["state"] == "reachable"
@@ -1087,6 +1093,176 @@ def test_shared_deadline_check_is_not_blind(sockdir, monkeypatch):
     r, elapsed, _ = _timed_slow_probe(sockdir, monkeypatch, budget)
     assert r["state"] == "reachable"
     assert elapsed >= budget + 0.15 + 0.1, f"control not slow enough: {elapsed:.2f}s"
+
+
+# ── r22: the shared deadline on REAL kernel sockets (no fakes) ────────────────
+# Measured on Linux: the probe always puts its socket in timeout mode, which
+# Python implements as a NON-blocking OS socket. An AF_UNIX connect() to a
+# listener whose backlog is full therefore fails at once with EAGAIN; it cannot
+# hang. A truly blocking connect() WOULD hang (control test below). After a
+# successful connect, the stalls that remain are real reads, and those are
+# bounded by the one shared deadline.
+
+def _full_backlog_listener(path):
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(str(path))
+    srv.listen(0)
+    fillers = []
+    while True:
+        c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        c.setblocking(False)
+        try:
+            c.connect(str(path))
+            fillers.append(c)
+        except BlockingIOError:
+            c.close()
+            break
+    assert fillers, "backlog never filled"
+    return srv, fillers
+
+
+def test_real_full_backlog_blocking_connect_really_blocks(sockdir):
+    """Control: on this kernel a BLOCKING connect() to a full-backlog listener
+    genuinely blocks, so the next test is not vacuous."""
+    import threading, time
+    path = sockdir / "full.sock"
+    srv, fillers = _full_backlog_listener(path)
+    done = threading.Event()
+
+    def blocking_connect():
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            s.connect(str(path))
+        except OSError:
+            pass
+        finally:
+            s.close()
+            done.set()
+    th = threading.Thread(target=blocking_connect, daemon=True)
+    th.start()
+    try:
+        assert not done.wait(0.3), "blocking connect did not block"
+    finally:
+        held = srv.accept()[0]              # free a slot: releases the connect
+        assert done.wait(2)
+        held.close()
+        for c in fillers:
+            c.close()
+        srv.close()
+
+
+def test_real_full_backlog_probe_connect_fails_fast_and_not_clean(sockdir):
+    """The same real full-backlog listener: the probe's timeout-mode connect()
+    returns at once (EAGAIN), never waits, and the result is never clean."""
+    import time
+    path = sockdir / "full.sock"
+    srv, fillers = _full_backlog_listener(path)
+    try:
+        t0 = time.monotonic()
+        r = probe.probe_socket(str(path), http_ping=True)
+        elapsed = time.monotonic() - t0
+    finally:
+        for c in fillers:
+            c.close()
+        srv.close()
+    assert elapsed < 0.1, f"probe waited {elapsed:.2f}s"
+    assert r["state"] == "error" and r["error"] == "EAGAIN", r
+    rep = probe.classify(ID_NOT_IN_GROUP, {"no_new_privs": "1", "sockets": {
+        "docker": r, "containerd": {"state": "absent"}}}, ctx(), ctx())
+    assert rep["exit_code"] != 0, rep
+
+
+class _RealSlowDaemon:
+    """A real AF_UNIX server: /_ping answers 200 after `ping_delay`, /info
+    is read but never answered (connection held open). Real reads, real
+    kernel blocking, no test doubles in the probe's I/O path."""
+
+    def __init__(self, path, ping_delay):
+        import threading
+        self.path, self.ping_delay = str(path), ping_delay
+        self.srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.srv.bind(self.path)
+        self.srv.listen(8)
+        self.srv.settimeout(0.05)
+        self.stop, self.held, self.requests = threading.Event(), [], []
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
+
+    def _serve(self):
+        import threading
+        while not self.stop.is_set():
+            try:
+                conn, _ = self.srv.accept()
+            except OSError:
+                continue
+            threading.Thread(target=self._handle, args=(conn,), daemon=True).start()
+
+    def _handle(self, conn):
+        self.held.append(conn)
+        try:
+            conn.settimeout(2)
+            req = conn.recv(4096)
+            if not req:
+                return                        # the reachability connect()
+            self.requests.append(req.split(b"\r\n", 1)[0].decode())
+            if b"/_ping" in req:
+                if self.stop.wait(self.ping_delay):
+                    return
+                conn.sendall(b"HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nOK")
+                conn.close()
+            # /info: never answered; held open until close()
+        except OSError:
+            pass
+
+    def close(self):
+        self.stop.set()
+        self.thread.join(2)
+        for c in self.held:
+            try:
+                c.close()
+            except OSError:
+                pass
+        self.srv.close()
+
+
+def _real_slow_probe(sockdir, monkeypatch, budget, ping_delay):
+    import time
+    monkeypatch.setattr(probe, "HTTP_TIMEOUT", budget)
+    d = _RealSlowDaemon(sockdir / "slow.sock", ping_delay)
+    try:
+        t0 = time.monotonic()
+        r = probe.probe_socket(d.path, http_ping=True)
+        return r, time.monotonic() - t0, list(d.requests)
+    finally:
+        d.close()
+
+
+def test_real_socket_two_exchanges_share_one_deadline(sockdir, monkeypatch):
+    """Real sockets end to end: /_ping takes 0.25s of the 0.3s budget, then
+    /info stalls. The /info read only gets the ~0.05s left, so the WHOLE
+    probe_socket call (connect + both exchanges) stays within one budget."""
+    budget = 0.3
+    r, elapsed, reqs = _real_slow_probe(sockdir, monkeypatch, budget, ping_delay=0.25)
+    assert reqs == ["GET /_ping HTTP/1.0", "GET /info HTTP/1.0"], reqs
+    assert r["state"] == "reachable" and r["ping_status"] == 200
+    assert r["http_error"] == "TimeoutError" and r["daemon_rootless"] is None
+    assert elapsed < budget + 0.15, f"{elapsed:.2f}s on a {budget}s budget"
+
+
+def test_real_socket_shared_deadline_check_is_not_blind(sockdir, monkeypatch):
+    """Negative control on the same real sockets: a FRESH budget per exchange
+    (pre-r19) lets /info stall a full 0.3s after the 0.25s ping, so the call
+    exceeds the bound the test above enforces."""
+    real = probe._http_over_unix
+
+    def fresh_budget(path, req, **kw):
+        kw.pop("deadline", None)
+        return real(path, req, **kw)
+    monkeypatch.setattr(probe, "_http_over_unix", fresh_budget)
+    budget = 0.3
+    r, elapsed, reqs = _real_slow_probe(sockdir, monkeypatch, budget, ping_delay=0.25)
+    assert reqs == ["GET /_ping HTTP/1.0", "GET /info HTTP/1.0"], reqs
+    assert elapsed >= budget + 0.15 + 0.05, f"control not slow enough: {elapsed:.2f}s"
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))
