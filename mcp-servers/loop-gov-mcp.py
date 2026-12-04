@@ -10036,13 +10036,12 @@ def _eval_start_checks() -> None:
 
 def _eval_write_ready() -> None:
     """Contract (i): written only after EVERY start check passed, before serving."""
+    from fleet_lib.eval_mode import fleet_commit
     from fleet_lib.paths import code_tree
-    try:
-        commit = subprocess.run(  # noqa: S603,S404 — fixed argv
-            ["git", "-C", str(code_tree()), "rev-parse", "HEAD"],
-            capture_output=True, text=True, timeout=5).stdout.strip()
-    except Exception:
-        commit = ""
+    commit = fleet_commit()
+    if commit is None:   # the marker is a measurement's provenance: never record a blank
+        _eval_refuse(f"the fleet code tree {code_tree()} has no resolvable git HEAD "
+                     "(an eval run must record the fleet commit it measures)")
     marker = EVAL_ROOT / f"ready-{_current_role() or 'full'}.json"
     tmp = marker.with_name(marker.name + f".{os.getpid()}.tmp")
     tmp.write_text(json.dumps({"role": _current_role() or "full", "pid": os.getpid(),

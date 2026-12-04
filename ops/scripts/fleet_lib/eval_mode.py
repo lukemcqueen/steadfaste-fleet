@@ -75,6 +75,15 @@ def _git(*args):
     return p.stdout if p.returncode == 0 else None
 
 
+def fleet_commit():
+    """The fleet commit this code tree is at: a 40-hex SHA, or None. Every eval
+    measurement is attributed to it, so callers REFUSE rather than record a blank."""
+    head = (_git("rev-parse", "--verify", "HEAD") or "").strip()
+    if len(head) == 40 and all(c in "0123456789abcdef" for c in head):
+        return head
+    return None
+
+
 def init_eval_root(path, governed_repo, deploy_home=None):
     """Run every eval_root() refusal check on `path`, THEN create the layout."""
     os.environ["FLEET_EVAL_ROOT"] = str(path)
@@ -91,10 +100,13 @@ def init_eval_root(path, governed_repo, deploy_home=None):
         _refuse("eval root %s is already initialised" % root)
     if any(root.iterdir()):
         _refuse("eval root %s is not empty" % root)
+    head = fleet_commit()
+    if head is None:
+        _refuse("the fleet code tree %s has no resolvable git HEAD: an eval run must "
+                "record the fleet commit it measures" % code_tree())
     for d in SUBDIRS:
         (root / d).mkdir()
     (root / "data" / "loop-governance-config.json").write_text(json.dumps(DEFAULT_CONFIG, indent=2))
-    head = (_git("rev-parse", "HEAD") or "").strip()
     status = _git("status", "--porcelain", "--untracked-files=no")
     meta = {"fleet_commit": head, "dirty": None if status is None else bool(status.strip()),
             "created": datetime.now(timezone.utc).isoformat(timespec="seconds")}

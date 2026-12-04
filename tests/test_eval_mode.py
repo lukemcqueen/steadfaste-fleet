@@ -610,6 +610,42 @@ def test_only_client_hangup_classifier():
     assert not f(RuntimeError()) and not f(OSError())
 
 
+def _non_git_copy(tmp_path) -> Path:
+    """The server and fleet_lib copied OUT of git: code_tree() resolves to the copy,
+    whose HEAD cannot be read (no commit to attribute a measurement to)."""
+    import shutil
+    dst = tmp_path / "fleet-copy"
+    ign = shutil.ignore_patterns("__pycache__", ".git")
+    shutil.copytree(_REPO / "mcp-servers", dst / "mcp-servers", ignore=ign)
+    shutil.copytree(_REPO / "ops" / "scripts", dst / "ops" / "scripts", ignore=ign)
+    shutil.copytree(_REPO / "docs" / "templates", dst / "docs" / "templates", ignore=ign)
+    probe = subprocess.run(["git", "-C", str(dst), "rev-parse", "HEAD"], capture_output=True, text=True)
+    assert probe.returncode != 0, "the copy must not sit inside a git work tree"
+    return dst
+
+
+@_needs_mcp
+def test_start_refuses_without_a_fleet_commit(cell, tmp_path):
+    """The ready marker records the fleet commit a run measured: an unreadable HEAD
+    is a start refusal (contract ii), never a ready marker with a blank commit."""
+    copy = _non_git_copy(tmp_path)
+    env = _launcher_env(cell["root"], cell["repo"], cell["home"])
+    p = subprocess.run([sys.executable, "-I", str(copy / "mcp-servers" / "loop-gov-mcp.py"),
+                        "--role", "loop-governance"], env=env, cwd=cell["cwd"], input="",
+                       capture_output=True, text=True, timeout=60)
+    assert "no resolvable git HEAD" in _refused(p)
+    assert not list(cell["root"].glob("ready-*"))
+
+
+def test_cli_init_refuses_without_a_fleet_commit(tmp_path):
+    copy = _non_git_copy(tmp_path)
+    repo, root = _fresh_cell(tmp_path)
+    p = _cli(["init", root, "--governed-repo", repo], root, tmp_path,
+             script=copy / "ops" / "scripts" / "fleet_lib" / "eval_mode.py")
+    assert p.returncode == 3 and "no resolvable git HEAD" in p.stderr, p.stderr[-2000:]
+    assert list(root.iterdir()) == []          # refused BEFORE creating the layout
+
+
 @_needs_mcp
 def test_eval_root_refusal_at_start(cell):
     """A refused root (here: inside the governed repo, 3f) never falls back."""
@@ -1078,12 +1114,12 @@ def test_no_ollama_connection_and_repo_walk_confined(cell):
 EVAL_CLI = _REPO / "ops" / "scripts" / "fleet_lib" / "eval_mode.py"
 
 
-def _cli(args, root, tmp, extra_env=None, python=None):
+def _cli(args, root, tmp, extra_env=None, python=None, script=None):
     cwd = tmp / "cli-cwd"
     cwd.mkdir(exist_ok=True)
     env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": os.environ["HOME"],
            "FLEET_EVAL_ROOT": str(root), **(extra_env or {})}
-    return subprocess.run([python or sys.executable, "-I", str(EVAL_CLI)] + [str(a) for a in args],
+    return subprocess.run([python or sys.executable, "-I", str(script or EVAL_CLI)] + [str(a) for a in args],
                           env=env, cwd=cwd, capture_output=True, text=True, timeout=60)
 
 
