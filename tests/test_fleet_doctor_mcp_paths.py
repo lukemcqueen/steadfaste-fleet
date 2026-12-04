@@ -72,15 +72,15 @@ def test_passes_when_all_paths_local(tmp_path):
     checks = run(
         tmp_path,
         claude_servers={"loop-governance": {
-            "command": "/usr/bin/python3", "args": ["/opt/fleet/tools/loop-gov-mcp.py"]}},
+            "command": "/usr/bin/python3", "args": ["/usr/bin/env", "--role", "loop-governance"]}},
         repo_servers={"tasks": {
-            "command": "/usr/bin/python3", "args": ["/opt/fleet/scripts/task-mcp.py"]}},
-        pi_servers={"fleet-context": {"args": ["/opt/fleet/scripts/fleet-context-mcp.py"]}},
+            "command": "/usr/bin/python3", "args": ["/bin/sh"]}},
+        pi_servers={"fleet-context": {"args": ["/usr/bin/env", "fleet-context-mcp.py"]}},
     )
     assert _status(checks) == "PASS", checks
 
 
-def test_fails_on_foreign_home_in_user_scope(tmp_path):
+def test_fails_on_missing_home_in_user_scope(tmp_path):
     checks = run(
         tmp_path,
         claude_servers={"review": {
@@ -89,10 +89,10 @@ def test_fails_on_foreign_home_in_user_scope(tmp_path):
     )
     assert _status(checks) == "FAIL", checks
     assert "~/.claude.json:review" in checks[0][2], checks[0][2]
-    assert "not on this host" in checks[0][2], checks[0][2]
+    assert "does not exist on this host" in checks[0][2], checks[0][2]
 
 
-def test_fails_on_foreign_home_in_repo_file(tmp_path):
+def test_fails_on_missing_home_in_repo_file(tmp_path):
     checks = run(
         tmp_path,
         repo_servers={"agent-bus": {
@@ -103,7 +103,7 @@ def test_fails_on_foreign_home_in_repo_file(tmp_path):
     assert "~/steadfaste-fleet/.mcp.json:agent-bus" in checks[0][2], checks[0][2]
 
 
-def test_fails_on_foreign_home_in_pi_config(tmp_path):
+def test_fails_on_missing_home_in_pi_config(tmp_path):
     checks = run(
         tmp_path,
         pi_servers={"fleet-context": {
@@ -113,26 +113,69 @@ def test_fails_on_foreign_home_in_pi_config(tmp_path):
     assert "~/.pi/agent/mcp.json:fleet-context" in checks[0][2], checks[0][2]
 
 
+def test_fails_on_missing_path_under_existing_top_dir(tmp_path):
+    # ADV-8803-1: the check must test the FULL path, not just the top-level
+    # dir — /tmp exists, but the specific path under it does not, so the
+    # server would still ENOENT at spawn.
+    checks = run(
+        tmp_path,
+        claude_servers={"tasks": {
+            "command": "/usr/bin/python3",
+            "args": ["/tmp/nonexistent-fleet-mcp-server/loop-gov-mcp.py"]}},
+    )
+    assert _status(checks) == "FAIL", checks
+    assert "/tmp/nonexistent-fleet-mcp-server" in checks[0][2], checks[0][2]
+
+
+def test_warns_on_unreadable_repo_file(tmp_path):
+    # ADV-8803-2: a config that exists but is malformed must be visible, not
+    # silently skipped. All three sources are isolated (the host's real
+    # ~/.claude.json / ~/.pi/agent/mcp.json must never be read here).
+    repo = tmp_path / "repo.mcp.json"
+    repo.write_text("{ not json !!!", encoding="utf-8")
+    cj = tmp_path / "claude.json"
+    pi = tmp_path / "pi-mcp.json"
+    old_cj, old_repo, old_pi = mod.CLAUDE_MCP, mod.REPO_MCP, mod.PI_MCP
+    try:
+        mod.CLAUDE_MCP = [cj]
+        mod.REPO_MCP = repo
+        mod.PI_MCP = pi
+        res = FakeRes()
+        mod.check_mcp_command_paths(res)
+        checks = res.checks
+    finally:
+        mod.CLAUDE_MCP, mod.REPO_MCP, mod.PI_MCP = old_cj, old_repo, old_pi
+    assert checks[0][1] == "WARN", checks
+    assert "not readable/valid JSON" in checks[0][2], checks[0][2]
+
+
 def test_bare_command_names_are_fine(tmp_path):
-    # Non-absolute commands (python3, uvx) and non-path args (--role, names)
-    # must not be treated as foreign paths.
+    # Non-absolute commands (python3, uvx) must not be treated as paths.
+    checks = run(
+        tmp_path,
+        claude_servers={"review": {"command": "python3", "args": ["--role", "review"]}},
+    )
+    assert _status(checks) == "PASS", checks
+
+
+def test_foreign_arg_fails_even_with_bare_command(tmp_path):
+    # An absolute arg with a missing path is STILL foreign when the command
+    # itself is a bare name — args are checked too.
     checks = run(
         tmp_path,
         claude_servers={"review": {
             "command": "python3",
             "args": [FOREIGN + "/tools/loop-gov-mcp.py", "--role", "review"]}},
     )
-    # An absolute arg with a missing home is STILL foreign even when the
-    # command itself is a bare name — args are checked too.
     assert _status(checks) == "FAIL", checks
 
 
-def test_bare_command_and_local_args_are_fine(tmp_path):
+def test_bare_command_and_existing_args_are_fine(tmp_path):
     checks = run(
         tmp_path,
         claude_servers={"review": {
             "command": "python3",
-            "args": ["/opt/fleet/tools/loop-gov-mcp.py", "--role", "review"]}},
+            "args": ["/usr/bin/env", "--role", "review"]}},
     )
     assert _status(checks) == "PASS", checks
 
