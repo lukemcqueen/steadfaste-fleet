@@ -25,6 +25,7 @@ Live part (FLEET_SECURITY_LIVE=1; needs systemd --user and a Docker socket):
 Run:  ~/.steadfaste-fleet/venv/bin/python -m pytest tests/test_container_socket_probe.py -q
       FLEET_SECURITY_LIVE=1 ...same...   (live re-demonstration)
 """
+import errno
 import importlib.util
 import json
 import os
@@ -1186,12 +1187,19 @@ def test_real_full_backlog_probe_connect_fails_fast_and_not_clean(sockdir):
     # it may surface differently elsewhere). The REQUIRED behaviour does not
     # depend on it: the probe returns fast, never reads the socket as safely
     # unreachable ("denied"/"absent"), and the report is never clean.
-    assert r["state"] not in ("denied", "absent"), r
-    if r["state"] == "error":
-        assert r.get("error"), r                  # the errno name is recorded
+    # On Linux (this test is Linux-only) the connect error is classified as
+    # state "error" with the errno NAME recorded; the name itself is not pinned.
+    assert r["state"] == "error", r
+    assert r.get("error") in set(errno.errorcode.values()), r
+    # Exact fail-closed outcome. With nothing else wrong (agent not in the
+    # docker group, both escape contexts clean), the report is INDETERMINATE:
+    # exit 2, no violations, and this socket named in `indeterminate`. Exit 2
+    # is a doctor FAIL (plan B3), so an unmeasurable socket is never clean.
     rep = probe.classify(ID_NOT_IN_GROUP, {"no_new_privs": "1", "sockets": {
         "docker": r, "containerd": {"state": "absent"}}}, ctx(), ctx())
-    assert rep["exit_code"] != 0, rep
+    assert rep["exit_code"] == 2, rep
+    assert rep["violations"] == [], rep
+    assert rep["indeterminate"] == [f"direct:docker state='error' ({r['error']})"], rep
 
 
 class _RealSlowDaemon:
