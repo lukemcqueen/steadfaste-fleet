@@ -2,7 +2,7 @@
 
 # claude-code — fleet context integration
 
-**Layer:** `mcp`  ·  **Status:** `shipped`  ·  **Surface:** `.mcp.json`
+**Layer:** `mcp`  ·  **Status:** `shipped`  ·  **Surface:** `~/.claude.json (user scope) — no tracked repo .mcp.json (2026-12-04)`
 
 This harness reads MCP servers from its own configuration, so its TOOL surface needs **no shim** — registration is a config entry. (MCP has no lifecycle, so a harness may still ship a small trigger artifact; see *Shipped artifact*.)
 
@@ -17,6 +17,13 @@ stdio MCP children since v2.1.154, so the resolver answers "env, unique"
 once the harness lifecycle hook sets `FLEET_SESSION_KEY`. The `command`
 backend in gateway.yaml (`command: ["claude"]`) is the SAME door as pi —
 no daemon, transport, or backend code change.
+The repo ships NO .mcp.json: Claude Code interpolates nothing in
+command/args, so a tracked file with one host's absolute paths silently
+breaks every other host (project scope shadows user scope; measured
+2026-12-04 on moses). Registration is user scope via the installers;
+install-claude-governance.sh also auto-disables any foreign-path project
+.mcp.json it finds, and the doctor's `MCP server paths` check fails the
+class for every harness.
 
 ## Install
 

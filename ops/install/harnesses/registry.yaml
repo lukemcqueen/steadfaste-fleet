@@ -312,7 +312,7 @@ harnesses:
       - ~/.claude.json
       - ~/.claude/settings.json
       - cmd:claude
-    surface: '.mcp.json'
+    surface: '~/.claude.json (user scope) — no tracked repo .mcp.json (2026-12-04)'
     why: |
       MCP-native; registration is a config entry, no shim. The harness also
       reaches the bus reply path through agent-bus MCP — both server
@@ -323,6 +323,13 @@ harnesses:
       once the harness lifecycle hook sets `FLEET_SESSION_KEY`. The `command`
       backend in gateway.yaml (`command: ["claude"]`) is the SAME door as pi —
       no daemon, transport, or backend code change.
+      The repo ships NO .mcp.json: Claude Code interpolates nothing in
+      command/args, so a tracked file with one host's absolute paths silently
+      breaks every other host (project scope shadows user scope; measured
+      2026-12-04 on moses). Registration is user scope via the installers;
+      install-claude-governance.sh also auto-disables any foreign-path project
+      .mcp.json it finds, and the doctor's `MCP server paths` check fails the
+      class for every harness.
     install: |
       # USER SCOPE — every Claude Code session, one registration (recommended):
       bash ~/steadfaste-fleet/ops/scripts/install/install-claude-mcp.sh

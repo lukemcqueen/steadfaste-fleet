@@ -43,6 +43,10 @@ CLAUDE_MCP = [
     Path(os.path.expanduser("~/.claude.json")),
     Path(os.path.expanduser("~/.claude/settings.local.json")),
 ]
+# Repo project-scope .mcp.json — tracked copy removed 2026-12-04 (foreign-host
+# paths break every non-authoring host); the check still guards hosts that have
+# one, and covers a per-repo override a host creates on purpose.
+REPO_MCP = Path(os.path.expanduser("~/steadfaste-fleet/.mcp.json"))
 
 
 def _parse_yaml_servers(config_path: Path) -> dict:
@@ -138,4 +142,67 @@ def check_mcp_role_names(res) -> None:
         "; ".join(bad),
         fix="ensure loop-gov-mcp.py is registered under BOTH loop-governance and review "
             "with the matching --role (see docs/loop-governance-reference.md)",
+    )
+
+
+def check_mcp_command_paths(res) -> None:
+    """MCP server commands/args must resolve on THIS host — foreign-home paths FAIL.
+
+    2026-12-04 (moses): the fleet repo's tracked .mcp.json hardcoded another
+    host's home absolute paths (a macOS /Users/... tree on Linux), so on Linux
+    every governance server ENOENT'd at spawn and the Claude bot silently lost
+    begin_change / end_change. Claude Code interpolates NOTHING in
+    command/args, so an absolute path whose home component does not exist
+    locally is a hard failure — the server can never start. Scan every claude
+    registration (user scope ~/.claude.json, repo project scope .mcp.json)
+    plus the pi harness mcp.json so no agent silently loses its tools on any
+    host.
+    """
+    import json as _json
+
+    bad = []
+
+    def _check(name, toks, where):
+        for tok in toks:
+            if not tok or not tok.startswith("/"):
+                continue
+            home = "/" + tok.split("/")[1]
+            if not os.path.isdir(home):
+                bad.append(f"{where}:{name}: {tok} (home {home!r} not on this host)")
+                return
+
+    cj = CLAUDE_MCP[0]
+    if cj.exists():
+        try:
+            doc = _json.loads(cj.read_text(encoding="utf-8"))
+            for n, s in (doc.get("mcpServers") or {}).items():
+                s = s or {}
+                _check(n, [s.get("command", "")] + list(s.get("args") or []),
+                       "~/.claude.json")
+        except (OSError, ValueError):
+            pass
+    if REPO_MCP.exists():
+        try:
+            doc = _json.loads(REPO_MCP.read_text(encoding="utf-8"))
+            for n, s in (doc.get("mcpServers") or {}).items():
+                s = s or {}
+                _check(n, [s.get("command", "")] + list(s.get("args") or []),
+                       "~/steadfaste-fleet/.mcp.json")
+        except (OSError, ValueError):
+            pass
+    if PI_MCP.exists():
+        for n, joined in _parse_pi_servers(PI_MCP).items():
+            _check(n, joined.split(), "~/.pi/agent/mcp.json")
+
+    if not bad:
+        res.add("MCP server paths", "PASS",
+                "every registered MCP command resolves on this host")
+        return
+    res.add(
+        "MCP server paths",
+        "FAIL",
+        "; ".join(sorted(bad)),
+        fix="run install-claude-governance.sh (it disables foreign-path project "
+            "servers) and remove stale user-scope entries; verify with "
+            "`claude mcp list` (no /Users/... on Linux, no /home/... on macOS)",
     )

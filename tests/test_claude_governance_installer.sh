@@ -170,6 +170,39 @@ print("no ~ in any governance server command/arg")
 EOF
 check "7: no literal ~ left in any governance server" "$([ $? -eq 0 ] && echo 1 || echo 0)"
 
+# 8. Repair step (2026-12-04): a repo .mcp.json hardcoding ANOTHER host's paths
+#    (home dir missing here) must be auto-disabled per-project so the correct
+#    user-scope servers win. A local-path file must be left untouched.
+MCP_T="$TD/mcprepo"; mkdir -p "$MCP_T"
+cat > "$MCP_T/.mcp.json" <<'EOF'
+{"mcpServers": {"loop-governance": {"command": "/nonexistent-home/.steadfaste-fleet/venv/bin/python3", "args": ["/nonexistent-home/.steadfaste-fleet/tools/loop-governance/loop-gov-mcp.py"], "env": {"AGENT_NAME": "x"}}}}
+EOF
+rm -f "$CJ"   # fresh state so the repair runs on a clean config
+MCP_REPO_ROOT="$MCP_T" bash "$SCRIPT" >/dev/null 2>&1
+python3 - "$CJ" "$MCP_T" <<'EOF'
+import json, sys
+cj, repo = sys.argv[1:]
+d = json.load(open(cj))
+dis = d.get("projects", {}).get(repo, {}).get("disabledMcpjsonServers", [])
+assert "loop-governance" in dis, f"foreign server not disabled: {dis}"
+print("foreign-path server disabled")
+EOF
+check "8a: foreign-path repo .mcp.json servers get disabled per-project" "$([ $? -eq 0 ] && echo 1 || echo 0)"
+
+cat > "$MCP_T/.mcp.json" <<'EOF'
+{"mcpServers": {"tasks": {"command": "/usr/bin/python3", "args": ["/opt/fleet/scripts/task-mcp.py"], "env": {"AGENT_NAME": "x"}}}}
+EOF
+MCP_REPO_ROOT="$MCP_T" bash "$SCRIPT" >/dev/null 2>&1
+python3 - "$CJ" "$MCP_T" <<'EOF'
+import json, sys
+cj, repo = sys.argv[1:]
+d = json.load(open(cj))
+dis = d.get("projects", {}).get(repo, {}).get("disabledMcpjsonServers", [])
+assert "tasks" not in dis, f"local server wrongly disabled: {dis}"
+print("local-path server untouched")
+EOF
+check "8b: local-path repo .mcp.json servers are never disabled" "$([ $? -eq 0 ] && echo 1 || echo 0)"
+
 echo
 if [[ "$FAILS" -gt 0 ]]; then echo "$FAILS FAILED"; exit 1; fi
 echo "ALL PASS"
