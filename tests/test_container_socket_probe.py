@@ -1037,19 +1037,26 @@ class _SlowConnectThenStall(_StallSocket):
         self._stall()
 
 
-def test_reachability_and_http_share_one_deadline(sockdir, monkeypatch):
-    """r19: the reachability connect() and the /_ping + /info exchanges share
-    ONE budget. A connect that eats most of it leaves only the remainder for
-    HTTP, so the whole probe_socket call stays within a single budget."""
+def _timed_slow_probe(sockdir, monkeypatch, budget):
+    """Run probe_socket where the reachability connect() blocks for 0.25s and
+    every HTTP recv stalls until its timeout. Returns (report, elapsed, cls)."""
     import time
-    budget = 0.3
     monkeypatch.setattr(probe, "HTTP_TIMEOUT", budget)
     cls = type("S", (_SlowConnectThenStall,), {"made": []})
     path = sockdir / "d.sock"
     path.touch()                                  # stat() must succeed
     t0 = time.monotonic()
     r = probe.probe_socket(str(path), http_ping=True, _socket=cls)
-    elapsed = time.monotonic() - t0
+    return r, time.monotonic() - t0, cls
+
+
+def test_reachability_and_http_share_one_deadline(sockdir, monkeypatch):
+    """r19/r20: a deliberately SLOW blocking connect() (0.25s of a 0.3s budget)
+    followed by a deliberately STALLING HTTP exchange. The TOTAL probe_socket
+    wall time stays within ONE budget (+0.15s scheduling slack), because the
+    HTTP exchanges only get the time the connect left over."""
+    budget = 0.3
+    r, elapsed, cls = _timed_slow_probe(sockdir, monkeypatch, budget)
     assert r["state"] == "reachable"
     assert r["http_error"] == "TimeoutError"
     assert r["daemon_rootless"] is None
@@ -1057,6 +1064,23 @@ def test_reachability_and_http_share_one_deadline(sockdir, monkeypatch):
     # Every HTTP socket was only ever given the time left after the slow connect.
     later = [t for s in cls.made[1:] for t in s.timeouts]
     assert later and all(0 < t <= budget - cls.first_delay + 0.02 for t in later), later
+
+
+def test_shared_deadline_check_is_not_blind(sockdir, monkeypatch):
+    """Negative control: give each HTTP exchange a FRESH budget (the pre-r19
+    behaviour) and the same slow connect + stall now takes well over one
+    budget, so the bound in test_reachability_and_http_share_one_deadline
+    would fail. Proves that test measures the shared deadline."""
+    real = probe._http_over_unix
+
+    def fresh_budget(path, req, **kw):
+        kw.pop("deadline", None)                  # ignore the shared deadline
+        return real(path, req, **kw)
+    monkeypatch.setattr(probe, "_http_over_unix", fresh_budget)
+    budget = 0.3
+    r, elapsed, _ = _timed_slow_probe(sockdir, monkeypatch, budget)
+    assert r["state"] == "reachable"
+    assert elapsed >= budget + 0.15 + 0.1, f"control not slow enough: {elapsed:.2f}s"
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))
