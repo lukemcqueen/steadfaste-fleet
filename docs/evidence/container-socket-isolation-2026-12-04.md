@@ -5,7 +5,7 @@
 > home directory, user name and host name (`<HOME>`, `<agent-user>`, `<host>`)
 > before writing. Re-run the generator to reproduce. Never hand-edit this file.
 
-- Captured: 2026-12-04T11:02:54Z
+- Captured: 2026-12-04T11:06:08Z
 - Probe: `ops/scripts/security/container_socket_probe.py` (tests:
   `tests/test_container_socket_probe.py`; live re-run with `FLEET_SECURITY_LIVE=1`)
 - Run from: a systemd unit (INVOCATION_ID set)
@@ -62,10 +62,10 @@ collecting ... collected 1 item
 tests/test_container_socket_probe.py::test_live_claims_reproduce PASSED  [100%]
 
 ==================================== PASSES ====================================
----------------- generated xml file: /tmp/tmp_z08sxdl/live.xml -----------------
+---------------- generated xml file: /tmp/tmpgtuqappu/live.xml -----------------
 =========================== short test summary info ============================
 PASSED tests/test_container_socket_probe.py::test_live_claims_reproduce
-============================== 1 passed in 0.37s ===============================
+============================== 1 passed in 0.38s ===============================
 ```
 
 ## Full probe report (JSON)

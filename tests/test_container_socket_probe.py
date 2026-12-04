@@ -1390,5 +1390,45 @@ def test_non_object_inner_json_is_not_run(out):
     r = probe.run_in_transient_unit(lambda argv, t: (0, out, ""), [])
     assert r == {"ran": False, "rc": 0, "error": "inner output is not a JSON object"}
 
+
+@_LINUX_ONLY
+@pytest.mark.parametrize("case", ["accepts-never-replies", "full-backlog", "no-listener"])
+def test_real_reachable_vs_error_contract_and_exit_codes(sockdir, monkeypatch, case):
+    """r28: the state contract on REAL sockets, side by side, with everything
+    else clean (agent not in the docker group, restricted and escape clean).
+    - Connect succeeds but the HTTP exchange never completes: 'reachable',
+      http_error recorded, exit 1 (access proven).
+    - Connect fails with a non-permission error (full backlog: EAGAIN; a
+      socket file with no listener: ECONNREFUSED): 'error', exit 2 (not
+      determined). Never 0."""
+    monkeypatch.setattr(probe, "HTTP_TIMEOUT", 0.3)
+    path = sockdir / "c.sock"
+    cleanup = []
+    if case == "accepts-never-replies":
+        d = _RealSlowDaemon(path, ping_delay=10)     # /_ping never answered in time
+        cleanup.append(d.close)
+    elif case == "full-backlog":
+        srv, fillers = _full_backlog_listener(path)
+        cleanup += [c.close for c in fillers] + [srv.close]
+    else:
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(str(path))                          # bound, never listening
+        cleanup.append(srv.close)
+    try:
+        r = probe.probe_socket(str(path), http_ping=True)
+    finally:
+        for f in cleanup:
+            f()
+    rep = probe.classify(ID_NOT_IN_GROUP, {"no_new_privs": "1", "sockets": {
+        "docker": r, "containerd": {"state": "absent"}}}, ctx(), ctx(nnp="0"))
+    if case == "accepts-never-replies":
+        assert r["state"] == "reachable" and r["http_error"] == "TimeoutError", r
+        assert rep["exit_code"] == 1 and rep["violations"] == ["direct:docker"], rep
+    else:
+        assert r["state"] == "error", r
+        assert r["error"] == ("EAGAIN" if case == "full-backlog" else "ECONNREFUSED"), r
+        assert rep["exit_code"] == 2 and rep["violations"] == [], rep
+        assert rep["indeterminate"] == [f"direct:docker state='error' ({r['error']})"], rep
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))

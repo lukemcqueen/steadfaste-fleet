@@ -137,7 +137,19 @@ def probe_socket(path: str, http_ping: bool = False, _socket=None) -> dict:
     ONE deadline (HTTP_TIMEOUT) covers the reachability connect() AND every
     HTTP exchange after it; each step gets only the time remaining. For what
     is proven on real sockets versus with a socket double, see
-    _http_over_unix."""
+    _http_over_unix.
+
+    State contract (pinned by
+    test_real_reachable_vs_error_contract_and_exit_codes):
+    - connect() SUCCEEDED -> "reachable", whatever the HTTP exchange then does
+      (no reply, reset, malformed, any exception: recorded as http_error).
+      This process proved it can open the daemon's socket. That is the access
+      being measured, so classify() reports a VIOLATION (exit 1).
+    - connect() FAILED with EACCES/EPERM -> "denied"; the path is missing ->
+      "absent". Either way access is positively ruled out (not a violation).
+    - connect() FAILED any other way (EAGAIN, ECONNREFUSED, timeout, ...) ->
+      "error". Access was neither proven nor ruled out, so classify() reports
+      INDETERMINATE (exit 2), never clean."""
     out: dict = {"path": path}
     try:
         st = os.stat(path)
