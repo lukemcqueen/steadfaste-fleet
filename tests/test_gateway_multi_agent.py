@@ -283,18 +283,32 @@ def test_permission_mode_comes_from_env(fake_claude, monkeypatch):
 def test_stream_mode_uses_stream_json_and_separates_channels(fake_claude):
     """CLAUDE_GATEWAY_STREAM=1 → --verbose --output-format stream-json, tool
     activity as progress on STDERR, the answer alone on STDOUT (the gateway
-    keeps its reply contract: stdout is the reply)."""
+    keeps its reply contract: stdout is the reply).
+
+    LAYERING (why these assertions prove the ADAPTER, not the fake): _run
+    executes claude_control.py — the adapter — as a subprocess. The fake
+    `claude` emits the JSONL events on ITS stdout; the adapter parses them
+    and writes progress to ITS OWN stderr and the answer to ITS OWN stdout.
+    So r.stdout/r.stderr below are the adapter's channels: the assertions
+    fail if the adapter forwards raw JSON to stdout, fails to translate
+    tool_use, or drops the text blocks (the RED run before the adapter
+    existed failed exactly here)."""
     env = os.environ.copy()
     env["CLAUDE_GATEWAY_STREAM"] = "1"
     r = _run("turn", "--session-id", "fleet-claude-9", "--model", "opus", "hello", env=env)
     assert r.returncode == 0
     argv = fake_claude["calls"]()[0]["argv"]
-    assert argv[argv.index("--output-format") + 1] == "stream-json"
+    assert argv[argv.index("--output-format") + 1] == "stream-json"   # fake took the JSON branch
     assert "--verbose" in argv
     assert r.stdout.strip() == "the final answer", \
         f"the reply is the answer text only, never the JSON event stream: {r.stdout!r}"
+    assert "tool_use" not in r.stdout and "stream-json" not in r.stdout, \
+        "raw JSONL must never leak into the reply channel"
+    assert "Bash" not in r.stdout, "tool names belong on the progress channel, not the reply"
     assert "🔧 Bash: date -u" in r.stderr, \
         f"tool activity is surfaced as progress on stderr: {r.stderr!r}"
+    assert r.stdout.count("the final answer") == 1, \
+        "the answer is not duplicated by the terminal result event"
     print("  stream mode → stream-json argv, answer on stdout, tool progress on stderr ✓")
 
 
