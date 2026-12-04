@@ -559,7 +559,18 @@ def main(argv=None) -> int:
     # 3. Re-order pools cheapest-first within their existing candidate set.
     tiers_new = {}
     violations = []
-    for model in sorted(no_allowed):
+    # SCOPE: only a model the list actually ROUTES can be a violation. A model
+    # parked in `rejected` or `candidates` is policy-parked BY DESIGN — kept so a
+    # re-promotion stays a one-file edit, never routed — so "not routable on this
+    # key" is its expected state, not a breach, and the remedy this message asks
+    # for ("remove it from pools") is already applied. Firing on it wedges rc=3 on
+    # every run for a condition nobody can clear, which silently stops the daily
+    # apply (measured 2026-12-03/04: all eight models the 2026-12-03 provider audit
+    # parked). Parked models are still RECORDED in state["no_allowed_endpoint_models"]
+    # and printed in the summary, so nothing is hidden — only the rc gate is scoped.
+    # This mirrors the hard-cap loop below, which already skips `rejected`.
+    violation_scope = routed | whitelist | ({baseline} if baseline else set())
+    for model in sorted(no_allowed & violation_scope):
         violations.append(
             f"{model} has no endpoint on an included provider (provider_inclusions) — "
             "not routable on this key; remove it from pools or add its provider")
@@ -737,6 +748,9 @@ def main(argv=None) -> int:
         print(f"  signature      : {state['signature']}")
         print(f"  apply_pending  : {apply_pending} (prices {price_changed}, order {order_changed})")
         print(f"  violations     : {violations if violations else 'none'}")
+        parked_unroutable = sorted(no_allowed - violation_scope)
+        if parked_unroutable:
+            print(f"  unroutable/parked (not routed — no rc gate): {parked_unroutable}")
         if missing:
             print(f"  unpriceable    : {missing}")
         if ep_failures:
