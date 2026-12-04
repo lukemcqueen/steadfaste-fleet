@@ -96,6 +96,41 @@ def _er(env, ph, code):
     return paths.eval_root(env=env, passwd_home=ph, code_tree=code)
 
 
+def _case_insensitive(d: Path) -> bool:
+    probe = d / "CaseProbe"
+    probe.mkdir()
+    try:
+        return (d / "caseprobe").exists()
+    finally:
+        probe.rmdir()
+
+
+@pytest.mark.parametrize("variant", [".Steadfaste-Fleet", ".HERMES", "Steadfaste-Fleet",
+                                     ".STEADFASTE-FLEET/data"])
+def test_eval_root_case_variant_of_real_state_is_refused(tmp_path, variant):
+    """macOS volumes are case-insensitive: ~/.Steadfaste-Fleet IS the real state dir.
+    resolve() does not canonicalise case, so the guard must not compare raw strings."""
+    ph, code = _layout(tmp_path)
+    if not _case_insensitive(tmp_path):
+        pytest.skip("case-sensitive filesystem")
+    (ph / ".steadfaste-fleet" / "data").mkdir()
+    with pytest.raises(paths.EvalRootRefused):
+        _er({"FLEET_EVAL_ROOT": str(ph / variant)}, ph, code)
+
+
+def test_overlap_guard_by_identity_and_case(tmp_path):
+    a = tmp_path / "Real"
+    (a / "inner").mkdir(parents=True)
+    assert paths._overlaps(a / "inner", a) and paths._overlaps(a, a / "inner")
+    assert paths._overlaps(Path(str(a).upper()), a)                 # case variant
+    sib = tmp_path / "Real-sibling"
+    sib.mkdir()
+    assert not paths._overlaps(sib, a) and not paths._overlaps(a, sib)   # a shared prefix is not overlap
+    link = tmp_path / "alias"
+    link.symlink_to(a)
+    assert paths._overlaps(link.resolve(), a)
+
+
 def test_eval_root_unset_is_none(tmp_path):
     ph, code = _layout(tmp_path)
     assert _er({}, ph, code) is None

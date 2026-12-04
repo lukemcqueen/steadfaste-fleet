@@ -166,9 +166,47 @@ def code_tree() -> Path:
     return Path(__file__).resolve().parent.parent.parent
 
 
+def _chain_ids(p: Path) -> set:
+    """(st_dev, st_ino) of p and every existing ancestor: the filesystem's own
+    identity, which a case variant on a case-insensitive volume cannot dodge."""
+    ids = set()
+    for a in (p, *p.parents):
+        try:
+            st = os.stat(a)
+        except OSError:
+            continue
+        ids.add((st.st_dev, st.st_ino))
+    return ids
+
+
+def _ident(p: Path):
+    try:
+        st = os.stat(p)
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino)
+
+
 def _overlaps(root: Path, loc: Path) -> bool:
-    """root is loc, is inside loc, or contains loc (both already resolved)."""
-    return root == loc or loc in root.parents or root in loc.parents
+    """root is loc, is inside loc, or contains loc (both already resolved).
+
+    Three tests, any one refuses (fail closed): exact path components; the same
+    compared case-folded (macOS volumes are case-insensitive by default, and
+    resolve() does not canonicalise case, so ~/.Steadfaste-Fleet IS
+    ~/.steadfaste-fleet); and file identity (dev, inode) along both ancestor
+    chains, for paths that exist. Case folding may over-refuse on a
+    case-sensitive volume; that is the safe direction."""
+    if root == loc or loc in root.parents or root in loc.parents:
+        return True
+    rf, lf = Path(str(root).casefold()), Path(str(loc).casefold())
+    if rf == lf or lf in rf.parents or rf in lf.parents:
+        return True
+    r_id, l_id = _ident(root), _ident(loc)
+    if l_id is not None and l_id in _chain_ids(root):    # loc is root, or contains it
+        return True
+    if r_id is not None and r_id in _chain_ids(loc):     # root contains loc
+        return True
+    return False
 
 
 def eval_root(env=None, passwd_home=None, code_tree=None):
