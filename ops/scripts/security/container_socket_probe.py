@@ -70,15 +70,18 @@ MAX_HTTP_BYTES = 1 << 20   # /info is a few KB; anything near 1 MiB is not a dae
 
 
 def _http_over_unix(path: str, req_path: str, timeout: float | None = None,
-                    _socket=None) -> tuple[int, str]:
+                    _socket=None, deadline: float | None = None) -> tuple[int, str]:
     """Minimal read-only HTTP/1.0 GET over a unix socket. Returns (status, body).
 
     ONE overall deadline covers the whole exchange: connect, send and every
     recv each get only the time remaining, never a fresh timeout. A peer that
     stalls the connect or send, drip-feeds bytes or never closes cannot hold
-    the probe beyond the budget. Responses are capped at MAX_HTTP_BYTES."""
-    budget = HTTP_TIMEOUT if timeout is None else timeout
-    deadline = time.monotonic() + budget
+    the probe beyond the budget. Responses are capped at MAX_HTTP_BYTES.
+    `deadline` (time.monotonic() based) lets a caller share one budget across
+    several exchanges; it overrides `timeout`."""
+    if deadline is None:
+        budget = HTTP_TIMEOUT if timeout is None else timeout
+        deadline = time.monotonic() + budget
 
     def remaining() -> float:
         r = deadline - time.monotonic()
@@ -113,8 +116,11 @@ def _http_over_unix(path: str, req_path: str, timeout: float | None = None,
     return status, body
 
 
-def probe_socket(path: str, http_ping: bool = False) -> dict:
-    """Classify one socket from THIS process: reachable / denied / absent / error."""
+def probe_socket(path: str, http_ping: bool = False, _socket=None) -> dict:
+    """Classify one socket from THIS process: reachable / denied / absent / error.
+
+    ONE deadline (HTTP_TIMEOUT) covers the reachability connect() AND every
+    HTTP exchange after it; each step gets only the time remaining."""
     out: dict = {"path": path}
     try:
         st = os.stat(path)
@@ -138,8 +144,9 @@ def probe_socket(path: str, http_ping: bool = False) -> dict:
     # can talk to the daemon, whatever the HTTP exchange returns, so a non-200
     # or malformed reply never downgrades `reachable` (fail closed). The HTTP
     # exchange only adds daemon facts.
+    deadline = time.monotonic() + HTTP_TIMEOUT
     try:
-        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s = (_socket or socket.socket)(socket.AF_UNIX, socket.SOCK_STREAM)
         s.settimeout(HTTP_TIMEOUT)
         try:
             s.connect(path)
@@ -159,10 +166,12 @@ def probe_socket(path: str, http_ping: bool = False) -> dict:
     if http_ping:
         out["daemon_rootless"] = None   # unknown until /info says otherwise
         try:
-            status, _ = _http_over_unix(path, "/_ping")
+            status, _ = _http_over_unix(path, "/_ping", _socket=_socket,
+                                        deadline=deadline)
             out["ping_status"] = status
             if status == 200:
-                st2, info = _http_over_unix(path, "/info")
+                st2, info = _http_over_unix(path, "/info", _socket=_socket,
+                                            deadline=deadline)
                 out["info_status"] = st2
                 if st2 == 200:
                     d = json.loads(info)

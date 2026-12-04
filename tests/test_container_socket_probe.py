@@ -1012,5 +1012,51 @@ def test_non_object_info_json_never_crashes_and_stays_fail_closed(daemon, info):
         "docker": r, "containerd": {"state": "absent"}}}, ctx(), ctx())
     assert rep["exit_code"] == 1 and rep["daemon_rootful"] is None
 
+
+class _SlowConnectThenStall(_StallSocket):
+    """First socket: connect() succeeds after `first_delay` (most of the
+    budget). Later sockets connect at once, then recv stalls up to the timeout
+    it was given (as a real blocking socket would)."""
+    first_delay = 0.25
+    made = []
+
+    def __init__(self, *a):
+        super().__init__(*a)
+        self.first = not type(self).made
+        type(self).made.append(self)
+
+    def connect(self, path):
+        import time
+        if self.first:
+            time.sleep(self.first_delay)
+
+    def sendall(self, data):
+        pass
+
+    def recv(self, n):
+        self._stall()
+
+
+def test_reachability_and_http_share_one_deadline(sockdir, monkeypatch):
+    """r19: the reachability connect() and the /_ping + /info exchanges share
+    ONE budget. A connect that eats most of it leaves only the remainder for
+    HTTP, so the whole probe_socket call stays within a single budget."""
+    import time
+    budget = 0.3
+    monkeypatch.setattr(probe, "HTTP_TIMEOUT", budget)
+    cls = type("S", (_SlowConnectThenStall,), {"made": []})
+    path = sockdir / "d.sock"
+    path.touch()                                  # stat() must succeed
+    t0 = time.monotonic()
+    r = probe.probe_socket(str(path), http_ping=True, _socket=cls)
+    elapsed = time.monotonic() - t0
+    assert r["state"] == "reachable"
+    assert r["http_error"] == "TimeoutError"
+    assert r["daemon_rootless"] is None
+    assert elapsed < budget + 0.15, f"probe_socket took {elapsed:.2f}s on a {budget}s budget"
+    # Every HTTP socket was only ever given the time left after the slow connect.
+    later = [t for s in cls.made[1:] for t in s.timeouts]
+    assert later and all(0 < t <= budget - cls.first_delay + 0.02 for t in later), later
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))
