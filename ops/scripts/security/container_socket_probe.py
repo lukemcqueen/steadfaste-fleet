@@ -50,6 +50,7 @@ import socket
 import stat
 import subprocess
 import sys
+import time
 from typing import Callable
 
 DOCKER_SOCK = "/run/docker.sock"
@@ -65,6 +66,7 @@ Runner = Callable[[list, int], "tuple[int, str, str]"]
 # One bound for every socket operation: the connect() reachability check and
 # the HTTP exchange. Tests shrink it, so a silent peer can never stall the probe.
 HTTP_TIMEOUT = 3.0
+MAX_HTTP_BYTES = 1 << 20   # /info is a few KB; anything near 1 MiB is not a daemon
 
 
 def _http_over_unix(path: str, req_path: str, timeout: float | None = None) -> tuple[int, str]:
@@ -74,12 +76,24 @@ def _http_over_unix(path: str, req_path: str, timeout: float | None = None) -> t
     try:
         s.connect(path)
         s.sendall(f"GET {req_path} HTTP/1.0\r\nHost: docker\r\n\r\n".encode())
-        chunks = []
+        # ONE overall deadline and a size cap: a peer that drip-feeds bytes or
+        # never closes cannot hold the probe beyond `budget` seconds, because
+        # each recv() gets only the time remaining, not a fresh timeout.
+        budget = HTTP_TIMEOUT if timeout is None else timeout
+        deadline = time.monotonic() + budget
+        chunks, total = [], 0
         while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("HTTP exchange exceeded overall deadline")
+            s.settimeout(remaining)
             b = s.recv(65536)
             if not b:
                 break
             chunks.append(b)
+            total += len(b)
+            if total > MAX_HTTP_BYTES:
+                raise ValueError("HTTP response exceeded size cap")
     finally:
         s.close()
     raw = b"".join(chunks).decode("utf-8", "replace")

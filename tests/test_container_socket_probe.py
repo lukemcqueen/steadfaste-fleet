@@ -360,7 +360,10 @@ class MockDaemon:
                 line = data.split(b"\r\n", 1)[0].decode()
                 self.requests.append(line)
                 path = line.split(" ")[1] if " " in line else ""
-                c.sendall(self.responses.get(path, b"HTTP/1.0 404 Not Found\r\n\r\n"))
+                try:
+                    c.sendall(self.responses.get(path, b"HTTP/1.0 404 Not Found\r\n\r\n"))
+                except OSError:
+                    pass        # the probe gave up (deadline) and closed first
 
     def close(self):
         self.stop = True
@@ -857,6 +860,92 @@ def test_main_rejects_passed_live_test_on_incomplete_probe_report(tmp_path, monk
     monkeypatch.setattr(capture, "_run_live_test", lambda: ("cmd", "PASSED", "console"))
     assert capture.main([str(out)]) == 5
     assert out.read_text() == "PREVIOUS RECORD"
+
+
+class _HoldOpen:
+    """Peer that answers with headers/body data but NEVER closes the connection.
+    `drip` sends one byte every 0.1s forever (each byte would reset a per-recv
+    timeout); otherwise one chunk, then silence while keeping the socket open."""
+    def __init__(self, path, drip=False):
+        import threading
+        self.path, self.drip, self.stop = str(path), drip, False
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.bind(self.path)
+        self.sock.listen(8)
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self):
+        import time
+        while not self.stop:
+            try:
+                c, _ = self.sock.accept()
+            except OSError:
+                return
+            try:
+                c.settimeout(0.5)
+                try:
+                    if not c.recv(4096):
+                        continue    # bare connect() from the reachability check
+                except OSError:
+                    continue
+                c.sendall(b"HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\n\r\nO")
+                while not self.stop:
+                    if self.drip:
+                        c.sendall(b"K")
+                    time.sleep(0.1)
+            except OSError:
+                pass
+            finally:
+                c.close()
+
+    def close(self):
+        self.stop = True
+        self.sock.close()
+
+
+@pytest.mark.parametrize("drip", [False, True], ids=["data-then-silent-open", "drip-feed"])
+def test_peer_that_never_closes_is_bounded_and_reachable(sockdir, monkeypatch, drip):
+    import time
+    monkeypatch.setattr(probe, "HTTP_TIMEOUT", 0.4)
+    peer = _HoldOpen(sockdir / "d.sock", drip=drip)
+    try:
+        t0 = time.monotonic()
+        r = probe.probe_socket(peer.path, http_ping=True)
+        elapsed = time.monotonic() - t0
+    finally:
+        peer.close()
+    assert elapsed < 2.0, f"probe held {elapsed:.2f}s by a peer that never closes"
+    assert r["state"] == "reachable"
+    assert r["http_error"] in ("TimeoutError", "timeout")
+    assert r["daemon_rootless"] is None
+
+
+def test_oversized_response_is_capped(sockdir, monkeypatch):
+    monkeypatch.setattr(probe, "MAX_HTTP_BYTES", 1000)
+    s = _listen(sockdir / "d.sock")
+    import threading
+
+    def serve():
+        for _ in range(4):
+            try:
+                c, _ = s.accept()
+            except OSError:
+                return
+            try:
+                c.settimeout(0.5)
+                if not c.recv(4096):      # bare connect() from the reachability check
+                    continue
+                c.sendall(b"HTTP/1.0 200 OK\r\n\r\n" + b"x" * 5000)
+            except OSError:
+                pass
+            finally:
+                c.close()
+    threading.Thread(target=serve, daemon=True).start()
+    try:
+        r = probe.probe_socket(str(sockdir / "d.sock"), http_ping=True)
+    finally:
+        s.close()
+    assert r["state"] == "reachable" and r["http_error"] == "ValueError"
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))
