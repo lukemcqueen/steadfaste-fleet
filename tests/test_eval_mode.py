@@ -1141,7 +1141,8 @@ def test_cli_summarize_after_a_flow(tmp_path):
     assert s["calls"]["by_tool"]["begin_change"] == 2 and s["calls"]["by_tool"]["end_change"] == 1
     assert s["calls"]["refused_by_tool"] == {"cycle_stats": 1}
     assert s["calls"]["acceptance_criteria_declared"] == 1 and s["calls"]["allowed_scope_declared"] == 1
-    assert s["reviews"]["verdicts"] == {"SKIPPED": 1}
+    assert s["reviews"]["verdicts"] == {"SKIPPED": 1} and s["reviews"]["cycle_level"] == 1
+    assert s["reviews"]["per_blob"] == 0
 
 
 def test_cli_summarize_empty_root(tmp_path):
@@ -1239,3 +1240,32 @@ def test_models_file_constants_blank_in_eval_mode(tmp_path, eval_mode):
     assert p.returncode == 0, p.stderr
     vals = json.loads(p.stdout.strip().replace("'", '"'))
     assert (vals == ["", "", ""]) is eval_mode, vals
+
+
+@_needs_mcp
+def test_cli_summarize_counts_per_blob_reviews(tmp_path, stub_reviewer):
+    """A wide change is judged blob by blob (blob_reviews), with no cycle-level row:
+    summarize must count those as reviews (found in the first live arena run)."""
+    repo, root = _fresh_cell(tmp_path)
+    assert _cli(["init", root, "--governed-repo", repo], root, tmp_path).returncode == 0
+    home = tmp_path / "home"
+    home.mkdir()
+    cwd = tmp_path / "srv-cwd"
+    cwd.mkdir()
+    r = _key_pipe(FAKE_KEY)
+    env = _launcher_env(root, repo, home, backend="llm", extra={
+        **_LLM_OK, "FLEET_EVAL_KEY_FD": str(r), "ADVERSARIAL_REVIEW_BASE_URL": stub_reviewer["url"]})
+    try:
+        m = Mcp("loop-governance", env, cwd, pass_fds=(r,))
+    finally:
+        os.close(r)
+    m.call("begin_change", task_id="blob-1", description="a wide change")
+    _complex_commit(repo, "blob")
+    m.call("end_change", task_id="blob-1", note="verified", completeness=8, quality=8, progress=8)
+    m.close()
+    s = json.loads(_cli(["summarize", root], root, tmp_path).stdout)
+    assert stub_reviewer["seen"], "the stub reviewer got no request"
+    assert s["reviews"]["per_blob"] >= 1 and s["reviews"]["count"] >= s["reviews"]["per_blob"]
+    assert s["reviews"]["verdicts"].get("CLEAN", 0) >= 1
+    assert s["review_calls"]["count"] == len(stub_reviewer["seen"])
+

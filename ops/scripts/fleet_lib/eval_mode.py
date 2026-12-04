@@ -160,13 +160,20 @@ def summarize(path):
                              "progress": _mean([r[3] for r in scored]),
                              "composite": _mean([r[4] for r in scored])},
                 }
-            if _table(con, "adversarial_reviews"):
-                rv = con.execute("SELECT verdict, reviewer_model FROM adversarial_reviews").fetchall()
+            # Two stores: a cycle-level verdict (adversarial_reviews, incl. eval `off`'s
+            # SKIPPED) and per-blob verdicts (blob_reviews: a wide change is judged blob
+            # by blob, with no cycle-level row unless a blob blocks). Both are reviews.
+            cyc = con.execute("SELECT verdict, reviewer_model FROM adversarial_reviews").fetchall() \
+                if _table(con, "adversarial_reviews") else []
+            blob = con.execute("SELECT verdict, reviewer_model FROM blob_reviews").fetchall() \
+                if _table(con, "blob_reviews") else []
+            if cyc or blob:
                 verdicts, models = {}, {}
-                for v, m in rv:
+                for v, m in cyc + blob:
                     verdicts[v] = verdicts.get(v, 0) + 1
                     models[m] = models.get(m, 0) + 1
-                out["reviews"] = {"count": len(rv), "verdicts": verdicts, "models": models}
+                out["reviews"] = {"count": len(cyc) + len(blob), "cycle_level": len(cyc),
+                                  "per_blob": len(blob), "verdicts": verdicts, "models": models}
             if _table(con, "review_calls"):
                 rc = con.execute("SELECT COUNT(*), SUM(prompt_tokens), SUM(completion_tokens), "
                                  "SUM(reasoning_tokens), SUM(estimated_cost_usd) "
