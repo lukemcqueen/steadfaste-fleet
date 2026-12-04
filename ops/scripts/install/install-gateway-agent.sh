@@ -21,8 +21,36 @@
 # no state_namespace (two bots see the same chat id — shared per-chat state makes
 # /new on one bot rotate another agent's session); its token_ref is unset; or that
 # token is the SAME bot as the Hermes gateway or any other gateway-*.yaml (two
-# pollers on one bot 409 and the live channel loses).
+# pollers on one bot 409 and the live channel loses); or a telegram-agents kit home
+# uses that token too, or a kit home cannot be checked (the tga-token-check block).
+#
+#   --user-home <dir>   TEST ONLY: the kit-token check looks for kit homes under <dir>
+#                       instead of the uid's home (works with install, --check and
+#                       --restart-loaded; prints a TEST MODE line on stderr).
 set -euo pipefail
+
+# Options anywhere on the line: --user-home <dir> is taken out, the rest stay positional.
+tga_user_home_arg=""
+_positional=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --user-home)
+      if [[ $# -lt 2 || -z "$2" ]]; then
+        echo "usage: install-gateway-agent.sh ... --user-home <dir>" >&2
+        exit 1
+      fi
+      tga_user_home_arg="$2"
+      shift 2 ;;
+    *) _positional+=("$1"); shift ;;
+  esac
+done
+set -- ${_positional[@]+"${_positional[@]}"}
+if [[ -n "$tga_user_home_arg" ]]; then
+  echo "TEST MODE: kit-token check uses $tga_user_home_arg" >&2
+fi
+
+DEPLOY="${FLEET_DEPLOY_HOME:-$HOME/.steadfaste-fleet}"
+ENV_FILE="${FLEET_ENV_FILE:-$HOME/steadfaste-fleet/.env}"
 
 # Bootstrap a job and PROVE it is loaded: `launchctl` can exit 0 while printing an
 # error, and a bootstrap issued right after a bootout can race the teardown — so the
@@ -41,6 +69,146 @@ load_verified() {
   [[ -n "$out" ]] && echo "$out" >&2
   return 1
 }
+
+# Print the fleet job <agent>'s bot token on stdout (no newline): bots[0].token_ref of
+# $DEPLOY/gateway-<agent>.yaml, looked up in $ENV_FILE with TELEGRAM* process vars on
+# top — the same rule the config validation below uses. Silent; rc 0 = token printed,
+# 124 = not read within its own fixed 10 s alarm (a FIFO, a hung mount), anything else
+# = no token (python3 absent, config unreadable, token_ref unset).
+# Usage: read_job_token <agent>
+read_job_token() {
+  python3 - "$DEPLOY/gateway-$1.yaml" "$ENV_FILE" <<'PY'
+import json, os, signal, sys
+signal.signal(signal.SIGALRM, lambda *_: os._exit(124))
+signal.setitimer(signal.ITIMER_REAL, 10)
+config, env_file = sys.argv[1:3]
+
+def env_values(path):
+    vals = {}
+    try:
+        for line in open(path, encoding="utf-8"):
+            line = line.strip()
+            if line.startswith("export "):
+                line = line[7:]
+            if "=" in line and not line.startswith("#"):
+                k, v = line.split("=", 1)
+                vals[k.strip()] = v.strip().strip('"').strip("'")
+    except FileNotFoundError:
+        pass
+    return vals
+
+try:
+    env = {**env_values(env_file), **{k: v for k, v in os.environ.items() if k.startswith("TELEGRAM")}}
+    cfg = json.load(open(config, encoding="utf-8"))
+    ref = ((cfg.get("bots") or [{}])[0]).get("token_ref", "")
+    token = env.get(ref, "")
+except Exception:
+    sys.exit(1)
+if not token:
+    sys.exit(1)
+signal.setitimer(signal.ITIMER_REAL, 0)
+sys.stdout.write(token)
+PY
+}
+
+# BEGIN tga-token-check
+# Refuse a fleet bot token that a telegram-agents kit home also uses. The kit-side
+# lookup is ALL in tga_homes.py (token on stdin; prints MATCH <home> / CANNOT <path>
+# <reason>; rc 10 match, 11 cannot check, 0 clean). Which tga_homes.py is decided by
+# this script's own location ONLY: the repo layout (.../ops/scripts/install inside a
+# git checkout) uses ops/telegram-agents/tga_homes.py, any other location uses the
+# tga_homes.py deployed beside this script. No fallback between the two.
+tga_sd="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+case "$tga_sd" in
+  */ops/scripts/install)
+    if [[ -e "$tga_sd/../../../.git" ]]; then
+      tga_helper="$tga_sd/../../telegram-agents/tga_homes.py"
+    else
+      tga_helper="$tga_sd/tga_homes.py"
+    fi ;;
+  *) tga_helper="$tga_sd/tga_homes.py" ;;
+esac
+
+# Run the helper for one token and print what it found, in its order:
+#   mode install -> "refused: ..." lines (the caller prints "nothing installed")
+#   mode restart -> "warning: ..." lines
+# Returns 0 when the token is clean, 1 otherwise. Any helper outcome that is not
+# exactly the contract (rc not 0/10/11, rc 0 with output, rc 10/11 without lines,
+# rc 10 without a MATCH, rc 11 with one, a line of neither form) is "helper failed",
+# and then the helper's stdout is discarded.
+# Usage: tga_check_token <label> <token> <install|restart>
+tga_check_token() {
+  local label="$1" token="$2" mode="$3" out hrc errf body line path reason r
+  local ok=1 n_match=0 n_lines=0 rendered=""
+  errf="$(mktemp "${TMPDIR:-/tmp}/tga-check.XXXXXX")"
+  out="$(
+    set +e +o pipefail
+    if [[ -n "$tga_user_home_arg" ]]; then
+      printf '%s\n' "$token" | python3 -I "$tga_helper" check-token --user-home "$tga_user_home_arg" 2>"$errf"
+    else
+      printf '%s\n' "$token" | python3 -I "$tga_helper" check-token 2>"$errf"
+    fi
+    echo "tga-rc:${PIPESTATUS[1]}"
+  )"
+  # The helper's own TEST MODE line repeats ours; the rest of its stderr passes on.
+  grep -v -x -F "TEST MODE: kit-token check uses $tga_user_home_arg" "$errf" >&2 || true
+  rm -f "$errf"
+  hrc="${out##*tga-rc:}"
+  body="${out%tga-rc:*}"
+  case "$hrc" in 0|10|11) ;; *) ok=0 ;; esac
+  if [[ $ok -eq 1 ]]; then
+    while IFS= read -r line; do
+      [[ -z "$line" ]] && continue
+      n_lines=$((n_lines + 1))
+      case "$line" in
+        "MATCH "?*)
+          n_match=$((n_match + 1))
+          if [[ "$mode" == install ]]; then
+            rendered="${rendered}refused: $label uses a token also used by kit home ${line#MATCH }"$'\n'
+          else
+            rendered="${rendered}warning: $label uses a token also used by kit home ${line#MATCH }; it will crash-loop until one of them changes token"$'\n'
+          fi ;;
+        "CANNOT "?*)
+          reason=""
+          for r in "unreadable" "not searchable" "home lookup failed" "not a regular file" "timed out"; do
+            case "$line" in "CANNOT "?*" $r") reason="$r"; break ;; esac
+          done
+          if [[ -z "$reason" && "$line" =~ \ (line\ [0-9]+:\ not\ an\ absolute\ or\ ./\ path)$ ]]; then
+            reason="${BASH_REMATCH[1]}"
+          fi
+          if [[ -z "$reason" ]]; then ok=0; break; fi
+          path="${line#CANNOT }"
+          path="${path% "$reason"}"
+          if [[ -z "$path" ]]; then ok=0; break; fi
+          if [[ "$mode" == install ]]; then
+            rendered="${rendered}refused: cannot verify against $path ($reason)"$'\n'
+          else
+            rendered="${rendered}warning: cannot verify against $path ($reason); token overlap not checked"$'\n'
+          fi ;;
+        *) ok=0; break ;;
+      esac
+    done <<< "$body"
+  fi
+  if [[ $ok -eq 1 ]]; then
+    case "$hrc" in
+      0)  [[ $n_lines -eq 0 ]] || ok=0 ;;
+      10) [[ $n_match -gt 0 ]] || ok=0 ;;
+      11) [[ $n_lines -gt 0 && $n_match -eq 0 ]] || ok=0 ;;
+    esac
+  fi
+  if [[ $ok -eq 0 ]]; then
+    if [[ "$mode" == install ]]; then
+      echo "refused: cannot verify kit-token overlap (helper failed: rc $hrc)"
+    else
+      echo "warning: cannot verify kit-token overlap (helper failed: rc $hrc); token overlap not checked"
+    fi
+    return 1
+  fi
+  [[ "$hrc" == 0 ]] && return 0
+  printf '%s' "$rendered"
+  return 1
+}
+# END tga-token-check
 
 # --restart-loaded: called by fleet-update.sh after a deploy, because every
 # per-agent gateway runs the deployed daemon code. Restarts ONLY the jobs launchd
@@ -64,6 +232,19 @@ if [[ "${1:-}" == "--restart-loaded" ]]; then
       rc=1
     fi
   done
+  # Kit-token overlap, AFTER every restart so no check can delay one: warnings only,
+  # and the exit code stays the restart loop's.
+  for plist in "$HOME"/Library/LaunchAgents/com.hermes.fleet-gateway-*.plist; do
+    [[ -f "$plist" ]] || continue
+    label="$(basename "$plist" .plist)"
+    launchctl list "$label" >/dev/null 2>&1 || continue
+    job_token=""
+    if ! job_token="$(read_job_token "${label#com.hermes.fleet-gateway-}")" || [[ -z "$job_token" ]]; then
+      echo "warning: cannot read $label's token; token overlap not checked"
+      continue
+    fi
+    tga_check_token "$label" "$job_token" restart || true
+  done
   exit "$rc"
 fi
 
@@ -74,8 +255,6 @@ if [[ ! "$agent" =~ ^[a-z0-9][a-z0-9_-]{0,31}$ ]]; then
   exit 1
 fi
 
-DEPLOY="${FLEET_DEPLOY_HOME:-$HOME/.steadfaste-fleet}"
-ENV_FILE="${FLEET_ENV_FILE:-$HOME/steadfaste-fleet/.env}"
 CONFIG="$DEPLOY/gateway-$agent.yaml"
 LABEL="com.hermes.fleet-gateway-$agent"
 TEMPLATE="${GATEWAY_PLIST_TEMPLATE:-$DEPLOY/templates/com.hermes.fleet-gateway.plist}"
@@ -83,6 +262,23 @@ PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 
 [[ -f "$CONFIG" ]] || { echo "✗ no config at $CONFIG (start from gateway-$agent.example.yaml)" >&2; exit 1; }
 [[ -f "$TEMPLATE" ]] || { echo "✗ no plist template at $TEMPLATE (run fleet-update.sh)" >&2; exit 1; }
+
+# Read the token first, under its own 10 s bound (a FIFO or hung-mount env file must
+# not hang the install). A token that cannot be read otherwise is reported by the
+# validation below, with its reason.
+JOB_TOKEN=""
+token_rc=0
+JOB_TOKEN="$(read_job_token "$agent")" || token_rc=$?
+if [[ $token_rc -eq 124 ]]; then
+  echo "✗ $ENV_FILE: could not read the token within 10 s" >&2
+  exit 1
+fi
+if [[ $token_rc -eq 0 && -n "$JOB_TOKEN" ]]; then
+  if ! tga_check_token "$LABEL" "$JOB_TOKEN" install; then
+    echo "nothing installed"
+    exit 1
+  fi
+fi
 
 # Validate the config against the env — fingerprints only, a token is never printed.
 HERMES_ENV="${HERMES_ENV_FILE:-$HOME/.hermes/.env}"
@@ -156,6 +352,12 @@ against = ("Hermes and every other gateway" if hermes_tokens
 print(f"✓ {os.path.basename(config)}: token_ref {ref} (sha {fp(token)}), "
       f"state_namespace {ns}, distinct from {against}")
 PY
+
+# The validation passed, so the token is set; a read that failed anyway was not checked.
+if [[ $token_rc -ne 0 || -z "$JOB_TOKEN" ]]; then
+  echo "✗ could not read the token for $LABEL — kit-token overlap not checked; nothing installed" >&2
+  exit 1
+fi
 
 if [[ "$mode" == "--check" ]]; then
   exit 0

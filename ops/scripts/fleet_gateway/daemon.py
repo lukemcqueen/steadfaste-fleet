@@ -124,6 +124,201 @@ _TG_COMMAND_NAME = re.compile(r"^[a-z0-9_]{1,32}$")
 # A gateway config's `state_namespace` becomes part of state filenames.
 _STATE_NAMESPACE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 
+# ── slice 1a (telegram-agents): lock backend, conflicts, kit config ────────────
+# `lock:` — which mechanism makes this process the ONLY getUpdates consumer of its bot.
+# Absent = postgres (the fleet's advisory lock, today's behaviour).
+LOCK_BACKENDS = ("file", "postgres")
+# `on_conflict:` — what a PERSISTENT 409 does. Absent = exit (exit 4 after 3, today).
+ON_CONFLICT_MODES = ("exit", "standby")
+# The file lock's standby retry. Fixed (not configurable, not a test flag): a second
+# local poller retries a non-blocking flock this often until the holder exits.
+FILE_LOCK_RETRY_S = 5.0
+# After the conflict threshold, `on_conflict: standby` probes Telegram this often.
+CONFLICT_PROBE_S = 300.0
+# The postgres lock's outage standby: retry cadence and the re-log interval. Both are
+# fixed in production and injectable only in-process (run_locked's arguments).
+PG_OUTAGE_RETRY_S = 5.0
+PG_OUTAGE_RELOG_S = 600.0
+PG_OUTAGE_LINE = "⏸️  lock database unreachable — standby until it returns"
+# SQLSTATEs that mean "the server is going away / not accepting connections yet".
+PG_UNREACHABLE_SQLSTATES = frozenset({"57P01", "57P02", "57P03"})
+FILE_LOCK_HELD_LINE = ("⏸️  another telegram-agents process holds this bot — standby, "
+                       f"retrying every {FILE_LOCK_RETRY_S:.0f}s")
+CONFLICT_STANDBY_LINE = ("⏸️  another program is polling this bot — standing by, "
+                         "probing every {probe:.0f}s (on_conflict: standby)")
+# The per-user lock directory, below the uid's passwd home (never $HOME/$XDG_*).
+_LOCK_DIR_PARTS = (".local", "state", "telegram-agents", "locks")
+
+# `kit: true` (telegram-agents) contract.
+_KIT_NAMESPACE = re.compile(r"^(claude|codex|opencode|pi|hermes)-[0-9a-f]{12}$")
+_KIT_ENV_KEY = re.compile(r"^TGA_(CLAUDE|CODEX|OPENCODE|PI|HERMES)_[0-9A-F]{12}_[A-Z0-9_]+$")
+# The private module name the kit's tga_homes.py is loaded under (by file path).
+_TGA_HOMES_MODULE = "_fleet_gateway_tga_homes"
+
+
+def resolve_user_home(injected=None) -> str:
+    """The uid's home from the passwd database — never $HOME, never $XDG_STATE_HOME.
+
+    `injected` (the in-process `user_home` argument / `--test-user-home`) wins.
+    """
+    if injected:
+        return str(injected)
+    import pwd
+    uid = os.getuid()
+    try:
+        return pwd.getpwuid(uid).pw_dir
+    except Exception:  # noqa: BLE001 — KeyError (no passwd entry) and friends
+        raise SystemExit(f"cannot resolve the home directory of uid {uid}")
+
+
+def _lock_dir_refusal(path: str) -> SystemExit:
+    return SystemExit(f"lock dir {path} is not a directory owned by this user")
+
+
+def _checked_dir_fd(name: str, parent_fd: int, path: str) -> int:
+    """Open `name` (relative to `parent_fd`) as a directory WITHOUT following a symlink,
+    prove by DESCRIPTOR that it is a directory this uid owns, and correct its mode to
+    0700 through the descriptor (never a chmod by path)."""
+    import stat as _stat
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+    except OSError:
+        raise _lock_dir_refusal(path)
+    try:
+        st = os.fstat(fd)
+        if not _stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+            raise _lock_dir_refusal(path)
+        os.fchmod(fd, 0o700)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def open_lock_dir(user_home: str) -> tuple:
+    """`<user_home>/.local/state/telegram-agents/locks` → (descriptor, path).
+
+    Missing components are created ONE AT A TIME with mode 0700 relative to their
+    parent's descriptor, then checked and corrected by descriptor. Pre-existing
+    PARENTS are trusted as the user's own (followed, left as they are); the LEAF
+    `locks` dir is always checked: opened O_NOFOLLOW, owner and type proven with
+    fstat, mode corrected with fchmod.
+    """
+    path = str(user_home)
+    try:
+        parent_fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        raise _lock_dir_refusal(path)
+    try:
+        last = len(_LOCK_DIR_PARTS) - 1
+        for i, name in enumerate(_LOCK_DIR_PARTS):
+            path = os.path.join(path, name)
+            created = False
+            try:
+                os.mkdir(name, 0o700, dir_fd=parent_fd)
+                created = True
+            except FileExistsError:
+                pass
+            except OSError:
+                raise _lock_dir_refusal(path)
+            if created or i == last:
+                fd = _checked_dir_fd(name, parent_fd, path)
+            else:
+                try:   # a pre-existing parent: trusted, followed
+                    fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY, dir_fd=parent_fd)
+                except OSError:
+                    raise _lock_dir_refusal(path)
+            os.close(parent_fd)
+            parent_fd = fd
+        return parent_fd, path
+    except BaseException:
+        try:
+            os.close(parent_fd)
+        except OSError:
+            pass
+        raise
+
+
+def file_lock_name(token: str) -> str:
+    import hashlib
+    return f"bot-{hashlib.sha256(token.encode()).hexdigest()[:16]}.lock"
+
+
+def acquire_file_lock(token: str, user_home: str):
+    """Try the per-bot file lock once (non-blocking). → the held descriptor, or None
+    when another process holds it. The descriptor must stay open for the process
+    lifetime; the kernel releases the lock on exit or crash."""
+    import fcntl
+    import stat as _stat
+    dir_fd, dir_path = open_lock_dir(user_home)
+    name = file_lock_name(token)
+    path = os.path.join(dir_path, name)
+    try:
+        try:
+            fd = os.open(name, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600,
+                         dir_fd=dir_fd)
+        except OSError:
+            raise SystemExit(f"lock file {path} is not a regular file owned by this user")
+    finally:
+        os.close(dir_fd)
+    try:
+        st = os.fstat(fd)
+        if not _stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+            raise SystemExit(f"lock file {path} is not a regular file owned by this user")
+        os.fchmod(fd, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(fd)
+            return None
+    except BaseException:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise
+    return fd
+
+
+def lock_unreachable(exc: BaseException, connected_once: bool) -> bool:
+    """True when `exc`, raised by the postgres LOCK's own operations, means the lock
+    database is unreachable (stand by) rather than broken (propagate, as today).
+
+    Only a psycopg OperationalError qualifies: SQLSTATE 57P01/57P02/57P03, or no
+    SQLSTATE at all (refused/reset/lost) — the latter only once this process has
+    connected successfully at least once, so a first-connect config error still crashes.
+    """
+    try:
+        import psycopg
+    except ImportError:
+        return False
+    if not isinstance(exc, psycopg.OperationalError):
+        return False
+    state = getattr(exc, "sqlstate", None)
+    if state in PG_UNREACHABLE_SQLSTATES:
+        return True
+    return state is None and connected_once
+
+
+def validate_test_api_base(url: str) -> str:
+    """`--test-api-base` accepts only an http(s) URL whose host is a LOOPBACK IP
+    literal (127.0.0.0/8 or ::1). No name is accepted, not even `localhost`."""
+    import ipaddress
+    import urllib.parse as _up
+    parsed = _up.urlsplit(url)
+    host = parsed.hostname or ""
+    ok = parsed.scheme in ("http", "https")
+    try:
+        ip = ipaddress.ip_address(host)
+        ok = ok and (ip in ipaddress.ip_network("127.0.0.0/8")
+                     or ip == ipaddress.ip_address("::1"))
+    except ValueError:
+        ok = False
+    if not ok:
+        raise SystemExit(f"--test-api-base {url}: only a loopback IP literal "
+                         "(127.0.0.0/8 or ::1) is accepted")
+    return url.rstrip("/")
+
 
 def build_menu(extra=None) -> list:
     """GATEWAY_MENU + the config's `menu:` → [(name, description)], Telegram-valid only.
@@ -365,6 +560,13 @@ class Gateway:
         self.consecutive_failures = 0
         self.consecutive_conflicts = 0
         self.max_conflicts = int(os.environ.get("GATEWAY_MAX_POLL_CONFLICTS", "3") or 3)
+        # ── slice 1a: set by build_gateway from the config (defaults = today) ──
+        self.lock = "postgres"            # `lock:` file | postgres
+        self.on_conflict = "exit"         # `on_conflict:` exit | standby
+        self.conflict_episode = False     # standby: logged once per episode
+        self.test_probe_s = None          # --test-intervals: every poll wait
+        self.user_home = None             # --test-user-home / in-process injection
+        self.lock_token = None            # the bot token the file lock is keyed on
 
     # ── routing ────────────────────────────────────────────────
     def route(self, chat_id) -> str:
@@ -394,6 +596,7 @@ class Gateway:
 
         self.consecutive_failures = 0
         self.consecutive_conflicts = 0
+        self.conflict_episode = False     # a successful getUpdates ends the episode
         for upd in updates:
             uid = upd.get("update_id")
             if uid is None:
@@ -1206,6 +1409,14 @@ class Gateway:
         an error loop that spins a CPU and floods the log — and treated a
         transient conflict as fatal. Backoff bounds both, capped at a minute.
         """
+        # --test-intervals PROBE_S: EVERY poll wait — healthy cadence, pre-threshold
+        # conflict backoff and the post-threshold probe — is PROBE_S, so a subprocess
+        # test's run time is bounded (≈ cycles × PROBE_S). Test-only, flag-only.
+        if self.test_probe_s is not None:
+            return float(self.test_probe_s)
+        if (self.on_conflict == "standby"
+                and self.consecutive_conflicts >= self.max_conflicts):
+            return CONFLICT_PROBE_S
         bad = max(self.consecutive_failures, self.consecutive_conflicts)
         if bad <= 0:
             return DEFAULT_POLL_SECONDS
@@ -1219,6 +1430,16 @@ class Gateway:
         so give it a few cycles to clear, then refuse to continue.
         """
         self.consecutive_conflicts += 1
+        if (self.consecutive_conflicts >= self.max_conflicts
+                and self.on_conflict == "standby"):
+            # `on_conflict: standby` (the kit): never exit. One line per EPISODE — it
+            # starts here, at the threshold, and ends at the next successful
+            # getUpdates (poll_once resets it); continued 409s log nothing more.
+            if not self.conflict_episode:
+                self.conflict_episode = True
+                print(CONFLICT_STANDBY_LINE.format(probe=self._poll_delay()),
+                      file=sys.stderr, flush=True)
+            return
         if self.consecutive_conflicts >= self.max_conflicts:
             print(f"⛔ {self.consecutive_conflicts} consecutive poll conflicts — "
                   "another poller owns this bot", file=sys.stderr)
@@ -1245,39 +1466,165 @@ class Gateway:
             self.run_once()
             time.sleep(self._poll_delay())
 
-    def run_locked(self) -> None:
-        """run() with per-bot advisory locks (no double-poll on cutover)."""
+    def run_locked(self, user_home=None, retry_s: float = PG_OUTAGE_RETRY_S,
+                   relog_s: float = PG_OUTAGE_RELOG_S) -> None:
+        """run() holding the per-bot lock (no double-poll on cutover).
+
+        `lock: file` — a per-user fcntl.flock held for the process lifetime; never
+        imports bot_locks or psycopg. `lock: postgres` (default) — the fleet's
+        advisory lock, taken per cycle, with an outage standby. `user_home`,
+        `retry_s` and `relog_s` are in-process injection points (tests); production
+        uses the passwd home, 5 s and 600 s.
+        """
+        # The typing keeper is REQUIRED here, not a nicety: a synchronous backend
+        # blocks this loop for the whole turn, so nothing else can refresh the
+        # indicator. Without it a long CLI-agent turn shows no typing prompt at all.
+        if self.lock == "file":
+            self._acquire_file_lock(user_home)
+            keeper = _TypingKeeper(self, self.TYPING_REFRESH_S)
+            keeper.start()
+            try:
+                while True:
+                    self.run_once()
+                    time.sleep(self._poll_delay())
+            finally:
+                keeper.stop()
         import bot_locks
         key = bot_locks.bot_key(
             getattr(self.transport, "token_ref",
                     getattr(self.transport, "token", "bot")),
             getattr(self.transport, "channel", "telegram"))
-        # The typing keeper is REQUIRED here, not a nicety: a synchronous backend
-        # blocks this loop for the whole turn, so nothing else can refresh the
-        # indicator. Without it a long CLI-agent turn shows no typing prompt at all.
         keeper = _TypingKeeper(self, self.TYPING_REFRESH_S)
         keeper.start()
-        while True:
-            with bot_locks.BotLock(bot_locks._connect, key) as acquired:
-                if not acquired:
+        state = {"connected_once": False, "outage_start": None, "relogs": 0}
+        try:
+            while True:
+                result = self._pg_locked_cycle(bot_locks, key, state)
+                if result == "outage":
+                    now = time.monotonic()
+                    if state["outage_start"] is None:
+                        state["outage_start"], state["relogs"] = now, 0
+                        print(PG_OUTAGE_LINE, file=sys.stderr, flush=True)
+                    else:
+                        # Anchored to the OUTAGE START (monotonic), not to the
+                        # previous line, so cycle drift cannot shift it.
+                        k = int((now - state["outage_start"]) // relog_s)
+                        if k > state["relogs"]:
+                            state["relogs"] = k
+                            print(PG_OUTAGE_LINE, file=sys.stderr, flush=True)
+                    time.sleep(retry_s)
+                    continue
+                state["outage_start"] = None       # re-arms the once-per-outage log
+                if result == "held":
                     print("⏸️  lock held by another gateway — standby",
                           file=sys.stderr)
-                else:
-                    self.poll_once()
-            self._refresh_typing()
-            self.drain_outbound()
-            time.sleep(self._poll_delay())
+                self._refresh_typing()
+                self.drain_outbound()
+                time.sleep(self._poll_delay())
+        finally:
+            keeper.stop()
+
+    def _acquire_file_lock(self, user_home=None) -> int:
+        """Block (non-blocking flock retried every 5 s) until this process holds the
+        bot's file lock. Logs ONCE per standby episode."""
+        held = getattr(self, "_file_lock_fd", None)
+        if held is not None:
+            return held
+        home = resolve_user_home(user_home or self.user_home)
+        token = self.lock_token or getattr(self.transport, "token", "")
+        if not token:
+            raise SystemExit("lock: file needs the bot token to key the lock")
+        announced = False
+        while True:
+            fd = acquire_file_lock(token, home)
+            if fd is not None:
+                self._file_lock_fd = fd           # held for the process lifetime
+                if announced:
+                    print("▶️  bot lock acquired — polling", file=sys.stderr, flush=True)
+                return fd
+            if not announced:
+                announced = True
+                print(FILE_LOCK_HELD_LINE, file=sys.stderr, flush=True)
+            time.sleep(FILE_LOCK_RETRY_S)
+
+    def _pg_locked_cycle(self, bl, key, state) -> str:
+        """One postgres-locked cycle → "polled" | "held" | "outage".
+
+        The lock's OWN operations (connect, try-lock, unlock, close) are done
+        explicitly here — the BotLock steps — so an outage in them can be told apart
+        from everything else. Only lock_unreachable() errors stand by; any other
+        error propagates exactly as BotLock did (and unlock/close errors that BotLock
+        swallowed are still swallowed). The cycle body (poll_once) is never
+        classified: its errors propagate, with an unlock/close error only chained.
+        """
+        try:
+            conn = bl._connect()
+        except Exception as e:  # noqa: BLE001 — classified, else re-raised
+            if lock_unreachable(e, state["connected_once"]):
+                return "outage"
+            raise
+        state["connected_once"] = True
+        try:
+            acquired = bl._try_lock(conn, key)
+        except Exception as e:  # noqa: BLE001
+            # __exit__ would never run: close the lock connection HERE, so a long
+            # outage leaks no connections.
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+            if lock_unreachable(e, True):
+                return "outage"
+            raise
+        try:
+            if acquired:
+                self.poll_once()
+        except BaseException:
+            # The body is raising: release best-effort (as BotLock's finally did) and
+            # let the BODY's error propagate; a lock error here is never classified.
+            if acquired:
+                try:
+                    bl._unlock(conn, key)
+                except Exception:  # noqa: BLE001
+                    pass
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+            raise
+        outage = False
+        if acquired:
+            try:
+                bl._unlock(conn, key)
+            except Exception as e:  # noqa: BLE001
+                outage = lock_unreachable(e, True)   # else swallowed, as BotLock did
+        try:
+            conn.close()
+        except Exception as e:  # noqa: BLE001
+            outage = outage or lock_unreachable(e, True)
+        if outage:
+            return "outage"
+        return "polled" if acquired else "held"
 
 
 # ── config → wiring (env + gateway.yaml) ───────────────────────────────────
 
-def _build_backends(cfg: dict) -> dict:
-    """Build BackendAdapters from config through the agent registry (agents.py)."""
-    bus_url = cfg.get("bus_url") or os.environ.get("FLEET_BUS_URL", "")
-    bus_token = os.environ.get("FLEET_BUS_TOKEN", "")
-    bus_auth = (cfg.get("bus_auth") or os.environ.get("FLEET_BUS_AUTH", "")
-                or os.environ.get("FLEET_BASIC_AUTH", ""))
-    secret = cfg.get("secret") or os.environ.get("GATEWAY_SECRET", "")
+def _build_backends(cfg: dict, getenv=None, kit_secret=None) -> dict:
+    """Build BackendAdapters from config through the agent registry (agents.py).
+
+    `getenv` resolves env-style settings (default: the process env; build_gateway
+    passes one that also consults a fleet `env_file`). `kit_secret`, when given, is
+    the ONLY source of the HMAC secret (a kit config's secret_ref, from its env_file).
+    """
+    getenv = getenv or (lambda k, d="": os.environ.get(k, d))
+    bus_url = cfg.get("bus_url") or getenv("FLEET_BUS_URL", "")
+    bus_token = getenv("FLEET_BUS_TOKEN", "")
+    bus_auth = (cfg.get("bus_auth") or getenv("FLEET_BUS_AUTH", "")
+                or getenv("FLEET_BASIC_AUTH", ""))
+    if kit_secret is not None:
+        secret = kit_secret
+    else:
+        secret = cfg.get("secret") or getenv("GATEWAY_SECRET", "")
     names = cfg.get("backends", [DEFAULT_BACKEND_AGENT])
     if names and not secret:
         raise SystemExit(
@@ -1323,31 +1670,225 @@ def _parse_allowed_users(raw: str) -> set:
     return {tok.strip() for tok in raw.replace(",", " ").split() if tok.strip()}
 
 
-def build_gateway(config_path: Path) -> Gateway:
+def tga_homes_path(daemon_dir=None) -> Path:
+    """Where the kit's tga_homes.py must be, by a LAYOUT SWITCH on the directory that
+    holds daemon.py (`<dd>`) — never a $HOME- or repo-root-relative guess:
+
+      REPO layout (the last three path components of <dd> are ops/scripts/fleet_gateway
+      AND <dd>/../../../.git exists) → ONLY <dd>/../../telegram-agents/tga_homes.py
+      otherwise (DEPLOYED layout)    → ONLY <dd>/../tga_homes.py
+    """
+    dd = Path(daemon_dir) if daemon_dir else Path(os.path.dirname(os.path.abspath(__file__)))
+    if dd.parts[-3:] == ("ops", "scripts", "fleet_gateway") and (dd / ".." / ".." / ".." / ".git").exists():
+        cand = dd / ".." / ".." / "telegram-agents" / "tga_homes.py"
+    else:
+        cand = dd / ".." / "tga_homes.py"
+    return Path(os.path.normpath(str(cand)))
+
+
+def load_tga_homes(daemon_dir=None, who: str = "kit config"):
+    """Import tga_homes.py BY FILE PATH under a private module name. LAZY: called only
+    for a config that needs it (kit, or a config with env_file), never at import."""
+    path = tga_homes_path(daemon_dir)
+    cached = sys.modules.get(_TGA_HOMES_MODULE)
+    if cached is not None and getattr(cached, "__file__", None) == str(path):
+        return cached
+    if not path.is_file():
+        raise SystemExit(f"{who}: cannot load tga_homes.py ({path})")
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(_TGA_HOMES_MODULE, str(path))
+    if spec is None or spec.loader is None:
+        raise SystemExit(f"{who}: cannot load tga_homes.py ({path})")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[_TGA_HOMES_MODULE] = mod
+    try:
+        spec.loader.exec_module(mod)
+    except Exception:  # noqa: BLE001 — a half-written helper is "cannot load"
+        sys.modules.pop(_TGA_HOMES_MODULE, None)
+        raise SystemExit(f"{who}: cannot load tga_homes.py ({path})")
+    return mod
+
+
+def bot_secret_ref(data: dict) -> str:
+    """A kit config's gateway-secret key: `bots[0].secret_ref` (beside token_ref)."""
+    return str(((data.get("bots") or [{}])[0] or {}).get("secret_ref") or "")
+
+
+def _read_fleet_env_file(env_file: str) -> dict:
+    """A FLEET config's env_file → a separate mapping (never os.environ), parsed with
+    the kit's own tga_homes parser — one implementation of the KEY=VALUE rule. Loaded
+    lazily, only when a fleet config actually sets env_file."""
+    mod = load_tga_homes(who="env_file")
+    try:
+        text = Path(env_file).read_text()
+    except OSError as e:
+        raise SystemExit(f"gateway config: env_file {env_file} cannot be read: "
+                         f"{e.strerror or e}")
+    return dict(mod.parse_env(text))
+
+
+def _config_choice(data: dict, field: str, allowed: tuple, default: str) -> str:
+    value = data.get(field, default)
+    if value not in allowed:
+        raise SystemExit(f"gateway config: {field} must be one of "
+                         f"{', '.join(allowed)} (got {value!r})")
+    return value
+
+
+def _kit_env(data: dict, user_home: str) -> dict:
+    """Validate a `kit: true` config and return its env_file mapping.
+
+    The kit contract (plan P0.4), checked in this order: one bot, one backend and it is
+    `kind: command`; lock file; on_conflict standby; state_dir; state_namespace shape;
+    env_file present and named `env`; the kit-home lookup (tga_homes.py); token_ref /
+    secret_ref names; the env_file's keys; both refs present IN the env_file.
+
+    secret_ref lives on the bot, beside token_ref: `bots[0].secret_ref`.
+    """
+    bots = data.get("bots") or []
+    if len(bots) != 1:
+        raise SystemExit("kit config: bots must hold exactly one bot (one bot and one "
+                         f"backend per kit config; got {len(bots)})")
+    backends = data.get("backends") or []
+    if not isinstance(backends, list) or len(backends) != 1:
+        n = len(backends) if isinstance(backends, list) else "?"
+        raise SystemExit("kit config: backends must hold exactly one backend (one bot "
+                         f"and one backend per kit config; got {n})")
+    b = backends[0]
+    kind = str(b.get("kind", "hermes")).strip().lower() if isinstance(b, dict) else "hermes"
+    if kind != "command":
+        raise SystemExit(f"kit config: backends[0].kind must be command (got {kind!r}); "
+                         "a kind: hermes bus backend is not allowed in a kit")
+    if data.get("lock") != "file":
+        raise SystemExit(f"kit config: lock must be file (got {data.get('lock')!r})")
+    if data.get("on_conflict") != "standby":
+        raise SystemExit("kit config: on_conflict must be standby "
+                         f"(got {data.get('on_conflict')!r})")
+    if not isinstance(data.get("state_dir"), str) or not data.get("state_dir").strip():
+        raise SystemExit("kit config: state_dir is required")
+    ns = data.get("state_namespace")
+    if not isinstance(ns, str) or not _KIT_NAMESPACE.match(ns):
+        raise SystemExit(f"kit config: state_namespace must match {_KIT_NAMESPACE.pattern} "
+                         f"(got {ns!r})")
+    env_file = data.get("env_file")
+    if not isinstance(env_file, str) or not env_file.strip():
+        raise SystemExit("kit config: env_file is required")
+    if os.path.basename(env_file) != "env":
+        raise SystemExit(f"kit config: env_file {env_file} must be named env")
+    mod = load_tga_homes()
+    try:
+        env_map = dict(mod.lookup_kit_env_file(env_file, user_home))
+    except SystemExit:
+        raise
+    except Exception as e:  # noqa: BLE001 — KitConfigError / HomeLookupError carry the literal
+        raise SystemExit(str(e))
+    prefix = "TGA_" + ns.upper().replace("-", "_")
+    want_token, want_secret = f"{prefix}_BOT_TOKEN", f"{prefix}_GATEWAY_SECRET"
+    token_ref = (bots[0] or {}).get("token_ref") if isinstance(bots[0], dict) else None
+    secret_ref = (bots[0] or {}).get("secret_ref") if isinstance(bots[0], dict) else None
+    if token_ref != want_token:
+        raise SystemExit(f"kit config: token_ref must be {want_token} (got {token_ref!r})")
+    if secret_ref != want_secret:
+        raise SystemExit(f"kit config: secret_ref must be {want_secret} (got {secret_ref!r})")
+    for key in env_map:
+        if not _KIT_ENV_KEY.match(key):
+            raise SystemExit(f"kit config: env_file {env_file} holds a key not allowed in "
+                             f"a kit env: {key} (allowed: {_KIT_ENV_KEY.pattern})")
+    for field, key in (("token_ref", want_token), ("secret_ref", want_secret)):
+        if not env_map.get(key, ""):
+            raise SystemExit(f"kit config: {field} {key} is not set in env_file {env_file} "
+                             "(a kit reads it ONLY from its env_file, never the process env)")
+    return env_map
+
+
+def build_gateway(config_path: Path, user_home=None, test_probe_s=None) -> Gateway:
     """gateway.yaml + env → a wired Gateway (transport + backends + routing).
 
     Uses the SAME Telegram env vars Hermes uses — no invented names:
       TELEGRAM_BOT_TOKEN      the bot (via bots[].token_ref)
       TELEGRAM_ALLOWED_USERS  sender allowlist (required, fail-closed)
       TELEGRAM_HOME_CHANNEL   default delivery target (required)
+
+    Slice 1a fields: `lock` (file|postgres, absent=postgres), `on_conflict`
+    (exit|standby, absent=exit), `env_file`, `kit: true`, `state_dir` (absent =
+    $FLEET_DEPLOY_HOME/state). env_file values go into a SEPARATE mapping and are
+    NEVER written into os.environ (child CLIs inherit os.environ). Precedence:
+      fleet config — the process env wins; env_file only fills keys it lacks.
+      kit config   — env_file wins, and the bot token / gateway secret come ONLY
+                     from it (bots[0].token_ref, bots[0].secret_ref). The kit's
+                     allowlist and home channel are the env_file keys
+                     TGA_<NS>_ALLOWED_USERS and TGA_<NS>_HOME_CHANNEL (the only names
+                     the kit env-key rule admits), read ONLY from the env_file.
+    `user_home` (in-process / --test-user-home) replaces the passwd home everywhere.
     """
     data = json.loads(config_path.read_text())
+    if not isinstance(data, dict):
+        raise SystemExit("gateway.yaml: the config must be a mapping")
+    lock = _config_choice(data, "lock", LOCK_BACKENDS, "postgres")
+    on_conflict = _config_choice(data, "on_conflict", ON_CONFLICT_MODES, "exit")
+    kit = data.get("kit", False)
+    if not isinstance(kit, bool):
+        raise SystemExit(f"gateway config: kit must be true or false (got {kit!r})")
+    if "state_dir" in data and (not isinstance(data["state_dir"], str)
+                                or not data["state_dir"].strip()):
+        raise SystemExit("gateway config: state_dir must be a non-empty path")
+    if "env_file" in data and (not isinstance(data["env_file"], str)
+                               or not data["env_file"].strip()):
+        raise SystemExit("gateway config: env_file must be a non-empty path")
+
+    env_map: dict = {}
+    if kit:
+        env_map = _kit_env(data, resolve_user_home(user_home))
+        ns_prefix = "TGA_" + data["state_namespace"].upper().replace("-", "_")
+
+        def getenv(key, default=""):
+            # Kit: the env_file is the single source of truth and WINS.
+            if key in env_map:
+                return env_map[key]
+            return os.environ.get(key, default)
+    else:
+        if data.get("env_file"):
+            env_map = _read_fleet_env_file(data["env_file"])
+
+        def getenv(key, default=""):
+            # Fleet: the process env WINS; env_file only fills keys it lacks.
+            if key in os.environ:
+                return os.environ[key]
+            return env_map.get(key, default)
+
     bots = [BotConfig.from_dict(b) for b in data.get("bots", [])]
     if not bots:
         raise SystemExit("gateway.yaml: no bots configured")
     bot = bots[0]
-    token = os.environ.get(bot.token_ref, "")
+    if kit:
+        token = env_map.get(bot.token_ref, "")        # ONLY from the env_file
+    else:
+        token = getenv(bot.token_ref, "")
     if not token:
         raise SystemExit(f"gateway.yaml: {bot.token_ref} not set in env")
 
-    allowed = _parse_allowed_users(os.environ.get("TELEGRAM_ALLOWED_USERS", ""))
+    if kit:
+        allowed_raw = env_map.get(f"{ns_prefix}_ALLOWED_USERS", "")
+        home = env_map.get(f"{ns_prefix}_HOME_CHANNEL", "").strip()
+    else:
+        allowed_raw = getenv("TELEGRAM_ALLOWED_USERS", "")
+        home = getenv("TELEGRAM_HOME_CHANNEL", "").strip()
+    allowed = _parse_allowed_users(allowed_raw)
+    if not allowed and kit:
+        raise SystemExit(
+            f"kit config: {ns_prefix}_ALLOWED_USERS is unset or empty in env_file "
+            f"{data['env_file']} — without an allowlist any Telegram user who finds "
+            "the bot could talk to the agent.")
     if not allowed:
         raise SystemExit(
             "fleet-gateway: TELEGRAM_ALLOWED_USERS is unset or empty — "
             "without an allowlist any Telegram user who finds the bot could "
             "talk to the agent. Set it to the allowed chat/user ids "
             "(comma-separated); this is the same var Hermes uses.")
-    home = os.environ.get("TELEGRAM_HOME_CHANNEL", "").strip()
+    if not home and kit:
+        raise SystemExit(
+            f"kit config: {ns_prefix}_HOME_CHANNEL is unset in env_file "
+            f"{data['env_file']} — it is the default delivery target.")
     if not home:
         raise SystemExit(
             "fleet-gateway: TELEGRAM_HOME_CHANNEL is unset — it is the "
@@ -1356,15 +1897,25 @@ def build_gateway(config_path: Path) -> Gateway:
 
     # The poll offset is persisted NEXT TO the deploy and keyed by token_ref, so two
     # gateways on one host never share a resume point (and a deploy never clobbers it).
-    _deploy_home = Path(os.environ.get(
-        "FLEET_DEPLOY_HOME", str(Path.home() / ".steadfaste-fleet")))
-    _state_dir = _deploy_home / "state"
+    # `state_dir` (slice 1a) relocates ALL of this gateway's state, pairing included;
+    # absent, it is $FLEET_DEPLOY_HOME/state exactly as before.
+    if data.get("state_dir"):
+        _state_dir = Path(data["state_dir"])
+        _deploy_home = _state_dir
+    else:
+        _deploy_home = Path(os.environ.get(
+            "FLEET_DEPLOY_HOME", str(Path.home() / ".steadfaste-fleet")))
+        _state_dir = _deploy_home / "state"
     _paths = state_paths(_state_dir, _deploy_home,
                          str(data.get("state_namespace") or "").strip())
     transport = TelegramAdapter(
         token=token, initial_offset=bot.initial_offset, home_channel=home,
         state_path=_state_dir / f"gateway-offset-{bot.token_ref}.json")
-    backends = _build_backends(data)
+    if kit:
+        backends = _build_backends(data, getenv=getenv,
+                                   kit_secret=env_map[bot_secret_ref(data)])
+    else:
+        backends = _build_backends(data, getenv=getenv)
     routing = data.get("routing", {})
     # Per-chat session generations for `/new`. Persisted NEXT TO the deploy so a
     # rotation survives a restart (the unit comes back after any crash) — an
@@ -1408,6 +1959,12 @@ def build_gateway(config_path: Path) -> Gateway:
                  models=models, restarts=restarts,
                  model_menu=menu_list, model_page_size=menu_page_size)
     gw.menu = build_menu(data.get("menu"))
+    gw.lock = lock
+    gw.on_conflict = on_conflict
+    gw.lock_token = token
+    gw.user_home = user_home
+    gw.test_probe_s = test_probe_s
+    gw.state_dir = _state_dir
     return gw
 
 
@@ -1417,8 +1974,38 @@ def main() -> int:
     ap.add_argument("--config", default="gateway.yaml")
     ap.add_argument("--once", action="store_true")
     ap.add_argument("--outbound-only", action="store_true")
+    ap.add_argument("--check-config", metavar="PATH",
+                    help="build and validate the gateway from PATH, then exit 0 — no "
+                         "Telegram call, no lock, no CLI run")
+    # Test-only flags (flags, never env, so nothing inherits them). Each prints a
+    # TEST MODE line; fleet-update.sh, plists and kit units never pass them.
+    ap.add_argument("--test-user-home", metavar="DIR", help=argparse.SUPPRESS)
+    ap.add_argument("--test-intervals", metavar="PROBE_S", help=argparse.SUPPRESS)
+    ap.add_argument("--test-api-base", metavar="URL", help=argparse.SUPPRESS)
     args = ap.parse_args()
-    gw = build_gateway(Path(args.config))
+    if args.test_user_home is not None:
+        print(f"TEST MODE: --test-user-home {args.test_user_home}", file=sys.stderr)
+    if args.test_intervals is not None:
+        print(f"TEST MODE: --test-intervals {args.test_intervals}", file=sys.stderr)
+        try:
+            args.test_intervals = float(args.test_intervals)
+        except ValueError:
+            args.test_intervals = 0.0
+        if not args.test_intervals > 0:
+            raise SystemExit("--test-intervals must be a number of seconds > 0")
+    if args.test_api_base is not None:
+        print(f"TEST MODE: --test-api-base {args.test_api_base}", file=sys.stderr)
+        # The transport resolves TELEGRAM_API_BASE from os.environ at call time; the
+        # validated loopback base is placed there (not a secret) before anything is
+        # built, so this process — and only it — talks to the local stub.
+        os.environ["TELEGRAM_API_BASE"] = validate_test_api_base(args.test_api_base)
+    if args.check_config:
+        build_gateway(Path(args.check_config), user_home=args.test_user_home,
+                      test_probe_s=args.test_intervals)
+        print(f"config OK: {args.check_config}")
+        return 0
+    gw = build_gateway(Path(args.config), user_home=args.test_user_home,
+                       test_probe_s=args.test_intervals)
     if args.once:
         gw.run_once()
     elif args.outbound_only:
@@ -1427,6 +2014,10 @@ def main() -> int:
         # Before polling, and only in the serving path: a /restart leaves a marker in
         # a chat that the process which wrote it cannot tell, because it was exiting.
         # This is where the chat finally hears "back, and your session continues".
+        if gw.lock == "file":
+            # Hold the bot BEFORE talking to Telegram at all: a standby second process
+            # must not announce restarts or republish the menu for a bot it doesn't own.
+            gw._acquire_file_lock(args.test_user_home)
         gw.announce_restarts()
         publish = getattr(gw.transport, "set_commands", None)
         if publish is not None and publish(gw.menu):

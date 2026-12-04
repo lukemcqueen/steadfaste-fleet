@@ -332,7 +332,11 @@ def _installer_check(tmp_path, agent, configs, env_lines, hermes_lines=("TELEGRA
     env = {k: v for k, v in os.environ.items() if not k.startswith("TELEGRAM")}
     env.update(FLEET_DEPLOY_HOME=str(deploy), FLEET_ENV_FILE=str(env_file),
                HERMES_ENV_FILE=str(hermes_env), HOME=str(tmp_path / "home"))
-    return subprocess.run(["bash", str(INSTALLER), agent, "--check"],
+    # --user-home confines the kit-token check (tga_homes.py) to an empty tmp home, so
+    # these validation tests never read the real ~/.telegram-agents or its registry.
+    kit_home = tmp_path / "kit-user-home"
+    kit_home.mkdir(exist_ok=True)
+    return subprocess.run(["bash", str(INSTALLER), agent, "--check", "--user-home", str(kit_home)],
                           capture_output=True, text=True, env=env)
 
 

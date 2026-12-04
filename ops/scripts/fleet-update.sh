@@ -954,6 +954,7 @@ register "ops/scripts/fleet_gateway/claude_control.py" "${FLEET_DEPLOY_HOME}/scr
 # One more coding agent on its own Telegram bot = a config + this installer
 # (renders com.hermes.fleet-gateway-<agent> from the gateway plist template).
 register "ops/scripts/install/install-gateway-agent.sh" "${FLEET_DEPLOY_HOME}/scripts/install-gateway-agent.sh"
+register "ops/telegram-agents/tga_homes.py" "${FLEET_DEPLOY_HOME}/scripts/tga_homes.py"
 register "ops/scripts/gateway-claude.example.yaml" "${FLEET_DEPLOY_HOME}/gateway-claude.example.yaml"
 # Re-runnable acceptance check for /new, deployed so it can be re-run ON the host:
 #   python3 ~/.steadfaste-fleet/scripts/fleet_gateway/new_command_evidence.py
