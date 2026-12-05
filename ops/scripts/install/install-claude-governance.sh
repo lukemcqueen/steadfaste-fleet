@@ -18,8 +18,10 @@
 #    bash install-claude-governance.sh --remove   # remove our servers only
 #
 #  Supports macOS + Linux. Writes ~/.claude.json, preserving every
-#  existing key (it backs up the file first). Set AGENT_NAME to
-#  attribute cycles to the right agent (default: titusclaude).
+#  existing key (it backs up the file first). AGENT_NAME attributes cycles
+#  to the host's agent: it is READ from the canonical
+#  ~/.steadfaste-fleet/agent.env, with a generic `claude` fallback — never a
+#  hardcoded name from another host (2026-12-04).
 # ─────────────────────────────────────────────────────────────
 set -euo pipefail
 
@@ -31,7 +33,13 @@ LOOP_GOV="${HOME}/.steadfaste-fleet/tools/loop-governance/loop-gov-mcp.py"
 TASK_MCP="${HOME}/.steadfaste-fleet/scripts/task-mcp.py"
 EXECUTOR_MCP="${HOME}/.steadfaste-fleet/scripts/executor-mcp.py"
 BUS_MCP="${HOME}/.steadfaste-fleet/scripts/fleet-bus-mcp.py"
-AGENT_NAME="${AGENT_NAME:-titusclaude}"
+# Host identity comes from the canonical agent.env — never a hardcoded agent
+# name from another host (2026-12-04). Generic fallback when the file is absent.
+DEPLOY_DIR="${FLEET_DEPLOY_HOME:-$HOME/.steadfaste-fleet}"
+if [[ -z "${AGENT_NAME:-}" && -f "$DEPLOY_DIR/agent.env" ]]; then
+  AGENT_NAME="$(sed -n 's/^AGENT_NAME=//p' "$DEPLOY_DIR/agent.env" | head -1)"
+fi
+AGENT_NAME="${AGENT_NAME:-claude}"
 # Python that has the `mcp` package: prefer the cortex venv, fall back to PATH.
 PY_CMD="${HOME}/.steadfaste-fleet/venv/bin/python3"
 [[ -x "$PY_CMD" ]] || PY_CMD="${PYTHON}"
@@ -143,12 +151,123 @@ with open(claude_json, "w") as f:
     f.write("\n")
 print(f"Wrote {claude_json}")
 PYEOF
+CLAUDE_SETTINGS="${HOME}/.claude/settings.json"
+# Headless approvals (2026-12-04): the committed project-scope .mcp.json is NOT
+# approved automatically — without these two settings every governance tool sits
+# at "Pending approval" and an unattended Claude Code run (gateway, cron, -p)
+# cannot call begin_change/end_change at all. Merge, never overwrite: other keys
+# and other servers are preserved.
+if [[ "$MODE" == "add" ]]; then
+  [[ -f "$CLAUDE_SETTINGS" ]] && cp -p "$CLAUDE_SETTINGS" "${CLAUDE_SETTINGS}.bak.mcp-approvals"
+  "$PY_CMD" - "$CLAUDE_SETTINGS" loop-governance review tasks executor agent-bus <<'PYEOF'
+import json, os, sys
+path, names = sys.argv[1], sys.argv[2:]
+data = {}
+if os.path.exists(path):
+    try:
+        with open(path) as f:
+            data = json.load(f)
+    except (json.JSONDecodeError, OSError):
+        data = {}
+if not isinstance(data, dict):
+    data = {}
+enabled = data.setdefault("enabledMcpjsonServers", [])
+for n in names:
+    if n not in enabled:
+        enabled.append(n)
+perms = data.setdefault("permissions", {})
+if not isinstance(perms, dict):
+    perms = data["permissions"] = {}
+allow = perms.setdefault("allow", [])
+for n in names:
+    rule = "mcp__" + n
+    if rule not in allow:
+        allow.append(rule)
+os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+with open(path, "w") as f:
+    json.dump(data, f, indent=2)
+    f.write("\n")
+print("Approved MCP servers for unattended use:", ", ".join(names))
+PYEOF
+fi
+
+# ─────────────────────────────────────────────────────────────
+#  Repair step (2026-12-04, moses): a repo-root .mcp.json may hardcode ANOTHER
+#  host's absolute paths (a macOS /Users/... tree on Linux). Claude Code feeds
+#  command/args to posix_spawn and interpolates NOTHING (measured 2026-12-04,
+#  cycle #8803: docs/evidence/mcp-no-interpolation-2026-12-04.txt; same
+#  failure mode as commit 61a01a4ff, which unexpanded ~ after MCP servers
+#  ENOENTed at startup), so
+#  those servers ENOENT
+#  at spawn — and because project scope shadows user scope for same-named
+#  servers, they silently replace the correct user-scope registrations we just
+#  wrote (the Claude bot lost begin_change/end_change exactly this way).
+#  If any .mcp.json server under the fleet checkout references an absolute path
+#  that does not EXIST on this host, disable that project's file via
+#  disabledMcpjsonServers in ~/.claude.json so the good user-scope servers are
+#  used. Idempotent; a host whose file resolves locally gets no disable entries.
+#  A malformed/unreadable repo file FAILS the install (exit 1, message on
+#  stderr): user scope was still registered, but the broken file can keep
+#  shadowing it, so the operator must fix or remove the file — never silent.
+#  MCP_REPO_ROOT overridable so tests can point at a temp checkout.
+REPO_ROOT="${MCP_REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
+REPO_MCP="$REPO_ROOT/.mcp.json"
+if [[ "$MODE" == "add" && -f "$REPO_MCP" ]]; then
+  "$PYTHON" - "$CLAUDE_JSON" "$REPO_MCP" "$REPO_ROOT" <<'PYEOF2'
+import json, os, sys
+claude_json, repo_mcp, repo_root = sys.argv[1:]
+
+def local_path(tok: str) -> bool:
+    # Absolute token must resolve to something that EXISTS on this host
+    # (checks the FULL path, not just the top-level dir). Anything that is not
+    # an absolute path (python3, uvx, --role, bare names) resolves via PATH or
+    # is not a path at all and is treated as local.
+    return (not tok.startswith("/")) or os.path.exists(tok)
+
+try:
+    doc = json.load(open(repo_mcp))
+except (OSError, ValueError) as exc:
+    # Broken repo file keeps shadowing the good user-scope servers, so the
+    # operator must fix or remove it — signal failure (exit 1), never silent.
+    print("mcp repair: ERROR " + repo_mcp + " unreadable or not valid JSON ("
+          + str(exc) + ") - user scope was registered but the broken project "
+          "file can still shadow it; fix or remove the file, then re-run",
+          file=sys.stderr)
+    sys.exit(1)
+missing = []
+for name, cfg in (doc.get("mcpServers") or {}).items():
+    cfg = cfg or {}
+    toks = [cfg.get("command", "")] + list(cfg.get("args") or [])
+    if any(tok and not local_path(tok) for tok in toks):
+        missing.append(name)
+if not missing:
+    print("mcp repair: repo .mcp.json paths all resolve on this host - nothing disabled")
+    sys.exit(0)
+
+data = {}
+if os.path.exists(claude_json):
+    with open(claude_json) as f:
+        data = json.load(f)
+if not isinstance(data, dict):
+    data = {}
+projects = data.setdefault("projects", {})
+entry = projects.setdefault(repo_root, {})
+disabled = set(entry.get("disabledMcpjsonServers") or [])
+disabled.update(missing)
+entry["disabledMcpjsonServers"] = sorted(disabled)
+entry["enabledMcpjsonServers"] = entry.get("enabledMcpjsonServers") or []
+with open(claude_json, "w") as f:
+    json.dump(data, f, indent=2)
+print("mcp repair: disabled missing-path .mcp.json servers for " + repo_root + ": "
+      + ", ".join(sorted(missing)))
+PYEOF2
+fi
+
 # Skill-load hook (2026-12-03): Claude Code has no skill_view, so the reflexion
 # gate saw no skill load until the harness recorded its SKILL.md reads. Merge
 # the PostToolUse/Read hook into ~/.claude/settings.json (idempotent, other
 # hooks kept). Removal is a manual settings edit: --remove leaves it alone.
 SKILL_HOOK="${HOME}/.steadfaste-fleet/harnesses/claude-code/skill-load-hook.py"
-CLAUDE_SETTINGS="${HOME}/.claude/settings.json"
 if [[ "$MODE" == "add" && -f "$SKILL_HOOK" ]]; then
   [[ -f "$CLAUDE_SETTINGS" ]] && cp -p "$CLAUDE_SETTINGS" "${CLAUDE_SETTINGS}.bak.governance"
   "$PY_CMD" "$SKILL_HOOK" --install "$CLAUDE_SETTINGS" "$PY_CMD $SKILL_HOOK"

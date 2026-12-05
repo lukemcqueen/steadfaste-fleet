@@ -83,7 +83,7 @@ you at a predecessor, or when you need the provenance of a decision.
 - `deprecated-profile-model.md` — the multi-profile model, replaced by single-profile + isolation
 - `troubleshooting-stale-inbox-api.md` — inbox-API failure mode that no longer exists
 - `reference/mcp-sdk-v2-migration.md` — the MCP SDK 1.0 → 2.0 migration record
-- `design/titusclaude-hookup.md` — a prepared hookup that was never completed
+- `design/claude-agent-hookup.md` — a prepared hookup that was never completed
 
 **Foreign-project design archive**
 - `steadfaste/coding_agent/codeharness-design-docs/` — the **steadfaste

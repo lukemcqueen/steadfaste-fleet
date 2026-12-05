@@ -205,6 +205,16 @@ artifact, just re-score and re-close on the SAME cycle — the changed blob is j
 own content, and the receipt re-mints at the new tip, covering the whole range including the
 commit the refusal named.
 
+## A renamed or re-homed doc reads as a NEW file to the review — carry provenance inline
+
+The per-blob reviewer sees blob CONTENT, never git history, so a file that is really a rename (or
+a doc pulled from an archive into the range) looks like fabrication / scope-drift: "new file with
+no relation to this task", "Live-verified with no pointer", "claims files not in this range". Fix
+BEFORE closing: put a provenance block at the top of the file naming the old path and its original
+commit, pointing at the implementation files and evidence directory that substantiate any "was run /
+live-verified" claim, and genericize host and agent names. A claim without a pointer is exactly
+what the reviewer calls fabrication.
+
 ## Before the closure loop: score the cycle FIRST
 
 The loop that retries a close must run AFTER the cycle is scored. Launching it in the same turn as

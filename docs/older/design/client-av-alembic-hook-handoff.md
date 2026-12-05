@@ -2,7 +2,7 @@
 
 # Task 2 handoff — client-av dead alembic hook migration
 
-**For titusclaude (on Titus, client-av checkout).** Verified by Esther
+**For claude-agent (on Titus, client-av checkout).** Verified by Esther
 2026-08-24 from hermes-cortex side. The cortex pre-commit already auto-runs
 `$REPO_ROOT/ops/scripts/change-validate.sh` when present (pre-commit-score
 line 895) — the migration target is ready.

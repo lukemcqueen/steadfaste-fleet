@@ -350,7 +350,19 @@ Enablement is a concrete sequence; books/detail: `pi-coding-agent`, `steadfaste-
    start without it), `TELEGRAM_API_BASE` (the transport fails CLOSED without it — the standard
    value is `https://api.telegram.org`; a missing base would otherwise build `/bot<token>/method`),
    plus the bus URL/auth.
-3. **Unit**: copy the template into `~/.config/systemd/user/`, `daemon-reload`, `enable --now`.
+3. **Install the unit through the canonical installer; do not hand-render a per-agent unit.** For the per-agent
+   Claude Code gateway, first follow `ops/install/harnesses/claude-code/ADDON-telegram-gateway.md`
+   to create the agent config and its token reference, then run the deployed
+   `~/.steadfaste-fleet/scripts/install-gateway-agent.sh claude --check` before
+   `~/.steadfaste-fleet/scripts/install-gateway-agent.sh claude`. The installer writes a
+   user-scoped unit under `~/.config/systemd/user/` and uses `systemctl --user`; this is not a
+   `/etc`/root operation. Run the installer only inside a governed cycle (see `loop-governance`):
+   `begin_change` → install → `end_change`. Verify the actual result with
+   `systemctl --user is-active fleet-gateway-claude.service` and inspect its journal if inactive.
+   The primary generic `fleet-gateway.service` has no installer script — it is still rendered by
+   hand from `docs/templates/fleet-gateway.service` into `~/.config/systemd/user/`, then
+   `daemon-reload` + `enable --now`, as steps 1-2 and 4 describe; do not copy a per-agent unit
+   template by hand.
 4. **Provider key** for the CLI backend via the `!command` pattern pointing at
    `env-value.sh <VAR>` — it supplies exactly the one var, so the agent never inherits the whole
    env file.

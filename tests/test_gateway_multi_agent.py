@@ -195,6 +195,32 @@ if argv[-1] == "/compact":
         "compactMetadata": {{"preTokens": 30000, "postTokens": 8000}}}}) + "\\n")
     sys.exit(0)
 open(t, "a").write(json.dumps({{"type": "user"}}) + "\\n")
+if "stream-json" in argv:
+    # Stream mode: emit the same JSONL event shapes the real claude emits with
+    # --verbose --output-format stream-json (probe 2026-12-04): tool_use on
+    # stderr-channel events, then text, then the authoritative result. The
+    # sleeps prove the adapter forwards progress as it arrives, not at EOF.
+    # (This block is inside an f-string: every literal brace is doubled.)
+    import time
+    base = {{"session_id": sid, "uuid": "u", "timestamp": "2026-12-04T00:00:00Z"}}
+
+    def ev(t, **kw):
+        print(json.dumps({{"type": t, **base, **kw}}), flush=True)
+
+    ev("system", subtype="init", cwd=os.getcwd(), tools=[])
+    ev("assistant", message={{"role": "assistant", "content": [
+        {{"type": "tool_use", "id": "t1", "name": "Bash",
+          "input": {{"command": "date -u", "description": "date"}}}}]}})
+    time.sleep(0.05)
+    ev("user", message={{"role": "user", "content": [
+        {{"type": "tool_result", "tool_use_id": "t1",
+          "content": "Fri Dec 4", "is_error": False}}]}})
+    time.sleep(0.05)
+    ev("assistant", message={{"role": "assistant", "content": [
+        {{"type": "text", "text": "the final answer"}}]}})
+    ev("result", subtype="success", is_error=False, result="the final answer",
+       terminal_reason="completed")
+    sys.exit(0)
 print("answer to: " + argv[-1])
 """)
     exe.chmod(0o755)
@@ -252,6 +278,62 @@ def test_permission_mode_comes_from_env(fake_claude, monkeypatch):
     _run("turn", "--session-id", "fleet-claude-7", "--model", "opus", "hi", env=env)
     argv = fake_claude["calls"]()[0]["argv"]
     assert argv[argv.index("--permission-mode") + 1] == "acceptEdits"
+
+
+def test_stream_mode_uses_stream_json_and_separates_channels(fake_claude):
+    """CLAUDE_GATEWAY_STREAM=1 → --verbose --output-format stream-json, tool
+    activity as progress on STDERR, the answer alone on STDOUT (the gateway
+    keeps its reply contract: stdout is the reply).
+
+    LAYERING (why these assertions prove the ADAPTER, not the fake): _run
+    executes claude_control.py — the adapter — as a subprocess. The fake
+    `claude` emits the JSONL events on ITS stdout; the adapter parses them
+    and writes progress to ITS OWN stderr and the answer to ITS OWN stdout.
+    So r.stdout/r.stderr below are the adapter's channels: the assertions
+    fail if the adapter forwards raw JSON to stdout, fails to translate
+    tool_use, or drops the text blocks (the RED run before the adapter
+    existed failed exactly here)."""
+    env = os.environ.copy()
+    env["CLAUDE_GATEWAY_STREAM"] = "1"
+    r = _run("turn", "--session-id", "fleet-claude-9", "--model", "opus", "hello", env=env)
+    assert r.returncode == 0
+    argv = fake_claude["calls"]()[0]["argv"]
+    assert argv[argv.index("--output-format") + 1] == "stream-json"   # fake took the JSON branch
+    assert "--verbose" in argv
+    assert r.stdout.strip() == "the final answer", \
+        f"the reply is the answer text only, never the JSON event stream: {r.stdout!r}"
+    assert "tool_use" not in r.stdout and "stream-json" not in r.stdout, \
+        "raw JSONL must never leak into the reply channel"
+    assert "Bash" not in r.stdout, "tool names belong on the progress channel, not the reply"
+    assert "🔧 Bash: date -u" in r.stderr, \
+        f"tool activity is surfaced as progress on stderr: {r.stderr!r}"
+    assert r.stdout.count("the final answer") == 1, \
+        "the answer is not duplicated by the terminal result event"
+    print("  stream mode → stream-json argv, answer on stdout, tool progress on stderr ✓")
+
+
+def test_without_the_env_the_turn_stays_text_mode(fake_claude):
+    """Control: no CLAUDE_GATEWAY_STREAM → the exact current behaviour
+    (text format, no --verbose, no progress channel)."""
+    r = _run("turn", "--session-id", "fleet-claude-9", "--model", "opus", "hello")
+    argv = fake_claude["calls"]()[0]["argv"]
+    assert argv[argv.index("--output-format") + 1] == "text"
+    assert "--verbose" not in argv
+    assert r.stderr == "", "no progress channel outside stream mode"
+    assert r.stdout.strip() == "answer to: hello"
+    print("  no env → text mode, byte-identical argv behaviour ✓")
+
+
+def test_tool_progress_lines_are_readable_and_bounded():
+    assert CC.tool_progress({"name": "Bash", "input": {"command": "date -u"}}) == "🔧 Bash: date -u"
+    assert CC.tool_progress({"name": "Read", "input": {"file_path": "/etc/hosts"}}) == "📖 Read: /etc/hosts"
+    assert CC.tool_progress({"name": "Edit", "input": {"file_path": "a.py"}}) == "✏️ Edit: a.py"
+    assert CC.tool_progress({"name": "WebSearch", "input": {"query": "are bears real"}}) == "🌐 WebSearch: are bears real"
+    assert CC.tool_progress({"name": "Weird", "input": {}}) == "🔌 Weird"
+    assert CC.tool_progress({"name": "Bash", "input": {}}) == "🔧 Bash"
+    long = CC.tool_progress({"name": "Bash", "input": {"command": "x" * 200}})
+    assert len(long) <= 100, f"a progress line must be bounded: {len(long)}"
+    print("  tool progress lines are readable, specific and bounded ✓")
 
 
 def test_compact_with_no_conversation_says_so_without_running_claude(fake_claude):

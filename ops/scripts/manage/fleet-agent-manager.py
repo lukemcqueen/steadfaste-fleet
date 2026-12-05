@@ -76,7 +76,7 @@ def _pg_execute(sql: str, params: tuple = ()) -> list:
     """Execute SQL via Docker exec into the mycortex Postgres container.
 
     Params are properly SQL-quoted (live-test finding 2026-08-24: the old
-    `sql % params` interpolated bare strings → 'column titusclaude does
+    `sql % params` interpolated bare strings → 'column claude-agent does
     not exist'). %s placeholders are converted to quoted literals.
     """
     def _quote(v):

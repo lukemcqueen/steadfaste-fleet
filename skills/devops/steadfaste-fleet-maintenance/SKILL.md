@@ -127,6 +127,7 @@ API field names in 3.206+: `costDetails`, `calculatedTotalCost` — NOT legacy `
 | `fleet-update.sh` purges the governance lock | Known side effect (Pitfall 2) | Re-acquire with `begin_change`; score pending cycles first |
 | Skills not deploying | Stub guard blocked repo stub → deployed full | Restore full skill content first |
 | Venv entry scripts die with `bad interpreter: …hermes-cortex/venv…` | A renamed/moved venv keeps ABSOLUTE shebangs baked at creation | Rewrite `bin/*` shebangs + `bin/activate*` + `pyvenv.cfg` to the new path; purge stale `__pycache__` |
+| Claude bot MCP servers fail to connect | Tracked .mcp.json carries another host's absolute paths (project scope shadows user scope; claude interpolates nothing in command/args) | Run `install-claude-governance.sh` (registers user scope + auto-disables foreign-path project servers), verify with `claude mcp list` — see `references/claude-code-mcp-wiring.md` |
 | Ollama cold-start slow | Model unloaded after idle | `OLLAMA_KEEP_ALIVE >= 5m` in the systemd unit |
 | Doctor checksum mismatch | SOURCE header adds 3 lines to deployed files | Use `_content_md5()` (strips header) |
 | Gateway restart needed after plugin change | File-on-disk ≠ change-live | Restart session/gateway, verify the change is loaded. The deploy cannot always read the gateway's start time and then FAILS CLOSED as restart-required even when nothing changed — treat it as pending, hand the restart to the host operator (it must run from a shell OUTSIDE the gateway process), and do not loop retrying or edit the deployed copy |
@@ -178,5 +179,6 @@ than land that.
 ## Related
 - `steadfaste-fleet` — install/configure guide
 - `fleet-preflight` — pre-change checks and deploy pitfalls
+- `references/claude-code-mcp-wiring.md` — Claude Code MCP registration (user scope), the no-interpolation trap, headless approvals, repair/doctor guards, bot verification
 - `hermes-recovery` — disaster recovery
 - `doc-freshness` — keeping AGENTS.md/SOUL.md current

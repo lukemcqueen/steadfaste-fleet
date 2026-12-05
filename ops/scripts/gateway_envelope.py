@@ -11,7 +11,7 @@ Schema v1:
       "msg_id": "uuid",
       "ts": "ISO-8601",
       "from_agent": "esther",           # optional; set by sender
-      "to_agent": "titusclaude",        # required; routing target
+      "to_agent": "claude-agent",        # required; routing target
       "channel": "telegram",            # required; app transport
       "channel_user_id": <int>,         # required; sender's chat id
       "thread_id": null,                # optional; group/thread

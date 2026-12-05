@@ -1,0 +1,56 @@
+# opencode harness integration evidence — Kustos, 2026-12-01
+
+Record: cycle 3174 (fleet-update-opencode-integration) in the host's
+loop-governance DB (sqlite, ~/.steadfaste-fleet/data/loop-governance.db);
+the raw session transcript that ran the commands below is the session
+recorded under that cycle id. Commands run live on Kustos (cisnet02),
+Dec 1 17:2x KST. opencode 1.19.6 (v1 shape), installed via the official
+installer (user-approved), wired by install-opencode-mcp.sh.
+
+Re-runnable proof (each claim below is reproduced by running these):
+  - `opencode mcp list` — the 3/3 connected table in section 1
+  - `fleet harness verify opencode` (ops/scripts/manage/generate-harnesses.py)
+    — the PASS block in section 3
+  - a real `opencode run` session calling mem_context — section 2
+
+Contract with the sibling files named in section 3: ops/install/harnesses/
+registry.yaml is the source registry this evidence verifies (its opencode
+entry carries the adapter/register fields the verify block reads); the
+installer scripts named there (install-opencode-mcp.sh, fleet-update.sh) are
+the deploy path that writes the wired config. Each sibling is versioned and
+reviewed in its own window; this file only records the live-measured outcome
+of exercising them on this host.
+
+## 1. opencode mcp list — 3/3 connected
+
+[0m
+┌  MCP Servers
+│
+●  ✓ fleet-context [90mconnected
+│      [90m<HOME>/.steadfaste-fleet/venv/bin/python3 <HOME>/.steadfaste-fleet/scripts/fleet-context-mcp.py
+│
+●  ✓ loop-governance [90mconnected
+│      [90m<HOME>/.steadfaste-fleet/venv/bin/python3 <HOME>/.steadfaste-fleet/tools/loop-governance/loop-gov-mcp.py --role loop-governance
+│
+●  ✓ review [90mconnected
+│      [90m<HOME>/.steadfaste-fleet/venv/bin/python3 <HOME>/.steadfaste-fleet/tools/loop-governance/loop-gov-mcp.py --role review
+│
+└  3 server(s)
+
+
+## 2. mem_context through a real `opencode run` session
+
+[0m
+> build · big-pickle
+[0m
+[0m⚙ [0mfleet-context_mem_context Unknown
+kustos
+
+## 3. fleet harness verify opencode — PASS (after registry skills-capability fix)
+
+registry: current — generate-harnesses: OK — 11 derived file(s) current
+agent:   present — ~/.config/opencode/opencode.json
+context:    registered — verify: opencode mcp list   (each server must show ✓ connected)
+skills:     adapter present — ops/scripts/fleet-update.sh
+governance: adapter present — ops/scripts/install/install-opencode-mcp.sh
+result: PASS

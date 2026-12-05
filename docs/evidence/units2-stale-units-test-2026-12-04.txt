@@ -1,0 +1,15 @@
+Running: /home/esther/.hermes/hermes-agent/venv/bin/python3 -m pytest tests/test_doctor_stale_units.py -q
+rc: 0
+when: 2026-12-03T23:36:42Z
+
+============================= test session starts ==============================
+platform linux -- Python 3.11.15, pytest-9.1.1, pluggy-1.6.0
+rootdir: /home/esther/steadfaste-fleet
+configfile: pytest.ini
+plugins: anyio-4.12.1
+collected 9 items
+
+tests/test_doctor_stale_units.py .........                               [100%]
+
+============================== 9 passed in 0.12s ===============================
+sha256: 1f383d873ea7962c8cfed02568b0fd5eec3a654194a43bc21dcfb2797dde9505

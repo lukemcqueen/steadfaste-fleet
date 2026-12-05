@@ -56,6 +56,13 @@ out with a warning, because Telegram would otherwise reject the whole menu.
   which is the documented asymmetry for sync backends. `/stop` drops queued messages
   but cannot interrupt a running turn. Other bots are separate processes and are
   not affected.
+- **Streaming (2026-12-04).** With `stream: true` + `stream_stderr: true` +
+  `CLAUDE_GATEWAY_STREAM=1` (the shipped example), a turn is NOT silent: claude runs
+  `--verbose --output-format stream-json`, the adapter translates each `tool_use`
+  event into a one-line progress message (`🔧 Bash: date -u`) and streams the answer
+  text; the gateway shows ONE message, edited in place and throttled, and the final
+  answer lands on that same message. Progress never pollutes the reply — stdout
+  stays the answer, stderr carries the progress.
 
 ## Install
 
@@ -64,11 +71,20 @@ out with a warning, because Telegram would otherwise reject the whole menu.
 echo 'TELEGRAM_BOT_TOKEN_CLAUDE=<token>' >> ~/steadfaste-fleet/.env   # chmod 600
 # 2. config: copy the example, then replace /Users/<user> with absolute paths
 cp ~/.steadfaste-fleet/gateway-claude.example.yaml ~/.steadfaste-fleet/gateway-claude.yaml
-# 3. validate, then render + load the launchd job
+# 3. validate, then render + load the job
 bash ~/.steadfaste-fleet/scripts/install-gateway-agent.sh claude --check
 bash ~/.steadfaste-fleet/scripts/install-gateway-agent.sh claude
-tail -f ~/Library/Logs/com.hermes.fleet-gateway-claude.log
+# macOS (launchd):  tail -f ~/Library/Logs/com.hermes.fleet-gateway-claude.log
+# Linux (systemd):  journalctl --user -u fleet-gateway-claude.service -f
 ```
+
+The installer picks its runner by capability — `launchctl` present means launchd
+(macOS), otherwise `systemctl` present means systemd (Linux) — and renders the
+same config against the right template. On Linux the unit is
+`fleet-gateway-<agent>.service` in `~/.config/systemd/user/`; on macOS it is the
+`com.hermes.fleet-gateway-<agent>` launchd job. If the `claude` CLI is not on the
+unit's PATH (e.g. a mise/nix wrapper), set `CLAUDE_BIN` to its absolute path in
+the config's `backends[0].env` — the adapter looks there first.
 
 The installer refuses to load the job (exit 1) in any of these cases:
 - the config is missing, or has no `state_namespace`;
@@ -76,8 +92,8 @@ The installer refuses to load the job (exit 1) in any of these cases:
 - the token is the same bot as Hermes or any other `gateway*.yaml` (two pollers on one bot get a 409);
 - the namespace is already taken.
 
-`fleet-update.sh` restarts every `com.hermes.fleet-gateway-*` job together with the
-primary gateway.
+`fleet-update.sh` restarts every per-agent gateway (launchd jobs and systemd
+units alike) together with the primary gateway.
 
 ## Security notes
 

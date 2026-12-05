@@ -43,6 +43,10 @@ CLAUDE_MCP = [
     Path(os.path.expanduser("~/.claude.json")),
     Path(os.path.expanduser("~/.claude/settings.local.json")),
 ]
+# Repo project-scope .mcp.json — tracked copy removed 2026-12-04 (foreign-host
+# paths break every non-authoring host); the check still guards hosts that have
+# one, and covers a per-repo override a host creates on purpose.
+REPO_MCP = Path(os.path.expanduser("~/steadfaste-fleet/.mcp.json"))
 
 
 def _parse_yaml_servers(config_path: Path) -> dict:
@@ -139,3 +143,71 @@ def check_mcp_role_names(res) -> None:
         fix="ensure loop-gov-mcp.py is registered under BOTH loop-governance and review "
             "with the matching --role (see docs/loop-governance-reference.md)",
     )
+
+
+def check_mcp_command_paths(res) -> None:
+    """MCP server commands/args must resolve on THIS host — dead paths FAIL.
+
+    2026-12-04 (moses): the fleet repo's tracked .mcp.json hardcoded another
+    host's home absolute paths (a macOS /Users/... tree on Linux), so on Linux
+    every governance server ENOENT'd at spawn and the Claude bot silently lost
+    begin_change / end_change. Claude Code interpolates NOTHING in
+    command/args (measured 2026-12-04:
+    docs/evidence/mcp-no-interpolation-2026-12-04.txt), so an absolute path
+    that does not EXIST locally is a hard
+    failure — the server can never start (checked on the FULL path, not just
+    the top-level dir). Scan every claude registration (user scope
+    ~/.claude.json, repo project scope .mcp.json) plus the pi harness mcp.json
+    so no agent silently loses its tools on any host. A config that exists
+    but is unreadable/malformed is a WARN, never a silent skip.
+    """
+    import json as _json
+
+    bad = []
+    unreadable = []
+
+    def _check(name, toks, where):
+        for tok in toks:
+            if not tok or not tok.startswith("/"):
+                continue
+            if not os.path.exists(tok):
+                bad.append(f"{where}:{name}: {tok} does not exist on this host")
+                return
+
+    for path, where in ((CLAUDE_MCP[0], "~/.claude.json"),
+                        (REPO_MCP, "~/steadfaste-fleet/.mcp.json")):
+        if not path.exists():
+            continue
+        try:
+            doc = _json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            unreadable.append(f"{where} exists but is not readable/valid JSON")
+            continue
+        for n, s in (doc.get("mcpServers") or {}).items():
+            s = s or {}
+            _check(n, [s.get("command", "")] + list(s.get("args") or []), where)
+
+    if PI_MCP.exists():
+        try:
+            pi_doc = _json.loads(PI_MCP.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            unreadable.append("~/.pi/agent/mcp.json exists but is not readable/valid JSON")
+        else:
+            for n, cfg in (pi_doc.get("mcpServers") or {}).items():
+                _check(n, " ".join((cfg or {}).get("args") or []).split(),
+                       "~/.pi/agent/mcp.json")
+
+    if bad:
+        res.add("MCP server paths", "FAIL", "; ".join(sorted(bad)),
+                fix="run install-claude-governance.sh (it disables missing-path "
+                    "project servers) and remove stale user-scope entries; verify "
+                    "with `claude mcp list` (no /Users/... on Linux, no /home/... "
+                    "on macOS)")
+        return
+    if unreadable:
+        res.add("MCP server paths", "WARN", "; ".join(unreadable),
+                fix="fix or remove the unreadable file, then run "
+                    "install-claude-governance.sh to re-register")
+        return
+    res.add("MCP server paths", "PASS",
+            "every registered MCP command resolves on this host")

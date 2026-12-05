@@ -1231,11 +1231,14 @@ restart_dashboard() {
 }
 
 restart_fleet_gateway() {
-  # Per-agent gateways (com.hermes.fleet-gateway-<agent>, one bot per coding
-  # agent) run the SAME daemon code, so they restart with it. The installer owns
-  # their lifecycle: it restarts only LOADED jobs (an operator-paused bot stays
-  # paused) and verifies each came back. Tested: tests/test_gateway_multi_agent.py.
-  if [[ "$(uname -s)" == "Darwin" ]] && [[ -f "${FLEET_DEPLOY_HOME}/scripts/install-gateway-agent.sh" ]]; then
+  # Per-agent gateways (com.hermes.fleet-gateway-<agent> on macOS launchd,
+  # fleet-gateway-<agent>.service on Linux systemd — one bot per coding agent)
+  # run the SAME daemon code, so they restart with it. The installer owns
+  # their lifecycle: it restarts only loaded/enabled jobs (an operator-paused
+  # bot stays paused) and verifies each came back; the runner is
+  # capability-detected inside the installer. Tested:
+  # tests/test_gateway_multi_agent.py.
+  if [[ -f "${FLEET_DEPLOY_HOME}/scripts/install-gateway-agent.sh" ]]; then
     if ! bash "${FLEET_DEPLOY_HOME}/scripts/install-gateway-agent.sh" --restart-loaded; then
       warn "  a per-agent gateway did not come back after restart (see above)"
     fi

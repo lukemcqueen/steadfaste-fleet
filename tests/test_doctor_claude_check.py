@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for the doctor's CLAUDE.md governance checks.
 
-Luke 2026-08-24: titusclaude (Claude Code) must have the same governance as
+Luke 2026-08-24: claude-agent (Claude Code) must have the same governance as
 Hermes agents, and the doctor must check CLAUDE.md like it checks AGENTS.md —
 especially on NON-steadfaste-fleet repos where Claude usually works.
 

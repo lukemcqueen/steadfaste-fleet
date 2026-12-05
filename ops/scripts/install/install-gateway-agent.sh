@@ -6,10 +6,18 @@
 #
 #   config   ~/.steadfaste-fleet/gateway-<agent>.yaml   (a `kind: command` backend,
 #            its own `state_namespace`, its own `bots[0].token_ref`)
-#   job      com.hermes.fleet-gateway-<agent>            (launchd, rendered here from
-#            docs/templates/com.hermes.fleet-gateway.plist — the same guard, venv
-#            and /restart exit-75 policy as the original gateway)
-#   log      ~/Library/Logs/com.hermes.fleet-gateway-<agent>.log
+#   job      macOS:  com.hermes.fleet-gateway-<agent>   (launchd, rendered from
+#                    docs/templates/com.hermes.fleet-gateway.plist — the same
+#                    guard, venv and /restart exit-75 policy as the original gateway)
+#            Linux:  fleet-gateway-<agent>.service      (systemd --user, rendered
+#                    from docs/templates/fleet-gateway.service — same guard, venv
+#                    and Restart=always policy as the primary unit)
+#   log      macOS:  ~/Library/Logs/com.hermes.fleet-gateway-<agent>.log
+#            Linux:  journalctl --user -u fleet-gateway-<agent>.service
+#
+# The runner is capability-detected, not uname-guessed: `launchctl` present ->
+# launchd (macOS); else `systemctl` present -> systemd (Linux). CI drives the
+# launchd path with a stub launchctl even on Linux, so both stay tested.
 #
 # Adding agent #N is therefore: an adapter if its CLI needs one (pi_control.py,
 # claude_control.py), a config, a bot token in ~/steadfaste-fleet/.env, and
@@ -23,6 +31,18 @@
 # token is the SAME bot as the Hermes gateway or any other gateway-*.yaml (two
 # pollers on one bot 409 and the live channel loses).
 set -euo pipefail
+
+# Capability detection (see header): which job runner does this host have?
+# macOS runner — launchd jobs (darwin). systemd user units are the Linux
+# equivalent (see header). Capability detection below, not uname guessing.
+if command -v launchctl >/dev/null 2>&1; then
+  RUNNER=launchd
+elif command -v systemctl >/dev/null 2>&1; then
+  RUNNER=systemd
+else
+  echo "✗ neither launchctl (macOS) nor systemctl (Linux) found — this installer needs one of them" >&2
+  exit 1
+fi
 
 # Bootstrap a job and PROVE it is loaded: `launchctl` can exit 0 while printing an
 # error, and a bootstrap issued right after a bootout can race the teardown — so the
@@ -42,28 +62,65 @@ load_verified() {
   return 1
 }
 
+# Same proof for systemd (Linux): `enable --now` can report success while the unit
+# flips to failed a moment later, so the result is read back with `is-active`,
+# retrying a few times before failing. Prints the diagnosis command on failure.
+# Usage: load_verified_systemd <unit-name-without-.service>
+load_verified_systemd() {
+  local name="$1"
+  systemctl --user daemon-reload >/dev/null 2>&1 || true
+  systemctl --user enable --now "$name.service" >/dev/null 2>&1 || true
+  for _ in 1 2 3 4 5; do
+    if systemctl --user is-active --quiet "$name.service"; then
+      return 0
+    fi
+    sleep "${GATEWAY_LOAD_RETRY_S:-1}"
+  done
+  echo "✗ $name.service is not active — see: journalctl --user -u $name.service -n 50" >&2
+  return 1
+}
+
 # --restart-loaded: called by fleet-update.sh after a deploy, because every
-# per-agent gateway runs the deployed daemon code. Restarts ONLY the jobs launchd
-# has loaded right now: a job an operator unloaded (a bot paused for a token
-# problem) stays unloaded — a deploy must never re-enable it. Each restart is
-# VERIFIED by `launchctl list <label>` afterwards, because `launchctl` can exit 0
-# while printing an error. Exit 1 if any loaded job did not come back.
+# per-agent gateway runs the deployed daemon code. Restarts ONLY the jobs the
+# runner has loaded right now (launchd: `launchctl list`; systemd: `is-enabled`):
+# a job an operator unloaded (a bot paused for a token problem) stays unloaded —
+# a deploy must never re-enable it. Each restart is VERIFIED afterwards, because
+# both runners can exit 0 while printing an error. Exit 1 if any loaded job did
+# not come back.
 if [[ "${1:-}" == "--restart-loaded" ]]; then
   rc=0
-  for plist in "$HOME"/Library/LaunchAgents/com.hermes.fleet-gateway-*.plist; do
-    [[ -f "$plist" ]] || continue
-    label="$(basename "$plist" .plist)"
-    if ! launchctl list "$label" >/dev/null 2>&1; then
-      echo "  ⊘ $label is not loaded — left as it is (load it with install-gateway-agent.sh)"
-      continue
-    fi
-    if load_verified "$label" "$plist"; then
-      echo "  ✓ restarted $label"
-    else
-      echo "  ✗ $label did not come back after restart" >&2
-      rc=1
-    fi
-  done
+  if [[ "$RUNNER" == "launchd" ]]; then
+    for plist in "$HOME"/Library/LaunchAgents/com.hermes.fleet-gateway-*.plist; do
+      [[ -f "$plist" ]] || continue
+      label="$(basename "$plist" .plist)"
+      if ! launchctl list "$label" >/dev/null 2>&1; then
+        echo "  ⊘ $label is not loaded — left as it is (load it with install-gateway-agent.sh)"
+        continue
+      fi
+      if load_verified "$label" "$plist"; then
+        echo "  ✓ restarted $label"
+      else
+        echo "  ✗ $label did not come back after restart" >&2
+        rc=1
+      fi
+    done
+  else
+    for unit in "$HOME"/.config/systemd/user/fleet-gateway-*.service; do
+      [[ -f "$unit" ]] || continue
+      name="$(basename "$unit" .service)"
+      if ! systemctl --user is-enabled --quiet "$name.service"; then
+        echo "  ⊘ $name is not enabled — left as it is (load it with install-gateway-agent.sh)"
+        continue
+      fi
+      systemctl --user restart "$name.service" >/dev/null 2>&1 || true
+      if systemctl --user is-active --quiet "$name.service"; then
+        echo "  ✓ restarted $name"
+      else
+        echo "  ✗ $name did not come back after restart — journalctl --user -u $name.service" >&2
+        rc=1
+      fi
+    done
+  fi
   exit "$rc"
 fi
 
@@ -78,11 +135,15 @@ DEPLOY="${FLEET_DEPLOY_HOME:-$HOME/.steadfaste-fleet}"
 ENV_FILE="${FLEET_ENV_FILE:-$HOME/steadfaste-fleet/.env}"
 CONFIG="$DEPLOY/gateway-$agent.yaml"
 LABEL="com.hermes.fleet-gateway-$agent"
-TEMPLATE="${GATEWAY_PLIST_TEMPLATE:-$DEPLOY/templates/com.hermes.fleet-gateway.plist}"
-PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+if [[ "$RUNNER" == "launchd" ]]; then
+  TEMPLATE="${GATEWAY_PLIST_TEMPLATE:-$DEPLOY/templates/com.hermes.fleet-gateway.plist}"
+  JOB_DEST="$HOME/Library/LaunchAgents/$LABEL.plist"
+else
+  TEMPLATE="${GATEWAY_UNIT_TEMPLATE:-$DEPLOY/templates/fleet-gateway.service}"
+  JOB_DEST="$HOME/.config/systemd/user/fleet-gateway-$agent.service"
+fi
 
 [[ -f "$CONFIG" ]] || { echo "✗ no config at $CONFIG (start from gateway-$agent.example.yaml)" >&2; exit 1; }
-[[ -f "$TEMPLATE" ]] || { echo "✗ no plist template at $TEMPLATE (run fleet-update.sh)" >&2; exit 1; }
 
 # Validate the config against the env — fingerprints only, a token is never printed.
 HERMES_ENV="${HERMES_ENV_FILE:-$HOME/.hermes/.env}"
@@ -161,19 +222,45 @@ if [[ "$mode" == "--check" ]]; then
   exit 0
 fi
 
-# Render: the template's label, log and config become this agent's.
-mkdir -p "$(dirname "$PLIST")"
-sed -e "s#<string>com.hermes.fleet-gateway</string>#<string>$LABEL</string>#" \
-    -e "s#com.hermes.fleet-gateway.log#$LABEL.log#" \
-    -e "s#\.steadfaste-fleet/gateway.yaml#.steadfaste-fleet/gateway-$agent.yaml#" \
-    "$TEMPLATE" > "$PLIST.tmp"
-grep -q "<string>$LABEL</string>" "$PLIST.tmp" && grep -q "gateway-$agent.yaml" "$PLIST.tmp" \
-  || { rm -f "$PLIST.tmp"; echo "✗ template did not render (label/config not substituted)" >&2; exit 1; }
-plutil -lint "$PLIST.tmp" >/dev/null
-mv "$PLIST.tmp" "$PLIST"
-
-if ! load_verified "$LABEL" "$PLIST"; then
-  echo "✗ $LABEL is not loaded after bootstrap — see ~/Library/Logs/$LABEL.log" >&2
-  exit 1
+# Render: the template's label, log and config become this agent's. --check above
+# exits before this — validation never needs a template, only install does.
+[[ -f "$TEMPLATE" ]] || { echo "✗ no job template at $TEMPLATE (run fleet-update.sh)" >&2; exit 1; }
+mkdir -p "$(dirname "$JOB_DEST")"
+if [[ "$RUNNER" == "launchd" ]]; then
+  sed -e "s#<string>com.hermes.fleet-gateway</string>#<string>$LABEL</string>#" \
+      -e "s#com.hermes.fleet-gateway.log#$LABEL.log#" \
+      -e "s#\.steadfaste-fleet/gateway.yaml#.steadfaste-fleet/gateway-$agent.yaml#" \
+      "$TEMPLATE" > "$JOB_DEST.tmp"
+  grep -q "<string>$LABEL</string>" "$JOB_DEST.tmp" && grep -q "gateway-$agent.yaml" "$JOB_DEST.tmp" \
+    || { rm -f "$JOB_DEST.tmp"; echo "✗ template did not render (label/config not substituted)" >&2; exit 1; }
+  if command -v plutil >/dev/null 2>&1; then
+    plutil -lint "$JOB_DEST.tmp" >/dev/null
+  else
+    # plutil is macOS-only; a host without it still proves the render by the
+    # bootstrap verification below (launchctl load fails on malformed XML).
+    echo "⚠ plutil not found — skipping plist lint (the launchctl bootstrap still proves the job loads)" >&2
+  fi
+  mv "$JOB_DEST.tmp" "$JOB_DEST"
+else
+  sed -e "s#Steadfaste Fleet Gateway (fleet-gateway)#Steadfaste Fleet Gateway (fleet-gateway-$agent)#" \
+      -e "s#fleet-gateway.service#fleet-gateway-$agent.service#g" \
+      -e "s#gateway.yaml#gateway-$agent.yaml#g" \
+      "$TEMPLATE" > "$JOB_DEST.tmp"
+  grep -q "fleet-gateway-$agent.service" "$JOB_DEST.tmp" && grep -q "gateway-$agent.yaml" "$JOB_DEST.tmp" \
+    || { rm -f "$JOB_DEST.tmp"; echo "✗ template did not render (unit/config not substituted)" >&2; exit 1; }
+  mv "$JOB_DEST.tmp" "$JOB_DEST"
 fi
-echo "✓ loaded $LABEL — log: ~/Library/Logs/$LABEL.log"
+
+if [[ "$RUNNER" == "launchd" ]]; then
+  if ! load_verified "$LABEL" "$JOB_DEST"; then
+    echo "✗ $LABEL is not loaded after bootstrap — see ~/Library/Logs/$LABEL.log" >&2
+    exit 1
+  fi
+  echo "✓ loaded $LABEL — log: ~/Library/Logs/$LABEL.log"
+else
+  if ! load_verified_systemd "fleet-gateway-$agent"; then
+    echo "✗ fleet-gateway-$agent is not active after install — journalctl --user -u fleet-gateway-$agent.service" >&2
+    exit 1
+  fi
+  echo "✓ loaded fleet-gateway-$agent.service — logs: journalctl --user -u fleet-gateway-$agent.service"
+fi

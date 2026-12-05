@@ -144,7 +144,7 @@ def servers(tmp_path):
     bus_srv.shutdown()
 
 
-def _run_bridge(servers, tmp_path, agent="titusclaude"):
+def _run_bridge(servers, tmp_path, agent="claude-agent"):
     """Run the REAL bridge once (--once) against the mocks."""
     # Monkeypatch the network functions to hit the mocks (the bridge
     # logic — run_once, offset, ledger, mapping — is the REAL code).
@@ -184,21 +184,21 @@ def test_e2e_full_loop(servers, tmp_path):
     })
     state, sf = _run_bridge(servers, tmp_path)
 
-    # 2. It must have landed in inbox_titusclaude on the bus
-    assert "inbox_titusclaude" in servers["bus"].queues
-    inbound = servers["bus"].queues["inbox_titusclaude"][0]
+    # 2. It must have landed in inbox_claude-agent on the bus
+    assert "inbox_claude-agent" in servers["bus"].queues
+    inbound = servers["bus"].queues["inbox_claude-agent"][0]
     env = json.loads(json.loads(inbound["body"]))  # fake bus re-encodes the message string
     inner = json.loads(env["body"])  # bus contract: body is a JSON string
     assert inner["text"] == "check the failing test"
-    assert env["to"] == "titusclaude"
+    assert env["to"] == "claude-agent"
     assert inner["telegram_chat_id"] == CHAT  # reply routing captured
     # offset advanced past the consumed update
     assert state["offset"] == 502
 
-    # 3. The agent replies to telegram_out_titusclaude
-    servers["bus"].queues["telegram_out_titusclaude"] = [{
+    # 3. The agent replies to telegram_out_claude-agent
+    servers["bus"].queues["telegram_out_claude-agent"] = [{
         "msg_id": MSG_ID,
-        "queue": "telegram_out_titusclaude",
+        "queue": "telegram_out_claude-agent",
         "body": json.dumps({"telegram_chat_id": CHAT, "text": "done, fixed it",
                             "reply_to_message_id": 31}),
     }]
@@ -210,7 +210,7 @@ def test_e2e_full_loop(servers, tmp_path):
     assert sent["chat_id"] == CHAT
     assert sent["text"] == "done, fixed it"
     assert sent["reply_to_message_id"] == 31
-    assert ("telegram_out_titusclaude", MSG_ID) in servers["bus"].archived
+    assert ("telegram_out_claude-agent", MSG_ID) in servers["bus"].archived
 
 
 def test_e2e_no_dupe_on_redelivery(servers, tmp_path):
@@ -225,7 +225,7 @@ def test_e2e_no_dupe_on_redelivery(servers, tmp_path):
     state_file = servers["state_dir"] / "state.json"
     state = _bridge.load_state(state_file)
     assert state["offset"] >= 602  # committed after first delivery
-    assert len(servers["bus"].queues["inbox_titusclaude"]) == 1  # no dupe
+    assert len(servers["bus"].queues["inbox_claude-agent"]) == 1  # no dupe
 
 
 def test_e2e_bus_down_no_crash(servers, tmp_path):
@@ -238,7 +238,7 @@ def test_e2e_bus_down_no_crash(servers, tmp_path):
     _bridge.bus_send = lambda *a, **k: False  # bus "down"
     state_file = servers["state_dir"] / "state.json"
     state = _bridge.load_state(state_file)
-    _bridge.run_once("titusclaude", "t", servers["bus_url"], "t", state,
+    _bridge.run_once("claude-agent", "t", servers["bus_url"], "t", state,
                      state_file, _bridge.SentLedger(),
-                     _bridge.outbound_queue("titusclaude"))
+                     _bridge.outbound_queue("claude-agent"))
     assert state["offset"] == 0  # NOT advanced — failed send re-polled
