@@ -103,12 +103,30 @@ def scan(repo: Path = REPO) -> dict:
     A tracked file that cannot be read raises InventoryError: skipping it could
     hide a caller. So does a tracked regular file that is MISSING from the
     worktree (deleted, not yet checked out): it cannot be inventoried. Only a
-    submodule (git mode 160000, a commit pointer) is skipped deliberately."""
+    submodule (git mode 160000, a commit pointer) is skipped deliberately.
+
+    A tracked SYMLINK (mode 120000) is skipped only when it resolves to another
+    tracked regular file inside the repo, which is scanned under its own path.
+    A dangling symlink, or one pointing outside the repo or at an untracked
+    file, raises: its content cannot be inventoried."""
     found = {}
-    for path, mode in _tracked(repo):
+    entries = _tracked(repo)
+    regular = {p for p, m in entries if m not in ("120000", "160000")}
+    root = repo.resolve()
+    for path, mode in entries:
         if not in_scope(path) or mode == "160000":
             continue
         f = repo / path
+        if mode == "120000":
+            target = f.resolve()
+            try:
+                rel = target.relative_to(root).as_posix()
+            except ValueError:
+                rel = None
+            if rel in regular and target.is_file():
+                continue
+            raise InventoryError(f"tracked symlink cannot be inventoried "
+                                 f"(dangling, outside the repo, or untracked target): {path}")
         if not f.is_file():
             raise InventoryError(f"tracked file missing from the worktree: {path}")
         try:

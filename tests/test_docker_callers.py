@@ -1,5 +1,6 @@
 """Tests for ops/scripts/security/docker_callers.py (inventory + ratchet)."""
 import importlib.util
+import os
 import subprocess
 from pathlib import Path
 
@@ -204,6 +205,34 @@ def test_submodule_is_skipped_not_failed(tmp_path):
     subprocess.run(["git", "-C", str(r), "update-index", "--add", "--cacheinfo",
                     f"160000,{sha},vendor/sub"], check=True, capture_output=True)
     assert set(dc.scan(r)) == {"ops/a.py"}
+
+
+def _repo_with_link(tmp_path, files, link, target):
+    r = tmp_path / "r"
+    r.mkdir()
+    for name, text in files.items():
+        (r / name).parent.mkdir(parents=True, exist_ok=True)
+        (r / name).write_text(text)
+    (r / link).parent.mkdir(parents=True, exist_ok=True)
+    os.symlink(target, r / link)
+    subprocess.run(["git", "-C", str(r), "init", "-q"], check=True)
+    subprocess.run(["git", "-C", str(r), "add", "-A"], check=True)
+    return r
+
+
+def test_symlink_to_tracked_caller_is_scanned_via_target(tmp_path):
+    r = _repo_with_link(tmp_path, {"ops/real.py": "docker exec x\n"},
+                        "ops/link.py", "real.py")
+    assert set(dc.scan(r)) == {"ops/real.py"}
+
+
+@pytest.mark.parametrize("target", ["missing.py", "/etc/hostname", "../../outside.py"],
+                         ids=["dangling", "absolute-outside", "relative-outside"])
+def test_unresolvable_symlink_fails_closed(tmp_path, target):
+    (tmp_path / "outside.py").write_text("docker exec x\n")
+    r = _repo_with_link(tmp_path, {"ops/a.py": "x\n"}, "ops/link.py", target)
+    with pytest.raises(dc.InventoryError, match="ops/link.py"):
+        dc.scan(r)
 
 
 def test_main_exits_2_on_incomplete_inventory(monkeypatch):
