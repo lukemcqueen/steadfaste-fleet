@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+"""Inventory and ratchet for code that shells to Docker.
+
+Every caller of `docker exec` / `sg docker` (the in-container DB pattern) or a
+container lifecycle command (`docker restart|compose|ps|...`) needs the Docker
+socket, which is root-equivalent on a rootful daemon. This tool makes the
+inventory reproducible and stops it from growing.
+
+  docker_callers.py            print the inventory, grouped by category
+  docker_callers.py --json     the same as JSON
+  docker_callers.py --check    ratchet: exit 1 if a file NOT in the allowlist
+                               shells to docker (new caller), or if a file IN
+                               the allowlist no longer does (stale entry: remove
+                               it, so the list only shrinks). Exit 0 otherwise.
+  docker_callers.py --write-allowlist   regenerate the allowlist from the tree
+                               (operator use; the diff is what review checks)
+
+Scope: files tracked by git, excluding docs/, tests/ and *.md, and this tool
+and its allowlist (which name the patterns). The cron manifest is reported
+separately: the number of jobs whose prompt runs the `mycortex` CLI.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[2]
+ALLOWLIST = HERE / "docker-callers.allow"
+CRON_MANIFEST = "ops/install/cron-manifest.yaml"
+SELF = {"ops/scripts/security/docker_callers.py",
+        "ops/scripts/security/docker-callers.allow"}
+
+_Q = r"""["']"""
+EXEC_RE = re.compile(
+    rf"docker{_Q}\s*,\s*{_Q}exec{_Q}"          # ["docker", "exec", ...]
+    rf"|\bdocker\s+exec\b"                      # docker exec ...
+    rf"|{_Q}sg{_Q}\s*,\s*{_Q}docker{_Q}"        # ["sg", "docker", ...]
+    rf"|\bsg\s+docker\b")                       # sg docker -c ...
+_LIFE = r"(?:compose|restart|start|stop|ps|inspect|logs|run|kill|rm|cp|pull)"
+LIFECYCLE_RE = re.compile(
+    rf"\bdocker\s+{_LIFE}\b"
+    rf"|{_Q}docker{_Q}\s*,\s*{_Q}{_LIFE}{_Q}"
+    rf"|\bdocker-compose\s")
+
+# Category by path (first match wins). See docs/plans/container-socket-isolation.md.
+CATEGORIES = [
+    ("agent-runtime", re.compile(r"^plugins/|^ops/services/mycortex-mem/store\.py$")),
+    ("agent-cli", re.compile(
+        r"^ops/scripts/manage/(mycortex|task-db\.py|learning-ledger\.py|run-evals\.py"
+        r"|bus-grant-sweep\.py|migrate-bus-todos\.py|fleet-agent-manager\.py)$"
+        r"|^ops/scripts/fleet/fleet\.py$")),
+    ("install-migrate-oneoff", re.compile(
+        r"^ops/services/[^/]+/migrate\.py$|^ops/scripts/install/|^ops/install/"
+        r"|^ops/evidence/|^ops/offline/|^ops/deploy/|^skills/|^tools/"
+        r"|^ops/scripts/project-run-scripts/|^ops/scripts/manage/migrate-victoria-data\.sh$"
+        r"|^ops/scripts/setup-fleet-langfuse\.sh$")),
+    ("orchestrator-container-control", re.compile(r"^ops/")),
+]
+
+
+def category(path: str) -> str:
+    for name, rx in CATEGORIES:
+        if rx.search(path):
+            return name
+    return "unclassified"
+
+
+def _tracked(repo: Path) -> list:
+    out = subprocess.run(["git", "-C", str(repo), "ls-files", "-z"],
+                         capture_output=True, check=True).stdout
+    return [p for p in out.decode().split("\0") if p]
+
+
+def in_scope(path: str) -> bool:
+    return not (path.startswith(("docs/", "tests/")) or path.endswith(".md")
+                or path in SELF)
+
+
+def scan(repo: Path = REPO) -> dict:
+    """{path: {"kinds": [...], "category": str}} for every in-scope caller."""
+    found = {}
+    for path in _tracked(repo):
+        if not in_scope(path):
+            continue
+        try:
+            text = (repo / path).read_text(errors="replace")
+        except (OSError, IsADirectoryError):
+            continue
+        kinds = [k for k, rx in (("exec", EXEC_RE), ("lifecycle", LIFECYCLE_RE))
+                 if rx.search(text)]
+        if kinds:
+            found[path] = {"kinds": kinds, "category": category(path)}
+    return found
+
+
+MYCORTEX_CLI_RE = re.compile(r"(?<![\w./-])mycortex\s+[a-z][\w-]*")
+
+
+def cron_mycortex_jobs(repo: Path = REPO) -> list:
+    """Names of cron-manifest jobs whose prompt runs the `mycortex` CLI."""
+    try:
+        import yaml
+        data = yaml.safe_load((repo / CRON_MANIFEST).read_text())
+    except Exception:
+        return []
+    jobs = data if isinstance(data, list) else next(
+        (v for v in (data or {}).values() if isinstance(v, list)), [])
+    return [j.get("name") for j in jobs
+            if isinstance(j, dict) and MYCORTEX_CLI_RE.search(str(j.get("prompt", "")))]
+
+
+def read_allowlist(path: Path = ALLOWLIST) -> set:
+    if not path.exists():
+        return set()
+    return {ln.strip() for ln in path.read_text().splitlines()
+            if ln.strip() and not ln.lstrip().startswith("#")}
+
+
+def check(found: dict, allowed: set) -> tuple:
+    """(new, stale): callers missing from the allowlist, and allowlisted files
+    that no longer call docker (or no longer exist)."""
+    new = sorted(set(found) - allowed)
+    stale = sorted(allowed - set(found))
+    return new, stale
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    g = ap.add_mutually_exclusive_group()
+    g.add_argument("--json", action="store_true")
+    g.add_argument("--check", action="store_true")
+    g.add_argument("--write-allowlist", action="store_true")
+    a = ap.parse_args(argv)
+    found = scan()
+    if a.check:
+        new, stale = check(found, read_allowlist())
+        for p in new:
+            print(f"NEW docker caller (not allowlisted): {p} "
+                  f"[{','.join(found[p]['kinds'])}; {found[p]['category']}]")
+        for p in stale:
+            print(f"STALE allowlist entry (no longer calls docker): {p}")
+        if new or stale:
+            print("FAIL: agent code must not shell to docker; see "
+                  "docs/plans/container-socket-isolation.md")
+            return 1
+        print(f"OK: {len(found)} allowlisted docker callers, none new")
+        return 0
+    if a.write_allowlist:
+        ALLOWLIST.write_text(
+            "# Files allowed to shell to docker. This list may only SHRINK.\n"
+            "# Generated by docker_callers.py --write-allowlist; see\n"
+            "# docs/plans/container-socket-isolation.md.\n"
+            + "".join(f"{p}\n" for p in sorted(found)))
+        print(f"wrote {ALLOWLIST} ({len(found)} entries)")
+        return 0
+    jobs = cron_mycortex_jobs()
+    if a.json:
+        print(json.dumps({"callers": found, "cron_mycortex_cli_jobs": jobs}, indent=2))
+        return 0
+    by_cat: dict = {}
+    for p, info in sorted(found.items()):
+        by_cat.setdefault(info["category"], []).append((p, info["kinds"]))
+    exec_n = sum(1 for i in found.values() if "exec" in i["kinds"])
+    print(f"{len(found)} files shell to docker ({exec_n} with exec/sg docker)")
+    for cat in [c for c, _ in CATEGORIES] + ["unclassified"]:
+        if cat in by_cat:
+            print(f"\n[{cat}] {len(by_cat[cat])}")
+            for p, kinds in by_cat[cat]:
+                print(f"  {p}  ({','.join(kinds)})")
+    print(f"\ncron-manifest jobs whose prompt runs the mycortex CLI: {len(jobs)}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
