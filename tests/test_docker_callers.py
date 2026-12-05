@@ -282,6 +282,37 @@ def test_undecodable_bytes_never_hide_a_caller(tmp_path, blob):
     assert "exec" in dc.scan(r)["ops/x.bin"]["kinds"]
 
 
+def test_non_utf8_tracked_filename_is_scanned(tmp_path):
+    """A tracked filename with invalid UTF-8 bytes is decoded with os.fsdecode
+    and scanned: a caller hiding behind such a name is still found."""
+    r = tmp_path / "r"
+    (r / "ops").mkdir(parents=True)
+    bad = os.fsencode(str(r / "ops")) + b"/caller-\xff\xfe.sh"
+    with open(bad, "wb") as fh:
+        fh.write(b"docker exec -i c psql\n")
+    subprocess.run(["git", "-C", str(r), "init", "-q"], check=True)
+    subprocess.run(["git", "-C", str(r), "add", "-A"], check=True)
+    found = dc.scan(r)
+    assert len(found) == 1
+    (path,) = found
+    assert os.fsencode(path) == b"ops/caller-\xff\xfe.sh"
+    assert found[path]["kinds"] == ["exec"]
+
+
+def test_non_utf8_path_round_trips_allowlist_and_prints(tmp_path, capsys):
+    p = os.fsdecode(b"ops/caller-\xff.sh")
+    allow = tmp_path / "allow"
+    dc.write_allowlist({p: {}}, allow)
+    assert dc.read_allowlist(allow) == {p}
+    print(dc._show(p))                           # must not raise UnicodeEncodeError
+    assert "\\xff" in capsys.readouterr().out
+
+
+def test_git_failure_is_inventory_error(tmp_path):
+    with pytest.raises(dc.InventoryError):
+        dc.scan(tmp_path / "not-a-repo")
+
+
 def test_main_exits_2_on_incomplete_inventory(monkeypatch):
     def boom(*a, **k):
         raise dc.InventoryError("x")
