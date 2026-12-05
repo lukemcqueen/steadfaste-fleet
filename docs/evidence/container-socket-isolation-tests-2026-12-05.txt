@@ -1,9 +1,12 @@
 # Test-run record: container-socket isolation work (plan docs/plans/container-socket-isolation.md)
+# STATUS: a manually recorded observation, NOT independently verified. The host hash and the
+# output below are what the capturing agent recorded; nothing in this file proves they are
+# authentic. The proof is re-running the commands below from the source commit and comparing.
 # Source commit: f975b23ae08ddc0480ed2fdaf2c1f1f73ede5079  (every test file below is committed at this commit)
 # Captured: 2026-12-05T10:07:57Z on <host>, repo root, fleet venv
 # Re-run: the exact commands below. Redacted: <HOME>, <agent-user>, <host>.
 #
-# Provenance (host identity without disclosing the host name):
+# Provenance (as recorded by the capturing agent; unverified):
 #   Host: sha256(/etc/machine-id) = 3908d2b27b47f154fb1773e8efbdafecf134c06136e6e49cca7aec704d4da239
 #     Verify on a candidate host: sha256sum /etc/machine-id
 #   Governance cycle: 15488. Publication point: the first commit that adds this file
