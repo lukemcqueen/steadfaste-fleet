@@ -107,10 +107,15 @@ Order matters (the plan's reasoning; neither ordering has been tried):
   `NoNewPrivs: 0`.
   - **Re-check on any host** with the committed test
     `tests/test_container_socket_probe.py::test_live_claims_reproduce`
-    (`FLEET_SECURITY_LIVE=1`). It asserts both halves in one live probe run:
-    the restricted control is effective AND `escape:docker` is reachable with
-    the escape unit's NoNewPrivs at 0. It skips, saying why, where the
-    preconditions are absent.
+    (`FLEET_SECURITY_LIVE=1`). Its coverage is conditional:
+    - It always asserts that the restricted control is effective (once Docker
+      and the user manager are present).
+    - It asserts the escape half (`escape:docker` reachable, NoNewPrivs 0)
+      ONLY where the agent user is in `docker`. Elsewhere it skips with "agent
+      user not in `docker` (the fix is in place)". That is the fixed state, and
+      it proves nothing about escape there.
+    For an unconditional per-host answer, use the probe or the doctor check
+    (exit 0 clean, 1 reachable, 2 cannot determine).
   - **Recorded result** (the evidence host, 2026-12-04):
     `docs/evidence/container-socket-isolation-2026-12-04.md`, section "Live
     re-demonstration test". The generator refuses to write that record unless
