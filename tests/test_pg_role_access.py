@@ -255,3 +255,56 @@ def test_live_passwordless_login_is_refused():
     assert rep["driver"][0] == pra.PASS
     for r in rep["roles"]:
         assert r["no_pw"][0] == pra.PASS, r
+
+
+# ── live, read-only, real libpq + real server; no credentials needed ─────────
+
+_LIVE = pytest.mark.skipif(os.environ.get("FLEET_PG_LIVE") != "1",
+                           reason="set FLEET_PG_LIVE=1 to check the live DB over TCP")
+
+
+def _live_connect_error(passfile):
+    import psycopg
+    try:
+        psycopg.connect(host=pra.HOST, port=pra.PORT, dbname=pra.DB,
+                        user="mycortex_mem_reader", passfile=str(passfile),
+                        connect_timeout=5).close()
+    except psycopg.OperationalError as e:
+        return str(e).lower()
+    return ""
+
+
+@_LIVE
+def test_live_matching_pgpass_entry_is_the_credential_sent(tmp_path):
+    """A 0600 pgpass with a BOGUS password for the role: the server reports a
+    password authentication failure, so libpq really read and SENT that entry
+    (with no usable entry, libpq would say 'no password supplied')."""
+    pf = tmp_path / "pgpass"
+    pf.write_text(f"{pra.HOST}:{pra.PORT}:{pra.DB}:mycortex_mem_reader:bogus-not-real\n")
+    os.chmod(pf, 0o600)
+    assert pra.pgpass_has_entry(pf.read_text(), "mycortex_mem_reader")
+    assert "password authentication failed" in _live_connect_error(pf)
+
+
+@_LIVE
+@pytest.mark.parametrize("mode", [0o640, 0o644])
+def test_live_libpq_ignores_group_readable_pgpass(tmp_path, mode):
+    """The same file with group/other bits: libpq ignores it (no password is
+    sent), and our check FAILs it too, so the two agree."""
+    pf = tmp_path / "pgpass"
+    pf.write_text(f"{pra.HOST}:{pra.PORT}:{pra.DB}:mycortex_mem_reader:bogus-not-real\n")
+    os.chmod(pf, mode)
+    assert "no password supplied" in _live_connect_error(pf)
+    assert pra.check_pgpass(pf)[0] == pra.FAIL
+
+
+@_LIVE
+def test_live_host_matching_is_literal(tmp_path):
+    """An entry for 'localhost' is NOT used when connecting to 127.0.0.1, which
+    is what pgpass_has_entry mirrors (it returns False for it)."""
+    line = f"localhost:{pra.PORT}:{pra.DB}:mycortex_mem_reader:bogus-not-real\n"
+    pf = tmp_path / "pgpass"
+    pf.write_text(line)
+    os.chmod(pf, 0o600)
+    assert not pra.pgpass_has_entry(line, "mycortex_mem_reader")
+    assert "no password supplied" in _live_connect_error(pf)

@@ -2,7 +2,8 @@
 """Check (read-only) that agent DB roles work over TCP without Docker.
 
 Phase A of docs/plans/container-socket-isolation.md moves agent database
-access from `docker exec ... psql` (root-equivalent Docker socket) to psycopg
+access from running psql inside the container through the Docker CLI (which
+needs the root-equivalent Docker socket) to psycopg
 over the published loopback port with per-role passwords in ~/.pgpass. This
 tool is the gate for that move: it reports whether the TCP path is ready and
 safe, and it never changes anything.
@@ -20,6 +21,14 @@ Per role:
               (proves pg_hba requires a password on this path)
   separation  the reader roles cannot write, and no app role can run DDL
               (each attempt runs in a transaction that is always rolled back)
+
+Verification scope: the hermetic tests pin this logic against a fake server.
+Against the REAL server and real libpq (FLEET_PG_LIVE=1, no credentials needed):
+a passwordless login is refused; the pgpass entry that matches is the
+credential libpq actually sends; libpq ignores a group-readable pgpass; and
+host matching is literal. The login, separation and rollback paths need real
+role credentials, which only A2 `--apply` creates. Their real-server tests ship
+with `--apply` and must pass before it runs anywhere.
 
 Exit codes: 0 every check passed; 1 at least one check FAILED (a gap);
 2 a check could not be determined (e.g. connection error, unexpected error).
