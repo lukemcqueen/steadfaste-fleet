@@ -211,14 +211,17 @@ def test_submodule_is_skipped_not_failed(tmp_path):
     assert set(dc.scan(r)) == {"ops/a.py"}
 
 
-def _repo_with_link(tmp_path, files, link, target):
+def _repo_with_link(tmp_path, files, link, target, extra_links=()):
+    """A git repo where files AND every symlink exist BEFORE the one `git add`,
+    so every link is tracked (mode 120000)."""
     r = tmp_path / "r"
     r.mkdir()
     for name, text in files.items():
         (r / name).parent.mkdir(parents=True, exist_ok=True)
         (r / name).write_text(text)
-    (r / link).parent.mkdir(parents=True, exist_ok=True)
-    os.symlink(target, r / link)
+    for lk, tg in ((link, target), *extra_links):
+        (r / lk).parent.mkdir(parents=True, exist_ok=True)
+        os.symlink(tg, r / lk)
     subprocess.run(["git", "-C", str(r), "init", "-q"], check=True)
     subprocess.run(["git", "-C", str(r), "add", "-A"], check=True)
     return r
@@ -247,18 +250,19 @@ def test_job_without_prompt_is_a_valid_non_match(tmp_path):
 
 def test_chained_symlink_to_tracked_caller_is_scanned_via_target(tmp_path):
     r = _repo_with_link(tmp_path, {"ops/real.py": "docker exec x\n"},
-                        "ops/link1.py", "real.py")
-    os.symlink("link1.py", r / "ops" / "link2.py")          # link2 -> link1 -> real
-    subprocess.run(["git", "-C", str(r), "add", "-A"], check=True)
-    modes = dict((p, m) for p, m in dc._tracked(r))
-    assert modes["ops/link1.py"] == modes["ops/link2.py"] == "120000"
+                        "ops/link1.py", "real.py",
+                        extra_links=[("ops/link2.py", "link1.py")])  # link2 -> link1 -> real
+    modes = dict(dc._tracked(r))
+    assert modes["ops/link1.py"] == modes["ops/link2.py"] == "120000"   # both TRACKED links
+    assert modes["ops/real.py"] == "100644"
     assert set(dc.scan(r)) == {"ops/real.py"}
 
 
 def test_chained_symlink_ending_dangling_fails_closed(tmp_path):
-    r = _repo_with_link(tmp_path, {"ops/a.py": "x\n"}, "ops/link1.py", "missing.py")
-    os.symlink("link1.py", r / "ops" / "link2.py")
-    subprocess.run(["git", "-C", str(r), "add", "-A"], check=True)
+    r = _repo_with_link(tmp_path, {"ops/a.py": "x\n"}, "ops/link1.py", "missing.py",
+                        extra_links=[("ops/link2.py", "link1.py")])
+    modes = dict(dc._tracked(r))
+    assert modes["ops/link1.py"] == modes["ops/link2.py"] == "120000"
     with pytest.raises(dc.InventoryError):
         dc.scan(r)
 
