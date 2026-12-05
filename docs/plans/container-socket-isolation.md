@@ -3,8 +3,10 @@
 - Status: PLAN, under adversarial review (cycle 15428).
   - **Implemented in this change (read-only, no access change):** the probe, its
     tests, and the redacted evidence generator plus its record.
-  - **Not implemented:** Phase A (except the read-only `--check`), B1, B2 and C
-    below. B3 (doctor wiring) is implemented.
+  - **Implemented since:** A4 ratchet, A2 `--check`, B3 doctor checks, C docs
+    (skill `container-socket-isolation`, AGENTS.md rule 5).
+  - **Not implemented:** A1, A2 `--apply`, A3, B1, B2. B4 is an open operator
+    decision.
     Docker group membership, unit files and the running services are untouched.
   - **Corrected 2026-12-05:** the caller inventory (40 files, not 4), the Phase A
     design (measured: no Docker-free client, no role passwords), and B1 is now

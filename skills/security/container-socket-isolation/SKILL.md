@@ -53,8 +53,11 @@ Probe exit codes: **0** clean; **1** a context reached a socket (violation);
 **2** could not determine. The doctor treats **both 1 and 2 as FAIL**: an
 unmeasured context is never read as clean.
 
-Today, until plan B1 lands, "Container socket isolation" FAILS on every host.
-That is the truthful state; do not "fix" the check.
+On any host where the agent user is in `docker` and the daemon is rootful (as
+measured on the evidence host, and as provisioning sets up every host today),
+"Container socket isolation" FAILS until plan B1 lands. Run the doctor to see
+a given host's real state. A FAIL there is the truthful state; do not "fix"
+the check.
 
 ## What you may do when the doctor reports it
 
@@ -68,19 +71,28 @@ That is the truthful state; do not "fix" the check.
 
 | Step | What | Who | State |
 |---|---|---|---|
-| Probe + evidence | measure the exposure | done | committed |
-| A4 ratchet | block new docker callers | done | committed |
-| B3 doctor checks | surface it on every host | done | committed |
-| A2 `--check` | TCP role readiness check | done | committed |
-| A1/A3 | TCP helper; switch memory and prompt-guard off `docker exec` | agent work | pending A2 `--apply` |
-| A2 `--apply` | set role passwords + `~/.pgpass` | operator, at deploy | not written; needs a real-Postgres test fixture |
-| B2 | `InaccessiblePaths` on both sockets in agent units | operator restart | after A deploys (earlier, it breaks memory) |
+| Probe + evidence | measure the exposure | done | implemented |
+| A4 ratchet | block new docker callers | done | implemented |
+| B3 doctor checks | surface it on every host | done | implemented |
+| A2 `--check` | read-only TCP role readiness check | done | implemented |
+| A2 `--apply` | set role passwords + `~/.pgpass` | operator, at deploy | not implemented (needs a real-Postgres test fixture first) |
+| A1 | TCP database helper (psycopg) | agent work | not implemented |
+| A3 | switch memory and prompt-guard off `docker exec` | agent work | not implemented (after A1 and A2 `--apply`) |
+| B2 | `InaccessiblePaths` on both sockets in agent units | operator restart | not implemented (after A deploys) |
 | B4 | separate operator vs agent unix account | **operator decision** | open |
-| B1 | agent user out of `docker` (`gpasswd -d`) | operator, root | after A and B4 |
+| B1 | agent user out of `docker` (`gpasswd -d`) | operator, root | not implemented (after A and B4) |
 
-Order matters: removing the group before Phase A breaks agent memory and
-prompt-guard. Removing it before B4 breaks backups, watchdogs, recovery and
-deploys, which run as the same user and legitimately need container control.
+`tests/test_container_socket_docs.py` pins this table: every "implemented" row
+must name artifacts that exist, and the plan must list the same steps as not
+implemented.
+
+Order matters (the plan's reasoning; neither ordering has been tried):
+- Today, agent memory and prompt-guard reach the database ONLY through
+  `docker exec` from agent processes. So B2 (blocking the socket in agent
+  units) or B1 before Phase A deploys would cut them off. After Phase A they
+  use TCP, which neither step touches.
+- Backups, watchdogs, recovery and deploys run as the same unix user and
+  legitimately need container control. So B1 before B4 would break them.
 
 ## Pitfalls
 
