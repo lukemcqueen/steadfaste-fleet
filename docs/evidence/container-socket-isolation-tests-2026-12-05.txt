@@ -6,8 +6,9 @@
 # Provenance (host identity without disclosing the host name):
 #   Host: sha256(/etc/machine-id) = 3908d2b27b47f154fb1773e8efbdafecf134c06136e6e49cca7aec704d4da239
 #     Verify on a candidate host: sha256sum /etc/machine-id
-#   Governance cycle: 15488. Publication point: the commit that adds this file,
-#     git log --format='%H %an %cI' -- docs/evidence/container-socket-isolation-tests-2026-12-05.txt 
+#   Governance cycle: 15488. Publication point: the first commit that adds this file
+#   (a file cannot name its own commit hash). It is the LAST line printed by:
+#     git log --format='%H %cI' -- docs/evidence/container-socket-isolation-tests-2026-12-05.txt
 
 $ python -m pytest tests/test_container_socket_docs.py -q -rs -p no:cacheprovider
 tests/test_container_socket_docs.py ........                             [100%]
