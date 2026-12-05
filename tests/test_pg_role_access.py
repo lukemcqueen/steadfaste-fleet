@@ -49,6 +49,8 @@ class _Conn:
 
     def rollback(self):
         self.rolled_back += 1
+        if self.db.rollback_fails:
+            raise _Err("server closed the connection unexpectedly")
 
     def close(self):
         self.closed = True
@@ -60,6 +62,7 @@ class FakePG:
         self.passwords = passwords or {}          # role -> password set on the server
         self.privs = privs or {}                  # (role, "ddl"|"write") -> allow|deny|boom
         self.open_hba, self.down = open_hba, down
+        self.rollback_fails = False
         self.conns, self.calls = [], []
 
     def connect(self, **kw):
@@ -176,6 +179,91 @@ def test_unexpected_probe_error_is_unknown_not_pass(home):
     rep = pra.run_check(ROLES, psycopg=db)
     w = next(x for x in rep["roles"] if x["role"] == "mycortex_mem_writer")
     assert w["separation"][0] == pra.UNKNOWN and rep["exit_code"] == 2
+
+
+def test_denied_probe_with_failed_rollback_is_unknown_not_pass(home):
+    _pgpass(home, GOOD_LINES)
+    db = _ready_db()
+    db.rollback_fails = True
+    rep = pra.run_check(ROLES, psycopg=db)
+    for r in rep["roles"]:
+        assert r["separation"][0] == pra.UNKNOWN, r
+        assert "rollback failed" in r["separation"][1]
+    assert rep["exit_code"] == 2
+
+
+def test_allowed_probe_with_failed_rollback_is_still_fail(home):
+    """A statement that was ALLOWED is a proven leak: FAIL, and the failed
+    rollback is named, never hidden."""
+    _pgpass(home, GOOD_LINES)
+    db = _ready_db()
+    db.privs[("mycortex_mem_writer", "ddl")] = "allow"
+    db.rollback_fails = True
+    rep = pra.run_check(ROLES, psycopg=db)
+    w = next(x for x in rep["roles"] if x["role"] == "mycortex_mem_writer")
+    assert w["separation"][0] == pra.FAIL and "rollback failed" in w["separation"][1]
+    assert rep["exit_code"] == 1
+
+
+def test_attempt_denied_direct_cases():
+    db = _ready_db()
+    c = _Conn(db, "mycortex_mem_reader")
+    assert pra._attempt_denied(c, pra.WRITE_PROBE)[0] == pra.PASS
+    db.rollback_fails = True
+    assert pra._attempt_denied(c, pra.WRITE_PROBE)[0] == pra.UNKNOWN
+    db.privs[("mycortex_mem_reader", "write")] = "boom"
+    assert pra._attempt_denied(c, pra.WRITE_PROBE)[0] == pra.UNKNOWN
+
+
+def test_unreadable_pgpass_is_unknown_not_fail_or_pass(home, monkeypatch):
+    """stat() passes (0600, owned) but the read fails: cannot inspect -> UNKNOWN
+    (exit 2), distinct from a definite FAIL like a missing file."""
+    p = _pgpass(home, GOOD_LINES)
+    real = Path.read_text
+
+    def deny(self, *a, **k):
+        if self == p:
+            raise PermissionError("denied")
+        return real(self, *a, **k)
+    monkeypatch.setattr(Path, "read_text", deny)
+    rep = pra.run_check(ROLES, psycopg=_ready_db())
+    assert rep["pgpass"][0] == pra.UNKNOWN and "could not be read" in rep["pgpass"][1]
+    assert all(r["entry"][0] == pra.UNKNOWN for r in rep["roles"])
+    assert rep["exit_code"] == 2
+
+
+def test_pgpass_vanishing_between_stat_and_read_is_unknown(home, monkeypatch):
+    p = _pgpass(home, GOOD_LINES)
+    real = Path.read_text
+
+    def vanish(self, *a, **k):
+        if self == p:
+            p.unlink()
+            raise FileNotFoundError(str(p))
+        return real(self, *a, **k)
+    monkeypatch.setattr(Path, "read_text", vanish)
+    rep = pra.run_check(ROLES, psycopg=_ready_db())
+    # The file could not be inspected -> UNKNOWN, never PASS ...
+    assert rep["pgpass"][0] == pra.UNKNOWN
+    assert all(r["entry"][0] == pra.UNKNOWN for r in rep["roles"])
+    # ... and with the file now gone, the pgpass login really fails: a definite
+    # gap (FAIL) outranks "cannot determine", so the exit code is 1, not 0 or 2.
+    assert all(r["login"][0] == pra.FAIL for r in rep["roles"])
+    assert rep["exit_code"] == 1
+
+
+def test_real_unreadable_pgpass_file(home):
+    """A real file with mode 0000: stat() shows no group/other bits, but this
+    user cannot read it. Never PASS. (Skipped when running as root, which can
+    read anything.)"""
+    if os.geteuid() == 0:
+        pytest.skip("root can read mode-0000 files")
+    p = _pgpass(home, GOOD_LINES, mode=0o000)
+    try:
+        rep = pra.run_check(ROLES, psycopg=_ready_db())
+    finally:
+        os.chmod(p, 0o600)
+    assert rep["pgpass"][0] == pra.UNKNOWN and rep["exit_code"] == 2
 
 
 def test_server_down_is_unknown_not_pass(home):

@@ -133,22 +133,30 @@ def _is_auth_refusal(exc: Exception) -> bool:
 
 
 def _attempt_denied(conn, sql: str) -> tuple:
-    """Run sql in a transaction that is ALWAYS rolled back. PASS if the server
-    refuses it for privileges, FAIL if it succeeds, UNKNOWN otherwise."""
+    """Run sql in a transaction that is then rolled back.
+
+    PASS only if the server refused it for privileges AND the rollback
+    succeeded. If the statement was ALLOWED, that is a proven privilege leak:
+    FAIL, whatever the rollback did (a failed rollback is named in the detail).
+    Any other error, or a refusal followed by a failed rollback, is UNKNOWN."""
     try:
         with conn.cursor() as cur:
             cur.execute(sql)
-        return FAIL, "statement was allowed"
+        result = (FAIL, "statement was allowed")
     except Exception as e:  # noqa: BLE001 - classified below
         code = getattr(getattr(e, "diag", None), "sqlstate", None) or getattr(e, "sqlstate", None)
         if code == "42501":                    # insufficient_privilege
-            return PASS, "refused: insufficient privilege"
-        return UNKNOWN, f"{e.__class__.__name__} (sqlstate {code})"
-    finally:
-        try:
-            conn.rollback()
-        except Exception:  # noqa: BLE001
-            pass
+            result = (PASS, "refused: insufficient privilege")
+        else:
+            result = (UNKNOWN, f"{e.__class__.__name__} (sqlstate {code})")
+    try:
+        conn.rollback()
+    except Exception as e:  # noqa: BLE001
+        why = f"rollback failed: {e.__class__.__name__}"
+        if result[0] == FAIL:
+            return FAIL, f"{result[1]}; {why}"
+        return UNKNOWN, f"{result[1]}; {why}"
+    return result
 
 
 def check_role(psycopg, role: str, passfile: Path, pgpass_text: str | None,
@@ -157,7 +165,7 @@ def check_role(psycopg, role: str, passfile: Path, pgpass_text: str | None,
     if pgpass_status == FAIL:
         out["entry"] = (FAIL, "no usable pgpass file")
     elif pgpass_text is None:
-        out["entry"] = (UNKNOWN, "pgpass unreadable")
+        out["entry"] = (UNKNOWN, "pgpass could not be inspected")
     else:
         out["entry"] = ((PASS, "line present") if pgpass_has_entry(pgpass_text, role)
                         else (FAIL, f"no pgpass line for {HOST}:{PORT}:{DB}:{role}"))
@@ -206,8 +214,11 @@ def run_check(roles, psycopg=None) -> dict:
     if report["pgpass"][0] == PASS:
         try:
             text = path.read_text()
-        except OSError:
-            text = None
+        except OSError as e:
+            # stat said OK but the read failed (permissions, or the file changed
+            # in between): the credential file cannot be inspected -> UNKNOWN,
+            # distinct from a definite FAIL such as a missing file.
+            report["pgpass"] = (UNKNOWN, f"{path} could not be read: {e.__class__.__name__}")
     if psycopg is not None and report["driver"][0] == PASS:
         report["roles"] = [check_role(psycopg, r, path, text, report["pgpass"][0])
                            for r in roles]
