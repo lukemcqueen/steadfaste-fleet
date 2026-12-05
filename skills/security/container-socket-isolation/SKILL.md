@@ -84,7 +84,9 @@ the check.
 
 `tests/test_container_socket_docs.py` pins this table: every "implemented" row
 must name artifacts that exist, and the plan must list the same steps as not
-implemented.
+implemented. Recorded run of every suite behind this table (source commit,
+time, exact commands, output):
+`docs/evidence/container-socket-isolation-tests-2026-12-05.txt`.
 
 Order matters (the plan's reasoning; neither ordering has been tried):
 - Today, agent memory and prompt-guard reach the database ONLY through

@@ -1,0 +1,46 @@
+# Test-run record: container-socket isolation work (plan docs/plans/container-socket-isolation.md)
+# Source commit: f975b23ae08ddc0480ed2fdaf2c1f1f73ede5079  (every test file below is committed at this commit)
+# Captured: 2026-12-05T10:07:57Z on <host> (the evidence host), repo root, fleet venv
+# Re-run: the exact commands below. Redacted: <HOME>, <agent-user>, <host>.
+
+$ python -m pytest tests/test_container_socket_docs.py -q -rs -p no:cacheprovider
+tests/test_container_socket_docs.py ........                             [100%]
+
+============================== 8 passed in 0.17s ===============================
+
+$ python -m pytest tests/test_doctor_container_socket.py -q -rs -p no:cacheprovider
+tests/test_doctor_container_socket.py ................................   [100%]
+
+============================== 32 passed in 2.00s ==============================
+
+$ python -m pytest tests/test_docker_callers.py -q -rs -p no:cacheprovider
+..................                                                       [100%]
+
+============================== 61 passed in 1.41s ==============================
+
+$ python -m pytest tests/test_pg_role_access.py -q -rs -p no:cacheprovider
+SKIPPED [2] tests/test_pg_role_access.py:377: set FLEET_PG_LIVE=1 to check the live DB over TCP
+SKIPPED [1] tests/test_pg_role_access.py:389: set FLEET_PG_LIVE=1 to check the live DB over TCP
+======================== 35 passed, 5 skipped in 0.25s =========================
+
+$ python -m pytest tests/test_container_socket_probe.py -q -rs -p no:cacheprovider
+=========================== short test summary info ============================
+SKIPPED [1] tests/test_container_socket_probe.py:507: set FLEET_SECURITY_LIVE=1 to re-demonstrate on this host
+======================= 200 passed, 1 skipped in 16.06s ========================
+
+$ FLEET_SECURITY_LIVE=1 python -m pytest tests/test_container_socket_probe.py::test_live_claims_reproduce -v -p no:cacheprovider
+tests/test_container_socket_probe.py::test_live_claims_reproduce PASSED  [100%]
+============================== 1 passed in 0.45s ===============================
+
+$ FLEET_PG_LIVE=1 python -m pytest tests/test_pg_role_access.py -v -k live -p no:cacheprovider
+tests/test_pg_role_access.py::test_live_passwordless_login_is_refused PASSED [ 20%]
+tests/test_pg_role_access.py::test_live_matching_pgpass_entry_is_the_credential_sent PASSED [ 40%]
+tests/test_pg_role_access.py::test_live_libpq_ignores_group_readable_pgpass[416] PASSED [ 60%]
+tests/test_pg_role_access.py::test_live_libpq_ignores_group_readable_pgpass[420] PASSED [ 80%]
+tests/test_pg_role_access.py::test_live_host_matching_is_literal PASSED  [100%]
+======================= 5 passed, 35 deselected in 0.32s =======================
+
+$ python3 ops/scripts/security/docker_callers.py --check
+OK: 72 allowlisted docker callers, none new
+$ bash ops/scripts/manage/gen-skills-manifest.sh --check
+✓ SKILLS-MANIFEST.md fresh (409 skills)
