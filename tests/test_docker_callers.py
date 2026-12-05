@@ -134,8 +134,12 @@ def test_cron_mycortex_matching_on_fixture(tmp_path, shape):
     "crons: {name: a}",
     "crons:\n  - prompt: mycortex search x",
     "crons:\n  - just-a-string",
+    "crons:\n  - name: a\n    prompt: 42",
+    "crons:\n  - name: a\n    prompt: [mycortex search x]",
+    "crons:\n  - name: a\n    prompt: null",
 ], ids=["malformed", "scalar", "number", "no-list", "empty", "bare-list",
-        "wrong-key", "crons-not-list", "job-without-name", "job-not-mapping"])
+        "wrong-key", "crons-not-list", "job-without-name", "job-not-mapping",
+        "prompt-int", "prompt-list", "prompt-null"])
 def test_cron_manifest_failures_raise_never_empty(tmp_path, text):
     with pytest.raises(dc.InventoryError):
         dc.cron_mycortex_jobs(_manifest(tmp_path, text))
@@ -178,13 +182,13 @@ def test_real_manifest_count_matches_independent_parse():
 
 def test_unreadable_tracked_file_fails_the_inventory(tmp_path, monkeypatch):
     r = _repo(tmp_path, {"ops/a.py": "docker exec x\n", "ops/b.py": "x\n"})
-    real = Path.read_text
+    real = Path.read_bytes
 
     def flaky(self, *a, **k):
         if self.name == "b.py":
             raise PermissionError("denied")
         return real(self, *a, **k)
-    monkeypatch.setattr(Path, "read_text", flaky)
+    monkeypatch.setattr(Path, "read_bytes", flaky)
     with pytest.raises(dc.InventoryError):
         dc.scan(r)
 
@@ -233,6 +237,45 @@ def test_unresolvable_symlink_fails_closed(tmp_path, target):
     r = _repo_with_link(tmp_path, {"ops/a.py": "x\n"}, "ops/link.py", target)
     with pytest.raises(dc.InventoryError, match="ops/link.py"):
         dc.scan(r)
+
+
+def test_job_without_prompt_is_a_valid_non_match(tmp_path):
+    r = _manifest(tmp_path, "crons:\n  - name: script-only\n    schedule: daily\n"
+                            "  - name: uses\n    prompt: mycortex stats\n")
+    assert dc.cron_mycortex_jobs(r) == ["uses"]
+
+
+def test_chained_symlink_to_tracked_caller_is_scanned_via_target(tmp_path):
+    r = _repo_with_link(tmp_path, {"ops/real.py": "docker exec x\n"},
+                        "ops/link1.py", "real.py")
+    os.symlink("link1.py", r / "ops" / "link2.py")          # link2 -> link1 -> real
+    subprocess.run(["git", "-C", str(r), "add", "-A"], check=True)
+    modes = dict((p, m) for p, m in dc._tracked(r))
+    assert modes["ops/link1.py"] == modes["ops/link2.py"] == "120000"
+    assert set(dc.scan(r)) == {"ops/real.py"}
+
+
+def test_chained_symlink_ending_dangling_fails_closed(tmp_path):
+    r = _repo_with_link(tmp_path, {"ops/a.py": "x\n"}, "ops/link1.py", "missing.py")
+    os.symlink("link1.py", r / "ops" / "link2.py")
+    subprocess.run(["git", "-C", str(r), "add", "-A"], check=True)
+    with pytest.raises(dc.InventoryError):
+        dc.scan(r)
+
+
+@pytest.mark.parametrize("blob", [
+    b"\xff\xfe" + b'run(["docker", "exec", "c"])\n',          # invalid UTF-8 before
+    b'run(["docker", "exec", "c"])' + b"\x80\x81\n",          # invalid UTF-8 after
+    b"\x00\x01binary\x00docker exec -i c psql\x00",          # NULs around it
+    "docker exec \u00e9t\u00e9\n".encode("latin-1"),          # latin-1, not UTF-8
+], ids=["bad-prefix", "bad-suffix", "binary", "latin1"])
+def test_undecodable_bytes_never_hide_a_caller(tmp_path, blob):
+    r = tmp_path / "r"
+    (r / "ops").mkdir(parents=True)
+    (r / "ops" / "x.bin").write_bytes(blob)
+    subprocess.run(["git", "-C", str(r), "init", "-q"], check=True)
+    subprocess.run(["git", "-C", str(r), "add", "-A"], check=True)
+    assert "exec" in dc.scan(r)["ops/x.bin"]["kinds"]
 
 
 def test_main_exits_2_on_incomplete_inventory(monkeypatch):

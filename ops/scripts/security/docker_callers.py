@@ -51,6 +51,11 @@ LIFECYCLE_RE = re.compile(
     rf"|{_Q}docker{_Q}\s*,\s*{_Q}{_LIFE}{_Q}"
     rf"|\bdocker-compose\s")
 
+# The scan matches these patterns on RAW BYTES (no decoding), so an
+# undecodable byte anywhere in a file can never hide or alter a match.
+EXEC_RE_B = re.compile(EXEC_RE.pattern.encode())
+LIFECYCLE_RE_B = re.compile(LIFECYCLE_RE.pattern.encode())
+
 # Category by path (first match wins). See docs/plans/container-socket-isolation.md.
 CATEGORIES = [
     ("agent-runtime", re.compile(r"^plugins/|^ops/services/mycortex-mem/store\.py$")),
@@ -130,11 +135,11 @@ def scan(repo: Path = REPO) -> dict:
         if not f.is_file():
             raise InventoryError(f"tracked file missing from the worktree: {path}")
         try:
-            text = f.read_text(errors="replace")
+            data = f.read_bytes()
         except OSError as e:
             raise InventoryError(f"cannot read tracked file {path}: {e}") from e
-        kinds = [k for k, rx in (("exec", EXEC_RE), ("lifecycle", LIFECYCLE_RE))
-                 if rx.search(text)]
+        kinds = [k for k, rx in (("exec", EXEC_RE_B), ("lifecycle", LIFECYCLE_RE_B))
+                 if rx.search(data)]
         if kinds:
             found[path] = {"kinds": kinds, "category": category(path)}
     return found
@@ -176,13 +181,17 @@ def cron_mycortex_jobs(repo: Path = REPO) -> list:
     jobs = data.get("crons") if isinstance(data, dict) else None
     if not isinstance(jobs, list):
         raise InventoryError(f"{CRON_MANIFEST}: expected a top-level `crons` list")
+    # `prompt` is optional (script-only jobs have none) but, when present,
+    # must be a string: a non-string prompt is malformed, never a "non-match".
     bad = [i for i, j in enumerate(jobs)
-           if not (isinstance(j, dict) and isinstance(j.get("name"), str))]
+           if not (isinstance(j, dict) and isinstance(j.get("name"), str)
+                   and ("prompt" not in j or isinstance(j["prompt"], str)))]
     if bad:
-        raise InventoryError(f"{CRON_MANIFEST}: crons entries without a name: {bad[:5]}")
+        raise InventoryError(f"{CRON_MANIFEST}: malformed crons entries "
+                             f"(need a string name; prompt, if present, a string): {bad[:5]}")
     rx = _mycortex_cli_re(mycortex_subcommands(repo))
     return [j.get("name") for j in jobs
-            if isinstance(j, dict) and rx.search(str(j.get("prompt", "")))]
+            if rx.search(j.get("prompt", ""))]
 
 
 def read_allowlist(path: Path = ALLOWLIST) -> set:
