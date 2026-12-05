@@ -1,0 +1,45 @@
+MCP .mcp.json path interpolation — measured 2026-12-04 on moses (Linux)
+======================================================================
+
+Record: measured inside loop-governance cycle #8803 (session
+20261202_191407_4f5961c8), the same cycle that produced the fix; the
+triggering defect was recorded as issue event #86 (tracked .mcp.json with
+foreign-host paths). This file is the committed measurement artifact the
+cycle's adversarial review required.
+
+Claim under test: Claude Code does NOT interpolate ${VAR} (or ~) inside
+.mcp.json command/args; values are fed to posix_spawn verbatim.
+
+Why it matters: the fleet repo shipped a tracked .mcp.json carrying one
+host's absolute home paths; on other hosts every governance MCP server
+ENOENT'd at spawn and the Claude bot silently lost begin_change/end_change.
+The repair logic in install-claude-governance.sh and the doctor's
+check_mcp_command_paths both depend on "no interpolation" being true.
+
+Probe (2026-12-04, claude 2.1.335, Linux):
+  .mcp.json entry added for the test:
+    "home-expand-test": {
+      "command": "${HOME}/.steadfaste-fleet/venv/bin/python3",
+      "args": ["${HOME}/.steadfaste-fleet/scripts/fleet-context-mcp.py"]
+    }
+  Run: claude mcp list (cwd = the fleet checkout)
+  Result:
+    home-expand-test: ${HOME}/.steadfaste-fleet/venv/bin/python3 ${HOME}/...
+                      - Pending approval
+  The displayed command retains the LITERAL "${HOME}" — claude did not
+  expand it (compare the user-scope servers, which display /home/...). No
+  ${HOME}-expanded endpoint was produced; the server never launched.
+
+Corroborating repo precedent:
+  - docs/design/claude-governance.md §6.2 (2026-11-13 incident): a
+    tilde-prefixed command ENOENTs — "ENOENT: posix_spawn
+    '~/.steadfaste-fleet/venv/bin/python3'"; "Claude Code is not a shell
+    ... nothing is interpolated or expanded."
+  - commit 61a01a4ff "fix(claude): unexpand ~ in .mcp.json — MCP servers
+    ENOENT at startup".
+
+Conclusion: env-var and tilde interpolation must never be relied on in
+.mcp.json command/args. Registration uses absolute $HOME-expanded paths
+(user scope via install-claude-governance.sh); a project .mcp.json whose
+paths do not exist on the host is disabled per-project by the installer
+repair and FAILed by the doctor's "MCP server paths" check.

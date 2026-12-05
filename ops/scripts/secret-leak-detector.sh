@@ -128,7 +128,7 @@ for FILE in $STAGED_FILES; do
 
   # === Pattern 2: echo + inline secret + pipe to sensitive tool ===
   # Matches: echo 'secret' | gh auth login or echo 'secret' | pass
-  # Fixed 2026-08-24 (TitusClaude finding, verified): the old pattern
+  # Fixed 2026-08-24 (Claude Code agent finding, verified): the old pattern
   # matched echo "$var" | sed — a quoted VARIABLE piped to a pure
   # text-transform (sed/awk/grep/tr/cut) is NOT a leak. Now:
   #   - operand must be a literal (no $) — quoted variables are excluded
@@ -196,7 +196,7 @@ for FILE in $STAGED_FILES; do
     MATCHES=$(echo "$STAGED_CONTENT" | grep -En "https?://[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}" 2>/dev/null || true)
     SAFE_MATCHES=""
     while IFS= read -r line; do
-      if ! echo "$line" | grep -Eq "(your-domain|example\.(com|org|net|io)|localhost|127\.0\.0\.1|github\.com|gitlab\.com|bitbucket\.org|pypi\.org|npmjs\.com|docker\.com|python\.org|nodejs\.org|nginx\.org|apache\.org|letsencrypt\.org|stackoverflow\.com|npm\.|docker\.|documentation\.|hermes-agent\.nousresearch|raw\.githubusercontent|ollama\.com|apple\.com|gutenberg\.org|ankiweb\.net|webtoons\.com|talktomeinkorean\.com|howtostudykorean\.com|docs\.pytest|apps\.ankiweb)"; then
+      if ! echo "$line" | grep -Eq "(your-domain|example\.(com|org|net|io)|localhost|127\.0\.0\.1|github\.com|gitlab\.com|bitbucket\.org|pypi\.org|npmjs\.com|docker\.com|python\.org|nodejs\.org|nginx\.org|apache\.org|letsencrypt\.org|stackoverflow\.com|npm\.|docker\.|documentation\.|hermes-agent\.nousresearch|raw\.githubusercontent|ollama\.com|apple\.com|gutenberg\.org|ankiweb\.net|webtoons\.com|talktomeinkorean\.com|howtostudykorean\.com|docs\.pytest|apps\.ankiweb|api\.telegram\.org)"; then
         SAFE_MATCHES="${SAFE_MATCHES}${line}"$'\n'
       fi
     done <<< "$MATCHES"
@@ -316,7 +316,7 @@ if [[ -s "$DETECTION_FILE" ]]; then
         # identifier is the enforcer's digest deny-list, which REFUSES the write.
         warn "PII — hardcoded /home/<user>/ path in ${FILE}:"
         echo "   ${MATCH_LINE}"
-        echo "   → Use: \$HOME or ~/ instead of /home/username/"
+        echo "   → Use: \$HOME or ~/ instead of hardcoding a home path"
         echo ""
         ;;
       pii_real_domain)

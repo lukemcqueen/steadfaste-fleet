@@ -348,6 +348,12 @@ intuition, and by design: the review that used to land after the push now gates 
   subject, so the pointer survives a history rewrite), and what happens when the dependency is ABSENT —
   a clear refusal or a reported "unavailable", never a traceback. This pre-empts the recurring "leans
   on a sibling the window cannot see" finding before it is raised.
+- **A reviewer finding that a measurement or date is "unverified" is answered by a RECORD POINTER,
+  not a re-run.** The review expects any claimed measurement/incident in a comment, docstring, or
+  evidence header to name its governance record — cycle id, session id, issue event number, or an
+  in-range evidence path. Put that pointer in the FILE that makes the claim. A citation to a doc
+  OUTSIDE the push range is info-level: verify the file exists at tip (`git ls-files <path>`) and
+  say so at close, or reword to cite in-range files + commit hashes only.
 - **When ONE blob will not move, trust the STORE and the server log, not the close's message.** The
   "already carries a not-clean verdict for its exact content" line is false for content that changed
   since the verdict, and the same line prints when every reviewer call FAILED. Check the content-keyed

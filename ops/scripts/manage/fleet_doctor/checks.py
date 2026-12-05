@@ -1044,7 +1044,7 @@ def check_dev_repo_agents(res: "Results") -> None:
 def check_dev_repo_claude(res: "Results") -> None:
   """1c. Dev repos: CLAUDE.md present when a Claude agent is configured.
 
-  Luke 2026-08-24: titusclaude (Claude Code agent) runs under the SAME
+  Luke 2026-08-24: the Claude Code agent runs under the SAME
   governance as Hermes agents. CLAUDE.md is Claude Code's instruction file
   (the equivalent of AGENTS.md) — it carries the governance contract. Claude
   usually works on NON-steadfaste-fleet repos, so this check scans dev repos
@@ -1118,7 +1118,7 @@ def check_dev_repo_claude(res: "Results") -> None:
         + ", ".join(missing[:6]),
         "REQUIRED: copy ~/steadfaste-fleet/CLAUDE.md to each repo and adapt the "
         "project-specific parts. CLAUDE.md is Claude Code's governance "
-        "contract — without it titusclaude is ungoverned in that repo.")
+        "contract — without it the Claude agent is ungoverned in that repo.")
   elif drifted:
     res.add("CLAUDE.md (dev repos)", "WARN",
         f"{len(drifted)} dev repo(s) have a stale CLAUDE.md missing the fleet's "
@@ -3038,6 +3038,40 @@ def check_services(res):
           "systemctl --user status hermes-agent-worker")
 
 
+# Canonical user-unit table per agent role (units/1 evidence 2026-12-03:
+# docs/evidence/units1-canonical-names-2026-12-03.md — four-host survey, corr
+# units1-{selftest,joseph,kustos,mosesc}-20261203, all exit 0). The stale-units
+# check exempts these from the "stale leftover" FAIL: a canonical unit in
+# failed state is a real service issue handled by the service checks, not a
+# duplicate file. `steadfaste-fleet-langfuse.service` was REMOVED — absent on
+# all four hosts (langfuse = docker compose), so it exempted nothing real.
+CANONICAL_USER_UNITS = {
+  "orchestrator": {
+    "fleet-bus.service",              # esther, moses
+    "fleet-dashboard.service",        # esther, moses
+    "fleet-gateway.service",          # esther, moses (+ host-specific -<host>0001 at runtime)
+    "hermes-gateway.service",         # all surveyed hosts
+    "health-vector.service",          # all surveyed hosts
+    "ollama.service",                 # esther, joseph, kustos
+    "moses-restic-backup.service",    # moses
+  },
+  "server": {
+    "hermes-gateway.service",         # all surveyed hosts
+    "health-vector.service",          # all surveyed hosts
+    "ollama.service",                 # joseph, kustos
+    "com.ollama.serve.service",       # kustos
+    "hermes-agent-worker.service",    # joseph
+    "cortex-dashboard.service",       # joseph
+    "homebrew.postgresql@14.service", # joseph
+    "com.hermes.cortex-update.timer", # joseph
+    # Pre-mycortex units are NOT exempt: the brain was renamed to mycortex
+    # (2026-08-21 sweep; the autopilot is superseded by the
+    # agent-mycortex-sync cron — see docs/cron-schedules.md). Any legacy-named
+    # unit still present is a stale leftover and must be flagged, not exempted.
+  },
+}
+
+
 def check_system(res):
   """5. System resources: disk, memory, systemd service scope."""
   if IS_LINUX:
@@ -3163,16 +3197,20 @@ def check_system(res):
 
   # ── Stale systemd units check ──
   # Catches duplicate/stale .service files still enabled and hitting restart limits.
-  # The expected active services below are the canonical Cortex user services.
+  # The expected set is the canonical user-unit table per role (CANONICAL_USER_UNITS
+  # above, driven from units/1 evidence 2026-12-03). A canonical unit in failed
+  # state is a real service issue handled by the service checks — NOT a stale
+  # leftover, so it must not be reported here. Host-specific orchestrator gateway
+  # (fleet-gateway-<host>0001.service) is added at runtime.
   # Units that are DISABLED (intentionally stopped — e.g. decommissioned
   # legacy brain autopilot/sync) are skipped: a disabled unit in failed
   # state is the intended post-decommission state, not an operational issue.
-  expected_user_units = {
-    "fleet-dashboard.service",
-    "steadfaste-fleet-langfuse.service",
-    "fleet-bus.service",
-  }
+  expected_user_units = set(CANONICAL_USER_UNITS.get(AGENT_ROLE, ()))
   if IS_LINUX:
+    if AGENT_ROLE == "orchestrator":
+      host = (run_bg(["hostname", "-s"], timeout=5) or "").strip()
+      if host:
+        expected_user_units.add(f"fleet-gateway-{host}0001.service")
     failed = run_bg(["systemctl", "--user", "list-units", "--state=failed",
              "--no-legend", "--no-pager"], timeout=5)
     stale = []

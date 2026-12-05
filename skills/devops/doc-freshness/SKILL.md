@@ -237,7 +237,7 @@ propagates through FOUR surfaces in one change, or it reaches a subset:
 2. **`docs/templates/AGENTS.seed.md`** — every new project repo gets it.
 3. **`docs/templates/SOUL.md`** — Core Traits/Behavioral Principles, so the
    herd's identity carries it alongside the ethics.
-4. **`CLAUDE.md`** — titusclaude's governance contract (doctor requires it in
+4. **`CLAUDE.md`** — the Claude agent's governance contract (doctor requires it in
    dev repos where a Claude agent is configured).
 
 **`USER.md` is NOT one of the four.** USER.md holds personal context about the

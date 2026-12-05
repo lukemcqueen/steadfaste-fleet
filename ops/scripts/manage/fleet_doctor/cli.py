@@ -10,7 +10,7 @@ import time
 
 from .results import Results
 from .router_layer import check_jev_layer, check_provider_policy
-from .mcp_names import check_mcp_role_names
+from .mcp_names import check_mcp_role_names, check_mcp_command_paths
 from .stale_premigration_home import check_stale_premigration_home
 from .env_backup_sprawl import check_env_backup_sprawl
 from .checks import (
@@ -160,6 +160,7 @@ def main():
         check_mem_plugins,
         check_jev_layer,
         check_mcp_role_names,
+        check_mcp_command_paths,
         check_hook_drift,
         check_cron_runtime_scripts,
         check_langfuse_observability,
