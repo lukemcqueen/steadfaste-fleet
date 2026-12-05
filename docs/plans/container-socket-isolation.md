@@ -111,13 +111,16 @@ Observed (record sections in brackets):
   tests import it, so that dependency is re-checked on every run.
 - [M3] The app roles (`mycortex_mem_reader`, `mycortex_mem_writer` and the
   rest) had no password (NULL `rolpassword`); only the superuser had one.
-  Design choice: A2 sets per-role passwords. A2 `--check` re-reads this live
-  before any `--apply`.
+  Design choice: A2 sets per-role passwords. `pg_role_access.py --check`
+  re-establishes this live without Docker. A login with the pgpass fails today
+  (evidence M5). It runs before and after any `--apply`.
 - [M4] pg_hba: in-container `127.0.0.1/32` is trust, reachable only inside the
   container. The published port presented the bridge gateway `172.20.0.1`,
   which matches the existing `host all all all scram-sha-256` line. Design
-  choice: no pg_hba change. A2 `--check` proves it by logging in over TCP (and
-  confirming a login WITHOUT a password is refused) before and after `--apply`.
+  choice: no pg_hba change. `pg_role_access.py --check` proves it live: a TCP
+  login WITHOUT a password is refused today (evidence M5, `no_pw PASS`; live
+  test `FLEET_PG_LIVE=1`). Once credentials exist, it also proves the pgpass
+  login works.
 
 ## Plan
 
@@ -131,12 +134,17 @@ Observed (record sections in brackets):
   - writes the matching `~/.pgpass` lines.
   It is idempotent and never prints a password. This is a credential change on
   the live DB, so it runs only at an operator-run deploy.
-  **Gate:** the change ships as one committed tool with two modes.
-  - `--check` (read-only) reports, per role: whether a password is set (from
-    `pg_authid`, never the value), whether the `~/.pgpass` line exists, the
-    file mode, and whether a TCP login as that role succeeds. It also checks
-    role separation: the reader cannot write, and app roles cannot run DDL.
-    It exits non-zero on any gap.
+  **Gate:** the change ships as one committed tool with two modes. The
+  read-only half EXISTS: `ops/scripts/security/pg_role_access.py --check`
+  (tests: `tests/test_pg_role_access.py`; live run in evidence M5). `--apply`
+  is not written yet.
+  - `--check` (read-only, implemented) reports psycopg availability, the
+    `~/.pgpass` owner, type and mode (0600 or tighter), and per role: the
+    pgpass line (never the value), a TCP login with it, refusal of a
+    passwordless login, and role separation (the reader cannot write and app
+    roles cannot run DDL, each attempt rolled back). Exit 0 ready; 1 any gap;
+    2 cannot determine. It reads `pg_authid` only indirectly, through these
+    logins, because app roles cannot read it.
   - `--apply` makes the change, then re-runs `--check` and must pass.
   Tests run against a throwaway Postgres and a temp HOME:
   - pgpass is created 0600 and refused when wider;

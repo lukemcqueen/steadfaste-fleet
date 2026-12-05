@@ -55,3 +55,28 @@ gateway=172.20.0.1 ip=172.20.0.2
 
 ## M1. Docker-caller inventory
 Reproducible with the committed tool: `python3 ops/scripts/security/docker_callers.py`. Its `--check` ratchet and the committed allowlist pin the count. It is not repeated here.
+
+## M5. Committed, re-runnable check (no Docker): `pg_role_access.py --check`
+
+Added under the same cycle. It re-establishes M3 and M4 live over TCP with psycopg, without the Docker path:
+- `no_pw PASS`: pg_hba refuses a passwordless login on the published port (M4).
+- `login FAIL` and `pgpass FAIL`: no role credentials exist yet (consistent with M3).
+
+```text
+$ python3 ops/scripts/security/pg_role_access.py --check   # captured 2026-12-05T09:46:15Z
+target 127.0.0.1:15432/mycortex
+  driver  PASS    psycopg importable
+  pgpass  FAIL    <HOME>/.pgpass does not exist
+  role mycortex_mem_reader
+    entry      FAIL    no usable pgpass file
+    login      FAIL    auth refused (password missing or wrong)
+    no_pw      PASS    refused by auth
+    separation UNKNOWN no login, separation not measurable
+  role mycortex_mem_writer
+    entry      FAIL    no usable pgpass file
+    login      FAIL    auth refused (password missing or wrong)
+    no_pw      PASS    refused by auth
+    separation UNKNOWN no login, separation not measurable
+FAIL: gaps above
+(exit 1)
+```
