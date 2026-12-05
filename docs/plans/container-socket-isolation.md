@@ -24,7 +24,8 @@ JSON), and is re-checked by `tests/test_container_socket_probe.py::test_live_cla
 contains `direct:docker`; (3) `restricted_control_effective: true`; (4)
 `violations` contains `escape:docker` and `escape_drops_no_new_privs: true`.
 
-On the host that captured the evidence:
+On the host that captured `docs/evidence/container-socket-isolation-2026-12-04.md`
+(captured 2026-12-04, governance cycle 15428):
 1. The agent user is listed in group `docker`. The Docker daemon is rootful
    (`DockerRootDir=/var/lib/docker`, no `rootless` security option).
 2. From the agent gateway unit (`NoNewPrivileges=true`, `PrivateTmp=true`),
@@ -92,7 +93,15 @@ Consequence: removing the agent user from `docker` (B1) while groups 3 and 4
 run as that same user breaks recovery, backups, watchdogs and deploys. B1 is
 therefore gated on B4 (below), not only on Phase A.
 
-## Measured for Phase A (2026-12-05, this host)
+## Measured for Phase A (2026-12-05)
+
+Recorded in [`docs/evidence/phase-a-db-access-2026-12-05.md`](../evidence/phase-a-db-access-2026-12-05.md)
+(M2 to M4, with the exact read-only commands and their output, redacted). Same
+host as the socket evidence record; captured under governance cycle 15472.
+These are point-in-time facts: re-run the commands in the record to see the
+current state. The A2 tool's `--check` will make M3 and M4 a committed,
+re-runnable check.
+
 
 - There is **no host Postgres client that avoids Docker.** `~/.local/bin/psql`
   is a wrapper around `docker exec -i mycortex-postgres psql`. `psycopg` IS
