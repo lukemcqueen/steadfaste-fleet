@@ -1,15 +1,13 @@
 # Test-run record: container-socket isolation work (plan docs/plans/container-socket-isolation.md)
 # Source commit: f975b23ae08ddc0480ed2fdaf2c1f1f73ede5079  (every test file below is committed at this commit)
-# Captured: 2026-12-05T10:07:57Z on <host> (the evidence host), repo root, fleet venv
+# Captured: 2026-12-05T10:07:57Z on <host>, repo root, fleet venv
 # Re-run: the exact commands below. Redacted: <HOME>, <agent-user>, <host>.
 #
 # Provenance (host identity without disclosing the host name):
 #   Host: sha256(/etc/machine-id) = 3908d2b27b47f154fb1773e8efbdafecf134c06136e6e49cca7aec704d4da239
 #     Verify on a candidate host: sha256sum /etc/machine-id
-#   The same host captured docs/evidence/container-socket-isolation-2026-12-04.md and
-#     docs/evidence/phase-a-db-access-2026-12-05.md (the fleet's backup orchestrator host).
 #   Governance cycle: 15488. Publication point: the commit that adds this file,
-#     git log --format='%H %an %cI' -- docs/evidence/container-socket-isolation-tests-2026-12-05.txt  (the commit hooks attribute it to this host's agent).
+#     git log --format='%H %an %cI' -- docs/evidence/container-socket-isolation-tests-2026-12-05.txt 
 
 $ python -m pytest tests/test_container_socket_docs.py -q -rs -p no:cacheprovider
 tests/test_container_socket_docs.py ........                             [100%]
