@@ -13,6 +13,7 @@ from .router_layer import check_jev_layer, check_provider_policy
 from .mcp_names import check_mcp_role_names, check_mcp_command_paths
 from .stale_premigration_home import check_stale_premigration_home
 from .env_backup_sprawl import check_env_backup_sprawl
+from .container_socket import check_container_socket, check_docker_caller_ratchet
 from .checks import (
     check_repo,
     check_deployed_gate_smoke,
@@ -182,6 +183,8 @@ def main():
         check_stale_enforcer_plugin,
         check_task_id_hygiene,
         check_collector_health,
+        check_container_socket,
+        check_docker_caller_ratchet,
         ]
 
     if do_quick:

@@ -597,6 +597,8 @@ register "ops/scripts/manage/fleet_doctor/cli.py"     "${FLEET_DEPLOY_HOME}/scri
 register "ops/scripts/manage/fleet_doctor/config.py"  "${FLEET_DEPLOY_HOME}/scripts/fleet_doctor/config.py"
 register "ops/scripts/manage/fleet_doctor/dispositions.py" "${FLEET_DEPLOY_HOME}/scripts/fleet_doctor/dispositions.py"
 register "ops/scripts/manage/fleet_doctor/env_backup_sprawl.py" "${FLEET_DEPLOY_HOME}/scripts/fleet_doctor/env_backup_sprawl.py"
+register "ops/scripts/manage/fleet_doctor/container_socket.py" "${FLEET_DEPLOY_HOME}/scripts/fleet_doctor/container_socket.py"
+register "ops/scripts/security/container_socket_probe.py" "${FLEET_DEPLOY_HOME}/scripts/security/container_socket_probe.py"
 register "ops/scripts/manage/fleet_doctor/fix.py"     "${FLEET_DEPLOY_HOME}/scripts/fleet_doctor/fix.py"
 register "ops/scripts/manage/fleet_doctor/immutability.py" "${FLEET_DEPLOY_HOME}/scripts/fleet_doctor/immutability.py"
 # Every file in the package is registered INDIVIDUALLY: a new module added here

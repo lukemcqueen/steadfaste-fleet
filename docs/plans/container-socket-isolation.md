@@ -3,7 +3,8 @@
 - Status: PLAN, under adversarial review (cycle 15428).
   - **Implemented in this change (read-only, no access change):** the probe, its
     tests, and the redacted evidence generator plus its record.
-  - **Not implemented:** Phases A, B1, B2, B3 (doctor wiring) and C below.
+  - **Not implemented:** Phase A (except the read-only `--check`), B1, B2 and C
+    below. B3 (doctor wiring) is implemented.
     Docker group membership, unit files and the running services are untouched.
   - **Corrected 2026-12-05:** the caller inventory (40 files, not 4), the Phase A
     design (measured: no Docker-free client, no role passwords), and B1 is now
@@ -193,7 +194,12 @@ Observed (record sections in brackets):
   - Reachability is decided by the FIRST connect alone. The HTTP exchanges
     use their own connections and only add facts or `http_error`.
   - The exit-code contract is pinned by the tests.
-  The probe and its tests already exist; B3 only wires them in.
+  **Implemented (2026-12-05):** `ops/scripts/manage/fleet_doctor/container_socket.py`
+  adds two doctor checks, "Container socket isolation" (the deployed probe)
+  and "Docker caller ratchet" (`docker_callers.py --check`). Both are registered
+  in the deploy map and pinned by `tests/test_doctor_container_socket.py`. Live
+  on the evidence host: isolation FAIL (`direct:docker, escape:docker`), ratchet
+  PASS.
 - B4 (DECISION FOR THE OPERATOR; blocks B1). Agents and the operator are the
   same unix user today, and groups 3 and 4 legitimately need container
   control. Choose one:
