@@ -102,4 +102,9 @@ Order matters (the plan's reasoning; neither ordering has been tried):
   the host (scram on the bridge address). A passwordless TCP login is refused.
   That is correct, not a bug.
 - The probe's restricted unit uses `InaccessiblePaths`; seeing it blocked
-  proves only that the directive works, not that agents are contained.
+  proves only that the directive works, not that agents are contained. The
+  same probe run shows a plain `systemd-run --user` unit reaching Docker with
+  `NoNewPrivs: 0`. Both are asserted together, live, by
+  `tests/test_container_socket_probe.py::test_live_claims_reproduce`
+  (`FLEET_SECURITY_LIVE=1`: restricted control effective AND `escape:docker`
+  reachable with NoNewPrivs dropped).

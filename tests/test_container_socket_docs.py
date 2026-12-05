@@ -88,3 +88,16 @@ def test_skill_commands_reference_real_paths():
     for repo_path in ("ops/scripts/security/docker_callers.py", "ops/scripts/security/pg_role_access.py",
                       "ops/scripts/security/container_socket_probe.py", "ops/scripts/manage/fleet-doctor.py"):
         assert (REPO / repo_path).is_file(), repo_path
+
+
+def test_restricted_vs_escape_claim_points_at_an_existing_live_test():
+    """The skill's pitfall (restricted unit blocked != agents contained) cites
+    a live test; that test must exist and assert BOTH halves."""
+    text = SKILL.read_text()
+    assert "test_container_socket_probe.py::test_live_claims_reproduce" in text
+    src = (REPO / "tests" / "test_container_socket_probe.py").read_text()
+    body = src[src.index("def test_live_claims_reproduce"):]
+    body = body[:body.index("\ndef ", 1)] if "\ndef " in body[1:] else body
+    assert "restricted_control_effective" in body
+    assert "escape:docker" in body
+    assert "[\"no_new_privs\"] == \"0\"" in body          # escape unit dropped NoNewPrivs
