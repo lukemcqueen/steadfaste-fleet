@@ -54,7 +54,102 @@ gateway=172.20.0.1 ip=172.20.0.2
 ```
 
 ## M1. Docker-caller inventory
-Reproducible with the committed tool: `python3 ops/scripts/security/docker_callers.py`. Its `--check` ratchet and the committed allowlist pin the count. It is not repeated here.
+
+Produced by the committed tool at commit `fe90d0ed`, captured 2026-12-05T10:06:38Z. Re-run it to
+see the current tree. The committed allowlist
+(`ops/scripts/security/docker-callers.allow`) and
+`tests/test_docker_callers.py::test_committed_allowlist_matches_the_tree` pin
+the file list.
+
+```text
+$ python3 ops/scripts/security/docker_callers.py
+72 files shell to docker (40 with exec/sg docker)
+
+[agent-runtime] 4
+  ops/services/mycortex-mem/store.py  (exec)
+  plugins/governance-enforcer/__init__.py  (lifecycle)
+  plugins/mycortex-mem/__init__.py  (exec)
+  plugins/prompt-guard/__init__.py  (exec)
+
+[agent-cli] 8
+  ops/scripts/fleet/fleet.py  (exec)
+  ops/scripts/manage/bus-grant-sweep.py  (exec)
+  ops/scripts/manage/fleet-agent-manager.py  (exec)
+  ops/scripts/manage/learning-ledger.py  (exec)
+  ops/scripts/manage/migrate-bus-todos.py  (exec,lifecycle)
+  ops/scripts/manage/mycortex  (exec)
+  ops/scripts/manage/run-evals.py  (exec)
+  ops/scripts/manage/task-db.py  (exec)
+
+[install-migrate-oneoff] 35
+  ops/deploy/ansible/provision.yml  (lifecycle)
+  ops/deploy/bootstrap.sh  (lifecycle)
+  ops/evidence/soul-refinement-2026-10-08.sh  (exec)
+  ops/install/cron-manifest.yaml  (exec)
+  ops/install/deploy/docker-compose.langfuse.yml  (lifecycle)
+  ops/install/deploy/docker-compose.mycortex.yml  (lifecycle)
+  ops/install/deploy/docker-compose.victoria-metrics.yml  (lifecycle)
+  ops/install/deploy/extract_langfuse_env.py  (lifecycle)
+  ops/install/harnesses/pi/extensions/fleet-governance.ts  (lifecycle)
+  ops/install/harnesses/pi/verify-classify-parity.mjs  (exec,lifecycle)
+  ops/install/harnesses/pi/verify-governance-extension.mjs  (exec,lifecycle)
+  ops/install/install.sh  (lifecycle)
+  ops/install/restore-moses-stack.sh  (lifecycle)
+  ops/offline/code-corpus/snippets/core_snippets.py  (exec,lifecycle)
+  ops/offline/code-corpus/snippets/infra1_snippets.py  (lifecycle)
+  ops/offline/kiwix-docker-compose.yml  (lifecycle)
+  ops/offline/offline-reader.py  (lifecycle)
+  ops/offline/offline_knowledge.py  (lifecycle)
+  ops/offline/opencode_lesson_mine.py  (lifecycle)
+  ops/offline/prep-offline.sh  (lifecycle)
+  ops/offline/session_mine.py  (lifecycle)
+  ops/scripts/install/check-system.sh  (lifecycle)
+  ops/scripts/install/fleet-setup-langfuse.sh  (lifecycle)
+  ops/scripts/install/install-orch-crons.sh  (exec)
+  ops/scripts/install/install-profile-reader-role.sh  (exec)
+  ops/scripts/manage/migrate-victoria-data.sh  (lifecycle)
+  ops/scripts/project-run-scripts/templates/run.sh  (lifecycle)
+  ops/scripts/setup-fleet-langfuse.sh  (exec)
+  ops/services/learnings/migrate.py  (exec)
+  ops/services/mycortex-mem/migrate.py  (exec)
+  ops/services/mycortex/migrate.py  (exec)
+  ops/services/tasks/migrate.py  (exec)
+  skills/devops/docker-management/templates/measure-container-memory.sh  (lifecycle)
+  skills/devops/postfix-docker-relay/scripts/harden-postfix.sh  (exec)
+  tools/fleet-search/docker/searxng/measure.sh  (exec,lifecycle)
+
+[orchestrator-container-control] 25
+  ops/scripts/agent/agent-diagnostic.py  (exec,lifecycle)
+  ops/scripts/agent/install-worker.sh  (exec,lifecycle)
+  ops/scripts/agent/orch-restic-backup.py  (exec,lifecycle)
+  ops/scripts/agent/orch-weekly-auto-fix.py  (lifecycle)
+  ops/scripts/fleet-update.sh  (exec,lifecycle)
+  ops/scripts/fleet/local-orch-fleet-command-verifier.py  (exec)
+  ops/scripts/health/agent-langfuse-health-watchdog.py  (exec,lifecycle)
+  ops/scripts/health/agent-service-recovery.py  (exec,lifecycle)
+  ops/scripts/health/agent-system-alert-watchdog.py  (lifecycle)
+  ops/scripts/health/ch-truncate-system-logs.sh  (exec)
+  ops/scripts/health/cron-auto-remediate.sh  (lifecycle)
+  ops/scripts/health/health-vector.py  (lifecycle)
+  ops/scripts/health/heartbeat.py  (lifecycle)
+  ops/scripts/health/prod-watchdog.sh  (lifecycle)
+  ops/scripts/manage/agent-mycortex-retention.py  (exec)
+  ops/scripts/manage/capture-crons-receipt-evidence.py  (exec)
+  ops/scripts/manage/fleet-update-check.py  (exec)
+  ops/scripts/manage/fleet_doctor/checks.py  (exec,lifecycle)
+  ops/scripts/orch-bus/orch-bus-audit-watchdog.py  (exec)
+  ops/scripts/orch-bus/orch-bus-recover-timeouts.sh  (exec)
+  ops/scripts/platform_utils.py  (lifecycle)
+  ops/scripts/reflexion-check.py  (lifecycle)
+  ops/scripts/security/container_socket_probe.py  (lifecycle)
+  ops/services/dashboard/server.py  (exec)
+  ops/services/fleet-governance/write_class.py  (lifecycle)
+
+cron-manifest jobs whose prompt runs the mycortex CLI: 3
+
+$ python3 ops/scripts/security/docker_callers.py --json   # cron_mycortex_cli_jobs
+['agent-mycortex-dream-monthly', 'agent-mycortex-dream-nightly', 'agent-mycortex-dream-weekly']
+```
 
 ## M5. Committed, re-runnable check (no Docker): `pg_role_access.py --check`
 

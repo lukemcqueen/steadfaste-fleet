@@ -59,7 +59,8 @@ container.
 
 The inventory is reproducible: `python3 ops/scripts/security/docker_callers.py`
 prints it, and `--check` is the ratchet (see A4). Files tracked by git,
-excluding docs/, tests/ and *.md. On 2026-12-05:
+excluding docs/, tests/ and *.md. On 2026-12-05 (output recorded in
+`docs/evidence/phase-a-db-access-2026-12-05.md`, section M1):
 
 - **40 files** shell to `docker exec` or `sg docker` (the in-container DB
   pattern). The first draft listed 4.
