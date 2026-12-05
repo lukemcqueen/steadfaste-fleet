@@ -104,7 +104,14 @@ Order matters (the plan's reasoning; neither ordering has been tried):
 - The probe's restricted unit uses `InaccessiblePaths`; seeing it blocked
   proves only that the directive works, not that agents are contained. The
   same probe run shows a plain `systemd-run --user` unit reaching Docker with
-  `NoNewPrivs: 0`. Both are asserted together, live, by
-  `tests/test_container_socket_probe.py::test_live_claims_reproduce`
-  (`FLEET_SECURITY_LIVE=1`: restricted control effective AND `escape:docker`
-  reachable with NoNewPrivs dropped).
+  `NoNewPrivs: 0`.
+  - **Re-check on any host** with the committed test
+    `tests/test_container_socket_probe.py::test_live_claims_reproduce`
+    (`FLEET_SECURITY_LIVE=1`). It asserts both halves in one live probe run:
+    the restricted control is effective AND `escape:docker` is reachable with
+    the escape unit's NoNewPrivs at 0. It skips, saying why, where the
+    preconditions are absent.
+  - **Recorded result** (the evidence host, 2026-12-04):
+    `docs/evidence/container-socket-isolation-2026-12-04.md`, section "Live
+    re-demonstration test". The generator refuses to write that record unless
+    this test PASSED and its own probe run shows both claims.

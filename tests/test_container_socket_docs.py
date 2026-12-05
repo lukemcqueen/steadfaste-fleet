@@ -101,3 +101,12 @@ def test_restricted_vs_escape_claim_points_at_an_existing_live_test():
     assert "restricted_control_effective" in body
     assert "escape:docker" in body
     assert "[\"no_new_privs\"] == \"0\"" in body          # escape unit dropped NoNewPrivs
+
+
+def test_recorded_live_run_is_cited_and_present():
+    text = SKILL.read_text()
+    rec = "docs/evidence/container-socket-isolation-2026-12-04.md"
+    assert rec in text
+    body = (REPO / rec).read_text()
+    assert "## Live re-demonstration test" in body
+    assert "Outcome for exactly this test id: **PASSED**" in body
