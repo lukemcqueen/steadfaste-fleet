@@ -98,8 +98,9 @@ def _manifest(tmp_path, text):
     return tmp_path
 
 
-@pytest.mark.parametrize("shape", ["list", "dict"])
+@pytest.mark.parametrize("shape", ["crons", "decoy-first"])
 def test_cron_mycortex_matching_on_fixture(tmp_path, shape):
+    """Only the `crons` key counts, even when an unrelated list comes first."""
     jobs = """
 - name: uses-cli
   prompt: 'run `mycortex search "x" --limit 3` then mycortex stats'
@@ -114,14 +115,26 @@ def test_cron_mycortex_matching_on_fixture(tmp_path, shape):
 - name: no-prompt
   command: mycortex search x
 """
-    if shape == "dict":
-        jobs = "jobs:\n" + "\n".join("  " + ln for ln in jobs.splitlines())
-    r = _manifest(tmp_path, jobs)
+    jobs = jobs.replace("- name: no-prompt\n  command: mycortex search x\n",
+                        "- name: no-prompt\n  schedule: daily\n")
+    body = "\n".join("  " + ln for ln in jobs.splitlines())
+    if shape == "decoy-first":
+        text = "version: 1\ndecoy:\n  - name: decoy\n    prompt: mycortex search x\ncrons:\n" + body
+    else:
+        text = "version: 1\ncrons:\n" + body
+    r = _manifest(tmp_path, text)
     assert dc.cron_mycortex_jobs(r) == ["uses-cli", "uses-cli-2"]
 
 
-@pytest.mark.parametrize("text", ["- name: [unclosed", "just a string", "42", "{a: 1}", ""],
-                         ids=["malformed", "scalar", "number", "no-list", "empty"])
+@pytest.mark.parametrize("text", [
+    "- name: [unclosed", "just a string", "42", "{a: 1}", "",
+    "- name: top-level-list\n  prompt: mycortex search x",
+    "other: [{name: a, prompt: mycortex search x}]",
+    "crons: {name: a}",
+    "crons:\n  - prompt: mycortex search x",
+    "crons:\n  - just-a-string",
+], ids=["malformed", "scalar", "number", "no-list", "empty", "bare-list",
+        "wrong-key", "crons-not-list", "job-without-name", "job-not-mapping"])
 def test_cron_manifest_failures_raise_never_empty(tmp_path, text):
     with pytest.raises(dc.InventoryError):
         dc.cron_mycortex_jobs(_manifest(tmp_path, text))
@@ -150,7 +163,7 @@ def test_real_manifest_count_matches_independent_parse():
     import re
     import yaml
     data = yaml.safe_load((REPO_ROOT / dc.CRON_MANIFEST).read_text())
-    jobs = data if isinstance(data, list) else next(v for v in data.values() if isinstance(v, list))
+    jobs = data["crons"]
     import ast
     tree = ast.parse((REPO_ROOT / dc.MYCORTEX_CLI).read_text())
     subs = sorted({n.args[0].value for n in ast.walk(tree)
@@ -173,6 +186,24 @@ def test_unreadable_tracked_file_fails_the_inventory(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "read_text", flaky)
     with pytest.raises(dc.InventoryError):
         dc.scan(r)
+
+
+def test_missing_tracked_file_fails_the_inventory(tmp_path):
+    r = _repo(tmp_path, {"ops/a.py": "docker exec x\n", "ops/b.py": "x\n"})
+    (r / "ops" / "b.py").unlink()                 # tracked, deleted from worktree
+    with pytest.raises(dc.InventoryError, match="ops/b.py"):
+        dc.scan(r)
+
+
+def test_submodule_is_skipped_not_failed(tmp_path):
+    r = _repo(tmp_path, {"ops/a.py": "docker exec x\n"})
+    sha = subprocess.run(["git", "-C", str(r), "hash-object", "-t", "commit", "--stdin"],
+                         input=b"tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n"
+                               b"author a <a@x> 0 +0000\ncommitter a <a@x> 0 +0000\n\nx\n",
+                         capture_output=True, check=True).stdout.decode().strip()
+    subprocess.run(["git", "-C", str(r), "update-index", "--add", "--cacheinfo",
+                    f"160000,{sha},vendor/sub"], check=True, capture_output=True)
+    assert set(dc.scan(r)) == {"ops/a.py"}
 
 
 def test_main_exits_2_on_incomplete_inventory(monkeypatch):

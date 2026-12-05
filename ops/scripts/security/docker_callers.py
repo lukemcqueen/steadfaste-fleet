@@ -75,9 +75,17 @@ def category(path: str) -> str:
 
 
 def _tracked(repo: Path) -> list:
-    out = subprocess.run(["git", "-C", str(repo), "ls-files", "-z"],
+    """[(path, mode)] for every tracked entry (`git ls-files -s`). Mode 160000
+    is a submodule (a commit pointer, not a file)."""
+    out = subprocess.run(["git", "-C", str(repo), "ls-files", "-s", "-z"],
                          capture_output=True, check=True).stdout
-    return [p for p in out.decode().split("\0") if p]
+    entries = []
+    for rec in out.decode().split("\0"):
+        if not rec:
+            continue
+        meta, _, path = rec.partition("\t")
+        entries.append((path, meta.split()[0]))
+    return entries
 
 
 def in_scope(path: str) -> bool:
@@ -93,15 +101,16 @@ def scan(repo: Path = REPO) -> dict:
     """{path: {"kinds": [...], "category": str}} for every in-scope caller.
 
     A tracked file that cannot be read raises InventoryError: skipping it could
-    hide a caller. A tracked path that is missing from the worktree, or is a
-    directory (a submodule), is not a file to scan and is skipped."""
+    hide a caller. So does a tracked regular file that is MISSING from the
+    worktree (deleted, not yet checked out): it cannot be inventoried. Only a
+    submodule (git mode 160000, a commit pointer) is skipped deliberately."""
     found = {}
-    for path in _tracked(repo):
-        if not in_scope(path):
+    for path, mode in _tracked(repo):
+        if not in_scope(path) or mode == "160000":
             continue
         f = repo / path
-        if not f.exists() or f.is_dir():
-            continue
+        if not f.is_file():
+            raise InventoryError(f"tracked file missing from the worktree: {path}")
         try:
             text = f.read_text(errors="replace")
         except OSError as e:
@@ -144,14 +153,15 @@ def cron_mycortex_jobs(repo: Path = REPO) -> list:
     except Exception as e:
         raise InventoryError(f"cannot parse {CRON_MANIFEST}: "
                              f"{e.__class__.__name__}: {e}") from e
-    if isinstance(data, list):
-        jobs = data
-    elif isinstance(data, dict):
-        jobs = next((v for v in data.values() if isinstance(v, list)), None)
-    else:
-        jobs = None
-    if jobs is None:
-        raise InventoryError(f"{CRON_MANIFEST} has no job list")
+    # Schema: a mapping with a `crons` list of job mappings, each with a
+    # string `name` (the manifest's real shape). Anything else fails closed.
+    jobs = data.get("crons") if isinstance(data, dict) else None
+    if not isinstance(jobs, list):
+        raise InventoryError(f"{CRON_MANIFEST}: expected a top-level `crons` list")
+    bad = [i for i, j in enumerate(jobs)
+           if not (isinstance(j, dict) and isinstance(j.get("name"), str))]
+    if bad:
+        raise InventoryError(f"{CRON_MANIFEST}: crons entries without a name: {bad[:5]}")
     rx = _mycortex_cli_re(mycortex_subcommands(repo))
     return [j.get("name") for j in jobs
             if isinstance(j, dict) and rx.search(str(j.get("prompt", "")))]
