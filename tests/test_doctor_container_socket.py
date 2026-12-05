@@ -86,6 +86,35 @@ def test_any_anomaly_is_fail_never_pass(probe, rc, out, why):
     assert status == "FAIL" and why in detail
 
 
+@pytest.mark.parametrize("rc,report,why", [
+    (0, {"exit_code": 0, "violations": ["direct:docker"], "indeterminate": []}, "inconsistent"),
+    (0, {"exit_code": 0, "violations": [], "indeterminate": ["escape unit did not run"]}, "inconsistent"),
+    (1, {"exit_code": 1, "violations": [], "indeterminate": []}, "inconsistent"),
+    (2, {"exit_code": 2, "violations": [], "indeterminate": []}, "inconsistent"),
+    (2, {"exit_code": 2, "violations": ["direct:docker"], "indeterminate": ["x"]}, "inconsistent"),
+    (0, {"exit_code": 0}, "lacks valid"),
+    (0, {"exit_code": 0, "violations": [], "indeterminate": None}, "lacks valid"),
+    (0, {"exit_code": 0, "violations": "none", "indeterminate": []}, "lacks valid"),
+    (0, {"exit_code": 0, "violations": [], "indeterminate": [{"x": 1}]}, "lacks valid"),
+    (1, {"exit_code": 1, "violations": [7], "indeterminate": []}, "lacks valid"),
+], ids=["0-with-violation", "0-with-undetermined", "1-without-violation",
+        "2-without-undetermined", "2-with-violation", "0-missing-lists",
+        "0-null-list", "0-string-not-list", "0-non-string-item", "1-non-string-item"])
+def test_internally_consistent_code_but_malformed_fields_fail(probe, rc, report, why):
+    (_, status, detail, _), _ = _run_socket(probe, rc, json.dumps(report))
+    assert status == "FAIL" and why in detail
+
+
+def test_real_probe_report_shape_is_accepted(probe):
+    """A report shaped exactly like the real probe's (extra keys allowed)."""
+    rep = {"identity": {}, "contexts": {}, "daemon_rootful": True,
+           "restricted_control_effective": True, "user_manager_reachable": True,
+           "escape_drops_no_new_privs": True, "violations": [], "indeterminate": [],
+           "exit_code": 0}
+    (_, status, _, _), _ = _run_socket(probe, 0, json.dumps(rep))
+    assert status == "PASS"
+
+
 def _run_ratchet(tmp_path, rc, out, err=""):
     tool = tmp_path / "docker_callers.py"
     tool.write_text("# stand-in\n")

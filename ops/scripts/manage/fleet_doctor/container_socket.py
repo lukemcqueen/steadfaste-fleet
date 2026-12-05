@@ -87,11 +87,30 @@ def check_container_socket(res, runner=_run, probe=None):
         res.add(SOCKET_CHECK, "FAIL",
                 f"probe exit {rc} disagrees with report exit_code {code!r}; cannot determine", fix)
         return
+    # The report's own fields must agree with its exit code (the probe's
+    # contract): 0 = no violations AND nothing undetermined; 1 = at least one
+    # violation; 2 = no violation but something undetermined. Missing or
+    # mistyped fields, or a combination outside that contract, are FAIL.
+    v_list, u_list = rep.get("violations"), rep.get("indeterminate")
+    if not (isinstance(v_list, list) and isinstance(u_list, list)
+            and all(isinstance(x, str) for x in v_list + u_list)):
+        res.add(SOCKET_CHECK, "FAIL",
+                "probe report lacks valid `violations`/`indeterminate` string lists; "
+                "cannot determine", fix)
+        return
+    consistent = {0: not v_list and not u_list,
+                  1: bool(v_list),
+                  2: not v_list and bool(u_list)}[code]
+    if not consistent:
+        res.add(SOCKET_CHECK, "FAIL",
+                f"probe report inconsistent: exit_code {code} with {len(v_list)} violation(s) "
+                f"and {len(u_list)} undetermined; cannot determine", fix)
+        return
     if code == 0:
         res.add(SOCKET_CHECK, "PASS", "no agent context can reach a container socket")
         return
-    viol = ", ".join(str(v) for v in (rep.get("violations") or [])) or "none"
-    undet = "; ".join(str(v) for v in (rep.get("indeterminate") or [])) or "none"
+    viol = ", ".join(v_list) or "none"
+    undet = "; ".join(u_list) or "none"
     if code == 1:
         res.add(SOCKET_CHECK, "FAIL", f"reachable: {viol}; undetermined: {undet}", fix)
     else:
