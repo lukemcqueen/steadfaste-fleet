@@ -89,6 +89,95 @@ def test_committed_allowlist_matches_the_tree():
     assert new == [] and stale == [], (new, stale)
 
 
-def test_cron_mycortex_cli_count_is_reproducible():
-    jobs = dc.cron_mycortex_jobs()
-    assert isinstance(jobs, list) and all(isinstance(j, str) for j in jobs)
+def _manifest(tmp_path, text):
+    (tmp_path / "ops" / "install").mkdir(parents=True)
+    (tmp_path / dc.CRON_MANIFEST).write_text(text)
+    (tmp_path / "ops" / "scripts" / "manage").mkdir(parents=True)
+    (tmp_path / dc.MYCORTEX_CLI).write_text(
+        'sub.add_parser("search")\nsub.add_parser("list")\nsub.add_parser("stats")\n')
+    return tmp_path
+
+
+@pytest.mark.parametrize("shape", ["list", "dict"])
+def test_cron_mycortex_matching_on_fixture(tmp_path, shape):
+    jobs = """
+- name: uses-cli
+  prompt: 'run `mycortex search "x" --limit 3` then mycortex stats'
+- name: names-container-only
+  prompt: 'check mycortex-postgres health and ~/mycortex/notes'
+- name: path-not-cli
+  prompt: 'run ~/.local/bin/mycortex-sync now'
+- name: word-only
+  prompt: 'the mycortex brain'
+- name: uses-cli-2
+  prompt: "mycortex list -n 30"
+- name: no-prompt
+  command: mycortex search x
+"""
+    if shape == "dict":
+        jobs = "jobs:\n" + "\n".join("  " + ln for ln in jobs.splitlines())
+    r = _manifest(tmp_path, jobs)
+    assert dc.cron_mycortex_jobs(r) == ["uses-cli", "uses-cli-2"]
+
+
+@pytest.mark.parametrize("text", ["- name: [unclosed", "just a string", "42", "{a: 1}", ""],
+                         ids=["malformed", "scalar", "number", "no-list", "empty"])
+def test_cron_manifest_failures_raise_never_empty(tmp_path, text):
+    with pytest.raises(dc.InventoryError):
+        dc.cron_mycortex_jobs(_manifest(tmp_path, text))
+
+
+def test_subcommands_come_from_the_real_cli():
+    subs = dc.mycortex_subcommands()
+    assert {"search", "list", "stats"} <= set(subs)
+    assert "brain" not in subs
+
+
+def test_cli_without_subcommands_raises(tmp_path):
+    (tmp_path / "ops" / "scripts" / "manage").mkdir(parents=True)
+    (tmp_path / dc.MYCORTEX_CLI).write_text("print('x')\n")
+    with pytest.raises(dc.InventoryError):
+        dc.mycortex_subcommands(tmp_path)
+
+
+def test_missing_cron_manifest_raises(tmp_path):
+    with pytest.raises(dc.InventoryError):
+        dc.cron_mycortex_jobs(tmp_path)
+
+
+def test_real_manifest_count_matches_independent_parse():
+    """Pin today's real count against an independent parse of the manifest."""
+    import re
+    import yaml
+    data = yaml.safe_load((REPO_ROOT / dc.CRON_MANIFEST).read_text())
+    jobs = data if isinstance(data, list) else next(v for v in data.values() if isinstance(v, list))
+    import ast
+    tree = ast.parse((REPO_ROOT / dc.MYCORTEX_CLI).read_text())
+    subs = sorted({n.args[0].value for n in ast.walk(tree)
+                   if isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "add_parser"
+                   and isinstance(n.func.value, ast.Name) and n.func.value.id == "sub"
+                   and n.args and isinstance(n.args[0], ast.Constant)})
+    rx = re.compile(r"(?:^|[\s`'\"(])mycortex\s+(?:" + "|".join(subs) + r")\b")
+    expected = [j["name"] for j in jobs if isinstance(j, dict) and rx.search(str(j.get("prompt", "")))]
+    assert dc.cron_mycortex_jobs() == expected
+
+
+def test_unreadable_tracked_file_fails_the_inventory(tmp_path, monkeypatch):
+    r = _repo(tmp_path, {"ops/a.py": "docker exec x\n", "ops/b.py": "x\n"})
+    real = Path.read_text
+
+    def flaky(self, *a, **k):
+        if self.name == "b.py":
+            raise PermissionError("denied")
+        return real(self, *a, **k)
+    monkeypatch.setattr(Path, "read_text", flaky)
+    with pytest.raises(dc.InventoryError):
+        dc.scan(r)
+
+
+def test_main_exits_2_on_incomplete_inventory(monkeypatch):
+    def boom(*a, **k):
+        raise dc.InventoryError("x")
+    monkeypatch.setattr(dc, "scan", boom)
+    for argv in ([], ["--json"], ["--check"], ["--write-allowlist"]):
+        assert dc.main(argv) == 2

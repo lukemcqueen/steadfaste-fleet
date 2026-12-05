@@ -15,6 +15,10 @@ inventory reproducible and stops it from growing.
   docker_callers.py --write-allowlist   regenerate the allowlist from the tree
                                (operator use; the diff is what review checks)
 
+Exit 2 (any mode) if the inventory cannot be measured completely: an
+unreadable tracked file, or an unparseable cron manifest. Nothing partial is
+ever reported as valid.
+
 Scope: files tracked by git, excluding docs/, tests/ and *.md, and this tool
 and its allowlist (which name the patterns). The cron manifest is reported
 separately: the number of jobs whose prompt runs the `mycortex` CLI.
@@ -81,16 +85,27 @@ def in_scope(path: str) -> bool:
                 or path in SELF)
 
 
+class InventoryError(RuntimeError):
+    """The inventory could not be measured completely; never report it as valid."""
+
+
 def scan(repo: Path = REPO) -> dict:
-    """{path: {"kinds": [...], "category": str}} for every in-scope caller."""
+    """{path: {"kinds": [...], "category": str}} for every in-scope caller.
+
+    A tracked file that cannot be read raises InventoryError: skipping it could
+    hide a caller. A tracked path that is missing from the worktree, or is a
+    directory (a submodule), is not a file to scan and is skipped."""
     found = {}
     for path in _tracked(repo):
         if not in_scope(path):
             continue
-        try:
-            text = (repo / path).read_text(errors="replace")
-        except (OSError, IsADirectoryError):
+        f = repo / path
+        if not f.exists() or f.is_dir():
             continue
+        try:
+            text = f.read_text(errors="replace")
+        except OSError as e:
+            raise InventoryError(f"cannot read tracked file {path}: {e}") from e
         kinds = [k for k, rx in (("exec", EXEC_RE), ("lifecycle", LIFECYCLE_RE))
                  if rx.search(text)]
         if kinds:
@@ -98,20 +113,48 @@ def scan(repo: Path = REPO) -> dict:
     return found
 
 
-MYCORTEX_CLI_RE = re.compile(r"(?<![\w./-])mycortex\s+[a-z][\w-]*")
+MYCORTEX_CLI = "ops/scripts/manage/mycortex"
+
+
+def mycortex_subcommands(repo: Path = REPO) -> list:
+    """The CLI's real top-level subcommands, read from its argparse source, so
+    prose like "the mycortex brain" never counts as an invocation."""
+    try:
+        src = (repo / MYCORTEX_CLI).read_text()
+    except OSError as e:
+        raise InventoryError(f"cannot read {MYCORTEX_CLI}: {e}") from e
+    subs = sorted(set(re.findall(r'\bsub\.add_parser\(\s*"([\w-]+)"', src)))
+    if not subs:
+        raise InventoryError(f"no subcommands found in {MYCORTEX_CLI}")
+    return subs
+
+
+def _mycortex_cli_re(subs: list):
+    return re.compile(r"(?<![\w./-])mycortex\s+(?:" + "|".join(map(re.escape, subs)) + r")\b")
 
 
 def cron_mycortex_jobs(repo: Path = REPO) -> list:
-    """Names of cron-manifest jobs whose prompt runs the `mycortex` CLI."""
+    """Names of cron-manifest jobs whose prompt runs the `mycortex` CLI.
+
+    Raises InventoryError if the manifest is missing, unparseable, or has no
+    job list: an empty result must only ever mean "no such jobs"."""
     try:
         import yaml
         data = yaml.safe_load((repo / CRON_MANIFEST).read_text())
-    except Exception:
-        return []
-    jobs = data if isinstance(data, list) else next(
-        (v for v in (data or {}).values() if isinstance(v, list)), [])
+    except Exception as e:
+        raise InventoryError(f"cannot parse {CRON_MANIFEST}: "
+                             f"{e.__class__.__name__}: {e}") from e
+    if isinstance(data, list):
+        jobs = data
+    elif isinstance(data, dict):
+        jobs = next((v for v in data.values() if isinstance(v, list)), None)
+    else:
+        jobs = None
+    if jobs is None:
+        raise InventoryError(f"{CRON_MANIFEST} has no job list")
+    rx = _mycortex_cli_re(mycortex_subcommands(repo))
     return [j.get("name") for j in jobs
-            if isinstance(j, dict) and MYCORTEX_CLI_RE.search(str(j.get("prompt", "")))]
+            if isinstance(j, dict) and rx.search(str(j.get("prompt", "")))]
 
 
 def read_allowlist(path: Path = ALLOWLIST) -> set:
@@ -136,7 +179,12 @@ def main(argv=None) -> int:
     g.add_argument("--check", action="store_true")
     g.add_argument("--write-allowlist", action="store_true")
     a = ap.parse_args(argv)
-    found = scan()
+    try:
+        found = scan()
+        jobs = None if (a.check or a.write_allowlist) else cron_mycortex_jobs()
+    except InventoryError as e:
+        print(f"ERROR: inventory incomplete: {e}", file=sys.stderr)
+        return 2
     if a.check:
         new, stale = check(found, read_allowlist())
         for p in new:
@@ -158,7 +206,6 @@ def main(argv=None) -> int:
             + "".join(f"{p}\n" for p in sorted(found)))
         print(f"wrote {ALLOWLIST} ({len(found)} entries)")
         return 0
-    jobs = cron_mycortex_jobs()
     if a.json:
         print(json.dumps({"callers": found, "cron_mycortex_cli_jobs": jobs}, indent=2))
         return 0
