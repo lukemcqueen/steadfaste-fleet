@@ -98,23 +98,26 @@ therefore gated on B4 (below), not only on Phase A.
 Recorded in [`docs/evidence/phase-a-db-access-2026-12-05.md`](../evidence/phase-a-db-access-2026-12-05.md)
 (M2 to M4, with the exact read-only commands and their output, redacted). Same
 host as the socket evidence record; captured under governance cycle 15472.
-These are point-in-time facts: re-run the commands in the record to see the
-current state. The A2 tool's `--check` will make M3 and M4 a committed,
-re-runnable check.
+These are **observations on one host at one time**, not standing guarantees.
+The plan uses them only to choose a design. No step relies on them still being
+true: Phase A re-establishes each one with committed checks before acting (see
+A1 and A2 gates).
 
-
-- There is **no host Postgres client that avoids Docker.** `~/.local/bin/psql`
-  is a wrapper around `docker exec -i mycortex-postgres psql`. `psycopg` IS
-  installed in both agent venvs (`~/.hermes/hermes-agent/venv`,
-  `~/.steadfaste-fleet/venv`), so Phase A uses psycopg, not psql.
-- **The app roles have no password.** `mycortex_mem_reader`,
-  `mycortex_mem_writer` and the rest have a NULL `rolpassword`; only the
-  superuser has one.
-- **pg_hba needs no change.** In-container `127.0.0.1/32` is trust, but it is
-  only reachable inside the container. The published port presents the bridge
-  gateway `172.20.0.1`, which matches the existing `host all all all
-  scram-sha-256` line. So host TCP needs a password; nothing is open without
-  one.
+Observed (record sections in brackets):
+- [M2] The `psql` on `PATH` was a wrapper around `docker exec -i
+  mycortex-postgres psql`, so no Docker-free CLI client was present. `psycopg`
+  was importable in both agent venvs. Design choice: use psycopg, not psql.
+  The A1 helper fails with a clear error if psycopg is not importable, and its
+  tests import it, so that dependency is re-checked on every run.
+- [M3] The app roles (`mycortex_mem_reader`, `mycortex_mem_writer` and the
+  rest) had no password (NULL `rolpassword`); only the superuser had one.
+  Design choice: A2 sets per-role passwords. A2 `--check` re-reads this live
+  before any `--apply`.
+- [M4] pg_hba: in-container `127.0.0.1/32` is trust, reachable only inside the
+  container. The published port presented the bridge gateway `172.20.0.1`,
+  which matches the existing `host all all all scram-sha-256` line. Design
+  choice: no pg_hba change. A2 `--check` proves it by logging in over TCP (and
+  confirming a login WITHOUT a password is refused) before and after `--apply`.
 
 ## Plan
 
