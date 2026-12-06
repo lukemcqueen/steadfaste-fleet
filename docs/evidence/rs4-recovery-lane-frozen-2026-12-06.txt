@@ -1,0 +1,105 @@
+RS4 — RECOVERY LANE FROZEN AND TESTED (the shrink gauge's premise, made real)
+=============================================================================
+Date        : 2026-12-06
+Slice       : docs/plans/enforcer-residue-shrink.md RS4 (task slice 947976ef)
+Range base  : b6e8fd7d — the commit this slice builds on (git rev-parse HEAD
+              before the RS4 commit).
+Contract    : ops/services/fleet-governance/write_class.py (UNCHANGED by this slice)
+Plugin      : plugins/governance-enforcer/__init__.py (UNCHANGED by this slice)
+New file    : tests/test_enforcer_recovery_lane_frozen.py (46 collected)
+Interpreter : the fleet venv python (~/.steadfaste-fleet/venv/bin/python3)
+
+WHY (plan RS4)
+--------------
+The fleet-update.sh recovery lane is deliberately FROZEN by construction: the
+lane that recovers the governance system must not depend on the system it
+recovers (CR2 §4 generalised). But the frozen set was a CLAIM, not a fact —
+the sanctioned-regex region churned 8 times, so "never changes" needed a test
+that can fail. This slice ships that test.
+
+ACCEPTANCE — and what was run to meet it
+----------------------------------------
+(a) TRUTH, ACCEPT: the sanctioned matcher accepts EXACTLY the documented
+    invocations (AGENTS.md RULE 7b). Corpus = 13 hand-stated cases: the bare
+    `bash ~/steadfaste-fleet/ops/scripts/fleet-update.sh` form, the `~` form
+    without bash, the absolute-HOME forms, every allowlisted flag
+    (--dry-run/--status/--delta/--clean-stale) singly and in any order, and
+    leading/trailing whitespace (the anchored regex tolerates it).
+    Asserted against BOTH implementations (plugin `_is_sanctioned_fleet_
+    update_command` AND contract `is_sanctioned_fleet_update_command`) so
+    they must agree with hand-stated truth, not just with each other (RS0's
+    FINDING F0 lesson).
+(b) TRUTH, REJECT: the same matchers reject 29 NEIGHBOURS — chained (`&&`,
+    `;`), piped (`|`, `||`), `sudo`, `bash -c`, other scripts
+    (fleet-doctor/fleet-dogfood/cortex-update), the stale pre-migration repo
+    path (~/hermes-cortex), redirects and metachars (`>`, `<`, backticks,
+    `$(...)`), non-allowlisted flags (--force, --anything), bare names,
+    missing ~/HOME prefix, /tmp and /usr/bin paths, `bash~` (no whitespace),
+    env/time prefixes, a different user's absolute home, an embedded newline,
+    and backgrounding with `&`.
+(c) SURVIVAL, CLI unreachable: `_classify_cli_path` -> None (the real
+    not-found branch). The recovery invocation is STILL allowed while a
+    non-recovery write (`rm -rf x`) is STILL blocked (fail closed — no CLI
+    means no verdict means write-class). This is the freeze: the recovery
+    matcher never consults the CLI. If someone later delegates it to the
+    contract (the tmp-cleanup/plan-review shape), this test fails.
+(d) SURVIVAL, contract deleted: the contract file is removed from the CLI's
+    own lookup tree. The recovery invocation is STILL allowed, the CLI
+    reports COULD NOT VERIFY (rc=3) for a non-recovery write, and the hook
+    treats that as write-class (blocked). Both directions asserted.
+(e) PROVEN DISCRIMINATING: the REJECT corpus fails against a drifted matcher
+    (see RED PROOF below) — a check that cannot fail is not a check.
+
+TRANSCRIPTS (run with the fleet venv python)
+--------------------------------------------
+GREEN, the new file (46 = 13 ACCEPT + 29 REJECT + 2 survival + 2 standalone pins):
+
+    $ venv/bin/python3 -m pytest tests/test_enforcer_recovery_lane_frozen.py -q
+    ============================== 46 passed in 0.86s ==============================
+
+COLLECTION (committed verbatim below): every node id, naming all 46 cases and
+the two standalone pins. Summary:
+          13    test_recovery_accepts_documented_invocation[...]
+          29    test_recovery_rejects_neighbour[...]
+           2    test_recovery_survives_cli_unreachable / _contract_deleted
+           2    test_corpus_sizes_are_the_documented_ones /
+                test_collected_count_matches_the_documented_total
+    (13 + 29 + 2 + 2 = 46; the corpus sizes are pinned in-file by the first
+     standalone test and the collected total by the second, which collects
+     for real — finding ADV-15148-1's lesson: counts are load-bearing, so
+     they are pinned, not asserted in prose.)
+
+SIBLING SUITES, together (no regression — the plugin/contract are unchanged,
+so this is confirmation the new file's imports and probes are clean):
+
+    $ venv/bin/python3 -m pytest tests/test_enforcer_recovery_lane_frozen.py \
+        tests/test_enforcer_hook_truth_and_reload.py \
+        tests/test_write_class_parity.py tests/test_enforcer_pii_gate.py -q
+    ============================== 609 passed in 28.58s ==============================
+    (46 new + 86 RS0 + 209 parity + 268 PII gate)
+
+RED PROOF — the check fails when the freeze drifts (AC-e)
+---------------------------------------------------------
+A scratch copy of the plugin had its sanctioned regex WIDENED to also accept
+a `sudo` prefix — the exact drift RS4 exists to catch (sudo was named in the
+plan's neighbour list). The committed REJECT corpus pins
+`sudo bash ~/steadfaste-fleet/ops/scripts/fleet-update.sh` as False; the
+drifted matcher answers True, so the corpus test fails against it:
+
+    $ python3 - <<'PY'   # scratch-copy differential (plugin copied, mutated, loaded)
+    drifted matcher verdict on 'sudo bash ...': True
+    real matcher verdict on 'sudo bash ...': False
+    PY
+
+The mutated copy lives only in a tempdir; the repo plugin and contract are
+byte-identical to the range base (git status clean apart from this slice's
+own files).
+
+NOT ASSERTED HERE (deliberately, per the plan)
+----------------------------------------------
+- The write-class decision path's parity (RS0) and reload (RS0).
+- The PII / tool-action / adversarial / skill-routing hoists (RS1-RS3).
+- The shrink GAUGE itself (RS5): the floor is chosen from the post-RS3
+  count, not guessed now. THIS file is what makes RS5's "count renewable
+  decision tables still module-level" measurable later: the recovery lane is
+  now the tested exception, not an asserted one.
