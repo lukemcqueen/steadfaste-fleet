@@ -486,7 +486,21 @@ and the mutex-helper preference should favor the repo copy under dogfood.
 
 The foreground terminal tool kills a command at its timeout (180s) and returns exit
 124, but the pull itself may already have completed — a timed-out pull is not
-necessarily a failed one. Do NOT explain a slow pull as "the post-merge deploy is still
+necessarily a failed one.
+
+**A pull whose output is PIPE-SWALLOWED can hang silently on a swallowed prompt —
+run pulls without a pipe and with `GIT_TERMINAL_PROMPT=0`.** `git pull --rebase 2>&1 |
+tail -3` prints nothing for minutes when git is blocked on an interactive prompt
+(a credential prompt, an autostash-pop conflict awaiting input) — the pipe hides the
+prompt AND the answer channel, so the process never advances and `tail` never flushes.
+Kill it and re-run UNPIPED with `GIT_TERMINAL_PROMPT=0` (fail fast instead of asking);
+the pull then either completes or prints the real blocker immediately. Expect the
+first hung run to have ALREADY completed the fetch+rebase before stalling, so the
+re-run often answers "Already up to date." Also expect one `stash@{N}: autostash`
+entry PER autostash pull on a dirty tree ("Autostash exists; creating a new stash
+entry") — drop the stale ones and resolve the regenerable artifact to HEAD's version
+(`git checkout HEAD -- <pipeline-generated-file>`), never pop a stash that conflicts
+with the committed truth. Do NOT explain a slow pull as "the post-merge deploy is still
 draining": a rebase-based pull runs no deploy hook at all (see the rebase note above), so a
 pull that hangs is hanging in the REBASE — a big range, a conflict, a held lock — and the
 deploy is a separate step you have not reached yet.

@@ -334,6 +334,12 @@ delivering) / ZERO (cannot verify core claims — investigate, do not deliver).
   ordinary governed call DOES move it — and only then require the count
   UNCHANGED for the exempt case. An independent reviewer files the unpinned
   version as "vacuously true", and it is right.
+- **A spec field ACCEPTED by validation is not WIRED.** Adding a key to an
+  allowed-keys set of a dataclass with an EXPLICIT from_dict-style constructor
+  passes every acceptance test while the value is silently dropped — the
+  constructor call must also pass it, and only a behavioral test that drives
+  the field's effect (the RED run) catches the drop. Assert the VALUE
+  round-trips (acceptance AND behavior), never just that the key is accepted.
 - **A test that guards a whole-interpreter condition must run in a SUBPROCESS.**
   Once `sys.modules` holds a module, an in-process test of import/loader
   behaviour passes on the already-correct module and proves nothing; run the
@@ -409,9 +415,10 @@ delivering) / ZERO (cannot verify core claims — investigate, do not deliver).
   close. Run the checks, capture real output (command + its own rc, measured
   unpiped) into `docs/evidence/`, commit it in the SAME cycle.
   - **A claim about DEPLOYED or LIVE state needs a committed CHECK that RE-VERIFIES it, not only a snapshot that recorded it once — and that check must be able to FAIL.** A captured `is-active -> active` proves the state at capture time and nothing later, so the reviewer files the claim unverified-claim no matter how true it was; a committed assertion (`is-active` AND `is-enabled` AND the superseded artifact's count == 0) is re-runnable by any reader. The trap is that the check you leave behind after fixing a defect is often the NEXT defect: a resolver written to tolerate several spellings ("accept any of the 3 known names") cannot fail, so it silently tolerates a regression to the very name the change retired. When a change NARROWS a set of accepted values, tighten the assertion with it — assert the canonical value AND the absence of the superseded one, and prove the check discriminates by pointing it at a case it must reject. "A check that cannot fail is not a check" applies to the one you just wrote.
-  - `ops/scripts/make-evidence.sh <out> -- <command...>` writes exactly that shape (timestamp,
+  - `bash ops/scripts/make-evidence.sh <out> -- <command...>` writes exactly that shape (timestamp,
     the command, its own BARE rc, sha256) and `--verify <out>` recomputes the hash, so prefer it
-    to a hand-assembled log; `-k` keeps the file when the command exits non-zero. Normalise this
+    to a hand-assembled log; invoke it with `bash` — it is a shell script, and a `python3`
+    prefix fails with a SyntaxError on line 1; `-k` keeps the file when the command exits non-zero. Normalise this
     host's home prefix to `<HOME>` on every emitted line (`sed "s|$HOME|<HOME>|g"`) — the repo is
     public and the PII gate refuses a literal home path in a committed file. Put the whole capture
     behind a runnable verifier script whose OWN exit code is the NUMBER OF FAILED CLAIMS (never a
@@ -568,7 +575,9 @@ workflow change → AGENTS.md/SOUL.md.
   LATER cycle closes over it — fold it in, or plan it as its own cycle.
 - Symptom proof — the specific error/alert/blocker is gone, not just "compiles".
 - Stale expected-lists cleaned (removed crons also removed from uninstall arrays).
-- Doctor clean — `fleet-doctor.py --quiet`; record its EXIT CODE and warning
+- Doctor clean — `~/.steadfaste-fleet/scripts/fleet-doctor.py --quiet` (the
+  deployed path is under `scripts/`, NOT `scripts/manage/` — guessing the
+  manage/ subdir costs a wasted call); record its EXIT CODE and warning
   count, not just the ✅ lines. Warnings and info are not a licence to move on:
   fix or dispose (`--disposition ... --as deferred|deliberate`), BATCHED and
   LAST, after the push.
