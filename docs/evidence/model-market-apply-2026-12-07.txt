@@ -1,0 +1,6 @@
+Running: /Users/luke/.steadfaste-fleet/venv/bin/python3 ops/scripts/manage/router-pools.py --selftest
+rc: 0
+when: 2026-12-06T23:17:48Z
+
+SELFTEST PASSED — 3 tiers, 9 routed model(s), baseline $0.750/M, every non-hard head cheaper, every simple pool within its ceiling, 3 model(s) on the hard whitelist and nothing dearer than $3.00/M listed at all
+sha256: e211df7b42593739e84306675d87a4d1bd3deb62b278e0b9adf21f7fcdfb991c

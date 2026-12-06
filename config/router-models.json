@@ -1,6 +1,6 @@
 {
   "source": "models.dev, read through `jev models list` (cache: ~/.cache/jev/models_dev.json)",
-  "captured": "2026-12-04",
+  "captured": "2026-12-07",
   "baseline": "openrouter:qwen/qwen3-coder-30b-a3b-instruct",
   "policy": {
     "simple": {
@@ -143,23 +143,23 @@
     },
     "medium": {
       "general": [
-        "openrouter:deepseek/deepseek-v4-flash-0731",
         "openrouter:deepseek/deepseek-v4-flash",
+        "openrouter:deepseek/deepseek-v4-flash-0731",
         "openrouter:qwen/qwen3-coder-30b-a3b-instruct"
       ],
       "vision": [
-        "openrouter:deepseek/deepseek-v4-flash-0731",
         "openrouter:mistralai/ministral-8b-2512",
+        "openrouter:deepseek/deepseek-v4-flash-0731",
         "openrouter:qwen/qwen3-coder-30b-a3b-instruct"
       ],
       "coding": [
-        "openrouter:deepseek/deepseek-v4-flash-0731",
         "openrouter:deepseek/deepseek-v4-flash",
+        "openrouter:deepseek/deepseek-v4-flash-0731",
         "openrouter:qwen/qwen3-coder-30b-a3b-instruct"
       ],
       "writing": [
-        "openrouter:deepseek/deepseek-v4-flash-0731",
         "openrouter:mistralai/ministral-8b-2512",
+        "openrouter:deepseek/deepseek-v4-flash-0731",
         "openrouter:qwen/qwen3-coder-30b-a3b-instruct"
       ],
       "research": [
@@ -197,92 +197,79 @@
     },
     "openrouter:anthropic/claude-haiku-5.5": {
       "in": 0.1,
-      "out": 0.5,
-      "cache_read": 0.01
+      "out": 0.5
     },
     "openrouter:deepseek/deepseek-v4-flash": {
       "in": 0.07,
-      "out": 0.5,
-      "cache_read": 0.018
+      "out": 0.14
     },
     "openrouter:deepseek/deepseek-v4-flash-0731": {
-      "in": 0.07,
-      "out": 0.14,
-      "cache_read": 0.015
+      "in": 0.0458,
+      "out": 0.27
     },
     "openrouter:deepseek/deepseek-v4-pro-0813": {
-      "in": 0.2919,
-      "out": 4.4,
-      "cache_read": 0.097
+      "in": 0.1307,
+      "out": 4.4
     },
     "openrouter:deepseek/deepseek-v4.1-flash": {
-      "in": 0.0505,
-      "out": 0.48,
-      "cache_read": 0.0042
+      "in": 0.0503,
+      "out": 0.48
     },
     "openrouter:deepseek/deepseek-v4.1-flash-1017": {
       "in": 0.045,
-      "out": 0.27,
-      "cache_read": 0.003
+      "out": 0.27
     },
     "openrouter:mistralai/ministral-3b-2512": {
       "in": 0.1,
-      "out": 0.1,
-      "cache_read": 0.01
+      "out": 0.1
     },
     "openrouter:mistralai/ministral-8b-2512": {
       "in": 0.15,
-      "out": 0.15,
-      "cache_read": 0.015
+      "out": 0.15
     },
     "openrouter:openai/gpt-6-luna": {
       "in": 0.05,
-      "out": 0.25,
-      "cache_read": 0.01
+      "out": 0.25
     },
     "openrouter:openai/gpt-oss-20b": {
       "in": 0.07,
-      "out": 0.15,
-      "cache_read": 0.0375
+      "out": 0.3
     },
     "openrouter:qwen/qwen3-coder-30b-a3b-instruct": {
       "in": 0.15,
-      "out": 0.6,
-      "cache_read": 0.0
+      "out": 0.6
     },
     "openrouter:z-ai/glm-5.3": {
       "in": 0.0698,
-      "out": 1.32,
-      "cache_read": 0.0689
+      "out": 1.32
     },
     "openrouter:z-ai/glm-5.3-flash": {
       "in": 0.0356,
-      "out": 0.0815,
-      "cache_read": 0.03
+      "out": 0.0815
     }
   },
   "baseline_price_usd_per_m": 0.75,
   "derivation": {
     "basis": "blended $/M = catalog cost.input + cost.output, the SAME basis the doctor's cost guard uses; cache_read is carried but not counted",
-    "baseline": "openrouter:qwen/qwen3-coder-30b-a3b-instruct = 0.15 in + 0.6 out = $0.75/M",
+    "baseline": "openrouter:qwen/qwen3-coder-30b-a3b-instruct = 0.15 in + 0.6 out = $0.7500/M",
     "source": "~/.cache/jev/models_dev.json (models.dev); the filtered extract this list was built from is committed at docs/evidence/jev-router-pools-2026-10-28/catalog-prices.json",
     "baseline_change_note_2026-11-16": "re-anchored from openrouter:deepseek/deepseek-v4-flash-0731 ($0.357/M) to qwen3-coder-30b-a3b-instruct ($0.750/M) on Luke's 2026-11-15 directive (matching the session/worker default switch in hermes config). Pool heads stay compliant: simple ceiling relaxed to 0.5 x $0.750 = $0.375, and every simple head is AT OR UNDER it: FOUR of the five sit exactly AT it (simple/general, /coding, /writing and /research all lead openai/gpt-oss-20b = 0.075 in + 0.300 out = $0.375 = 0.50x, admitted because the ceiling test is `<=`), and only simple/vision is strictly under (z-ai/glm-5.3-flash = $0.118 = 0.16x). Medium ceiling 1.0 x $0.750 = $0.750 and every medium head is strictly under it (dearest $0.240 = 0.32x). The previous baseline-change note (2026-10-28) describes the original v4-flash-0731 anchor. (The gpt-oss-20b figures in THIS note are as of the re-anchor; the price_refresh notes below record later catalog moves - on 2026-11-16 gpt-oss-20b read 0.018 in + 0.09 out = $0.108/M = 0.144x baseline, and on 2026-11-21 it read 0.017 in + 0.085 out = $0.102/M = 0.136x baseline, both within the 0.5x simple ceiling.)",
     "heads": {
-      "simple/general": "openrouter:openai/gpt-oss-20b = 0.07 in + 0.15 out = $0.22/M",
-      "simple/vision": "openrouter:mistralai/ministral-3b-2512 = 0.1 in + 0.1 out = $0.2/M",
-      "simple/coding": "openrouter:openai/gpt-oss-20b = 0.07 in + 0.15 out = $0.22/M",
-      "simple/writing": "openrouter:openai/gpt-oss-20b = 0.07 in + 0.15 out = $0.22/M",
-      "simple/research": "openrouter:openai/gpt-oss-20b = 0.07 in + 0.15 out = $0.22/M",
-      "medium/general": "openrouter:deepseek/deepseek-v4-flash-0731 = 0.07 in + 0.14 out = $0.21/M",
-      "medium/vision": "openrouter:deepseek/deepseek-v4-flash-0731 = 0.07 in + 0.14 out = $0.21/M",
-      "medium/coding": "openrouter:deepseek/deepseek-v4-flash-0731 = 0.07 in + 0.14 out = $0.21/M",
-      "medium/writing": "openrouter:deepseek/deepseek-v4-flash-0731 = 0.07 in + 0.14 out = $0.21/M",
-      "medium/research": "openrouter:deepseek/deepseek-v4-flash-0731 = 0.07 in + 0.14 out = $0.21/M",
-      "hard/general": "openrouter:openai/gpt-6-luna = 0.05 in + 0.25 out = $0.3/M",
-      "hard/coding": "openrouter:openai/gpt-6-luna = 0.05 in + 0.25 out = $0.3/M",
-      "hard/vision": "openrouter:openai/gpt-6-luna = 0.05 in + 0.25 out = $0.3/M",
-      "hard/writing": "openrouter:openai/gpt-6-luna = 0.05 in + 0.25 out = $0.3/M",
-      "hard/research": "openrouter:openai/gpt-6-luna = 0.05 in + 0.25 out = $0.3/M"
+      "simple/general": "openrouter:openai/gpt-oss-20b = 0.07 in + 0.3 out = $0.370/M",
+      "simple/vision": "openrouter:mistralai/ministral-3b-2512 = 0.1 in + 0.1 out = $0.200/M",
+      "simple/coding": "openrouter:openai/gpt-oss-20b = 0.07 in + 0.3 out = $0.370/M",
+      "simple/writing": "openrouter:openai/gpt-oss-20b = 0.07 in + 0.3 out = $0.370/M",
+      "simple/research": "openrouter:openai/gpt-oss-20b = 0.07 in + 0.3 out = $0.370/M",
+      "medium/general": "openrouter:deepseek/deepseek-v4-flash = 0.07 in + 0.14 out = $0.210/M",
+      "medium/vision": "openrouter:mistralai/ministral-8b-2512 = 0.15 in + 0.15 out = $0.300/M",
+      "medium/coding": "openrouter:deepseek/deepseek-v4-flash = 0.07 in + 0.14 out = $0.210/M",
+      "medium/writing": "openrouter:mistralai/ministral-8b-2512 = 0.15 in + 0.15 out = $0.300/M",
+      "medium/research": "openrouter:deepseek/deepseek-v4-flash-0731 = 0.0458 in + 0.27 out = $0.316/M",
+      "hard/general": "openrouter:openai/gpt-6-luna = 0.05 in + 0.25 out = $0.300/M",
+      "hard/coding": "openrouter:openai/gpt-6-luna = 0.05 in + 0.25 out = $0.300/M",
+      "hard/vision": "openrouter:openai/gpt-6-luna = 0.05 in + 0.25 out = $0.300/M",
+      "hard/writing": "openrouter:openai/gpt-6-luna = 0.05 in + 0.25 out = $0.300/M",
+      "hard/research": "openrouter:openai/gpt-6-luna = 0.05 in + 0.25 out = $0.300/M"
     },
     "price_refresh_note_2026-11-16": "prices + tier order refreshed from the live daily scan (orch-model-market-scan.py, the live OpenRouter /models catalog), applied under governance from state/model-market.json. cache_read is carried unchanged (not part of the blended $/M basis). SECOND refresh same day (evening scan, signature 790572a653802045): deepseek/deepseek-v4.1-flash 0.140/0.420 -> 0.0507/0.2028 $/M and openai/gpt-oss-20b 0.075/0.300 -> 0.018/0.090 $/M (blended 0.560 -> 0.2535 and 0.375 -> 0.108 $/M); all other prices and every pool order unchanged, so no head moved and no default was re-pointed.",
     "price_refresh_note_2026-11-21": "prices + tier order refreshed from the live daily scan (orch-model-market-scan.py, the live OpenRouter /models catalog), applied under governance from state/model-market.json (cycle model-market-apply-2026-11-21, signature f5f0e3882a86b5bd). cache_read is carried unchanged (not part of the blended $/M basis). Price moves (in/out $/M; blended): deepseek/deepseek-v4-flash-0731 0.060/0.180 -> 0.0443/0.300 (0.240 -> 0.3443); deepseek/deepseek-v4-pro-0813 0.111/4.440 -> 1.320/3.960 (4.551 -> 5.280, rejected entry re-priced); deepseek/deepseek-v4.1-flash 0.140/0.420 -> 0.300/1.200 (0.560 -> 1.500, priced candidate only); openai/gpt-oss-20b 0.075/0.300 -> 0.017/0.085 (0.375 -> 0.102); moonshotai/kimi-k2.7-code (rejected entry) 0.600/3.500 -> 0.600/3.000 (4.100 -> 3.600). Pool heads re-ordered (cheapest-first within the vetted set): medium/general and medium/coding deepseek/deepseek-v4-flash-0731 -> deepseek/deepseek-v4-flash ($0.270/M); medium/research deepseek/deepseek-v4-flash-0731 -> amazon/nova-lite-v1 ($0.300/M). Baseline unchanged (qwen3-coder-30b-a3b-instruct = 0.150 in + 0.600 out = $0.750/M) so model.default and ADVERSARIAL_REVIEWER_MODEL were NOT re-pointed. derivation.heads recomputed from tiers + prices by this apply, which also repairs the 2026-11-17 rename damage (commits 93c5509f2 + 4338f8644 dropped the 2026-11-17 refresh note and rewound heads to 2026-11-16-evening values while the prices block held 2026-11-17 values; the contradiction was recorded by the 2026-11-19 scan report). Five unique unvetted $0/M candidates reported across all 15 pools (google/gemma-4-26b-a4b-it:free, google/gemma-4-31b-it:free, google/lyria-3-pro-preview, google/lyria-3-clip-preview, inclusionai/ling-3.2-flash:free), NOT adopted (A/B vetting required; lyria-3 pro/clip are audio-preview models and the :free tiers rate-limit).",
