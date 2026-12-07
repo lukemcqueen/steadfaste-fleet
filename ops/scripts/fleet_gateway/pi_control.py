@@ -22,6 +22,7 @@ Usage (argv templates live in gateway.yaml, never here):
     pi-control check-model <provider/model>
     pi-control state       --session-id fleet-pi-<chat>
     pi-control stats       --session-id fleet-pi-<chat> [--model M]
+    pi-control doctor
 
 ``stats`` prints the ONE line the gateway's periodic usage notice reads
 (``model=… tokens=… cost=… context=…%``). It is a real measurement from pi's
@@ -48,9 +49,15 @@ import time
 
 # The launcher is a symlink into a bin dir that is not on a service PATH, so a
 # bare "pi" is a per-turn no-op under systemd. Resolve, then fail loudly.
+# Candidates cover every host shape seen so far: PI_BIN (explicit), the
+# historical ~/.pi/agent/bin/pi layout, a mise shim (mise-managed installs,
+# measured 2026-12-07 on moses) and ~/.local/bin. The FIRST that exists wins —
+# a host with both a real install and a dead shim must use the real one.
 PI_CANDIDATES = (
     os.environ.get("PI_BIN", ""),
     str(os.path.expanduser("~/.pi/agent/bin/pi")),
+    str(os.path.expanduser("~/.local/share/mise/shims/pi")),
+    str(os.path.expanduser("~/.local/bin/pi")),
 )
 
 COULD_NOT_VERIFY = 3
@@ -333,6 +340,40 @@ def cmd_check_model(args) -> int:
     return 0
 
 
+def cmd_doctor(args) -> int:
+    """Self-check for install-gateway-agent.sh: is the pi CLI actually runnable?
+
+    The token checks pass even when the backend CLI is broken — a mise shim
+    without an activated version exists and is executable, so ``_pi_bin()``
+    resolves it and every turn dies at spawn (measured 2026-12-07 on moses,
+    both pi and claude). Exit 3 = COULD NOT VERIFY, so a caller can never
+    mistake a broken CLI for a negative answer.
+    """
+    try:
+        exe = _pi_bin()
+    except SystemExit:
+        return COULD_NOT_VERIFY
+    try:
+        proc = subprocess.run([exe, "--version"], capture_output=True, text=True,
+                              timeout=30)
+    except subprocess.TimeoutExpired:
+        print(f"pi --version timed out after 30s ({exe})", file=sys.stderr)
+        return COULD_NOT_VERIFY
+    except OSError as e:
+        print(f"pi --version could not run ({exe}): {e}", file=sys.stderr)
+        return COULD_NOT_VERIFY
+    if proc.returncode != 0:
+        for ln in (proc.stderr or proc.stdout or "").strip().splitlines()[-3:]:
+            print(ln, file=sys.stderr)
+        print("pi --version FAILED — the CLI cannot run, so this bot can never "
+              "answer. If this is a mise shim, activate a version: "
+              "`mise use -g pi@latest`.",
+              file=sys.stderr)
+        return COULD_NOT_VERIFY
+    print(f"pi ok: {(proc.stdout or proc.stderr or '').strip().splitlines()[0]}")
+    return 0
+
+
 def cmd_state(args) -> int:
     """Read-only: the model and message count pi holds for the session."""
     resp = _rpc(_session_argv(args), {"type": "get_state"}, deadline_s=args.timeout_s)
@@ -411,6 +452,9 @@ def main(argv=None) -> int:
     p.add_argument("model")
     p.add_argument("--timeout-s", type=float, default=20.0)
     p.set_defaults(fn=cmd_check_model)
+
+    p = sub.add_parser("doctor", help="is the pi CLI runnable? (--version probe)")
+    p.set_defaults(fn=cmd_doctor)
 
     p = sub.add_parser("state", help="model + message count for the session")
     p.add_argument("--session-id", required=True)

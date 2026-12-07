@@ -218,6 +218,62 @@ print(f"✓ {os.path.basename(config)}: token_ref {ref} (sha {fp(token)}), "
       f"state_namespace {ns}, distinct from {against}")
 PY
 
+# Backend runnability: every `kind: command` backend should define a `doctor`
+# command (adapter self-check, e.g. `claude_control.py doctor` runs `claude
+# --version`). A bot whose CLI is broken — a mise shim with no activated
+# version exists and is executable, so every token check above passes and every
+# turn dies at spawn (measured 2026-12-07 on moses) — must be caught HERE,
+# before the bot is (re)loaded. A backend without a doctor gets a warning, not
+# a failure: older configs still run, but a fresh install is told to add one.
+python3 - "$CONFIG" <<'PY'
+import json, os, subprocess, sys
+config = sys.argv[1]
+try:
+    cfg = json.load(open(config, encoding="utf-8"))
+except (OSError, ValueError) as e:
+    sys.exit(f"✗ {config}: not readable JSON ({e})")
+fails = 0
+for b in cfg.get("backends", []):
+    if b.get("kind") != "command":
+        continue
+    name = str(b.get("name") or "?")
+    doc = (b.get("commands") or {}).get("doctor")
+    if not doc or not (doc.get("argv") or []):
+        print(f"⚠ backend {name!r}: no `commands.doctor` — runnability NOT "
+              f"checked (add one: an adapter self-check, e.g. `claude --version`)")
+        continue
+    argv = [str(a) for a in doc["argv"]]
+    env = dict(os.environ)
+    for k, v in (b.get("env") or {}).items():
+        if "{" in str(v):          # session/model templates have no value here
+            continue
+        env[str(k)] = str(v)
+    timeout = float(doc.get("timeout_s", 60))
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout,
+                           env=env)
+    except subprocess.TimeoutExpired:
+        print(f"✗ backend {name!r}: doctor timed out after {timeout:g}s")
+        fails += 1
+        continue
+    except OSError as e:
+        print(f"✗ backend {name!r}: doctor could not run ({e})")
+        fails += 1
+        continue
+    if r.returncode != 0:
+        tail = (r.stderr or r.stdout or "").strip().splitlines()[-1:]
+        print(f"✗ backend {name!r}: doctor FAILED (rc={r.returncode})"
+              + (f" — {tail[0]}" if tail else ""))
+        print(f"  this bot can never answer until its CLI runs — fix the "
+              f"executable (a mise shim needs `mise use -g <tool>@latest`), "
+              f"then re-run --check")
+        fails += 1
+    else:
+        print(f"✓ backend {name!r}: doctor ok — {' '.join(argv)}")
+if fails:
+    sys.exit(f"{fails} backend(s) cannot run — refusing to validate/load")
+PY
+
 if [[ "$mode" == "--check" ]]; then
   exit 0
 fi

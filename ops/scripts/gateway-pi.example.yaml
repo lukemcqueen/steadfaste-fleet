@@ -55,6 +55,12 @@
                    "check-model", "{model}"],
           "timeout_s": 30,
           "description": "is this model one pi can resolve? (offline)"
+        },
+        "doctor": {
+          "argv": ["/usr/bin/python3", "/home/<user>/.steadfaste-fleet/scripts/fleet_gateway/pi_control.py",
+                   "doctor"],
+          "timeout_s": 30,
+          "description": "self-check: is the pi CLI runnable? (runs `pi --version`)"
         }
       },
       "capabilities": ["code", "review"]
