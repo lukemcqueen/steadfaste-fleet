@@ -3049,7 +3049,9 @@ CANONICAL_USER_UNITS = {
   "orchestrator": {
     "fleet-bus.service",              # esther, moses
     "fleet-dashboard.service",        # esther, moses
-    "fleet-gateway.service",          # esther, moses (+ host-specific -<host>0001 at runtime)
+    "fleet-gateway.service",          # esther (legacy primary); macOS launchd hosts
+    "fleet-gateway-claude.service",   # moses — claude bot (per-agent, 2026-12-04)
+    "fleet-gateway-pi.service",       # moses — pi bot (per-agent, 2026-12-07)
     "hermes-gateway.service",         # all surveyed hosts
     "health-vector.service",          # all surveyed hosts
     "ollama.service",                 # esther, joseph, kustos
@@ -6842,25 +6844,41 @@ def check_fleet_gateway(res: "Results") -> None:
                 f"daemon does not import hermetically: {p.stderr.strip()[-200:]}",
                 "run fleet-update.sh")
         return
-    cfg = HOME / ".steadfaste-fleet" / "gateway.yaml"
-    if cfg.is_file():
+    cfg_paths = [HOME / ".steadfaste-fleet" / "gateway.yaml"]
+    if not cfg_paths[0].is_file():
+        # Per-agent naming (2026-12-07): every coding-agent bot has its own
+        # config (gateway-pi.yaml, gateway-claude.yaml) + unit. Resolve the
+        # installed spellings rather than naming one — a check that asserts
+        # only the retired spelling FAILs against nothing.
+        cfg_paths = sorted(p for p in (HOME / ".steadfaste-fleet").glob("gateway*.yaml")
+                           if ".example" not in p.name)
+    if not cfg_paths or not cfg_paths[0].is_file():
+        res.add("fleet-gateway", "WARN",
+                "no gateway config found (gateway.yaml or gateway-<agent>.yaml)")
+        return
+    for cfg in cfg_paths:
         try:
             if not json.loads(cfg.read_text()).get("bots"):
-                res.add("fleet-gateway", "WARN", "gateway.yaml has no bots")
+                res.add("fleet-gateway", "WARN", f"{cfg.name} has no bots")
                 return
         except Exception as exc:
-            res.add("fleet-gateway", "FAIL", f"gateway.yaml invalid: {exc}")
+            res.add("fleet-gateway", "FAIL", f"{cfg.name} invalid: {exc}")
             return
-    unit = HOME / ".config" / "systemd" / "user" / "fleet-gateway.service"
-    if unit.is_file():
+    unit_dir = HOME / ".config" / "systemd" / "user"
+    units = sorted(unit_dir.glob("fleet-gateway*.service"))
+    if not units:
+        units = [unit_dir / "fleet-gateway.service"]  # legacy primary, esther
+    for unit in units:
+        if not unit.is_file():
+            continue
         directives = [ln for ln in unit.read_text().splitlines()
                       if ln.strip() and not ln.lstrip().startswith("#")]
         if any("hermes-gateway" in ln for ln in directives):
             res.add("fleet-gateway", "FAIL",
-                    "unit depends on hermes-gateway.service (breaks independence)")
+                    f"{unit.name} depends on hermes-gateway.service (breaks independence)")
             return
     res.add("fleet-gateway", "PASS",
-            "daemon imports hermetically; config + unit independent of hermes-gateway")
+            "daemon imports hermetically; config(s) + units independent of hermes-gateway")
 
 
 def check_fleet_env(res: "Results") -> None:

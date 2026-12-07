@@ -584,7 +584,11 @@ The standalone `fleet-gateway` (a systemd/launchd unit, decoupled from
 backend. `pi` itself needs no new adapter — it is DECLARED, not coded:
 
 - **Config/example:** `ops/scripts/gateway-pi.example.yaml` → copy to
-  `~/.steadfaste-fleet/gateway.yaml` (OUTSIDE the repo). `command` is an ARGV LIST,
+  `~/.steadfaste-fleet/gateway-pi.yaml` (OUTSIDE the repo) — every coding-agent
+  bot has its OWN config + unit (pi: `gateway-pi.yaml` +
+  `fleet-gateway-pi.service`; claude: `gateway-claude.yaml` + …), so with
+  several bots on one machine the generic `gateway.yaml` name is only the
+  installer's template. `command` is an ARGV LIST,
   so use the ABSOLUTE pi launcher path (`/home/<user>/.local/bin/pi` etc.) — a
   relative or `~`-containing path is a per-message silent no-op. Use
   `output: raw` (pi's stdout is exactly the answer), `session: per_chat` with
@@ -596,7 +600,7 @@ backend. `pi` itself needs no new adapter — it is DECLARED, not coded:
   `TELEGRAM_BOT_TOKEN`.** The naming family (`docs/env-vars.md`) is
   `TELEGRAM_BOT_TOKEN` for the PRIMARY bot and `TELEGRAM_BOT_TOKEN_<NAME>` for every
   ADDITIONAL bot — e.g. `TELEGRAM_BOT_TOKEN_PI`, or `TELEGRAM_BOT_TOKEN_MOSESPI` for a
-  moses-host pi bot. `fleet-gateway.service` runs `guard_distinct_token.py` as
+  moses-host pi bot. `fleet-gateway-pi.service` runs `guard_distinct_token.py` as
   `ExecStartPre`, which REFUSES to start when ANY `bots[].token_ref` names the primary
   or resolves to its value — two pollers on one bot token get a Telegram **409
   Conflict** and the casualty is the LIVE channel. The guard confirms distinctness by
@@ -618,8 +622,8 @@ backend. `pi` itself needs no new adapter — it is DECLARED, not coded:
   the operator's chat id ONLY; likewise `GATEWAY_SECRET` (HMAC signing key) is
   mandatory — the daemon refuses to start without it, because an empty key makes
   every bus signature forgeable. The bot+config are assembled per host: env vars
-  into the canonical fleet env (`~/steadfaste-fleet/.env`), `gateway.yaml` from the
-  example, then `enable --now` the unit. Full reference: `docs/templates/
+  into the canonical fleet env (`~/steadfaste-fleet/.env`), `gateway-pi.yaml`
+  from the example, then `enable --now` the unit. Full reference: `docs/templates/
   fleet-gateway.service` + `docs/design/fleet-gateway.md` (CR5 pi = the record,
   live on the second-bot `@Esther0001Bot`).
 - **`TELEGRAM_API_BASE` is required and fails CLOSED — an `active` unit is not a
@@ -629,7 +633,7 @@ backend. `pi` itself needs no new adapter — it is DECLARED, not coded:
   every poll. Set it in the fleet env (`TELEGRAM_API_BASE=https://api.telegram.org`
   for the standard API) — Hermes's own gateway supplies this internally, so a
   migration surfaces it as a NEW requirement. Verify a working gateway from the
-  JOURNAL, not `systemctl is-active`: `journalctl --user -u fleet-gateway.service`
+  JOURNAL, not `systemctl is-active`: `journalctl --user -u fleet-gateway-pi.service`
   must show a real dispatched turn and no recurring `poll error … backing off`.
   Likewise a pi turn that exits non-zero with `No API key found for openrouter` is
   the provider key missing, not the gateway — wire `auth.json` via the
