@@ -290,6 +290,21 @@ def _selftest(doc: dict) -> int:
                 failures.append(f"{model} is ${price:.3f}/M, above the ${float(hard_cap):.2f}/M "
                                 f"hard cap, but is still present in the list - expensive models "
                                 f"must not be listed at all")
+    # A rejected entry that is ALSO priced must carry the SAME price: the rejection reason
+    # ("re-promote if a scan prices it under the cap") is read against these numbers, and a
+    # stale copy beside a fresher prices row makes a dear model look re-promotable
+    # (ADV-11649-1: deepseek-v4-pro-0813 kept $2.32/M while prices said $4.53/M).
+    for model, entry in (doc.get("rejected") or {}).items():
+        priced = prices.get(model)
+        if not isinstance(priced, Mapping) or not isinstance(entry, Mapping):
+            continue
+        want = {"in_usd_per_m": priced.get("in"), "out_usd_per_m": priced.get("out"),
+                "price_usd_per_m": round(blended(priced), 4)}
+        for key, value in want.items():
+            if value is not None and entry.get(key) is not None and \
+                    abs(float(entry[key]) - float(value)) > 1e-6:
+                failures.append(f"rejected[{model}].{key}={entry[key]} disagrees with its "
+                                f"prices row ({value})")
     expected_heads = {f"{t}/{s}" for t, specs in tiers.items() for s in specs}
     missing = expected_heads - set((doc.get("derivation") or {}).get("heads") or {})
     if missing:
