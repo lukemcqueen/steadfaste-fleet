@@ -184,6 +184,7 @@ repo; this public repo carries only framework docs (PRDs, design, reference).
 | `docs/postfix-docker-relay.md` | **Postfix relay for docker apps** — summary of moving a dockerized app off an external SMTP relay onto the host's postfix (no-global-`encrypt` TLS policy, reload-vs-restart, ufw+docker drop, generic maps). Source of truth + tested `harden-postfix.sh`: `skills/devops/postfix-docker-relay/` |
 | `docs/fleet-reference.md` | Fleet reference — crons, agents, remediation |
 | `docs/cost-baseline-2026-11.md` | **Fleet cost baseline (2026-11-01..07)** — esther freshly measured ($0.64/day cron, ~15× under the $10/day target); fleet lifetime spend + top-3 drivers; the fleet daily-average gap is now measured 6/6 hosts (`docs/evidence/cost4-fleet-coverage-2026-11-14.txt`) — fleet lifetime cron $280.05, interactive $106.55/7d (3/6 hosts) |
+| `docs/cost-reduction-2026-12.md` | **[cost/2] cost-reduction before/after delta (11-01..07 → 12-01..07)** — esther cron $0.80/day (~12× under $10 target), fires −40%, Langfuse interactive spend −70% ($69→$20.47); committed evidence `docs/evidence/cost2-delta-2026-12-08.txt` |
 | `docs/pipeline-reference.md` | Pipeline reference — the four growth pipelines **plus** how an agent submits an ad-hoc learning (`agent-learning-submissions.md`, merged 2026-10-20) |
 | `docs/troubleshooting.md` | Troubleshooting guide |
 | `docs/older/troubleshooting-stale-inbox-api.md` | Stale inbox API troubleshooting |
