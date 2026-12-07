@@ -2,8 +2,16 @@
 
 **Audience:** an agent setting up a Pi backend on the fleet-gateway daemon,
 answering a Telegram bot distinct from the Hermes bot. This is the macOS
-(launchd) walkthrough; Linux/systemd uses the same `gateway.yaml` and env vars
-with `docs/templates/fleet-gateway.service` instead.
+(launchd) walkthrough; Linux/systemd uses the same `gateway-pi.yaml` and env
+vars with the unit rendered by `install-gateway-agent.sh pi` (from
+`docs/templates/fleet-gateway.service`).
+
+Every coding-agent bot has its OWN config + service name (the installer's
+convention, see the claude ADDON): pi = `gateway-pi.yaml` +
+`fleet-gateway-pi.service` (Linux) / `com.hermes.fleet-gateway-pi` (macOS);
+claude = `gateway-claude.yaml` + `fleet-gateway-claude.service`. The generic
+`gateway.yaml` / `fleet-gateway.service` names remain only the installer's
+TEMPLATES and the legacy primary on hosts that predate the rename.
 
 Kept in its own file on purpose: `../pi/IMPLEMENT.md` §7 covers the adapter
 contract; this doc covers the **host-specific wiring** (bot token, env, plist,
@@ -19,8 +27,8 @@ launchd pitfalls) that is not part of the generic contract.
 | **Transport** | Telegram long-poll (`getUpdates`) |
 | **Backend** | Pi (`kind: command` — one `pi` invocation per turn) |
 | **Bot** | `@TitusPiBot` (distinct from the Hermes bot) |
-| **Service name** | `com.steadfaste.gateway` |
-| **Config** | `~/.steadfaste-fleet/gateway.yaml` |
+| **Service name** | `fleet-gateway-pi` (Linux) / `com.hermes.fleet-gateway-pi` (macOS) |
+| **Config** | `~/.steadfaste-fleet/gateway-pi.yaml` |
 | **Env** | `~/steadfaste-fleet/.env` (same canonical file as everything else) |
 
 Both gateways run in parallel: Hermes (`ai.hermes.gateway`) owns one bot token,
@@ -66,15 +74,16 @@ FLEET_BUS_PG_USER=mycortex
 FLEET_BUS_PG_PASS=<same as MYFLEET_PG_PASSWORD>
 ```
 
-The daemon reads `TELEGRAM_BOT_TOKEN_PI` because `gateway.yaml` names it in
+The daemon reads `TELEGRAM_BOT_TOKEN_PI` because `gateway-pi.yaml` names it in
 `bots[].token_ref` — this keeps the Hermes token (`TELEGRAM_BOT_TOKEN`) untouched.
 
 ---
 
-## 3. `gateway.yaml`
+## 3. `gateway-pi.yaml`
 
 ```json
 {
+  "state_namespace": "pi",
   "bus_url": "https://your-bus.example.com:13004",
   "backends": [
     {
@@ -126,7 +135,12 @@ The daemon reads `TELEGRAM_BOT_TOKEN_PI` because `gateway.yaml` names it in
 }
 ```
 
-Place at `~/.steadfaste-fleet/gateway.yaml` (outside the repo).
+Place at `~/.steadfaste-fleet/gateway-pi.yaml` (outside the repo) — the pi bot
+must NOT use the generic `gateway.yaml` name: with several coding-agent bots on
+one machine, every bot needs its own config + unit (`gateway-<agent>.yaml` /
+`fleet-gateway-<agent>.service`), and `state_namespace` (here `pi`) keeps the
+per-chat state files distinct so `/new` on one bot cannot rotate another's
+session.
 
 `stream: true` turns on **live streaming**: while the agent works, Telegram shows a
 "typing…" indicator and the single reply message is edited in place as output
@@ -155,7 +169,7 @@ Copy and edit `docs/templates/com.hermes.fleet-gateway.plist`:
     <array>
         <string>/bin/bash</string>
         <string>-lc</string>
-        <string>set -a; . "$HOME/steadfaste-fleet/.env"; set +a; exec /usr/bin/python3 "$HOME/.steadfaste-fleet/scripts/fleet_gateway/daemon.py" --config "$HOME/.steadfaste-fleet/gateway.yaml"</string>
+        <string>set -a; . "$HOME/steadfaste-fleet/.env"; set +a; exec /usr/bin/python3 "$HOME/.steadfaste-fleet/scripts/fleet_gateway/daemon.py" --config "$HOME/.steadfaste-fleet/gateway-pi.yaml"</string>
     </array>
 
     <key>EnvironmentVariables</key>
@@ -227,7 +241,7 @@ curl -s "https://api.telegram.org/bot<TELEGRAM_BOT_TOKEN_PI>/getMe"
 cd ~/.steadfaste-fleet/scripts && \
   set -a && source ~/steadfaste-fleet/.env && set +a && \
   python3 -c "from fleet_gateway.daemon import build_gateway; \
-              gw = build_gateway(Path('~/.steadfaste-fleet/gateway.yaml').expanduser()); \
+              gw = build_gateway(Path('~/.steadfaste-fleet/gateway-pi.yaml').expanduser()); \
               print('OK:', list(gw.backends.keys()))"
 
 # Send /status then /restart to the bot on Telegram

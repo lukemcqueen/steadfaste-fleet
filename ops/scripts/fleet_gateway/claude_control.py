@@ -25,6 +25,7 @@ Usage (argv templates live in gateway.yaml):
     claude-control turn    --session-id fleet-claude-<chat> --model M  <prompt>
     claude-control compact --session-id fleet-claude-<chat> --model M
     claude-control check-model <model>
+    claude-control doctor
 
 ``turn`` takes the prompt as the LAST argv element, which the gateway always
 appends. It is never parsed as an option, so a message like ``-h`` or
@@ -45,7 +46,7 @@ Exit codes (fleet convention):
 
     0  ok (verdict / answer on stdout)
     1  a NEGATIVE answer — unknown model, compaction refused or wrote nothing
-    3  COULD NOT RUN — claude missing, timed out; never success, never a refusal
+    3  COULD NOT RUN — claude missing/broken, timed out; never success, never a refusal
 """
 from __future__ import annotations
 
@@ -374,12 +375,54 @@ def cmd_check_model(args: list) -> int:
     return REFUSED
 
 
+def cmd_doctor(args: list) -> int:
+    """Self-check for install-gateway-agent.sh: is the claude CLI actually runnable?
+
+    The gateway's token checks pass even when the backend CLI is broken — a mise
+    shim without an activated version (``mise ERROR No version is set for
+    shim``) exists and is executable, so ``claude_bin()`` resolves it and every
+    turn dies at spawn (measured 2026-12-07 on moses). This is the adapter's
+    answer to "can this bot ever answer?", and the installer runs it as
+    ``commands.doctor``. Exit 3 = COULD NOT RUN, so a caller can never mistake
+    a broken CLI for a negative answer.
+    """
+    exe = claude_bin()
+    if not exe:
+        print("claude executable not found. On a mise host: `mise use -g "
+              "claude@latest`, then set CLAUDE_BIN to "
+              "~/.local/share/mise/shims/claude (command-wrappers paths are "
+              "regenerated and deleted by mise — never hardcode one). "
+              "macOS: claude is usually on PATH via Homebrew — omit CLAUDE_BIN.",
+              file=sys.stderr)
+        return COULD_NOT_RUN
+    try:
+        r = subprocess.run([exe, "--version"], capture_output=True, text=True,
+                           timeout=30)
+    except subprocess.TimeoutExpired:
+        print(f"claude --version timed out after 30s ({exe})", file=sys.stderr)
+        return COULD_NOT_RUN
+    except OSError as e:
+        print(f"claude --version could not run ({exe}): {e}", file=sys.stderr)
+        return COULD_NOT_RUN
+    if r.returncode != 0:
+        for ln in (r.stderr or r.stdout or "").strip().splitlines()[-3:]:
+            print(ln, file=sys.stderr)
+        print("claude --version FAILED — the CLI cannot run, so this bot can "
+              "never answer. If this is a mise shim, activate a version: "
+              "`mise use -g claude@latest`.",
+              file=sys.stderr)
+        return COULD_NOT_RUN
+    print(f"claude ok: {(r.stdout or r.stderr or '').strip().splitlines()[0]}")
+    return 0
+
+
 def main(argv: list) -> int:
     if not argv:
         print(__doc__, file=sys.stderr)
         return REFUSED
     sub, rest = argv[0], argv[1:]
-    handlers = {"turn": cmd_turn, "compact": cmd_compact, "check-model": cmd_check_model}
+    handlers = {"turn": cmd_turn, "compact": cmd_compact,
+                "check-model": cmd_check_model, "doctor": cmd_doctor}
     if sub not in handlers:
         print(f"unknown subcommand {sub!r}; expected one of {sorted(handlers)}",
               file=sys.stderr)

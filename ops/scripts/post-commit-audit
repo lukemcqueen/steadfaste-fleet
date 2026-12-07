@@ -3,17 +3,22 @@
 #  post-commit-audit — Git post-commit hook
 #  Detects --no-verify commits by checking pre-commit sentinel.
 #  Logs all no-verify events for audit.
-#  Tracks bypass-debt: every 3 consecutive --no-verify commits are
-#  tolerated (logged + alerted); the 4th is MANDATED — pre-push
-#  blocks it and the enforcer blocks further --no-verify git commands
-#  until a fully verified commit (sentinel written) resets the debt.
-#  (2026-08-05 — bound the escape hatch that was abused 34x.)
+#  No bypass is tolerated: pre-push refuses ANY commit logged here.
+#  Also tracks bypass-debt (consecutive --no-verify count, reset by a
+#  fully verified commit) for audit and alerting — it is read by the
+#  enforcer, the watchdog and the no-verify audit; it is NOT an allowance.
+#  (2026-08-05 — the --no-verify escape hatch was abused 34x; closed
+#  completely 2026-12-07.)
 # ─────────────────────────────────────────────────────────────
 set -euo pipefail
 
 SENTINEL="${GIT_DIR:-.git}/.pre-commit-ran"
 LOGDIR="${HOME}/.steadfaste-fleet/state"
 NO_VERIFY_LOG="${LOGDIR}/no-verify-log.json"
+# Append-only plain list of skipped-commit hashes (cycle 11598, ADV-11598-58). Written FIRST,
+# with a single shell append that has no parser to fail, so a broken or unwritable JSON log can
+# never make a skipped commit pushable: pre-push-pull reads BOTH files.
+NO_VERIFY_COMMITS="${LOGDIR}/no-verify-commits.txt"
 DEBT_FILE="${LOGDIR}/bypass-debt.json"
 
 # Consume the reflexion token (written by reflexion-check, consumed after commit)
@@ -88,34 +93,54 @@ COMMIT_HASH=$(git rev-parse HEAD 2>/dev/null || echo "unknown")
 COMMIT_MSG=$(git log -1 --format="%s" 2>/dev/null || echo "unknown")
 TIMESTAMP=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 
-# Append to audit log
-if [[ -f "$NO_VERIFY_LOG" ]]; then
+if ! printf '%s %s\n' "$COMMIT_HASH" "$TIMESTAMP" >> "$NO_VERIFY_COMMITS"; then
+  echo "⚠️  post-commit-audit: could not append to $NO_VERIFY_COMMITS — this --no-verify commit" >&2
+  echo "    may not be refused at push. Fix the state directory." >&2
+fi
+
+# Append to audit log. An unreadable log is moved aside (never overwritten), so earlier
+# entries survive; pre-push also reads no-verify-commits.txt.
+if [[ -f "$NO_VERIFY_LOG" ]] && ! python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$NO_VERIFY_LOG" 2>/dev/null; then
+  if ! mv "$NO_VERIFY_LOG" "${NO_VERIFY_LOG}.corrupt-$(date -u +%Y%m%dT%H%M%SZ)"; then
+    # Never overwrite an unreadable log we could not preserve (ADV-11598-69). The hash is
+    # already in $NO_VERIFY_COMMITS, which pre-push reads.
+    echo "⚠️  post-commit-audit: $NO_VERIFY_LOG is unreadable and could not be moved aside;" >&2
+    echo "    left untouched. This commit is recorded in $NO_VERIFY_COMMITS." >&2
+    NV_SKIP_JSON=1
+  fi
+fi
+if [[ -n "${NV_SKIP_JSON:-}" ]]; then
+  :
+elif [[ -f "$NO_VERIFY_LOG" ]]; then
   EXISTING=$(cat "$NO_VERIFY_LOG")
 else
   EXISTING="[]"
 fi
 
-echo "$EXISTING" | python3 -c "
-import json, sys
+# Values travel as environment variables, never spliced into Python source: a subject with an
+# apostrophe or a trailing backslash used to corrupt the program (hidden by `|| true`), so that
+# no-verify event was silently not logged.
+[[ -n "${NV_SKIP_JSON:-}" ]] || echo "$EXISTING" | NV_TS="$TIMESTAMP" NV_COMMIT="$COMMIT_HASH" NV_MSG="$COMMIT_MSG" \
+  NV_LOG="$NO_VERIFY_LOG" python3 -c "
+import json, os, sys
 try:
     data = json.load(sys.stdin)
-except:
+except Exception:
     data = []
 data.append({
-    'timestamp': '$TIMESTAMP',
-    'commit': '$COMMIT_HASH',
-    'message': '$(echo "$COMMIT_MSG" | sed "s/'/''/g")',
+    'timestamp': os.environ['NV_TS'],
+    'commit': os.environ['NV_COMMIT'],
+    'message': os.environ['NV_MSG'],
     'type': 'no-verify'
 })
-with open('$NO_VERIFY_LOG', 'w') as f:
+with open(os.environ['NV_LOG'], 'w') as f:
     json.dump(data, f, indent=2)
-" 2>/dev/null || true
+" || echo "⚠️  post-commit-audit: could not update $NO_VERIFY_LOG (the commit hash is still in $NO_VERIFY_COMMITS)" >&2
 
-# ── Bypass-debt escalation (2026-08-05) ────────────────────
-# Increment the consecutive counter. At >= 4 the escape hatch is
-# EXHAUSTED: pre-push blocks the commit's push and the enforcer
-# blocks further --no-verify git commands until a verified commit
-# (sentinel written → counter reset to 0) lands.
+# ── Bypass-debt counter (audit/alerting; 2026-08-05) ───────
+# Increment the consecutive counter. It is NOT an allowance: pre-push
+# refuses the push of ANY logged --no-verify commit regardless of the
+# count. A verified commit (sentinel written) resets it to 0.
 # The debt JSON is produced with a PLAIN REDIRECT, never inside `$( ... )` — a
 # heredoc nested in a command substitution is a bash 3.2 parser trap (an apostrophe
 # anywhere in the body breaks the whole hook on macOS, where this runs in every repo).
@@ -146,7 +171,7 @@ DEBT_OUT="$(cat "$_DEBT_TMP")"
 rm -f "$_DEBT_TMP"
 # A FAILED write must not read as a fresh counter. If the temp file is empty or not a
 # positive integer, keep the count already on disk and SAY so — silently falling back to
-# 1 would reset a security counter and make the escape hatch look unused.
+# 1 would reset a security counter and make the bypass history look clean.
 case "$DEBT_OUT" in
   ''|*[!0-9]*)
     _DEBT_PREV="$(sed -n 's/.*"consecutive_no_verify": *\([0-9][0-9]*\).*/\1/p' "$DEBT_FILE" 2>/dev/null | head -n 1)"
@@ -159,9 +184,6 @@ esac
 echo "⚠️  WARNING: Commit bypassed governance (--no-verify was used)"
 echo "   Commit: $COMMIT_HASH"
 echo "   Logged to: $NO_VERIFY_LOG"
-if [[ "$DEBT" -ge 4 ]]; then
-  echo "🚫  ESCAPE HATCH EXHAUSTED: ${DEBT} consecutive --no-verify commits."
-  echo "    The 4th bypass is MANDATED — its push is BLOCKED and further"
-  echo "    --no-verify git commands are refused until a fully verified"
-  echo "    commit (no --no-verify) lands and resets the counter to 0."
-fi
+echo "🚫  No bypass is tolerated: this commit's push WILL be refused."
+echo "    Consecutive --no-verify commits on record: ${DEBT}."
+echo "    Re-do the commit WITHOUT --no-verify so the full pre-commit gate runs."

@@ -186,6 +186,9 @@ import json, os, sys
 argv = sys.argv[1:]
 open({str(log)!r}, "a").write(json.dumps({{"argv": argv, "cwd": os.getcwd(),
     "turn": os.environ.get("CLAUDE_GATEWAY_TURN")}}) + "\\n")
+if "--version" in argv:
+    print("2.1.337-fake")
+    sys.exit(0)
 sid = argv[argv.index("--resume") + 1] if "--resume" in argv else argv[argv.index("--session-id") + 1]
 t = os.path.join({str(projects)!r}, "-work", sid + ".jsonl")
 if argv[-1] == "/compact":
@@ -380,6 +383,38 @@ def test_check_model_cli_exit_codes():
     assert _run("check-model", "gpt-5").returncode == CC.REFUSED
 
 
+def test_doctor_ok_reports_the_version(fake_claude):
+    r = _run("doctor")
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.startswith("claude ok:")
+
+
+def test_doctor_with_a_broken_cli_is_could_not_run(fake_claude, tmp_path, monkeypatch):
+    """Regression 2026-12-07: a mise shim with no activated version is
+    executable, so claude_bin() resolves it and every turn dies at spawn.
+    doctor must surface exactly that as COULD NOT RUN (3), never 0."""
+    exe = tmp_path / "broken-claude"
+    exe.write_text("#!/bin/sh\necho 'mise ERROR No version is set for shim: claude' >&2\nexit 1\n")
+    exe.chmod(0o755)
+    monkeypatch.setenv("CLAUDE_BIN", str(exe))
+    r = _run("doctor")
+    assert r.returncode == CC.COULD_NOT_RUN
+    assert "No version is set for shim" in r.stderr
+    assert "mise use -g claude" in r.stderr
+
+
+def test_doctor_with_no_claude_at_all_is_could_not_run(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_BIN", str(tmp_path / "nope"))
+    monkeypatch.setenv("PATH", "/nonexistent")
+    r = _run("doctor")
+    # /opt/homebrew/bin/claude may exist on a dev Mac; only assert when it does not.
+    if not any(os.access(p, os.X_OK) for p in ("/opt/homebrew/bin/claude",
+                                               "/usr/local/bin/claude",
+                                               os.path.expanduser("~/.local/bin/claude"))):
+        assert r.returncode == CC.COULD_NOT_RUN
+        assert "claude executable not found" in r.stderr
+
+
 # ── the shipped example config builds ────────────────────────────────────
 
 def test_example_config_is_a_valid_command_spec():
@@ -389,7 +424,7 @@ def test_example_config_is_a_valid_command_spec():
     spec = AgentSpec.from_dict(cfg["backends"][0])
     spec.validate()
     assert spec.session == "per_chat" and spec.model_args == ["--model", "{model}"]
-    assert set(spec.commands) == {"compact", "check_model"}
+    assert set(spec.commands) == {"compact", "check_model", "doctor"}
     menu = DAEMON.build_menu(cfg["menu"])
     assert all(DAEMON._TG_COMMAND_NAME.match(n) for n, _ in menu)
 
@@ -451,6 +486,44 @@ def test_installer_refuses_a_config_without_a_namespace(tmp_path):
         "gateway-claude.yaml": _cfg("TELEGRAM_BOT_TOKEN_CLAUDE"),
     }, ["TELEGRAM_BOT_TOKEN_CLAUDE=111:claude"])
     assert r.returncode == 1 and "state_namespace" in r.stderr
+
+
+def _backend_cfg(ref, ns, doctor_argv=None):
+    c = {"state_namespace": ns, "bots": [{"token_ref": ref}],
+         "backends": [{"name": ns, "kind": "command"}]}
+    if doctor_argv is not None:
+        c["backends"][0]["commands"] = {"doctor": {"argv": doctor_argv, "timeout_s": 10}}
+    return c
+
+
+def test_installer_check_fails_a_backend_whose_cli_cannot_run(tmp_path):
+    """Regression 2026-12-07: a broken backend CLI (mise shim, no activated
+    version) passes every token check — the bot validates yet can never
+    answer. doctor must make --check refuse it."""
+    r = _installer_check(tmp_path, "claude", {
+        "gateway-claude.yaml": _backend_cfg("TELEGRAM_BOT_TOKEN_CLAUDE", "claude",
+                                            ["/bin/false"]),
+    }, ["TELEGRAM_BOT_TOKEN_CLAUDE=111:claude"])
+    assert r.returncode == 1
+    assert "doctor FAILED" in r.stdout + r.stderr
+    assert "refusing to validate/load" in r.stdout + r.stderr
+
+
+def test_installer_check_passes_a_backend_whose_doctor_is_ok(tmp_path):
+    r = _installer_check(tmp_path, "claude", {
+        "gateway-claude.yaml": _backend_cfg("TELEGRAM_BOT_TOKEN_CLAUDE", "claude",
+                                            ["/bin/true"]),
+    }, ["TELEGRAM_BOT_TOKEN_CLAUDE=111:claude"])
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "doctor ok" in r.stdout + r.stderr
+
+
+def test_installer_check_warns_but_passes_when_a_backend_has_no_doctor(tmp_path):
+    r = _installer_check(tmp_path, "claude", {
+        "gateway-claude.yaml": _backend_cfg("TELEGRAM_BOT_TOKEN_CLAUDE", "claude"),
+    }, ["TELEGRAM_BOT_TOKEN_CLAUDE=111:claude"])
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "no `commands.doctor`" in r.stdout + r.stderr
 
 
 @pytest.fixture

@@ -1326,11 +1326,9 @@ def _secondary_lock_path() -> Path | None:
 def _bypass_debt_count() -> int:
     """Read the consecutive --no-verify counter from bypass-debt.json.
 
-    Bound the escape hatch (2026-08-05): 3 consecutive --no-verify commits
-    are tolerated (logged + alerted by post-commit/watchdog); at >= 4 the
-    hatch is EXHAUSTED and further --no-verify git commands are refused
-    (even with a lock) until a fully verified commit resets the counter.
-    Written by post-commit-audit; reset to 0 on every verified commit.
+    Audit/alerting only since cycle 11598: no --no-verify is tolerated at any count (the
+    terminal gate refuses every typed hook skip via _git_hook_bypass_reason). Written by
+    post-commit-audit when a commit skipped pre-commit; reset to 0 on every verified commit.
     """
     try:
         debt_file = Path.home() / ".steadfaste-fleet" / "state" / "bypass-debt.json"
@@ -1340,6 +1338,86 @@ def _bypass_debt_count() -> int:
     except Exception:
         pass
     return 0
+
+
+# ── Typed git hook-skip guard (cycle 11598) ──────────────────────────────────────────────────
+# One detector, shared with the Claude Code PreToolUse hook: ops/scripts/lib/git-hook-bypass.py.
+# Loaded ONLY from the deployed copy (fleet-update.sh registers it, so the doctor's checksum
+# check covers it) — never from the session cwd, a worktree or ~/steadfaste-fleet, which an agent
+# can edit. Tests set _GIT_BYPASS_MOD directly. FAIL CLOSED: if the module cannot be loaded, or
+# find_bypass raises, a coarse pattern refuses anything that looks like a skip.
+_GIT_BYPASS_DEPLOYED = Path.home() / ".steadfaste-fleet" / "scripts" / "lib" / "git-hook-bypass.py"
+_GIT_BYPASS_MOD: Any = None
+_GIT_BYPASS_LOAD_ERROR = ""
+_GIT_BYPASS_FALLBACK = re.compile(
+    r"GIT_CONFIG|GIT_DIR|GIT_COMMON_DIR"
+    r"|\b(?:export|declare\s+-x|typeset\s+-x|unset)\s+(?:HOME|XDG_CONFIG_HOME)\b"
+    r"|(?:^|[^A-Za-z0-9_])git(?:[^A-Za-z0-9_]|$)[\s\S]*?(?:--no-v|hookspath|--git-dir|include\.|"
+    r"includeif|alias\.|commit-tree|send-pack|fast-import|mktag|update-ref|hash-object|"
+    r"stash\s+(?:create|store)|\breplace\b)"
+    r"|(?:\bHOME=|XDG_CONFIG_HOME=|\benv\s+-[iu]|\bsudo\b)[\s\S]*?(?:^|[^A-Za-z0-9_])git(?:[^A-Za-z0-9_]|$)"
+    r"|(?:^|[^A-Za-z0-9_])git(?:[^A-Za-z0-9_]|$)[^;&|\n]*\bcommit\b[^;&|\n]*\s-[a-zA-Z]*n",
+    re.IGNORECASE,
+)
+
+
+def _load_git_bypass_module() -> Any:
+    global _GIT_BYPASS_MOD, _GIT_BYPASS_LOAD_ERROR
+    if _GIT_BYPASS_MOD is not None:
+        return _GIT_BYPASS_MOD
+    import importlib.util
+    try:
+        spec = importlib.util.spec_from_file_location("git_hook_bypass", _GIT_BYPASS_DEPLOYED)
+        if spec is None or spec.loader is None:
+            raise ImportError(f"no loader for {_GIT_BYPASS_DEPLOYED}")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _GIT_BYPASS_MOD = mod
+        return mod
+    except Exception as exc:  # noqa: BLE001 — a missing detector must never open the gate
+        _GIT_BYPASS_LOAD_ERROR = f"{type(exc).__name__}: {exc}"
+        log.warning("git-hook-bypass detector not loaded (%s) — coarse fallback in force",
+                    _GIT_BYPASS_LOAD_ERROR)
+        return None
+
+
+def _terminal_cwd(args: dict) -> str:
+    """The call's working directory if the args name one, else this process's cwd. The terminal
+    tool's persistent shell cwd is not in args; see residual r3 in git-hook-bypass.py."""
+    for key in _CWD_ARG_KEYS:
+        val = args.get(key)
+        if val:
+            return str(val)
+    return os.getcwd()
+
+
+def _git_hook_bypass_reason(command: str, cwd: str) -> Optional[str]:
+    """Why `command` would skip git hooks, or None. Fails closed (coarse pattern)."""
+    if not command:
+        return None
+    mod = _load_git_bypass_module()
+    if mod is not None:
+        try:
+            return mod.find_bypass(command, cwd=cwd)
+        except Exception as exc:  # noqa: BLE001
+            err = f"detector raised {type(exc).__name__}: {exc}"
+    else:
+        err = f"detector unavailable ({_GIT_BYPASS_LOAD_ERROR})"
+    if _GIT_BYPASS_FALLBACK.search(command):
+        return f"command resembles a git hook skip and the precise check failed — {err}"
+    return None
+
+
+def _git_hook_bypass_message(command: str, reason: str) -> str:
+    return (
+        "🚫 GIT HOOK SKIP REFUSED — " + reason + "\n\n"
+        "  Command: " + command[:200] + "\n\n"
+        "No hook skip is tolerated: not --no-verify (any spelling or abbreviation), not\n"
+        "`commit -n`, not hooksPath/include/alias/GIT_CONFIG_*/GIT_DIR/HOME overrides, not\n"
+        "hook-free plumbing. Run the normal command so the hooks run, and fix what they report.\n"
+        "This enforcement comes from ~/.hermes/plugins/governance-enforcer/ and\n"
+        "~/.steadfaste-fleet/scripts/lib/git-hook-bypass.py."
+    )
 
 
 def _lock_names_a_repo(state: dict) -> bool:
@@ -3406,84 +3484,19 @@ def register(ctx):
                         ),
                     }
 
-            # ── Bypass-debt mandate (2026-08-05) + hook-override gate (2026-08-08) ──
-            # Bound the --no-verify escape hatch: 3 consecutive bypasses are
-            # tolerated (logged + alerted); the 4th+ is MANDATED — refuse
-            # further --no-verify git commands (even with a lock) until a
-            # fully verified commit (pre-commit ran, sentinel written) resets
-            # the counter. --no-verify skips every hook, so the primary
-            # enforcement layer must refuse it at the tool gate.
-            #
-            # Per-invocation hook overrides (-c core.hooksPath=..., env
-            # GIT_CONFIG_GLOBAL/SYSTEM=...) are a SECOND bypass class that the
-            # old --no-verify-only regex never saw: they skip EVERY hook
-            # INCLUDING post-commit-audit, so the debt counter can never
-            # increment and the escape-hatch budget is unbounded. These are
-            # blocked outright (2026-08-08) — they are not the sanctioned
-            # escape hatch. The sanctioned path is a normal verified commit,
-            # or at most a bounded --no-verify.
+            # ── Typed git hook-skip gate ──
+            # History: 2026-08-05 bounded --no-verify to 3 consecutive uses; 2026-08-08 refused
+            # per-invocation hook overrides (-c core.hooksPath=..., GIT_CONFIG_GLOBAL/SYSTEM=...)
+            # outright, since they skip post-commit-audit too. Since cycle 11598 (operator directive,
+            # loop-governance event #452/#455) there is NO tolerated --no-verify at all:
+            # every typed hook skip is refused by the shared detector
+            # ops/scripts/lib/git-hook-bypass.py (contract + residuals in its docstring).
             if tool_name == "terminal":
-                _cmd = str(args.get("command", ""))
-                _no_verify = re.search(
-                    r"\bgit\b[^|;&\n]*--no-verify",
-                    _cmd,
-                )
-                _hook_override = re.search(
-                    r"\bgit\b[^|;&\n]*(?:-c\s+(?:core\.)?hooksPath|"
-                    r"(?:core\.)?hooksPath\s*=|"
-                    r"GIT_CONFIG_(?:GLOBAL|SYSTEM)\s*=|"
-                    r"GIT_DIR\s*=)",
-                    _cmd,
-                )
-                # Env-prefixed form: GIT_CONFIG_GLOBAL=/dev/null git commit
-                # has the override BEFORE git, which the git-first regex
-                # misses. Match env vars anywhere in the command segment.
-                if not _hook_override:
-                    _hook_override = re.search(
-                        r"(?:GIT_CONFIG_(?:GLOBAL|SYSTEM)\s*=|GIT_DIR\s*=)[^|;&\n]*\bgit\b",
-                        _cmd,
-                    )
-                if _no_verify:
-                    _debt = _bypass_debt_count()
-                    if _debt >= 4:
-                        return {
-                            "action": "block",
-                            "message": (
-                                "🚫 ESCAPE HATCH EXHAUSTED — "
-                                + str(_debt)
-                                + " consecutive --no-verify commits.\n\n"
-                                "Tool 'terminal' command uses --no-verify, which skips every "
-                                "governance hook. The 4th bypass is MANDATED: the escape hatch "
-                                "is closed until a fully verified commit lands.\n\n"
-                                "Do this instead:\n"
-                                "  1. Commit WITHOUT --no-verify so the pre-commit hook runs "
-                                "(scoring + adversarial + append-only guards)\n"
-                                "  2. A verified commit resets the counter to 0\n"
-                                "  3. Only then may up to 3 bypasses be used again\n\n"
-                                "This enforcement comes from ~/.hermes/plugins/governance-enforcer/."
-                            ),
-                        }
-                if _hook_override:
-                    return {
-                        "action": "block",
-                        "message": (
-                            "🚫 GIT HOOK BYPASS DETECTED — the command overrides git's "
-                            "hook execution path per-invocation.\n\n"
-                            "  Command: " + _cmd[:160] + "\n\n"
-                            "`-c core.hooksPath=...`, `core.hooksPath=...` and "
-                            "`GIT_CONFIG_GLOBAL/SYSTEM=...` skip EVERY governance hook "
-                            "including post-commit-audit, so the --no-verify debt counter "
-                            "can never track them. This is NOT the sanctioned escape hatch "
-                            "and is blocked outright.\n\n"
-                            "Do this instead:\n"
-                            "  1. Commit with a normal verified command so the pre-commit "
-                            "hook runs (scoring + adversarial + audit)\n"
-                            "  2. If a repo legitimately needs custom hooks, set "
-                            "core.hooksPath as REPO CONFIG (the doctor validates it) — "
-                            "never per-invocation\n\n"
-                            "This enforcement comes from ~/.hermes/plugins/governance-enforcer/."
-                        ),
-                    }
+                _bypass_reason = _git_hook_bypass_reason(
+                    str(args.get("command", "") or ""), _terminal_cwd(args))
+                if _bypass_reason:
+                    return {"action": "block", "message": _git_hook_bypass_message(
+                        str(args.get("command", "") or ""), _bypass_reason)}
 
             # WHICH REPO IS THIS CALL BOUND TO? Path arguments first, then the repo this SESSION
             # already resolved. A call like `git commit -m ...` carries no path at all, so

@@ -398,7 +398,10 @@ When a `kind: command` gateway (pi/Codex/etc.) goes silent, the probe sequence i
 config → env → backend-direct → backend-through-gateway-code → inbound peek. Each
 step either finds the break or rules it out; stop at the first red.
 
-1. **Config** — the live `~/.steadfaste-fleet/gateway.yaml` (OUTSIDE the repo): backend
+1. **Config** — the live `~/.steadfaste-fleet/gateway*.yaml` (OUTSIDE the repo;
+   per-agent naming since 2026-12-07: pi = `gateway-pi.yaml`, claude =
+   `gateway-claude.yaml`; `gateway.yaml` is only the legacy primary / installer
+   template): backend
    argv (ABSOLUTE paths), `stream`, `model`, `reply_mode`. Compare against the repo
    examples; verify the model pi can resolve.
 2. **Daemon env** — the unit's `EnvironmentFile` is `~/steadfaste-fleet/.env`; confirm the
@@ -454,6 +457,22 @@ Probe pitfalls (each reads as a REAL defect and is a false lead):
   `TELEGRAM_ALLOWED_USERS`.** `_sender_allowed` = env allowlist ∪ pairing store; pairing
   only gates UNKNOWN senders. An empty `paired_chats.json` next to a configured
   allowlist is not the bug — the owner passes on the env half.
+- **A mise-managed CLI that "validates" yet can never answer.** A `kind: command`
+  backend whose executable is a mise shim with no ACTIVATED version
+  (`~/.local/share/mise/shims/<tool>`) exists and is executable, so every token
+  check passes and the unit runs — but every turn dies at spawn with
+  `mise ERROR No version is set for shim: <tool>` (measured 2026-12-07 on moses:
+  claude AND pi). The turn never writes a transcript, so the journal is silent and
+  the symptom is "bot answers nothing". Cure on the HOST: `mise use -g
+  <tool>@latest`. Cure in the CONFIG: point `CLAUDE_BIN`/`PI_BIN` at the
+  `~/.local/share/mise/shims/<tool>` path, NEVER a `command-wrappers/` path — `mise
+  use` regenerates shims and DELETES command-wrappers, so that path goes stale on
+  the next version pin. Since 2026-12-07 every `kind: command` backend should also
+  define `commands.doctor` (an adapter self-check, e.g. `claude_control.py
+  doctor` runs `claude --version`): `install-gateway-agent.sh --check` runs it and
+  REFUSES a backend whose CLI cannot run, so this class of break is caught at
+  install time instead of at the first message. A backend without doctor still
+  warns rather than failing (older configs keep running).
 
 Silent death forensics — a unit that auto-restarted without a `Stopping` line:
 

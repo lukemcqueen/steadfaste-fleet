@@ -9,6 +9,9 @@ import shutil
 import textwrap
 from pathlib import Path
 
+import pytest
+
+REPO_DIR = Path(__file__).resolve().parents[1]
 SEED_PROJECT = (
     Path(__file__).resolve().parents[1] / "ops" / "scripts" / "install" / "seed-project.sh"
 )
@@ -416,3 +419,135 @@ class TestSeedProject:
         assert "No backups" in combined or rc != 0, (
             "should report no backups or exit with error"
         )
+
+
+# ── AGENTS.md governance gate (real hook block) ──────────────────
+
+PRE_COMMIT_SCORE = (
+    Path(__file__).resolve().parents[1] / "ops" / "scripts" / "pre-commit-score"
+)
+
+
+def _run_agents_gate(project: Path, tmp_path: Path):
+    """Run the live AGENTS.md section-check block from pre-commit-score in *project*."""
+    start = "# ── Governance: AGENTS.md section check"
+    end = "# ── Markdown fence balance check"
+    block, capture = [], False
+    for line in PRE_COMMIT_SCORE.read_text().splitlines():
+        if line.startswith(end):
+            break
+        if line.startswith(start):
+            capture = True
+        if capture:
+            block.append(line)
+    text = "\n".join(block) + "\n"
+    assert text.strip(), "AGENTS.md gate block not found in pre-commit-score (marker renamed?)"
+    assert "too few numbered rules" in text
+    script = tmp_path / "agents_gate.sh"
+    script.write_text(text)
+    return _run("bash", str(script), cwd=project)
+
+
+class TestSeededAgentsMdPassesGate:
+    """A seeded AGENTS.md must satisfy the pre-commit AGENTS.md rule-count gate."""
+
+    def test_fresh_seed_passes_gate(self, tmp_path):
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        _init_repo(repo)
+        rc, out, err = _seed(repo, "--components=AGENTS.md")
+        assert rc == 0, out + err
+        assert (repo / "AGENTS.md").is_file()
+        rc, out, err = _run_agents_gate(repo, tmp_path)
+        assert rc == 0, out + err
+
+    def test_reseed_with_custom_section_passes_gate(self, tmp_path):
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        _init_repo(repo)
+        (repo / "AGENTS.md").write_text(
+            "# Agent Guidelines\n\n## My Project Notes\n\nCustom-marker-text-42 stays.\n"
+        )
+        rc, out, err = _seed(repo, "--components=AGENTS.md")
+        assert rc == 0, out + err
+        content = (repo / "AGENTS.md").read_text()
+        assert "## My Project Notes" in content
+        assert "Custom-marker-text-42 stays." in content
+        rc, out, err = _run_agents_gate(repo, tmp_path)
+        assert rc == 0, out + err
+
+    def test_reseed_keeps_customised_fleet_section(self, tmp_path):
+        """ADV-11598-59: a repo's own `## Core Rules` (13-rule era) differs from the template's;
+        re-seed keeps the template section AND the repo's body under a renamed heading."""
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        _init_repo(repo)
+        (repo / "AGENTS.md").write_text(
+            "# Agent Guidelines\n\n## Core Rules\n\n1. **Repo-specific rule-77** — keep me.\n")
+        rc, out, err = _seed(repo, "--components=AGENTS.md")
+        assert rc == 0, out + err
+        content = (repo / "AGENTS.md").read_text()
+        assert content.count("## Core Rules\n") == 1
+        assert "## Core Rules (project — kept on re-seed)" in content
+        assert "Repo-specific rule-77" in content
+        assert "**Score every change**" in content
+        # a second re-seed is stable: no further copies
+        rc, out, err = _seed(repo, "--components=AGENTS.md")
+        content2 = (repo / "AGENTS.md").read_text()
+        assert content2.count("Repo-specific rule-77") == 1
+        assert content2.count("(project — kept on re-seed)") == 1
+
+    def test_reseed_replaces_old_template_text_unedited(self, tmp_path):
+        """ADV-11598-75: a repo seeded from an OLDER template (Excellence text of 24b736b3e,
+        unedited) gets the current fleet text on re-seed, not a stale "(project ...)" copy."""
+        old = subprocess.run(["git", "-C", str(REPO_DIR), "show",
+                              "24b736b3e:docs/templates/AGENTS.seed.md"],
+                             capture_output=True, text=True)
+        if old.returncode != 0:
+            pytest.skip("template history not available in this checkout")
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        _init_repo(repo)
+        (repo / "AGENTS.md").write_text(old.stdout)
+        rc, out, err = _seed(repo, "--components=AGENTS.md")
+        assert rc == 0, out + err
+        content = (repo / "AGENTS.md").read_text()
+        assert "(project — kept on re-seed)" not in content
+        assert content.count("## Excellence") == 1
+
+    def test_reseed_keeps_filled_project_sections(self, tmp_path):
+        """Project-owned sections (template placeholders) keep the repo's filled-in body
+        instead of being reset to the placeholder."""
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        _init_repo(repo)
+        rc, out, err = _seed(repo, "--components=AGENTS.md")
+        agents = repo / "AGENTS.md"
+        text = agents.read_text()
+        text = text.replace("## Conventions\n", "## Conventions\n\n**Code style:** black-line-99\n", 1)
+        agents.write_text(text)
+        rc, out, err = _seed(repo, "--components=AGENTS.md")
+        assert rc == 0, out + err
+        content = agents.read_text()
+        assert "black-line-99" in content
+        assert content.count("## Conventions") == 1
+        rc, out, err = _run_agents_gate(repo, tmp_path)
+        assert rc == 0, out + err
+
+    def test_reseed_does_not_duplicate_template_sections(self, tmp_path):
+        """A repo already seeded from the current template re-seeds to ONE copy of each
+        template section — sections the template added after merge-agents-md.py's static
+        TEMPLATE_H2 list (Core Rules, Scope, ...) must not be re-appended as "custom"."""
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        _init_repo(repo)
+        rc, out, err = _seed(repo, "--components=AGENTS.md")
+        assert rc == 0, out + err
+        agents = repo / "AGENTS.md"
+        agents.write_text(agents.read_text() + "\n## My Project Notes\n\nkeep-me-7\n")
+        rc, out, err = _seed(repo, "--components=AGENTS.md")
+        assert rc == 0, out + err
+        content = agents.read_text()
+        for heading in ("## Core Rules", "## Scope", "## Excellence", "## Robust Over Hacky"):
+            assert content.count(heading) == 1, f"{heading} appears {content.count(heading)}x"
+        assert content.count("keep-me-7") == 1
