@@ -208,7 +208,10 @@ fi
 # #10587). The gateway config is host-local (~/.steadfaste-fleet/gateway.yaml)
 # and NOT covered by any earlier layer, so a host can pass every server/skill
 # check and still serve a bot that cannot write. This layer fails such a host.
-GATEWAY_YAML="$DEPLOY/gateway.yaml"
+GATEWAY_YAML="$DEPLOY/gateway-pi.yaml"
+if [[ ! -f "$GATEWAY_YAML" ]] && [[ -f "$DEPLOY/gateway.yaml" ]]; then
+  GATEWAY_YAML="$DEPLOY/gateway.yaml"   # hosts not yet renamed (legacy primary)
+fi
 if [[ ! -f "$GATEWAY_YAML" ]]; then
   _line 1 NA "no fleet-gateway config ($GATEWAY_YAML) — nothing to pin (gateway-served pi absent)"
 else

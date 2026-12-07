@@ -398,7 +398,10 @@ When a `kind: command` gateway (pi/Codex/etc.) goes silent, the probe sequence i
 config → env → backend-direct → backend-through-gateway-code → inbound peek. Each
 step either finds the break or rules it out; stop at the first red.
 
-1. **Config** — the live `~/.steadfaste-fleet/gateway.yaml` (OUTSIDE the repo): backend
+1. **Config** — the live `~/.steadfaste-fleet/gateway*.yaml` (OUTSIDE the repo;
+   per-agent naming since 2026-12-07: pi = `gateway-pi.yaml`, claude =
+   `gateway-claude.yaml`; `gateway.yaml` is only the legacy primary / installer
+   template): backend
    argv (ABSOLUTE paths), `stream`, `model`, `reply_mode`. Compare against the repo
    examples; verify the model pi can resolve.
 2. **Daemon env** — the unit's `EnvironmentFile` is `~/steadfaste-fleet/.env`; confirm the
