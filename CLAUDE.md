@@ -71,8 +71,10 @@ mechanisms that govern Hermes agents. Bypassing them is a security incident.
     hold the proposal and say so.
     Sanctioned reviewer: the current canonical fleet reviewer; never pin a model here. Resolution order, consumers, tests, fallback, and the light-tier exception: [`docs/design/reviewer-model-resolution.md`](docs/design/reviewer-model-resolution.md).
     Run the sanctioned, recorded reviewer — never a chat call:
-    `adversarial-review.py --cycle-id <N> --material-file <plan.md> --review`
-    (omit `--reviewer-id` to use the current canonical).
+    `adversarial-review.py --cycle-id <N> --reviewer-id <label> --material-file <plan.md> --review`
+    (`--reviewer-id` is a required session label such as `plan-review-c<N>`, not a model —
+    the script resolves the canonical reviewer model itself; read the verdict from
+    loop-governance.db `adversarial_reviews`).
 
 12. **Do the robust thing — no hack scripts, use the repo, make it better.**
     Same bar as AGENTS.md "Robust Over Hacky": prefer the durable fix; use

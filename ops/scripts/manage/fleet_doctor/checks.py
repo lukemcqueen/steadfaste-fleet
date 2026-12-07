@@ -7,6 +7,7 @@ Each check_* function accepts a Results object and appends results.
 import ast
 import hashlib
 import json
+import shutil
 import logging
 import os
 import platform
@@ -1039,6 +1040,52 @@ def check_dev_repo_agents(res: "Results") -> None:
     res.add("AGENTS.md age check", "WARN",
         f"could not verify staleness for {len(unverified)} repo(s): " + ", ".join(unverified[:6]),
         "Fix the git/stat error (e.g. repo lock, bad object) so the age check covers these repos")
+
+
+def check_claude_no_verify_hook(res: "Results") -> None:
+  """Claude Code sessions have no Hermes enforcer: the PreToolUse/Bash no-verify hook is what
+  refuses typed git hook skips there (cycle 11598). Settings edits made with non-Bash tools can
+  remove it (residual r5 in ops/scripts/lib/git-hook-bypass.py) — so report its absence.
+  Silent when Claude Code is not set up on this host."""
+  settings = HOME / ".claude" / "settings.json"
+  # shutil.which, not `command -v`: `command` is a shell builtin and run_bg may exec argv
+  # without a shell (ADV-11598-63)
+  claude_present = settings.exists() or bool(shutil.which("claude"))
+  if not claude_present:
+    return
+  hook = HOME / ".steadfaste-fleet" / "harnesses" / "claude-code" / "no-verify-hook.py"
+  detector = HOME / ".steadfaste-fleet" / "scripts" / "lib" / "git-hook-bypass.py"
+  fix = "Run: bash ~/steadfaste-fleet/ops/scripts/install/install-claude-governance.sh"
+  if not hook.exists() or not detector.exists():
+    res.add("Claude no-verify hook", "FAIL",
+            "hook or detector not deployed (" + ", ".join(
+              str(p) for p in (hook, detector) if not p.exists()) + ")",
+            "Run: bash ~/steadfaste-fleet/ops/scripts/fleet-update.sh, then " + fix[5:])
+    return
+  try:
+    data = json.loads(settings.read_text()) if settings.exists() else {}
+  except (OSError, ValueError) as exc:
+    res.add("Claude no-verify hook", "FAIL", f"cannot read {settings}: {exc}", fix)
+    return
+  if data.get("disableAllHooks"):
+    res.add("Claude no-verify hook", "FAIL", "disableAllHooks is set in ~/.claude/settings.json",
+            "Remove disableAllHooks from ~/.claude/settings.json")
+    return
+  commands = [
+    str(h.get("command", ""))
+    for e in (data.get("hooks") or {}).get("PreToolUse", [])
+    if e.get("matcher") in ("Bash", "*", "")
+    for h in e.get("hooks", []) if "no-verify-hook.py" in str(h.get("command", ""))]
+  registered = bool(commands)
+  if registered and not any(c.rstrip().endswith("|| exit 2") for c in commands):
+    # Without the shim a hook crash (exit 1/127) is a NON-blocking error (ADV-11598-62/70)
+    res.add("Claude no-verify hook", "FAIL",
+            "registered without the `|| exit 2` shim — a hook crash would let commands run", fix)
+  elif registered:
+    res.add("Claude no-verify hook", "PASS", "PreToolUse/Bash hook registered")
+  else:
+    res.add("Claude no-verify hook", "FAIL",
+            "not registered in ~/.claude/settings.json — Claude Code can skip git hooks", fix)
 
 
 def check_dev_repo_claude(res: "Results") -> None:
@@ -3049,7 +3096,9 @@ CANONICAL_USER_UNITS = {
   "orchestrator": {
     "fleet-bus.service",              # esther, moses
     "fleet-dashboard.service",        # esther, moses
-    "fleet-gateway.service",          # esther, moses (+ host-specific -<host>0001 at runtime)
+    "fleet-gateway.service",          # esther (legacy primary); macOS launchd hosts
+    "fleet-gateway-claude.service",   # moses — claude bot (per-agent, 2026-12-04)
+    "fleet-gateway-pi.service",       # moses — pi bot (per-agent, 2026-12-07)
     "hermes-gateway.service",         # all surveyed hosts
     "health-vector.service",          # all surveyed hosts
     "ollama.service",                 # esther, joseph, kustos
@@ -6842,25 +6891,41 @@ def check_fleet_gateway(res: "Results") -> None:
                 f"daemon does not import hermetically: {p.stderr.strip()[-200:]}",
                 "run fleet-update.sh")
         return
-    cfg = HOME / ".steadfaste-fleet" / "gateway.yaml"
-    if cfg.is_file():
+    cfg_paths = [HOME / ".steadfaste-fleet" / "gateway.yaml"]
+    if not cfg_paths[0].is_file():
+        # Per-agent naming (2026-12-07): every coding-agent bot has its own
+        # config (gateway-pi.yaml, gateway-claude.yaml) + unit. Resolve the
+        # installed spellings rather than naming one — a check that asserts
+        # only the retired spelling FAILs against nothing.
+        cfg_paths = sorted(p for p in (HOME / ".steadfaste-fleet").glob("gateway*.yaml")
+                           if ".example" not in p.name)
+    if not cfg_paths or not cfg_paths[0].is_file():
+        res.add("fleet-gateway", "WARN",
+                "no gateway config found (gateway.yaml or gateway-<agent>.yaml)")
+        return
+    for cfg in cfg_paths:
         try:
             if not json.loads(cfg.read_text()).get("bots"):
-                res.add("fleet-gateway", "WARN", "gateway.yaml has no bots")
+                res.add("fleet-gateway", "WARN", f"{cfg.name} has no bots")
                 return
         except Exception as exc:
-            res.add("fleet-gateway", "FAIL", f"gateway.yaml invalid: {exc}")
+            res.add("fleet-gateway", "FAIL", f"{cfg.name} invalid: {exc}")
             return
-    unit = HOME / ".config" / "systemd" / "user" / "fleet-gateway.service"
-    if unit.is_file():
+    unit_dir = HOME / ".config" / "systemd" / "user"
+    units = sorted(unit_dir.glob("fleet-gateway*.service"))
+    if not units:
+        units = [unit_dir / "fleet-gateway.service"]  # legacy primary, esther
+    for unit in units:
+        if not unit.is_file():
+            continue
         directives = [ln for ln in unit.read_text().splitlines()
                       if ln.strip() and not ln.lstrip().startswith("#")]
         if any("hermes-gateway" in ln for ln in directives):
             res.add("fleet-gateway", "FAIL",
-                    "unit depends on hermes-gateway.service (breaks independence)")
+                    f"{unit.name} depends on hermes-gateway.service (breaks independence)")
             return
     res.add("fleet-gateway", "PASS",
-            "daemon imports hermetically; config + unit independent of hermes-gateway")
+            "daemon imports hermetically; config(s) + units independent of hermes-gateway")
 
 
 def check_fleet_env(res: "Results") -> None:

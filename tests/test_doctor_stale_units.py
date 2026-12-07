@@ -102,6 +102,8 @@ def test_orchestrator_canonical_units_not_stale(monkeypatch):
         "fleet-dashboard.service",
         "fleet-gateway.service",
         "fleet-gateway-esther0001.service",
+        "fleet-gateway-claude.service",
+        "fleet-gateway-pi.service",
         "hermes-gateway.service",
         "health-vector.service",
         "ollama.service",

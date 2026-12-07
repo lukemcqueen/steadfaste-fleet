@@ -45,6 +45,16 @@ Spec fields (`AgentSpec`, `ops/scripts/fleet_gateway/agents.py`):
 | `model` | informational, and available to `prompt_template` |
 | `subject` | kind=hermes: the UPPER_CASE bus subject for inbound human messages |
 
+`commands` (kind=command) declares operations that are not messages — the gateway
+runs the argv and relays the verdict. Every command backend should define a
+`commands.doctor` self-check that proves the backend CLI can actually run (e.g.
+`claude_control.py doctor` runs `claude --version`). `install-gateway-agent.sh
+--check` runs every backend's doctor and REFUSES a backend whose CLI cannot run —
+a broken CLI (a mise shim with no activated version, a deleted brew install)
+passes every token check yet can never answer a message (measured 2026-12-07),
+so runnability is validated before the bot is loaded, not discovered at the
+first message.
+
 ## Worked example: a Telegram bot answered by pi (verified live)
 
 ```json

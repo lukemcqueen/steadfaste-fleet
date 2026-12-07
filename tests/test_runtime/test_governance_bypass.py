@@ -1255,35 +1255,40 @@ class TestPerSessionSkillIsolation:
 
 
 class TestGitHookBypassGate:
-    """Hook-override detection regexes — bypass classes beyond --no-verify."""
+    """Hook-override / --no-verify refusal through the REAL enforcer path (cycle 11598).
 
-    def _flags(self, cmd):
-        nv = bool(re.search(r"\bgit\b[^|;&\n]*--no-verify", cmd))
-        ho = bool(re.search(
-            r"\bgit\b[^|;&\n]*(?:-c\s+(?:core\.)?hooksPath|"
-            r"(?:core\.)?hooksPath\s*=|"
-            r"GIT_CONFIG_(?:GLOBAL|SYSTEM)\s*=|"
-            r"GIT_DIR\s*=)", cmd))
-        if not ho:
-            ho = bool(re.search(
-                r"(?:GIT_CONFIG_(?:GLOBAL|SYSTEM)\s*=|GIT_DIR\s*=)[^|;&\n]*\bgit\b", cmd))
-        return nv, ho
+    Previously this class re-declared the enforcer's regexes and tested the copy, so the test
+    could pass while the enforcer drifted. It now calls enforcer._git_hook_bypass_reason with
+    the repo's detector injected (the deployed-copy loader is covered in
+    tests/test_no_verify_consumers.py). No --no-verify is tolerated any more — the old
+    "3 tolerated, 4th+ mandated" debt branch is gone; the full vector table lives in
+    tests/test_git_hook_bypass.py.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _inject_detector(self, monkeypatch):
+        spec = importlib.util.spec_from_file_location(
+            "git_hook_bypass", REPO_ROOT / "ops" / "scripts" / "lib" / "git-hook-bypass.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        monkeypatch.setattr(enforcer, "_GIT_BYPASS_MOD", mod)
 
     @pytest.mark.parametrize("cmd", [
         "git -c core.hooksPath=/dev/null commit -m x",
         "git -c core.hooksPath=/dev/null push",
         "git -c core.hooksPath= commit -m x",
-        "git -c hooksPath=/tmp/h commit -m x",
         "git -c core.hooksPath /tmp/nohooks commit -m x",
         "GIT_CONFIG_GLOBAL=/dev/null git commit -m x",
         "GIT_CONFIG_SYSTEM=/dev/null git push",
         "GIT_DIR=/tmp/elsewhere git commit -m x",
         "cd /tmp && git -c core.hooksPath=/dev/null commit",
         "git -c core.hooksPath=/dev/null merge --no-ff feature",
+        "git commit --no-verify -m x",
+        "git push --no-verify",
+        "git push --no-verif",
     ])
-    def test_hook_override_detected(self, cmd):
-        nv, ho = self._flags(cmd)
-        assert ho is True, f"should detect hook override: {cmd}"
+    def test_hook_skip_refused(self, cmd):
+        assert enforcer._git_hook_bypass_reason(cmd, "/tmp") is not None, cmd
 
     @pytest.mark.parametrize("cmd", [
         "git commit -m x",
@@ -1294,13 +1299,13 @@ class TestGitHookBypassGate:
         "git push origin main",
         "ls -la",
     ])
-    def test_benign_commands_not_detected(self, cmd):
-        nv, ho = self._flags(cmd)
-        assert ho is False, f"false positive: {cmd}"
+    def test_benign_commands_not_refused(self, cmd):
+        assert enforcer._git_hook_bypass_reason(cmd, "/tmp") is None, cmd
 
-    def test_no_verify_still_detected(self):
-        nv, _ = self._flags("git commit --no-verify -m x")
-        assert nv is True
+    def test_no_debt_tolerance(self, monkeypatch):
+        """With bypass debt at 0 the first --no-verify push is refused (was: tolerated)."""
+        monkeypatch.setattr(enforcer, "_bypass_debt_count", lambda: 0)
+        assert enforcer._git_hook_bypass_reason("git push --no-verify", "/tmp") is not None
 
 
 # ═════════════════════════════════════════════════════════════════════════════
