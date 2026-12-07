@@ -652,6 +652,9 @@ register "ops/scripts/lib/fleet-update-mutex.py"         "${FLEET_DEPLOY_HOME}/s
 # (both `source` it before their pull failure paths) — both are blobs of this same push range and
 # are reviewed in their own windows.
 register "ops/scripts/lib/git-stalled-rebase.sh"           "${FLEET_DEPLOY_HOME}/scripts/lib/git-stalled-rebase.sh"
+# Typed git hook-skip detector (cycle 11598). Loaded ONLY from this deployed path by the
+# governance enforcer and the Claude Code no-verify hook — never from a checkout an agent edits.
+register "ops/scripts/lib/git-hook-bypass.py"              "${FLEET_DEPLOY_HOME}/scripts/lib/git-hook-bypass.py"
 register "ops/scripts/manage/verify-stamp-repo-tuple.py"   "${FLEET_DEPLOY_HOME}/scripts/manage/verify-stamp-repo-tuple.py"
 register "ops/scripts/manage/orch-task-board-digest.py"  "${FLEET_DEPLOY_HOME}/scripts/orch-task-board-digest.py"
 register "ops/scripts/manage/apply-repo-efficiency.py"   "${FLEET_DEPLOY_HOME}/scripts/apply-repo-efficiency.py"
@@ -1039,6 +1042,9 @@ register "ops/install/harnesses/README.md"                 "${FLEET_DEPLOY_HOME}
 # for the reflexion gate, the Claude half of pi/extensions/fleet-context.ts.
 # install-claude-governance.sh merges it into ~/.claude/settings.json.
 register "ops/install/harnesses/claude-code/skill-load-hook.py" "${FLEET_DEPLOY_HOME}/harnesses/claude-code/skill-load-hook.py"
+# Claude Code PreToolUse/Bash hook (cycle 11598): refuses typed git hook skips with the same
+# detector the Hermes enforcer loads; install-claude-governance.sh merges it into settings.json.
+register "ops/install/harnesses/claude-code/no-verify-hook.py" "${FLEET_DEPLOY_HOME}/harnesses/claude-code/no-verify-hook.py"
 register "ops/scripts/manage/mycortex-parity.py"      "${FLEET_DEPLOY_HOME}/scripts/mycortex-parity.py"
 register "ops/scripts/manage/mycortex"                "${FLEET_DEPLOY_HOME}/scripts/mycortex"
 # mycortex-postgres compose (dedicated steadfaste-fleet-owned Postgres, NOT langfuse)

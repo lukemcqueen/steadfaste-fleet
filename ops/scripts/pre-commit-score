@@ -736,26 +736,95 @@ if [[ -f "$_PIPE_MARKER" ]] && find "$_PIPE_MARKER" -mmin -10 2>/dev/null | grep
   fi
 fi
 
-# ── Orchestrator-only paths guard ──────────────────────────
-# Only orchestrator agents (moses, esther) may modify these paths.
-# Non-orchestrators: commit changes from an orchestrator agent instead.
-
-# ── Orchestrator-only paths guard ──────────────────────────
-# blocked_ips.add is a cumulative shared blocklist — APPEND only.
-# Reject commits that shrink it (fewer IPs than HEAD).
-BLOCKED_IPS="deploy/nginx/blocked_ips.add"
-if git diff --cached --name-only -- "$BLOCKED_IPS" 2>/dev/null | grep -q "$BLOCKED_IPS"; then
-  OLD_COUNT=$(git show HEAD:"$BLOCKED_IPS" 2>/dev/null | grep -cP '^\d+\.\d+\.\d+\.\d+' || echo 0)
-  NEW_COUNT=$(grep -cP '^\d+\.\d+\.\d+\.\d+' "$BLOCKED_IPS" 2>/dev/null || echo 0)
-  if [ "$NEW_COUNT" -lt "$OLD_COUNT" ] 2>/dev/null; then
-    echo ""
-    echo "❌  blocked_ips.add shrank from ${OLD_COUNT} to ${NEW_COUNT} IPs."
-    echo "    This is a SHARED cumulative blocklist maintained by ALL agents."
-    echo "    APPEND your IPs — never replace the file."
-    echo "    No bypass flags — fix the issue or use --no-verify (not recommended)."
-    echo ""
-    exit 1
+# ── Append-only guard: blocked_ips.add (shared cumulative blocklist) ──
+# blocked_ips.add is a cumulative blocklist shared by ALL agents and the
+# threat pipelines — APPEND only. The STAGED blob (what will actually be
+# committed, not the working copy) must start, byte for byte, with the HEAD
+# blob. A staged deletion, a shrink, an edited or reordered line, or an
+# extension of HEAD's unterminated last line is refused. Fail closed: any
+# git failure while reading either side refuses the commit.
+# (Previously inert: wrong path — the file lives under ops/install/ — and
+# `grep -cP`, which macOS grep does not have. tests/test_blocked_ips_append_only.py
+# runs THIS block, extracted live.)
+BLOCKED_IPS="ops/install/deploy/nginx/blocked_ips.add"
+_BIP_TMP=""
+_bip_fail() {
+  [[ -n "$_BIP_TMP" ]] && rm -rf "$_BIP_TMP"
+  echo ""
+  echo "❌  ${BLOCKED_IPS}: $1"
+  echo "    This is a SHARED cumulative blocklist maintained by ALL agents."
+  echo "    APPEND your IPs — never replace or edit existing lines."
+  echo "    No bypass flags — fix the file."
+  echo ""
+  exit 1
+}
+_BIP_STATUS=$(git diff --cached --no-renames --name-status -- "$BLOCKED_IPS" 2>/dev/null) \
+  || _bip_fail "could not read the staged state of the blocklist (git diff failed)."
+if [[ -n "$_BIP_STATUS" ]]; then
+  case "$_BIP_STATUS" in
+    D*) _bip_fail "staged DELETION of the blocklist is refused." ;;
+  esac
+  _BIP_TMP=$(mktemp -d "${TMPDIR:-/tmp}/fleet-bip.XXXXXX" 2>/dev/null) \
+    || _bip_fail "could not create a temp dir to compare HEAD and staged content."
+  _BIP_OLD="${_BIP_TMP}/old"
+  _BIP_NEW="${_BIP_TMP}/new"
+  if ! git rev-parse --verify -q "HEAD^{commit}" >/dev/null 2>&1; then
+    # HEAD does not resolve. Only a POSITIVELY identified unborn branch may
+    # be treated as "nothing committed yet": a branch ref pointing at a
+    # missing/corrupt object also fails to resolve, and must NOT pass any
+    # content. Unborn = HEAD is a symref whose target ref exists nowhere
+    # (for-each-ref, loose ref file, packed-refs).
+    _BIP_REF=$(git symbolic-ref -q HEAD 2>/dev/null) \
+      || _bip_fail "HEAD does not resolve and is not a symbolic ref (detached at a missing object?)."
+    [[ -n "$_BIP_REF" ]] || _bip_fail "HEAD does not resolve (empty symbolic ref)."
+    _BIP_FER=$(git for-each-ref --format=x "$_BIP_REF" 2>/dev/null) \
+      || _bip_fail "could not inspect ${_BIP_REF} (git for-each-ref failed)."
+    [[ -z "$_BIP_FER" ]] \
+      || _bip_fail "${_BIP_REF} exists but HEAD does not resolve — repository is corrupt."
+    _BIP_REF_FILE=$(git rev-parse --git-path "$_BIP_REF" 2>/dev/null) \
+      || _bip_fail "could not locate ${_BIP_REF} (git rev-parse --git-path failed)."
+    [[ ! -e "$_BIP_REF_FILE" ]] \
+      || _bip_fail "${_BIP_REF} points at a missing or corrupt object — refusing to treat HEAD as empty."
+    _BIP_PACKED=$(git rev-parse --git-path packed-refs 2>/dev/null) \
+      || _bip_fail "could not locate packed-refs (git rev-parse --git-path failed)."
+    if [[ -f "$_BIP_PACKED" ]] && awk -v r="$_BIP_REF" '$2 == r { f = 1 } END { exit !f }' "$_BIP_PACKED" 2>/dev/null; then
+      _bip_fail "${_BIP_REF} is in packed-refs but HEAD does not resolve — repository is corrupt."
+    fi
+    : > "$_BIP_OLD"   # unborn HEAD: nothing committed yet, so nothing to preserve
+  else
+    _BIP_AT_HEAD=$(git ls-tree --full-tree HEAD -- "$BLOCKED_IPS" 2>/dev/null) \
+      || _bip_fail "could not list the blocklist at HEAD (git ls-tree failed)."
+    if [[ -z "$_BIP_AT_HEAD" ]]; then
+      : > "$_BIP_OLD"   # first add: the file is not at HEAD
+    else
+      git show "HEAD:${BLOCKED_IPS}" > "$_BIP_OLD" 2>/dev/null \
+        || _bip_fail "could not read the blocklist at HEAD (git show failed)."
+    fi
   fi
+  git show ":${BLOCKED_IPS}" > "$_BIP_NEW" 2>/dev/null \
+    || _bip_fail "could not read the STAGED blocklist (git show failed)."
+  _BIP_OLD_SIZE=$(wc -c < "$_BIP_OLD" | tr -d ' ')
+  _BIP_NEW_SIZE=$(wc -c < "$_BIP_NEW" | tr -d ' ')
+  if [[ "$_BIP_OLD_SIZE" -gt 0 ]]; then
+    # HEAD must end with a newline, or an "append" would silently extend
+    # (rewrite) the last existing entry.
+    if [[ "$(tail -c 1 "$_BIP_OLD" | wc -l | tr -d ' ')" != "1" ]]; then
+      _bip_fail "the HEAD copy does not end with a newline — appending would rewrite its last entry."
+    fi
+    if [[ "$_BIP_NEW_SIZE" -lt "$_BIP_OLD_SIZE" ]]; then
+      _bip_fail "the staged copy is SHORTER than HEAD (${_BIP_NEW_SIZE} < ${_BIP_OLD_SIZE} bytes) — entries were removed."
+    fi
+    # Byte-exact prefix check via files (never $(...), which strips trailing
+    # newlines). `head -c N` + `cmp`, not `cmp -n N`: BSD cmp -n reports EOF
+    # when the shorter file is exactly N bytes long.
+    head -c "$_BIP_OLD_SIZE" "$_BIP_NEW" > "${_BIP_TMP}/prefix" 2>/dev/null \
+      || _bip_fail "could not read the staged prefix for comparison."
+    if ! cmp -s "$_BIP_OLD" "${_BIP_TMP}/prefix"; then
+      _bip_fail "existing entries were edited, reordered or replaced — the staged copy does not start with HEAD's content."
+    fi
+  fi
+  rm -rf "$_BIP_TMP"
+  _BIP_TMP=""
 fi
 
 # ── Governance: AGENTS.md section check ───────────────────
@@ -1060,8 +1129,8 @@ fi
 # (doctor Script run evidence) rather than unit-tested, and re-testing
 # every modification would flood the fleet with false positives. New
 # functionality in a test-capable repo is the unambiguous violation.
-# Fail-closed: no bypass flag (same policy as SKIP_SCORE — the pre-commit
-# sentinel catches --no-verify and logs it).
+# Fail-closed: no bypass flag (same policy as SKIP_SCORE). A --no-verify
+# commit is caught by the pre-commit sentinel, logged, and its push refused.
 _TDD_CODE_EXTS_RE="\\.(py|ts|tsx|js|jsx|mjs|cjs|go|rs|rb|java|kt|swift|c|cpp|php)$"
 _TDD_ADDED=$(git diff --cached --name-only --diff-filter=A 2>/dev/null || true)
 _TDD_NEW_CODE=""
@@ -1098,8 +1167,8 @@ if [[ -n "$_TDD_NEW_CODE" ]]; then
       echo "    Write the failing test (RED), watch it fail, then the code (GREEN),"
       echo "    and include the test file in this same commit."
       echo ""
-      echo "    This gate is structural and cannot be bypassed (--no-verify is"
-      echo "    logged by the sentinel and counts against your bypass budget)."
+      echo "    This gate is structural. No bypass is tolerated: a --no-verify"
+      echo "    commit is logged by the sentinel and its push is refused."
       echo ""
       exit 1
     fi

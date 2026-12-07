@@ -80,6 +80,16 @@ with extra steps — it fixes one place and hides the defect from the rest.
 
 ---
 
+## Core Rules
+
+1. **Score every change** — every code/config change runs through loop governance (`begin_change` → work → `end_change` with scores or an `unscored_reason`); never leave a PENDING cycle.
+2. **No bypass flags or hook overrides** — never `git commit --no-verify` / `git commit -n` / `git push --no-verify`, `-c core.hooksPath=…`, or `GIT_CONFIG_*`/`GIT_DIR` overrides: the agent enforcer refuses these typed skips, and pre-push refuses any commit logged as made without pre-commit. `SKIP_SCORE=1` and `force=true` do nothing — the hooks ignore them. Fix what the gate reports instead.
+3. **Evidence before "done"** — claim completion only with real command output, test results, or file:line citations; report failures plainly.
+4. **Touch only what the task needs** — no drive-by refactors; work in the assigned branch/worktree.
+5. **Fix the finding, never the gate** — when a hook or check blocks you, fix the underlying issue; never edit enforcement files to silence them.
+
+---
+
 ## Quick Reference
 
 | What | Where |
@@ -134,11 +144,12 @@ with extra steps — it fixes one place and hides the defect from the rest.
 <!-- Project-specific agent rules. 3-5 max. Each rule should be:
    - Falsifiable (can check compliance)
    - Actionable (tells the agent what to DO, not what to believe)
-   - Necessary (would quality suffer without it?) -->
+   - Necessary (would quality suffer without it?)
 
-1. <!-- e.g., Run `./run lint` before every commit. No exceptions. -->
-2. <!-- e.g., All new features must include tests in `tests/`. -->
-3. <!-- e.g., Never commit directly to main. PR through `develop` branch. -->
+   Examples (replace with your own, as a numbered list: `1. **Title** — text`):
+   - Run `./run lint` before every commit. No exceptions.
+   - All new features must include tests in `tests/`.
+   - Never commit directly to main. PR through `develop` branch. -->
 
 ---
 

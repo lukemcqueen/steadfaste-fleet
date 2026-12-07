@@ -14,6 +14,14 @@ The repo is a **layer model** (`src/` was retired; keep the separation):
 - `docs/` — docs by kind; `docs/older/` = archived, `docs/evidence/` = never-pruned
   records. `tests/` — suite. `tools/` — fleet-search + scripts. `evals/` — goldens.
 - Root stubs `config/ profiles/` are consolidation candidates (→ `ops/`).
+- Harness adapters: `ops/install/harnesses/` (registry.yaml = which harness gets which
+  governance layer). Claude Code: `install-claude-governance.sh` wires MCP servers plus the
+  skill-load (PostToolUse/Read) and no-verify (PreToolUse/Bash) hooks; the tracked `.mcp.json`
+  is host-agnostic `bash -c` wrappers and the installer auto-disables foreign-path project
+  `.mcp.json` files. Telegram coding-agent bots (one bot per agent, Claude Code first; pi via
+  `fleet-gateway-pi.service`): `install-gateway-agent.sh` (`--check` refuses a backend whose CLI
+  cannot run). Typed git hook-skip detector shared by enforcer and Claude hook:
+  `ops/scripts/lib/git-hook-bypass.py` (contract + accepted residuals in its docstring).
 
 Full canonical structure + naming rules: `skills/software-development/repo-organization/SKILL.md`;
 planned consolidation: `docs/design/repo-consolidation-proposal.md`.
@@ -70,7 +78,7 @@ research inside that item proceeds normally.
 >
 > **RULE 1: LOAD TASK-ORIENT FIRST — `skill_view('task-orient')` is your first tool call on every task.** Nothing precedes it; a task not preceded by it is a trust violation. It bundles the pre-task sequence: `mcp__review__cache_search` → `mcp__loop_governance__begin_change` → the always-skills (task-orient, execute-right, verify-and-ship) in one turn → classify → work. A block message states its gate and the exact call — follow it, don't read the enforcer source. If `begin_change` is absent the MCP server isn't registered: check `hermes mcp list` (lock-free), report to your orchestrator, never hand-write a lock file. Stuck-on-a-gate vs broken-plumbing diagnostic: `python3 ~/.steadfaste-fleet/scripts/probe-gate-logic.py` (read-only, exit 0 = matches docs).
 >
-> **RULE 2: USE LOOP GOVERNANCE ALWAYS.** Every change: `mcp__loop_governance__begin_change` → work → `mcp__loop_governance__end_change(task_id, note, completeness, quality, progress)` — the close-out rides on `end_change` (2026-12-03; the separate `cycle_query` → `feedback_accept/override` → `end_change` form still works). Write tools block without a lock. **Close out (2026-08-08; tightened 2026-09-23):** `end_change()` refuses until the cycle is closed out — meaning all three scores **or** an explicit `unscored_reason` (passed to `end_change` itself or recorded by `feedback_accept`/`feedback_override`). An unscored close must say why. Decisions are compared by **class** (`LOOP 🔄 — keep iterating` counts as LOOP). `begin_change()` refuses while unclosed cycles exist. Never stack PENDING. **Hook bypass blocked:** `git -c core.hooksPath=...` / `GIT_CONFIG_*=...` blocked — NOT the `--no-verify` hatch (3 tolerated, 4th+ mandated).
+> **RULE 2: USE LOOP GOVERNANCE ALWAYS.** Every change: `mcp__loop_governance__begin_change` → work → `mcp__loop_governance__end_change(task_id, note, completeness, quality, progress)` — the close-out rides on `end_change` (2026-12-03; the separate `cycle_query` → `feedback_accept/override` → `end_change` form still works). Write tools block without a lock. **Close out (2026-08-08; tightened 2026-09-23):** `end_change()` refuses until the cycle is closed out — meaning all three scores **or** an explicit `unscored_reason` (passed to `end_change` itself or recorded by `feedback_accept`/`feedback_override`). An unscored close must say why. Decisions are compared by **class** (`LOOP 🔄 — keep iterating` counts as LOOP). `begin_change()` refuses while unclosed cycles exist. Never stack PENDING. **No hook skip is tolerated (cycle 11598):** `--no-verify` in any spelling or abbreviation, `commit -n`, hooksPath/include/alias/`GIT_CONFIG_*`/`GIT_DIR`/`HOME` overrides, command-valued git config/env and hook-free plumbing are refused by the enforcer (Hermes) and the PreToolUse hook (Claude Code) via `ops/scripts/lib/git-hook-bypass.py`; pre-push refuses any logged no-verify commit. Residual vectors and their backstops are listed in that module's docstring.
 >
 > **RULE 3: SHARE IMPROVEMENTS TO THE PUBLIC REPO.** Every improvement that benefits other agents goes into `steadfaste-fleet`. See [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
@@ -159,7 +167,7 @@ Every session: read the skills manifest at `~/.steadfaste-fleet/skills.yaml` —
 8. **Skills-first** — `skills_list()` matching domain; load before coding.
 9. **Keep working until done** — don't stop at a stub or plan.
 10. **Use tools, not descriptions** — tool calls or final result in every response.
-11. **Score every change** — logged to loop-governance DB; pre-commit hook auto-cycles + adversarial gate (A2/A4) on staged scripts. `--no-verify` is a logged bypass — never ship a hook-rejected change with it.
+11. **Score every change** — logged to loop-governance DB; pre-commit hook auto-cycles + adversarial gate (A2/A4) on staged scripts. `--no-verify` is refused (enforcer / Claude hook) and any commit that skipped pre-commit is refused at push — fix what the hook reports.
 12. **Tests/TDD/scoring are the default** — opt-outs only: `"skip tests"`, `"read-only"`, `"throwaway prototype"`, `"just check/look at"`.
 13. **DOGFOOD EVERY CHANGE (enforced by doctor)** — a script change isn't complete until the DEPLOYED copy ran its REAL invocation: `fleet-update.sh` then `cronjob action='run'` (manual runs don't update `last_status`); prompt changes → LIVE jobs.
 14. **Tag follow-ups** — `pending` todo, finish current work, return.
@@ -215,8 +223,11 @@ default implementation model's to wing**:
   Luke's standing rule: *a strong pro model for design/planning/review, a cheap
   model for implementation*.
   Run the sanctioned, recorded reviewer — never a chat call:
-  `python3 ~/.steadfaste-fleet/scripts/adversarial-review.py --cycle-id <N> --material-file <plan.md> --review`
-  (omit `--reviewer-id` to use the current canonical).
+  `python3 ~/.steadfaste-fleet/scripts/adversarial-review.py --cycle-id <N> --reviewer-id <label> --material-file <plan.md> --review`
+  (`--reviewer-id` is a session LABEL the script requires, e.g. `plan-review-c<N>` — not a
+  model; the reviewer model is resolved by the script, so never pin one. The verdict is
+  recorded in loop-governance.db `adversarial_reviews`; the script prints nothing on success —
+  follow-up recorded as loop-governance event #454).
   Feed the reviewer a self-contained material file (goal → current reality → proposed
   approach → evidence pointers) and fold every finding before building.
 - **Already enforced as a gate:** non-trivial slices refuse to commit without a
