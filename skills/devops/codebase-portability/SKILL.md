@@ -622,6 +622,17 @@ grep -rc 'old-deploy-dir/' target-dir/ 2>/dev/null | grep -v ':0$'
 
 ## Pitfalls
 
+- **Resolving a binary is not proving it RUNS.** A tool-manager shim (mise:
+  `~/.local/share/mise/shims/<tool>`) is a real executable file that
+  `shutil.which`/`isfile` resolve while the tool is NOT activated — every
+  invocation then dies at spawn with `mise ERROR No version is set for shim:
+  <tool>`. Discovery must probe activation (`<tool> --version`), not just
+  existence, and a hardcoded path into a manager's EPHEMERAL dir
+  (`~/.local/share/mise/command-wrappers/`) goes stale the moment the manager
+  regenerates shims (mise deletes command-wrappers on `mise use`) — reference the
+  stable shims path instead. When an adapter keeps a hardcoded candidate list for
+  a tool's install locations, audit it against live `command -v` whenever the
+  tool's layout changes.
 - **Dockerfiles/container paths** (`target=/root/.npm`) are internal and do
   NOT need fixing — they're inside the container, not the host.
 - **Offline code corpus** snippets are educational examples, not functional

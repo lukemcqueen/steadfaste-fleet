@@ -138,6 +138,15 @@ governance violation. Non-orchestrators:
 - **Missing `SCRIPT_DIR`** — a copy/skill block silently no-ops; verify by
   running, not reading.
 - **`.tgz` Ollama URLs** are dead — the release format became `.tar.zst`.
+- **A `--check` that validates only config shape cannot see a broken component
+  executable.** Checks that prove tokens distinct and config parses still pass when
+  the installed component can never run — a tool-manager shim with no activated
+  version (`~/.local/share/mise/shims/<tool>`) is a real executable, so isfile/
+  X_OK resolve it and every invocation dies at spawn while the install validates
+  clean. The check must PROVE runnability: run the component's `--version`, or an
+  adapter-provided self-check (`commands.doctor`), and refuse on a non-zero exit.
+  Warn — never fail — when the component defines no self-check, so older configs
+  still load.
 - **Don't grep only `ops/install/`** for a stale name — the same string lives
   in health scripts, agent orch scripts, doctor checks, and `fleet-update.sh`.
 - **Orchestrator-only blocks are not bugs** — expect the commit to refuse on a

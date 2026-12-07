@@ -350,7 +350,8 @@ Enablement is a concrete sequence; books/detail: `pi-coding-agent`, `steadfaste-
    start without it), `TELEGRAM_API_BASE` (the transport fails CLOSED without it — the standard
    value is `https://api.telegram.org`; a missing base would otherwise build `/bot<token>/method`),
    plus the bus URL/auth.
-3. **Install the unit through the canonical installer; do not hand-render a per-agent unit.** For the per-agent
+3. **Install the unit through the canonical installer; do not hand-render a per-agent unit** — except to
+   re-point a bot that must STAY paused (install mode enables it; see the pitfall below). For the per-agent
    Claude Code gateway, first follow `ops/install/harnesses/claude-code/ADDON-telegram-gateway.md`
    to create the agent config and its token reference, then run the deployed
    `~/.steadfaste-fleet/scripts/install-gateway-agent.sh claude --check` before
@@ -377,6 +378,14 @@ Pitfalls that cost a cycle here:
   retired. Two pollers on one token drop the live channel; a unit on a distinct bot
   coexists with `hermes-gateway.service` and needs no incumbent stopped. This is the guard
   working, not a bug to bypass.
+- **`install-gateway-agent.sh` install mode ENABLES and STARTS the unit — to re-point or rename a
+  deliberately-parked bot, render the unit yourself with the installer's seds and leave it disabled.**
+  `--check` validates without loading, but install mode ends in the load-verified step (`enable --now`):
+  running it on an operator-paused bot resurrects it.  The render is the installer's OWN substitution pass from
+  `docs/templates/fleet-gateway.service` (`fleet-gateway.service` → `fleet-gateway-<agent>.service`,
+  `gateway.yaml` → `gateway-<agent>.yaml`, plus the Description label) written to
+  `~/.config/systemd/user/`; `systemd-analyze verify` it, `daemon-reload`, and keep `disabled`.
+  Prove the pause survived: `is-enabled` still reads `disabled` after the swap.
 - **The unit's `ExecStart` interpreter must actually have the deps.** The template defaults to
   `/usr/bin/python3`; the fleet deps live in the fleet venv `~/.steadfaste-fleet/venv/bin/python3`.
   Point BOTH `ExecStartPre` and `ExecStart` at the venv python, and when a dep is missing install
@@ -457,6 +466,13 @@ Probe pitfalls (each reads as a REAL defect and is a false lead):
   `TELEGRAM_ALLOWED_USERS`.** `_sender_allowed` = env allowlist ∪ pairing store; pairing
   only gates UNKNOWN senders. An empty `paired_chats.json` next to a configured
   allowlist is not the bug — the owner passes on the env half.
+- **A `token_ref` missing from the env is a PARKED bot, not a broken one.**
+  `install-gateway-agent.sh --check` fails with "token_ref … is not set in
+  <env>" when the bot's token was dropped from the fleet env — the norm for a
+  deliberately disabled bot (its token may survive only in deploy backups).
+  That is the check working, not a config bug: a unit that is `disabled` AND
+  token-less is an operator decision, and re-enabling it requires restoring the
+  token FIRST. Do not "fix" the config to silence the check.
 - **A mise-managed CLI that "validates" yet can never answer.** A `kind: command`
   backend whose executable is a mise shim with no ACTIVATED version
   (`~/.local/share/mise/shims/<tool>`) exists and is executable, so every token
