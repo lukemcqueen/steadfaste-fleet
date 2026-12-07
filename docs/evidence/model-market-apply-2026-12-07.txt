@@ -1,6 +1,39 @@
-Running: /Users/luke/.steadfaste-fleet/venv/bin/python3 ops/scripts/manage/router-pools.py --selftest
-rc: 0
-when: 2026-12-06T23:17:48Z
+Evidence: model-market apply 2026-12-07 (commit 465ffb282, sig 1c2aee483451c67b) and its gate fix
+(commit 51e080245). Self-contained record; amended in cycle 11649 after review finding ADV-11649-1.
 
+What the change claims:
+  (a) The no-allowed-endpoint rc=3 gate in ops/scripts/manage/orch-model-market-scan.py now covers
+      only ROUTED, hard-whitelist and baseline models. Policy-parked models (rejected/candidates)
+      that no allowed provider serves are recorded in state["no_allowed_endpoint_models"] and
+      printed, and no longer fail the run.
+  (b) config/router-models.json passes router-pools --selftest. Every rejected entry that is also
+      priced carries the same price as its prices row; a selftest assertion added in cycle 11649
+      enforces this.
+Exit codes of the scan: 0 ok, 1 apply pending (prices/order moved), 2 alert, 3 could not verify.
+
+== 1. Live scan (re-runnable: venv python3 ops/scripts/manage/orch-model-market-scan.py)
+when: 2026-12-07T07:47:33Z
+rc: 1 (RC_APPLY: no violations; prices moved since the sig 1c2aee483451c67b apply, so the daily cron's governed apply has work; NOT rc=3 although 8 parked models are unroutable, which is claim (a))
+model market scan: captured from live (live daily scan)
+  signature      : de28e739d2608878
+  apply_pending  : True (prices True, order False)
+  violations     : none
+  unroutable/parked (not routed — no rc gate): ['openrouter:minimax/minimax-m3', 'openrouter:mistralai/mistral-small-24b-instruct-2501', 'openrouter:moonshotai/kimi-k2.7-code', 'openrouter:qwen/qwen3.5-122b-a10b', 'openrouter:qwen/qwen3.7-flash', 'openrouter:thinkingmachines/inkling-small', 'openrouter:xiaomi/mimo-v2.6-pro', 'openrouter:z-ai/glm-4.7']
+  price basis    : 14/22 from /endpoints, 8 top-level fallback(s) — see state['price_basis']
+
+== 2. The two tests the gate fix added (both sides of claim (a))
+============================== 2 passed in 0.20s ===============================
+
+== 3. Router-list selftest (claim (b)), with the cycle-11649 rejected-vs-prices assertion
+Running: venv python3 ops/scripts/manage/router-pools.py --selftest
+rc: 0
 SELFTEST PASSED — 3 tiers, 9 routed model(s), baseline $0.750/M, every non-hard head cheaper, every simple pool within its ceiling, 3 model(s) on the hard whitelist and nothing dearer than $3.00/M listed at all
-sha256: e211df7b42593739e84306675d87a4d1bd3deb62b278e0b9adf21f7fcdfb991c
+Consistency test: ============================== 1 passed in 0.12s ===============================
+
+== 4. The original record from the apply run (unchanged)
+    Running: /Users/luke/.steadfaste-fleet/venv/bin/python3 ops/scripts/manage/router-pools.py --selftest
+    rc: 0
+    when: 2026-12-06T23:17:48Z
+    
+    SELFTEST PASSED — 3 tiers, 9 routed model(s), baseline $0.750/M, every non-hard head cheaper, every simple pool within its ceiling, 3 model(s) on the hard whitelist and nothing dearer than $3.00/M listed at all
+    sha256: e211df7b42593739e84306675d87a4d1bd3deb62b278e0b9adf21f7fcdfb991c

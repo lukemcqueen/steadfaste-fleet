@@ -437,3 +437,30 @@ def test_every_model_in_a_medium_pool_is_within_the_medium_ceiling():
                  for spec, models in doc["tiers"]["medium"].items() for m in models
                  if _bl(doc, m) > base * ceiling]
     assert not offenders, f"above the medium ceiling ({ceiling:g}x): {offenders}"
+
+
+def test_a_rejected_entry_matches_its_prices_row():
+    """ADV-11649-1: a rejected entry that is also priced carries the SAME in/out/blend, so
+    "re-promote if a scan prices it under the cap" is read against current numbers. The live
+    config must agree, and the --selftest must catch a stale copy."""
+    doc = _config()
+    for model, entry in (doc.get("rejected") or {}).items():
+        priced = doc["prices"].get(model)
+        if not priced:
+            continue
+        assert entry["in_usd_per_m"] == priced["in"], model
+        assert entry["out_usd_per_m"] == priced["out"], model
+        assert abs(entry["price_usd_per_m"] - (priced["in"] + priced["out"])) < 1e-6, model
+    # the selftest refuses the drift this test guards against
+    model = "openrouter:deepseek/deepseek-v4-pro-0813"
+    stale = json.loads(json.dumps(doc))
+    stale["rejected"][model].update(price_usd_per_m=2.3232, in_usd_per_m=0.5808,
+                                    out_usd_per_m=1.7424)
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d) / "router-models.json"
+        path.write_text(json.dumps(stale))
+        res = subprocess.run([sys.executable, str(SCRIPT), "--list", str(path), "--selftest"],
+                             capture_output=True, text=True, timeout=60)
+    assert res.returncode != 0
+    assert "disagrees with its prices row" in res.stdout + res.stderr

@@ -307,11 +307,11 @@
       "out_usd_per_m": 0.24
     },
     "openrouter:deepseek/deepseek-v4-pro-0813": {
-      "price_usd_per_m": 2.3232,
-      "ratio_of_baseline": 3.1,
-      "reason": "was the hard/general + hard/coding head at its captured $2.640/M (2026-10-28); the live catalog's prices rose (4.44/M out on 2026-11-15; 1.32 in + 3.96 out = $5.280/M on 2026-11-21; 0.0999 in + 5.0 out = $5.0999/M on 2026-11-28) so the blended $/M has stayed above the hard $3.00/M cap. Rejected 2026-11-15 while it exceeds the cap; promote it back in a one-file edit if a future scan prices it under $3.00/M blended.",
-      "in_usd_per_m": 0.5808,
-      "out_usd_per_m": 1.7424
+      "price_usd_per_m": 4.5307,
+      "ratio_of_baseline": 6.04,
+      "reason": "was the hard/general + hard/coding head at its captured $2.640/M (2026-10-28); the live catalog's prices rose (4.44/M out on 2026-11-15; 1.32 in + 3.96 out = $5.280/M on 2026-11-21; 0.0999 in + 5.0 out = $5.0999/M on 2026-11-28; 0.1307 in + 4.4 out = $4.5307/M in the 2026-12-07 scan, sig 1c2aee483451c67b, the prices row above) so the blended $/M has stayed above the hard $3.00/M cap. Rejected 2026-11-15 while it exceeds the cap; promote it back in a one-file edit if a future scan prices it under $3.00/M blended.",
+      "in_usd_per_m": 0.1307,
+      "out_usd_per_m": 4.4
     },
     "openrouter:z-ai/glm-5.3": {
       "price_usd_per_m": 1.3898,
