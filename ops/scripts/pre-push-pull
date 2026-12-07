@@ -110,12 +110,18 @@ fi
 
 if [[ "$LOCK_FOUND" -eq 0 && "$_REPO_TOP" == "$FLEET_REPO_TOP" ]]; then
   # ── Sanctioned pipeline push exception ──────────────────
-  # The nginx-threat-pipeline (no_agent cron) commits with messages
-  # 'auto: ... [pipeline]' touching only the blocklist allowlist, and
-  # pre-commit already gated those commits (append-only + adversarial +
-  # scoring). A push whose ENTIRE local-only range is sanctioned pipeline
-  # commits may proceed without a governance lock. Anything else (or an
-  # empty range) requires the lock exactly as before. (2026-08-05)
+  # The blocklist pipelines (nginx-threat-pipeline, agent-ip-submission;
+  # no_agent cron) commit with subjects 'auto: ... [pipeline]' touching only
+  # the blocklist allowlist, and pre-commit already gated those commits
+  # (append-only + adversarial + scoring). A push whose ENTIRE local-only
+  # range is sanctioned pipeline commits may proceed without a governance
+  # lock. A commit is sanctioned ONLY when BOTH hold:
+  #   1. its subject matches 'auto:*[pipeline]*', and
+  #   2. it touches ONLY ops/install/deploy/nginx/blocked_ips.{add,submit}
+  #      (a merge commit, or one whose file list is empty or unreadable,
+  #      is NOT sanctioned — a subject alone is trivially forgeable).
+  # Anything else (or an empty range) requires the lock exactly as before.
+  # (2026-08-05; file allowlist added 2026-12-07.)
   _PIPE_RANGE=$(git rev-list origin/main..HEAD 2>/dev/null || true)
   if [[ -n "$_PIPE_RANGE" ]]; then
     _PIPE_ONLY=1
@@ -126,6 +132,15 @@ if [[ "$LOCK_FOUND" -eq 0 && "$_REPO_TOP" == "$FLEET_REPO_TOP" ]]; then
         auto:*\[pipeline\]*) : ;;
         *) _PIPE_ONLY=0; break ;;
       esac
+      # diff-tree prints nothing for a merge commit (no -m), so merges fall
+      # through to the empty-list refusal below.
+      _pfiles=$(git diff-tree --no-commit-id --name-only -r "$_pc" 2>/dev/null) || { _PIPE_ONLY=0; break; }
+      if [[ -z "$_pfiles" ]]; then _PIPE_ONLY=0; break; fi
+      # grep -v: 0 = other files present, 1 = only blocklist files, >1 = error -> not
+      # sanctioned (an error must never read as "only blocklist files", ADV-11598-76)
+      _prc=0
+      _pother=$(printf '%s\n' "$_pfiles" | grep -vE '^ops/install/deploy/nginx/blocked_ips\.(add|submit)$') || _prc=$?
+      if [[ "$_prc" -gt 1 || -n "$_pother" ]]; then _PIPE_ONLY=0; break; fi
     done <<< "$_PIPE_RANGE"
     if [[ "$_PIPE_ONLY" == "1" ]]; then
       LOCK_FOUND=1
@@ -373,17 +388,27 @@ while read -r local_ref local_sha remote_ref remote_sha; do
   # push is checked against origin/main instead: any no-verify commit not
   # already on main is blocked, closing the temp-branch bypass.
   NO_VERIFY_LOG="${HOME}/.steadfaste-fleet/state/no-verify-log.json"
-  if [[ -f "$NO_VERIFY_LOG" ]]; then
+  # Plain append-only hash list written first by post-commit-audit (cycle 11598): it survives a
+  # failed or corrupt JSON write. Corrupt JSON logs moved aside (*.corrupt-*) are read too.
+  NO_VERIFY_COMMITS="${HOME}/.steadfaste-fleet/state/no-verify-commits.txt"
+  if [[ -f "$NO_VERIFY_LOG" || -f "$NO_VERIFY_COMMITS" ]] || ls "${NO_VERIFY_LOG}".corrupt-* >/dev/null 2>&1; then
     NO_VERIFY_BLOCKED=0
-    NO_VERIFY_HASHES=$(python3 -c "
+    NO_VERIFY_HASHES=$( {
+      python3 -c "
 import json, sys
 try:
-    data = json.load(open('$NO_VERIFY_LOG'))
+    data = json.load(open(sys.argv[1]))
     for entry in data:
         print(entry.get('commit', ''))
 except Exception:
-    _ = None  # expected: no no-verify log yet
-" 2>/dev/null || true)
+    pass  # missing or corrupt: the plain list below still carries every hash
+" "$NO_VERIFY_LOG" 2>/dev/null || true
+      [[ -f "$NO_VERIFY_COMMITS" ]] && awk '{print $1}' "$NO_VERIFY_COMMITS"
+      for _c in "${NO_VERIFY_LOG}".corrupt-*; do
+        [[ -f "$_c" ]] && grep -oE '[0-9a-f]{40}' "$_c"
+      done
+      true
+    } )
     if [[ -n "$NO_VERIFY_HASHES" ]]; then
       # Compare base: existing branch → remote_sha; new branch → origin/main
       if [[ "$remote_sha" == "0000000000000000000000000000000000000000" ]]; then
@@ -401,8 +426,8 @@ except Exception:
               echo ""
               echo "❌  Push blocked: commit ${p_commit::10} was made with --no-verify"
               echo "    Message: ${NV_MSG}"
-              echo "    --no-verify bypasses the adversarial verify gate and all governance checks."
-              echo "    Re-do the commit through the pre-commit hook."
+              echo "    --no-verify skips the adversarial verify gate and all governance checks;"
+              echo "    no bypass is tolerated. Re-do the commit through the pre-commit hook."
               echo ""
             fi
           done <<< "$PUSH_COMMITS"
@@ -410,10 +435,10 @@ except Exception:
       fi
     fi
     if [[ "$NO_VERIFY_BLOCKED" -ne 0 ]]; then
-      # ── Bypass-debt mandate (2026-08-05) ──────────────────
-      # 3 consecutive --no-verify commits are tolerated; the 4th+ is
-      # MANDATED — this push is blocked until a fully verified commit
-      # (pre-commit hook ran, sentinel written) resets the debt to 0.
+      # No bypass is tolerated: ANY logged --no-verify commit in the pushed
+      # range blocks the push, whatever the bypass-debt counter says. The
+      # counter (bypass-debt.json, written by post-commit-audit) is kept for
+      # audit and alerting only and is reported here for context.
       DEBT_FILE="${HOME}/.steadfaste-fleet/state/bypass-debt.json"
       DEBT=0
       if [[ -f "$DEBT_FILE" ]]; then
@@ -426,17 +451,12 @@ except Exception:
     print(0)
 " 2>/dev/null || echo "0")
       fi
-      if [[ "${DEBT:-0}" -ge 4 ]]; then
-        echo ""
-        echo "🚫  ESCAPE HATCH EXHAUSTED: ${DEBT} consecutive --no-verify commits."
-        echo "    The 4th bypass is MANDATED — this push is BLOCKED."
-        echo "    Commit the pending change WITHOUT --no-verify so the full"
-        echo "    pre-commit gate runs (scoring + adversarial + append-only)."
-        echo "    A verified commit resets the counter to 0; then at most 3"
-        echo "    bypasses may be used again."
-        echo ""
-        exit 1
-      fi
+      echo ""
+      echo "🚫  Push BLOCKED: this range contains --no-verify commit(s)."
+      echo "    No bypass is tolerated. Consecutive --no-verify commits on record: ${DEBT:-0}."
+      echo "    Re-do each listed commit WITHOUT --no-verify so the full pre-commit"
+      echo "    gate runs (scoring + adversarial + append-only), then push again."
+      echo ""
       exit 1
     fi
   fi

@@ -1,0 +1,66 @@
+Evidence — AGENTS.md seed gate fix + typed git hook-skip guard (cycle 11598)
+Operator directives: loop-governance events #452 (task), #453 (fix as you go), #455 (bounded-guard decision).
+Follow-ups recorded as events #447-#451, #454, #456-#460.
+Sections 1-4 are produced verbatim by docs/evidence/gen-agents-md-gate-evidence.sh (re-runnable from the
+repo root). Sections 5-6 are a hand-written account of edits made by the agent; dev repos outside the
+fleet are not named here (ADV-11598-60) — the per-repo detail is in local loop-governance event #461.
+
+== 1. Template rule count (lines matching ^[0-9]+\. \*\*) per historical commit of docs/templates/AGENTS.seed.md
+315d1305a rules=0 2026-11-13 docs(agents): codify robust-over-hacky rule in the agent contract surfaces
+6ee391d92 rules=0 2026-11-13 docs(agents): codify pro-owns-planning escalation for complex work
+24b736b3e rules=0 2026-11-12 docs(agents): scope preamble — rules govern changes, not investigation
+87a8ac51b rules=0 2026-11-03 rename(sweep): hermes-cortex -> steadfaste-fleet across docs/scripts/crons/Pi/H
+4dedc8e55 rules=0 2026-10-22 docs(governance): make Excellence a core value across all agent docs; trim AGEN
+d05a5f544 rules=0 2026-07-24 refactor: redesign AGENTS.seed.md as principled project-context template comple
+bc95f998c rules=13 2026-07-09 feat: skills manifest system — YAML replaces file-copy approach
+20baad647 rules=13 2026-06-29 docs: trim AGENTS.md from 34KB to 15KB, remove stale handoffs, add doc pointers
+7b1e76d6b rules=0 2026-06-26 optimize AGENTS.md template: 2.5K lean version with ./run + loop-gov
+b872e6572 rules=11 2026-06-26 seed-project: new bootstrap tool + test harness + cleanup
+working tree (this change): rules=5
+
+== 2. Gate introduced: 5d36a9b5c 2026-11-04 fix(gov): remove ~/.hermes/AGENTS.md sync - AGENTS is per-repo, seeded from fleet template
+
+== 3. Seeding a fresh repo: pre-change template (origin/main) vs this change; live gate block
+origin-main  seeded rules=0 gate=❌  AGENTS.md in this repo has too few numbered rules (0).
+worktree     seeded rules=5 gate=PASS
+
+== 4. Repo-root AGENTS.md files under $HOME (excl. node_modules, Library, .venv), current state
+   gate = live block; stale = doctor criterion (mtime >1d older than HEAD);
+   endorse = lines endorsing a bypass ('only in emergencies' / 'Bypass: SKIP_SCORE' / '3 tolerated')
+   all repos: total=62 gate_pass=58 gate_fail=4 stale=2 endorsing=5
+   fleet-owned repos (others in aggregate only):
+   repo | rules | gate | stale | endorse
+   steadfaste-fleet-wt-dogfood | 45 | PASS | no | 1
+   steadfaste-fleet-wt-eval | 45 | PASS | no | 1
+   steadfaste-fleet-wt-friction | 45 | PASS | no | 1
+   steadfaste-fleet-wt-govgate | 45 | PASS | no | 0
+   steadfaste-fleet/.claude/worktrees/claude-telegram-gateway | 45 | PASS | no | 1
+   steadfaste-fleet | 45 | PASS | STALE | 1
+
+[hand-written annotation, not generator output]
+Expected non-PASS rows: the four gate_fail repos are upstream third-party clones (an agent framework, a
+module cache, two editor plugins), deliberately not edited
+(event #450). The fleet checkouts carry the pre-change fleet AGENTS.md until this branch is merged and
+pulled; this change rewrites its RULE 2 / rule 11 bypass text.
+
+== 5. Stale AGENTS.md refreshed (doctor criterion, computed BEFORE any edit), with the commit range used
+   (hand-written). All dev-repo edits are UNCOMMITTED working-tree changes with local backups.
+- fleet-owned Rust core repo (25 commits): arena harness, no-bypass layer + new sandbox-guest crate,
+  core slices; ~/.hermes-cortex paths -> ~/.steadfaste-fleet, cortex-doctor.py -> fleet-doctor.py.
+- client Rails app (17 commits): slow-test task, test-harness section, db tuning, recent changes.
+- three personal web projects (48 / 10 / 2 commits): layout, ./run targets, ports/config, deploy notes.
+- two model-training branch worktrees (62 / 66 commits): provisioning, smoke telemetry, new train flags.
+- steadfaste-fleet (2b9d084a9..origin/main, 50 commits; this branch): Where-Things-Live gains harness
+  adapters (Claude governance installer + hooks, host-agnostic .mcp.json, Telegram coding-agent bots,
+  fleet-gateway-pi.service) and the git-hook-bypass detector; RULE 2 and rule 11 bypass text corrected;
+  adversarial-review --reviewer-id usage corrected (also in CLAUDE.md).
+Every cited path was spot-checked to exist in its repo.
+
+== 6. Bypass text and stale paths in dev-repo AGENTS.md (42 files edited)
+- "Use `git commit --no-verify` only in emergencies." -> "Never use `--no-verify` — fix what the hook
+  reports; pushes containing a no-verify commit are refused."
+- one repo's "Bypass: `SKIP_SCORE=1 git commit ...`" -> "Pre-commit hook enforces scoring; there is no bypass."
+- ~/hermes-cortex/src/loop-governance/setup.sh -> ~/steadfaste-fleet/core/governance/setup.sh;
+  ~/.hermes-cortex/scripts/install-score-hook.sh -> ~/.steadfaste-fleet/scripts/install-score-hook.sh;
+  "Hermes Cortex" labels -> "Steadfaste Fleet".
+- Left as-is: in-repo `.hermes-cortex/` references where that directory really exists (event #460).

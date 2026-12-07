@@ -17,23 +17,26 @@ ts() {
   fi
 }
 
-# ── Temporary governance lock for automated pushes ─────────
-_GOV_LOCK="${HOME}/.steadfaste-fleet/state/.governance-agent-ip-submission.json"
-trap 'rm -f "$_GOV_LOCK"' EXIT
-_create_gov_lock() {
-  mkdir -p "${HOME}/.steadfaste-fleet/state"
-  local _slug; _slug=$(basename "${FLEET_REPO:-${HOME}/steadfaste-fleet}")
-  cat > "$_GOV_LOCK" <<-LOCKEOF
-{
-  "task_id": "agent-ip-submission",
-  "repo_slug": "${_slug}",
-  "session_id": "cron-agent-ip-submission",
-  "started_at": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")",
-  "heartbeat_at": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")",
-  "agent": "cron"
-}
-LOCKEOF
-}
+# ── Sanctioned pipeline commits/pushes (2026-12-07) ─────────
+# This script previously skipped the git hooks on commit (the no-verify
+# flag) and forged a governance lock file in ~/.steadfaste-fleet/state so its
+# push would pass pre-push. Both were bypasses and are gone. It now mirrors
+# ops/scripts/manage/agent-nginx-threat-pipeline.sh:
+#   • A FRESH MARKER (~/.steadfaste-fleet/state/.pipeline-commit, < 10 min),
+#     written right before the commit, + allowlist-only staged files
+#     (blocked_ips.add / blocked_ips.submit) makes the pre-commit hook
+#     sanction the commit: session gates (reflexion/lock) are skipped, but
+#     the append-only guard, adversarial scan, secret-leak scan and SCORING
+#     still run. The marker is removed on EXIT.
+#   • pre-push sanctions a push whose ENTIRE range is pipeline commits
+#     ('auto: ... [pipeline]' subject AND only blocklist files touched), so
+#     no governance lock is needed — and none is forged.
+# No hook is skipped: a pipeline commit is a recorded, scored commit.
+# (tests/test_agent_ip_submission_pipeline.py pins all of this.)
+_PIPE_MARKER="${HOME}/.steadfaste-fleet/state/.pipeline-commit"
+_create_pipe_marker() { mkdir -p "${HOME}/.steadfaste-fleet/state"; : > "$_PIPE_MARKER"; }
+_remove_pipe_marker() { rm -f "$_PIPE_MARKER"; }
+trap '_remove_pipe_marker' EXIT
 
 FLEET_REPO="${FLEET_REPO:-${HOME}/steadfaste-fleet}"
 
@@ -79,7 +82,9 @@ log "── Agent IP Submission Processor ──"
 NEW_ENTRIES=""
 while IFS= read -r ip; do
   [ -z "$ip" ] && continue
-  if ! grep -qF "$ip" "$ADD_FILE" 2>/dev/null; then
+  # Whole-line match: a substring match (-F alone) treated 1.2.3.4 as already listed when
+  # 11.2.3.45 was, so that IP was never blocked.
+  if ! grep -qxF "$ip" "$ADD_FILE" 2>/dev/null; then
     NEW_ENTRIES+="${ip}"$'\n'
   fi
 done <<< "$VALID_IPS"
@@ -94,7 +99,8 @@ if [ "$NEW_COUNT" -eq 0 ]; then
 fi
 
 # ── Append new IPs to blocked_ips.add ──
-echo "$NEW_ENTRIES" >> "$ADD_FILE"
+# NEW_ENTRIES already ends in a newline; printf avoids the extra blank line echo added.
+printf '%s' "$NEW_ENTRIES" >> "$ADD_FILE"
 NEW_IPS=true
 PIPELINE_OUTPUT+="  ✓ Added ${NEW_COUNT} agent-submitted IPs to blocked_ips.add"$'\n'
 
@@ -108,36 +114,47 @@ if git diff --quiet ops/install/deploy/nginx/blocked_ips.add 2>/dev/null; then
   log "  No git changes (unexpected) — skipping commit"
 else
   git add ops/install/deploy/nginx/blocked_ips.add ops/install/deploy/nginx/blocked_ips.submit 2>/dev/null || git add ops/install/deploy/nginx/blocked_ips.add
-  git commit --no-verify -m "auto: block ${NEW_COUNT} agent-submitted IPs [pipeline]" 2>&1 || true
+  _create_pipe_marker
+  _COMMITTED=0
+  if git commit -m "auto: block ${NEW_COUNT} agent-submitted IPs [pipeline]" 2>&1; then
+    _COMMITTED=1
+    PIPELINE_OUTPUT+="  ✓ Committed ${NEW_COUNT} IPs (pre-commit gates ran)"$'\n'
+  else
+    PIPELINE_OUTPUT+="  ❌ Commit refused by the pre-commit hook — see output above; not pushing"$'\n'
+  fi
+  _remove_pipe_marker
 
-  # Push with retry
-  _create_gov_lock
-  for push_attempt in 1 2; do
-    if git push origin main 2>&1; then
-      PIPELINE_OUTPUT+="  ✓ Pushed to origin"$'\n'
-      break
-    else
-      PUSH_EXIT=$?
-      if [ $push_attempt -eq 1 ]; then
-        log "  ⚠ Push failed (code ${PUSH_EXIT}) — pulling and retrying"
-        git pull --rebase origin main 2>&1 || true
-        # The pull above can leave the rebase STOPPED (conflict/timeout) and the
-        # `|| true` hides it. Capture the helper's OWN status explicitly: a piped
-        # helper would report the pipe's status, so a failed abort would read as
-        # success while the host stayed blocked.
-        abort_out=$(abort_stalled_rebase 2>&1) && abort_rc=0 || abort_rc=$?
-        if [ -n "$abort_out" ]; then
-          printf '%s\n' "$abort_out" | while IFS= read -r line; do log "$line"; done
-        fi
-        if [ "$abort_rc" -ne 0 ]; then
-          PIPELINE_OUTPUT+="  ❌ A rebase is stopped in ${FLEET_REPO} and could not be aborted — commits and pushes stay blocked until it is cleared by hand"$'\n'
-          break
-        fi
+  # Push with retry — only when the commit above landed.
+  if [ "$_COMMITTED" -ne 1 ]; then
+    log "  ⚠ commit did not land — skipping push"
+  else
+    for push_attempt in 1 2; do
+      if git push origin main 2>&1; then
+        PIPELINE_OUTPUT+="  ✓ Pushed to origin"$'\n'
+        break
       else
-        PIPELINE_OUTPUT+="  ⚠ Push failed after retry"$'\n'
+        PUSH_EXIT=$?
+        if [ $push_attempt -eq 1 ]; then
+          log "  ⚠ Push failed (code ${PUSH_EXIT}) — pulling and retrying"
+          git pull --rebase origin main 2>&1 || true
+          # The pull above can leave the rebase STOPPED (conflict/timeout) and the
+          # `|| true` hides it. Capture the helper's OWN status explicitly: a piped
+          # helper would report the pipe's status, so a failed abort would read as
+          # success while the host stayed blocked.
+          abort_out=$(abort_stalled_rebase 2>&1) && abort_rc=0 || abort_rc=$?
+          if [ -n "$abort_out" ]; then
+            printf '%s\n' "$abort_out" | while IFS= read -r line; do log "$line"; done
+          fi
+          if [ "$abort_rc" -ne 0 ]; then
+            PIPELINE_OUTPUT+="  ❌ A rebase is stopped in ${FLEET_REPO} and could not be aborted — commits and pushes stay blocked until it is cleared by hand"$'\n'
+            break
+          fi
+        else
+          PIPELINE_OUTPUT+="  ⚠ Push failed after retry"$'\n'
+        fi
       fi
-    fi
-  done
+    done
+  fi
 fi
 
 # ── Deploy live if deploy-blocked-ips is available ──

@@ -274,5 +274,21 @@ if [[ "$MODE" == "add" && -f "$SKILL_HOOK" ]]; then
 elif [[ "$MODE" == "add" ]]; then
   echo "Warning: $SKILL_HOOK not deployed — run fleet-update.sh, then this script."
 fi
+# No-verify hook (cycle 11598): Claude Code has no Hermes enforcer, so a PreToolUse/Bash hook
+# refuses typed git hook skips (--no-verify, commit -n, hooksPath/GIT_CONFIG_*/HOME overrides,
+# hook-free plumbing) with the shared detector. Idempotent; other hooks kept. The detector and
+# this hook both fail closed when missing or broken.
+NO_VERIFY_HOOK="${HOME}/.steadfaste-fleet/harnesses/claude-code/no-verify-hook.py"
+if [[ "$MODE" == "add" && -f "$NO_VERIFY_HOOK" ]]; then
+  [[ -f "$CLAUDE_SETTINGS" ]] && cp -p "$CLAUDE_SETTINGS" "${CLAUDE_SETTINGS}.bak.governance"
+  # `|| exit 2`: Claude Code treats exit 2 as a block and any other non-zero exit as a
+  # NON-blocking error, so a syntax error, an import failure or a missing interpreter in the
+  # hook would let the command run. The shim maps every failure to 2 (ADV-11598-62).
+  # Paths are shell-quoted: Claude Code runs the command through a shell (ADV-11598-70).
+  NV_CMD="$(printf '%q %q' "$PY_CMD" "$NO_VERIFY_HOOK") || exit 2"
+  "$PY_CMD" "$NO_VERIFY_HOOK" --install "$CLAUDE_SETTINGS" "$NV_CMD"
+elif [[ "$MODE" == "add" ]]; then
+  echo "Warning: $NO_VERIFY_HOOK not deployed — run fleet-update.sh, then this script."
+fi
 echo "Done. Restart the Claude Code session to load the new servers."
 echo "Verify: bash $(cd "$(dirname "$0")" && pwd)/install-claude-governance.sh --check"

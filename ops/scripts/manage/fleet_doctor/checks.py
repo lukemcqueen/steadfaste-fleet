@@ -7,6 +7,7 @@ Each check_* function accepts a Results object and appends results.
 import ast
 import hashlib
 import json
+import shutil
 import logging
 import os
 import platform
@@ -1039,6 +1040,52 @@ def check_dev_repo_agents(res: "Results") -> None:
     res.add("AGENTS.md age check", "WARN",
         f"could not verify staleness for {len(unverified)} repo(s): " + ", ".join(unverified[:6]),
         "Fix the git/stat error (e.g. repo lock, bad object) so the age check covers these repos")
+
+
+def check_claude_no_verify_hook(res: "Results") -> None:
+  """Claude Code sessions have no Hermes enforcer: the PreToolUse/Bash no-verify hook is what
+  refuses typed git hook skips there (cycle 11598). Settings edits made with non-Bash tools can
+  remove it (residual r5 in ops/scripts/lib/git-hook-bypass.py) — so report its absence.
+  Silent when Claude Code is not set up on this host."""
+  settings = HOME / ".claude" / "settings.json"
+  # shutil.which, not `command -v`: `command` is a shell builtin and run_bg may exec argv
+  # without a shell (ADV-11598-63)
+  claude_present = settings.exists() or bool(shutil.which("claude"))
+  if not claude_present:
+    return
+  hook = HOME / ".steadfaste-fleet" / "harnesses" / "claude-code" / "no-verify-hook.py"
+  detector = HOME / ".steadfaste-fleet" / "scripts" / "lib" / "git-hook-bypass.py"
+  fix = "Run: bash ~/steadfaste-fleet/ops/scripts/install/install-claude-governance.sh"
+  if not hook.exists() or not detector.exists():
+    res.add("Claude no-verify hook", "FAIL",
+            "hook or detector not deployed (" + ", ".join(
+              str(p) for p in (hook, detector) if not p.exists()) + ")",
+            "Run: bash ~/steadfaste-fleet/ops/scripts/fleet-update.sh, then " + fix[5:])
+    return
+  try:
+    data = json.loads(settings.read_text()) if settings.exists() else {}
+  except (OSError, ValueError) as exc:
+    res.add("Claude no-verify hook", "FAIL", f"cannot read {settings}: {exc}", fix)
+    return
+  if data.get("disableAllHooks"):
+    res.add("Claude no-verify hook", "FAIL", "disableAllHooks is set in ~/.claude/settings.json",
+            "Remove disableAllHooks from ~/.claude/settings.json")
+    return
+  commands = [
+    str(h.get("command", ""))
+    for e in (data.get("hooks") or {}).get("PreToolUse", [])
+    if e.get("matcher") in ("Bash", "*", "")
+    for h in e.get("hooks", []) if "no-verify-hook.py" in str(h.get("command", ""))]
+  registered = bool(commands)
+  if registered and not any(c.rstrip().endswith("|| exit 2") for c in commands):
+    # Without the shim a hook crash (exit 1/127) is a NON-blocking error (ADV-11598-62/70)
+    res.add("Claude no-verify hook", "FAIL",
+            "registered without the `|| exit 2` shim — a hook crash would let commands run", fix)
+  elif registered:
+    res.add("Claude no-verify hook", "PASS", "PreToolUse/Bash hook registered")
+  else:
+    res.add("Claude no-verify hook", "FAIL",
+            "not registered in ~/.claude/settings.json — Claude Code can skip git hooks", fix)
 
 
 def check_dev_repo_claude(res: "Results") -> None:

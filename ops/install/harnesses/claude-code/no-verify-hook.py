@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""Claude Code PreToolUse hook (matcher: Bash): refuse typed git hook skips.
+
+Claude Code sessions have no Hermes governance enforcer, so before this hook nothing stopped a
+Claude Code agent from running `git push --no-verify` or `git -c core.hooksPath=/dev/null
+commit`. This hook asks the SAME detector the enforcer uses —
+~/.steadfaste-fleet/scripts/lib/git-hook-bypass.py (contract and residuals in its docstring) —
+and denies the Bash call when it reports a skip. Cycle 11598; operator directive event #452,
+scope decision event #455.
+
+Fail closed (ADV-11598-30/62): Claude Code treats a hook that exits non-zero other than 2 as a
+NON-blocking error and runs the command anyway. Two layers map every failure to exit 2:
+  1. inside Python, the whole entrypoint (stdin, JSON, detector load, judging) is wrapped;
+  2. the INSTALLED command is `<python> <this file> || exit 2`, which also covers what Python
+     cannot catch itself: a syntax error in this file, an import failure at module level, or a
+     missing interpreter (127).
+If the detector cannot be loaded or raises, the coarse pattern below decides (refuse on match).
+
+Install (idempotent; other hooks kept):
+    python3 no-verify-hook.py --install ~/.claude/settings.json "python3 <deployed path> || exit 2"
+Wired by ops/scripts/install/install-claude-governance.sh; deployed by fleet-update.sh to
+~/.steadfaste-fleet/harnesses/claude-code/no-verify-hook.py.
+"""
+from __future__ import annotations
+
+import json
+import re
+import sys
+from pathlib import Path
+from typing import Any, Optional, TextIO
+
+DETECTOR = Path.home() / ".steadfaste-fleet" / "scripts" / "lib" / "git-hook-bypass.py"
+
+# Same coarse fallback as plugins/governance-enforcer/__init__.py (_GIT_BYPASS_FALLBACK);
+# tests/test_no_verify_consumers.py asserts the two stay identical.
+FALLBACK = re.compile(
+    r"GIT_CONFIG|GIT_DIR|GIT_COMMON_DIR"
+    r"|\b(?:export|declare\s+-x|typeset\s+-x|unset)\s+(?:HOME|XDG_CONFIG_HOME)\b"
+    r"|(?:^|[^A-Za-z0-9_])git(?:[^A-Za-z0-9_]|$)[\s\S]*?(?:--no-v|hookspath|--git-dir|include\.|"
+    r"includeif|alias\.|commit-tree|send-pack|fast-import|mktag|update-ref|hash-object|"
+    r"stash\s+(?:create|store)|\breplace\b)"
+    r"|(?:\bHOME=|XDG_CONFIG_HOME=|\benv\s+-[iu]|\bsudo\b)[\s\S]*?(?:^|[^A-Za-z0-9_])git(?:[^A-Za-z0-9_]|$)"
+    r"|(?:^|[^A-Za-z0-9_])git(?:[^A-Za-z0-9_]|$)[^;&|\n]*\bcommit\b[^;&|\n]*\s-[a-zA-Z]*n",
+    re.IGNORECASE,
+)
+
+
+def load_detector(path: Path = DETECTOR) -> Any:
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("git_hook_bypass", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"no loader for {path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def judge(command: str, cwd: str, detector: Any = None,
+          detector_path: Path = DETECTOR) -> Optional[str]:
+    """Reason to refuse, or None. Never raises for a detector problem: falls back closed."""
+    if not command:
+        return None
+    try:
+        mod = detector if detector is not None else load_detector(detector_path)
+        return mod.find_bypass(command, cwd=cwd or None)
+    except Exception as exc:  # noqa: BLE001 — a broken detector must not open the gate
+        if FALLBACK.search(command):
+            return ("command resembles a git hook skip and the precise check failed "
+                    f"({type(exc).__name__}: {exc})")
+        return None
+
+
+def deny_payload(reason: str) -> dict:
+    return {"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "deny",
+        "permissionDecisionReason": (
+            "GIT HOOK SKIP REFUSED — " + reason + ". No hook skip is tolerated "
+            "(--no-verify in any spelling, commit -n, hooksPath/include/alias/GIT_CONFIG_*/"
+            "GIT_DIR/HOME overrides, hook-free plumbing). Run the normal command and fix what "
+            "the hooks report."),
+    }}
+
+
+def handle(payload: dict, out: TextIO, detector: Any = None,
+           detector_path: Path = DETECTOR) -> int:
+    if payload.get("tool_name") != "Bash":
+        return 0
+    tool_input = payload.get("tool_input") or {}
+    command = str(tool_input.get("command") or "")
+    reason = judge(command, str(payload.get("cwd") or ""), detector, detector_path)
+    if reason:
+        out.write(json.dumps(deny_payload(reason)) + "\n")
+    return 0
+
+
+def merge_settings(settings: dict, command: str) -> dict:
+    """Add (or re-point) this hook under PreToolUse/Bash; keep every other hook."""
+    hooks = settings.setdefault("hooks", {})
+    entries = [
+        e for e in hooks.get("PreToolUse", [])
+        if not any("no-verify-hook.py" in str(h.get("command", "")) for h in e.get("hooks", []))
+    ]
+    entries.append({"matcher": "Bash", "hooks": [{"type": "command", "command": command}]})
+    hooks["PreToolUse"] = entries
+    return settings
+
+
+def is_installed(settings: dict) -> bool:
+    for e in (settings.get("hooks") or {}).get("PreToolUse", []):
+        if e.get("matcher") in ("Bash", "*", "") and any(
+                "no-verify-hook.py" in str(h.get("command", "")) for h in e.get("hooks", [])):
+            return True
+    return False
+
+
+def main(argv: list) -> int:
+    if argv[:1] == ["--install"]:
+        settings_path = Path(argv[1]).expanduser()
+        command = argv[2]
+        data = json.loads(settings_path.read_text()) if settings_path.exists() else {}
+        settings_path.parent.mkdir(parents=True, exist_ok=True)
+        settings_path.write_text(json.dumps(merge_settings(data, command), indent=2) + "\n")
+        print(f"no-verify hook registered in {settings_path}")
+        return 0
+    payload = json.loads(sys.stdin.read() or "{}")
+    return handle(payload, sys.stdout)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except SystemExit:
+        raise
+    except BaseException as exc:  # noqa: BLE001 — every failure blocks (exit 2), never allows
+        sys.stderr.write(f"no-verify hook failed closed: {type(exc).__name__}: {exc}\n")
+        sys.exit(2)
