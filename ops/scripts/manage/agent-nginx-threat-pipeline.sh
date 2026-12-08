@@ -198,25 +198,38 @@ if [ -n "$F2B_LOG" ] && [ -n "$SECLIB" ]; then
   BOT_ARGS=()
   for j in $BOT_JAILS; do BOT_ARGS+=(--botsearch-jail "$j"); done
 
+  # Collect ban candidates. A library failure or timeout is FATAL: silently
+  # continuing with an empty result would mean "no bans this tick" — the
+  # exact silent-degradation class that caused the 2026-12-08 incident.
+  # (The env var FLEET_MIN_DISTINCT_DAYS is the SINGLE knob: the pipeline
+  # passes it as --min-distinct-days, which the library applies directly —
+  # no separate library default to drift.)
   if [ -n "$TIMEOUT_CMD" ]; then
-    F2B_TIMEOUT_RESULT=$($TIMEOUT_CMD 20 python3 "$SECLIB" ban-candidates \
+    if ! F2B_TIMEOUT_RESULT=$($TIMEOUT_CMD 20 python3 "$SECLIB" ban-candidates \
       "${LOG_ARGS[@]}" --min-distinct-days "$MIN_DAYS" "${BOT_ARGS[@]}" \
       --allow-file "${ALLOW_MANUAL:-/etc/nginx/allow-ips-manual.conf}" \
       --auth-log /var/log/auth.log \
       --access-log /var/log/nginx/access.log \
-      --access-log /var/log/nginx/app2-access.log 2>&1) || true
-    RC=$?
-    if [ "$RC" -eq 124 ]; then
-      error "ban collection timed out after 20s — ABORTING"
+      --access-log /var/log/nginx/app2-access.log 2>&1); then
+      RC=$?
+      if [ "$RC" -eq 124 ]; then
+        error "ban collection timed out after 20s — ABORTING"
+      else
+        error "ban collection failed (rc=${RC}) — ABORTING to avoid silent no-block"
+      fi
       exit 1
     fi
   else
-    F2B_TIMEOUT_RESULT=$(python3 "$SECLIB" ban-candidates \
+    if ! F2B_TIMEOUT_RESULT=$(python3 "$SECLIB" ban-candidates \
       "${LOG_ARGS[@]}" --min-distinct-days "$MIN_DAYS" "${BOT_ARGS[@]}" \
       --allow-file "${ALLOW_MANUAL:-/etc/nginx/allow-ips-manual.conf}" \
       --auth-log /var/log/auth.log \
       --access-log /var/log/nginx/access.log \
-      --access-log /var/log/nginx/app2-access.log 2>&1) || true
+      --access-log /var/log/nginx/app2-access.log 2>&1); then
+      RC=$?
+      error "ban collection failed (rc=${RC}) — ABORTING to avoid silent no-block"
+      exit 1
+    fi
   fi
   NEW_F2B_IPS="$F2B_TIMEOUT_RESULT"
 
@@ -317,8 +330,9 @@ fi
 # reloads fail2ban. Needs root; without passwordless sudo it prints the exact
 # commands and continues (fail2ban stays armed either way).
 # The sync script (sync-allow-ips-to-fail2ban.sh) ships in the SAME change as
-# this pipeline (registered in fleet-update.sh, deployed beside it), and the
-# library CLI it drives (fleet_security_lib.py ignoreip-content /
+# this pipeline — registered in fleet-update.sh (register block,
+# ops/scripts/fleet-update.sh ~line 749) and deployed beside this script — and
+# the library CLI it drives (fleet_security_lib.py ignoreip-content /
 # ban-candidates / allow-entries) is covered by the committed tests in
 # tests/test_fleet_security_lib.py.
 log "── Step 3b: Sync fail2ban ignoreip ──"
