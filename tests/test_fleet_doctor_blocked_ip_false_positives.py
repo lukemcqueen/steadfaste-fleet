@@ -120,3 +120,32 @@ def test_check_registers_through_results(tmp_path):
     assert "Blocked-IP false positives" in names
     row = next(c for c in res.checks if c["name"] == "Blocked-IP false positives")
     assert row["status"] == "FAIL"
+
+
+def test_shared_allowlist_loader_registers_module_before_exec(tmp_path):
+    """The loader must register fleet_security_lib in sys.modules BEFORE exec.
+
+    Python 3.14 dataclasses resolve their __module__ against sys.modules at
+    class-creation time; an unregistered module raises AttributeError, which
+    the loader's except would swallow into an EMPTY allowlist — silently
+    turning the allowlisted-IP FAIL into a PASS. A healthy load must return
+    the parsed entries, proving registration ran.
+    """
+    from fleet_doctor.checks import _read_allow_entries_shared
+    allow = _write(tmp_path, "allow.conf", "allow 222.111.179.67;  # office\n")
+    entries = _read_allow_entries_shared(allow)
+    assert entries == ["222.111.179.67"], entries
+
+
+def test_shared_allowlist_loader_returns_empty_on_broken_library(monkeypatch, tmp_path):
+    """A broken library must degrade to [] (the except path), never raise —
+    and never pretend the allowlist was read."""
+    import importlib.util
+    from fleet_doctor.checks import _read_allow_entries_shared
+
+    def boom(*a, **k):
+        raise RuntimeError("simulated library failure")
+
+    monkeypatch.setattr(importlib.util, "spec_from_file_location", boom)
+    entries = _read_allow_entries_shared(str(tmp_path / "allow.conf"))
+    assert entries == []

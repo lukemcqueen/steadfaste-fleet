@@ -59,15 +59,15 @@ for cand in \
   if [ -f "$cand" ]; then SECLIB="$cand"; break; fi
 done
 if [ -n "$SECLIB" ]; then
-  ALLOWED_IPS=($(python3 "$SECLIB" allow-entries --allow-file "$ALLOW_MANUAL" 2>/dev/null || true))
+  ALLOWED_IPS=($(python3 "$SECLIB" allow-entries --allow-file "$ALLOW_MANUAL"))
 elif [ -f "$ALLOW_MANUAL" ]; then
   # Fallback only when the shared library is missing (legacy hosts mid-deploy).
   while IFS= read -r line; do
-    line="$(echo "$line" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' 2>/dev/null || true)"
+    line="$(echo "$line" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
     [ -z "$line" ] && continue
     case "$line" in
       \#*) continue ;;
-      allow*) ALLOWED_IPS+=("$(echo "$line" | sed -E 's/^allow[[:space:]]+//; s/;.*$//' 2>/dev/null || true)") ;;
+      allow*) ALLOWED_IPS+=("$(echo "$line" | sed -E 's/^allow[[:space:]]+//; s/;.*$//')") ;;
     esac
   done < "$ALLOW_MANUAL"
 fi
@@ -137,7 +137,7 @@ if [ -f "$F2B_LOG" ] && [ -n "$SECLIB" ]; then
     --allow-file "$ALLOW_MANUAL" \
     --auth-log /var/log/auth.log \
     --access-log /var/log/nginx/access.log \
-    --access-log /var/log/nginx/app2-access.log 2>/dev/null || true)
+    --access-log /var/log/nginx/app2-access.log)
   while IFS= read -r ip; do
     [ -z "$ip" ] && continue
     # Skip private/local IPs (RFC 1918, loopback, link-local, multicast)

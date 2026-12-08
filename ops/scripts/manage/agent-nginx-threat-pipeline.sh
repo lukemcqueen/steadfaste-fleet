@@ -240,14 +240,14 @@ if [ -n "$F2B_LOG" ] && [ -n "$SECLIB" ]; then
   ALLOW_MANUAL="${ALLOW_MANUAL:-/etc/nginx/allow-ips-manual.conf}"
   ALLOWED_IPS=()
   if [ -n "$SECLIB" ]; then
-    ALLOWED_IPS=($(python3 "$SECLIB" allow-entries --allow-file "$ALLOW_MANUAL" 2>/dev/null || true))
+    ALLOWED_IPS=($(python3 "$SECLIB" allow-entries --allow-file "$ALLOW_MANUAL"))
   elif [ -f "$ALLOW_MANUAL" ]; then
     while IFS= read -r line; do
-      line="$(echo "$line" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' 2>/dev/null || true)"
+      line="$(echo "$line" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
       [ -z "$line" ] && continue
       case "$line" in
         \#*) continue ;;
-        allow*) ALLOWED_IPS+=("$(echo "$line" | sed -E 's/^allow[[:space:]]+//; s/;.*$//' 2>/dev/null || true)") ;;
+        allow*) ALLOWED_IPS+=("$(echo "$line" | sed -E 's/^allow[[:space:]]+//; s/;.*$//')") ;;
       esac
     done < "$ALLOW_MANUAL"
   fi
