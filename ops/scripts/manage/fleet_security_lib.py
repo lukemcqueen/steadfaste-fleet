@@ -4,14 +4,19 @@
 Single source of truth for three things the fleet previously re-implemented
 in every script (with silent drift):
 
-1.  allow-ips-manual.conf parsing — the ONE parser, identical to the
-    reference implementation in fix-blocked-ips.py (split on ';' so trailing
-    ``# comment`` text is dropped, strip whitespace, require the ``allow``
-    prefix). Supports plain IPs and CIDRs.
+1.  allow-ips-manual.conf parsing — the ONE parser, mirroring the
+    reference implementation in fix-blocked-ips.py (`_parse_allow_entry`:
+    split on ';' so trailing ``# comment`` text is dropped, strip the
+    ``allow `` prefix and whitespace). This module additionally VALIDATES
+    the token with ipaddress and returns None for junk; the reference
+    returns the raw token. Parity is pinned by
+    tests/test_fleet_security_lib.py::test_allow_parser_parity_with_reference.
 2.  fail2ban ban-event collection — counts ONLY real ban lines
     (``NOTICE  [<jail>] Ban <ip>``), never ``Unban`` / ``Restore Ban`` /
     ``Found`` noise, and records the jail name + ban date so callers can
-    apply the distinct-day rule and the botsearch-forever rule.
+    apply the distinct-day rule and the botsearch-forever rule. Private /
+    reserved IPs are filtered by the AGGREGATOR (aggregate_bans), not the
+    line parser, so the raw event stream stays complete.
 3.  Legitimate-user exemption — an IP with a successful sshd login in
     auth.log, or with authenticated-looking traffic in the app nginx access
     logs, is never permanently blocked.
@@ -144,7 +149,12 @@ class BanEvent:
 
 
 def parse_ban_line(line: str) -> Optional[BanEvent]:
-    """Parse one fail2ban log line into a BanEvent, or None if not a real ban."""
+    """Parse one fail2ban log line into a BanEvent, or None if not a real ban.
+
+    NOTE: this parser validates only the IP octet range. Private/reserved
+    IP filtering is deliberately deferred to aggregate_bans, so the raw
+    event stream stays complete for callers that need it.
+    """
     m = _BAN_LINE_RE.search(line)
     if not m:
         return None
