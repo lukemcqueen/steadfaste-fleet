@@ -716,15 +716,25 @@ because the model/reviewer env knobs (`ADVERSARIAL_REVIEW_BACKEND`, `CLAUDE_REVI
 …) live in `.env` and "edit both `.env` files" is the reflexive pattern. Edits belong in
 the REPO canonical only; the deployed copy must stay a pointer.
 
-**Fix — convert, don't recreate:**
+**Fix — convert, don't recreate (GATED on content match):**
 
 ```bash
-cmp -s ~/.steadfaste-fleet/.env ~/steadfaste-fleet/.env && echo IDENTICAL   # prove content first
-sha256sum ~/.steadfaste-fleet/.env ~/steadfaste-fleet/.env                   # record for the report
-cp -a ~/.steadfaste-fleet/.env ~/.steadfaste-fleet/.env.bak-$(date +%Y%m%d%H%M%S)  # recovery point
-rm ~/.steadfaste-fleet/.env
-ln -s ~/steadfaste-fleet/.env ~/.steadfaste-fleet/.env                        # sanctioned shape
-# then re-run the sanctioned deploy; the consolidate-env guard passes
+# Gate the conversion: only when the deployed copy is a strict duplicate of the
+# repo canonical may it be replaced by a pointer. If they differ, the deployed
+# copy carries edits that would be LOST — merge them into the repo canonical
+# FIRST, then re-run this block.
+if cmp -s ~/.steadfaste-fleet/.env ~/steadfaste-fleet/.env; then
+  echo IDENTICAL                                # content matches — safe to relink
+  sha256sum ~/.steadfaste-fleet/.env ~/steadfaste-fleet/.env   # record for the report
+  cp -a ~/.steadfaste-fleet/.env ~/.steadfaste-fleet/.env.bak-$(date +%Y%m%d%H%M%S)  # recovery point
+  rm ~/.steadfaste-fleet/.env
+  ln -s ~/steadfaste-fleet/.env ~/.steadfaste-fleet/.env       # sanctioned shape
+  # then re-run the sanctioned deploy; the consolidate-env guard passes
+else
+  echo "DIFFERENT — merge deployed-only keys into the repo canonical first:"
+  diff ~/.steadfaste-fleet/.env ~/steadfaste-fleet/.env || true
+  exit 1   # never relink over a diverged deployed copy
+fi
 ```
 
 The conversion's backup adds to `Env backup sprawl` — settle it with the doctor's own
