@@ -212,6 +212,8 @@ if [ -n "$F2B_LOG" ] && [ -n "$SECLIB" ]; then
       --access-log /var/log/nginx/access.log \
       --access-log /var/log/nginx/app2-access.log 2>&1); then
       RC=$?
+      # error() logs; the `exit 1` on the next line is the actual abort —
+      # without it the pipeline would continue with an empty ban list.
       if [ "$RC" -eq 124 ]; then
         error "ban collection timed out after 20s — ABORTING"
       else
@@ -354,7 +356,7 @@ if [ -n "$SYNC_SCRIPT" ]; then
     log "  ⚠ fail2ban ignoreip sync failed (rc=${SYNC_RC}) — operator commands printed above; fail2ban stays armed"
   fi
 else
-  log "  sync-allow-ips-to-fail2ban.sh not found — skipping (deploy will still block)"
+  log "  sync-allow-ips-to-fail2ban.sh not found — SKIPPING the ignoreip sync (nginx block deploy still runs; the operator should run fleet-update to install the sync script)"
 fi
 
 # ── Step 4: Commit & push ──

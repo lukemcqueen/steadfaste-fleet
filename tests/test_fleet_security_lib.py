@@ -263,6 +263,22 @@ def test_ignoreip_content_contains_allow_entries():
     assert "ignoreip = 127.0.0.1/8 ::1 222.111.179.67 62.169.130.0/24" in content
 
 
+def test_allow_entries_cli_output_is_one_entry_per_line(tmp_path):
+    """The CLI subcommand (what the bash scripts consume) prints bare
+    entries, one per line — no 'allow' prefix, no comments, no ';'."""
+    import subprocess
+    allow = _write(tmp_path, "allow.conf", ALLOW_FILE_TEXT)
+    lib = REPO / "ops" / "scripts" / "manage" / "fleet_security_lib.py"
+    out = subprocess.run(
+        [sys.executable, str(lib), "allow-entries", "--allow-file", str(allow)],
+        capture_output=True, text=True, check=True,
+    ).stdout
+    lines = [l for l in out.splitlines() if l]
+    assert "222.111.179.67" in lines
+    assert "62.169.130.0/24" in lines
+    assert all(not l.startswith("allow") and ";" not in l and "#" not in l for l in lines)
+
+
 def test_allow_parser_parity_with_reference():
     """The shared parser mirrors fix-blocked-ips.py `_parse_allow_entry`.
 
