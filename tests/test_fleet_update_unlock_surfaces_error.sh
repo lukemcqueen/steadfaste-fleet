@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+# Regression test: fleet-update.sh must SURFACE hermes-plugin-lock unlock
+# failures instead of swallowing them (2026-12-08 incident).
+#
+# The original failure: the deploy stopped at `cp: cannot create regular file
+# '.../loop-gov-mcp.py': Operation not permitted` because the immutable flag
+# was never cleared. Root cause: `sudo -n hermes-plugin-lock unlock
+# --fleet-update 2>/dev/null || true` swallowed the sudo failure (a sandbox
+# with "no new privileges" cannot run sudo), so the script continued to the
+# copy, which failed obscurely and aborted the whole deploy.
+#
+# Fix (41c3c3e1): capture stderr only (`2>&1 >/dev/null`) and warn with the
+# real error + remediation instead of discarding it. Behavior on success
+# unchanged (silent; the helper's stdout confirmation is discarded).
+#
+# This test drives the REAL function body extracted from the committed script
+# with a stubbed `sudo` on PATH, proving:
+#   (a) failure  → warning contains the captured sudo stderr
+#   (b) failure  → execution CONTINUES (no set -e abort; returns 0)
+#   (c) success  → no warning emitted, no stderr leak
+# and covers BOTH Site B branches:
+#   branch 1: `command -v hermes-plugin-lock` resolves on PATH
+#   branch 2: fallback `$_lock_helper` (FLEET_DEPLOY_HOME/scripts/...)
+#
+# Run: bash tests/test_fleet_update_unlock_surfaces_error.sh
+set -u
+
+SCRIPT="${FLEET_UPDATE_SCRIPT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/ops/scripts/fleet-update.sh}"
+PASS=0; FAIL=0
+note() { echo "PASS: $1"; PASS=$((PASS+1)); }
+bad()  { echo "FAIL: $1"; FAIL=$((FAIL+1)); }
+
+# ── Extract the Linux unlock block from the real script ────────────────
+# The block lives inside check_each_mapped_file(); we cut from the Linux
+# comment through the closing `  fi` of the Darwin/Linux branch. We then
+# wrap it in a function and source it with stubs in scope.
+# Load-bearing tokens must be present, else the extraction is stale.
+block="$(awk '
+  /# Linux: non-root chattr -i fails with/ {on=1}
+  on {print}
+  on && /^    fi$/ {exit}
+' "$SCRIPT")"
+if [[ -z "$block" ]]; then
+  bad "could not extract Linux unlock block from $SCRIPT"
+  echo "━━━ unlock block test: ${PASS} pass, ${FAIL} fail ━━━"
+  [[ "$FAIL" -eq 0 ]]
+  exit $?
+fi
+for tok in 'local _unlock_err' '2>&1 >/dev/null' 'warn' 'hermes-plugin-lock'; do
+  if ! grep -qF -- "$tok" <<<"$block"; then
+    bad "extracted block missing load-bearing token: $tok (script drifted?)"
+  fi
+done
+# The old swallowing pattern must be GONE from the sudo (Linux) unlock path.
+# (The macOS branch keeps `2>/dev/null || true` — owner-level chflags, no
+# sudo, not the failure mode this test guards.)
+if grep -qE 'sudo -n.*hermes-plugin-lock.*unlock[^|]*2>/dev/null \|\| true' "$SCRIPT"; then
+  bad "script still contains the swallowing pattern (2>/dev/null || true after unlock)"
+fi
+
+# ── Harness: stub sudo on PATH, source the real block ──────────────────
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+mkdir -p "$TMP/bin" "$TMP/deploy/scripts"
+
+cat > "$TMP/bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+# Stub sudo: behavior driven by env STUB_SUDO_RC / STUB_SUDO_ERR.
+if [[ "${STUB_SUDO_RC:-0}" != "0" ]]; then
+  printf '%s\n' "${STUB_SUDO_ERR:-sudo: a password is required}" >&2
+  exit "$STUB_SUDO_RC"
+fi
+# success: mimic the real helper's stdout confirmation lines
+printf 'UNLOCKED: %s\n' "$*" >&1
+exit 0
+EOF
+chmod +x "$TMP/bin/sudo"
+
+# A fake hermes-plugin-lock that command -v must find (branch 1).
+touch "$TMP/bin/hermes-plugin-lock"; chmod +x "$TMP/bin/hermes-plugin-lock"
+# A deploy-home helper copy (branch 2 fallback).
+touch "$TMP/deploy/scripts/hermes-plugin-lock"; chmod +x "$TMP/deploy/scripts/hermes-plugin-lock"
+
+warn() { WARN_LOG+="$*"$'\n'; }
+export PATH="$TMP/bin:$PATH"
+export FLEET_DEPLOY_HOME="$TMP/deploy"
+# The extracted block references $_lock_helper, declared ABOVE it in the real
+# function — declare it here so the block resolves it the same way.
+_lock_helper="${FLEET_DEPLOY_HOME}/scripts/hermes-plugin-lock"
+
+# Wrap the extracted block in a function so `local` and `return` work.
+# The block assumes warn() and _lock_helper are in scope.
+eval "$(printf 'unlock_branch() {\n%s\n}' "$block")"
+
+# ── Case 1: branch 1 (command -v resolves), sudo FAILS ─────────────────
+WARN_LOG=""; export STUB_SUDO_RC=1; export STUB_SUDO_ERR="sudo: a password is required"
+if unlock_branch; then rc=0; else rc=$?; fi
+if [[ "$rc" -ne 0 ]]; then bad "case 1: unlock_branch aborted (rc=$rc) — execution must continue"; else note "case 1: execution continues after unlock failure"; fi
+if [[ "$WARN_LOG" != *"sudo: a password is required"* ]]; then bad "case 1: warning missing captured sudo stderr — got: ${WARN_LOG:-<empty>}"; else note "case 1: warning carries the captured stderr"; fi
+if [[ "$WARN_LOG" != *"hermes-plugin-lock"* ]]; then bad "case 1: warning lacks remediation/hint text"; else note "case 1: warning includes remediation hint"; fi
+
+# ── Case 2: branch 1, sudo SUCCEEDS → silent ───────────────────────────
+WARN_LOG=""; export STUB_SUDO_RC=0; export STUB_SUDO_ERR=""
+if unlock_branch; then rc=0; else rc=$?; fi
+if [[ "$rc" -ne 0 ]]; then bad "case 2: success path returned non-zero"; else note "case 2: success returns 0"; fi
+if [[ -n "$WARN_LOG" ]]; then bad "case 2: warning emitted on success — got: $WARN_LOG"; else note "case 2: success is silent (no warning)"; fi
+
+# ── Case 3: branch 2 (fallback helper), sudo FAILS ──────────────────────
+# Hide branch 1: PATH must contain NO hermes-plugin-lock (the real one
+# lives in /usr/local/sbin, so removing the fake isn't enough). Build a
+# PATH with only the stub sudo, forcing `command -v hermes-plugin-lock`
+# to fail and the `elif [[ -f "$_lock_helper" ]]` fallback to run.
+mkdir -p "$TMP/path3"; cp "$TMP/bin/sudo" "$TMP/path3/sudo"
+export PATH="$TMP/path3:/usr/bin:/bin"
+WARN_LOG=""; export STUB_SUDO_RC=1; export STUB_SUDO_ERR="sudo: a password is required"
+if unlock_branch; then rc=0; else rc=$?; fi
+if [[ "$rc" -ne 0 ]]; then bad "case 3: fallback branch aborted (rc=$rc)"; else note "case 3: fallback branch continues after failure"; fi
+if [[ "$WARN_LOG" != *"sudo: a password is required"* ]]; then bad "case 3: fallback warning missing captured stderr — got: ${WARN_LOG:-<empty>}"; else note "case 3: fallback warning carries the captured stderr"; fi
+if [[ "$WARN_LOG" != *"$_lock_helper"* ]]; then bad "case 3: fallback warning lacks helper path — got: ${WARN_LOG:-<empty>}"; else note "case 3: fallback warning names the helper"; fi
+
+echo ""
+echo "━━━ unlock-surfaces-error test: ${PASS} pass, ${FAIL} fail ━━━"
+[[ "$FAIL" -eq 0 ]]
