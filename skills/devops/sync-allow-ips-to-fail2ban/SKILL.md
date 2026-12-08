@@ -113,6 +113,7 @@ fail2ban-client status | grep -i "number of jail"
 - **`sed` replaces the whole `ignoreip` line** — if jail.local is absent or lacks an `ignoreip` line, the script no-ops; create the line first with `sed -i "s/^ignoreip = .*/ignoreip = 127.0.0.1\/8 ::1/" "$JAIL_LOCAL"`.
 - **fail2ban reload is required** — editing the drop-in without `fail2ban-client reload` has no effect until the next service restart.
 - **Daily threat-pipeline cron** (5AM) deploys blocked IPs from `deploy/nginx/blocked_ips.add` — this allow-list flow is the complementary whitelist; keep them separate.
+- **Absent nft ban sets right after a fail2ban (re)start are expected, not a defect — `actionstart` is on-demand.** `nft list set inet f2b-table addr-set-<jail>` returning `Error: No such file or directory` means no ban has fired yet: the table/sets are created at the FIRST ban and `actionstop` deletes them at shutdown, so an empty tree right after `systemctl restart fail2ban` is the normal state. Verify health by the jail count (`fail2ban-client status` → `Number of jail`), not by set existence, and re-probe only after a ban has actually fired.
 
 ## Related
 - `threat-defense-pipeline` — the blocking side (fail2ban jails + nginx IP blocking)
