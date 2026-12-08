@@ -366,6 +366,30 @@ intuition, and by design: the review that used to land after the push now gates 
   (`search_files (target='files')`) or read the server's `review receipt written` line in
   `~/.hermes/logs/mcp-stderr.log`; a directory listing without hidden files reports "nothing" on a
   receipt that exists. A close only PRINTS about a receipt when writing it FAILED.
+- **A receipt is scoped by REPO SLUG, not just tip.** A range reviewed and closed in a git
+  WORKTREE writes `.reviewed-wt-<topic>-<tip>.json`; the main working tree's push scans
+  `.reviewed-<main-slug>-<tip>.json` (prefix-matched), so the content-coverage fallback cannot see
+  it — "no receipt covers this range" on CLEAN blobs is this. Fix: close a fresh cycle at the SAME
+  tip under a lock bound to the main repo; the blobs are already judged by content, so the receipt
+  appears immediately. Re-bind the session's repo by running any command with
+  `workdir=<main-repo>` (a `cd` inside the command string does NOT update the enforcer's
+  session-repo hint) — mechanism in `references/review-receipt-gate.md`.
+- **On a receipt-keyed push, commit NOTHING between the receipt-writing close and the push — the
+  receipt is keyed by tip SHA.** That includes the skill-drift reconciler's uncommitted backports:
+  the normal "commit reconciler output as convergence" would change the tip and kill the receipt.
+  Stash those files BY NAME, push, pop, and land the convergence as its own governed change after
+  the push lands.
+- **Before burning a 5–8 min deploy in the push sequence, read `cat ~/.steadfaste-fleet/state/update-commit`
+  vs `git rev-parse HEAD`.** A merge's post-merge hook auto-deploys, so `update-commit == HEAD`
+  means the range is already deployed — verify with the doctor (Deploy sync ✅) and skip the
+  re-deploy. And plan the verification before closing the lock: `fleet-doctor.py` (can write
+  dispositions) and `pytest` (writes `.pytest_cache`) are both write-class and refuse to run
+  without a lock — even `execute_code` when its cwd is the governed repo — so post-close checks
+  need read-only primitives (`read_file`/`search_files`) or their own lock cycle. The classifier
+  forces write-class on ANY command carrying a pipe, redirect, or compound segment
+  (`cmd | tail`, `cmd 2>&1`, `a && b`, even `groups`), so a bare read primitive is the only
+  lock-free form — wrap compound inspection in `read_file`/`search_files` instead of fighting
+  the gate with pipes.
 
 **The deploy chicken-and-egg — use a lock-carrier cycle, never an override.** The push gate also
 requires a doctor-clean DEPLOYED state, while the deploy (`fleet-dogfood.sh`) is a WRITE-class

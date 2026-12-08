@@ -50,18 +50,68 @@ Then deploy live:
 bash ~/.hermes/scripts/deploy-blocked-ips.sh
 ```
 
+### Remove a blocked IP (sanctioned removal)
+
+The pre-commit append-only guard refuses ANY shrink of `blocked_ips.add` —
+including a legitimate removal. The sanctioned path:
+
+1. Remove the line from `blocked_ips.add`.
+2. Append the IP to `ops/install/deploy/nginx/blocked_ips.removals`
+   (one per line, `#` comments allowed; the file is the removal audit trail).
+3. Stage BOTH files and commit them in the SAME commit. The guard passes
+   only when the manifest names EXACTLY the removed IPs — a missing,
+   unstaged, or extra-entry manifest is refused.
+
+Never bypass the guard (`--no-verify`, marker games) — the manifest IS the
+sanctioned path, and it is what keeps the shared list from silently shrinking.
+
 ### OR let the daily pipeline handle it:
 
 The pipeline runs at **05:00 KST daily**. It automatically:
 1. Collects fail2ban-confirmed bans (sole source since 2026-08-08 — the old
    ≥10 req/60min volume threshold was removed because legit dashboard users
-   trip it: one SPA refresh = 15-30 parallel requests)
+   trip it: one SPA refresh = 15-30 parallel requests). Ban collection runs
+   through the SHARED library `ops/scripts/manage/fleet_security_lib.py` —
+   never a raw `grep` of the log (see the aggregation rules below).
 2. Adds new IPs to `blocked_ips.add` (skipping allow-listed IPs)
 3. Commits and pushes to GitHub
 4. Deploys to nginx (reloads config)
 5. Reloads fail2ban nginx-badbots jail
 
 If the pipeline finds no new IPs, it stays silent (watchdog pattern).
+
+## Ban aggregation — a temporary ban never becomes a permanent block
+
+The pipeline, the scanner, the classifier and the doctor share ONE parser
+and ONE aggregator (`ops/scripts/manage/fleet_security_lib.py`, deployed to
+`~/.steadfaste-fleet/scripts/`). Rules:
+
+- **Only real ban events count.** A fail2ban ban line has the shape
+  `... fail2ban.actions [<pid>]: NOTICE  [<jail>] Ban <ip>`. Never
+  substring-match `Ban` — `grep -i "Ban"` also matches `Unban` and
+  `Restore Ban` lines, which is how one temporary ban became a permanent
+  block. Parse the NOTICE + jail + `Ban <ip>` shape.
+- **A permanent block needs evidence.** An IP qualifies only when banned by a
+  botsearch jail (confirmed scanner) OR on >= 3 distinct days within the
+  retained logs (`FLEET_MIN_DISTINCT_DAYS`, default 3). One http-auth /
+  limit-req / sshd ban never qualifies.
+- **Legitimate users are exempt, last.** Allow-listed (exact or CIDR via the
+  one shared parser), a successful `Accepted publickey|password` sshd login
+  in auth.log, or authenticated-looking app traffic (303 on POST sign-in,
+  2xx/3xx on app paths) — each exemption is logged with its reason.
+- **fail2ban ignoreip is generated from the allowlist** by
+  `sync-allow-ips-to-fail2ban.sh` (writes
+  `/etc/fail2ban/jail.d/00-allowlist.local` and reloads fail2ban); the
+  pipeline runs it every tick so an allow-listed IP can never be banned and
+  then permanently blocked.
+- **The doctor fails on false positives.** The `Blocked-IP false positives`
+  check FAILs when `/etc/nginx/blocked_ips.conf` holds an allow-listed or
+  SSH-login IP. A new doctor check must be registered in
+  `fleet_doctor/cli.py`'s import list AND its `all_checks` list, and load
+  shared logic via the library — never a third parser.
+
+Commands, log anatomy and operator steps:
+`references/ban-aggregation-and-allowlist.md`.
 
 ## ⚠ Private IP Filtering (RFC 1918)
 
@@ -77,14 +127,20 @@ All three IP collection paths in the pipeline **reject private/reserved IPs**:
 
 **Why this matters:** fail2ban can ban a LAN IP (your gateway/router) when attackers hit your server through its NAT. Without filtering, the pipeline blindly adds gateway IPs to the blocklist. These filters prevent that.
 
+**Testing the filter:** Python's `ipaddress` marks the documentation ranges
+`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24` as `is_private`, so a
+"public-only" filter silently drops test fixtures that use them. Use
+plainly global addresses (e.g. `8.8.8.8`) in fixtures for code that filters
+private ranges.
+
 **If you ever need to add a private IP to the blocklist** (unusual — only if nginx is behind an internal reverse proxy), add it to `/etc/nginx/allow-ips-manual.conf` instead to ensure it's never blocked.
 
 ## fail2ban Jails
 
 | Jail | Target | Ban Action |
 |------|--------|------------|
-| `sshd` | SSH brute force | iptables ban |
-| `nginx-badbots` | Bad bot HTTP traffic | iptables ban |
+| `sshd` | SSH brute force | nftables ban (moses) / iptables (other hosts) |
+| `nginx-badbots` | Bad bot HTTP traffic | nftables ban (moses) / iptables (other hosts) |
 
 ### Check jail status:
 
@@ -92,6 +148,18 @@ All three IP collection paths in the pipeline **reject private/reserved IPs**:
 sudo fail2ban-client status                  # list all jails
 sudo fail2ban-client status sshd             # sshd ban list
 ```
+
+Jail-detail status, `/var/log/fail2ban.log` and the sqlite DB are root-only —
+state only what you actually verified.
+
+**Banaction is per-host, not a fleet constant.** moses runs `banaction = nftables`
+(`/etc/fail2ban/jail.d/defaults-local.conf`), so `iptables -L f2b-*` finding nothing
+there is expected, not a defect. The nft sets `inet f2b-table addr-set-<jail>` are
+created **on demand at the first ban** (`actionstart_on_demand` defaults true): a
+fresh fail2ban start has no table at all — that is normal, not a broken enforcement.
+And `nft list set`'s "No such file or directory" cannot distinguish a missing table
+from a missing set; read it as "no ban sets exist right now" and confirm against the
+jail's ban list (operator).
 
 ## Pipeline Self-Healing
 

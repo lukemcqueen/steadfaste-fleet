@@ -32,6 +32,28 @@ printf '%s\n' "$out" | tail -5
 When a fallback branch "did not trigger", suspect the pipe before suspecting the branch.
 A `||` on a pipeline is a claim about the last command, not the first.
 
+### The `$(...) || true` + `$?` variant: the status read is ALWAYS 0
+
+`out=$(cmd 2>&1) || true; rc=$?` reads `$?` AFTER `true` ran — rc is 0 no matter how
+`cmd` died, so any `[ "$rc" -eq 124 ]` (timeout) branch is dead code and the failure is
+silently consumed into an empty `out`. This is the shape an adversarial reviewer files
+HIGH (swallowed-error): it looks like explicit timeout handling and never fires.
+
+**Rule.** Capture the status from the command substitution itself, never after a `||`:
+
+```bash
+if ! out=$(cmd 2>&1); then
+  rc=$?
+  [ "$rc" -eq 124 ] && echo "timed out" || echo "failed rc=$rc"
+  exit 1
+fi
+```
+
+The `if ! var=$(...)` shape both preserves the real exit code AND exempts the assignment
+from `set -e`, so a failing library call aborts the script instead of continuing with an
+empty result — continuing silently is how a "no bans this tick" reads when the collector
+actually crashed. Grep for `|| true` immediately followed by a `$?` read as a lint pass.
+
 ### The OTHER shape: under `set -euo pipefail` a failing producer ABORTS the script
 
 With pipefail set, the pipeline DOES report the producing command's status — and then
