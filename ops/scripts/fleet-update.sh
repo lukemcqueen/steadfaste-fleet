@@ -1507,9 +1507,17 @@ check_each_mapped_file() {
         warn "  check the NOPASSWD sudoers entry for hermes-plugin-lock, or that sudo can run outside a 'no new privileges' sandbox"
       fi
     elif [[ -f "$_lock_helper" ]]; then
-      if ! _unlock_err="$(sudo -n "$_lock_helper" unlock --fleet-update 2>&1 >/dev/null)"; then
-        warn "  hermes-plugin-lock unlock FAILED via $_lock_helper (${_unlock_err:-no error text}) — subsequent copies may fail with 'Operation not permitted'"
-        warn "  check the NOPASSWD sudoers entry for hermes-plugin-lock, or that sudo can run outside a 'no new privileges' sandbox"
+      if [[ $EUID -eq 0 ]]; then
+        # Root can clear chattr -i directly — the gated helper, no sudo needed.
+        if ! _unlock_err="$(bash "$_lock_helper" unlock --fleet-update 2>&1 >/dev/null)"; then
+          warn "  hermes-plugin-lock unlock FAILED via $_lock_helper (${_unlock_err:-no error text}) — subsequent copies may fail with 'Operation not permitted'"
+          warn "  check the helper is executable and the immutable flag is clearable"
+        fi
+      else
+        if ! _unlock_err="$(sudo -n "$_lock_helper" unlock --fleet-update 2>&1 >/dev/null)"; then
+          warn "  hermes-plugin-lock unlock FAILED via $_lock_helper (${_unlock_err:-no error text}) — subsequent copies may fail with 'Operation not permitted'"
+          warn "  check the NOPASSWD sudoers entry for hermes-plugin-lock, or that sudo can run outside a 'no new privileges' sandbox"
+        fi
       fi
     fi
   fi
