@@ -14,7 +14,7 @@ resolves `$HOME` in the child at spawn time (works on both platforms):
 ```json
 "loop-governance": {
   "command": "/bin/bash",
-  "args": ["-c", "AGENT_NAME=\"${AGENT_NAME:-$(sed -n 's/^AGENT_NAME=//p' \"$HOME/.steadfaste-fleet/agent.env\" 2>/dev/null | head -1)}\"; export AGENT_NAME=\"${AGENT_NAME:-claude}\"; exec \"$HOME/.steadfaste-fleet/venv/bin/python3\" \"$HOME/.steadfaste-fleet/tools/loop-governance/loop-gov-mcp.py\" --role loop-governance"]
+  "args": ["-c", "AGENT_NAME=\"${AGENT_NAME:-$(sed -n 's/^AGENT_NAME=//p' \"$HOME/.steadfaste-fleet/agent.env\" 2>/dev/null | head -1 | tr -d '\\042\\047 ')}\"; export AGENT_NAME=\"${AGENT_NAME:-claude}\"; exec \"$HOME/.steadfaste-fleet/venv/bin/python3\" \"$HOME/.steadfaste-fleet/tools/loop-governance/loop-gov-mcp.py\" --role loop-governance"]
 }
 ```
 

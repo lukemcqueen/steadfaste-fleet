@@ -306,8 +306,14 @@ def resolve_profile() -> str:
     misconfigured — fail loudly rather than silently writing rows as the
     machine name.
     """
-    profile = (os.environ.get("HERMES_PROFILE")
-               or os.environ.get("AGENT_NAME")
+    # Strip shell quoting from the ENV values exactly as _env_agent_name()
+    # does for the file: a launcher that copied agent.env verbatim passed
+    # '"moses"' and every call died on role mycortex_reader_"moses" (2026-12-08).
+    def _clean(v: str | None) -> str:
+        return (v or "").strip().strip("\"'").strip()
+
+    profile = (_clean(os.environ.get("HERMES_PROFILE"))
+               or _clean(os.environ.get("AGENT_NAME"))
                or _env_agent_name())
     if not profile:
         print("ERROR: cannot resolve agent identity — set AGENT_NAME in "
