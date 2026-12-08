@@ -3900,13 +3900,23 @@ def is_in_entries(ip, allow_entries):
   return False
 
 
+def _blocked_conf_default_path() -> str:
+    """Resolve the fleet nginx config dir like check_nginx does (macOS vs Linux)."""
+    if IS_MAC:
+        if os.uname().machine == "arm64":
+            return "/opt/homebrew/etc/nginx/blocked_ips.conf"
+        return "/usr/local/etc/nginx/blocked_ips.conf"
+    return "/etc/nginx/blocked_ips.conf"
+
+
 def check_blocked_ip_false_positives(res, blocked_conf=None, allow_file=None, auth_log=None):
   """8b. Blocked-IP false-positive guard: no allow-listed / SSH-login IPs.
 
-  Defaults read the live host paths; tests pass tmp_path fixtures.
+  Defaults read the live host paths (platform-resolved like check_nginx);
+  tests pass tmp_path fixtures.
   """
   status, detail, fix = blocked_ip_false_positive_verdict(
-      str(blocked_conf or Path("/etc/nginx/blocked_ips.conf")),
+      str(blocked_conf or Path(_blocked_conf_default_path())),
       str(allow_file or Path("/etc/nginx/allow-ips-manual.conf")),
       str(auth_log or Path("/var/log/auth.log")),
   )
