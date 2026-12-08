@@ -744,6 +744,10 @@ register_orch "ops/scripts/bus/generate-bus-wrappers.py"      "${FLEET_DEPLOY_HO
 register "ops/scripts/manage/nginx-security-scanner.sh"    "${FLEET_DEPLOY_HOME}/scripts/nginx-security-scanner.sh"
 register "ops/scripts/manage/agent-nginx-threat-pipeline.sh"     "${FLEET_DEPLOY_HOME}/scripts/agent-nginx-threat-pipeline.sh"
 register "ops/scripts/manage/deploy-blocked-ips.sh"        "${FLEET_DEPLOY_HOME}/scripts/deploy-blocked-ips.sh"
+# Shared threat-pipeline security logic + fail2ban ignoreip sync
+# (2026-12-08 incident fix: one allowlist parser, one ban aggregator)
+register "ops/scripts/manage/fleet_security_lib.py"        "${FLEET_DEPLOY_HOME}/scripts/fleet_security_lib.py"
+register "ops/scripts/manage/sync-allow-ips-to-fail2ban.sh" "${FLEET_DEPLOY_HOME}/scripts/sync-allow-ips-to-fail2ban.sh"
 # Evidence-based blocklist classifier (review-only, never edits/deploys)
 register "ops/scripts/manage/classify-blocked-ips.sh"      "${FLEET_DEPLOY_HOME}/scripts/classify-blocked-ips.sh"
 register "ops/scripts/agent/agent-remediate-apply.py"  "${FLEET_DEPLOY_HOME}/scripts/agent-remediate-apply.py"

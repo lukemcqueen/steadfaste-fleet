@@ -117,9 +117,14 @@ Real classification must run on Joseph (that's where the bans are).
 # 1. Confirm the IP is truly legit (user report, office range, etc.)
 # 2. Add to /etc/nginx/allow-ips-manual.conf (manual, human action):
 #      allow X.X.X.X;   # reason
-# 3. Remove from blocked_ips.add source:
+# 3. Remove from blocked_ips.add source AND stage the removal manifest
+#    (ops/install/deploy/nginx/blocked_ips.removals) naming exactly the
+#    removed IPs — the pre-commit append-only guard refuses any shrink
+#    without a matching manifest (2026-12-08):
 grep -vE '^(X\.X\.X\.X)$' blocked_ips.add > /tmp/b && mv /tmp/b blocked_ips.add
-# 4. Commit + push (agent can do this — blocked_ips.add is agent-writable)
+echo 'X.X.X.X   # reason for removal' >> blocked_ips.removals
+# 4. Commit + push (agent can do this — blocked_ips.add is agent-writable;
+#    stage BOTH blocked_ips.add and blocked_ips.removals in the same commit)
 # 5. The deploy-time generator strips allow-listed IPs automatically
 ```
 
@@ -172,3 +177,76 @@ the pruned source BEFORE regenerating its live conf, or it re-deploys the old
 - Burst changes: re-apply old values manually (templates are manual anyway).
 - The blocklist itself is never destroyed — cleanup only ever removes
   allow-listed or weak-evidence IPs, and fail2ban re-bans real threats.
+
+## 2026-12-08 — temporary bans must never become permanent blocks
+
+**Incident:** the operator's own IP was permanently blocked by nginx
+(`mweb-stage.<operator-domain>` returned 403). A single fail2ban ban (one of
+`hermes-http-auth` / `hermes-limit-req` / `hermes-botsearch`) was copied by
+the daily pipeline into `blocked_ips.add` and deployed as a permanent deny —
+even though a fail2ban ban is temporary by design, and the IP had hundreds of
+successful SSH logins plus normal signed-in app traffic.
+
+**Root causes (all fixed in this change):**
+1. `grep -i "Ban"` in the pipeline/scanner also matched `Unban` and
+   `Restore Ban` lines.
+2. One ban event was enough to qualify an IP for a permanent block.
+3. `/etc/fail2ban/jail.local` ignoreip was not kept in sync with
+   `/etc/nginx/allow-ips-manual.conf`, so fail2ban could ban an IP the
+   operator had already allow-listed in nginx.
+4. Nothing checked whether an IP looked like a legitimate user (SSH logins,
+   signed-in app traffic) before blocking it.
+
+**New rules (shared via `ops/scripts/manage/fleet_security_lib.py`):**
+- Only real `NOTICE [<jail>] Ban <ip>` fail2ban lines count; the jail name
+  and ban date are recorded with each event.
+- An IP is a permanent-block candidate only if it was banned by a botsearch
+  jail OR banned on at least 3 distinct days (`FLEET_MIN_DISTINCT_DAYS`,
+  default 3) within the retained logs. One `limit-req`/`http-auth` ban never
+  qualifies.
+- Exemptions (applied last, logged as reasons): allow-listed (exact or CIDR,
+  via the ONE shared parser), successful `Accepted publickey|password` sshd
+  logins in `auth.log*`, or authenticated-looking app traffic in the nginx
+  access logs (e.g. 303 on POST sign-in followed by 2xx/3xx).
+- The allowlist parser is shared by `nginx-security-scanner.sh`,
+  `agent-nginx-threat-pipeline.sh`, `classify-blocked-ips.sh` and the
+  doctor check; `fix-blocked-ips.py` remains the reference implementation.
+- `sync-allow-ips-to-fail2ban.sh` regenerates
+  `/etc/fail2ban/jail.d/00-allowlist.local`
+  (`ignoreip = 127.0.0.1/8 ::1 <all allow entries>`) and reloads fail2ban;
+  the pipeline runs it every tick (Step 3b).
+- `fleet-doctor.py` gains a `Blocked-IP false positives` check that FAILs
+  when `/etc/nginx/blocked_ips.conf` contains an IP that is allow-listed or
+  has a successful SSH login.
+
+**False-positive audit result (2026-12-08):** after removing the incident IP
+from `blocked_ips.add`, one remaining entry (an allow-listed office IP, "m"
+in the manual allowlist) was flagged. It is stripped at deploy time by
+`fix-blocked-ips.py` and NOT currently present in the live conf, but it is
+reported for removal from the source list — the incident fix removes nothing
+automatically beyond the operator IP.
+
+**Operator steps (root, on the affected host):**
+```bash
+# 1. Confirm which jail banned the operator IP (evidence):
+sudo zgrep -h <OPERATOR_IP> /var/log/fail2ban.log*   # the blocked operator IP
+
+# 2. Dry-run the new pipeline against real logs (must NOT list the operator IP):
+sudo python3 ~/.steadfaste-fleet/scripts/fleet_security_lib.py ban-candidates \
+  --log /var/log/fail2ban.log --log /var/log/fail2ban.log.1 \
+  --allow-file /etc/nginx/allow-ips-manual.conf \
+  --auth-log /var/log/auth.log --access-log /var/log/nginx/access.log
+
+# 3. Sync fail2ban ignoreip with the nginx allowlist:
+sudo bash ~/.steadfaste-fleet/scripts/sync-allow-ips-to-fail2ban.sh
+# verify: sudo fail2ban-client status | grep -c jail ; grep ignoreip /etc/fail2ban/jail.d/00-allowlist.local
+
+# 4. Re-deploy the blocklist and verify nginx:
+sudo /usr/local/sbin/fix-blocked-ips.py --repo ~/steadfaste-fleet
+sudo nginx -t && sudo nginx -s reload
+
+# 5. Confirm the site answers from an allow-listed IP:
+curl -s -o /dev/null -w '%{http_code}' https://<stage-host>/  # the operator's stage host
+```
+No IP in `blocked_ips.add` is removed by automation beyond the incident IP;
+everything else is reported for operator decision.

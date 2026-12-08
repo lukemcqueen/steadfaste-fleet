@@ -1,0 +1,12 @@
+# Operator-authorized removals from blocked_ips.add.
+#
+# Each removal commit MUST stage this manifest alongside the blocklist edit,
+# naming exactly the IPs removed (one per line, `#` comments allowed). The
+# pre-commit append-only guard refuses any blocklist shrink whose removed IPs
+# do not match this file byte-for-byte — no manifest, no removal. Keep entries
+# appended; the file is the audit trail for why IPs left the shared list.
+#
+# 2026-12-08: operator's own IP — temporarily banned by fail2ban, wrongly
+#   made permanent by the pre-fix pipeline. Manually allow-listed in
+#   /etc/nginx/allow-ips-manual.conf; removed from the blocklist source.
+121.190.233.195

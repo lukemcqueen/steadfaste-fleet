@@ -3755,6 +3755,164 @@ def nginx_available():
   return bool(out.strip())
 
 
+# ── Blocked-IP false-positive guard (2026-12-08 incident fix) ────────────────
+# The nginx threat pipeline permanently blocked the operator's own IP
+# (2026-12-08 incident) because a single fail2ban ban was treated as a
+# permanent block. This check fails when /etc/nginx/blocked_ips.conf still
+# contains an IP that is either in the manual allowlist
+# (allow-ips-manual.conf) or has a successful SSH login in auth.log — i.e. a
+# legitimate user. The allowlist is parsed by the SHARED fleet_security_lib
+# parser (the same one the pipeline, scanner, classifier and
+# fix-blocked-ips.py use), so this check can never disagree with the
+# deploy-time strip logic.
+
+def _read_allow_entries_shared(allow_file):
+  """Return allow entries via fleet_security_lib; [] when unavailable/empty.
+
+  Prefers the deployed copy of the shared library, then the repo copy. A host
+  where neither exists (or the file is unreadable) yields [] — the check then
+  still reports blocked IPs, just without the allowlist axis.
+  """
+  import importlib.util
+  candidates = [
+      # Sibling of this file (works in the repo tree AND the deployed tree,
+      # where fleet_doctor/ lives next to fleet_security_lib.py under scripts/).
+      Path(__file__).resolve().parent.parent / "fleet_security_lib.py",
+      Path(FLEET_DEPLOY_HOME) / "scripts" / "fleet_security_lib.py",
+      FLEET_REPO / "ops" / "scripts" / "manage" / "fleet_security_lib.py",
+  ]
+  for cand in candidates:
+    if not cand.is_file():
+      continue
+    try:
+      spec = importlib.util.spec_from_file_location("fleet_security_lib", cand)
+      if spec is None or spec.loader is None:
+        continue
+      mod = importlib.util.module_from_spec(spec)
+      # Register BEFORE exec_module: the module's dataclasses resolve their
+      # __module__ against sys.modules at class-creation time (Python 3.14),
+      # and an unregistered module crashes with AttributeError, which the
+      # except below would silently swallow into an EMPTY allowlist.
+      sys.modules["fleet_security_lib"] = mod
+      spec.loader.exec_module(mod)
+      return mod.read_allow_entries(str(allow_file))
+    except Exception:
+      continue
+  return []
+
+
+def _blocked_conf_ips(blocked_conf):
+  """Public IPs currently denied by blocked_ips.conf (deny lines only)."""
+  ips = []
+  try:
+    with open(blocked_conf, encoding="utf-8", errors="replace") as fh:
+      for line in fh:
+        m = re.match(r"\s*deny\s+([0-9.]+);", line)
+        if m:
+          ips.append(m.group(1))
+  except OSError:
+    return None  # unreadable/absent — caller decides the verdict
+  return ips
+
+
+def _ssh_login_ips(auth_log):
+  """IPs with a successful sshd login (Accepted publickey|password)."""
+  out = set()
+  try:
+    with open(auth_log, encoding="utf-8", errors="replace") as fh:
+      for line in fh:
+        if "Accepted" not in line:
+          continue
+        m = re.search(r"Accepted\s+(?:publickey|password)\s+for\s+\S+\s+from\s+([0-9.]+)", line)
+        if m:
+          out.add(m.group(1))
+  except OSError:
+    return None
+  return out
+
+
+def blocked_ip_false_positive_verdict(blocked_conf, allow_file, auth_log):
+  """Verdict for the blocked-IP false-positive check.
+
+  Returns (status, detail, remedy):
+    PASS  — no blocked IP is allow-listed or has a successful SSH login
+    FAIL  — at least one blocked IP is a false positive (named)
+    WARN  — evidence unreadable (auth.log or blocked_ips.conf unreadable)
+    INFO  — blocked_ips.conf absent (host not running the fleet nginx blocklist)
+  """
+  if not Path(blocked_conf).is_file():
+    return ("INFO", f"{blocked_conf} not present — no fleet blocklist deployed", "")
+  ips = _blocked_conf_ips(blocked_conf)
+  if ips is None:
+    return ("WARN", f"{blocked_conf} unreadable — cannot verify blocked IPs",
+            f"Run: sudo ls -l {blocked_conf}")
+  if not ips:
+    return ("PASS", "no denied IPs in blocked_ips.conf", "")
+
+  allow_entries = _read_allow_entries_shared(allow_file)
+  allowlisted = [ip for ip in ips if is_in_entries(ip, allow_entries)]
+
+  ssh_ips = _ssh_login_ips(auth_log)
+  if ssh_ips is None:
+    # auth.log is root-only on most hosts; without it the SSH axis is
+    # unverifiable, but the allowlist axis still counts.
+    bad = allowlisted
+    if bad:
+      return ("FAIL",
+              f"blocked but allow-listed: {', '.join(bad)}",
+              f"Remove from {blocked_conf} and blocked_ips.add; keep in {allow_file}")
+    return ("WARN",
+            f"{auth_log} unreadable — SSH-login axis not verified",
+            f"Run: sudo zgrep -h Accepted {auth_log}*")
+
+  ssh_hits = [ip for ip in ips if ip in ssh_ips]
+  bad = sorted(set(allowlisted + ssh_hits))
+  if bad:
+    reasons = []
+    for ip in bad:
+      bits = []
+      if ip in allowlisted:
+        bits.append("allow-listed")
+      if ssh_ips and ip in ssh_ips:
+        bits.append("successful SSH login")
+      reasons.append(f"{ip} ({' + '.join(bits)})")
+    return ("FAIL",
+            "blocked IPs with legitimate-user evidence: " + "; ".join(reasons),
+            f"Remove from {blocked_conf} and the repo blocked_ips.add; keep in {allow_file}")
+  return ("PASS", f"{len(ips)} blocked IPs carry no legitimate-user evidence", "")
+
+
+def is_in_entries(ip, allow_entries):
+  """True when ip is exactly listed or inside an allowed CIDR (pure helper)."""
+  try:
+    addr = __import__("ipaddress").ip_address(ip)
+  except ValueError:
+    return False
+  for entry in allow_entries:
+    if "/" in entry:
+      try:
+        if addr in __import__("ipaddress").ip_network(entry, strict=False):
+          return True
+      except ValueError:
+        continue
+    elif entry == ip:
+      return True
+  return False
+
+
+def check_blocked_ip_false_positives(res, blocked_conf=None, allow_file=None, auth_log=None):
+  """8b. Blocked-IP false-positive guard: no allow-listed / SSH-login IPs.
+
+  Defaults read the live host paths; tests pass tmp_path fixtures.
+  """
+  status, detail, fix = blocked_ip_false_positive_verdict(
+      str(blocked_conf or Path("/etc/nginx/blocked_ips.conf")),
+      str(allow_file or Path("/etc/nginx/allow-ips-manual.conf")),
+      str(auth_log or Path("/var/log/auth.log")),
+  )
+  res.add("Blocked-IP false positives", status, detail, fix)
+
+
 def _check_enforcer_permissions(res, plugin_dir, hooks_dir):
   """Check that enforcement files have expected restrictive permissions."""
   checks = [
