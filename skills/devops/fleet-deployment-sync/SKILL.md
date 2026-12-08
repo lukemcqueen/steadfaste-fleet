@@ -704,6 +704,36 @@ fail-safe re-securing enforcement, not a second fault. The `.env` symlink still 
 through the transition link; leave it alone and let the doctor's `Overall:` line be the
 arbiter.
 
+## Pitfall 32: A REAL-FILE `.env` at the deploy root breaks consolidate-env — the sanctioned shape is a symlink to the repo canonical
+
+`fleet-update.sh`'s consolidate-env step FAILS CLOSED when `~/.steadfaste-fleet/.env` is a
+REAL FILE, printing `<deploy>/.env is a real file (not a symlink) — refuse to replace unowned data`
+and exiting 1 (the trailing `relock ran on a FAILED exit (rc=1)` is the fail-safe
+re-securing enforcement, not a second fault). The sanctioned shape is
+`~/.steadfaste-fleet/.env -> ~/steadfaste-fleet/.env` (deployed → repo canonical). The
+real-file shape appears when a session writes the DEPLOYED copy in place — easy to do,
+because the model/reviewer env knobs (`ADVERSARIAL_REVIEW_BACKEND`, `CLAUDE_REVIEWER_MODEL`,
+…) live in `.env` and "edit both `.env` files" is the reflexive pattern. Edits belong in
+the REPO canonical only; the deployed copy must stay a pointer.
+
+**Fix — convert, don't recreate:**
+
+```bash
+cmp -s ~/.steadfaste-fleet/.env ~/steadfaste-fleet/.env && echo IDENTICAL   # prove content first
+sha256sum ~/.steadfaste-fleet/.env ~/steadfaste-fleet/.env                   # record for the report
+cp -a ~/.steadfaste-fleet/.env ~/.steadfaste-fleet/.env.bak-$(date +%Y%m%d%H%M%S)  # recovery point
+rm ~/.steadfaste-fleet/.env
+ln -s ~/steadfaste-fleet/.env ~/.steadfaste-fleet/.env                        # sanctioned shape
+# then re-run the sanctioned deploy; the consolidate-env guard passes
+```
+
+The conversion's backup adds to `Env backup sprawl` — settle it with the doctor's own
+instruction: keep ONE recovery point and delete the rest, but PROVE nothing is lost first.
+For each copy list its KEY NAMES only and diff against the live `.env`
+(`sed -n 's/^\([A-Za-z0-9_]*\)=.*/\1/p' <file> | sort -u`), then confirm any key unique to a
+copy has no live reader (`grep -rn <KEY>` across the repo — a key that is commented out in
+the live file has no reader). Record the survivors' sha256, keep the newest, delete the rest.
+
 ## Pitfall 12: A host BEHIND origin is silent, and the drift audit certifies it clean
 
 The opposite direction is NOT benign and nothing shouts about it. A host tens of
@@ -810,6 +840,18 @@ whose content appears in neither the repo working tree nor any committed revisio
 lesson written on this host that the deploy's guardrail refuses to overwrite. The
 update prints the instruction and ships no tool for it, so the reconciliation is the
 next step of the same job.
+
+**The deploy may have ALREADY auto-committed the backport — check `git log` and `git status`
+before hand-running the reconcile.** When the deploy's own reconcile step lands (measured:
+a drift-resolution deploy left a fresh `auto: reconcile skill-drift strands (skills=1)
+[pipeline]` commit under the session's FLEET-Session tag, with the repo tree CLEAN and
+the doctor's `Skill drift` row back to ✅), re-running `reconcile-stranded-skills.py` is a
+no-op on an already-converged tree — and committing again would duplicate the landing.
+The correct action is: read the auto-commit's diff (`git show --stat`), verify the
+backport carried the expected content AND the expected file (the parity capture rides the
+same commit), confirm repo == deployed byte-identical, then push the auto-commit as the
+cycle's deliverable. Only when `git log` shows NO such commit should you run the manual
+reconcile steps below.
 
 ```bash
 python3 ops/scripts/manage/check-skill-drift-parity.py        # detector: stranded list + verdict
