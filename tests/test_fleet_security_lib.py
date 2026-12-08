@@ -261,3 +261,53 @@ def test_ignoreip_content_contains_allow_entries():
     content = ignoreip_content(["222.111.179.67", "62.169.130.0/24"])
     assert "[DEFAULT]" in content
     assert "ignoreip = 127.0.0.1/8 ::1 222.111.179.67 62.169.130.0/24" in content
+
+
+def test_allow_parser_parity_with_reference():
+    """The shared parser mirrors fix-blocked-ips.py `_parse_allow_entry`.
+
+    The reference (ops/install/deploy/nginx/fix-blocked-ips.py) returns the
+    raw token after splitting on ';' and stripping 'allow '; this module
+    additionally VALIDATES the token. For every entry the reference accepts,
+    ours must return the SAME token; for junk entries ours returns None
+    (the reference returns the junk token — validation is our superset).
+    """
+    import importlib.util
+    import ipaddress
+
+    ref_path = REPO / "ops" / "install" / "deploy" / "nginx" / "fix-blocked-ips.py"
+    spec = importlib.util.spec_from_file_location("fix_blocked_ips_ref", ref_path)
+    ref = importlib.util.module_from_spec(spec)
+    sys.modules["fix_blocked_ips_ref"] = ref  # register before exec (3.14 dataclass rule)
+    spec.loader.exec_module(ref)
+
+    corpus = [
+        "allow 203.0.113.10;   # vendor",
+        "allow 62.169.130.0/24;  # office",
+        "allow 222.111.179.67;",
+        "  allow 175.197.234.117;  ",
+        "# comment",
+        "",
+        "deny 1.2.3.4;",
+        "allow 999.1.1.1;",
+        "allow not-an-ip;",
+        "allow ;",
+    ]
+    for line in corpus:
+        expected = ref._parse_allow_entry(line)
+        if expected is None:
+            assert parse_allow_entry(line) is None, f"reference rejects, ours accepts: {line!r}"
+            continue
+        # The reference returns the raw token (even junk); ours validates.
+        # Identical results are required on every VALID token; junk tokens
+        # must be rejected by ours (validation is our superset).
+        try:
+            if "/" in expected:
+                ipaddress.ip_network(expected, strict=False)
+            else:
+                ipaddress.ip_address(expected)
+        except ValueError:
+            assert parse_allow_entry(line) is None, f"ours accepted junk the reference returns raw: {line!r}"
+            continue
+        ours = parse_allow_entry(line)
+        assert ours == expected, f"token mismatch for {line!r}: ref={expected!r} ours={ours!r}"
