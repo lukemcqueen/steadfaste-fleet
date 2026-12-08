@@ -1386,7 +1386,10 @@ copy_file() {
         # --fleet-update token passes through sudoers arg matching.
         local _lock_bin _unlock_err
         _lock_bin="$(command -v hermes-plugin-lock 2>/dev/null || echo /usr/local/sbin/hermes-plugin-lock)"
-        if ! _unlock_err="$(sudo -n "$_lock_bin" unlock --fleet-update 2>&1)"; then
+        # Capture stderr only (2>&1 >/dev/null): the helper's stdout
+        # confirmation (UNLOCKED: ...) is cosmetic; keep the variable
+        # focused on the error text for the warning below.
+        if ! _unlock_err="$(sudo -n "$_lock_bin" unlock --fleet-update 2>&1 >/dev/null)"; then
           warn "  hermes-plugin-lock unlock FAILED (${_unlock_err:-no error text}) — if the copy below fails with 'Operation not permitted', the immutable flag is still set"
           warn "  check the NOPASSWD sudoers entry for hermes-plugin-lock, or that sudo can run outside a 'no new privileges' sandbox"
         fi
@@ -1499,12 +1502,12 @@ check_each_mapped_file() {
     # and the cp below aborted. Route through the sudo helper (NOPASSWD).
     local _unlock_err
     if command -v hermes-plugin-lock &>/dev/null; then
-      if ! _unlock_err="$(sudo -n hermes-plugin-lock unlock --fleet-update 2>&1)"; then
+      if ! _unlock_err="$(sudo -n hermes-plugin-lock unlock --fleet-update 2>&1 >/dev/null)"; then
         warn "  hermes-plugin-lock unlock FAILED (${_unlock_err:-no error text}) — subsequent copies may fail with 'Operation not permitted'"
         warn "  check the NOPASSWD sudoers entry for hermes-plugin-lock, or that sudo can run outside a 'no new privileges' sandbox"
       fi
     elif [[ -f "$_lock_helper" ]]; then
-      if ! _unlock_err="$(sudo -n "$_lock_helper" unlock --fleet-update 2>&1)"; then
+      if ! _unlock_err="$(sudo -n "$_lock_helper" unlock --fleet-update 2>&1 >/dev/null)"; then
         warn "  hermes-plugin-lock unlock FAILED via $_lock_helper (${_unlock_err:-no error text}) — subsequent copies may fail with 'Operation not permitted'"
         warn "  check the NOPASSWD sudoers entry for hermes-plugin-lock, or that sudo can run outside a 'no new privileges' sandbox"
       fi
