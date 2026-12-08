@@ -18,9 +18,11 @@
 #   (a) failure  → warning contains the captured sudo stderr
 #   (b) failure  → execution CONTINUES (no set -e abort; returns 0)
 #   (c) success  → no warning emitted, no stderr leak
-# and covers BOTH Site B branches:
-#   branch 1: `command -v hermes-plugin-lock` resolves on PATH
-#   branch 2: fallback `$_lock_helper` (FLEET_DEPLOY_HOME/scripts/...)
+# and covers BOTH unlock sites:
+#   Site A: copy_file (per-file unlock, `_lock_bin` resolution + echo fallback)
+#   Site B: check_each_mapped_file (batch unlock) — both branches:
+#     branch 1: `command -v hermes-plugin-lock` resolves on PATH
+#     branch 2: fallback `$_lock_helper` (FLEET_DEPLOY_HOME/scripts/...)
 #
 # Run: bash tests/test_fleet_update_unlock_surfaces_error.sh
 set -u
@@ -117,6 +119,37 @@ if unlock_branch; then rc=0; else rc=$?; fi
 if [[ "$rc" -ne 0 ]]; then bad "case 3: fallback branch aborted (rc=$rc)"; else note "case 3: fallback branch continues after failure"; fi
 if [[ "$WARN_LOG" != *"sudo: a password is required"* ]]; then bad "case 3: fallback warning missing captured stderr — got: ${WARN_LOG:-<empty>}"; else note "case 3: fallback warning carries the captured stderr"; fi
 if [[ "$WARN_LOG" != *"$_lock_helper"* ]]; then bad "case 3: fallback warning lacks helper path — got: ${WARN_LOG:-<empty>}"; else note "case 3: fallback warning names the helper"; fi
+
+# ── Case 4: Site A (copy_file), command -v resolves, sudo FAILS ────────
+# Restore the full PATH (fake hermes-plugin-lock back in play).
+export PATH="$TMP/bin:$PATH"
+# Extract the copy_file unlock block: from the P1-A hardening comment through
+# the `fi` closing the `if !` (8-space indent). Self-contained statement list.
+block_a="$(awk '
+  /# P1-A hardening: route exclusively/ {on=1}
+  on {print}
+  on && /^        fi$/ {exit}
+' "$SCRIPT")"
+if [[ -z "$block_a" ]]; then
+  bad "could not extract copy_file unlock block (Site A) from $SCRIPT"
+else
+  for tok in 'local _lock_bin' '2>&1 >/dev/null' 'warn' 'echo /usr/local/sbin/hermes-plugin-lock'; do
+    if ! grep -qF -- "$tok" <<<"$block_a"; then
+      bad "Site A block missing load-bearing token: $tok (script drifted?)"
+    fi
+  done
+  eval "$(printf 'unlock_copy_branch() {\n%s\n}' "$block_a")"
+  WARN_LOG=""; export STUB_SUDO_RC=1; export STUB_SUDO_ERR="sudo: a password is required"
+  if unlock_copy_branch; then rc=0; else rc=$?; fi
+  if [[ "$rc" -ne 0 ]]; then bad "case 4: Site A aborted (rc=$rc) — execution must continue"; else note "case 4: Site A continues after unlock failure"; fi
+  if [[ "$WARN_LOG" != *"sudo: a password is required"* ]]; then bad "case 4: Site A warning missing captured stderr — got: ${WARN_LOG:-<empty>}"; else note "case 4: Site A warning carries the captured stderr"; fi
+  if [[ "$WARN_LOG" != *"hermes-plugin-lock"* ]]; then bad "case 4: Site A warning lacks remediation/hint text"; else note "case 4: Site A warning includes remediation hint"; fi
+  # Site A success: silent.
+  WARN_LOG=""; export STUB_SUDO_RC=0; export STUB_SUDO_ERR=""
+  if unlock_copy_branch; then rc=0; else rc=$?; fi
+  if [[ "$rc" -ne 0 ]]; then bad "case 4b: Site A success returned non-zero"; else note "case 4b: Site A success returns 0"; fi
+  if [[ -n "$WARN_LOG" ]]; then bad "case 4b: Site A warning on success — got: $WARN_LOG"; else note "case 4b: Site A success is silent"; fi
+fi
 
 echo ""
 echo "━━━ unlock-surfaces-error test: ${PASS} pass, ${FAIL} fail ━━━"
