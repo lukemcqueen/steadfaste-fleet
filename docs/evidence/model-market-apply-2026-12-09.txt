@@ -1,0 +1,47 @@
+# Model-market apply 2026-12-09 — evidence
+
+Cycle: #8870 (governance session model-market-apply-2026-12-09)
+Scan signature: 6e217516d4971002 (stable across re-runs; re-run confirmed rc=1 apply_pending, price_changed=true, order_changed=false, violations=0, missing_models=[])
+
+## What changed (config/router-models.json)
+
+Price moves (in/out $/M; blended), copied from state/model-market.json:
+- deepseek/deepseek-v4-pro-0813 (rejected entry re-priced): 0.3/4.4 -> 0.1259/4.4 (blended 4.700 -> 4.5259; still above the hard $3.00/M cap). rejected fields updated: price_usd_per_m 4.7 -> 4.5259, ratio_of_baseline 6.27 -> 6.03, in_usd_per_m 0.3 -> 0.1259.
+- deepseek/deepseek-v4.1-flash (candidate, NOT routed): 0.0503/0.48 -> 0.05/0.48 (blended 0.5303 -> 0.5300). candidates note updated.
+- price_refresh_note_2026-12-09 added to derivation; derivation.heads unchanged (no routed head re-priced).
+
+No head identity moved (scan order_changed=false, tiers byte-identical). Baseline model and price unchanged (qwen3-coder-30b-a3b-instruct = 0.15 in + 0.6 out = $0.750/M) so model.default and ADVERSARIAL_REVIEWER_MODEL were NOT re-pointed. Session default verified: `hermes config get model.default` = qwen/qwen3-coder-30b-a3b-instruct (bare id, == baseline; no ADVERSARIAL_REVIEWER_MODEL in deploy-root .env — reviewer backend is the claude subscription path, untouched).
+
+## Unvetted cheaper candidates (reported, NOT adopted — A/B vetting required)
+
+Five unique $0/M free-tier candidates across all 15 pools: google/gemma-4-26b-a4b-it:free, google/gemma-4-31b-it:free, meta/muse-ember-1.1:free, ~recursive/flint-latest:free, recursive/flint-v1.1:free.
+Free-tier junk dropped (audio/specialty): google/lyria-3-pro-preview, google/lyria-3-clip-preview.
+
+## Verification (captured runs)
+
+### router-pools.py --write
+```
+wrote ~/.hermes/jev/routing.json from ~/steadfaste-fleet/config/router-models.json
+```
+rc=0
+
+### router-pools.py --selftest
+```
+SELFTEST PASSED — 3 tiers, 9 routed model(s), baseline $0.750/M, every non-hard head cheaper, every simple pool within its ceiling, 3 model(s) on the hard whitelist and nothing dearer than $3.00/M listed at all
+```
+rc=0
+
+### tests (fleet venv pytest)
+```
+collected 58 items
+tests/test_router_pools.py ............................                  [ 48%]
+tests/test_model_market_scan.py ..............................           [100%]
+============================= 58 passed in 6.07s ==============================
+```
+
+### prices match scan capture (verify_apply.py)
+```
+price mismatches: 0
+tiers identical to state: True
+config baseline: openrouter:qwen/qwen3-coder-30b-a3b-instruct
+```
