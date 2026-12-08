@@ -48,7 +48,7 @@ if [[ -z "$block" ]]; then
   [[ "$FAIL" -eq 0 ]]
   exit $?
 fi
-for tok in 'local _unlock_err' '2>&1 >/dev/null' 'warn' 'hermes-plugin-lock'; do
+for tok in 'local _unlock_err' '2>&1 >/dev/null' 'warn' 'hermes-plugin-lock' '$EUID -eq 0' 'bash "$_lock_helper" unlock'; do
   if ! grep -qF -- "$tok" <<<"$block"; then
     bad "extracted block missing load-bearing token: $tok (script drifted?)"
   fi
@@ -80,8 +80,18 @@ chmod +x "$TMP/bin/sudo"
 
 # A fake hermes-plugin-lock that command -v must find (branch 1).
 touch "$TMP/bin/hermes-plugin-lock"; chmod +x "$TMP/bin/hermes-plugin-lock"
-# A deploy-home helper copy (branch 2 fallback).
-touch "$TMP/deploy/scripts/hermes-plugin-lock"; chmod +x "$TMP/deploy/scripts/hermes-plugin-lock"
+# A deploy-home helper copy (branch 2 fallback + root branch). Stub behavior
+# driven by env STUB_HELPER_RC / STUB_HELPER_ERR (root branch runs it via bash).
+cat > "$TMP/deploy/scripts/hermes-plugin-lock" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${STUB_HELPER_RC:-0}" != "0" ]]; then
+  printf '%s\n' "${STUB_HELPER_ERR:-helper: unlock failed}" >&2
+  exit "$STUB_HELPER_RC"
+fi
+printf 'UNLOCKED: helper\n' >&1
+exit 0
+EOF
+chmod +x "$TMP/deploy/scripts/hermes-plugin-lock"
 
 warn() { WARN_LOG+="$*"$'\n'; }
 export PATH="$TMP/bin:$PATH"
@@ -90,19 +100,30 @@ export FLEET_DEPLOY_HOME="$TMP/deploy"
 # function — declare it here so the block resolves it the same way.
 _lock_helper="${FLEET_DEPLOY_HOME}/scripts/hermes-plugin-lock"
 
-# Wrap the extracted block in a function so `local` and `return` work.
-# The block assumes warn() and _lock_helper are in scope.
-eval "$(printf 'unlock_branch() {\n%s\n}' "$block")"
+# EUID is read-only in bash, so the block's `[[ $EUID -eq 0 ]]` branch can't
+# be forced from the harness directly. Substitute a TEST_EUID override into
+# the EXTRACTED COPY only (default: real EUID, so a non-root run keeps the
+# sudo branch). The token loop above still pins the REAL block's `$EUID -eq 0`
+# and `bash "$_lock_helper" unlock` text, so script drift fails the test.
+export TEST_EUID="${TEST_EUID:-$EUID}"
+block_test="$(printf '%s' "$block" | sed 's/\$EUID -eq 0/$TEST_EUID -eq 0/g')"
+if [[ "$block_test" == "$block" ]]; then
+  bad "EUID substitution failed — the real block no longer matches \$EUID -eq 0"
+fi
+
+# Wrap the extracted (EUID-substituted) block in a function so `local` and
+# `return` work. The block assumes warn() and _lock_helper are in scope.
+eval "$(printf 'unlock_branch() {\n%s\n}' "$block_test")"
 
 # ── Case 1: branch 1 (command -v resolves), sudo FAILS ─────────────────
-WARN_LOG=""; export STUB_SUDO_RC=1; export STUB_SUDO_ERR="sudo: a password is required"
+WARN_LOG=""; export TEST_EUID=1000; export STUB_SUDO_RC=1; export STUB_SUDO_ERR="sudo: a password is required"
 if unlock_branch; then rc=0; else rc=$?; fi
 if [[ "$rc" -ne 0 ]]; then bad "case 1: unlock_branch aborted (rc=$rc) — execution must continue"; else note "case 1: execution continues after unlock failure"; fi
 if [[ "$WARN_LOG" != *"sudo: a password is required"* ]]; then bad "case 1: warning missing captured sudo stderr — got: ${WARN_LOG:-<empty>}"; else note "case 1: warning carries the captured stderr"; fi
 if [[ "$WARN_LOG" != *"hermes-plugin-lock"* ]]; then bad "case 1: warning lacks remediation/hint text"; else note "case 1: warning includes remediation hint"; fi
 
 # ── Case 2: branch 1, sudo SUCCEEDS → silent ───────────────────────────
-WARN_LOG=""; export STUB_SUDO_RC=0; export STUB_SUDO_ERR=""
+WARN_LOG=""; export TEST_EUID=1000; export STUB_SUDO_RC=0; export STUB_SUDO_ERR=""
 if unlock_branch; then rc=0; else rc=$?; fi
 if [[ "$rc" -ne 0 ]]; then bad "case 2: success path returned non-zero"; else note "case 2: success returns 0"; fi
 if [[ -n "$WARN_LOG" ]]; then bad "case 2: warning emitted on success — got: $WARN_LOG"; else note "case 2: success is silent (no warning)"; fi
@@ -114,7 +135,7 @@ if [[ -n "$WARN_LOG" ]]; then bad "case 2: warning emitted on success — got: $
 # to fail and the `elif [[ -f "$_lock_helper" ]]` fallback to run.
 mkdir -p "$TMP/path3"; cp "$TMP/bin/sudo" "$TMP/path3/sudo"
 export PATH="$TMP/path3:/usr/bin:/bin"
-WARN_LOG=""; export STUB_SUDO_RC=1; export STUB_SUDO_ERR="sudo: a password is required"
+WARN_LOG=""; export TEST_EUID=1000; export STUB_SUDO_RC=1; export STUB_SUDO_ERR="sudo: a password is required"
 if unlock_branch; then rc=0; else rc=$?; fi
 if [[ "$rc" -ne 0 ]]; then bad "case 3: fallback branch aborted (rc=$rc)"; else note "case 3: fallback branch continues after failure"; fi
 if [[ "$WARN_LOG" != *"sudo: a password is required"* ]]; then bad "case 3: fallback warning missing captured stderr — got: ${WARN_LOG:-<empty>}"; else note "case 3: fallback warning carries the captured stderr"; fi
@@ -139,17 +160,32 @@ else
     fi
   done
   eval "$(printf 'unlock_copy_branch() {\n%s\n}' "$block_a")"
-  WARN_LOG=""; export STUB_SUDO_RC=1; export STUB_SUDO_ERR="sudo: a password is required"
+  WARN_LOG=""; export TEST_EUID=1000; export STUB_SUDO_RC=1; export STUB_SUDO_ERR="sudo: a password is required"
   if unlock_copy_branch; then rc=0; else rc=$?; fi
   if [[ "$rc" -ne 0 ]]; then bad "case 4: Site A aborted (rc=$rc) — execution must continue"; else note "case 4: Site A continues after unlock failure"; fi
   if [[ "$WARN_LOG" != *"sudo: a password is required"* ]]; then bad "case 4: Site A warning missing captured stderr — got: ${WARN_LOG:-<empty>}"; else note "case 4: Site A warning carries the captured stderr"; fi
   if [[ "$WARN_LOG" != *"hermes-plugin-lock"* ]]; then bad "case 4: Site A warning lacks remediation/hint text"; else note "case 4: Site A warning includes remediation hint"; fi
   # Site A success: silent.
-  WARN_LOG=""; export STUB_SUDO_RC=0; export STUB_SUDO_ERR=""
+  WARN_LOG=""; export TEST_EUID=1000; export STUB_SUDO_RC=0; export STUB_SUDO_ERR=""
   if unlock_copy_branch; then rc=0; else rc=$?; fi
   if [[ "$rc" -ne 0 ]]; then bad "case 4b: Site A success returned non-zero"; else note "case 4b: Site A success returns 0"; fi
   if [[ -n "$WARN_LOG" ]]; then bad "case 4b: Site A warning on success — got: $WARN_LOG"; else note "case 4b: Site A success is silent"; fi
 fi
+
+# ── Case 5: root branch (EUID 0), helper FAILS → warning + continue ────
+# Branch 2's root path: `bash "$_lock_helper" unlock` fails with helper stderr.
+export PATH="$TMP/path3:/usr/bin:/bin"   # no hermes-plugin-lock on PATH → elif
+WARN_LOG=""; export TEST_EUID=0; export STUB_HELPER_RC=1; export STUB_HELPER_ERR="helper: unlock failed"
+if unlock_branch; then rc=0; else rc=$?; fi
+if [[ "$rc" -ne 0 ]]; then bad "case 5: root branch aborted (rc=$rc) — execution must continue"; else note "case 5: root branch continues after helper failure"; fi
+if [[ "$WARN_LOG" != *"helper: unlock failed"* ]]; then bad "case 5: root warning missing captured helper stderr — got: ${WARN_LOG:-<empty>}"; else note "case 5: root warning carries the captured stderr"; fi
+if [[ "$WARN_LOG" != *"$_lock_helper"* ]]; then bad "case 5: root warning lacks helper path"; else note "case 5: root warning names the helper"; fi
+
+# ── Case 5b: root branch (EUID 0), helper SUCCEEDS → silent ────────────
+WARN_LOG=""; export TEST_EUID=0; export STUB_HELPER_RC=0; export STUB_HELPER_ERR=""
+if unlock_branch; then rc=0; else rc=$?; fi
+if [[ "$rc" -ne 0 ]]; then bad "case 5b: root success returned non-zero"; else note "case 5b: root success returns 0"; fi
+if [[ -n "$WARN_LOG" ]]; then bad "case 5b: root warning on success — got: $WARN_LOG"; else note "case 5b: root success is silent"; fi
 
 echo ""
 echo "━━━ unlock-surfaces-error test: ${PASS} pass, ${FAIL} fail ━━━"
