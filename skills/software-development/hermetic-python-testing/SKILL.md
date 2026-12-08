@@ -380,6 +380,12 @@ reload is only demonstrated by a FLIP on the identical input:
       spec = importlib.util.spec_from_file_location(name, os.path.normpath(path))
       assert spec is not None and spec.loader is not None, f"cannot load {path}"
       mod = importlib.util.module_from_spec(spec)
+      # Register BEFORE exec_module: dataclasses (and other decorators that
+      # resolve cls.__module__ against sys.modules) crash on Python 3.14 with
+      # AttributeError 'NoneType' object has no attribute '__dict__' when the
+      # module is not registered — and a bare except around the load then
+      # silently swallows the failure into an empty default.
+      sys.modules[name] = mod
       spec.loader.exec_module(mod)
       return mod
   validate = _load("cortex_bus_validate_test", "core/fleet_bus/validate.py")
@@ -387,6 +393,17 @@ reload is only demonstrated by a FLIP on the identical input:
   Works whenever the module has no intra-package imports. If it does, use a
   `conftest.py` `pythonpath` entry (pytest-managed) instead of hand-rolled
   inserts.
+- **A module loaded by path must be registered in `sys.modules` BEFORE
+  `exec_module` on Python 3.14+.** `spec_from_file_location` +
+  `module_from_spec` alone leave the module unregistered; dataclass classes
+  resolve their `__module__` against `sys.modules` at class-creation time and
+  crash with `AttributeError: 'NoneType' object has no attribute '__dict__'`.
+  When the caller swallows exceptions (`except Exception: continue`), the
+  failure is SILENT — the loader returns an empty default and the tests pass
+  or fail by import ORDER (the module is already in `sys.modules` when a
+  sibling test imported it normally). Register first, then exec; and never
+  blanket-swallow a loader exception into a meaningful default — log or
+  re-raise it, or a load failure becomes a false green.
 - **Import-time path constants** are the #1 hermeticity killer (see rule 1).
 - **Real identifiers in fixtures** — a numeric chat id (e.g. `111222333`)
   looks like an arbitrary integer and sails through the secret-leak detector;

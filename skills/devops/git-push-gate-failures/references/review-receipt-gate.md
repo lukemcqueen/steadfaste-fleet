@@ -109,6 +109,26 @@ The receipt is bound to the RANGE (base…tip), but the gate accepts ANY receipt
 `reviewed_blobs` cover every file the range changes — which is how a rebase that rewrote the
 tip can still push, and what `ops/scripts/lib/review-receipt-check.py` `--scan` decides.
 
+**The receipt is SLUG-scoped too — a close in a worktree writes a receipt the main-repo push
+cannot see.** `--scan` prefix-matches receipts by `-<slug>-` in the FILENAME
+(`.reviewed-<slug>-<tip>.json`), so the content-coverage fallback only ever considers receipts
+whose slug matches the repo being pushed. A range reviewed and closed in a git WORKTREE
+(e.g. `/tmp/wt-<topic>`) produces `.reviewed-wt-<topic>-<tip>.json`; the main working tree's
+push then refuses with "no receipt covers this range" even though every blob was CLEAN.
+The exit is NOT an override and NOT a re-review: close a fresh cycle at the SAME tip under a
+lock bound to the main repo — the close finds every blob already judged by content and writes
+the correctly-named receipt immediately (silently: closes only print about receipts when
+writing FAILED).
+
+**Why the close kept binding the worktree — the session-repo hint comes from tool-call args,
+and an explicit `workdir`/`cwd` parameter is consulted FIRST.** `cd …` inside the command
+string does NOT update the enforcer's session-repo hint; a call that passes
+`workdir=/home/<user>/steadfaste-fleet` does. After working in a worktree, every
+`begin_change` keeps resolving to the worktree slug until you run ONE command (any read) with
+the main repo as the `workdir` parameter — then `begin_change` binds the main repo and the
+close writes the right slug. Confirm before closing: the lock file's `repo_slug` field says
+which slug the receipt will carry.
+
 **Verify an old receipt still authorizes a REBASED tip before pushing.** After
 `git pull --rebase` moved origin/main (a peer pushed while you worked), the old tip-keyed
 receipt stays valid only if every blob it covers is unchanged AND it still covers every file
