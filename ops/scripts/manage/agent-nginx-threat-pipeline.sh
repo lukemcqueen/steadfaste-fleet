@@ -344,7 +344,15 @@ for cand in \
   if [ -x "$cand" ] || [ -f "$cand" ]; then SYNC_SCRIPT="$cand"; break; fi
 done
 if [ -n "$SYNC_SCRIPT" ]; then
-  bash "$SYNC_SCRIPT" 2>&1 | sed 's/^/    /' || true
+  # The sync script prints operator commands and exits 2 when passwordless
+  # sudo is unavailable — that outcome is logged as a WARNING (fail2ban
+  # stays armed; the operator runs the printed commands), never swallowed.
+  if bash "$SYNC_SCRIPT" 2>&1 | sed 's/^/    /'; then
+    log "  ✓ fail2ban ignoreip synced"
+  else
+    SYNC_RC=${PIPESTATUS[0]}
+    log "  ⚠ fail2ban ignoreip sync failed (rc=${SYNC_RC}) — operator commands printed above; fail2ban stays armed"
+  fi
 else
   log "  sync-allow-ips-to-fail2ban.sh not found — skipping (deploy will still block)"
 fi
