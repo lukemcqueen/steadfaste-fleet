@@ -832,9 +832,10 @@ if [[ -n "$_BIP_STATUS" ]]; then
       fi
       _BIP_REMOVED=$(comm -23 \
         <(sort -u "$_BIP_OLD") \
-        <(sort -u "$_BIP_NEW") 2>/dev/null || true)
+        <(sort -u "$_BIP_NEW") 2>/dev/null || _bip_fail "could not compute the removed IP set.")
       _BIP_MANIFEST=$(grep -vE '^[[:space:]]*(#|$)' "$_BIP_REMOVALS" 2>/dev/null | \
-        grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | sort -u || true)
+        grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | sort -u \
+        || _bip_fail "could not read the removal manifest.")
       if [[ "$_BIP_REMOVED" != "$_BIP_MANIFEST" ]]; then
         _bip_fail "the removal manifest does not match the removed IPs — diff says: [$(echo "$_BIP_REMOVED" | tr '\n' ' ')], manifest says: [$(echo "$_BIP_MANIFEST" | tr '\n' ' ')]."
       fi
