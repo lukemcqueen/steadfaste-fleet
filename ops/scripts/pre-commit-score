@@ -805,22 +805,52 @@ if [[ -n "$_BIP_STATUS" ]]; then
     || _bip_fail "could not read the STAGED blocklist (git show failed)."
   _BIP_OLD_SIZE=$(wc -c < "$_BIP_OLD" | tr -d ' ')
   _BIP_NEW_SIZE=$(wc -c < "$_BIP_NEW" | tr -d ' ')
+  _BIP_SANCTIONED_REMOVAL=0
   if [[ "$_BIP_OLD_SIZE" -gt 0 ]]; then
     # HEAD must end with a newline, or an "append" would silently extend
-    # (rewrite) the last existing entry.
-    if [[ "$(tail -c 1 "$_BIP_OLD" | wc -l | tr -d ' ')" != "1" ]]; then
+    # (rewrite) the last existing entry. (Not relevant to a sanctioned
+    # removal — the manifest below is the verification for that path.)
+    if [[ "$(tail -c 1 "$_BIP_OLD" | wc -l | tr -d ' ')" != "1" ]] && [[ "$_BIP_SANCTIONED_REMOVAL" -eq 0 ]]; then
       _bip_fail "the HEAD copy does not end with a newline — appending would rewrite its last entry."
     fi
     if [[ "$_BIP_NEW_SIZE" -lt "$_BIP_OLD_SIZE" ]]; then
-      _bip_fail "the staged copy is SHORTER than HEAD (${_BIP_NEW_SIZE} < ${_BIP_OLD_SIZE} bytes) — entries were removed."
+      # ── Sanctioned-removal exemption (2026-12-08 incident fix) ──
+      # The guard exists to stop SILENT shrinkages of the shared blocklist.
+      # An operator-authorized removal (a false-positive IP, an allow-listed
+      # user) is a documented runbook operation (blocklist-cleanup-ddos-relax
+      # step 3). It is allowed ONLY when a blocked_ips.removals manifest is
+      # staged in the SAME commit and names EXACTLY the IPs being removed —
+      # no manifest, no removal; manifest covers more than the diff, refused.
+      _BIP_REMOVALS="ops/install/deploy/nginx/blocked_ips.removals"
+      if [[ ! -f "$_BIP_REMOVALS" ]]; then
+        _bip_fail "the staged copy is SHORTER than HEAD (${_BIP_NEW_SIZE} < ${_BIP_OLD_SIZE} bytes) — entries were removed. To remove an IP, stage ops/install/deploy/nginx/blocked_ips.removals naming exactly the IPs removed (one per line)."
+      fi
+      if ! git diff --cached --quiet -- "$_BIP_REMOVALS" 2>/dev/null; then
+        :
+      else
+        _bip_fail "a removal manifest was NOT staged — the staged copy is SHORTER than HEAD."
+      fi
+      _BIP_REMOVED=$(comm -23 \
+        <(sort -u "$_BIP_OLD") \
+        <(sort -u "$_BIP_NEW") 2>/dev/null || true)
+      _BIP_MANIFEST=$(grep -vE '^[[:space:]]*(#|$)' "$_BIP_REMOVALS" 2>/dev/null | \
+        grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | sort -u || true)
+      if [[ "$_BIP_REMOVED" != "$_BIP_MANIFEST" ]]; then
+        _bip_fail "the removal manifest does not match the removed IPs — diff says: [$(echo "$_BIP_REMOVED" | tr '\n' ' ')], manifest says: [$(echo "$_BIP_MANIFEST" | tr '\n' ' ')]."
+      fi
+      # The manifest is the verification for a removal — the append-only
+      # prefix check below is about APPENDS and does not apply.
+      _BIP_SANCTIONED_REMOVAL=1
     fi
-    # Byte-exact prefix check via files (never $(...), which strips trailing
-    # newlines). `head -c N` + `cmp`, not `cmp -n N`: BSD cmp -n reports EOF
-    # when the shorter file is exactly N bytes long.
-    head -c "$_BIP_OLD_SIZE" "$_BIP_NEW" > "${_BIP_TMP}/prefix" 2>/dev/null \
-      || _bip_fail "could not read the staged prefix for comparison."
-    if ! cmp -s "$_BIP_OLD" "${_BIP_TMP}/prefix"; then
-      _bip_fail "existing entries were edited, reordered or replaced — the staged copy does not start with HEAD's content."
+    if [[ "$_BIP_SANCTIONED_REMOVAL" -eq 0 ]]; then
+      # Byte-exact prefix check via files (never $(...), which strips trailing
+      # newlines). `head -c N` + `cmp`, not `cmp -n N`: BSD cmp -n reports EOF
+      # when the shorter file is exactly N bytes long.
+      head -c "$_BIP_OLD_SIZE" "$_BIP_NEW" > "${_BIP_TMP}/prefix" 2>/dev/null \
+        || _bip_fail "could not read the staged prefix for comparison."
+      if ! cmp -s "$_BIP_OLD" "${_BIP_TMP}/prefix"; then
+        _bip_fail "existing entries were edited, reordered or replaced — the staged copy does not start with HEAD's content."
+      fi
     fi
   fi
   rm -rf "$_BIP_TMP"

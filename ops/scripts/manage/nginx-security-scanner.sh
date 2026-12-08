@@ -44,15 +44,30 @@ mkdir -p "$(dirname "$STATE_FILE")"
 # blocked_ips.add is agent-writable). Without this check, a legit office IP
 # that trips the volume threshold gets re-appended every scan, and the
 # deploy-time override keeps having to strip it — a pollution loop.
+# (2026-12-08) Parsing is SHARED via fleet_security_lib.py — the same parser
+# as the pipeline, classifier and fix-blocked-ips.py (the reference), so
+# CIDR entries and trailing `# comment` text behave identically everywhere.
 ALLOW_MANUAL="${ALLOW_MANUAL:-/etc/nginx/allow-ips-manual.conf}"
 ALLOWED_IPS=()
-if [ -f "$ALLOW_MANUAL" ]; then
+
+# Resolve the shared security library (repo tree or deployed tree).
+SECLIB=""
+for cand in \
+    "${FLEET_REPO}/ops/scripts/manage/fleet_security_lib.py" \
+    "${FLEET_DEPLOY_HOME:-${HOME}/.steadfaste-fleet}/scripts/fleet_security_lib.py" \
+    "$(dirname "${BASH_SOURCE[0]}")/fleet_security_lib.py"; do
+  if [ -f "$cand" ]; then SECLIB="$cand"; break; fi
+done
+if [ -n "$SECLIB" ]; then
+  ALLOWED_IPS=($(python3 "$SECLIB" allow-entries --allow-file "$ALLOW_MANUAL" 2>/dev/null || true))
+elif [ -f "$ALLOW_MANUAL" ]; then
+  # Fallback only when the shared library is missing (legacy hosts mid-deploy).
   while IFS= read -r line; do
-    line="$(echo "$line" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+    line="$(echo "$line" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' 2>/dev/null || true)"
     [ -z "$line" ] && continue
     case "$line" in
       \#*) continue ;;
-      allow*) ALLOWED_IPS+=("$(echo "$line" | sed -E 's/^allow[[:space:]]+//; s/;.*$//')") ;;
+      allow*) ALLOWED_IPS+=("$(echo "$line" | sed -E 's/^allow[[:space:]]+//; s/;.*$//' 2>/dev/null || true)") ;;
     esac
   done < "$ALLOW_MANUAL"
 fi
@@ -91,7 +106,12 @@ BAN_TIME="86400"   # fail2ban-style ban time (not used directly)
 # evidence (repeated auth failures, admin-path probes, archive crawls).
 NEW_IPS=()
 
-# Check fail2ban logs for confirmed bans
+# Check fail2ban logs for confirmed bans — via the SHARED ban-collection
+# library (2026-12-08 incident fix): only real `NOTICE [<jail>] Ban <ip>`
+# events count, Unban / Restore Ban lines no longer match, and an IP needs
+# a botsearch-jail ban or >= 3 distinct-day bans before it qualifies. The
+# library also applies the legitimate-user exemption (allowlist, sshd logins,
+# authenticated app traffic).
 # Linux: /var/log/fail2ban.log, macOS: /usr/local/var/log/fail2ban.log
 if [ -f "/var/log/fail2ban.log" ]; then
   F2B_LOG="/var/log/fail2ban.log"
@@ -100,7 +120,24 @@ elif [ -f "/opt/homebrew/var/log/fail2ban.log" ]; then
 else
   F2B_LOG="/usr/local/var/log/fail2ban.log"
 fi
-if [ -f "$F2B_LOG" ]; then
+if [ -f "$F2B_LOG" ] && [ -n "$SECLIB" ]; then
+  F2B_LOGS=("$F2B_LOG")
+  [ -f "${F2B_LOG}.1" ] && F2B_LOGS+=("${F2B_LOG}.1")
+  for gz in "${F2B_LOG}".*.gz; do
+    [ -f "$gz" ] && F2B_LOGS+=("$gz")
+  done
+  LOG_ARGS=()
+  for f in "${F2B_LOGS[@]}"; do LOG_ARGS+=(--log "$f"); done
+  MIN_DAYS="${FLEET_MIN_DISTINCT_DAYS:-3}"
+  BOT_JAILS="${FLEET_BOTSEARCH_JAILS:-hermes-botsearch}"
+  BOT_ARGS=()
+  for j in $BOT_JAILS; do BOT_ARGS+=(--botsearch-jail "$j"); done
+  CANDIDATES=$(python3 "$SECLIB" ban-candidates \
+    "${LOG_ARGS[@]}" --min-distinct-days "$MIN_DAYS" "${BOT_ARGS[@]}" \
+    --allow-file "$ALLOW_MANUAL" \
+    --auth-log /var/log/auth.log \
+    --access-log /var/log/nginx/access.log \
+    --access-log /var/log/nginx/app2-access.log 2>/dev/null || true)
   while IFS= read -r ip; do
     [ -z "$ip" ] && continue
     # Skip private/local IPs (RFC 1918, loopback, link-local, multicast)
@@ -117,14 +154,7 @@ if [ -f "$F2B_LOG" ]; then
     done
     $already && continue
     NEW_IPS+=("$ip")
-  done < <(for f in "$F2B_LOG" "${F2B_LOG}.1" "${F2B_LOG}".*.gz; do
-             [ -f "$f" ] || continue
-             if [[ "$f" == *.gz ]]; then
-               zcat "$f" 2>/dev/null || true
-             else
-               cat "$f" 2>/dev/null || true
-             fi
-           done | grep -i "ban.*[0-9]\+[0-9]\+[0-9]\+[0-9]\+" | grep -oP '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | sort -u)
+  done <<< "$CANDIDATES"
 fi
 
 # ── Step 2: Append new IPs ──

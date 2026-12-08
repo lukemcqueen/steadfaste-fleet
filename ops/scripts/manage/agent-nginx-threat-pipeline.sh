@@ -48,7 +48,16 @@ if git -C "${FLEET_REPO:-${HOME}/steadfaste-fleet}" rev-parse --git-dir &>/dev/n
   git -C "${FLEET_REPO:-${HOME}/steadfaste-fleet}" merge --quit 2>/dev/null || true
 fi
 
-FLEET_REPO="${FLEET_REPO:-${HOME}/steadfaste-fleet}"
+# Resolve the repo root robustly (same rule as deploy-blocked-ips.sh): env
+# override wins, then derive from this script's location (works from both the
+# repo working tree and the deployed tree), then fall back to ~/steadfaste-fleet.
+FLEET_REPO="${FLEET_REPO:-}"
+if [ -z "$FLEET_REPO" ] || [ ! -d "$FLEET_REPO/.git" ]; then
+  FLEET_REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd 2>/dev/null || true)"
+fi
+if [ -z "$FLEET_REPO" ] || [ ! -d "$FLEET_REPO/.git" ]; then
+  FLEET_REPO="${HOME}/steadfaste-fleet"
+fi
 SCANNER="${FLEET_REPO}/ops/scripts/manage/nginx-security-scanner.sh"
 SUBMIT_FILE="${FLEET_REPO}/ops/install/deploy/nginx/blocked_ips.submit"
 
@@ -145,6 +154,16 @@ else
 fi
 
 # ── Step 2: Collect fail2ban bans ──
+# (2026-12-08 incident fix) Ban collection is a SHARED library
+# (fleet_security_lib.py), the same one the scanner and classifier use:
+#   - only real `NOTICE [<jail>] Ban <ip>` lines count (Unban / Restore Ban
+#     no longer match — the old `grep -i "Ban"` was the root cause of
+#     permanent blocks from temporary bans)
+#   - a permanent block requires a botsearch-jail ban OR >= 3 distinct-day
+#     bans (configurable via FLEET_MIN_DISTINCT_DAYS)
+#   - legitimate users are exempt: allow-listed IPs (exact + CIDR, parsed by
+#     the one shared parser), IPs with successful sshd logins in auth.log,
+#     and IPs with authenticated-looking traffic in the app access logs
 log "── Step 2: Collect fail2ban bans ──"
 F2B_LOG=""
 # Only check for logs if fail2ban is actually installed
@@ -154,36 +173,57 @@ if $F2B_INSTALLED; then
   [ -f "/usr/local/var/log/fail2ban.log" ]   && F2B_LOG="/usr/local/var/log/fail2ban.log"
 fi
 
-if [ -n "$F2B_LOG" ]; then
+# Resolve the shared security library (repo tree or deployed tree).
+SECLIB=""
+for cand in \
+    "${FLEET_REPO}/ops/scripts/manage/fleet_security_lib.py" \
+    "${FLEET_DEPLOY_HOME:-${HOME}/.steadfaste-fleet}/scripts/fleet_security_lib.py" \
+    "$(dirname "${BASH_SOURCE[0]}")/fleet_security_lib.py"; do
+  if [ -f "$cand" ]; then SECLIB="$cand"; break; fi
+done
+
+if [ -n "$F2B_LOG" ] && [ -n "$SECLIB" ]; then
+  # Collect ban-candidate IPs from the retained fail2ban logs (plain + .gz),
+  # applying the distinct-day / botsearch rules AND the legitimate-user
+  # exemption in one shared place.
+  F2B_LOGS=("$F2B_LOG")
+  [ -f "${F2B_LOG}.1" ] && F2B_LOGS+=("${F2B_LOG}.1")
+  for gz in "${F2B_LOG}".*.gz; do
+    [ -f "$gz" ] && F2B_LOGS+=("$gz")
+  done
+  LOG_ARGS=()
+  for f in "${F2B_LOGS[@]}"; do LOG_ARGS+=(--log "$f"); done
+  MIN_DAYS="${FLEET_MIN_DISTINCT_DAYS:-3}"
+  BOT_JAILS="${FLEET_BOTSEARCH_JAILS:-hermes-botsearch}"
+  BOT_ARGS=()
+  for j in $BOT_JAILS; do BOT_ARGS+=(--botsearch-jail "$j"); done
+
   if [ -n "$TIMEOUT_CMD" ]; then
-    F2B_TIMEOUT_RESULT=$($TIMEOUT_CMD 20 bash -c '
-      F2B_LOG="$1"; FLEET_REPO="$2"
-      grep -i "Ban" "$F2B_LOG" 2>/dev/null | \
-        grep -oP '\'"'"'[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+'\'"'"' | sort -u | \
-        while IFS= read -r ip; do
-          [ -z "$ip" ] && continue
-          grep -qF "$ip" "${FLEET_REPO}/ops/install/deploy/nginx/blocked_ips.add" 2>/dev/null && continue
-          echo "$ip"
-        done
-    ' _ "$F2B_LOG" "$FLEET_REPO") || true
+    F2B_TIMEOUT_RESULT=$($TIMEOUT_CMD 20 python3 "$SECLIB" ban-candidates \
+      "${LOG_ARGS[@]}" --min-distinct-days "$MIN_DAYS" "${BOT_ARGS[@]}" \
+      --allow-file "${ALLOW_MANUAL:-/etc/nginx/allow-ips-manual.conf}" \
+      --auth-log /var/log/auth.log \
+      --access-log /var/log/nginx/access.log \
+      --access-log /var/log/nginx/app2-access.log 2>&1) || true
+    RC=$?
+    if [ "$RC" -eq 124 ]; then
+      error "ban collection timed out after 20s — ABORTING"
+      exit 1
+    fi
   else
-    # no timeout available, run without it
-    F2B_TIMEOUT_RESULT=$(bash -c '
-      F2B_LOG="$1"; FLEET_REPO="$2"
-      grep -i "Ban" "$F2B_LOG" 2>/dev/null | \
-        grep -oP '\'"'"'[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+'\'"'"' | sort -u | \
-        while IFS= read -r ip; do
-          [ -z "$ip" ] && continue
-          grep -qF "$ip" "${FLEET_REPO}/ops/install/deploy/nginx/blocked_ips.add" 2>/dev/null && continue
-          echo "$ip"
-        done
-    ' _ "$F2B_LOG" "$FLEET_REPO") || true
+    F2B_TIMEOUT_RESULT=$(python3 "$SECLIB" ban-candidates \
+      "${LOG_ARGS[@]}" --min-distinct-days "$MIN_DAYS" "${BOT_ARGS[@]}" \
+      --allow-file "${ALLOW_MANUAL:-/etc/nginx/allow-ips-manual.conf}" \
+      --auth-log /var/log/auth.log \
+      --access-log /var/log/nginx/access.log \
+      --access-log /var/log/nginx/app2-access.log 2>&1) || true
   fi
   NEW_F2B_IPS="$F2B_TIMEOUT_RESULT"
 
   # Validate all extracted IPs — reject garbage from fail2ban log parsing
   # Only lines matching IPv4 format (4 dot-separated octets, each 0-255) pass
   # Also reject RFC 1918 private ranges (10.x, 172.16-31.x, 192.168.x) and loopback (127.x)
+  # (belt-and-braces — the library already filters these)
   NEW_F2B_IPS=$(echo "$F2B_TIMEOUT_RESULT" | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | \
     awk -F. '{if($1<=255&&$2<=255&&$3<=255&&$4<=255)print}' | \
     grep -vE '^(127\.|10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.|0\.|169\.254\.|224\.|240\.)' || true)
@@ -194,16 +234,20 @@ if [ -n "$F2B_LOG" ]; then
   # re-appends it to blocked_ips.add — the pollution loop that re-captured
   # allow-listed office IPs after the 2026-08-08 fix (re-added
   # 08-10..08-12; real addresses live only in /etc/nginx/allow-ips-manual.conf).
-  # The allow-list always wins.
+  # The allow-list always wins. The library already applies this exemption,
+  # but keep the local guard for defence in depth (a manual allow edit that
+  # lands between the library read and the append here is caught).
   ALLOW_MANUAL="${ALLOW_MANUAL:-/etc/nginx/allow-ips-manual.conf}"
   ALLOWED_IPS=()
-  if [ -f "$ALLOW_MANUAL" ]; then
+  if [ -n "$SECLIB" ]; then
+    ALLOWED_IPS=($(python3 "$SECLIB" allow-entries --allow-file "$ALLOW_MANUAL" 2>/dev/null || true))
+  elif [ -f "$ALLOW_MANUAL" ]; then
     while IFS= read -r line; do
-      line="$(echo "$line" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+      line="$(echo "$line" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' 2>/dev/null || true)"
       [ -z "$line" ] && continue
       case "$line" in
         \#*) continue ;;
-        allow*) ALLOWED_IPS+=("$(echo "$line" | sed -E 's/^allow[[:space:]]+//; s/;.*$//')") ;;
+        allow*) ALLOWED_IPS+=("$(echo "$line" | sed -E 's/^allow[[:space:]]+//; s/;.*$//' 2>/dev/null || true)") ;;
       esac
     done < "$ALLOW_MANUAL"
   fi
@@ -263,6 +307,27 @@ elif $NEW_IPS; then
   fi
 else
   log "  No new IPs — skipping"
+fi
+
+# ── Step 3b: Sync fail2ban ignoreip with the manual allowlist ──
+# (2026-12-08 incident fix) The nginx allowlist and fail2ban ignoreip used to
+# drift apart, so fail2ban could ban an operator allow-listed IP and this
+# pipeline then made the temporary ban permanent. Every tick regenerates the
+# jail.d drop-in from allow-ips-manual.conf (via the shared parser) and
+# reloads fail2ban. Needs root; without passwordless sudo it prints the exact
+# commands and continues (fail2ban stays armed either way).
+log "── Step 3b: Sync fail2ban ignoreip ──"
+SYNC_SCRIPT=""
+for cand in \
+    "${FLEET_REPO}/ops/scripts/manage/sync-allow-ips-to-fail2ban.sh" \
+    "${FLEET_DEPLOY_HOME:-${HOME}/.steadfaste-fleet}/scripts/sync-allow-ips-to-fail2ban.sh" \
+    "$(dirname "${BASH_SOURCE[0]}")/sync-allow-ips-to-fail2ban.sh"; do
+  if [ -x "$cand" ] || [ -f "$cand" ]; then SYNC_SCRIPT="$cand"; break; fi
+done
+if [ -n "$SYNC_SCRIPT" ]; then
+  bash "$SYNC_SCRIPT" 2>&1 | sed 's/^/    /' || true
+else
+  log "  sync-allow-ips-to-fail2ban.sh not found — skipping (deploy will still block)"
 fi
 
 # ── Step 4: Commit & push ──

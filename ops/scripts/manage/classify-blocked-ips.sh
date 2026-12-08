@@ -73,13 +73,28 @@ done
 sort -u "$F2B_UNBANNED" -o "$F2B_UNBANNED"
 
 # ── Allow-list ──
+# (2026-12-08) Parsed by the SHARED fleet_security_lib parser — the same one
+# the scanner, pipeline and fix-blocked-ips.py use — so CIDR entries and
+# trailing `# comment` text behave identically everywhere.
 ALLOWED=()
-if [ -f "$ALLOW_MANUAL" ]; then
+SECLIB=""
+for cand in \
+    "${FLEET_REPO}/ops/scripts/manage/fleet_security_lib.py" \
+    "${FLEET_DEPLOY_HOME:-${HOME}/.steadfaste-fleet}/scripts/fleet_security_lib.py" \
+    "$(dirname "${BASH_SOURCE[0]}")/fleet_security_lib.py"; do
+  if [ -f "$cand" ]; then SECLIB="$cand"; break; fi
+done
+if [ -n "$SECLIB" ]; then
+  while IFS= read -r entry; do
+    [ -n "$entry" ] && ALLOWED+=("$entry")
+  done < <(python3 "$SECLIB" allow-entries --allow-file "$ALLOW_MANUAL" 2>/dev/null || true)
+elif [ -f "$ALLOW_MANUAL" ]; then
+  # Legacy fallback (mid-deploy hosts without the shared library yet).
   while IFS= read -r line; do
-    line="$(echo "$line" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+    line="$(echo "$line" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' 2>/dev/null || true)"
     case "$line" in
       \#*|"") continue ;;
-      allow*) ALLOWED+=("$(echo "$line" | sed -E 's/^allow[[:space:]]+//; s/;.*$//')") ;;
+      allow*) ALLOWED+=("$(echo "$line" | sed -E 's/^allow[[:space:]]+//; s/;.*$//' 2>/dev/null || true)") ;;
     esac
   done < "$ALLOW_MANUAL"
 fi
