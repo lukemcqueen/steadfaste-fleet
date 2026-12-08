@@ -1384,7 +1384,12 @@ copy_file() {
         # P1-A hardening: route exclusively through the gated helper
         # (direct chattr bypasses the sanctioned-caller gate). The
         # --fleet-update token passes through sudoers arg matching.
-        sudo -n "$(command -v hermes-plugin-lock 2>/dev/null || echo /usr/local/sbin/hermes-plugin-lock)" unlock --fleet-update 2>/dev/null || true
+        local _lock_bin _unlock_err
+        _lock_bin="$(command -v hermes-plugin-lock 2>/dev/null || echo /usr/local/sbin/hermes-plugin-lock)"
+        if ! _unlock_err="$(sudo -n "$_lock_bin" unlock --fleet-update 2>&1)"; then
+          warn "  hermes-plugin-lock unlock FAILED (${_unlock_err:-no error text}) — if the copy below fails with 'Operation not permitted', the immutable flag is still set"
+          warn "  check the NOPASSWD sudoers entry for hermes-plugin-lock, or that sudo can run outside a 'no new privileges' sandbox"
+        fi
       fi
       # Unlocking the immutable flag does NOT restore write permission —
       # a file left 444 by a previous lock run (deploy_governance_plugin /
@@ -1492,10 +1497,17 @@ check_each_mapped_file() {
     # Linux: non-root chattr -i fails with "Operation not permitted", so
     # the previous `bash "$_lock_helper" unlock` silently left files locked
     # and the cp below aborted. Route through the sudo helper (NOPASSWD).
+    local _unlock_err
     if command -v hermes-plugin-lock &>/dev/null; then
-      sudo -n hermes-plugin-lock unlock --fleet-update 2>/dev/null || true
+      if ! _unlock_err="$(sudo -n hermes-plugin-lock unlock --fleet-update 2>&1)"; then
+        warn "  hermes-plugin-lock unlock FAILED (${_unlock_err:-no error text}) — subsequent copies may fail with 'Operation not permitted'"
+        warn "  check the NOPASSWD sudoers entry for hermes-plugin-lock, or that sudo can run outside a 'no new privileges' sandbox"
+      fi
     elif [[ -f "$_lock_helper" ]]; then
-      sudo -n "$_lock_helper" unlock --fleet-update 2>/dev/null || bash "$_lock_helper" unlock --fleet-update 2>/dev/null || true
+      if ! _unlock_err="$(sudo -n "$_lock_helper" unlock --fleet-update 2>&1)"; then
+        warn "  hermes-plugin-lock unlock FAILED via $_lock_helper (${_unlock_err:-no error text}) — subsequent copies may fail with 'Operation not permitted'"
+        warn "  check the NOPASSWD sudoers entry for hermes-plugin-lock, or that sudo can run outside a 'no new privileges' sandbox"
+      fi
     fi
   fi
 
