@@ -39,6 +39,14 @@ DEPLOY_DIR="${FLEET_DEPLOY_HOME:-$HOME/.steadfaste-fleet}"
 if [[ -z "${AGENT_NAME:-}" && -f "$DEPLOY_DIR/agent.env" ]]; then
   AGENT_NAME="$(sed -n 's/^AGENT_NAME=//p' "$DEPLOY_DIR/agent.env" | head -1)"
 fi
+# agent.env is shell syntax (AGENT_NAME="moses"): the quotes and padding are
+# not part of the name. Strip them as task-db.py's _env_agent_name() does — a
+# literal '"moses"' baked into ~/.claude.json broke every tasks MCP call with
+# role mycortex_reader_"moses" does not exist (2026-12-08).
+_strip_ws() { local v="$1"; v="${v#"${v%%[![:space:]]*}"}"; printf '%s' "${v%"${v##*[![:space:]]}"}"; }
+AGENT_NAME="$(_strip_ws "${AGENT_NAME:-}")"
+AGENT_NAME="${AGENT_NAME#[\"\']}"; AGENT_NAME="${AGENT_NAME%[\"\']}"
+AGENT_NAME="$(_strip_ws "$AGENT_NAME")"
 AGENT_NAME="${AGENT_NAME:-claude}"
 # Python that has the `mcp` package: prefer the cortex venv, fall back to PATH.
 PY_CMD="${HOME}/.steadfaste-fleet/venv/bin/python3"

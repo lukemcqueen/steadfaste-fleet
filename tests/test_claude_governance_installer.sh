@@ -76,6 +76,22 @@ assert name != "titusclaude", "another host's agent name must never be the defau
 EOF
 check "run1b: no agent.env -> generic AGENT_NAME=claude (never a host literal)" "$([ $? -eq 0 ] && echo 1 || echo 0)"
 
+# agent.env written shell-style with quotes (the live host format since
+# 2026-11-13). The quotes are syntax, not part of the name: a literal
+# '"moses"' reached task-db as role mycortex_reader_"moses" (2026-12-08).
+for quoted in 'AGENT_NAME="testagent"' "AGENT_NAME='testagent'" 'AGENT_NAME=" testagent "'; do
+  printf '%s\n' "$quoted" > "$HOME_T/.steadfaste-fleet/agent.env"
+  bash "$SCRIPT" >/dev/null 2>&1
+  python3 - "$CJ" <<'EOF'
+import json, sys
+d = json.load(open(sys.argv[1]))
+for n in ("loop-governance", "review", "tasks", "executor", "agent-bus"):
+    name = d["mcpServers"][n]["env"]["AGENT_NAME"]
+    assert name == "testagent", f"{n}: quotes/space must be stripped, got {name!r}"
+EOF
+  check "run1q: quoted agent.env ($quoted) -> AGENT_NAME=testagent" "$([ $? -eq 0 ] && echo 1 || echo 0)"
+done
+
 # Restore the identity file for the remaining runs.
 cat > "$HOME_T/.steadfaste-fleet/agent.env" <<'EOF'
 AGENT_NAME=testagent

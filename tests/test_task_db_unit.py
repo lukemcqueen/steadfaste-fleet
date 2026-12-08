@@ -907,6 +907,18 @@ def test_env_agent_name_reads_dotenv():
         assert task_db._env_agent_name() == "gisu"
 
 
+def test_resolve_profile_strips_quotes_from_env():
+    """A shell-quoted identity in the ENV is the same name as in agent.env.
+
+    2026-12-08: ~/.claude.json passed AGENT_NAME='"moses"' to the tasks MCP
+    and every call died with role mycortex_reader_"moses" does not exist.
+    """
+    for raw in ('"moses"', "'moses'", ' "moses" '):
+        with patch.dict(os.environ, {"AGENT_NAME": raw}, clear=False):
+            os.environ.pop("HERMES_PROFILE", None)
+            assert task_db.resolve_profile() == "moses", raw
+
+
 # ── MCP tool registry (task-mcp.py) ───────────────────────────
 
 def test_mcp_tool_registry_and_confirm_gate():
