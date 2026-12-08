@@ -316,6 +316,11 @@ fi
 # jail.d drop-in from allow-ips-manual.conf (via the shared parser) and
 # reloads fail2ban. Needs root; without passwordless sudo it prints the exact
 # commands and continues (fail2ban stays armed either way).
+# The sync script (sync-allow-ips-to-fail2ban.sh) ships in the SAME change as
+# this pipeline (registered in fleet-update.sh, deployed beside it), and the
+# library CLI it drives (fleet_security_lib.py ignoreip-content /
+# ban-candidates / allow-entries) is covered by the committed tests in
+# tests/test_fleet_security_lib.py.
 log "── Step 3b: Sync fail2ban ignoreip ──"
 SYNC_SCRIPT=""
 for cand in \
