@@ -1,0 +1,48 @@
+# Model-market apply 2026-12-08 — evidence
+
+Cycle: #8862 (governance session model-market-apply-2026-12-08)
+Scan signature: 825cd8a9ae3a5ae3 (stable across re-runs; re-run confirmed rc=1 apply_pending, price_changed=true, order_changed=false, violations=0, missing_models=[])
+
+## What changed (config/router-models.json)
+
+Price moves (in/out $/M; blended), copied from state/model-market.json:
+- deepseek/deepseek-v4-pro-0813 (rejected entry re-priced): 0.1307/4.4 -> 0.3/4.4 (blended 4.5307 -> 4.700; still above the hard $3.00/M cap). rejected fields updated: price_usd_per_m 4.5307 -> 4.7, ratio_of_baseline 6.04 -> 6.27, in_usd_per_m 0.1307 -> 0.3.
+- z-ai/glm-5.3-flash (candidate, NOT routed): 0.0356/0.0815 -> 0.0399/0.0784 (blended 0.1171 -> 0.1183; still under both the simple 0.6x and medium 1.0x ceilings, still servable). candidates note updated.
+- price_refresh_note_2026-12-08 added to derivation; derivation.heads unchanged (no routed head re-priced).
+
+No head identity moved (scan order_changed=false, tiers byte-identical). Baseline model and price unchanged (qwen3-coder-30b-a3b-instruct = 0.15 in + 0.6 out = $0.750/M) so model.default and ADVERSARIAL_REVIEWER_MODEL were NOT re-pointed. Session default verified: `hermes config get model.default` = qwen/qwen3-coder-30b-a3b-instruct (bare id, == baseline, no SESSION_MODEL override in the deploy-root .env).
+
+## Unvetted cheaper candidates (reported, NOT adopted — A/B vetting required)
+
+Five unique $0/M free-tier candidates across all 15 pools: stealth/tinsel-alpha, ~recursive/flint-latest:free, recursive/flint-v1.1:free, scaledown/toolcall:free, google/gemma-4-26b-a4b-it:free.
+Free-tier junk dropped (audio/specialty): google/lyria-3-pro-preview, google/lyria-3-clip-preview.
+
+## Verification (captured runs)
+
+### router-pools.py --write
+```
+wrote ~/.hermes/jev/routing.json from ~/steadfaste-fleet/config/router-models.json
+```
+rc=0
+
+### router-pools.py --selftest
+```
+SELFTEST PASSED — 3 tiers, 9 routed model(s), baseline $0.750/M, every non-hard head cheaper, every simple pool within its ceiling, 3 model(s) on the hard whitelist and nothing dearer than $3.00/M listed at all
+```
+rc=0
+
+### tests (fleet venv pytest)
+```
+collected 58 items
+tests/test_router_pools.py ............................                  [ 48%]
+tests/test_model_market_scan.py ..............................           [100%]
+============================= 58 passed in 13.09s ==============================
+```
+rc=0
+
+### fleet-doctor.py --quiet
+Post-deploy run: 548 pass, 9 warn, 0 FAIL, 11 info (the sole pre-deploy FAIL `Checksum: router-models.json` cleared after fleet-update resync). 4 undisposed cron-status warns are the OpenRouter key-limit (403/402) failures, disposed deferred with reason.
+
+## Notes
+- Price basis 14/22 from /endpoints (min-blended endpoint pair on provider_inclusions US/EU list), 8 top-level fallbacks.
+- The 3-consecutive-failure pause note in the cron notepad was stale: job is active. Root cause of the failures = OpenRouter API key 2bbd...456 exhausted its $110 total limit (does not reset); affects multiple crons (agent-fixer-workday, orch-task-morning-pass, orch-skill-evaluate, orch-bus-worker, fleet-bus-workday). Operator action: raise/rotate the key.
