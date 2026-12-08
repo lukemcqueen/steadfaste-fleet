@@ -3764,7 +3764,11 @@ def nginx_available():
 # legitimate user. The allowlist is parsed by the SHARED fleet_security_lib
 # parser (the same one the pipeline, scanner, classifier and
 # fix-blocked-ips.py use), so this check can never disagree with the
-# deploy-time strip logic.
+# deploy-time strip logic. The PASS/FAIL contract is pinned by
+# tests/test_fleet_doctor_blocked_ip_false_positives.py
+# (test_allowlisted_blocked_ip_fails, test_ssh_login_blocked_ip_fails), and
+# the loader's sys.modules registration by
+# test_shared_allowlist_loader_registers_module_before_exec.
 
 def _read_allow_entries_shared(allow_file):
   """Return allow entries via fleet_security_lib; [] when unavailable/empty.

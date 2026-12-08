@@ -74,8 +74,12 @@ sort -u "$F2B_UNBANNED" -o "$F2B_UNBANNED"
 
 # ── Allow-list ──
 # (2026-12-08) Parsed by the SHARED fleet_security_lib parser — the same one
-# the scanner, pipeline and fix-blocked-ips.py use — so CIDR entries and
-# trailing `# comment` text behave identically everywhere.
+# the scanner (nginx-security-scanner.sh), the pipeline
+# (agent-nginx-threat-pipeline.sh) and fix-blocked-ips.py use — so CIDR
+# entries and trailing `# comment` text behave identically everywhere.
+# Parity with fix-blocked-ips.py is pinned by
+# tests/test_fleet_security_lib.py::test_allow_parser_parity_with_reference
+# (committed in this same change).
 ALLOWED=()
 SECLIB=""
 for cand in \
