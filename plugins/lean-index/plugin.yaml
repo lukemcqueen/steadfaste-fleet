@@ -8,4 +8,7 @@ version: 1.0.0
 author: Steadfaste Fleet
 license: MIT
 platforms: [linux, macos]
-kind: general
+# Hermes' plugin kinds: backend, exclusive, model-provider, platform, standalone.
+# A hook-only plugin is 'standalone' ('general' was invalid and logged a warning
+# on every gateway load).
+kind: standalone

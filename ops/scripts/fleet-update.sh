@@ -533,6 +533,11 @@ register "ops/scripts/install/install-opencode-mcp.sh"     "${FLEET_DEPLOY_HOME}
 # (bus correlation opencode-fleet-register) — the harness registry references the
 # deploy-map copy; until this lands the repo path IS the entrypoint.
 register "ops/scripts/opencode-fleet" "${FLEET_DEPLOY_HOME}/scripts/opencode-fleet"
+# codex-fleet / kilo-fleet — the same entrypoint shape for Codex and Kilo (OpenRouter
+# key from .env, fleet session model). Deployed so a host runs the synced copy, not
+# whatever its clone happens to hold; both resolve fleet_lib next to themselves.
+register "ops/scripts/codex-fleet" "${FLEET_DEPLOY_HOME}/scripts/codex-fleet"
+register "ops/scripts/kilo-fleet"  "${FLEET_DEPLOY_HOME}/scripts/kilo-fleet"
 register "ops/scripts/install/install-fleet-mcp.sh"        "${FLEET_DEPLOY_HOME}/scripts/install-fleet-mcp.sh"
 register "ops/scripts/install/mcp-surface.inc.sh"          "${FLEET_DEPLOY_HOME}/scripts/mcp-surface.inc.sh"
 register "ops/scripts/fleet-dogfood.sh" "${FLEET_DEPLOY_HOME}/scripts/fleet-dogfood.sh"
