@@ -60,12 +60,13 @@ design/architecture/reorg decision, deep research, or anything whose error would
 materially costly — is **never improvised by the default model alone**. A stronger
 reviewer (a "Pro" tier model, or a peer review) owns scoping, requirements,
 stories, task slicing, deeper research, architecting, and planning: either the plan
-is drafted by that tier, or it is independently reviewed to a clean verdict
-**before** the first implementation slice. Fold every review finding before
-building. When in doubt whether work is "sufficiently complex," treat it as complex
-and get the plan reviewed — the cost of overconfidence is shipping a scope, plan, or
-architecture nobody challenged. Genuinely trivial work (one file, no load-bearing
-claim) is exempt. *(Reach an available reviewer through this project's documented
+is drafted by that tier, or it is independently reviewed **before** the first implementation slice. ONE review
+round by default: fix critical/high findings; at most one delta re-review, and only
+if a critical/high was fixed. Medium and below are advisory, but every medium NOT
+fixed MUST be documented — in the plan as a "Known limits" section, at close as
+`Known limits: <finding_id> — <reason>` in the close note. When in doubt, SKIP the
+review — over-reviewing costs more than it catches (operator 2026-12-09, task_event
+#471). Genuinely trivial work (one file, no load-bearing claim) is exempt. *(Reach an available reviewer through this project's documented
 review tool; if none is configured, ask the operator which reviewer to use.)*
 
 ## Robust Over Hacky — Use the Repo, Make It Better

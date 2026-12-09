@@ -340,12 +340,13 @@ def test_foreign_always_review_commit_still_triggers():
                f"always_review={cx['always_review']} paths={cx['always_paths']}")
 
 
-def test_severity_policy_blocks_medium_and_above():
-    """(G) MEDIUM and above block a close; LOW annotates; unknown fails CLOSED.
+def test_severity_policy_blocks_high_and_above():
+    """(G) CRITICAL and HIGH block a close; MEDIUM/LOW annotate; unknown fails CLOSED.
 
-    Policy (operator 2026-10-02). Blocking on LOW turned the gate into a
-    formatting police: cycles 10337/10371 were held open by LOW/MEDIUM
-    evidence-format findings while every real defect of the day was HIGH.
+    Policy (operator 2026-12-09, task_event #471; LOW dropped 2026-10-02).
+    Blocking on LOW/MEDIUM turned the gate into a formatting police: review
+    loops spent rounds on medium consistency findings while every real defect
+    was HIGH.
     """
     def _sev(payload):
         b, a = mcp._blocking_findings(payload)
@@ -354,13 +355,15 @@ def test_severity_policy_blocks_medium_and_above():
     _check("policy: empty findings block nothing", _sev("[]") == ([], 0))
     _check("policy: LOW only ANNOTATES, never blocks",
            _sev(json.dumps([{"severity": "low"}])) == ([], 1))
+    _check("policy: MEDIUM only ANNOTATES, never blocks (#471)",
+           _sev(json.dumps([{"severity": "medium"}])) == ([], 1))
 
-    for sev in ("medium", "high", "critical"):
+    for sev in ("high", "critical"):
         b, _ = _sev(json.dumps([{"severity": sev}]))
         _check(f"policy: {sev.upper()} blocks", b == [sev], f"got {b}")
 
-    b, _ = _sev(json.dumps([{"severity": "low"}, {"severity": "medium"}]))
-    _check("policy: MEDIUM blocks even alongside LOW", b == ["medium"], f"got {b}")
+    b, _ = _sev(json.dumps([{"severity": "medium"}, {"severity": "high"}]))
+    _check("policy: HIGH blocks even alongside MEDIUM", b == ["high"], f"got {b}")
 
     b, _ = _sev(json.dumps([{"finding_id": "no-severity"}]))
     _check("policy FAIL-CLOSED: finding with no severity blocks", b == [""], f"got {b}")
@@ -512,7 +515,7 @@ def main():
     print("F. scoping never lessens review")
     test_foreign_always_review_commit_still_triggers()
     print("G. severity policy: MEDIUM+ blocks, LOW annotates")
-    test_severity_policy_blocks_medium_and_above()
+    test_severity_policy_blocks_high_and_above()
     print("H. refutation + triage layers")
     test_refute_layer_is_conservative()
     print("H2. triage speaks the typed systemone protocol")

@@ -82,16 +82,33 @@ def test_single_small_source_file_is_not_a_slice(tmp_path):
     assert is_slice is False
 
 
-def test_multi_source_file_is_a_slice(tmp_path):
-    repo = _make_repo(tmp_path, {"mod.py": "a = 1\n", "mod2.py": "b = 2\n"})
+def test_three_source_files_are_not_a_slice(tmp_path):
+    # Thresholds raised to 3 files / 200 lines (operator 2026-12-09, task_event #471).
+    repo = _make_repo(tmp_path, {"m1.py": "a = 1\n", "m2.py": "b = 2\n", "m3.py": "c = 3\n"})
+    is_slice, _ = p.staged_slice(str(repo))
+    assert is_slice is False
+
+
+def test_four_source_files_are_a_slice(tmp_path):
+    repo = _make_repo(tmp_path, {"m1.py": "a = 1\n", "m2.py": "b = 2\n", "m3.py": "c = 3\n", "m4.py": "d = 4\n"})
     is_slice, _ = p.staged_slice(str(repo))
     assert is_slice is True
+
+
+def test_200_line_single_source_file_is_not_a_slice(tmp_path):
+    repo = _make_repo(tmp_path, {"mod.py": "x = 1\n" * 200})
+    is_slice, _ = p.staged_slice(str(repo))
+    assert is_slice is False
 
 
 def test_large_single_source_file_is_a_slice(tmp_path):
-    repo = _make_repo(tmp_path, {"mod.py": "x = 1\n" * 51})
+    repo = _make_repo(tmp_path, {"mod.py": "x = 1\n" * 201})
     is_slice, _ = p.staged_slice(str(repo))
     assert is_slice is True
+
+
+def test_thresholds_are_three_files_and_200_lines():
+    assert (p.MAX_SLICE_FILES, p.MAX_SLICE_LINES) == (3, 200)
 
 
 def test_docs_only_is_not_a_slice(tmp_path):
@@ -104,7 +121,7 @@ def test_docs_only_is_not_a_slice(tmp_path):
 
 def test_unreviewed_slice_refused(tmp_path):
     db = tmp_path / "lg.db"
-    repo = _make_repo(tmp_path, {"mod.py": "a = 1\n", "mod2.py": "b = 2\n"})
+    repo = _make_repo(tmp_path, {"m1.py": "a = 1\n", "m2.py": "b = 2\n", "m3.py": "c = 3\n", "m4.py": "d = 4\n"})
     r = _run(db, reviewed=False, repo=repo)
     assert r.returncode == 1
     assert "PLAN-REVIEW REQUIRED" in r.stderr
@@ -112,7 +129,7 @@ def test_unreviewed_slice_refused(tmp_path):
 
 def test_reviewed_slice_passes(tmp_path):
     db = tmp_path / "lg.db"
-    repo = _make_repo(tmp_path, {"mod.py": "a = 1\n", "mod2.py": "b = 2\n"})
+    repo = _make_repo(tmp_path, {"m1.py": "a = 1\n", "m2.py": "b = 2\n", "m3.py": "c = 3\n", "m4.py": "d = 4\n"})
     r = _run(db, reviewed=True, repo=repo)
     assert r.returncode == 0
     assert "reviewed plan" in r.stdout
@@ -131,7 +148,7 @@ def test_trivial_passes_even_when_db_missing(tmp_path):
 
 def test_missing_db_fails_closed_on_slice(tmp_path):
     db = tmp_path / "does-not-exist.db"
-    repo = _make_repo(tmp_path, {"mod.py": "a = 1\n", "mod2.py": "b = 2\n"})
+    repo = _make_repo(tmp_path, {"m1.py": "a = 1\n", "m2.py": "b = 2\n", "m3.py": "c = 3\n", "m4.py": "d = 4\n"})
     r = _run_slice_missing_db(db, repo)
     assert r.returncode == 3
 

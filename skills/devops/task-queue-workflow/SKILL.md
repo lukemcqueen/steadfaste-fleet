@@ -99,7 +99,8 @@ pending → (claim) → in_progress → (report) → review → (verify) → com
 When the owner says "scope it properly … to story/slice for you to integrate", the deliverable is
 not the plan alone — it is the plan PLUS the queue rows that carry it:
 
-1. **Plan first, reviewed to CLEAN** (the operator's standing rule). The plan file is the shared
+1. **Plan first, reviewed once** — one round, fix critical/high, at most one delta re-review;
+   unfixed mediums listed under "Known limits" (operator 2026-12-09, task_event #471). The plan file is the shared
    artefact every slice cites by PATH, so no slice re-derives the design.
 2. **ONE parent story** (`kind: story`, no parent): the deliverable in one paragraph, the plan path,
    and the evidence committed in the same range. Stories are never claimable.

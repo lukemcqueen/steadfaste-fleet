@@ -2523,6 +2523,22 @@ def _split_deleted_blobs(blobs: dict):
     return reviewable, deleted
 
 
+def _session_push_blobs(repo: Path, sid: str) -> tuple:
+    """``(base, {path: sha}, deleted, peers, dropped)`` — the blobs of the push range that THIS
+    session answers for: deletions split off, peer-session paths dropped. ONE resolution, shared
+    by the per-blob pass and the close's known-limits check (#471), so the two cannot disagree
+    about which blobs the range holds."""
+    base = _push_base(repo)
+    blobs, deleted = _split_deleted_blobs(_push_range_blobs(repo) if base else {})
+    peers = _peer_session_range_paths(repo, base, sid) if blobs else set()
+    dropped: list = []
+    if peers:
+        dropped = sorted(p for p in blobs if p in peers)
+        for path in dropped:
+            blobs.pop(path, None)
+    return base, blobs, deleted, peers, dropped
+
+
 def _complete_blob_reviews(repo: Path, template: str, ctx: dict, run_reviewer,
                            cap: int = BLOB_REVIEW_CAP_PER_CLOSE,
                            budget_s: float = BLOB_REVIEW_BUDGET_S,
@@ -2540,20 +2556,13 @@ def _complete_blob_reviews(repo: Path, template: str, ctx: dict, run_reviewer,
     PEER closes its own cycle: the honest resolution is not "review someone else's work", it is
     "the owner of that work closes it".
     """
-    base = _push_base(repo)
-    blobs, deleted = _split_deleted_blobs(_push_range_blobs(repo) if base else {})
+    base, blobs, deleted, peers, dropped = _session_push_blobs(repo, str(ctx.get("sid") or ""))
     if deleted:
         log.info("per-blob pass: %d path(s) do not exist at this tip — not demanded (a deletion has "
                  "no diff to judge): %s", len(deleted), ", ".join(deleted[:8]))
-    my_sid = str(ctx.get("sid") or "")
-    peers = _peer_session_range_paths(repo, base, my_sid) if blobs else set()
-    if peers:
-        dropped = sorted(p for p in blobs if p in peers)
-        for path in dropped:
-            blobs.pop(path, None)
-        if dropped:
-            log.info("per-blob pass: %d blob(s) belong to another SESSION and are not demanded "
-                     "of this one: %s", len(dropped), ", ".join(dropped[:8]))
+    if dropped:
+        log.info("per-blob pass: %d blob(s) belong to another SESSION and are not demanded "
+                 "of this one: %s", len(dropped), ", ".join(dropped[:8]))
     if not blobs:
         return {"verdicts": {}, "remaining": [], "calls": 0, "blocking": [],
                 "peer_session_paths": sorted(peers), "deleted_paths": deleted}
@@ -6286,12 +6295,14 @@ def _extract_verdict(text: str):
     return "UNJUDGED", "[]"
 
 
-# Severity policy (operator, 2026-10-02): MEDIUM and above BLOCK a close; LOW is
-# recorded and surfaced but never blocks. Blocking on LOW turned the gate into a
-# formatting police — cycles 10337 and 10371 were held open by LOW/MEDIUM
-# evidence-format findings ("attach raw output", "diff stat header") while every
-# real defect of the day was HIGH.
-BLOCKING_SEVERITIES = ("critical", "high", "medium")
+# Severity policy (operator directive 2026-12-09, task_event #471): CRITICAL and
+# HIGH BLOCK a close; MEDIUM, LOW and INFO are recorded and surfaced but never
+# block. History: 2026-10-02 dropped LOW (cycles 10337/10371 were held open by
+# evidence-format findings while every real defect was HIGH); #471 drops MEDIUM
+# for the same reason — review loops spent rounds on medium consistency findings
+# (cycle 11920: ~55 rounds without CLEAN). Unparseable payloads and unknown
+# severities still fail CLOSED (see _blocking_findings).
+BLOCKING_SEVERITIES = ("critical", "high")
 
 
 def _blocking_findings(findings_json, *, siblings=None, reviewed_path=""):
@@ -6341,6 +6352,159 @@ def _blocking_findings(findings_json, *, siblings=None, reviewed_path=""):
         else:
             blocking.append(it)          # unknown/absent severity -> fail closed
     return blocking, annotating
+
+
+# ── MEDIUM: document it or fix it (operator 2026-12-09, task_event #471) ───────
+# "maybe for a medium-severity defect, there is mandatory documentation in lieu of
+# fixing". MEDIUM no longer blocks (BLOCKING_SEVERITIES), but an UNFIXED medium must
+# be named in the close note. Matching is deliberately simple: the finding's
+# finding_id must appear (substring) in the note; the note line carrying it is the
+# disposition. Expected form, one line per finding:
+#     Known limits: <finding_id> — <what the limit is and why it is not fixed>
+# A medium the worker FIXED needs nothing: the next close-time review no longer
+# reports it. LOW/INFO need nothing. Window/sibling downgrades (tagged
+# ``severity_downgraded``) are not the worker's defects and need nothing either.
+KNOWN_LIMITS_FORM = "Known limits: <finding_id> — <what the limit is and why not fixed>"
+
+
+def _medium_findings(annotating: list, cycle_id, sha: str = "") -> list:
+    """The MEDIUM findings among ``annotating`` (from _blocking_findings), each with a
+    finding_id — one is synthesised when the reviewer gave none (``ADV-<cycle>-m<n>``, or
+    ``ADV-<cycle>-<sha[:8]>-m<n>`` for a blob verdict). Deterministic over the stored
+    findings, so a retried close asks for the SAME ids."""
+    prefix = f"ADV-{cycle_id}-{sha[:8]}" if sha else f"ADV-{cycle_id}"
+    out = []
+    for n, it in enumerate(annotating or [], 1):
+        if not isinstance(it, dict) or it.get("severity_downgraded"):
+            continue
+        if str(it.get("severity", "")).lower() != "medium":
+            continue
+        it = dict(it)
+        if not str(it.get("finding_id") or "").strip():
+            it["finding_id"] = f"{prefix}-m{n}"
+        out.append(it)
+    return out
+
+
+def _known_limit_dispositions(mediums: list, note: str) -> tuple[list, list]:
+    """``(documented, missing_ids)``. documented = [(finding, disposition_line)]: the
+    first note line containing the finding_id. missing_ids = ids the note never names."""
+    lines = (note or "").splitlines()
+    documented, missing = [], []
+    for f in mediums:
+        fid = str(f.get("finding_id"))
+        line = next((ln.strip() for ln in lines if fid in ln), None)
+        if line is None:
+            missing.append(fid)
+        else:
+            documented.append((f, line[:500]))
+    return documented, missing
+
+
+def _range_medium_findings(lock: dict, cycle_id) -> list:
+    """MEDIUM findings on the CURRENT blob_reviews rows of the push range this session closes.
+
+    Same blob set as the per-blob pass (_session_push_blobs) and the same admissibility rule
+    (rows produced under the current rules revision); the same sibling context the pass uses,
+    so a downgraded sibling complaint is not demanded. Read-only: no reviewer call, no cache
+    change. An unresolvable repo/range/store yields [] (the readers it uses never raise)."""
+    try:
+        repo = _lock_repo(lock)
+        if repo is None:
+            return []
+        _base, blobs, _deleted, _peers, _dropped = _session_push_blobs(
+            repo, str(lock.get("session_id") or ""))
+        if not blobs:
+            return []
+        rules_rev = _rules_rev(_review_template_text(repo))
+        rows = _blob_verdict_rows(blobs)
+        out = []
+        for path, sha in sorted(blobs.items()):
+            row = rows.get(sha)
+            if row is None or not _admissible(row, rules_rev):
+                continue
+            _b, annot = _blocking_findings(row["findings_json"] or "[]",
+                                           siblings=set(blobs) - {path}, reviewed_path=path)
+            out.extend(_medium_findings(annot, cycle_id, sha=sha))
+        return out
+    except Exception as e:  # noqa: BLE001 — documentation check, never a crash of the close
+        log.warning("known-limits: could not read the range's blob verdicts: %s", e)
+        return []
+
+
+def _merge_mediums(*groups: list) -> list:
+    """Concatenate, keeping the FIRST finding per finding_id (cycle-level before blob-level)."""
+    seen, out = set(), []
+    for group in groups:
+        for f in group or []:
+            fid = str(f.get("finding_id"))
+            if fid not in seen:
+                seen.add(fid)
+                out.append(f)
+    return out
+
+
+def _medium_gate(mediums: list, cycle: dict) -> Optional[CallToolResult]:
+    """Refuse the close while a MEDIUM finding (from _medium_findings) is undocumented;
+    otherwise stash the documented ones on ``cycle['_known_limits']`` for _end_change to
+    record. The lock is HELD (a note fixes this; nothing is re-reviewed)."""
+    if not mediums:
+        return None
+    note = "\n".join(str(x) for x in (cycle.get("outcome_note"), cycle.get("close_note")) if x)
+    documented, missing = _known_limit_dispositions(mediums, note)
+    if missing:
+        log.warning("self-adversarial review: cycle %s has %d undocumented MEDIUM finding(s): %s",
+                    cycle.get("id"), len(missing), ", ".join(missing))
+        by_id = {str(f.get("finding_id")): f for f in mediums}
+        listing = "".join(
+            f"  - {fid}: {str(by_id[fid].get('target') or '')[:160]} — "
+            f"{str(by_id[fid].get('recommendation') or '')[:240]}\n" for fid in missing)
+        return CallToolResult(content=[TextContent(type="text", text=(
+            "❌ Cannot close: MEDIUM finding(s) are neither fixed nor documented "
+            "(operator 2026-12-09, task_event #471).\n\n"
+            f"Undocumented MEDIUM finding(s) ({len(missing)}):\n{listing}\n"
+            "Medium findings do not block, but each one not fixed MUST be documented. Retry "
+            "end_change with a note carrying one line per finding, in exactly this form:\n"
+            + "".join(f"  Known limits: {fid} — <what the limit is and why not fixed>\n"
+                      for fid in missing)
+            + "\nThe lock is HELD and nothing is re-reviewed: the verdict is stored for this "
+            "material, so the next end_change only checks the note. Each documented medium is "
+            "recorded as a 'known-limit' task_event when the close is accepted. LOW/INFO "
+            "findings need nothing."
+        ))])
+    cycle["_known_limits"] = documented
+    return None
+
+
+def _collect_mediums(annotating: list, cycle: dict) -> None:
+    """Stash the cycle-level MEDIUM findings for _end_change, which applies _medium_gate
+    AFTER the per-blob pass, merged with the range's blob-level mediums. Returns None so
+    the review gate proceeds."""
+    cycle["_mediums"] = _medium_findings(annotating, cycle.get("id"))
+    return None
+
+
+def _record_known_limits(task_id: str, cycle: dict) -> int:
+    """Record each documented MEDIUM as a task_event (category 'known-limit') through
+    record_issue's writer. Telemetry of an ACCEPTED close: a failure is logged, never
+    raised. Returns the number recorded."""
+    n = 0
+    for f, line in cycle.get("_known_limits") or []:
+        desc = (f"cycle #{cycle.get('id')} {f.get('finding_id')}: "
+                f"target={str(f.get('target') or '')[:200]}; "
+                f"recommendation={str(f.get('recommendation') or '')[:300]}; "
+                f"disposition={line}")
+        try:
+            res = _record_issue({"task_id": task_id, "description": desc,
+                                 "severity": "medium", "category": "known-limit"})
+            if "recorded as event" in (res.content[0].text if res.content else ""):
+                n += 1
+            else:
+                log.warning("known-limit not recorded for %s: %s", f.get("finding_id"),
+                            res.content[0].text if res.content else "")
+        except Exception as e:  # noqa: BLE001 — never fail an accepted close
+            log.warning("known-limit not recorded for %s: %s", f.get("finding_id"), e)
+    return n
 
 
 # ── A finding aimed at a SIBLING of the same range does not block this file ────
@@ -6995,7 +7159,7 @@ def _rereview_change(args: dict) -> CallToolResult:
     log.info("rereview: cycle %s task %s — verdict was %s, material changed",
              cycle_id, task_id, old_verdict)
 
-    block = _adversarial_review_gate(lock, cycle, force=True)
+    block = _adversarial_review_gate(lock, cycle, force=True, medium_gate=False)
     if block is not None:
         # The gate already recorded the fresh verdict; report it plainly.
         return CallToolResult(content=[TextContent(type="text", text=(
@@ -7540,7 +7704,8 @@ def _bound_diff(diff_text: str, budget: int | None = None) -> str:
 
 def _adversarial_review_gate(lock: dict, cycle: dict,
                             force: bool = False,
-                            session_repo: Optional[Path] = None) -> Optional[CallToolResult]:
+                            session_repo: Optional[Path] = None,
+                            medium_gate: bool = True) -> Optional[CallToolResult]:
     """The complexity-gated hard gate. Returns None (proceed) or a block result.
 
     Simple changes pass through. Complex changes must earn a CLEAN review;
@@ -7550,6 +7715,10 @@ def _adversarial_review_gate(lock: dict, cycle: dict,
     stored. Only rereview_change uses it, and only after the material changed — it
     must not be a way to re-roll an unchanged verdict, so rereview_change refuses
     an unchanged note before it gets here.
+
+    `medium_gate=False` skips collecting MEDIUMs for the close's documentation check: rereview_change
+    judges the material, and an undocumented medium is a CLOSE-note matter for end_change, not
+    a reason to review again.
     """
     repo = _lock_repo(lock)
     if repo is None:
@@ -7842,9 +8011,9 @@ def _adversarial_review_gate(lock: dict, cycle: dict,
                 return None
             _block, _annot = _blocking_findings(stored.get("findings_json") or "[]")
             if not _block:
-                log.info("self-adversarial review: cycle %s stored %s but all LOW (%d) — not blocking",
-                         cycle.get("id"), stored_verdict, len(_annot))
-                return None
+                log.info("self-adversarial review: cycle %s stored %s but no critical/high (%d "
+                         "annotating) — not blocking", cycle.get("id"), stored_verdict, len(_annot))
+                return _collect_mediums(_annot, cycle) if medium_gate else None
             _mark_close_refused(cycle.get("id", 0), stored_verdict,
                                 stored.get("findings_json") or "[]", lock)
             _note = _release_after_refusal(lock, cycle.get("id"))
@@ -7852,8 +8021,9 @@ def _adversarial_review_gate(lock: dict, cycle: dict,
                 "❌ Self-adversarial review FAILED — this complex change cannot close.\n\n"
                 f"Verdict: {stored_verdict} (already recorded for exactly this material)\n"
                 f"Findings (replayed): {_replay_safe_findings(stored.get('findings_json') or '[]')}\n\n"
-                "Findings at MEDIUM or above block the close; LOW findings are recorded "
-                "(they remain in the stored review) but do not block.\n"
+                "Findings at HIGH or above block the close; MEDIUM and LOW findings are "
+                "recorded (they remain in the stored review) but do not block — an unfixed "
+                "MEDIUM must be documented in the close note (Known limits: <id> — <reason>).\n"
                 "NOTE (2026-10-12): replayed findings have their QUOTED FRAGMENTS STRIPPED. A "
                 "finding that quoted text from an earlier note cannot re-anchor this close on "
                 "wording you have already superseded — state a correction once in the newest "
@@ -7981,19 +8151,19 @@ def _adversarial_review_gate(lock: dict, cycle: dict,
         _clear_close_refused(cycle.get("id"), lock)
         return None
 
-    # Severity policy: MEDIUM and above block; LOW annotates. LOW findings are NOT
-    # discarded — they stay in the stored review row (findings_json, written just
-    # above) and are logged here, so the observation survives without holding the
-    # cycle open.
+    # Severity policy (#471): CRITICAL/HIGH block; MEDIUM/LOW annotate. Annotating
+    # findings are NOT discarded — they stay in the stored review row (findings_json,
+    # written just above) and are logged here. An unfixed MEDIUM must be documented in
+    # the close note (_medium_gate); that refusal HOLDS the lock.
     _block, _annot = _blocking_findings(findings_json)
     if not _block:
-        log.info("self-adversarial review: cycle %s FINDINGS with only LOW severity (%d) — "
-                 "annotating, not blocking: %s",
+        log.info("self-adversarial review: cycle %s FINDINGS with no critical/high (%d "
+                 "annotating) — not blocking: %s",
                  cycle.get("id"), len(_annot),
                  "; ".join(str((f or {}).get("finding_id", "?")) for f in _annot[:6]))
-        return None
+        return _collect_mediums(_annot, cycle) if medium_gate else None
 
-    # MEDIUM+ (or unclassifiable): hard-block.
+    # HIGH+ (or unclassifiable): hard-block.
     _mark_close_refused(cycle.get("id", 0), verdict, findings_json, lock)
     _note = _release_after_refusal(lock, cycle.get("id"))
     return CallToolResult(content=[TextContent(type="text", text=(
@@ -8001,8 +8171,9 @@ def _adversarial_review_gate(lock: dict, cycle: dict,
         f"Verdict: {verdict}\n"
         f"Findings: {findings_json}\n"
         f"Summary: {reviewer_text[:1200]}\n\n"
-        "Findings at MEDIUM or above block the close; LOW findings are recorded but "
-        "do not block.\n"
+        "Findings at HIGH or above block the close; MEDIUM and LOW findings are recorded "
+        "but do not block — an unfixed MEDIUM must be documented in the close note "
+        "(Known limits: <id> — <reason>).\n"
         "The lock is RELEASED and this cycle is closed unscored. Fix the findings, then "
         "start the next change with begin_change — the review range is the unpushed range, "
         "so the fixed content is judged there. Nothing sufficiently complex ships "
@@ -8084,7 +8255,10 @@ def _end_change(args: dict) -> CallToolResult:
         conn.close()
         if row:
             has_cycle = True
-            cycle_data = {"id": row["id"], "outcome_note": row["outcome_note"]}
+            cycle_data = {"id": row["id"], "outcome_note": row["outcome_note"],
+                          # this call's note too: an already-scored cycle ignores it for
+                          # scoring, but it may carry the Known limits lines (#471).
+                          "close_note": str(args.get("note") or "")}
             decision_class = _decision_class(row["decision"])
             composite = float(row["composite"] or 0.0)
             try:
@@ -8203,6 +8377,18 @@ def _end_change(args: dict) -> CallToolResult:
         budget_s=_close_budget_left(close_started))
     if blob_block is not None:
         return blob_block
+
+    # Step 3b': MEDIUM findings — document or fix (operator 2026-12-09, #471). After the
+    # per-blob pass, so the cycle-level mediums and the CURRENT blob verdicts of this range
+    # are checked together; a refusal HOLDS the lock and re-reviews nothing (both verdict
+    # stores are cached). Recorded only when the close is permitted, once.
+    cycle_data = cycle_data or {}
+    _mediums = _merge_mediums(cycle_data.get("_mediums") or [],
+                              _range_medium_findings(lock, cycle_data.get("id")))
+    medium_block = _medium_gate(_mediums, cycle_data)
+    if medium_block is not None:
+        return medium_block
+    _record_known_limits(task_id, cycle_data)
 
     # Step 3c: write the push receipt.
     #

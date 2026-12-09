@@ -40,8 +40,10 @@ DEFAULT_DB = Path.home() / ".steadfaste-fleet" / "data" / "loop-governance.db"
 # OR > this many added+deleted lines). Single trivial files pass without review.
 SOURCE_EXT = {".py", ".sh", ".bash", ".ts", ".tsx", ".js", ".jsx",
               ".go", ".rs", ".rb", ".yaml", ".yml", ".toml", ".json"}
-MAX_SLICE_FILES = 1        # more than this many source files => slice
-MAX_SLICE_LINES = 50       # more than this many added+deleted lines => slice
+# Raised from 1 / 50 (operator 2026-12-09, task_event #471: "error on the side of
+# skipping a review"): small multi-file changes no longer need a plan review.
+MAX_SLICE_FILES = 3        # more than this many source files => slice
+MAX_SLICE_LINES = 200      # more than this many added+deleted lines => slice
 
 EXIT_PASS = 0
 EXIT_REFUSE = 1

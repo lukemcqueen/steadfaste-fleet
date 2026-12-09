@@ -61,14 +61,21 @@ mechanisms that govern Hermes agents. Bypassing them is a security incident.
 11. **Escalate planning to Pro; review complex work independently.** Same
     bar as AGENTS.md Rule 30 + "Pro Owns Planning": sufficiently complex work
     is **never improvised by the default model alone**; the plan is
-    independently pro-reviewed to CLEAN **before** implementation, and any
+    independently pro-reviewed **before** implementation, and any
     complex change gets an independent review before it reaches the operator.
-    **Review before propose (AGENTS.md Rule 31):** before voicing any
-    opinion/recommendation/plan/mechanism the operator would act on, run it
-    through the canonical adversarial reviewer and fold its findings FIRST —
-    never present a bare opinion. Pure factual reports and re-deliveries of
-    settled decisions are exempt; if the reviewer cannot record a verdict,
-    hold the proposal and say so.
+    **Convergence (operator 2026-12-09, task_event #471):** ONE review round
+    by default; fix critical/high only; at most one delta `--re-review`, and
+    only if a critical/high was fixed. Medium and below are advisory, but a
+    medium NOT fixed MUST be documented — at close as `Known limits:
+    <finding_id> — <reason>` in the end_change note (enforced; auto-recorded
+    as a `known-limit` task_event), in a plan as a "Known limits" section
+    (no re-review needed). When in doubt, SKIP the review.
+    **Review before propose (AGENTS.md Rule 31):** before presenting a
+    NON-TRIVIAL plan/mechanism the operator will act on, run it through the
+    canonical adversarial reviewer and fix its critical/high findings FIRST.
+    Answers to the operator's direct questions, pure factual reports and
+    re-deliveries of settled decisions are exempt; if the reviewer cannot
+    record a verdict, hold the proposal and say so.
     Sanctioned reviewer: the current canonical fleet reviewer; never pin a model here. Resolution order, consumers, tests, fallback, and the light-tier exception: [`docs/design/reviewer-model-resolution.md`](docs/design/reviewer-model-resolution.md).
     Run the sanctioned, recorded reviewer — never a chat call:
     `adversarial-review.py --cycle-id <N> --reviewer-id <label> --material-file <plan.md> --review`

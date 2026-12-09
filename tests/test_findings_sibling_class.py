@@ -43,7 +43,8 @@ SIBLING = "spec/services/x_spec.rb"
 def _finding(**kw):
     base = {
         "finding_id": "F-1",
-        "severity": "medium",
+        # high, not medium: medium no longer blocks (operator 2026-12-09, #471)
+        "severity": "high",
         "technique": "unverified-claim",
         "target": REVIEWED + ":10",
         "evidence": "quoted line",
