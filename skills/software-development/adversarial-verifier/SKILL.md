@@ -600,3 +600,18 @@ AND the requested regression control anyway — the reviewer re-reads the next m
 your chat, and a bare "wrong" note without a committed test keeps the verdict FINDINGS;
 (d) fix → commit → re-review with a note that states what changed and carries the evidence,
 never the same note twice (the re-review refuses an unchanged note).
+
+**The review RUNNER is silent on success — the verdict is in the store, not the exit
+code.** `ops/scripts/orch-bus/adversarial-review.py --review --cycle-id N --material-file
+M` prints nothing and exits 0 on its success path; `rc=0` does NOT mean CLEAN. Read
+the verdict from `~/.steadfaste-fleet/data/loop-governance.db` → table
+`adversarial_reviews` (latest row per cycle): a `FINDINGS` verdict there is the real
+signal. `--review` writes once per cycle (UNIQUE constraint — a second run says
+"already reviewed"); after folding findings, re-judge with `--re-review`, which
+supersedes the previous findings into history. Two consequences of the store shape:
+note-only material (prose, no diff, no committed test) returns `unverified-claim`
+FINDINGS — the reviewer judges only what the material carries, so a note-only round
+is a blind-window round, not clearance; and each re-review needs the evidence to
+advance (a committed test that RUNS in the range, a RED-proof count quoted from the
+captured run), because a loop that re-submits the same note keeps the verdict
+FINDINGS forever.
