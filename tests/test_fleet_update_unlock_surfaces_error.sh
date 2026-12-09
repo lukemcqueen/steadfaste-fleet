@@ -9,7 +9,14 @@
 # with "no new privileges" cannot run sudo), so the script continued to the
 # copy, which failed obscurely and aborted the whole deploy.
 # Incident record: fix commits c9aa2d73 + c309ac56 (2026-12-08); the
-# pre-fix RED baseline for this test was bfca9dda (8 pass / 19 fail).
+# pre-fix RED baseline is reproducible from the still-reachable pre-rebase
+# object: `git cat-file -p bfca9dda:ops/scripts/fleet-update.sh > /tmp/prefix.sh
+# && FLEET_UPDATE_SCRIPT=/tmp/prefix.sh bash tests/test_fleet_update_unlock_surfaces_error.sh`
+# → 8 pass / 19 fail, exit 1 (the old `2>/dev/null || true` swallow visible
+# in the warnings). bfca9dda is not in HEAD's ancestry (rebase rewrote it),
+# but the object is retained in the store; if it is ever gc'd, the RED
+# baseline is still recorded in commit ce0fb523's message ("fails 8/8
+# against the pre-fix revision").
 #
 # Fix (c9aa2d73/c309ac56): capture stderr only (`2>&1 >/dev/null`) and warn with the
 # real error + remediation instead of discarding it. Behavior on success
@@ -182,6 +189,20 @@ else
   if unlock_copy_branch; then rc=0; else rc=$?; fi
   if [[ "$rc" -ne 0 ]]; then bad "case 4b: Site A success returned non-zero"; else note "case 4b: Site A success returns 0"; fi
   if [[ -n "$WARN_LOG" ]]; then bad "case 4b: Site A warning on success — got: $WARN_LOG"; else note "case 4b: Site A success is silent"; fi
+  # Site A fallback: PATH WITHOUT hermes-plugin-lock → `command -v` fails, the
+  # `|| echo /usr/local/sbin/hermes-plugin-lock` fallback must resolve, and the
+  # unlock must run against the absolute helper path. Failure → warning +
+  # continue; success → silent.
+  export PATH="$TMP/path3:/usr/bin:/bin"
+  WARN_LOG=""; export TEST_EUID=1000; export STUB_SUDO_RC=1; export STUB_SUDO_ERR="sudo: a password is required"
+  if unlock_copy_branch; then rc=0; else rc=$?; fi
+  if [[ "$rc" -ne 0 ]]; then bad "case 4c: Site A fallback aborted (rc=$rc) — execution must continue"; else note "case 4c: Site A fallback continues after unlock failure"; fi
+  if [[ "$WARN_LOG" != *"sudo: a password is required"* ]]; then bad "case 4c: Site A fallback warning missing captured stderr — got: ${WARN_LOG:-<empty>}"; else note "case 4c: Site A fallback warning carries the captured stderr"; fi
+  if [[ "$WARN_LOG" != *"hermes-plugin-lock"* ]]; then bad "case 4c: Site A fallback warning lacks helper name — got: ${WARN_LOG:-<empty>}"; else note "case 4c: Site A fallback warning names the helper"; fi
+  WARN_LOG=""; export TEST_EUID=1000; export STUB_SUDO_RC=0; export STUB_SUDO_ERR=""
+  if unlock_copy_branch; then rc=0; else rc=$?; fi
+  if [[ "$rc" -ne 0 ]]; then bad "case 4d: Site A fallback success returned non-zero"; else note "case 4d: Site A fallback success returns 0"; fi
+  if [[ -n "$WARN_LOG" ]]; then bad "case 4d: Site A fallback warning on success — got: $WARN_LOG"; else note "case 4d: Site A fallback success is silent"; fi
 fi
 
 # ── Case 5: root branch (EUID 0), helper FAILS → warning + continue ────

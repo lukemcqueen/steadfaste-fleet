@@ -82,8 +82,8 @@ machine reader.
 | Absent from the repo (deployed under a repo-owned skill) | 0 |
 |   ↳ path dropped from repo history | 0 |
 |   ↳ path never committed | 0 |
-| Files in sync | 1089 |
-| Skipped (Hermes defaults, or repo ahead) | 567 |
+| Files in sync | 1088 |
+| Skipped (Hermes defaults, or repo ahead) | 568 |
 
 **Verdict: FAIL**
 
@@ -121,12 +121,19 @@ The previous revision of this file (commit 503c2f8c) showed `Absent 0`;
 the revision before that (da5c2259) showed `Absent 136` (5 dropped-from-
 repo + 131 never-committed) and `Skipped 923`; the totals moved
 2144 → 1658 (486 files left measurement). That drop is fully explained
-by the count deltas alone (absent −136, skipped −356, in-sync +2,
-stranded +4 → −486); the 136 absent paths are gone from BOTH deployed
+by the count deltas alone (absent −136, skipped −356, in-sync +4,
+stranded +2 → −486); the 136 absent paths are gone from BOTH deployed
 trees: 0/136 exist under ~/.hermes/skills and 0/136 under
-~/.steadfaste-fleet/skills, and 0/136 exist in the repo (working tree
-or any commit). 27/136 of the paths match Hermes bundled optional-
-skills under ~/.hermes/hermes-agent/optional-skills and
+~/.steadfaste-fleet/skills (census: `find ~/.hermes/skills` and
+`find ~/.steadfaste-fleet/skills` for each of the 136 paths, 2026-12-08
+cycle 15552; deploy logs ~/.hermes/cache/scratch/fleet-update-1796728270.log
+and fleet-update-1796728647.log record `0 stale removed, 0 preserved`).
+In the repo: 0/136 exist in the working tree at HEAD; the 5
+dropped-from-repo paths exist only in repo HISTORY (that is what the
+class means — the path was deleted while the deployed copy stayed),
+and the 131 never-committed exist in no commit. 27/136 of the paths
+match Hermes bundled optional-skills under
+~/.hermes/hermes-agent/optional-skills and
 ~/.hermes/installs/*/environments/*/workspace/optional-skills
 (e.g. creative/baoyu-comic/PORT_NOTES.md, references/art-styles/*,
 references/layouts/*). The REMOVING CAUSE IS UNVERIFIED: the deploy
