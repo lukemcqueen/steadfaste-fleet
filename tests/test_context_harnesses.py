@@ -270,8 +270,11 @@ def test_codex_registry_matches_its_installer():
     gov = codex["capabilities"]["governance"]
     assert gov["adapter"] == "mcp"
     assert "install-codex-mcp.sh" in gov["register"]
-    assert "loop-governance" in installer and "--role" in installer
-    assert "review" in installer
+    # Since cycle 12357 the rows come from the ONE definition, mcp_governance_lines in
+    # mcp-surface.inc.sh (tests/test_uniform_mcp_surface.py pins its names and args).
+    assert "$(mcp_governance_lines)" in installer
+    inc = (REPO / "ops/scripts/install/mcp-surface.inc.sh").read_text()
+    assert "--role loop-governance" in inc and "--role review" in inc
     # Since ce8c7d721 (2026-12-01) the adapter registers through Codex's OWN CLI
     # and never writes ~/.codex/config.toml (the old [model_providers.openrouter]
     # append is gone — provider config is the operator's, not the adapter's).

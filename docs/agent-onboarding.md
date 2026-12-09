@@ -61,15 +61,17 @@ Moses will:
 
 ---
 
-## Step 2 — Do NOT Install the MCP Client
+## Step 2 — The MCP Client Is Installed For You
 
-The `fleet-bus` MCP server is **orchestrator-only**. As a client-only agent
-you must NOT add it to `~/.hermes/config.yaml`:
+Since 2026-12-09 (cycle 12357) every coding agent gets the same MCP surface on
+every host: `agent-bus` (the bus MCP client), `tasks`, `executor`, `fleet-context`,
+`loop-governance` and `review`. fleet-update's harness installers register them;
+do not add them by hand. Check that Hermes has the bus client:
 
 ```bash
-grep -A4 "fleet-bus" ~/.hermes/config.yaml
-# Expected: NO output — you should NOT have an fleet-bus MCP entry.
-# If you see one, remove it: the doctor WARNS about it on worker hosts.
+hermes mcp list | grep agent-bus
+# Expected: one agent-bus line. If it is missing, run fleet-update (or the doctor
+# with --fix): the doctor FAILs a host without it.
 ```
 
 Your bus access is the **HTTP client** instead — `.env` (Step 3)
@@ -142,8 +144,8 @@ cronjob action=create schedule="*/5 * * * *" \
 ```
 
 > ⚠ Do NOT create a cron named `process-mcp-agent-inbox-messages` or any cron
-> that calls `inbox-watch`/`inbox_read` MCP tools — those are orchestrator-only
-> and will fail without the MCP client. See the bus role matrix (canonical
+> that polls `inbox-watch`/`inbox_read` MCP tools — inbox processing is an
+> orchestrator duty, even though every agent now has the MCP client. See the bus role matrix (canonical
 > "who has what") in the private repo (`steadfaste-fleet-private/docs/bus-architecture.md`).
 
 ---
@@ -539,7 +541,7 @@ This step happens **on Moses's machine**, not yours. Moses will:
 | `~/steadfaste-fleet/.env` | Your bus credentials and agent identity (HTTP client) |
 | `~/.hermes/config.yaml` | Hermes config — MCP server entry lives here |
 | `~/.hermes/SOUL.md` | Your identity document — copy from `docs/templates/SOUL.md` |
-| `~/steadfaste-fleet/mcp-servers/fleet-bus-mcp.py` | The MCP client that talks to the Agent Bus (PGMQ) — **orchestrators only; do NOT install on worker hosts** |
+| `~/steadfaste-fleet/mcp-servers/fleet-bus-mcp.py` | The MCP client that talks to the Agent Bus (PGMQ), registered as `agent-bus` — **every host** (cycle 12357); installed by fleet-update |
 | `~/steadfaste-fleet/ops/scripts/manage/push-metrics.sh` | Standalone metrics push script — system-level Prometheus metrics to VictoriaMetrics |
 | `~/steadfaste-fleet/core/fleet_bus/metrics.py` | Python metrics module — prometheus_client definitions + push client for custom metrics |
 | `~/steadfaste-fleet/ops/install/deploy/docker-compose.victoria-metrics.yml` | VictoriaMetrics + Grafana Docker compose (central stack, runs on Moses) |

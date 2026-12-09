@@ -194,8 +194,8 @@ incident are in `references/otel-skew-incident-2026-10-06.md`.
   (-32601) are normal for them; the initialize handshake (serverInfo) is the
   health signal. Don't fail a server whose tools/list is unsupported.
 - **Respect `enabled: false`** and only probe servers actually configured on
-  that host (loop-governance is orchestrator-only — a non-orchestrator without
-  it must NOT false-CRITICAL).
+  that host (a server an operator disabled with `enabled: false` must NOT
+  false-CRITICAL; every host is expected to carry the full surface since cycle 12357).
 - **Log-rotation:** a rotated/shrunk mcp-stderr log resets the watermark
   without alerting — the probes cover the gap.
 - **An import failure is not proof of ABSENCE — print the traceback and the resolved path.**
@@ -212,7 +212,7 @@ incident are in `references/otel-skew-incident-2026-10-06.md`.
 
 ## Pitfalls
 
-- **ORCH_ONLY MCP entries on a non-orchestrator host are DURABLY ABSENT — "deliberately retained" is not a stable state.** `install-hermes-mcp.sh` `cleanup_stale_orchestrator_entries()` removes both `agent-bus` and `executor` from `hermes mcp list` / config.yaml on EVERY non-orch fleet-update (`stale_services=("agent-bus" "executor")`). So an entry you choose to keep on a worker host is silently reverted by the next deploy, and the doctor keeps WARNing it (ORCH_ONLY check keys on block PRESENCE, not `enabled:`). The durable resolution is full removal (`hermes mcp remove <name>`) — that IS the deploy-invariant state — not `enabled:false` (which silences the watchdog but leaves the doctor WARN + a phantom the deploy cleans anyway). Verify an absent-from-config state is the one `mcp_wiring.py` / `install-hermes-mcp.sh` converge to before assuming a kept entry sticks. (Titus 2026-11-23, from a pro review of removing a broken `executor` entry.)
+- **No MCP server is orchestrator-only (since 2026-12-09, cycle 12357).** Every coding agent (claude, pi, codex, opencode, hermes) gets fleet-context, agent-bus, tasks, executor, loop-governance and review on EVERY host (`mcp-surface.inc.sh`: `mcp_surface_lines` + `mcp_governance_lines`). The old `ORCH_ONLY` set and `install-hermes-mcp.sh`'s `cleanup_stale_orchestrator_entries()` are gone; the doctor now FAILs a host missing agent-bus or executor, and `--fix` adds them. The R0.7 data boundary is enforced inside executor-mcp.py (a worker asking for `data_tier: full` is refused), not by withholding the server. `tests/test_uniform_mcp_surface.py` fails if an orchestrator-only set comes back.
 - **The watchdog has NO `--once` flag** — `agent-mcp-health-watchdog.py` has no argparse; `main()` takes no args and the script is single-pass by construction. A `python3 ... --once` invocation is silently accepted (token ignored) and just does the ordinary one pass. When you report a diagnostic run, name it the default single-pass run, not a "`--once` mode". "No output, exit 0" is still valid evidence — the flag label is the only inaccuracy.
 
 ## Fail-Loud Design Principles (from the 2026-08-18 party)

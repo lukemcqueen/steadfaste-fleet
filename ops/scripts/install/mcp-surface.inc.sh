@@ -140,21 +140,38 @@ is_orchestrator() {
 # NOTE: this is the executable projection of the same surface declared in
 # ops/install/harnesses/registry.yaml (`defaults.mcp_server`). A test pins the
 # two together so neither can drift alone.
+#
+# ONE SURFACE ON EVERY HOST (operator decision 2026-12-09, cycle 12357: "all coding
+# agents should be treated similarly"). claude, pi, codex, opencode and hermes get
+# the same servers on an orchestrator and on a worker. The earlier orchestrator-only
+# branch (d9b7d1f97, 2026-11-17) existed to quiet doctor warnings, not to guard
+# anything: the boundary that matters is enforced INSIDE the servers (executor-mcp.py
+# refuses data_tier 'full' to a non-orchestrator, R0.7 — pinned by
+# tests/test_executor_mcp.py::test_policy_gate_denies_full_tier_for_worker), and
+# fleet-bus-mcp.py connects lazily, so its startup handshake succeeds on a host
+# without bus credentials (pinned by tests/test_uniform_mcp_surface.py).
+# tests/test_uniform_mcp_surface.py holds every harness installer and the doctor to
+# mcp_surface_lines + mcp_governance_lines.
 mcp_surface_lines() {
-  # Include orchestrator-specific services only on orchestrator hosts
-  if is_orchestrator; then
-    cat <<'SURFACE'
+  cat <<'SURFACE'
 fleet-context	${HOME}/.steadfaste-fleet/scripts/fleet-context-mcp.py	mcp-servers/fleet-context-mcp.py
 agent-bus	${HOME}/.steadfaste-fleet/scripts/fleet-bus-mcp.py	mcp-servers/fleet-bus-mcp.py
 tasks	${HOME}/.steadfaste-fleet/scripts/task-mcp.py	mcp-servers/task-mcp.py
 executor	${HOME}/.steadfaste-fleet/scripts/executor-mcp.py	mcp-servers/executor-mcp.py
 SURFACE
-  else
-    # Regular servers get only non-orchestrator services
-    cat <<'SURFACE'
-fleet-context	${HOME}/.steadfaste-fleet/scripts/fleet-context-mcp.py	mcp-servers/fleet-context-mcp.py
-SURFACE
-  fi
+}
+
+# The governance pair: ONE server file (loop-gov-mcp.py) registered under two
+# role-distinct names. TAB-separated like the surface, plus a 4th column of extra
+# args. Kept apart from mcp_surface_lines because some adapters register the
+# governance pair through a different path (install-claude-governance.sh for
+# Claude Code, fleet-update.sh's loop-gov block for Hermes); codex and opencode
+# read it from here. The name set is pinned by tests/test_uniform_mcp_surface.py.
+mcp_governance_lines() {
+  cat <<'GOVERNANCE'
+loop-governance	${HOME}/.steadfaste-fleet/tools/loop-governance/loop-gov-mcp.py	mcp-servers/loop-gov-mcp.py	--role loop-governance
+review	${HOME}/.steadfaste-fleet/tools/loop-governance/loop-gov-mcp.py	mcp-servers/loop-gov-mcp.py	--role review
+GOVERNANCE
 }
 
 # Resolve a surface row to a real file path (deployed first, then repo source).

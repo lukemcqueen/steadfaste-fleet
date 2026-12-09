@@ -153,10 +153,9 @@ EXPECTED_MCP_SERVERS = {
     "fleet-context": "fleet-context-mcp.py",
 }
 
-# MCP servers deployed only on orchestrator hosts (register_orch in
-# fleet-update.sh). The doctor must not FAIL non-orchestrator hosts for
-# missing these, and must not auto-add them via --fix.
-ORCH_ONLY_MCP_SERVERS = {"agent-bus", "executor"}
+# No MCP server is orchestrator-only (operator decision 2026-12-09, cycle 12357: every
+# coding agent gets the same surface on every host, mcp-surface.inc.sh). The R0.7 data
+# boundary is enforced inside executor-mcp.py, not by withholding the server.
 
 # ── External services ───────────────────────────────────────────
 EXTERNAL_SERVICES = [
