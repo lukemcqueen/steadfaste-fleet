@@ -90,7 +90,8 @@ a genuine upgrade — and it lets the review run on offline/local capacity.
 ## The optional triage layer
 
 A fast typed judge ("System One") can CLASSIFY the reviewer's findings so ordinary code
-applies policy: **MEDIUM+ blocks, LOW annotates.**
+applies policy: **CRITICAL/HIGH block; MEDIUM must be fixed or documented as a `Known limits:`
+line in the close note; LOW annotates** (operator 2026-12-09, task_event #471).
 
 - **Enable with `ADVERSARIAL_TRIAGE_MODEL`; UNSET means disabled** — the gate then
   behaves exactly as it did before triage existed, with the reviewer's severities
@@ -119,8 +120,8 @@ applies policy: **MEDIUM+ blocks, LOW annotates.**
   OLDEST matches and can make a recent review look as though it never ran.
 - **"A pass is not evidence of a review."** Distinguish the outcomes — a
   below-threshold `skip`, a `CLEAN` verdict (reviewer ran, found nothing), triage
-  lowering everything (`stored <verdict> but all LOW (n) — not blocking`), or findings
-  with severities that blocked. Only a log line tells you which of these you got.
+  or the reviewer leaving nothing critical/high (`stored <verdict> but no critical/high (n
+  annotating) — not blocking`), or findings with severities that blocked. Only a log line tells you which of these you got.
 - **New transport or triage config is CODE**, so the long-lived MCP daemon must restart
   before it is live. A config VALUE does not need a restart once the gate resolves its
   own env per call — but until the code carrying that resolver is deployed, a value can

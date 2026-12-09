@@ -137,9 +137,13 @@ actual diff (≥50 lines or ≥3 files, or any always-review path), never self-r
 The reviewer runs with a **different model** and its verdict is durable:
 
 - **CLEAN** → the close proceeds.
-- **FINDINGS** → the close is refused. Fix the findings, then call
+- **A critical/high finding** → the close is refused. Fix the findings, then call
   `rereview_change` with a **NEW** note (an unchanged note is refused: re-review
   exists to re-judge a *fixed* change, not to re-roll a verdict).
+- **MEDIUM** findings do not block, but each one you do not fix must be documented in
+  the close note as `Known limits: <finding_id> — <reason>`; until it is, the close is
+  refused and the lock held (nothing is re-reviewed). Each is recorded as a
+  `known-limit` task_event. LOW/INFO are advisory (operator 2026-12-09, task_event #471).
 
 A verdict is stored **once per cycle**, pinned by a fingerprint of the material it
 judged (note + diff). A CLEAN is reused while that material is unchanged; material

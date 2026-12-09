@@ -12,7 +12,7 @@ door is open for every agent.
 Two halves, both asserted here:
 
   A. The GATE records the refusal on the lock (`close_refused`: cycle, verdict,
-     blocking count, finding ids) when the review returns MEDIUM+ findings, and
+     blocking count, finding ids) when the review returns critical/high findings, and
      clears the marker when the review is CLEAN. A worker cannot forge the marker —
      only the gate writes it.
   B. The pre-commit ADVISORY fires exactly when a matching lock carries that marker,
@@ -171,7 +171,7 @@ def test_refused_close_visible() -> None:
         # Layers 1 & 2 (deterministic refutation + fast-model triage) have their own
         # suites, and Layer 2 would call the LIVE judge configured in the cortex env —
         # which can legitimately lower a synthetic finding. Neutralise both here so
-        # this test isolates the WIRING: a MEDIUM+ verdict must reach the refusal path
+        # this test isolates the WIRING: a critical/high verdict must reach the refusal path
         # and mark the lock.
         setattr(mcp, "_refute_findings", lambda findings, material: [])
         setattr(mcp, "_triage_findings", lambda findings, material, **k: findings)
@@ -214,7 +214,7 @@ def test_refused_close_visible() -> None:
                bool(writes) and "close_refused" not in writes[-1], f"writes={writes}")
 
         # A refused close is a refused close: an UNREACHABLE reviewer holds the lock
-        # exactly like a MEDIUM+ verdict, so it must be visible too (this path had no
+        # exactly like a critical/high verdict, so it must be visible too (this path had no
         # marker until this test found it).
         writes.clear()
 

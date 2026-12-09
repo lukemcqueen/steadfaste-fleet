@@ -13,8 +13,10 @@ dozens of files this is the long pole of the close; know its mechanics before st
 - Verdicts are keyed by blob CONTENT: a blob already CLEAN is never re-judged. Stacking a
   second sweep on an unclosed range only adds the NEW/changed blobs — the delta, not the
   whole range.
-- The per-blob reviewer REFUSES the close on documentary stragglers: a prose line whose
-  sibling on the same line was renamed, a docstring naming the pre-rename function. Each
+- The per-blob reviewer can REFUSE the close on documentary stragglers: a prose line whose
+  sibling on the same line was renamed, a docstring naming the pre-rename function. Only a
+  critical/high finding refuses (operator 2026-12-09, task_event #471); a MEDIUM straggler
+  you leave needs a `Known limits: <finding_id> — <reason>` line in the close note. Each
   refusal is a precise fix — patch the named file (content change re-opens ONLY that
   blob), commit, `end_change` again. The loop surfaces stragglers one file at a time
   across the remainder; functional old-name references (shims, dual-accept regexes,
@@ -28,7 +30,8 @@ dozens of files this is the long pole of the close; know its mechanics before st
 - **A subagent cannot grind the loop.** A child session's `end_change` with the parent's
   task_id finds no pending cycle in ITS session and mints one empty MOVE_ON cycle per call
   — ledger pollution, zero progress. The loop advances only from the lock-owning session.
-- **Re-review material must be refreshed every round.** Re-submitting the same material
+- **Re-review material must be refreshed for the re-review** (one delta `--re-review` per
+  cycle by default). Re-submitting the same material
   whose claims the fixes superseded makes the reviewer file a "fabrication" finding
   against the stale text. Before `--re-review`, rewrite the material to name the committed
   artifacts (file paths, test names, the evidence doc) and the corrected numbers.

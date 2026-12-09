@@ -61,7 +61,8 @@ earlier therefore buys as much as one that relaxes a rule — and costs no secur
 - The lock requirement for unreviewed mutation. Every candidate above either moves WHEN the
   requirement is learned, or swaps a weaker artifact (a lock) for a stronger one (a range-bound
   receipt).
-- Content-hashed skill credit; the reviewer's power to block MEDIUM+ findings; the logging and
+- Content-hashed skill credit; the reviewer's power to block critical/high findings (and to demand a documented
+  `Known limits:` line for each unfixed MEDIUM — operator 2026-12-09, task_event #471); the logging and
   budget on `--no-verify`/`force`; the requirement that a push's exact range be reviewed.
 - A check that CANNOT RUN stays a third outcome (exit 3 / could-not-verify). Turning "cannot verify"
   into "allow" is a security regression wearing friction relief as a disguise.

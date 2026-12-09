@@ -4,8 +4,11 @@ When the operator says "review this decision/plan with pro" (Luke's standing
 rule for any design/reorg/governance change: pro reviews the plan BEFORE
 building), drive the governed reviewer, not a chat call. The recipe below is
 the full loop; it has been run many times (PII-decisions, the mycortex
-shared-brain plan, the repo-consolidation proposal — each through 2-4
-FINDINGS rounds to CLEAN).
+shared-brain plan, the repo-consolidation proposal — each, before the
+2026-12-09 convergence rule, through 2-4 FINDINGS rounds to CLEAN). Now: ONE
+round by default; fix critical/high only; at most one delta re-review; unfixed
+mediums go in a "Known limits" section of the material (operator 2026-12-09,
+task_event #471).
 
 ## The loop
 
@@ -22,7 +25,8 @@ FINDINGS rounds to CLEAN).
    fail-closed `REVIEWER_MODEL_DEFAULT`); the exact contract and consumer
    exceptions are in [`docs/design/reviewer-model-resolution.md`](../../../../docs/design/reviewer-model-resolution.md).
    Never hardcode a model id.
-   rc=0, no stdout — the verdict goes to the store, not stdout.
+   rc=0 and one decision line on stdout (blocking count + what to do) — the
+   verdict itself goes to the store.
 4. **Read the verdict** from `~/.steadfaste-fleet/data/loop-governance.db`,
    table `adversarial_reviews`, latest row for `cycle_id` (parse `findings_json`
    for severity + technique + recommendation per finding).
@@ -41,8 +45,10 @@ FINDINGS rounds to CLEAN).
    those BEFORE re-reviewing.
 8. **Re-review with `--re-review`**, NOT a second `--review` — a second
    `--review` on the same cycle errors `already reviewed — UNIQUE constraint`;
-   `--re-review` prints `superseded FINDINGS into history`. Repeat
-   ground → re-review until `verdict: CLEAN`.
+   `--re-review` prints `superseded FINDINGS into history`. Re-review ONCE,
+   and only after fixing a critical/high (`FLEET_REVIEW_REREVIEW_CAP`, default
+   1; at the cap it exits 3 if a critical/high remains — fix it or put it to
+   the operator). Never re-review for medium/low findings.
 
 ## The reviewer's nature (know what it is and isn't)
 
@@ -57,8 +63,9 @@ FINDINGS rounds to CLEAN).
 - `--reviewer-id` names the canonical reviewer (Luke: strong for
   design/review, cheap for implementation) — resolve it from `get_reviewer_model()`,
   don't pin an id that can go stale.
-- Grounding is a dialog: the review is not clean until every factual claim it
-  quotes has a pointer. A KEEP-fit rule: the material's every assertion (file
+- Ground up front: a load-bearing claim with no evidence at all is still a
+  high `unverified-claim`, so give every factual claim a pointer in the FIRST
+  material. A KEEP-fit rule: the material's every assertion (file
   count, commit hash, command, directive, observation) maps to a reproducible
   command or a committed record.
 

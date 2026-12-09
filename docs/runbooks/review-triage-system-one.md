@@ -75,7 +75,9 @@ answer to its finding:
 
 ## Severity policy
 
-**MEDIUM+ blocks; LOW annotates.** A finding lowered to LOW is preserved with
+**CRITICAL/HIGH block; MEDIUM must be fixed or documented; LOW annotates** (operator
+2026-12-09, task_event #471: an unfixed MEDIUM needs a `Known limits: <finding_id> —
+<reason>` line in the close note). A finding lowered to LOW is preserved with
 `severity_reviewer` so the original severity stays auditable, and the triage
 decisions are recorded. Layer 1 (deterministic refutation) is separate: a finding
 that *quotes* text is refuted only if the quote is present in the material the
@@ -185,8 +187,9 @@ measurement it already uses to decide *whether* to review:
   configured backend runs unchanged.
 
 **Enforcement is unchanged.** Every complex change still needs an independent
-CLEAN verdict before the lock releases; only the reviewer's *depth* is tiered,
-and the light reviewer can still report FINDINGS that block the close. For a
+verdict with no critical/high finding (and each unfixed MEDIUM documented) before
+the lock releases; only the reviewer's *depth* is tiered, and the light reviewer
+can still report critical/high findings that block the close. For a
 heavy change the deep reviewer still takes minutes — the tiering accelerates
 ordinary light changes, it does not decouple heavy ones from the MCP call.
 

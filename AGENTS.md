@@ -265,10 +265,10 @@ that fails tomorrow.
 
 ## Slice Discipline — Small, Pro-Reviewed, Verified (Luke 2026-11-04)
 
-For ANY non-trivial task (multi-file, >50 lines, a feature, a pipeline, a harness wiring):
+For ANY non-trivial task (a feature, a pipeline, a harness wiring, or a change the plan-review gate counts as a slice — more than 3 source files or more than 200 changed lines):
 
 1. **Decompose into small, independently testable slices** — each a few dozen lines, provable in isolation. Never one big change shipped unverified.
-2. **Have a pro reviewer review the plan/decomposition BEFORE implementing** — run the adversarial review (the plan-review-before-slice gate) on the slice plan and act on its findings first. Ask of each slice: is it right-sized and independently testable? Does it have a terminal case, or a cross-slice dependency hazard that forces an ordering? Freeze shared boundaries (schemas, interfaces) before the slices that depend on them.
+2. **Have a pro reviewer review the plan/decomposition BEFORE implementing** — run the adversarial review (the plan-review-before-slice gate) on the slice plan — ONE round; fix its critical/high findings, list unfixed mediums under "Known limits" (operator 2026-12-09, task_event #471). Ask of each slice: is it right-sized and independently testable? Does it have a terminal case, or a cross-slice dependency hazard that forces an ordering? Freeze shared boundaries (schemas, interfaces) before the slices that depend on them.
 3. **Implement slice-by-slice**, each slice landing with:
    - a RED→GREEN test proving it — run it, watch it fail, then pass; compile-only is not a test;
    - zero lint errors and no regressions;
