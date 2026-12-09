@@ -108,7 +108,7 @@ def context_cli() -> Path | None:
     """The shared CLI adapter (fleet-context.py): repo layout first, then deployed."""
     candidates = [
         Path(os.environ["FLEET_CONTEXT_CLI"]) if os.environ.get("FLEET_CONTEXT_CLI") else None,
-        HERE.parents[1] / "fleet-context.py",                                # repo: ops/scripts
+        HERE.parent / "fleet-context.py",                                    # repo: <repo>/ops/scripts
         Path.home() / "steadfaste-fleet" / "ops" / "scripts" / "fleet-context.py",
         Path.home() / ".steadfaste-fleet" / "scripts" / "fleet-context.py",
     ]

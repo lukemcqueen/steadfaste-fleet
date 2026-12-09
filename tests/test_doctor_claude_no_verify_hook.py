@@ -26,12 +26,18 @@ def _home(tmp_path, settings=None, deployed=True):
     if settings is not None:
         (tmp_path / ".claude").mkdir()
         (tmp_path / ".claude" / "settings.json").write_text(json.dumps(settings))
+        # A host where Claude Code has run has ~/.claude.json — part of the shared
+        # presence rule (checks.claude_code_present, cycle 12108).
+        (tmp_path / ".claude.json").write_text("{}")
     return tmp_path
 
 
 def _run(monkeypatch, home, claude_cmd=None):
     monkeypatch.setattr(checks, "HOME", home)
     monkeypatch.setattr(checks.shutil, "which", lambda name: claude_cmd)
+    # No system fallback dirs: a developer machine with Claude in /opt/homebrew must not
+    # make "Claude absent" cases present.
+    monkeypatch.setenv("MCP_CLI_FALLBACK_DIRS", "")
     res = Results()
     checks.check_claude_no_verify_hook(res)
     return [c for c in res.checks if c["name"] == "Claude no-verify hook"]

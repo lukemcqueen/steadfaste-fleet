@@ -70,6 +70,43 @@ resolve_cli() {
   return 1
 }
 
+# ── Claude Code presence: the ONE rule ───────────────────────────────────────
+# Claude Code is installed when its CLI resolves (PATH, then resolve_cli's per-user
+# and system fallbacks, then the legacy per-user install ~/.claude/local/claude), or
+# when ~/.claude.json exists (Claude Code has run here). fleet-update runs the Claude
+# installers from launchd/systemd/cron, where PATH is minimal — so PATH alone is
+# never the test. Every Claude installer sources this; the doctor mirrors it in
+# fleet_doctor/checks.py claude_code_present(), and tests/test_claude_presence_rule.py
+# holds both to the same host layouts so the two cannot drift (cycle 12108).
+claude_code_bin() {
+  resolve_cli claude && return 0
+  if [[ -x "${HOME}/.claude/local/claude" ]]; then
+    printf '%s' "${HOME}/.claude/local/claude"
+    return 0
+  fi
+  return 1
+}
+
+claude_code_present() {
+  claude_code_bin >/dev/null 2>&1 || [[ -f "${HOME}/.claude.json" ]]
+}
+
+# Directory holding ops/scripts/lib/claude_settings.py — the one safe read-modify-write of
+# ~/.claude/settings.json. Repo: <repo>/ops/scripts/lib, beside this helper's dir. Deployed:
+# ~/.steadfaste-fleet/scripts/lib (fleet-update.sh registers it there).
+claude_settings_lib_dir() {
+  local here cand
+  here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  for cand in "${here}/../lib" "${here}/lib" \
+              "${FLEET_DEPLOY_HOME:-${HOME}/.steadfaste-fleet}/scripts/lib"; do
+    if [[ -f "${cand}/claude_settings.py" ]]; then
+      (cd "$cand" && pwd)
+      return 0
+    fi
+  done
+  return 1
+}
+
 # ── Orchestrator detection ───────────────────────────────────────────────────
 # Hostname AND matching home dir — the fleet authority. This body is the SAME
 # rule as fleet-update.sh `is_orch_host()` and os-config.sh FLEET_AGENT_TYPE:
