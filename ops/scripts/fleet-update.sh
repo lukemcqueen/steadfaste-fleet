@@ -4213,12 +4213,15 @@ print("in-sync" if (d.get("drifted") == [] and d.get("missing") == []
   # — no orchestrator hand-stamping per host. Fail-open with a visible warning,
   # matching consolidate-env.sh (a materialize failure must not block the deploy).
   if [[ -f "${FLEET_DEPLOY_HOME}/scripts/materialize-fleet-model.sh" ]]; then
-    if ! {
+    # A SUBSHELL, never `{ ...; }`: `exit` inside braces runs in fleet-update's own
+    # shell and ended the WHOLE update right here on every host (even rc=0), so the
+    # harness installer loop and every later step never ran (cycle 12092).
+    if ! (
       out=$(bash "${FLEET_DEPLOY_HOME}/scripts/materialize-fleet-model.sh" 2>&1)
       rc=$?
       printf '    %s\n' "$out" | sed 's/^/    /'
       exit "$rc"
-    }; then
+    ); then
       warn "  materialize-fleet-model.sh failed (non-fatal)"
     fi
   else
