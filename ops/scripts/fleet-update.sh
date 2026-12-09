@@ -859,7 +859,7 @@ register "ops/scripts/precommit_test_discovery.py"         "${FLEET_DEPLOY_HOME}
 register "ops/scripts/executor_context_builder.py"         "${FLEET_DEPLOY_HOME}/scripts/executor_context_builder.py"
 register "ops/scripts/telegram-bridge.py"                  "${FLEET_DEPLOY_HOME}/scripts/telegram-bridge.py"
 register "ops/scripts/token-expiry-alert.py"               "${FLEET_DEPLOY_HOME}/scripts/token-expiry-alert.py"
-register "ops/scripts/gateway_envelope.py"                 "${FLEET_DEPLOY_HOME}/scripts/gateway_envelope.py"
+register "ops/scripts/gateway_envelope.py"                 "${FLEET_DEPLOY_HOME}/scripts/gateway_envelope.py" "fleet-gateway" "restart_running_fleet_gateways"
 register "ops/scripts/msg-gateway.py"                      "${FLEET_DEPLOY_HOME}/scripts/msg-gateway.py"
 register "ops/scripts/agent-shim.py"                       "${FLEET_DEPLOY_HOME}/scripts/agent-shim.py"
 # The agent-side reply primitive: the documented way an agent answers a human
@@ -868,7 +868,7 @@ register "ops/scripts/agent-shim.py"                       "${FLEET_DEPLOY_HOME}
 # same class of bug the fleet_gateway register guard exists for, one layer out at an
 # entrypoint (the guard now covers it too).
 register "ops/scripts/agent-reply.py"                      "${FLEET_DEPLOY_HOME}/scripts/agent-reply.py"
-register "ops/scripts/bot_locks.py"                        "${FLEET_DEPLOY_HOME}/scripts/bot_locks.py"
+register "ops/scripts/bot_locks.py"                        "${FLEET_DEPLOY_HOME}/scripts/bot_locks.py" "fleet-gateway" "restart_running_fleet_gateways"
 register "ops/scripts/pre-commit-doc-audit.sh"            "${FLEET_DEPLOY_HOME}/scripts/pre-commit-doc-audit.sh"
 register "ops/scripts/health/health-vector.py"            "${FLEET_DEPLOY_HOME}/scripts/health-vector.py" "health-vector" "restart_health_server"
 register "ops/scripts/health/health-vector-push.sh"       "${FLEET_DEPLOY_HOME}/scripts/health-vector-push.sh"
@@ -920,7 +920,7 @@ register "ops/scripts/hermes_tz.py"                "${FLEET_DEPLOY_HOME}/scripts
 # register() maps single files, not directories.
 # NOTE: the cortex_lib one-release shim (__init__.py / paths.py) was DELETED
 # 2026-11-12 when the old name retired; no register lines remain for it.
-register "ops/scripts/fleet_lib/__init__.py"      "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/__init__.py"
+register "ops/scripts/fleet_lib/__init__.py"      "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/__init__.py" "fleet-gateway" "restart_running_fleet_gateways"
 # Claude Opus reviewer on the subscription login (2026-12-03) — shared by loop-gov and
 # adversarial-review.py; ADVERSARIAL_REVIEW_BACKEND=claude turns it on per host.
 register "ops/scripts/fleet_lib/claude_reviewer.py" "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/claude_reviewer.py"
@@ -930,34 +930,34 @@ register "ops/scripts/fleet_lib/session_repo.py"  "${FLEET_DEPLOY_HOME}/scripts/
 register "ops/scripts/fleet-bus-bridge-run.py"      "${FLEET_DEPLOY_HOME}/scripts/fleet-bus-bridge-run.py"
 register "ops/scripts/fleet-bus-bridge-generate.py" "${FLEET_DEPLOY_HOME}/scripts/fleet-bus-bridge-generate.py"
 # fleet-gateway — the decoupled gateway package (CR1 transport + CR2 backend seam)
-register "ops/scripts/fleet_gateway/__init__.py"    "${FLEET_DEPLOY_HOME}/scripts/fleet_gateway/__init__.py"
-register "ops/scripts/fleet_gateway/transport.py"   "${FLEET_DEPLOY_HOME}/scripts/fleet_gateway/transport.py"
-register "ops/scripts/fleet_gateway/backend.py"     "${FLEET_DEPLOY_HOME}/scripts/fleet_gateway/backend.py"
-register "ops/scripts/fleet_gateway/hermes_backend.py" "${FLEET_DEPLOY_HOME}/scripts/fleet_gateway/hermes_backend.py"
-register "ops/scripts/fleet_gateway/daemon.py"      "${FLEET_DEPLOY_HOME}/scripts/fleet_gateway/daemon.py"
+register "ops/scripts/fleet_gateway/__init__.py"    "${FLEET_DEPLOY_HOME}/scripts/fleet_gateway/__init__.py" "fleet-gateway" "restart_running_fleet_gateways"
+register "ops/scripts/fleet_gateway/transport.py"   "${FLEET_DEPLOY_HOME}/scripts/fleet_gateway/transport.py" "fleet-gateway" "restart_running_fleet_gateways"
+register "ops/scripts/fleet_gateway/backend.py"     "${FLEET_DEPLOY_HOME}/scripts/fleet_gateway/backend.py" "fleet-gateway" "restart_running_fleet_gateways"
+register "ops/scripts/fleet_gateway/hermes_backend.py" "${FLEET_DEPLOY_HOME}/scripts/fleet_gateway/hermes_backend.py" "fleet-gateway" "restart_running_fleet_gateways"
+register "ops/scripts/fleet_gateway/daemon.py"      "${FLEET_DEPLOY_HOME}/scripts/fleet_gateway/daemon.py" "fleet-gateway" "restart_running_fleet_gateways"
 # New modules MUST be registered here: the deploy syncs this explicit list, so a module that
 # is imported but not registered ships as an ImportError on the host (the repo tests still
 # pass, because they import the repo tree). tests/test_gateway_modules_are_deployed.py fails
 # the build when this list and the package directory disagree.
-register "ops/scripts/fleet_gateway/agents.py"      "${FLEET_DEPLOY_HOME}/scripts/fleet_gateway/agents.py"
-register "ops/scripts/fleet_gateway/pairing.py"     "${FLEET_DEPLOY_HOME}/scripts/fleet_gateway/pairing.py"
+register "ops/scripts/fleet_gateway/agents.py"      "${FLEET_DEPLOY_HOME}/scripts/fleet_gateway/agents.py" "fleet-gateway" "restart_running_fleet_gateways"
+register "ops/scripts/fleet_gateway/pairing.py"     "${FLEET_DEPLOY_HOME}/scripts/fleet_gateway/pairing.py" "fleet-gateway" "restart_running_fleet_gateways"
 # ExecStartPre guard: refuses to start a unit whose token_ref resolves to the LIVE
 # bot's token (a second poller on one token 409s the live channel). The separation
 # used to be a comment in the unit file; a comment cannot fail.
 register "ops/scripts/fleet_gateway/guard_distinct_token.py" "${FLEET_DEPLOY_HOME}/scripts/fleet_gateway/guard_distinct_token.py"
 # Per-chat session generations for the gateway's /new command (archive semantics:
 # a rotation starts a fresh session and KEEPS the previous transcript).
-register "ops/scripts/fleet_gateway/sessions.py"   "${FLEET_DEPLOY_HOME}/scripts/fleet_gateway/sessions.py"
+register "ops/scripts/fleet_gateway/sessions.py"   "${FLEET_DEPLOY_HOME}/scripts/fleet_gateway/sessions.py" "fleet-gateway" "restart_running_fleet_gateways"
 # Per-chat model overrides for the gateway's /model command (persisted, so a switch
 # survives the unit's Restart=always).
-register "ops/scripts/fleet_gateway/models.py"     "${FLEET_DEPLOY_HOME}/scripts/fleet_gateway/models.py"
+register "ops/scripts/fleet_gateway/models.py"     "${FLEET_DEPLOY_HOME}/scripts/fleet_gateway/models.py" "fleet-gateway" "restart_running_fleet_gateways"
 # Unseen "/restart" markers: the gateway cannot tell a chat it restarted AFTER it
 # restarted, so the first reply once it is back carries the confirmation (and the
 # agent is told the same fact, or it answers "no" from a session that survived).
-register "ops/scripts/fleet_gateway/restarts.py"   "${FLEET_DEPLOY_HOME}/scripts/fleet_gateway/restarts.py"
+register "ops/scripts/fleet_gateway/restarts.py"   "${FLEET_DEPLOY_HOME}/scripts/fleet_gateway/restarts.py" "fleet-gateway" "restart_running_fleet_gateways"
 # Periodic model/token/cost notice in prompts (opt-in per backend). Reads a
 # declared usage_command (pi-control stats) or the hermes agent's own state.db.
-register "ops/scripts/fleet_gateway/usage.py"      "${FLEET_DEPLOY_HOME}/scripts/fleet_gateway/usage.py"
+register "ops/scripts/fleet_gateway/usage.py"      "${FLEET_DEPLOY_HOME}/scripts/fleet_gateway/usage.py" "fleet-gateway" "restart_running_fleet_gateways"
 # The PI harness adapter: pi's session operations the gateway cannot express as a
 # prompt (`/compact` lives in pi's RPC mode). Declared per host in gateway.yaml under
 # backends[].commands, and run with the stock python3 — stdlib only.
@@ -993,7 +993,7 @@ if [[ "$(uname -s)" == "Darwin" ]] && [[ -f "${FLEET_DEPLOY_HOME}/gateway.yaml" 
            "fleet-gateway" "restart_fleet_gateway"
 fi
 register "ops/scripts/fleet_lib/tools.py"         "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/tools.py"
-register "ops/scripts/fleet_lib/models.py"        "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/models.py"
+register "ops/scripts/fleet_lib/models.py"        "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/models.py" "fleet-gateway" "restart_running_fleet_gateways"
 register "ops/scripts/fleet_lib/env.py"           "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/env.py"
 register "ops/scripts/fleet_lib/identity.py"      "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/identity.py"
 register "ops/scripts/fleet_lib/envfile.py"       "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/envfile.py"
@@ -1099,7 +1099,7 @@ register "ops/scripts/lib/fleet_bus.py" "${FLEET_DEPLOY_HOME}/scripts/lib/fleet_
 # The bus core: bot_locks.py (used by the gateway AND msg-gateway) loads the bus core from
 # ~/.steadfaste-fleet/queue.py, so this destination is load-bearing, not cosmetic. Without it the
 # deployed gateway dies at startup with "fleet_bus queue.py not found (bus core missing)".
-register "core/fleet_bus/queue.py" "${FLEET_DEPLOY_HOME}/queue.py"
+register "core/fleet_bus/queue.py" "${FLEET_DEPLOY_HOME}/queue.py" "fleet-gateway" "restart_running_fleet_gateways"
 register "ops/scripts/lib/bus_outbox.py" "${FLEET_DEPLOY_HOME}/scripts/lib/bus_outbox.py"
 # Shared Telegram notify library (R-9: single Bot API copy — handler, verifier, task-db)
 register "ops/scripts/lib/telegram_notify.py" "${FLEET_DEPLOY_HOME}/scripts/lib/telegram_notify.py"
@@ -1271,6 +1271,42 @@ repair_gateway_configs() {
   # shellcheck disable=SC2086  # $mode is empty or one flag
   if ! "$py" "$tool" --deploy "${FLEET_DEPLOY_HOME}" $mode 2>&1 | sed 's/^/  /'; then
     warn "  gateway config repair reported a problem (see above)"
+  fi
+}
+
+# restart_running_fleet_gateways — the hook for gateway CODE (every module the
+# gateway process imports is registered with it; tests/test_gateway_restart_on_deploy.py
+# derives that set from daemon.py's imports and fails on a module without it).
+# A running process keeps the code it loaded, so without this a deployed fix
+# never ran until something else restarted the gateway (measured 2026-12-09:
+# cycle 12331's lock fix deployed, both gateways still on the old code).
+# Restarts ONLY what is running — an operator-paused gateway stays paused; the
+# plist hook (restart_fleet_gateway) is what loads a first install.
+#   per-agent: install-gateway-agent.sh --restart-loaded (launchd or systemd)
+#   primary:   macOS launchctl kickstart -k when loaded, verified with list;
+#              Linux systemctl --user restart when active, verified with is-active.
+restart_running_fleet_gateways() {
+  if [[ -f "${FLEET_DEPLOY_HOME}/scripts/install-gateway-agent.sh" ]]; then
+    if ! bash "${FLEET_DEPLOY_HOME}/scripts/install-gateway-agent.sh" --restart-loaded 2>&1 | sed 's/^/  /'; then
+      warn "  a per-agent gateway did not come back after restart (see above)"
+    fi
+  fi
+  if command -v launchctl >/dev/null 2>&1; then
+    if launchctl list com.hermes.fleet-gateway >/dev/null 2>&1; then
+      info "  Restarting Fleet Gateway (code changed)…"
+      launchctl kickstart -k "gui/$(id -u)/com.hermes.fleet-gateway" >/dev/null 2>&1 || true
+      if ! launchctl list com.hermes.fleet-gateway >/dev/null 2>&1; then
+        warn "  com.hermes.fleet-gateway did not come back — see ~/Library/Logs/com.hermes.fleet-gateway.log"
+      fi
+    fi
+  elif command -v systemctl >/dev/null 2>&1; then
+    if systemctl --user is-active --quiet fleet-gateway.service 2>/dev/null; then
+      info "  Restarting Fleet Gateway (code changed)…"
+      systemctl --user restart fleet-gateway.service >/dev/null 2>&1 || true
+      if ! systemctl --user is-active --quiet fleet-gateway.service; then
+        warn "  fleet-gateway.service did not come back — journalctl --user -u fleet-gateway.service"
+      fi
+    fi
   fi
 }
 
@@ -3889,6 +3925,12 @@ main() {
         restart_dashboard)   restart_dashboard ;;
         restart_fleet_bus)  restart_fleet_bus ;;
         restart_fleet_gateway) restart_fleet_gateway ;;
+        restart_running_fleet_gateways)
+          # The plist hook restarts the same gateways (and more): never twice.
+          case " ${TO_RESTART[*]} " in
+            *" restart_fleet_gateway "*) continue ;;
+          esac
+          restart_running_fleet_gateways ;;
         restart_health_server) restart_health_server ;;
         *)                   warn "Unknown restart command: $cmd" ;;
       esac
