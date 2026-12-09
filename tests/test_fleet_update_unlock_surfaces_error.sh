@@ -29,8 +29,11 @@
 # swallow the fix removed.
 #
 # Fix (c9aa2d73/c309ac56): capture stderr only (`2>&1 >/dev/null`) and warn with the
-# real error + remediation instead of discarding it. Behavior on success
-# unchanged (silent; the helper's stdout confirmation is discarded).
+# real error + remediation instead of discarding it. On success: still silent
+# (no warning), and the helper's `UNLOCKED:` stdout confirmation is now
+# DISCARDED (pre-fix `2>/dev/null || true` redirected stderr only, so the
+# confirmation leaked to the caller's stdout — a separate defect from the
+# stderr swallow; the leak assertions cover it).
 #
 # CONTRACT WITH THE SIBLING (ops/scripts/fleet-update.sh): this test extracts
 # the REAL Linux unlock block and the copy_file (Site A) block from the
