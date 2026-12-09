@@ -4033,9 +4033,9 @@ print("in-sync" if (d.get("drifted") == [] and d.get("missing") == []
       else
         _bg_rc=0
         _bg_out="$(FLEET_REPO="${REPO_DIR:-$HOME/steadfaste-fleet}" "$_bg_py" "$_bg_script" --from-manifest --activate $_bg_mode 2>&1)" || _bg_rc=$?
-        # A downgraded delivery exits 0 but must not be invisible.
-        if [[ "$_bg_out" == *DOWNGRADED-DELIVERY* ]]; then
-          printf '%s\n' "$_bg_out" | grep 'DOWNGRADED-DELIVERY' | while IFS= read -r _l; do warn "Fleet cron bridge: ${_l#\[bridge\] }"; done
+        # A downgraded delivery or a double owner exits 0 but must not be invisible.
+        if [[ "$_bg_out" == *DOWNGRADED-DELIVERY* || "$_bg_out" == *DOUBLE-OWNER* ]]; then
+          printf '%s\n' "$_bg_out" | grep -E 'DOWNGRADED-DELIVERY|DOUBLE-OWNER' | while IFS= read -r _l; do warn "Fleet cron bridge: ${_l#\[bridge\] }"; done
         fi
         if (( _bg_rc != 0 )); then
           warn "Fleet cron bridge FAILED (rc=${_bg_rc}) — fleet crons may not be scheduled:"
