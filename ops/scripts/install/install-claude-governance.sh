@@ -26,7 +26,16 @@
 set -euo pipefail
 
 CLAUDE_JSON="${HOME}/.claude.json"
-PYTHON="${PYTHON:-$(command -v python3)}"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Shared helper, beside this script in the repo (ops/scripts/install) and when deployed
+# (~/.steadfaste-fleet/scripts): resolve_python, claude_code_present.
+# shellcheck source=mcp-surface.inc.sh
+. "${HERE}/mcp-surface.inc.sh"
+PYTHON="$(resolve_python || true)"
+if [[ -z "$PYTHON" ]]; then
+  echo "claude governance: COULD NOT APPLY — no python3 found (PATH, /opt/homebrew/bin, /usr/local/bin, /usr/bin)" >&2
+  exit 3
+fi
 # Resolve deployed MCP server paths (fleet-update.sh deploys here on both
 # macOS and Linux). Fall back to the repo source when not deployed.
 LOOP_GOV="${HOME}/.steadfaste-fleet/tools/loop-governance/loop-gov-mcp.py"
@@ -52,27 +61,26 @@ AGENT_NAME="${AGENT_NAME:-claude}"
 PY_CMD="${HOME}/.steadfaste-fleet/venv/bin/python3"
 [[ -x "$PY_CMD" ]] || PY_CMD="${PYTHON}"
 
+MODE="add"
+case "${1:-}" in
+  --check|--list) MODE="check" ;;
+  --remove) MODE="remove" ;;
+esac
+# Presence gate (operator 2026-12-09): Claude governance runs IF Claude Code is installed.
+# claude_code_present() is the one rule every Claude installer and the doctor share; it
+# holds under fleet-update's minimal launchd/systemd/cron PATH. --check/--remove are
+# never gated.
+if [[ "$MODE" == "add" ]] && ! claude_code_present; then
+  echo "claude governance: Claude Code is not installed on this host — nothing to do"
+  exit 0
+fi
+
 for f in "$LOOP_GOV" "$TASK_MCP" "$EXECUTOR_MCP" "$BUS_MCP"; do
   if [[ ! -f "$f" ]]; then
     echo "Warning: governance MCP server not found: $f"
     echo "  Run fleet-update.sh first, then this script."
   fi
 done
-
-MODE="add"
-case "${1:-}" in
-  --check|--list) MODE="check" ;;
-  --remove) MODE="remove" ;;
-esac
-# Presence gate (operator 2026-12-09): Claude governance runs IF Claude Code is installed —
-# the `claude` CLI resolves, or ~/.claude.json exists (the same rule install-claude-mcp.sh
-# uses). fleet-update runs this script on every update; a host without Claude is a no-op.
-# --check/--remove are never gated. CLAUDE_GOV_FORCE=1 skips the gate (tests, first setup).
-if [[ "$MODE" == "add" && "${CLAUDE_GOV_FORCE:-0}" != "1" && ! -f "$CLAUDE_JSON" ]] \
-   && ! command -v claude >/dev/null 2>&1 && [[ ! -x "${HOME}/.local/bin/claude" ]]; then
-  echo "claude governance: Claude Code is not installed on this host — nothing to do"
-  exit 0
-fi
 
 if [[ "$MODE" == "check" ]]; then
   echo "~/.claude.json:"
@@ -175,35 +183,34 @@ CLAUDE_SETTINGS="${HOME}/.claude/settings.json"
 # cannot call begin_change/end_change at all. Merge, never overwrite: other keys
 # and other servers are preserved.
 if [[ "$MODE" == "add" ]]; then
-  [[ -f "$CLAUDE_SETTINGS" ]] && cp -p "$CLAUDE_SETTINGS" "${CLAUDE_SETTINGS}.bak.mcp-approvals"
-  "$PY_CMD" - "$CLAUDE_SETTINGS" loop-governance review tasks executor agent-bus <<'PYEOF'
-import json, os, sys
-path, names = sys.argv[1], sys.argv[2:]
-data = {}
-if os.path.exists(path):
-    try:
-        with open(path) as f:
-            data = json.load(f)
-    except (json.JSONDecodeError, OSError):
-        data = {}
-if not isinstance(data, dict):
-    data = {}
-enabled = data.setdefault("enabledMcpjsonServers", [])
-for n in names:
-    if n not in enabled:
-        enabled.append(n)
-perms = data.setdefault("permissions", {})
-if not isinstance(perms, dict):
-    perms = data["permissions"] = {}
-allow = perms.setdefault("allow", [])
-for n in names:
-    rule = "mcp__" + n
-    if rule not in allow:
-        allow.append(rule)
-os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-with open(path, "w") as f:
-    json.dump(data, f, indent=2)
-    f.write("\n")
+  # Through ops/scripts/lib/claude_settings.py: an unusable settings.json is left untouched
+  # and reported (it used to be treated as {} and overwritten), writes are atomic, and
+  # settings.json.bak.mcp-approvals is taken only when something changes (cycle 12108).
+  _cs_lib="$(claude_settings_lib_dir || true)"
+  if [[ -z "$_cs_lib" ]]; then
+    echo "claude governance: COULD NOT APPLY MCP approvals — claude_settings.py not found (run fleet update)" >&2
+    exit 3
+  fi
+  "$PYTHON" - "$_cs_lib" "$CLAUDE_SETTINGS" loop-governance review tasks executor agent-bus <<'PYEOF'
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import claude_settings as cs  # noqa: E402
+
+path, names = sys.argv[2], sys.argv[3:]
+try:
+    data = cs.load(path)
+    enabled = cs.child_list(data, "enabledMcpjsonServers", path)
+    allow = cs.child_list(cs.child(data, "permissions", path), "allow", path + " permissions")
+    for n in names:
+        if n not in enabled:
+            enabled.append(n)
+        if "mcp__" + n not in allow:
+            allow.append("mcp__" + n)
+    cs.save(path, data, "mcp-approvals")
+except cs.SettingsError as exc:
+    print(f"claude governance: COULD NOT APPLY MCP approvals — {exc}", file=sys.stderr)
+    sys.exit(3)
 print("Approved MCP servers for unattended use:", ", ".join(names))
 PYEOF
 fi
@@ -307,17 +314,23 @@ if [[ "$MODE" == "add" && -f "$NO_VERIFY_HOOK" ]]; then
 elif [[ "$MODE" == "add" ]]; then
   echo "Warning: $NO_VERIFY_HOOK not deployed — run fleet-update.sh, then this script."
 fi
-# Usage defaults (operator 2026-12-09, task_event #472) live in their own installer so
-# fleet-update runs them on EVERY update (it is in the harness installer loop); this
-# script delegates to it. --remove leaves the defaults alone.
+# Usage defaults (operator 2026-12-09, task_event #472) live in their own installer,
+# which sits beside this one in the repo and when deployed; fleet-update runs THIS script
+# on every update, so this call is how every Claude host gets them. A failure is this
+# script's failure (exit 3 at the end), so fleet-update's loop reports it, never a
+# silent success. --remove leaves the defaults alone.
+_usage_rc=0
 if [[ "$MODE" == "add" ]]; then
-  _UD="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/install-claude-usage-defaults.sh"
-  [[ -f "$_UD" ]] || _UD="${HOME}/.steadfaste-fleet/scripts/install-claude-usage-defaults.sh"
-  if [[ -f "$_UD" ]]; then
-    PY_CMD="$PY_CMD" bash "$_UD" --force || echo "Warning: install-claude-usage-defaults.sh failed"
+  if [[ -f "${HERE}/install-claude-usage-defaults.sh" ]]; then
+    PYTHON="$PYTHON" bash "${HERE}/install-claude-usage-defaults.sh" || _usage_rc=$?
   else
-    echo "Warning: install-claude-usage-defaults.sh not found — run fleet-update.sh"
+    echo "claude governance: COULD NOT APPLY usage defaults — ${HERE}/install-claude-usage-defaults.sh is missing (run fleet update)" >&2
+    _usage_rc=3
   fi
 fi
 echo "Done. Restart the Claude Code session to load the new servers."
 echo "Verify: bash $(cd "$(dirname "$0")" && pwd)/install-claude-governance.sh --check"
+if [[ "$_usage_rc" -ne 0 ]]; then
+  echo "claude governance: usage defaults NOT applied (rc=${_usage_rc}) — see the message above" >&2
+  exit 3
+fi

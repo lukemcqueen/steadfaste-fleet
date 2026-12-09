@@ -1042,16 +1042,33 @@ def check_dev_repo_agents(res: "Results") -> None:
         "Fix the git/stat error (e.g. repo lock, bad object) so the age check covers these repos")
 
 
+def claude_code_present() -> bool:
+  """Claude Code is installed on this host — the ONE rule, mirroring claude_code_present() in
+  ops/scripts/install/mcp-surface.inc.sh (the installers' copy): the `claude` CLI resolves on
+  PATH, in the per-user dirs (~/.local/bin, ~/bin), in the system fallbacks
+  (MCP_CLI_FALLBACK_DIRS, default /opt/homebrew/bin:/usr/local/bin) or at the legacy per-user
+  install ~/.claude/local/claude; or ~/.claude.json exists (Claude Code has run here). PATH
+  alone is never the test: the doctor runs from launchd/systemd/cron with a minimal PATH.
+  tests/test_claude_presence_rule.py holds both copies to the same host layouts (cycle 12108).
+  shutil.which, never `command -v` (a shell builtin; run_bg may exec argv without a shell)."""
+  if shutil.which("claude"):
+    return True
+  fallback = os.environ.get("MCP_CLI_FALLBACK_DIRS", "/opt/homebrew/bin:/usr/local/bin")
+  cands = [HOME / ".local" / "bin" / "claude", HOME / "bin" / "claude"]
+  cands += [Path(d) / "claude" for d in fallback.split(":") if d]
+  cands.append(HOME / ".claude" / "local" / "claude")
+  if any(c.is_file() and os.access(c, os.X_OK) for c in cands):
+    return True
+  return (HOME / ".claude.json").is_file()
+
+
 def check_claude_no_verify_hook(res: "Results") -> None:
   """Claude Code sessions have no Hermes enforcer: the PreToolUse/Bash no-verify hook is what
   refuses typed git hook skips there (cycle 11598). Settings edits made with non-Bash tools can
   remove it (residual r5 in ops/scripts/lib/git-hook-bypass.py) — so report its absence.
   Silent when Claude Code is not set up on this host."""
   settings = HOME / ".claude" / "settings.json"
-  # shutil.which, not `command -v`: `command` is a shell builtin and run_bg may exec argv
-  # without a shell (ADV-11598-63)
-  claude_present = settings.exists() or bool(shutil.which("claude"))
-  if not claude_present:
+  if not claude_code_present():
     return
   hook = HOME / ".steadfaste-fleet" / "harnesses" / "claude-code" / "no-verify-hook.py"
   detector = HOME / ".steadfaste-fleet" / "scripts" / "lib" / "git-hook-bypass.py"
@@ -1112,7 +1129,7 @@ def check_claude_usage_defaults(res: "Results") -> None:
   compact around 200k, no Reads of bulky generated files, short always-loaded CLAUDE.md, and
   few/unambiguous MCP servers. Read-only. Silent when Claude Code is not set up on this host."""
   settings = HOME / ".claude" / "settings.json"
-  if not (settings.exists() or shutil.which("claude")):
+  if not claude_code_present():
     return
   name = "Claude usage defaults"
   fix = ("Run: fleet update (every update runs install-claude-governance.sh when Claude Code is "

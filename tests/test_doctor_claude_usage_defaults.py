@@ -26,6 +26,10 @@ def _run(monkeypatch, tmp_path, settings=None, claude=None, user_mcp=None, proje
         (home / ".claude" / "settings.json").write_text(json.dumps(settings))
     if user_mcp is not None:
         (home / ".claude.json").write_text(json.dumps({"mcpServers": user_mcp}))
+    elif settings is not None:
+        # A host where Claude Code has run has ~/.claude.json — part of the shared
+        # presence rule (checks.claude_code_present, cycle 12108).
+        (home / ".claude.json").write_text("{}")
     if project_mcp is not None:
         (repo / ".mcp.json").write_text(json.dumps({"mcpServers": project_mcp}))
     if home_md is not None:
@@ -35,6 +39,7 @@ def _run(monkeypatch, tmp_path, settings=None, claude=None, user_mcp=None, proje
     monkeypatch.setattr(checks, "HOME", home)
     monkeypatch.setattr(checks, "FLEET_REPO", repo)
     monkeypatch.setattr(checks.shutil, "which", lambda n: claude)
+    monkeypatch.setenv("MCP_CLI_FALLBACK_DIRS", "")  # no host /opt/homebrew/bin/claude
     res = Results()
     checks.check_claude_usage_defaults(res)
     return {c["name"]: c for c in res.checks}

@@ -37,8 +37,8 @@ esac
 OS="$(host_os)"
 
 # ── Presence gate: a host without the harness is not a fault ──────────────────
-CLAUDE_BIN="$(resolve_cli claude || true)"
-if [[ -z "${CLAUDE_BIN}" && ! -f "${HOME}/.claude.json" ]]; then
+CLAUDE_BIN="$(claude_code_bin || true)"
+if ! claude_code_present; then
   echo "claude-code: not found on PATH and no ~/.claude.json (${OS}) — nothing to wire, not a fault."
   exit 0
 fi

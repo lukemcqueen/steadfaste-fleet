@@ -43,6 +43,14 @@ EOF
 export HOME="$HOME_T" PYTHON="$(command -v python3)"
 unset AGENT_NAME 2>/dev/null || true
 
+# Claude Code installed the way the native installer lays it out, so every case below runs
+# on a real "Claude host" whatever this machine's PATH holds (the presence rule itself is
+# covered in test_claude_usage_defaults_enforced.py and test_claude_presence_rule.py). Later
+# cases delete ~/.claude.json to model a fresh install; the CLI keeps the host a Claude host.
+mkdir -p "$HOME_T/.local/bin"
+printf '#!/bin/sh\nexit 0\n' > "$HOME_T/.local/bin/claude"
+chmod 755 "$HOME_T/.local/bin/claude"
+
 # The canonical host identity lives in ~/.steadfaste-fleet/agent.env. The
 # installer must READ it — never hardcode one host's agent name (2026-12-04).
 mkdir -p "$HOME_T/.steadfaste-fleet"
@@ -206,10 +214,14 @@ EOF
 check "8a: foreign-path repo .mcp.json servers get disabled per-project" "$([ $? -eq 0 ] && echo 1 || echo 0)"
 
 # 8b. A repo .mcp.json whose paths resolve locally must NOT be disabled.
+# The interpreter must be one that EXISTS here: /usr/bin/python3 is absent on
+# python:3.12-slim (Debian; python in /usr/local/bin), where the repair step then
+# rightly disabled the server and this case failed on Linux (cycle 12108).
+LOCAL_PY="$(command -v python3)"
 mkdir -p "$MCP_T/scripts"
 printf '#!/usr/bin/env python3\n# minimal valid fixture (no-op)\npass\n' > "$MCP_T/scripts/task-mcp.py"
 cat > "$MCP_T/.mcp.json" <<EOF
-{"mcpServers": {"tasks": {"command": "/usr/bin/python3", "args": ["$MCP_T/scripts/task-mcp.py"], "env": {"AGENT_NAME": "x"}}}}
+{"mcpServers": {"tasks": {"command": "$LOCAL_PY", "args": ["$MCP_T/scripts/task-mcp.py"], "env": {"AGENT_NAME": "x"}}}}
 EOF
 MCP_REPO_ROOT="$MCP_T" bash "$SCRIPT" >/dev/null 2>&1
 python3 - "$CJ" "$MCP_T" <<'EOF'

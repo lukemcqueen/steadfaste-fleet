@@ -22,6 +22,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parent.parent
 HARNESS_CMD = REPO / "ops/scripts/fleet/harness.py"
 FLEET_PY = REPO / "ops/scripts/fleet/fleet.py"
@@ -43,6 +45,40 @@ def _contract_tool_names() -> set[str]:
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return {t["name"] for t in mod.TOOLS}
+
+
+def _stub_store(tmp: Path, reply: str) -> Path:
+    """A fleet-context CLI stand-in that answers mem_context with *reply*."""
+    cli = tmp / "fleet-context-stub.py"
+    cli.write_text(f"import sys\nprint({reply!r})\n")
+    return cli
+
+
+@pytest.fixture(autouse=True)
+def _hermetic_host(tmp_path_factory, monkeypatch):
+    """Every test runs against a known host, never the machine's own (cycle 12108).
+
+    These tests used to pass only where the real store (Postgres) was up and an agent
+    identity sat in ~/steadfaste-fleet/.env — i.e. on an already-deployed fleet host. On a
+    clean Linux container both were absent and five tests failed for reasons unrelated to
+    what they test. The store's two outcomes are pinned explicitly below instead.
+    """
+    tmp = tmp_path_factory.mktemp("store")
+    monkeypatch.setenv("FLEET_CONTEXT_CLI", str(_stub_store(tmp, '{"card": {}}')))
+    monkeypatch.setenv("FLEET_AGENT", "the-agent")
+    monkeypatch.setenv("AGENT_NAME", "the-agent")
+
+
+def test_verify_fails_when_the_store_is_unreachable(tmp_path):
+    cli = _stub_store(tmp_path, "memory unavailable — the cortex store is not reachable")
+    r = run("verify", "pi", env={"FLEET_CONTEXT_CLI": str(cli)})
+    assert r.returncode != 0, r.stdout
+    assert "store: UNREACHABLE" in r.stdout, r.stdout
+
+
+def test_verify_reports_a_reachable_store(tmp_path):
+    r = run("verify", "pi")
+    assert "store: reachable" in r.stdout, r.stdout
 
 
 def run(*args: str, cwd: Path | None = None, env: dict | None = None):

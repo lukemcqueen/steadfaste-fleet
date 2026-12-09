@@ -9,75 +9,94 @@
 # CLAUDE_CODE_MAX_CONTEXT_TOKENS is a model-window override for custom endpoints
 # (Claude Code env-vars docs) and is never touched.
 #
-# Run by fleet-update.sh's harness installer loop on EVERY update, and by
-# install-claude-governance.sh. Presence gate: a host with neither ~/.claude nor
-# a `claude` CLI is a no-op (exit 0), unless --force. Idempotent.
+# Run by install-claude-governance.sh, which fleet-update.sh runs on EVERY update.
+# macOS + Linux; bash 3.2. Idempotent.
+#
+# Presence: claude_code_present() from mcp-surface.inc.sh — the one rule every Claude
+# installer and the doctor share. It holds under a minimal launchd/systemd/cron PATH.
+#
+# The merge goes through ops/scripts/lib/claude_settings.py: strict load (an unusable file
+# is left untouched, exit 3), atomic write keeping the file's mode, and a backup
+# (settings.json.bak.usage-defaults) only when something changes.
+#
+# EXIT CODES
+#   0  applied, already present, or Claude Code is not installed (nothing to do)
+#   2  usage error
+#   3  COULD NOT APPLY — no python3, or settings.json is unreadable / not a JSON
+#      object (left untouched). Callers report it; it is never a silent success.
 set -uo pipefail
-FORCE=0
-[[ "${1:-}" == "--force" ]] && FORCE=1
-CLAUDE_SETTINGS="${HOME}/.claude/settings.json"
-if [[ "$FORCE" != "1" && ! -d "${HOME}/.claude" ]] && ! command -v claude >/dev/null 2>&1; then
-  echo "claude usage defaults: Claude Code not present on this host — nothing to do"
+
+case "${1:-}" in
+  "") ;;
+  -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
+  *) echo "install-claude-usage-defaults: unknown option: $1" >&2; exit 2 ;;
+esac
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Repo layout (ops/scripts/install) and deployed layout (~/.steadfaste-fleet/scripts)
+# both keep the helper beside this script (fleet-update.sh registers it there).
+# shellcheck source=mcp-surface.inc.sh
+. "${HERE}/mcp-surface.inc.sh"
+
+if ! claude_code_present; then
+  echo "claude usage defaults: Claude Code is not installed on this host — nothing to do"
   exit 0
 fi
-PY_CMD="${PY_CMD:-${HOME}/.steadfaste-fleet/venv/bin/python3}"
-[[ -x "${PY_CMD%% *}" ]] || PY_CMD="python3"
-mkdir -p "${HOME}/.claude"
-[[ -f "$CLAUDE_SETTINGS" ]] && cp -p "$CLAUDE_SETTINGS" "${CLAUDE_SETTINGS}.bak.usage-defaults"
-"$PY_CMD" - "$CLAUDE_SETTINGS" <<'PYEOF'
-import json, os, sys
-path = sys.argv[1]
+
+PY="$(resolve_python || true)"
+if [[ -z "$PY" ]]; then
+  echo "claude usage defaults: COULD NOT APPLY — no python3 found (PATH, /opt/homebrew/bin, /usr/local/bin, /usr/bin)" >&2
+  exit 3
+fi
+
+LIB="$(claude_settings_lib_dir || true)"
+if [[ -z "$LIB" ]]; then
+  echo "claude usage defaults: COULD NOT APPLY — claude_settings.py not found (run fleet update)" >&2
+  exit 3
+fi
+
+"$PY" - "$LIB" "${HOME}/.claude/settings.json" <<'PYEOF'
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import claude_settings as cs  # noqa: E402
+
+path = sys.argv[2]
+MODEL = "opusplan"
+WINDOW = 200000
 DENY = ["Read(node_modules/**)", "Read(.venv/**)", "Read(__pycache__/**)", "Read(dist/**)",
         "Read(*.min.js)", "Read(package-lock.json)", "Read(yarn.lock)", "Read(pnpm-lock.yaml)",
         "Read(poetry.lock)", "Read(uv.lock)", "Read(Cargo.lock)"]
-data = {}
-if os.path.exists(path):
-    try:
-        with open(path) as f:
-            data = json.load(f)
-    except (json.JSONDecodeError, OSError) as exc:
-        print(f"usage defaults: SKIPPED, cannot parse {path}: {exc}", file=sys.stderr)
-        sys.exit(0)
-if not isinstance(data, dict):
-    print(f"usage defaults: SKIPPED, {path} is not a JSON object", file=sys.stderr)
-    sys.exit(0)
-changed = []
-notes = []
-if "model" not in data:
-    data["model"] = "opusplan"
-    changed.append("model=opusplan")
-env = data.get("env")
-if not isinstance(env, dict):
-    env = data["env"] = {}
-cur = env.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW")
-if cur is None:
-    env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = "200000"
-    changed.append("compact window=200000")
-else:
-    try:
-        if int(str(cur).strip()) > 200000:
-            env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = "200000"
-            changed.append(f"compact window {cur}->200000")
-    except ValueError:
-        notes.append(f"CLAUDE_CODE_AUTO_COMPACT_WINDOW={cur!r} is not an integer, left alone")
-perms = data.get("permissions")
-if not isinstance(perms, dict):
-    perms = data["permissions"] = {}
-deny = perms.get("deny")
-if not isinstance(deny, list):
-    deny = perms["deny"] = []
-added = [r for r in DENY if r not in deny]
-deny.extend(added)
-if added:
-    changed.append(f"{len(added)} Read deny rule(s)")
-if changed:
-    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    with open(path, "w") as f:
-        json.dump(data, f, indent=2)
-        f.write("\n")
-    print("Usage defaults applied: " + ", ".join(changed))
-else:
-    print("usage defaults already present")
-for n in notes:
-    print("usage defaults: " + n)
+
+try:
+    data = cs.load(path)
+    changed = []
+    if "model" not in data:
+        data["model"] = MODEL
+        changed.append(f"model={MODEL}")
+    env = cs.child(data, "env", path)
+    cur = env.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW")
+    if cur is None:
+        env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = str(WINDOW)
+        changed.append(f"compact window={WINDOW}")
+    else:
+        try:
+            if int(str(cur).strip()) > WINDOW:
+                env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = str(WINDOW)
+                changed.append(f"compact window {cur}->{WINDOW}")
+        except ValueError:
+            print(f"claude usage defaults: note — CLAUDE_CODE_AUTO_COMPACT_WINDOW={cur!r} "
+                  "is not an integer, left alone")
+    deny = cs.child_list(cs.child(data, "permissions", path), "deny", path + " permissions")
+    added = [r for r in DENY if r not in deny]
+    deny.extend(added)
+    if added:
+        changed.append(f"{len(added)} Read deny rule(s)")
+    if changed and cs.save(path, data, "usage-defaults"):
+        print("Usage defaults applied: " + ", ".join(changed))
+    else:
+        print("claude usage defaults: usage defaults already present")
+except cs.SettingsError as exc:
+    print(f"claude usage defaults: COULD NOT APPLY — {exc}", file=sys.stderr)
+    sys.exit(3)
 PYEOF
