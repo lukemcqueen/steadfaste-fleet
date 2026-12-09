@@ -30,18 +30,27 @@ set -uo pipefail
 # Prefer the FLEET install location so PATH order cannot silently swap in a
 # different install; falls back to PATH (Homebrew /usr/local on macOS, the
 # usual locations on Linux).
+# Search order: explicit override, PATH, then the install locations a minimal
+# PATH (cron, launchd, systemd) misses — the native/pipx dir, Homebrew (macOS),
+# /usr/local and /usr (Linux system npm), a user npm prefix, nvm, and finally
+# whatever `npm prefix -g` reports. bash 3.2-safe; first executable wins.
 CODEX_BIN="${CODEX_FLEET_BIN:-}"
 if [[ -z "${CODEX_BIN}" ]]; then
   CODEX_BIN="$(command -v codex 2>/dev/null || true)"
 fi
-if [[ -z "${CODEX_BIN}" && -x "${HOME}/.local/bin/codex" ]]; then
-  CODEX_BIN="${HOME}/.local/bin/codex"
+if [[ -z "${CODEX_BIN}" ]]; then
+  for _cand in "${HOME}/.local/bin/codex" "/opt/homebrew/bin/codex" "/usr/local/bin/codex" \
+               "/usr/bin/codex" "${HOME}/.npm-global/bin/codex" \
+               "${NVM_BIN:-/nonexistent}/codex"; do
+    if [[ -x "${_cand}" ]]; then CODEX_BIN="${_cand}"; break; fi
+  done
 fi
-if [[ -z "${CODEX_BIN}" && -x "/opt/homebrew/bin/codex" ]]; then
-  CODEX_BIN="/opt/homebrew/bin/codex"
+if [[ -z "${CODEX_BIN}" ]] && command -v npm >/dev/null 2>&1; then
+  _npm_prefix="$(npm prefix -g 2>/dev/null || true)"
+  if [[ -n "${_npm_prefix}" && -x "${_npm_prefix}/bin/codex" ]]; then CODEX_BIN="${_npm_prefix}/bin/codex"; fi
 fi
 if [[ -z "${CODEX_BIN}" ]]; then
-  echo "codex-fleet: codex binary not found (PATH, ~/.local/bin, /opt/homebrew/bin)." >&2
+  echo "codex-fleet: codex binary not found (PATH, ~/.local/bin, /opt/homebrew/bin, /usr/local/bin, /usr/bin, ~/.npm-global/bin, nvm, npm prefix -g)." >&2
   echo "  Install: npm install -g @openai/codex   (or the native installer for your OS)" >&2
   exit 127
 fi
@@ -62,6 +71,13 @@ fi
 PY="${FLEET_VENV_PYTHON:-${HOME}/.steadfaste-fleet/venv/bin/python3}"
 if [[ ! -x "${PY}" ]]; then
   PY="$(command -v python3 2>/dev/null || true)"
+fi
+# A minimal PATH (cron/systemd) can miss a /usr/local or Homebrew python3.
+if [[ -z "${PY}" || ! -x "${PY}" ]]; then
+  PY=""
+  for _cand in /usr/local/bin/python3 /opt/homebrew/bin/python3 /usr/bin/python3; do
+    if [[ -x "${_cand}" ]]; then PY="${_cand}"; break; fi
+  done
 fi
 if [[ -z "${PY}" ]]; then
   echo "codex-fleet: no python3 found." >&2
