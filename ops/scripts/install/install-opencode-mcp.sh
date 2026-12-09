@@ -121,19 +121,12 @@ done <<EOF
 $(mcp_surface_lines)
 EOF
 
-# Governance servers (the SAME shared loop-gov-mcp.py pi uses) — a fleet harness
+# Governance servers (the SAME shared loop-gov-mcp.py pi uses): a fleet harness
 # needs the interactive governance ritual (begin_change/end_change/session_identity),
-# not just the memory/session tools. Both roles, one server file, extra --role args.
-#
-# WHY HARDCODED (not in mcp_surface_lines()): that function is the MEMORY/SESSION
-# tool surface (fleet-context + orchestrator extras), deliberately governance-free —
-# every harness adapter sources it, and adding governance there would change the
-# canonical surface for hermes/claude/codex alike. Governance is a SEPARATE shared
-# capability (loop-gov-mcp.py), registered per-harness: install-pi-mcp.sh hardcodes
-# LOOP_GOV the same way, and this block mirrors it. If the governance server set or
-# its --role args change, update THIS block, install-pi-mcp.sh and the registry's
-# opencode `capabilities.governance` together.
+# not just the memory/session tools. Both roles, one server file, extra --role args,
+# from the one definition: mcp_governance_lines in mcp-surface.inc.sh.
 while IFS=$'\t' read -r name gov_script src extra; do
+  [[ -z "${name}" ]] && continue
   script="$(mcp_surface_resolve "${gov_script}" "${src}" "${REPO_ROOT}")"
   if [[ -z "${script}" ]]; then
     echo "  ✗ ${name}: loop-gov-mcp.py not found (${gov_script} / ${src})"
@@ -141,8 +134,7 @@ while IFS=$'\t' read -r name gov_script src extra; do
   fi
   SURFACE_LINES="${SURFACE_LINES}${name}"$'\t'"${script}"$'\t'"${extra}"$'\n'
 done <<EOF
-loop-governance	${HOME}/.steadfaste-fleet/tools/loop-governance/loop-gov-mcp.py	mcp-servers/loop-gov-mcp.py	--role loop-governance
-review	${HOME}/.steadfaste-fleet/tools/loop-governance/loop-gov-mcp.py	mcp-servers/loop-gov-mcp.py	--role review
+$(mcp_governance_lines)
 EOF
 
 if [[ -z "${SURFACE_LINES}" ]]; then

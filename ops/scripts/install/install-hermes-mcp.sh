@@ -60,8 +60,8 @@ fi
 REPO_ROOT="$(mcp_surface_repo_root)"
 
 # ── Parse the live `hermes mcp list` into registered server names ─────────────
-# Used by BOTH the stale-cleanup detection and the add-loop membership check, so
-# the two can never disagree about what "registered" means. Names are indented two
+# Used by the add-loop membership check and the post-add re-check, so the two
+# can never disagree about what "registered" means. Names are indented two
 # spaces by the CLI, so leading whitespace is stripped here (a bare `grep -q
 # "^name "` can never match). FAILS LOUD: an unreadable `hermes mcp list` (nonzero
 # exit or timeout) exits 2 and, under `set -euo pipefail`, aborts the installer with
@@ -88,49 +88,12 @@ for line in res.stdout.splitlines():
 PY
 }
 
-# ── Cleanup orchestrator-only services on non-orchestrator hosts ──────────────
-# Remove any dangling orchestrator-only MCP servers (agent-bus, executor) that were
-# registered by an older installer but are no longer intended for this host. The
-# subcommand is `hermes mcp remove` ("mcp delete" does not exist — it failed and was
-# swallowed, so the cleanup ran but never removed a thing). A failed removal is a
-# REAL state error that will re-trigger the watchdog's no-script/args alert on the
-# next deploy, so it is counted and surfaced, never `|| echo`-swallowed.
-cleanup_removed=0; cleanup_failed=0
-cleanup_stale_orchestrator_entries() {
-  if is_orchestrator; then
-    return 0
-  fi
-  local service current
-  # First read is OUTSIDE any if so `set -e` aborts loudly on an unreadable list.
-  current="$(mcp_registered_names)"
-  for service in agent-bus executor; do
-    if printf '%s\n' "${current}" | grep -qx -- "${service}"; then
-      echo "  ~ ${service}: removing stale orchestrator-only server from non-orchestrator host"
-      printf 'y\n' | "${HERMES_BIN}" mcp remove "${service}" >/dev/null 2>&1 || {
-        # `mcp remove` can exit nonzero; that alone is not the verdict. Re-parse
-        # after the attempt (below) and judge by whether the name is gone — the
-        # swallow here only keeps tailing on to the authoritative re-check.
-        :
-      }
-      if mcp_registered_names | grep -qx -- "${service}"; then
-        # Re-parse is fresh and authoritative: still present = removal failed.
-        echo "  ✗ ${service}: FAILED to remove stale orchestrator-only server (still registered)" >&2
-        cleanup_failed=$((cleanup_failed + 1))
-      else
-        echo "  → ${service}: removed"
-        cleanup_removed=$((cleanup_removed + 1))
-      fi
-    fi
-  done
-  return 0
-}
-
-# Run the cleanup on non-orchestrator hosts
-cleanup_stale_orchestrator_entries
+# No orchestrator-only servers (operator decision 2026-12-09, cycle 12357): the surface
+# is the same on every host, so the old cleanup that removed agent-bus/executor from
+# non-orchestrator hosts on every deploy is gone — it would undo the registration below.
+# Nothing registered by an older installer is removed by this one.
 
 # ── What is already registered? (one parse, reused per row) ──────────────────
-# After the cleanup, so `has_name` reflects the post-cleanup state. Second read of
-# the list is fine — the cleanup already established the list is readable.
 registered_names="$(mcp_registered_names)"
 
 has_name() {
@@ -195,12 +158,9 @@ $(mcp_surface_lines)
 EOF
 
 echo ""
-if (( cleanup_removed > 0 || cleanup_failed > 0 )); then
-  echo "cleanup (non-orchestrator): ${cleanup_removed} stale orchestrator-only server(s) removed, ${cleanup_failed} removal(s) FAILED"
-fi
 echo "hermes mcp surface (${OS}): ${added} added, ${skipped} already, ${unregistered} to add, ${failed} failed, ${missing} script(s) missing"
 
-if [[ "${MODE}" == "verify" ]] && (( missing + failed + unregistered + cleanup_failed > 0 )); then
+if [[ "${MODE}" == "verify" ]] && (( missing + failed + unregistered > 0 )); then
   exit 1
 fi
 exit 0
