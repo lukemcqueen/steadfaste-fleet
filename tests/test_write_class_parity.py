@@ -16,9 +16,11 @@ Run: python3 -m pytest tests/test_write_class_parity.py -q
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -317,15 +319,73 @@ NOT_DB_MUTATION = [
 
 
 @pytest.mark.parametrize("cmd", READ_ONLY + COMPOUND_READ_ONLY)
-def test_readonly_parity(cmd):
-    assert _CONTRACT.is_readonly_command(cmd) == \
-        _ENFORCER._is_readonly_terminal_command(cmd), f"parity break on: {cmd}"
+def test_readonly_enforcer_truth(cmd):
+    """The ENFORCER's terminal verdict matches the corpus's known truth.
+
+    Drives the hook's actual decision path (`_ENFORCER._is_readonly_terminal_command`
+    → `_classify_terminal` → loop-gov-classify.py subprocess → contract) and asserts
+    the ABSOLUTE verdict against the corpus's expected read-only classification.
+    This is the drift guard F0 demanded: it is NOT a contract-vs-contract comparison
+    (it never consults `_CONTRACT.is_readonly_command`), so a contract mutation the
+    enforcer fails to follow — wrong contract path, broken argv, misparsed verdict,
+    dropped delegation — flips this test red.
+    """
+    assert _ENFORCER._is_readonly_terminal_command(cmd) is True, (
+        f"enforcer hook misclassified read-only command: {cmd}")
+
+
+@pytest.mark.parametrize("cmd", READ_ONLY + COMPOUND_READ_ONLY)
+def test_classify_cli_readonly(cmd):
+    """The classify CLI itself (the enforcer's subprocess) classifies the corpus read-only.
+
+    A separate layer from `test_readonly_enforcer_truth`: it pins the CLI's own
+    behavior against the corpus's known truth, independent of the enforcer's
+    argv construction and verdict parsing. Runs loop-gov-classify.py directly.
+    """
+    result = subprocess.run(
+        [sys.executable, str(_REPO / "ops" / "scripts" / "loop-gov-classify.py"),
+         "--contract", str(_REPO / "ops" / "services" / "fleet-governance" / "write_class.py"),
+         cmd],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, (
+        f"classify CLI failed on {cmd}: rc={result.returncode} {result.stderr.strip()[:200]}")
+    verdict = json.loads(result.stdout)
+    assert verdict["read_only"] is True, (
+        f"classify CLI misclassified read-only command: {cmd}, verdict={verdict}")
 
 
 @pytest.mark.parametrize("cmd", WRITES + EVASIONS)
-def test_write_parity(cmd):
-    assert _CONTRACT.is_readonly_command(cmd) is False, f"contract let a write through: {cmd}"
-    assert _ENFORCER._is_readonly_terminal_command(cmd) is False, f"enforcer: {cmd}"
+def test_write_enforcer_truth(cmd):
+    """The ENFORCER's terminal verdict matches the corpus's known truth (writes).
+
+    Drives the hook's actual decision path and asserts the ABSOLUTE verdict is
+    False (not read-only) for every command in the write/evasion corpus — never
+    a contract-vs-contract comparison.
+    """
+    assert _ENFORCER._is_readonly_terminal_command(cmd) is False, (
+        f"enforcer hook misclassified write command: {cmd}")
+
+
+@pytest.mark.parametrize("cmd", WRITES + EVASIONS)
+def test_classify_cli_write(cmd):
+    """The classify CLI itself (the enforcer's subprocess) rejects write commands.
+
+    Separate layer from `test_write_enforcer_truth`: pins the CLI's own behavior
+    against the corpus's known truth, independent of the enforcer's argv
+    construction and verdict parsing. Runs loop-gov-classify.py directly.
+    """
+    result = subprocess.run(
+        [sys.executable, str(_REPO / "ops" / "scripts" / "loop-gov-classify.py"),
+         "--contract", str(_REPO / "ops" / "services" / "fleet-governance" / "write_class.py"),
+         cmd],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, (
+        f"classify CLI failed on {cmd}: rc={result.returncode} {result.stderr.strip()[:200]}")
+    verdict = json.loads(result.stdout)
+    assert verdict["read_only"] is False, (
+        f"classify CLI misclassified write command: {cmd}, verdict={verdict}")
 
 
 @pytest.mark.parametrize("cmd", READ_ONLY + COMPOUND_READ_ONLY)
@@ -489,3 +549,64 @@ def test_the_new_read_only_cases_were_refused_before_the_change(tmp_path):
     for cmd in _STILL_WRITES:
         assert before.is_readonly_command(cmd) is False, f"pre-change allowed `{cmd}`"
         assert _CONTRACT.is_readonly_command(cmd) is False, f"`{cmd}` must stay write-class"
+
+
+# ── Hermetic reload: the classify CLI picks up a contract mutation with NO restart ──
+# (RS0 acceptance criterion (b): copy write_class.py to scratch, run CLI with --contract,
+# get a baseline verdict; mutate the copy; verdict changes; nothing restarted anywhere.)
+
+
+def test_hermetic_reload(tmp_path):
+    """Prove the classify CLI reads the contract file afresh on every process.
+
+    The CLI's `--contract` seam loads write_class.py at process start, so a
+    change to the file is picked up by the NEXT invocation with no restart —
+    the reload property RS0 acceptance criterion (b) scopes. This test proves
+    it at the CLI layer:
+      1. Copy write_class.py to a scratch dir
+      2. Run the CLI with --contract → baseline verdict (read_only=True for 'ls -la')
+      3. Mutate the scratch copy (disable the read-only classification)
+      4. Run the CLI again → verdict differs (read_only=False)
+      5. Nothing was restarted — the file change is the only delta
+    """
+    src = _REPO / "ops" / "services" / "fleet-governance" / "write_class.py"
+    scratch = tmp_path / "write_class.py"
+    shutil.copy2(str(src), str(scratch))
+
+    cli = _REPO / "ops" / "scripts" / "loop-gov-classify.py"
+    probe = "ls -la"
+
+    # 1. Baseline: the original contract classifies 'ls -la' as read-only
+    r1 = subprocess.run(
+        [sys.executable, str(cli), "--contract", str(scratch), probe],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert r1.returncode == 0, f"baseline classify failed: {r1.stderr.strip()[:200]}"
+    v1 = json.loads(r1.stdout)
+    assert v1["read_only"] is True, (
+        f"baseline expected read_only=True for '{probe}', got {v1}")
+
+    # 2. Mutate: insert 'return False' at the start of is_readonly_command
+    content = scratch.read_text(encoding="utf-8")
+    mutated = content.replace(
+        'def is_readonly_command(command: str) -> bool:\n    """Fail-closed',
+        'def is_readonly_command(command: str) -> bool:\n    return False  # MUTATED by hermetic reload test\n    """Fail-closed',
+        1,
+    )
+    assert mutated != content, "mutation had no effect — the replacement string was not found"
+    scratch.write_text(mutated, encoding="utf-8")
+
+    # 3. After mutation: the SAME command is no longer read-only
+    r2 = subprocess.run(
+        [sys.executable, str(cli), "--contract", str(scratch), probe],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert r2.returncode == 0, f"post-mutation classify failed: {r2.stderr.strip()[:200]}"
+    v2 = json.loads(r2.stdout)
+    assert v2["read_only"] is False, (
+        f"post-mutation expected read_only=False for '{probe}', got {v2}")
+
+    # 4. Print the delta for evidence recording
+    print(f"BASELINE: read_only={v1['read_only']}  "
+          f"MUTATED: read_only={v2['read_only']}  "
+          f"RELOAD: PASS (no restart)")
