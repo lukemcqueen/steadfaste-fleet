@@ -108,6 +108,46 @@ def test_policy_gate_denies_full_tier_for_worker(monkeypatch):
     assert "data_tier" in str(result.content[0].text).lower()
 
 
+def _identity():
+    """fleet_lib.identity from the repo tree (the module the server itself uses)."""
+    scripts = str(Path(__file__).resolve().parents[1] / "ops" / "scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import fleet_lib.identity as ident
+    return ident
+
+
+def test_real_host_check_is_closed_for_a_worker_and_open_for_an_orchestrator(monkeypatch):
+    """The un-patched _is_orchestrator() must follow the host rule, not return True.
+
+    The executor now runs on every host, so a hard-coded True would hand
+    data_tier 'full' (R0.7 PII boundary) to every worker.
+    """
+    ident = _identity()
+    monkeypatch.setattr(ident, "_short_hostname", lambda: "titus")
+    monkeypatch.setattr(ident, "_real_home", lambda: "/Users/luke")
+    assert em._is_orchestrator() is False
+    monkeypatch.setattr(ident, "_short_hostname", lambda: "moses")
+    monkeypatch.setattr(ident, "_real_home", lambda: "/home/moses")
+    assert em._is_orchestrator() is True
+    # env spoofing grants nothing
+    monkeypatch.setattr(ident, "_short_hostname", lambda: "titus")
+    monkeypatch.setenv("IS_ORCHESTRATOR", "1")
+    monkeypatch.setenv("AGENT_TYPE", "orchestrator")
+    assert em._is_orchestrator() is False
+
+
+def test_unpatched_worker_is_refused_full_tier(monkeypatch):
+    ident = _identity()
+    monkeypatch.setattr(ident, "_short_hostname", lambda: "titus")
+    monkeypatch.setattr(ident, "_real_home", lambda: "/Users/luke")
+    monkeypatch.setattr(em, "_governance_lock_open", lambda: True)
+    result = em._execution_request({"executor_id": "hermes", "task": "x",
+                                    "repo": "/tmp/repo", "data_tier": "full"})
+    assert result.is_error is True
+    assert "r0.7" in str(result.content[0].text).lower()
+
+
 # ── HermesAdapter result-shaping tests ────────────────────────
 
 def test_hermes_result_shape():
