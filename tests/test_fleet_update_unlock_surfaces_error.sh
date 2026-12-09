@@ -19,11 +19,14 @@
 # against the pre-fix revision"). NOTE: that 8/8 is an EARLIER, smaller
 # test revision measured against the same pre-fix script; the 8/19 recorded
 # at commit time was an intermediate assertion set, and the CURRENT set
-# measures 11 pass / 25 fail (36 emissions = 27 case assertions + 10
+# measures 11 pass / 29 fail (40 emissions = 31 case assertions + 10
 # token-loop checks of which 7 fire FAIL against pre-fix — the other 3
 # tokens are present and emit nothing — + 2 one-off guards: the
 # swallow-pattern grep and the EUID-substitution check). Each number is a
 # different measurement of the same pre-fix script, not a contradiction.
+# The leak assertions (cases 2/4b/4d/5b) prove the pre-fix `2>/dev/null ||
+# true` really leaked the helper's `UNLOCKED:` stdout — exactly the
+# swallow the fix removed.
 #
 # Fix (c9aa2d73/c309ac56): capture stderr only (`2>&1 >/dev/null`) and warn with the
 # real error + remediation instead of discarding it. Behavior on success
@@ -160,9 +163,12 @@ if ! grep -qF -- "-n hermes-plugin-lock unlock --fleet-update" "$TMP/sudo.argv";
 
 # ── Case 2: branch 1, sudo SUCCEEDS → silent ───────────────────────────
 WARN_LOG=""; export TEST_EUID=1000; export STUB_SUDO_RC=0; export STUB_SUDO_ERR=""
-if unlock_branch; then rc=0; else rc=$?; fi
+if unlock_branch >"$TMP/case2.out" 2>"$TMP/case2.err"; then rc=0; else rc=$?; fi
 if [[ "$rc" -ne 0 ]]; then bad "case 2: success path returned non-zero"; else note "case 2: success returns 0"; fi
 if [[ -n "$WARN_LOG" ]]; then bad "case 2: warning emitted on success — got: $WARN_LOG"; else note "case 2: success is silent (no warning)"; fi
+# The stub writes 'UNLOCKED: ...' to stdout on success — the real block must
+# discard it (>/dev/null), and must not leak stderr. Assert both streams empty.
+if [[ -s "$TMP/case2.out" || -s "$TMP/case2.err" ]]; then bad "case 2: success leaked output (stdout: $(cat "$TMP/case2.out"), stderr: $(cat "$TMP/case2.err"))"; else note "case 2: success discards helper stdout confirmation, no stderr leak"; fi
 
 # ── Case 3: branch 2 (fallback helper), sudo FAILS ──────────────────────
 # Hide branch 1: PATH must contain NO hermes-plugin-lock (the real one
@@ -207,9 +213,10 @@ else
   if ! grep -qF "$TMP/bin/hermes-plugin-lock unlock --fleet-update" "$TMP/sudo.argv"; then bad "case 4: Site A sudo not invoked with the PATH-resolved helper — got: $(cat "$TMP/sudo.argv")"; else note "case 4: Site A sudo invoked with PATH-resolved helper"; fi
   # Site A success: silent.
   WARN_LOG=""; export TEST_EUID=1000; export STUB_SUDO_RC=0; export STUB_SUDO_ERR=""
-  if unlock_copy_branch; then rc=0; else rc=$?; fi
+  if unlock_copy_branch >"$TMP/case4b.out" 2>"$TMP/case4b.err"; then rc=0; else rc=$?; fi
   if [[ "$rc" -ne 0 ]]; then bad "case 4b: Site A success returned non-zero"; else note "case 4b: Site A success returns 0"; fi
   if [[ -n "$WARN_LOG" ]]; then bad "case 4b: Site A warning on success — got: $WARN_LOG"; else note "case 4b: Site A success is silent"; fi
+  if [[ -s "$TMP/case4b.out" || -s "$TMP/case4b.err" ]]; then bad "case 4b: Site A success leaked output (stdout: $(cat "$TMP/case4b.out"), stderr: $(cat "$TMP/case4b.err"))"; else note "case 4b: Site A success discards helper stdout confirmation, no stderr leak"; fi
   # Site A fallback: PATH WITHOUT hermes-plugin-lock → `command -v` fails, the
   # `|| echo /usr/local/sbin/hermes-plugin-lock` fallback must resolve, and the
   # unlock must run against the absolute helper path. Failure → warning +
@@ -223,9 +230,10 @@ else
   if [[ "$WARN_LOG" != *"hermes-plugin-lock"* ]]; then bad "case 4c: Site A fallback warning lacks helper name — got: ${WARN_LOG:-<empty>}"; else note "case 4c: Site A fallback warning names the helper"; fi
   if ! grep -qF "/usr/local/sbin/hermes-plugin-lock unlock --fleet-update" "$TMP/sudo.argv"; then bad "case 4c: Site A sudo not invoked with the absolute fallback helper — got: $(cat "$TMP/sudo.argv")"; else note "case 4c: Site A sudo invoked with /usr/local/sbin/hermes-plugin-lock fallback"; fi
   WARN_LOG=""; export TEST_EUID=1000; export STUB_SUDO_RC=0; export STUB_SUDO_ERR=""
-  if unlock_copy_branch; then rc=0; else rc=$?; fi
+  if unlock_copy_branch >"$TMP/case4d.out" 2>"$TMP/case4d.err"; then rc=0; else rc=$?; fi
   if [[ "$rc" -ne 0 ]]; then bad "case 4d: Site A fallback success returned non-zero"; else note "case 4d: Site A fallback success returns 0"; fi
   if [[ -n "$WARN_LOG" ]]; then bad "case 4d: Site A fallback warning on success — got: $WARN_LOG"; else note "case 4d: Site A fallback success is silent"; fi
+  if [[ -s "$TMP/case4d.out" || -s "$TMP/case4d.err" ]]; then bad "case 4d: Site A fallback success leaked output (stdout: $(cat "$TMP/case4d.out"), stderr: $(cat "$TMP/case4d.err"))"; else note "case 4d: Site A fallback success discards helper stdout confirmation, no stderr leak"; fi
 fi
 
 # ── Case 5: root branch (EUID 0), helper FAILS → warning + continue ────
@@ -239,9 +247,10 @@ if [[ "$WARN_LOG" != *"$_lock_helper"* ]]; then bad "case 5: root warning lacks 
 
 # ── Case 5b: root branch (EUID 0), helper SUCCEEDS → silent ────────────
 WARN_LOG=""; export TEST_EUID=0; export STUB_HELPER_RC=0; export STUB_HELPER_ERR=""
-if unlock_branch; then rc=0; else rc=$?; fi
+if unlock_branch >"$TMP/case5b.out" 2>"$TMP/case5b.err"; then rc=0; else rc=$?; fi
 if [[ "$rc" -ne 0 ]]; then bad "case 5b: root success returned non-zero"; else note "case 5b: root success returns 0"; fi
 if [[ -n "$WARN_LOG" ]]; then bad "case 5b: root warning on success — got: $WARN_LOG"; else note "case 5b: root success is silent"; fi
+if [[ -s "$TMP/case5b.out" || -s "$TMP/case5b.err" ]]; then bad "case 5b: root success leaked output (stdout: $(cat "$TMP/case5b.out"), stderr: $(cat "$TMP/case5b.err"))"; else note "case 5b: root success discards helper stdout confirmation, no stderr leak"; fi
 
 echo ""
 echo "━━━ unlock-surfaces-error test: ${PASS} pass, ${FAIL} fail ━━━"

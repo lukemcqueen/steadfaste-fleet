@@ -115,21 +115,25 @@ repo side was superseded IN PLACE rather than merged). All three DROP
 lines the reconciler proposed were false positives of the same
 deployed-side-reflow shape and were NOT dropped.
 
-## Resolution trace (live delta vs the da5c2259 census)
+## Resolution trace (2026-12-08 cycle 15552 — historical record; live delta vs the da5c2259 census)
 
 The table above is derived from the LIVE trees; the deltas below are
 computed against the da5c2259 census (stranded 0, absent
 136, in-sync 1085, skipped 923), which is
 also what origin/main carried at e195fe47 (the in-range revision that
 first recorded the post-deploy counts is 59b593c3; its pre-rebase twin
-was 503c2f8c). Current live counts:
+was 503c2f8c). Historical record — what the 2026-12-08 regen observed:
+stranded 2, absent 0, in-sync
+1088, skipped 568. Current live counts:
 stranded 2, absent 0, in-sync 1088,
-skipped 568. Deltas: absent -136,
+skipped 568. Live deltas: absent -136,
 skipped -355, in-sync +3,
 stranded +2 — total
 -486
 files left measurement (2144
-→ 1658). The 136 absent paths are gone
+→ 1658).
+
+The RESOLVED_ABSENT = 0 case: the 136 census-absent paths are gone
 from BOTH deployed trees: 0/136 exist under ~/.hermes/skills and 0/136
 under ~/.steadfaste-fleet/skills (census: `find ~/.hermes/skills` and
 `find ~/.steadfaste-fleet/skills` for each of the 136 paths, 2026-12-08
@@ -138,8 +142,8 @@ and fleet-update-1796728647.log record `0 stale removed, 0 preserved`).
 In the repo: 0/136 exist in the working tree at HEAD; the 5
 dropped-from-repo paths exist only in repo HISTORY (that is what the
 class means — the path was deleted while the deployed copy stayed),
-and the 131 never-committed exist in no commit. 27/136 of the paths
-match Hermes bundled optional-skills under
+and the 131 never-committed exist in no commit. 27/136
+of the paths match Hermes bundled optional-skills under
 ~/.hermes/hermes-agent/optional-skills and
 ~/.hermes/installs/*/environments/*/workspace/optional-skills
 (e.g. creative/baoyu-comic/PORT_NOTES.md, references/art-styles/*,
@@ -149,9 +153,10 @@ logs for the 2026-12-08 runs record `0 stale removed, 0 preserved`
 never unlinks anything, and there is no detector-scope change in the
 da5c2259..HEAD range — the files were present at the da5c2259 census
 and gone by the 2026-12-08 regen, with no recorded deletion. The
-skipped-class departures (923 → 568) are likewise not yet
-explained: they left the measured class without a recorded deploy or
-repo change — the same open question as the absent class. This entry is
-the record of those findings (adversarial review ADV-15533-7 /
-ADV-15552-1/2); a future run that identifies the removing process should
-extend this trace rather than delete it.
+skipped-class departures (923 → 568 at the
+2026-12-08 regen) are likewise not yet explained: they left the
+measured class without a recorded deploy or repo change — the same
+open question as the absent class. This entry is the record of those
+findings (adversarial review ADV-15533-7 / ADV-15552-1/2); a future
+run that identifies the removing process should extend this trace
+rather than delete it.

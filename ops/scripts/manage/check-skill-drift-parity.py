@@ -67,6 +67,18 @@ BASE_ABSENT = 136
 BASE_IN_SYNC = 1085
 BASE_SKIPPED = 923
 
+# The 2026-12-08 deploy-cycle regen's observed counts (cycle 15552) — the
+# historical resolution record. FROZEN by definition: these are what the
+# 2026-12-08 regen measured, not live numbers. Live counts (and their
+# deltas vs the BASE_* census) are computed from the trees on every run;
+# the RESOLVED_* constants keep the historical narrative stable when the
+# live survey changes, so the record never silently restates history.
+RESOLVED_STRANDED = 2
+RESOLVED_ABSENT = 0
+RESOLVED_IN_SYNC = 1088
+RESOLVED_SKIPPED = 568
+RESOLVED_OPT_MATCH = 27  # of the 136 census-absent paths that matched bundled optional-skills
+
 
 def _strip_banner(text: str) -> str:
     lines = text.splitlines(keepends=True)
@@ -309,21 +321,25 @@ def build() -> tuple[str, bool]:
         "lines the reconciler proposed were false positives of the same",
         "deployed-side-reflow shape and were NOT dropped.",
         "",
-        "## Resolution trace (live delta vs the da5c2259 census)",
+        "## Resolution trace (2026-12-08 cycle 15552 — historical record; live delta vs the da5c2259 census)",
         "",
         "The table above is derived from the LIVE trees; the deltas below are",
         f"computed against the da5c2259 census (stranded {BASE_STRANDED}, absent",
         f"{BASE_ABSENT}, in-sync {BASE_IN_SYNC}, skipped {BASE_SKIPPED}), which is",
         "also what origin/main carried at e195fe47 (the in-range revision that",
         "first recorded the post-deploy counts is 59b593c3; its pre-rebase twin",
-        "was 503c2f8c). Current live counts:",
+        "was 503c2f8c). Historical record — what the 2026-12-08 regen observed:",
+        f"stranded {RESOLVED_STRANDED}, absent {RESOLVED_ABSENT}, in-sync",
+        f"{RESOLVED_IN_SYNC}, skipped {RESOLVED_SKIPPED}. Current live counts:",
         f"stranded {len(stranded)}, absent {len(absent)}, in-sync {in_sync},",
-        f"skipped {skipped}. Deltas: absent {len(absent) - BASE_ABSENT:+d},",
+        f"skipped {skipped}. Live deltas: absent {len(absent) - BASE_ABSENT:+d},",
         f"skipped {skipped - BASE_SKIPPED:+d}, in-sync {in_sync - BASE_IN_SYNC:+d},",
         f"stranded {len(stranded) - BASE_STRANDED:+d} — total",
         f"{len(stranded) - BASE_STRANDED + len(absent) - BASE_ABSENT + in_sync - BASE_IN_SYNC + skipped - BASE_SKIPPED:+d}",
         f"files left measurement ({BASE_STRANDED + BASE_ABSENT + BASE_IN_SYNC + BASE_SKIPPED}",  # noqa: E501
-        f"→ {len(stranded) + len(absent) + in_sync + skipped}). The 136 absent paths are gone",
+        f"→ {len(stranded) + len(absent) + in_sync + skipped}).",
+        "",
+        "The RESOLVED_ABSENT = 0 case: the 136 census-absent paths are gone",
         "from BOTH deployed trees: 0/136 exist under ~/.hermes/skills and 0/136",
         "under ~/.steadfaste-fleet/skills (census: `find ~/.hermes/skills` and",
         "`find ~/.steadfaste-fleet/skills` for each of the 136 paths, 2026-12-08",
@@ -332,8 +348,8 @@ def build() -> tuple[str, bool]:
         "In the repo: 0/136 exist in the working tree at HEAD; the 5",
         "dropped-from-repo paths exist only in repo HISTORY (that is what the",
         "class means — the path was deleted while the deployed copy stayed),",
-        "and the 131 never-committed exist in no commit. 27/136 of the paths",
-        "match Hermes bundled optional-skills under",
+        f"and the 131 never-committed exist in no commit. {RESOLVED_OPT_MATCH}/136",
+        "of the paths match Hermes bundled optional-skills under",
         "~/.hermes/hermes-agent/optional-skills and",
         "~/.hermes/installs/*/environments/*/workspace/optional-skills",
         "(e.g. creative/baoyu-comic/PORT_NOTES.md, references/art-styles/*,",
@@ -343,12 +359,13 @@ def build() -> tuple[str, bool]:
         "never unlinks anything, and there is no detector-scope change in the",
         "da5c2259..HEAD range — the files were present at the da5c2259 census",
         "and gone by the 2026-12-08 regen, with no recorded deletion. The",
-        f"skipped-class departures ({BASE_SKIPPED} → {skipped}) are likewise not yet",
-        "explained: they left the measured class without a recorded deploy or",
-        "repo change — the same open question as the absent class. This entry is",
-        "the record of those findings (adversarial review ADV-15533-7 /",
-        "ADV-15552-1/2); a future run that identifies the removing process should",
-        "extend this trace rather than delete it.",
+        f"skipped-class departures ({BASE_SKIPPED} → {RESOLVED_SKIPPED} at the",
+        "2026-12-08 regen) are likewise not yet explained: they left the",
+        "measured class without a recorded deploy or repo change — the same",
+        "open question as the absent class. This entry is the record of those",
+        "findings (adversarial review ADV-15533-7 / ADV-15552-1/2); a future",
+        "run that identifies the removing process should extend this trace",
+        "rather than delete it.",
     ]
     return "\n".join(lines) + "\n", ok
 
