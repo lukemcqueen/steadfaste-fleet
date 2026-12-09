@@ -16,7 +16,10 @@
 # in the warnings). bfca9dda is not in HEAD's ancestry (rebase rewrote it),
 # but the object is retained in the store; if it is ever gc'd, the RED
 # baseline is still recorded in commit ce0fb523's message ("fails 8/8
-# against the pre-fix revision").
+# against the pre-fix revision"). NOTE: that 8/8 is an EARLIER, smaller
+# test revision measured against the same pre-fix script — a different
+# measurement from the 8/19 above (which is this test's current assertion
+# set), not a contradiction of it.
 #
 # Fix (c9aa2d73/c309ac56): capture stderr only (`2>&1 >/dev/null`) and warn with the
 # real error + remediation instead of discarding it. Behavior on success
@@ -87,6 +90,9 @@ mkdir -p "$TMP/bin" "$TMP/deploy/scripts"
 cat > "$TMP/bin/sudo" <<'EOF'
 #!/usr/bin/env bash
 # Stub sudo: behavior driven by env STUB_SUDO_RC / STUB_SUDO_ERR.
+# Records the exact argv it was called with, so the test can assert WHICH
+# helper path the script resolved (STUB_SUDO_ARGV, default $TMP/sudo.argv).
+printf '%s\n' "$*" >> "${STUB_SUDO_ARGV:-$TMP/sudo.argv}"
 if [[ "${STUB_SUDO_RC:-0}" != "0" ]]; then
   printf '%s\n' "${STUB_SUDO_ERR:-sudo: a password is required}" >&2
   exit "$STUB_SUDO_RC"
@@ -136,10 +142,12 @@ eval "$(printf 'unlock_branch() {\n%s\n}' "$block_test")"
 
 # ── Case 1: branch 1 (command -v resolves), sudo FAILS ─────────────────
 WARN_LOG=""; export TEST_EUID=1000; export STUB_SUDO_RC=1; export STUB_SUDO_ERR="sudo: a password is required"
+: > "$TMP/sudo.argv"   # reset recorded argv
 if unlock_branch; then rc=0; else rc=$?; fi
 if [[ "$rc" -ne 0 ]]; then bad "case 1: unlock_branch aborted (rc=$rc) — execution must continue"; else note "case 1: execution continues after unlock failure"; fi
 if [[ "$WARN_LOG" != *"sudo: a password is required"* ]]; then bad "case 1: warning missing captured sudo stderr — got: ${WARN_LOG:-<empty>}"; else note "case 1: warning carries the captured stderr"; fi
 if [[ "$WARN_LOG" != *"hermes-plugin-lock"* ]]; then bad "case 1: warning lacks remediation/hint text"; else note "case 1: warning includes remediation hint"; fi
+if ! grep -qF -- "-n hermes-plugin-lock unlock --fleet-update" "$TMP/sudo.argv"; then bad "case 1: sudo not invoked with the unlock command — got: $(cat "$TMP/sudo.argv")"; else note "case 1: sudo invoked with 'hermes-plugin-lock unlock --fleet-update' (bare name; sudo resolves via its own PATH)"; fi
 
 # ── Case 2: branch 1, sudo SUCCEEDS → silent ───────────────────────────
 WARN_LOG=""; export TEST_EUID=1000; export STUB_SUDO_RC=0; export STUB_SUDO_ERR=""
@@ -155,10 +163,12 @@ if [[ -n "$WARN_LOG" ]]; then bad "case 2: warning emitted on success — got: $
 mkdir -p "$TMP/path3"; cp "$TMP/bin/sudo" "$TMP/path3/sudo"
 export PATH="$TMP/path3:/usr/bin:/bin"
 WARN_LOG=""; export TEST_EUID=1000; export STUB_SUDO_RC=1; export STUB_SUDO_ERR="sudo: a password is required"
+: > "$TMP/sudo.argv"
 if unlock_branch; then rc=0; else rc=$?; fi
 if [[ "$rc" -ne 0 ]]; then bad "case 3: fallback branch aborted (rc=$rc)"; else note "case 3: fallback branch continues after failure"; fi
 if [[ "$WARN_LOG" != *"sudo: a password is required"* ]]; then bad "case 3: fallback warning missing captured stderr — got: ${WARN_LOG:-<empty>}"; else note "case 3: fallback warning carries the captured stderr"; fi
 if [[ "$WARN_LOG" != *"$_lock_helper"* ]]; then bad "case 3: fallback warning lacks helper path — got: ${WARN_LOG:-<empty>}"; else note "case 3: fallback warning names the helper"; fi
+if ! grep -qF "$_lock_helper unlock --fleet-update" "$TMP/sudo.argv"; then bad "case 3: sudo not invoked with the fallback helper — got: $(cat "$TMP/sudo.argv")"; else note "case 3: sudo invoked with FLEET_DEPLOY_HOME fallback helper"; fi
 
 # ── Case 4: Site A (copy_file), command -v resolves, sudo FAILS ────────
 # Restore the full PATH (fake hermes-plugin-lock back in play).
@@ -180,10 +190,12 @@ else
   done
   eval "$(printf 'unlock_copy_branch() {\n%s\n}' "$block_a")"
   WARN_LOG=""; export TEST_EUID=1000; export STUB_SUDO_RC=1; export STUB_SUDO_ERR="sudo: a password is required"
+  : > "$TMP/sudo.argv"
   if unlock_copy_branch; then rc=0; else rc=$?; fi
   if [[ "$rc" -ne 0 ]]; then bad "case 4: Site A aborted (rc=$rc) — execution must continue"; else note "case 4: Site A continues after unlock failure"; fi
   if [[ "$WARN_LOG" != *"sudo: a password is required"* ]]; then bad "case 4: Site A warning missing captured stderr — got: ${WARN_LOG:-<empty>}"; else note "case 4: Site A warning carries the captured stderr"; fi
   if [[ "$WARN_LOG" != *"hermes-plugin-lock"* ]]; then bad "case 4: Site A warning lacks remediation/hint text"; else note "case 4: Site A warning includes remediation hint"; fi
+  if ! grep -qF "$TMP/bin/hermes-plugin-lock unlock --fleet-update" "$TMP/sudo.argv"; then bad "case 4: Site A sudo not invoked with the PATH-resolved helper — got: $(cat "$TMP/sudo.argv")"; else note "case 4: Site A sudo invoked with PATH-resolved helper"; fi
   # Site A success: silent.
   WARN_LOG=""; export TEST_EUID=1000; export STUB_SUDO_RC=0; export STUB_SUDO_ERR=""
   if unlock_copy_branch; then rc=0; else rc=$?; fi
@@ -195,10 +207,12 @@ else
   # continue; success → silent.
   export PATH="$TMP/path3:/usr/bin:/bin"
   WARN_LOG=""; export TEST_EUID=1000; export STUB_SUDO_RC=1; export STUB_SUDO_ERR="sudo: a password is required"
+  : > "$TMP/sudo.argv"
   if unlock_copy_branch; then rc=0; else rc=$?; fi
   if [[ "$rc" -ne 0 ]]; then bad "case 4c: Site A fallback aborted (rc=$rc) — execution must continue"; else note "case 4c: Site A fallback continues after unlock failure"; fi
   if [[ "$WARN_LOG" != *"sudo: a password is required"* ]]; then bad "case 4c: Site A fallback warning missing captured stderr — got: ${WARN_LOG:-<empty>}"; else note "case 4c: Site A fallback warning carries the captured stderr"; fi
   if [[ "$WARN_LOG" != *"hermes-plugin-lock"* ]]; then bad "case 4c: Site A fallback warning lacks helper name — got: ${WARN_LOG:-<empty>}"; else note "case 4c: Site A fallback warning names the helper"; fi
+  if ! grep -qF "/usr/local/sbin/hermes-plugin-lock unlock --fleet-update" "$TMP/sudo.argv"; then bad "case 4c: Site A sudo not invoked with the absolute fallback helper — got: $(cat "$TMP/sudo.argv")"; else note "case 4c: Site A sudo invoked with /usr/local/sbin/hermes-plugin-lock fallback"; fi
   WARN_LOG=""; export TEST_EUID=1000; export STUB_SUDO_RC=0; export STUB_SUDO_ERR=""
   if unlock_copy_branch; then rc=0; else rc=$?; fi
   if [[ "$rc" -ne 0 ]]; then bad "case 4d: Site A fallback success returned non-zero"; else note "case 4d: Site A fallback success returns 0"; fi
