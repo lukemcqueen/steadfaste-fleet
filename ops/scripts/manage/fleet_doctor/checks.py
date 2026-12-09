@@ -1126,7 +1126,7 @@ def _mcp_commands(servers) -> dict:
 
 def check_claude_usage_defaults(res: "Results") -> None:
   """Fleet Claude Code usage defaults (operator 2026-12-09, task_event #472): model opusplan,
-  compact around 200k, no Reads of bulky generated files, short always-loaded CLAUDE.md, and
+  subagents on a set model (CLAUDE_CODE_SUBAGENT_MODEL, fleet default sonnet), compact around 200k, no Reads of bulky generated files, short always-loaded CLAUDE.md, and
   few/unambiguous MCP servers. Read-only. Silent when Claude Code is not set up on this host."""
   settings = HOME / ".claude" / "settings.json"
   if not claude_code_present():
@@ -1154,6 +1154,8 @@ def check_claude_usage_defaults(res: "Results") -> None:
         problems.append(f"CLAUDE_CODE_AUTO_COMPACT_WINDOW={window} is above {_USAGE_COMPACT_WINDOW}")
     except ValueError:
       pass  # a non-integer value is the user's; the installer leaves it alone too
+  if not env.get("CLAUDE_CODE_SUBAGENT_MODEL"):
+    problems.append("CLAUDE_CODE_SUBAGENT_MODEL not set (fleet default: sonnet)")
   perms = data.get("permissions") if isinstance(data.get("permissions"), dict) else {}
   deny = perms.get("deny") if isinstance(perms.get("deny"), list) else []
   missing = [r for r in _USAGE_DENY_RULES if r not in deny]
@@ -1162,7 +1164,7 @@ def check_claude_usage_defaults(res: "Results") -> None:
   if problems:
     res.add(name, "WARN", "; ".join(problems), fix)
   else:
-    note = f"model={model}" if model and model != "opusplan" else "opusplan/compact/deny defaults set"
+    note = f"model={model}" if model and model != "opusplan" else "opusplan/subagent/compact/deny defaults set"
     res.add(name, "PASS", note)
 
   big = []

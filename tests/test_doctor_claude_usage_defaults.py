@@ -13,7 +13,8 @@ from fleet_doctor import checks  # noqa: E402
 from fleet_doctor.results import Results  # noqa: E402
 
 DENY = list(checks._USAGE_DENY_RULES)
-GOOD = {"model": "opusplan", "env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "200000"},
+GOOD = {"model": "opusplan", "env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "200000",
+                                     "CLAUDE_CODE_SUBAGENT_MODEL": "sonnet"},
         "permissions": {"deny": DENY}}
 
 
@@ -103,3 +104,16 @@ def test_info_counts_mcp_servers(monkeypatch, tmp_path):
              project_mcp={"b": {"command": "q"}, "same": {"command": "p"}})
     c = r["Claude MCP servers"]
     assert c["status"] == "INFO" and c["detail"].startswith("3 ")
+
+
+def test_warn_subagent_model_missing(monkeypatch, tmp_path):
+    """Operator 2026-12-09: fleet Claude agents run subagents on Sonnet."""
+    s = dict(GOOD, env={"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "200000"})
+    c = _run(monkeypatch, tmp_path, s)["Claude usage defaults"]
+    assert c["status"] == "WARN" and "CLAUDE_CODE_SUBAGENT_MODEL" in c["detail"]
+
+
+def test_pass_with_user_subagent_model(monkeypatch, tmp_path):
+    s = dict(GOOD, env={"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "200000",
+                        "CLAUDE_CODE_SUBAGENT_MODEL": "haiku"})
+    assert _run(monkeypatch, tmp_path, s)["Claude usage defaults"]["status"] == "PASS"

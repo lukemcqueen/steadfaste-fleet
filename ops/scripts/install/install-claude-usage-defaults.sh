@@ -3,8 +3,10 @@
 #
 # Operator decision 2026-12-09 (task_event #472; made mandatory the same day):
 # every fleet host running Claude Code defaults to model "opusplan" (Opus plans,
-# Sonnet executes), compacts sooner (CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000) and
-# never Reads bulky generated files. Merge only: an explicit user model wins, a
+# Sonnet executes), runs subagents on Sonnet (CLAUDE_CODE_SUBAGENT_MODEL=sonnet,
+# operator 2026-12-09), compacts sooner (CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000) and
+# never Reads bulky generated files. Merge only: an explicit user model or subagent
+# model wins, a
 # smaller compact window wins, existing deny rules and every other key are kept.
 # CLAUDE_CODE_MAX_CONTEXT_TOKENS is a model-window override for custom endpoints
 # (Claude Code env-vars docs) and is never touched.
@@ -64,6 +66,7 @@ import claude_settings as cs  # noqa: E402
 path = sys.argv[2]
 MODEL = "opusplan"
 WINDOW = 200000
+SUBAGENT_MODEL = "sonnet"
 DENY = ["Read(node_modules/**)", "Read(.venv/**)", "Read(__pycache__/**)", "Read(dist/**)",
         "Read(*.min.js)", "Read(package-lock.json)", "Read(yarn.lock)", "Read(pnpm-lock.yaml)",
         "Read(poetry.lock)", "Read(uv.lock)", "Read(Cargo.lock)"]
@@ -87,6 +90,9 @@ try:
         except ValueError:
             print(f"claude usage defaults: note — CLAUDE_CODE_AUTO_COMPACT_WINDOW={cur!r} "
                   "is not an integer, left alone")
+    if "CLAUDE_CODE_SUBAGENT_MODEL" not in env:
+        env["CLAUDE_CODE_SUBAGENT_MODEL"] = SUBAGENT_MODEL
+        changed.append(f"subagent model={SUBAGENT_MODEL}")
     deny = cs.child_list(cs.child(data, "permissions", path), "deny", path + " permissions")
     added = [r for r in DENY if r not in deny]
     deny.extend(added)
