@@ -60,10 +60,12 @@ def _load_config() -> dict:
     return config
 
 
-def _connect():
+def _connect(**conn_opts):
     """Create a raw psycopg connection to the bus Postgres.
-    
+
     Imports psycopg lazily so this module can be imported without it.
+    ``conn_opts`` are extra libpq parameters (connect_timeout, keepalives...)
+    passed straight to psycopg.connect; none given = the historical call.
     """
     try:
         import psycopg
@@ -86,6 +88,7 @@ def _connect():
         dbname=config["db"],
         user=config["user"],
         password=config["password"],
+        **conn_opts,
     )
 
 
