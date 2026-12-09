@@ -12,8 +12,8 @@
 # pre-fix RED baseline is reproducible from the still-reachable pre-rebase
 # object: `git cat-file -p bfca9dda:ops/scripts/fleet-update.sh > /tmp/prefix.sh
 # && FLEET_UPDATE_SCRIPT=/tmp/prefix.sh bash tests/test_fleet_update_unlock_surfaces_error.sh`
-# → 11 pass / 25 fail, exit 1 (the old `2>/dev/null || true` swallow visible
-# in the warnings). bfca9dda is not in HEAD's ancestry (rebase rewrote it),
+# → 11 pass / 29 fail, exit 1 (the old `2>/dev/null || true` swallow visible
+# in the warnings and the leaked `UNLOCKED:` stdout). bfca9dda is not in HEAD's ancestry (rebase rewrote it),
 # but the object is retained in the store; if it is ever gc'd, the RED
 # baseline is still recorded in commit ce0fb523's message ("fails 8/8
 # against the pre-fix revision"). NOTE: that 8/8 is an EARLIER, smaller
@@ -87,7 +87,12 @@ done
 # The old swallowing pattern must be GONE from the sudo (Linux) unlock path.
 # (The macOS branch keeps `2>/dev/null || true` — owner-level chflags, no
 # sudo, not the failure mode this test guards.)
-if grep -qE 'sudo -n.*hermes-plugin-lock.*unlock[^|]*2>/dev/null \|\| true' "$SCRIPT"; then
+# Match ANY sudo unlock line, whatever helper name it uses — the pre-fix
+# forms were `sudo -n hermes-plugin-lock unlock ...` AND
+# `sudo -n "$_lock_helper" unlock ...` / `sudo -n "$_lock_bin" unlock ...`,
+# so a revert at the fallback sites must be caught too, not just the
+# command -v branch.
+if grep -qE 'sudo[[:space:]]+-n[[:space:]]+.*(hermes-plugin-lock|\$_lock_helper|\$_lock_bin).*unlock[^|]*2>/dev/null[[:space:]]*\|\|[[:space:]]*true' "$SCRIPT"; then
   bad "script still contains the swallowing pattern (2>/dev/null || true after unlock)"
 fi
 
