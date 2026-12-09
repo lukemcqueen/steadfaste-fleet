@@ -35,6 +35,9 @@ fastapi>=0.100
 uvicorn>=0.23
 psycopg[binary]>=3.1
 pytest>=7.0
+# pytest-timeout bounds every test (pytest.ini timeout = 120): a hang fails
+# fast with a traceback instead of stalling the run.
+pytest-timeout>=2.1
 # reportlab + pillow enable the daily sustainability briefing PDF
 # (ops/scripts/sustainability/gen_briefing.py build_pdf). Declared so the venv
 # fixer installs them on any host, instead of the PDF silently not building

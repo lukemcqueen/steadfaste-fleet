@@ -156,7 +156,7 @@ def test_the_json_report_has_the_fields_a_hook_needs(tmp_path):
     data = json.loads(r.stdout.strip().split("\n")[-1])
     assert data["venv_ok"] is True
     assert set(data["missing"]) == {"mcp>=2.0", "PyYAML>=6.0", "fastapi>=0.100",
-                                    "uvicorn>=0.23", "psycopg[binary]>=3.1", "pytest>=7.0",
+                                    "uvicorn>=0.23", "psycopg[binary]>=3.1", "pytest>=7.0", "pytest-timeout>=2.1",
                                     "requests>=2.31", "certifi>=2023.5.7",
                                     "reportlab>=4.0", "pillow>=10.0"}
     assert any(a.endswith("fix-fleet-venv.py") for a in data["fix_argv"]), \
