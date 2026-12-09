@@ -114,3 +114,27 @@ Every SKILL.md was diffed hunk-by-hunk against its deployed twin
 repo side was superseded IN PLACE rather than merged). All three DROP
 lines the reconciler proposed were false positives of the same
 deployed-side-reflow shape and were NOT dropped.
+
+## Resolution trace (2026-12-08 deploy cycle)
+
+The previous revision of this file (commit 503c2f8c) showed `Absent 0`;
+the revision before that (da5c2259) showed `Absent 136` (5 dropped-from-
+repo + 131 never-committed) and `Skipped 923`; the totals moved
+2144 → 1658 (486 files left measurement). That drop is fully explained
+by the count deltas alone (absent −136, skipped −356, in-sync +2,
+stranded +4 → −486); the 136 absent paths are gone from BOTH deployed
+trees: 0/136 exist under ~/.hermes/skills and 0/136 under
+~/.steadfaste-fleet/skills, and 0/136 exist in the repo (working tree
+or any commit). 27/136 of the paths match Hermes bundled optional-
+skills under ~/.hermes/hermes-agent/optional-skills and
+~/.hermes/installs/*/environments/*/workspace/optional-skills
+(e.g. creative/baoyu-comic/PORT_NOTES.md, references/art-styles/*,
+references/layouts/*). The REMOVING CAUSE IS UNVERIFIED: the deploy
+logs for the 2026-12-08 runs record `0 stale removed, 0 preserved`
+(deployed-only files are never auto-deleted), the reconcile script
+never unlinks anything, and there is no detector-scope change in the
+da5c2259..HEAD range — the files were present at the da5c2259 census
+and gone by the 2026-12-08 regen, with no recorded deletion. This
+entry is the record of that finding (adversarial review ADV-15533-7);
+a future run that identifies the removing process should extend this
+trace rather than delete it.
