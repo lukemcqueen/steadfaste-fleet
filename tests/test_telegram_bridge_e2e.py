@@ -126,8 +126,13 @@ def bus_handler(bus):
 
 
 @pytest.fixture
-def servers(tmp_path):
-    """Start mock Telegram + mock bus; return handles + the bridge env."""
+def servers(tmp_path, monkeypatch):
+    """Start mock Telegram + mock bus; return handles + the bridge env.
+
+    Every bridge network function is stubbed HERE, through monkeypatch, so
+    each test is sealed on its own (no test may reach the real Telegram API)
+    and the stubs are restored afterwards instead of leaking into later tests.
+    """
     tg = MockTelegram()
     bus = MockBus()
     tg_srv = HTTPServer((LOOPBACK, 0), make_handler(tg))
@@ -135,6 +140,7 @@ def servers(tmp_path):
     threading.Thread(target=tg_srv.serve_forever, daemon=True).start()
     threading.Thread(target=bus_srv.serve_forever, daemon=True).start()
     state_dir = tmp_path / "state"
+    _stub_network(monkeypatch, tg, bus)
     yield {
         "tg": tg, "bus": bus, "state_dir": state_dir,
         "tg_url": f"http://{LOOPBACK}:{tg_srv.server_port}",
@@ -144,25 +150,26 @@ def servers(tmp_path):
     bus_srv.shutdown()
 
 
-def _run_bridge(servers, tmp_path, agent="claude-agent"):
-    """Run the REAL bridge once (--once) against the mocks."""
-    # Monkeypatch the network functions to hit the mocks (the bridge
-    # logic — run_once, offset, ledger, mapping — is the REAL code).
-    _bridge.tg_get_updates = lambda token, offset: (
-        servers["tg"].handle("/getUpdates", b"").get("result", []))
-    _bridge.tg_send_message = lambda token, chat, text, reply=None: (
-        servers["tg"].handle("/sendMessage", json.dumps(
+def _stub_network(monkeypatch, tg, bus):
+    """Point the bridge's network functions at the in-process mocks (the
+    bridge logic — run_once, offset, ledger, mapping — is the REAL code)."""
+    monkeypatch.setattr(_bridge, "tg_get_updates", lambda token, offset: (
+        tg.handle("/getUpdates", b"").get("result", [])))
+    monkeypatch.setattr(_bridge, "tg_send_message", lambda token, chat, text, reply=None: (
+        tg.handle("/sendMessage", json.dumps(
             {"chat_id": chat, "text": text,
              **({"reply_to_message_id": reply} if reply else {})}
-        ).encode()).get("ok", False))
-    _bridge.bus_send = lambda url, tok, q, msg: (
-        servers["bus"].handle("/api/pgmq/send",
-                              {"queue": q, "message": msg}).get("status") == "ok")
-    _bridge.bus_read = lambda url, tok, q, vt=60: (
-        servers["bus"].handle("/api/pgmq/read", {"queue": q, "vt": vt}))
-    _bridge.bus_archive = lambda url, tok, q, mid: (
-        servers["bus"].handle("/api/pgmq/archive",
-                              {"queue": q, "msg_id": mid}).get("status") == "ok")
+        ).encode()).get("ok", False)))
+    monkeypatch.setattr(_bridge, "bus_send", lambda url, tok, q, msg: (
+        bus.handle("/api/pgmq/send", {"queue": q, "message": msg}).get("status") == "ok"))
+    monkeypatch.setattr(_bridge, "bus_read", lambda url, tok, q, vt=60: (
+        bus.handle("/api/pgmq/read", {"queue": q, "vt": vt})))
+    monkeypatch.setattr(_bridge, "bus_archive", lambda url, tok, q, mid: (
+        bus.handle("/api/pgmq/archive", {"queue": q, "msg_id": mid}).get("status") == "ok"))
+
+
+def _run_bridge(servers, tmp_path, agent="claude-agent"):
+    """Run the REAL bridge once (--once) against the mocks."""
     state_file = servers["state_dir"] / "state.json"
     state = _bridge.load_state(state_file)
     ledger = _bridge.SentLedger()
@@ -228,14 +235,14 @@ def test_e2e_no_dupe_on_redelivery(servers, tmp_path):
     assert len(servers["bus"].queues["inbox_claude-agent"]) == 1  # no dupe
 
 
-def test_e2e_bus_down_no_crash(servers, tmp_path):
+def test_e2e_bus_down_no_crash(servers, tmp_path, monkeypatch):
     """Bus unreachable → bridge survives (at-least-once; no crash)."""
     servers["tg"].updates.append({
         "update_id": 701,
         "message": {"message_id": 51, "chat": {"id": CHAT},
                     "text": "x", "from": {"first_name": "A"}},
     })
-    _bridge.bus_send = lambda *a, **k: False  # bus "down"
+    monkeypatch.setattr(_bridge, "bus_send", lambda *a, **k: False)  # bus "down"
     state_file = servers["state_dir"] / "state.json"
     state = _bridge.load_state(state_file)
     _bridge.run_once("claude-agent", "t", servers["bus_url"], "t", state,
