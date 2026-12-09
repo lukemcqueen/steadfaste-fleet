@@ -606,11 +606,19 @@ def repair_units() -> int:
 #
 # Pausing a bridge job — ONE explicit, cross-platform mechanism: list the cron
 # name in ~/.steadfaste-fleet/cron-bridge-paused (one per line, `#` comments).
-# Every run keeps a listed job paused: launchd gets `Disabled=true` and is
-# booted out; systemd's timer is `disable --now`d. A launchd plist an operator
-# already marked `Disabled=true` also stays paused. A bare `launchctl bootout`
-# or `systemctl --user disable` is NOT a pause — "not enabled" cannot be told
-# apart from "never activated", so activation converges it back on.
+# The file is the ONLY authority, on both platforms: a listed job gets
+# `Disabled=true` and is booted out (launchd) or `disable --now` (systemd);
+# removing the name un-pauses it on the next run. A hand-set `Disabled=true`,
+# a bare `launchctl bootout` or `systemctl --user disable` is NOT a pause and
+# is converged back on — a generator-written Disabled cannot be told apart
+# from a hand-written one, and "not enabled" cannot be told apart from "never
+# activated", so honoring either would make pauses impossible to lift.
+#
+# One owner: a name with a Hermes row is never GIVEN a bridge unit. If a unit
+# for it already exists (two owners — the job runs twice) the run reports
+# DOUBLE-OWNER and leaves both in place: which owner to keep is decided by
+# fix-cron-bridge-duplicates.py and the doctor's "Cron bridge ownership" check,
+# not guessed here.
 #
 # Exit codes: 0 ok; 1 some unit failed to activate; 3 COULD NOT VERIFY
 # (manifest or jobs.json unreadable, no reachable service manager).
@@ -762,13 +770,6 @@ def read_paused(path: Path) -> set:
     return out
 
 
-def _plist_paused(path: Path) -> bool:
-    try:
-        return plistlib.loads(path.read_bytes()).get("Disabled") is True
-    except (OSError, plistlib.InvalidFileException, ValueError):
-        return False
-
-
 def _manifest_units_launchd(entries, launchd_dir: Path, dry_run: bool, paused_names=frozenset()):
     interpreter = _resolve_fleet_python()
     runner = str(runner_path())
@@ -781,7 +782,7 @@ def _manifest_units_launchd(entries, launchd_dir: Path, dry_run: bool, paused_na
             skipped.append((e["name"], f"unsupported schedule {sched}"))
             continue
         path = launchd_dir / f"{_LAUNCHD_PREFIX}{e['name']}.plist"
-        paused = e["name"] in paused_names or _plist_paused(path)
+        paused = e["name"] in paused_names
         kw = {"interval": conv[1]} if isinstance(conv, tuple) and conv[0] == "interval" \
             else {"calendar": conv}
         data = build_launchd_plist(name=e["name"], script=e["script"], deliver=e["deliver"],
@@ -905,6 +906,13 @@ def main_from_manifest(args, *, jobs_file: Path, launchd: bool,
 
     for name, why in skipped:
         print(f"[bridge] SKIP {name}: {why}")
+    for name in sorted(n for n, _ in skipped if n in hermes_names):
+        unit = (launchd_dir / f"{_LAUNCHD_PREFIX}{name}.plist") if launchd \
+            else (units_dir / f"{_PREFIX}{name}.timer")
+        if unit.exists():
+            print(f"[bridge] DOUBLE-OWNER {name}: a bridge unit ({unit.name}) AND a Hermes "
+                  f"row both schedule it — it runs twice. Keep one: "
+                  f"fix-cron-bridge-duplicates.py (see the doctor's Cron bridge ownership)")
     for r in results:
         if r["downgraded"]:
             print(f"[bridge] DOWNGRADED-DELIVERY {r['name']}: deliver '{r['raw_deliver']}' "

@@ -180,7 +180,9 @@ def test_launchd_activation_loads_created_and_unloaded_only(host):
          str(host.launchd / "com.fleet-bridge-job-every.plist")]]
 
 
-def test_launchd_operator_disabled_plist_is_preserved_and_never_loaded(host, capsys):
+def test_launchd_hand_set_disabled_is_not_a_pause(host):
+    """The pause file is the only authority: a hand-set Disabled=true cannot be
+    told apart from a generator-written one, so it is converged back on."""
     assert _go(host) == 0
     p = host.launchd / "com.fleet-bridge-job-every.plist"
     pl = plistlib.loads(p.read_bytes())
@@ -188,9 +190,24 @@ def test_launchd_operator_disabled_plist_is_preserved_and_never_loaded(host, cap
     p.write_bytes(plistlib.dumps(pl))
     host.calls.clear()
     assert _go(host, activate=True) == 0
+    assert "Disabled" not in plistlib.loads(p.read_bytes())
+    assert any(c[1] == "bootstrap" and c[-1] == str(p) for c in host.calls)
+
+
+def test_launchd_unpause_lifts_the_pause(host, monkeypatch):
+    """Close-review ADV-12124-1 (high): removing the name from the pause file
+    must un-pause the job on the next run."""
+    monkeypatch.setenv("FLEET_DEPLOY_HOME", str(host.tmp))
+    pause = host.tmp / "cron-bridge-paused"
+    pause.write_text("job-daily\n")
+    assert _go(host, activate=True) == 0
+    p = host.launchd / "com.fleet-bridge-job-daily.plist"
     assert plistlib.loads(p.read_bytes()).get("Disabled") is True
-    assert not any("com.fleet-bridge-job-every" in " ".join(c) for c in host.calls)
-    assert "PAUSED job-every" in capsys.readouterr().out
+    pause.write_text("")
+    host.calls.clear()
+    assert _go(host, activate=True) == 0
+    assert "Disabled" not in plistlib.loads(p.read_bytes())
+    assert ["launchctl", "bootstrap", f"gui/{os.getuid()}", str(p)] in host.calls
 
 
 def test_launchd_pause_list_marks_disabled_and_unloads(host, monkeypatch):
@@ -277,6 +294,19 @@ def test_corrupt_jobs_json_is_rc3_one_owner_unverifiable(host):
     host.jobs.write_text("{not json")
     assert _go(host) == 3
     assert not host.launchd.exists(), "nothing written when one-owner cannot be verified"
+
+
+def test_existing_unit_plus_hermes_row_is_reported_double_owner(host, capsys):
+    """Close-review ADV-12124-2: the generator never GIVES a Hermes-owned name a
+    unit, and when one already exists it says so instead of staying silent."""
+    host.jobs.unlink()
+    assert _go(host) == 0
+    host.jobs.write_text(json.dumps({"jobs": [{"name": "job-on-hermes", "enabled": True}]}))
+    capsys.readouterr()
+    assert _go(host, activate=True) == 0
+    out = capsys.readouterr().out
+    assert "DOUBLE-OWNER job-on-hermes" in out and "fix-cron-bridge-duplicates" in out
+    assert "DOUBLE-OWNER job-every" not in out
 
 
 def test_no_hermes_at_all_still_schedules_fleet_crons(host):
