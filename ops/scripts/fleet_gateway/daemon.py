@@ -52,6 +52,7 @@ characters of conversation and nothing more. They are therefore gateway-level:
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import plistlib
@@ -62,7 +63,7 @@ import threading
 import time
 import urllib.error
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Optional
 
 if TYPE_CHECKING:                      # runtime import stays lazy (pairing is opt-in)
     from .models import ModelBook
@@ -1245,8 +1246,17 @@ class Gateway:
             self.run_once()
             time.sleep(self._poll_delay())
 
+    STANDBY_RECHECK_S = 15.0   # a standby re-asks for the lock this often
+
     def run_locked(self) -> None:
-        """run() with per-bot advisory locks (no double-poll on cutover)."""
+        """run() under the per-bot lifetime lock (no double-poll on cutover).
+
+        A lock-DB outage is a state, not a crash: the loop stands by and retries
+        with a capped backoff (bot_locks.HeldBotLock). Before 2026-12-09 any DB
+        error escaped this loop, the process exited, launchd/systemd restarted it
+        every 5-15s and each restart re-published the / menu — ~900 restarts per
+        gateway on titus and Telegram 429s.
+        """
         import bot_locks
         key = bot_locks.bot_key(
             getattr(self.transport, "token_ref",
@@ -1257,16 +1267,39 @@ class Gateway:
         # indicator. Without it a long CLI-agent turn shows no typing prompt at all.
         keeper = _TypingKeeper(self, self.TYPING_REFRESH_S)
         keeper.start()
-        while True:
-            with bot_locks.BotLock(bot_locks._connect, key) as acquired:
-                if not acquired:
-                    print("⏸️  lock held by another gateway — standby",
-                          file=sys.stderr)
-                else:
-                    self.poll_once()
-            self._refresh_typing()
-            self.drain_outbound()
-            time.sleep(self._poll_delay())
+        lock = bot_locks.HeldBotLock(bot_locks._connect, key)
+        try:
+            while True:
+                time.sleep(self._locked_step(lock))
+        finally:
+            lock.close()
+
+    def _locked_step(self, lock) -> float:
+        """One iteration of run_locked; returns the seconds to sleep. Never raises
+        for a lock-DB or bus fault (a persistent 409 still exits, by design).
+
+        owner       -> poll, deliver replies.
+        standby     -> neither: the owning gateway polls AND drains this bot.
+        unavailable -> do not poll (fail closed: the lock is what prevents a second
+                       getUpdates consumer), but keep delivering replies — the bus
+                       is HTTP, not the lock DB, and the hermes backend claims each
+                       reply with a pgmq visibility timeout + archive, so a reply
+                       is sent once.
+        """
+        state = lock.state()
+        if state == "owner":
+            self.poll_once()
+        self._refresh_typing()
+        if state != "standby":
+            try:
+                self.drain_outbound()
+            except Exception as e:  # noqa: BLE001 — a bus fault must not kill the gateway
+                print(f"⚠️  reply delivery failed: {type(e).__name__}: {e}", file=sys.stderr)
+        if state == "owner":
+            return self._poll_delay()
+        if state == "standby":
+            return self.STANDBY_RECHECK_S
+        return max(DEFAULT_POLL_SECONDS, lock.retry_in())
 
 
 # ── config → wiring (env + gateway.yaml) ───────────────────────────────────
@@ -1408,7 +1441,50 @@ def build_gateway(config_path: Path) -> Gateway:
                  models=models, restarts=restarts,
                  model_menu=menu_list, model_page_size=menu_page_size)
     gw.menu = build_menu(data.get("menu"))
+    # Per bot (keyed like the poll offset): when this menu was last published.
+    gw.menu_state_path = _state_dir / f"gateway-menu-{bot.token_ref}.json"
     return gw
+
+
+MENU_REPUBLISH_S = 24 * 3600
+
+
+def publish_menu(gw, now: Optional[float] = None) -> bool:
+    """Publish the / menu unless this exact menu was published in the last 24h.
+
+    Every restart used to call setMyCommands; in a restart storm that is the
+    call Telegram answers with 429. The record (sha256 of the menu + time) is
+    per bot, next to the poll offset, written atomically (tmp + rename). Two
+    gateways cannot share it: one gateway serves one bot. A missing or
+    unreadable record means publish. Returns True when published.
+    """
+    publish = getattr(gw.transport, "set_commands", None)
+    if publish is None:
+        return False
+    path = getattr(gw, "menu_state_path", None)
+    now = time.time() if now is None else now
+    digest = hashlib.sha256(json.dumps(gw.menu, sort_keys=True).encode()).hexdigest()
+    if path is not None:
+        try:
+            rec = json.loads(Path(path).read_text())
+            if rec.get("sha256") == digest and now - float(rec.get("at", 0)) < MENU_REPUBLISH_S:
+                print("📋 / menu unchanged — not re-published", file=sys.stderr)
+                return False
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+    if not publish(gw.menu):
+        return False
+    print(f"📋 / menu published ({len(gw.menu)} commands)", file=sys.stderr)
+    if path is not None:
+        try:
+            path = Path(path)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(path.name + f".tmp{os.getpid()}")
+            tmp.write_text(json.dumps({"sha256": digest, "at": now}))
+            os.replace(tmp, path)
+        except OSError as e:
+            print(f"⚠️  could not record the published menu: {e}", file=sys.stderr)
+    return True
 
 
 def main() -> int:
@@ -1428,9 +1504,7 @@ def main() -> int:
         # a chat that the process which wrote it cannot tell, because it was exiting.
         # This is where the chat finally hears "back, and your session continues".
         gw.announce_restarts()
-        publish = getattr(gw.transport, "set_commands", None)
-        if publish is not None and publish(gw.menu):
-            print(f"📋 / menu published ({len(gw.menu)} commands)", file=sys.stderr)
+        publish_menu(gw)
         gw.run_locked()
     return 0
 
