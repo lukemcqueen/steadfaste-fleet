@@ -4,7 +4,7 @@
 Contract under test:
   * a blob with a stored CLEAN verdict is never re-reviewed (the cache is keyed by
     blob CONTENT, so an edited file is a new blob);
-  * any non-CLEAN verdict makes the pass non-clean, and only MEDIUM+ findings block;
+  * any non-CLEAN verdict makes the pass non-clean, and only HIGH+ findings block (#471);
   * one pass is bounded by a cap and a wall-clock budget, and what it does not reach
     is REPORTED so the next close continues;
   * the receipt may claim only blobs that carry a verdict;
@@ -54,7 +54,7 @@ def _clean() -> str:
     return json.dumps({"verdict": "CLEAN", "findings": [], "summary": "no findings"})
 
 
-def _findings(sev: str = "medium") -> str:
+def _findings(sev: str = "high") -> str:
     return json.dumps({
         "verdict": "FINDINGS",
         "findings": [{
@@ -123,12 +123,12 @@ def test_a_clean_blob_is_reviewed_once_then_cached(tmp_path):
 def test_one_non_clean_blob_makes_the_range_not_clean(tmp_path):
     mod = _load_server(tmp_path)
     blobs = {"a.py": "sha-a", "b.py": "sha-b", "c.py": "sha-c"}
-    rev = Reviewer({"b.py": _findings("medium")})
+    rev = Reviewer({"b.py": _findings("high")})
     res = _drive(mod, blobs, rev)
     assert res["verdicts"]["sha-b"] == "FINDINGS", res
     assert res["verdicts"]["sha-a"] == "CLEAN", res
     assert res["remaining"] == [], res
-    assert res["blocking"], "a MEDIUM finding must surface as blocking: %s" % res
+    assert res["blocking"], "a HIGH finding must surface as blocking: %s" % res
 
     # and the clean blobs still cached work is kept: a recorded non-clean blob is
     # NOT re-asked (identical content cannot produce a different verdict — it stays

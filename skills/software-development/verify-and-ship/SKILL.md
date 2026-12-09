@@ -214,8 +214,14 @@ delivering) / ZERO (cannot verify core claims — investigate, do not deliver).
   re-review with the diffstat and the test run appended — same shape as the
   close-gate rule below. Re-review the SAME cycle with `--re-review
   --review --reviewer-id <new>` — it supersedes the prior verdict into the
-  append-only history and records the fresh one; loop until CLEAN (info
-  findings are non-blocking).
+  append-only history and records the fresh one. **Do NOT loop** (operator
+  2026-12-09, task_event #471): ONE review round; fix critical/high only; at most
+  ONE delta re-review, and only if a critical/high was fixed — the script prints
+  a decision line and refuses further re-reviews (round cap). Medium and below
+  are advisory, but every medium NOT fixed MUST be documented: in the plan as a
+  "Known limits" section (no re-review needed), at close as `Known limits:
+  <finding_id> — <reason>` in the end_change note (enforced; auto-recorded as a
+  `known-limit` task_event). When in doubt, SKIP the review.
   **A re-review after FOLDING findings must be a FULL REWRITE of the material to
   the final state — never a "folding" note appended under the old description.**
   The reviewer's window cannot see the repository: it judges only the material

@@ -469,7 +469,9 @@ def test_material_limit_findings_do_not_block():
     # recommendation below are the VERBATIM stored text from that cycle, not a paraphrase of it:
     # an invented wording would test my guess about the reviewer's phrasing, not the real one.
     para = _json.dumps([{
-        "finding_id": "ADV-X-1b", "severity": "medium", "technique": "unverified-claim",
+        # severity raised from the stored "medium": medium no longer blocks at all (operator
+        # 2026-12-09, #471), so only a blocking severity exercises the paraphrase downgrade.
+        "finding_id": "ADV-X-1b", "severity": "high", "technique": "unverified-claim",
         "target": "docs/design/x.md",
         "evidence": ("The design doc and README diffs are truncated by the gate budget. The "
                      "head/tail shown confirm a mem_limit change from 128m to 192m in compose.yaml, "
