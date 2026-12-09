@@ -129,11 +129,16 @@ def test_generated_on_calendar_values_all_pass_systemd():
 
 
 # ── Runner: standalone, silent-when-clean, delivers non-empty stdout ─────────
-def test_runner_sources_loaded_and_script_resolution(tmp_path):
+def test_runner_sources_loaded_and_script_resolution(tmp_path, monkeypatch):
     r = _load("fleet-bus-bridge-run")
-    # _resolve_script: relative resolves under scripts dir; absolute stays.
+    # _resolve_script: relative resolves under the deployed scripts dir when the
+    # script is deployed there; absolute stays. Hermetic: a tmp scripts dir, not
+    # the real ~/.steadfaste-fleet/scripts (absent on a fresh or CI host).
+    monkeypatch.setattr(r, "_SCRIPTS_DIR", tmp_path)
+    (tmp_path / "agent-daily-bible-reading.py").write_text("")
     assert r._resolve_script("agent-daily-bible-reading.py") == \
-        str(r._SCRIPTS_DIR / "agent-daily-bible-reading.py")
+        str(tmp_path / "agent-daily-bible-reading.py")
+    assert r._resolve_script("not-deployed.py") == "not-deployed.py"
     assert r._resolve_script("/tmp/nope.py") == "/tmp/nope.py"
 
 
