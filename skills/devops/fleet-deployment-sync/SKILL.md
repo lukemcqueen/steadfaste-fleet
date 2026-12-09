@@ -738,8 +738,9 @@ convert_env_to_symlink() {   # run from the repo root; fail-closed on divergence
     ln -s "$repo_env" "$deploy_env" || { echo "LINK FAILED — deploy .env missing, restore from backup"; return 1; }
     # then re-run the sanctioned deploy; the consolidate-env guard passes
   else
-    echo "DIFFERENT — merge deployed-only keys into the repo canonical first:"
-    diff "$deploy_env" "$repo_env" || true
+    echo "DIFFERENT — merge deployed-only keys into the repo canonical first. Key names only (never print .env values):"
+    diff <(sed -n 's/^\([A-Za-z0-9_]*\)=.*/\1/p' "$deploy_env" | sort -u) \
+         <(sed -n 's/^\([A-Za-z0-9_]*\)=.*/\1/p' "$repo_env" | sort -u) || true
     return 1   # never relink over a diverged deployed copy
   fi
 }

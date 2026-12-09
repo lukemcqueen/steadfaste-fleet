@@ -12,14 +12,16 @@
 # pre-fix RED baseline is reproducible from the still-reachable pre-rebase
 # object: `git cat-file -p bfca9dda:ops/scripts/fleet-update.sh > /tmp/prefix.sh
 # && FLEET_UPDATE_SCRIPT=/tmp/prefix.sh bash tests/test_fleet_update_unlock_surfaces_error.sh`
-# → 8 pass / 19 fail, exit 1 (the old `2>/dev/null || true` swallow visible
+# → 11 pass / 25 fail, exit 1 (the old `2>/dev/null || true` swallow visible
 # in the warnings). bfca9dda is not in HEAD's ancestry (rebase rewrote it),
 # but the object is retained in the store; if it is ever gc'd, the RED
 # baseline is still recorded in commit ce0fb523's message ("fails 8/8
 # against the pre-fix revision"). NOTE: that 8/8 is an EARLIER, smaller
-# test revision measured against the same pre-fix script — a different
-# measurement from the 8/19 above (which is this test's current assertion
-# set), not a contradiction of it.
+# test revision measured against the same pre-fix script; the 8/19 recorded
+# at commit time was an intermediate assertion set, and the CURRENT set
+# (33 case assertions + 9 token-loop checks) measures 11 pass / 25 fail —
+# each is a different measurement of the same pre-fix script, not a
+# contradiction.
 #
 # Fix (c9aa2d73/c309ac56): capture stderr only (`2>&1 >/dev/null`) and warn with the
 # real error + remediation instead of discarding it. Behavior on success
@@ -56,10 +58,10 @@ bad()  { echo "FAIL: $1"; FAIL=$((FAIL+1)); }
 
 # ── Extract the Linux unlock block from the real script ────────────────
 # The block lives inside check_each_mapped_file(); we cut from the Linux
-# comment through the 4-space `  fi` that closes the `if command -v` /
+# comment through the 4-space `    fi` that closes the `if command -v` /
 # `elif [[ -f ]]` chain (the `fi` that closes the enclosing Darwin/Linux
-# branch is 6-space indented and comes after). We then wrap it in a function
-# and source it with stubs in scope.
+# branch is 2-space indented and comes after). We then wrap it in a
+# function and source it with stubs in scope.
 # Load-bearing tokens must be present, else the extraction is stale.
 block="$(awk '
   /# Linux: non-root chattr -i fails with/ {on=1}
