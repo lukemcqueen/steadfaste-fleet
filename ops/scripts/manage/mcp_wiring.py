@@ -29,9 +29,9 @@ import re
 import sys
 from pathlib import Path
 
-#: name -> server script (relative), and whether only an orchestrator host is expected to
-#: carry it. These MUST agree with the doctor's own map (ops/scripts/manage/fleet_doctor/
-#: config.py, EXPECTED_MCP_SERVERS / ORCH_ONLY_MCP_SERVERS) — a test asserts the two match BY
+#: name -> server script (relative); every name is expected on every host (cycle 12357).
+#: These MUST agree with the doctor's own map (ops/scripts/manage/fleet_doctor/
+#: config.py, EXPECTED_MCP_SERVERS) — a test asserts the two match BY
 #: KEY AND BY VALUE, so there is one source of truth even though the CLI cannot import the
 #: doctor's package. The values are BARE filenames (the doctor's convention); the repo-relative
 #: path is built by repo_rel_script() wherever one is printed.
@@ -49,7 +49,6 @@ DEFAULT_EXPECTED = {
     # unwired: the audit simply did not cover it. 2026-11-17.
     "fleet-context": "fleet-context-mcp.py",
 }
-ORCH_ONLY = {"agent-bus", "executor"}
 
 #: The DEPLOYED copy each server must be registered FROM. The registration runs
 #: this copy — never the repo working tree: the tree is user-writable and a stale
@@ -189,7 +188,7 @@ def _paths_of(block):
     return [p for p in out if p]
 
 
-def audit(config_text, expected=None, exists=None, is_orch=True, which=None):
+def audit(config_text, expected=None, exists=None, which=None):
     """[(name, status, detail, fix)] where status is PASS / WARN / FAIL.
 
     `exists` and `which` are injected (defaults: Path().exists, shutil.which) so the rules are
@@ -224,14 +223,6 @@ def audit(config_text, expected=None, exists=None, is_orch=True, which=None):
                 f"--args {deployed_for(name, script)}")
 
     for name, script in expected.items():
-        if name in ORCH_ONLY and not is_orch:
-            if name in blocks:
-                results.append((name, "WARN",
-                                "configured on a non-orchestrator host",
-                                f"Remove the {name} entry from mcp_servers"))
-            else:
-                results.append((name, "PASS", "not configured (correct here)", ""))
-            continue
 
         block = blocks.get(name)
         if block is None:
@@ -298,7 +289,9 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="Audit MCP server wiring (paths, not just names).")
     ap.add_argument("--config", default=None, help="config file (default ~/.hermes/config.yaml)")
     ap.add_argument("--expected", default=None, help="comma-separated server names to require")
-    ap.add_argument("--orch", action="store_true", help="this host is an orchestrator")
+    # Accepted and ignored: no server is orchestrator-only since cycle 12357, so the
+    # host role no longer changes the verdict. Kept so existing invocations still parse.
+    ap.add_argument("--orch", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--json", action="store_true", help="last line is machine-readable JSON")
     args = ap.parse_args(argv)
 
@@ -312,7 +305,7 @@ def main(argv=None):
         names = [n.strip() for n in args.expected.split(",") if n.strip()]
         expected = {n: DEFAULT_EXPECTED.get(n, "") for n in names}
 
-    results = audit(cfg.read_text(errors="replace"), expected, is_orch=args.orch)
+    results = audit(cfg.read_text(errors="replace"), expected)
     print(f"config: {cfg}")
     for name, status, detail, fix in results:
         print(f"  {status:4} {name}: {detail}")

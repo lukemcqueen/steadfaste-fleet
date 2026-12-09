@@ -102,9 +102,13 @@ while IFS=$'\t' read -r name deployed src; do
 done <<EOF
 $(mcp_surface_lines)
 EOF
-# Governance is a separate shared capability from memory/context.
-add_surface_row loop-governance "${HOME}/.steadfaste-fleet/tools/loop-governance/loop-gov-mcp.py" "mcp-servers/loop-gov-mcp.py" "--role loop-governance"
-add_surface_row review "${HOME}/.steadfaste-fleet/tools/loop-governance/loop-gov-mcp.py" "mcp-servers/loop-gov-mcp.py" "--role review"
+# Governance is a separate shared capability from memory/context (one definition:
+# mcp_governance_lines in mcp-surface.inc.sh).
+while IFS=$'\t' read -r name deployed src extra; do
+  [[ -z "${name}" ]] || add_surface_row "${name}" "${deployed}" "${src}" "${extra}"
+done <<EOF
+$(mcp_governance_lines)
+EOF
 
 export SURFACE_LINES CODEX_BIN PY AGENT_NAME MODE
 "${PY}" - <<'PY'

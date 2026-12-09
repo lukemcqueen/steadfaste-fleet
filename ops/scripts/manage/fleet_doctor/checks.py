@@ -84,7 +84,6 @@ from .config import (
   MCP_SERVERS_DIR,
   CURL,
   EXPECTED_MCP_SERVERS,
-  ORCH_ONLY_MCP_SERVERS,
   EXTERNAL_SERVICES,
   CORE_FOOTPRINT,
   AGENT_ROLE,
@@ -4677,7 +4676,6 @@ def check_governance(res):
           "(`_env_value`), so the override is live as soon as the file is edited")
 
   # ── MCP servers ──
-  is_orch = AGENT_ROLE == "orchestrator"
   # Presence is NOT wiring (2026-10-13, kustos: "No loop-governance MCP tools in catalog"
   # while this check said PASS — it only looked for the NAME). The wiring audit verifies the
   # registered command and argument paths exist, and warns when a command still points into
@@ -4697,19 +4695,7 @@ def check_governance(res):
         "COULD NOT VERIFY the MCP wiring — restore ops/scripts/manage/mcp_wiring.py "
         "(fleet-update.sh deploys it to scripts/mcp_wiring.py)")
   for name, server_script in EXPECTED_MCP_SERVERS.items():
-    # Orchestrator-only MCP servers (register_orch in fleet-update.sh) are
-    # expected only on orchestrator hosts. On other hosts, absence is correct
-    # and presence is drift worth a warning, not a failure.
-    if name in ORCH_ONLY_MCP_SERVERS and not is_orch:
-      if name in config_text:
-        res.add(f"MCP server ({name})", "WARN",
-            f"configured on non-orchestrator host — {name} is orchestrator-only",
-            f"Remove the {name} mcp_servers entry from ~/.hermes/config.yaml")
-      else:
-        res.add(f"MCP server ({name})", "PASS",
-            "not configured (correct for non-orchestrator)")
-      continue
-
+    # Every expected server is expected on every host (cycle 12357).
     if name not in config_text:
       # The fix names the DEPLOYED copy — the path a registration must run (the
       # repo working tree is user-writable and serves whatever that checkout
@@ -4725,12 +4711,9 @@ def check_governance(res):
 
     # …but is it WIRED? The paths must still exist or the tools never appear.
     if _mw is not None:
-      for _n, _status, _detail, _fix in _mw.audit(config_text, {name: server_script},
-                                                  is_orch=is_orch):
+      for _n, _status, _detail, _fix in _mw.audit(config_text, {name: server_script}):
         if _status == "FAIL":
-          res.add(f"MCP wiring ({name})",
-                  "FAIL" if (is_orch or name not in ORCH_ONLY_MCP_SERVERS) else "WARN",
-                  _detail, _fix)
+          res.add(f"MCP wiring ({name})", "FAIL", _detail, _fix)
         elif _status == "WARN":
           res.add(f"MCP wiring ({name})", "WARN", _detail, _fix)
 
