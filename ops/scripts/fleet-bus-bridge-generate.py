@@ -594,6 +594,347 @@ def repair_units() -> int:
     return 0
 
 
+# ── manifest mode (Hermes decoupling, cycle 12124) ──────────────────────────
+#
+# The fleet's cron SOURCE OF TRUTH is ops/install/cron-manifest.yaml, not the
+# Hermes scheduler. `--from-manifest` builds the bridge units for every
+# in-scope, bridge-eligible no_agent cron straight from the manifest, so a
+# host WITHOUT Hermes still gets its fleet crons, and a migrated host (whose
+# Hermes rows are gone) still receives manifest schedule/script changes and
+# new crons. Hermes stays an integration: a name with ANY Hermes row (enabled
+# or paused) is left to the Hermes adapter — one owner, never two.
+#
+# Pausing a bridge job — ONE explicit, cross-platform mechanism: list the cron
+# name in ~/.steadfaste-fleet/cron-bridge-paused (one per line, `#` comments).
+# Every run keeps a listed job paused: launchd gets `Disabled=true` and is
+# booted out; systemd's timer is `disable --now`d. A launchd plist an operator
+# already marked `Disabled=true` also stays paused. A bare `launchctl bootout`
+# or `systemctl --user disable` is NOT a pause — "not enabled" cannot be told
+# apart from "never activated", so activation converges it back on.
+#
+# Exit codes: 0 ok; 1 some unit failed to activate; 3 COULD NOT VERIFY
+# (manifest or jobs.json unreadable, no reachable service manager).
+
+_SCHED_EVERY = re.compile(r"every \d+[mh]")
+
+
+def runner_path() -> Path:
+    """The runner ships next to this generator in BOTH layouts (repo
+    ops/scripts/ and deployed ~/.steadfaste-fleet/scripts/)."""
+    return Path(__file__).resolve().with_name("fleet-bus-bridge-run.py")
+
+
+def load_cron_manifest_module():
+    """cron_manifest.py lives in manage/ beside this file in both layouts."""
+    import importlib.util
+    path = Path(__file__).resolve().parent / "manage" / "cron_manifest.py"
+    spec = importlib.util.spec_from_file_location("_bridge_cron_manifest", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def manifest_schedule(expr) -> dict:
+    """Manifest schedule string → the Hermes-shaped dict the converters take."""
+    expr = (expr or "").strip() if isinstance(expr, str) else ""
+    if _SCHED_EVERY.fullmatch(expr):
+        return {"kind": "every", "every": expr.split()[1], "display": expr}
+    return {"kind": "cron", "expr": expr}
+
+
+def hermes_job_names(jobs_file: Path) -> set:
+    """Names with a row in the Hermes scheduler. Absent file = no Hermes rows.
+    An unreadable file raises: the one-owner rule cannot be verified."""
+    if not jobs_file.exists():
+        return set()
+    data = json.loads(jobs_file.read_text())
+    jobs = data if isinstance(data, list) else data.get("jobs", [])
+    return {j.get("name") for j in jobs if isinstance(j, dict) and j.get("name")}
+
+
+def plan_from_manifest(crons, *, in_scope, hermes_names, expand,
+                       which=shutil.which) -> tuple[list, list]:
+    """Decide which manifest crons the bridge hosts on this host.
+
+    Returns (entries, skipped). entries: dicts with name/script/deliver/
+    schedule/downgraded/raw_deliver. skipped: (name, reason). Out-of-scope
+    crons are omitted silently — they are not this host's."""
+    entries, skipped = [], []
+    for c in crons:
+        if not isinstance(c, dict) or not c.get("name"):
+            continue
+        name = c["name"]
+        if not in_scope(c):
+            continue
+        if not job_is_simple(c):
+            skipped.append((name, "not bridge-eligible (agent cron, chained or model-pinned)"))
+            continue
+        req = c.get("requires") or []
+        if not isinstance(req, list) or not all(isinstance(r, str) and r for r in req):
+            skipped.append((name, f"malformed 'requires' {req!r} (want a list of CLI names)"))
+            continue
+        missing = [r for r in req if not which(r)]
+        if missing:
+            skipped.append((name, f"requires {', '.join(missing)} (not installed on this host)"))
+            continue
+        if name in hermes_names:
+            skipped.append((name, "left on Hermes (has a jobs.json row — one owner)"))
+            continue
+        raw = c.get("deliver") or "origin"
+        deliver = expand(raw)
+        downgraded = False
+        if deliver.endswith(":"):
+            deliver, downgraded = "local", True
+        entries.append({"name": name, "script": c.get("script"), "deliver": deliver,
+                        "raw_deliver": raw, "downgraded": downgraded,
+                        "schedule": manifest_schedule(c.get("schedule"))})
+    return entries, skipped
+
+
+def systemd_unit_texts(name: str, runner: Path, script: str, deliver: str,
+                       oncal: str) -> tuple[str, str]:
+    """(service, timer) text — the one template both modes emit."""
+    service_text = f"""[Unit]
+Description=Cortex bridge — {name} (no_agent cron, standalone runner)  # kept until P5
+
+[Service]
+Type=oneshot
+{_KILLMODE_LINE}
+ExecStart=/usr/bin/env python3 {runner} --name {name} --script {script} --deliver {deliver or 'origin'}
+"""
+    timer_text = f"""[Unit]
+Description=Cortex bridge timer — {name}
+
+[Timer]
+OnCalendar={oncal}
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+"""
+    return service_text, timer_text
+
+
+def write_if_changed(path: Path, data: bytes, dry_run: bool) -> str:
+    """'created' | 'updated' | 'unchanged'. Atomic (tmp + os.replace)."""
+    try:
+        old = path.read_bytes()
+    except FileNotFoundError:
+        old = None
+    if old == data:
+        return "unchanged"
+    if not dry_run:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
+        tmp.write_bytes(data)
+        os.replace(tmp, path)
+    return "created" if old is None else "updated"
+
+
+def _run(cmd: list) -> tuple[int, str]:
+    """The ONE seam for service-manager calls (tests replace it)."""
+    import subprocess
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 127, f"{type(e).__name__}: {e}"
+    return r.returncode, (r.stdout + r.stderr).strip()
+
+
+def pause_file() -> Path:
+    base = os.environ.get("FLEET_DEPLOY_HOME") or str(Path.home() / ".steadfaste-fleet")
+    return Path(base) / "cron-bridge-paused"
+
+
+def read_paused(path: Path) -> set:
+    """Names listed in the pause file. Absent file = nothing paused."""
+    try:
+        text = path.read_text()
+    except FileNotFoundError:
+        return set()
+    out = set()
+    for line in text.splitlines():
+        name = line.split("#", 1)[0].strip()
+        if name:
+            out.add(name)
+    return out
+
+
+def _plist_paused(path: Path) -> bool:
+    try:
+        return plistlib.loads(path.read_bytes()).get("Disabled") is True
+    except (OSError, plistlib.InvalidFileException, ValueError):
+        return False
+
+
+def _manifest_units_launchd(entries, launchd_dir: Path, dry_run: bool, paused_names=frozenset()):
+    interpreter = _resolve_fleet_python()
+    runner = str(runner_path())
+    results, skipped = [], []
+    for e in entries:
+        sched = e["schedule"]
+        conv = cron_to_launchd(sched.get("expr", "")) if sched["kind"] == "cron" \
+            else instance_to_launchd(sched)
+        if conv is None:
+            skipped.append((e["name"], f"unsupported schedule {sched}"))
+            continue
+        path = launchd_dir / f"{_LAUNCHD_PREFIX}{e['name']}.plist"
+        paused = e["name"] in paused_names or _plist_paused(path)
+        kw = {"interval": conv[1]} if isinstance(conv, tuple) and conv[0] == "interval" \
+            else {"calendar": conv}
+        data = build_launchd_plist(name=e["name"], script=e["script"], deliver=e["deliver"],
+                                   interpreter=interpreter, runner=runner,
+                                   disabled=paused, **kw)
+        status = write_if_changed(path, data, dry_run)
+        results.append({**e, "status": status, "paused": paused, "path": path,
+                        "label": f"{_LAUNCHD_PREFIX}{e['name']}"})
+    return results, skipped
+
+
+def _manifest_units_systemd(entries, units_dir: Path, dry_run: bool, paused_names=frozenset()):
+    runner = runner_path()
+    results, skipped = [], []
+    wants = units_dir / "timers.target.wants"
+    for e in entries:
+        sched = e["schedule"]
+        oncal = cron_to_oncalendar(sched.get("expr", "")) if sched["kind"] == "cron" \
+            else instance_interval(sched)
+        if not oncal:
+            skipped.append((e["name"], f"unsupported schedule {sched}"))
+            continue
+        unit = _PREFIX + e["name"]
+        timer_path = units_dir / f"{unit}.timer"
+        existed = timer_path.exists()
+        paused = e["name"] in paused_names
+        svc, tmr = systemd_unit_texts(e["name"], runner, e["script"], e["deliver"], oncal)
+        s1 = write_if_changed(units_dir / f"{unit}.service", svc.encode(), dry_run)
+        s2 = write_if_changed(timer_path, tmr.encode(), dry_run)
+        status = "created" if not existed else (
+            "updated" if "updated" in (s1, s2) or "created" in (s1, s2) else "unchanged")
+        results.append({**e, "status": status, "paused": paused, "unit": unit,
+                        "enabled": (wants / f"{unit}.timer").exists()})
+    return results, skipped
+
+
+def activate_launchd(results) -> list:
+    """Load created/updated plists; load unchanged ones that are not loaded.
+    Paused (Disabled=true) plists are never touched. Returns failures."""
+    domain = f"gui/{os.getuid()}"
+    failures = []
+    for r in results:
+        target = f"{domain}/{r['label']}"
+        if r["paused"]:
+            if r["status"] != "unchanged":  # just marked Disabled: unload it
+                _run(["launchctl", "bootout", target])
+            continue
+        if r["status"] == "unchanged":
+            rc, _ = _run(["launchctl", "print", target])
+            if rc == 0:
+                continue
+        else:
+            _run(["launchctl", "bootout", target])  # not-loaded is fine
+        rc, out = _run(["launchctl", "bootstrap", domain, str(r["path"])])
+        if rc != 0:
+            failures.append((r["name"], f"launchctl bootstrap rc={rc}: {out[-200:]}"))
+    return failures
+
+
+def activate_systemd(results) -> tuple[list, str | None]:
+    """daemon-reload once if anything changed; enable+start new timers;
+    restart updated ones. Paused (disabled) timers stay paused.
+    Returns (failures, fatal) — fatal = no reachable user manager."""
+    rc, out = _run(["systemctl", "--user", "show-environment"])
+    if rc != 0:
+        return [], f"no reachable systemd user manager (systemctl --user rc={rc}: {out[-200:]})"
+    failures = []
+    if any(r["status"] != "unchanged" for r in results):
+        rc, out = _run(["systemctl", "--user", "daemon-reload"])
+        if rc != 0:
+            return [], f"systemctl --user daemon-reload rc={rc}: {out[-200:]}"
+    for r in results:
+        timer = f"{r['unit']}.timer"
+        if r["paused"]:
+            if r["enabled"]:
+                cmd = ["systemctl", "--user", "disable", "--now", timer]
+                rc, out = _run(cmd)
+                if rc != 0:
+                    failures.append((r["name"], f"disable --now rc={rc}: {out[-200:]}"))
+            continue
+        if r["status"] == "created" or not r["enabled"]:
+            cmd = ["systemctl", "--user", "enable", "--now", timer]
+        elif r["status"] == "updated":
+            cmd = ["systemctl", "--user", "restart", timer]
+        else:
+            rc, _ = _run(["systemctl", "--user", "is-active", "--quiet", timer])
+            if rc == 0:
+                continue
+            cmd = ["systemctl", "--user", "start", timer]
+        rc, out = _run(cmd)
+        if rc != 0:
+            failures.append((r["name"], f"{' '.join(cmd[2:])} rc={rc}: {out[-200:]}"))
+    return failures, None
+
+
+def main_from_manifest(args, *, jobs_file: Path, launchd: bool,
+                       units_dir: Path, launchd_dir: Path) -> int:
+    try:
+        cm = load_cron_manifest_module()
+        crons = cm.load_manifest(Path(args.manifest) if args.manifest else None)
+    except Exception as e:  # ManifestLoadError, ImportError, yaml missing
+        print(f"[bridge] COULD NOT VERIFY: cannot read the cron manifest: {e}", file=sys.stderr)
+        return 3
+    try:
+        hermes_names = hermes_job_names(jobs_file)
+    except (OSError, ValueError, AttributeError) as e:
+        print(f"[bridge] COULD NOT VERIFY: cannot read {jobs_file} to keep one owner "
+              f"per cron: {e}", file=sys.stderr)
+        return 3
+    if args.only:
+        crons = [c for c in crons if isinstance(c, dict) and c.get("name") == args.only]
+    entries, skipped = plan_from_manifest(
+        crons, in_scope=cm.is_in_scope, hermes_names=hermes_names,
+        expand=cm._expand_placeholders)
+    paused_names = read_paused(pause_file())
+    if launchd:
+        results, more = _manifest_units_launchd(entries, launchd_dir, args.dry_run, paused_names)
+    else:
+        results, more = _manifest_units_systemd(entries, units_dir, args.dry_run, paused_names)
+    skipped += more
+
+    for name, why in skipped:
+        print(f"[bridge] SKIP {name}: {why}")
+    for r in results:
+        if r["downgraded"]:
+            print(f"[bridge] DOWNGRADED-DELIVERY {r['name']}: deliver '{r['raw_deliver']}' "
+                  f"has no channel on this host — delivering locally "
+                  f"(set TELEGRAM_HOME_CHANNEL in ~/steadfaste-fleet/.env)")
+        if r["paused"]:
+            print(f"[bridge] PAUSED {r['name']}: kept paused ({r['status']})")
+        elif r["status"] != "unchanged":
+            print(f"[bridge] {r['status'].upper()} {r['name']}")
+    counts = {k: sum(1 for r in results if r["status"] == k)
+              for k in ("created", "updated", "unchanged")}
+    where = launchd_dir if launchd else units_dir
+    print(f"[bridge] manifest: {counts['created']} created, {counts['updated']} updated, "
+          f"{counts['unchanged']} unchanged, {sum(r['paused'] for r in results)} paused, "
+          f"{len(skipped)} skipped in {where}" + (" (dry run)" if args.dry_run else ""))
+
+    if not args.activate or args.dry_run:
+        return 0
+    if launchd:
+        failures, fatal = activate_launchd(results), None
+    else:
+        failures, fatal = activate_systemd(results)
+    if fatal:
+        print(f"[bridge] COULD NOT ACTIVATE: {fatal}", file=sys.stderr)
+        return 3
+    for name, why in failures:
+        print(f"[bridge] ACTIVATE-FAILED {name}: {why}", file=sys.stderr)
+    return 1 if failures else 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true")
@@ -604,7 +945,22 @@ def main() -> int:
     ap.add_argument("--repair", action="store_true",
                     help="add KillMode=process to already-deployed bridge units "
                          "(with --launchd: add AbandonProcessGroup=true to plists)")
+    ap.add_argument("--from-manifest", action="store_true",
+                    help="build units from ops/install/cron-manifest.yaml (in-scope, "
+                         "bridge-eligible no_agent crons) instead of Hermes jobs.json")
+    ap.add_argument("--manifest", default=None,
+                    help="with --from-manifest: manifest path (default: the repo's)")
+    ap.add_argument("--activate", action="store_true",
+                    help="with --from-manifest: load/enable changed units in launchd/systemd")
     args = ap.parse_args()
+
+    if args.activate and not args.from_manifest:
+        ap.error("--activate requires --from-manifest")
+    if args.from_manifest:
+        if args.repair:
+            ap.error("--from-manifest and --repair are separate passes")
+        return main_from_manifest(args, jobs_file=_JOBS, launchd=args.launchd,
+                                  units_dir=_UNITS, launchd_dir=_LAUNCHD_DIR)
 
     if args.repair:
         if args.launchd:
@@ -655,8 +1011,7 @@ def main() -> int:
     data = json.loads(_JOBS.read_text())
     jobs = data if isinstance(data, list) else data.get("jobs", [])
 
-    repo_root = Path(__file__).resolve().parent.parent.parent  # ops/scripts → repo
-    runner_path = repo_root / "ops" / "scripts" / "fleet-bus-bridge-run.py"
+    runner = runner_path()
 
     written = 0
     skipped = 0
@@ -680,24 +1035,8 @@ def main() -> int:
         service_path = _UNITS / f"{unit}.service"
         timer_path = _UNITS / f"{unit}.timer"
 
-        service_text = f"""[Unit]
-Description=Cortex bridge — {name} (no_agent cron, standalone runner)  # kept until P5
-
-[Service]
-Type=oneshot
-{_KILLMODE_LINE}
-ExecStart=/usr/bin/env python3 {runner_path} --name {name} --script {job.get('script')} --deliver {job.get('deliver') or 'origin'}
-"""
-        timer_text = f"""[Unit]
-Description=Cortex bridge timer — {name}
-
-[Timer]
-OnCalendar={oncal}
-Persistent=true
-
-[Install]
-WantedBy=timers.target
-"""
+        service_text, timer_text = systemd_unit_texts(
+            name, runner, job.get('script'), job.get('deliver') or 'origin', oncal)
         if args.dry_run:
             print(f"== {unit} ==")
             print(service_path)
@@ -730,8 +1069,7 @@ def _main_launchd(args, jobs_file: Path, launchd_dir: Path) -> int:
     data = json.loads(jobs_file.read_text())
     jobs = data if isinstance(data, list) else data.get("jobs", [])
 
-    repo_root = Path(__file__).resolve().parent.parent.parent  # ops/scripts → repo
-    runner_path = repo_root / "ops" / "scripts" / "fleet-bus-bridge-run.py"
+    runner = runner_path()
     interpreter = _resolve_fleet_python()
 
     written = 0
@@ -772,12 +1110,12 @@ def _main_launchd(args, jobs_file: Path, launchd_dir: Path) -> int:
         if isinstance(sched, tuple) and sched[0] == "interval":
             data_bytes = build_launchd_plist(
                 name=name, script=job.get("script"), deliver=job.get("deliver") or "",
-                interpreter=interpreter, runner=str(runner_path),
+                interpreter=interpreter, runner=str(runner),
                 interval=sched[1], disabled=False)
         else:
             data_bytes = build_launchd_plist(
                 name=name, script=job.get("script"), deliver=job.get("deliver") or "",
-                interpreter=interpreter, runner=str(runner_path),
+                interpreter=interpreter, runner=str(runner),
                 calendar=sched, disabled=False)
 
         if args.dry_run:

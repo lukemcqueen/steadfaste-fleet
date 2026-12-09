@@ -1946,6 +1946,30 @@ def check_crons(res):
   _check_manifest_drift(res)
 
 
+def _load_cron_manifest_mod():
+  """Import cron_manifest.py: the deployed copy first (the runtime artifact),
+  then the repo. Raises when neither imports."""
+  import importlib.util
+  # Prefer the deployed copy so the doctor checks the runtime artifact,
+  # not just the repo source; fall back to the repo.
+  _manifest_candidates = [
+      Path(__file__).resolve().parent / "cron_manifest.py",           # scripts/fleet_doctor/
+      Path(__file__).resolve().parent.parent / "manage" / "cron_manifest.py",  # scripts/manage/
+      FLEET_REPO / "ops" / "scripts" / "manage" / "cron_manifest.py",
+  ]
+  _spec = None
+  for _cand in _manifest_candidates:
+      if _cand.exists():
+          _spec = importlib.util.spec_from_file_location("cron_manifest", _cand)
+          if _spec is not None and _spec.loader is not None:
+              break
+  if _spec is None or _spec.loader is None:
+    raise ImportError("cron_manifest.py not found in deployed or repo location")
+  _mod = importlib.util.module_from_spec(_spec)
+  _spec.loader.exec_module(_mod)
+  return _mod
+
+
 def _check_manifest_drift(res):
   """2b. Manifest drift: every in-scope cron must match cron-manifest.yaml across ALL fields.
 
@@ -1958,24 +1982,7 @@ def _check_manifest_drift(res):
     bash ~/.steadfaste-fleet/scripts/lib/python-with-module.sh yaml ~/steadfaste-fleet/ops/scripts/manage/cron_manifest.py --repair
   """
   try:
-    import importlib.util
-    # Prefer the deployed copy so the doctor checks the runtime artifact,
-    # not just the repo source; fall back to the repo.
-    _manifest_candidates = [
-        Path(__file__).resolve().parent / "cron_manifest.py",           # scripts/fleet_doctor/
-        Path(__file__).resolve().parent.parent / "manage" / "cron_manifest.py",  # scripts/manage/
-        FLEET_REPO / "ops" / "scripts" / "manage" / "cron_manifest.py",
-    ]
-    _spec = None
-    for _cand in _manifest_candidates:
-        if _cand.exists():
-            _spec = importlib.util.spec_from_file_location("cron_manifest", _cand)
-            if _spec is not None and _spec.loader is not None:
-                break
-    if _spec is None or _spec.loader is None:
-      raise ImportError("cron_manifest.py not found in deployed or repo location")
-    _mod = importlib.util.module_from_spec(_spec)
-    _spec.loader.exec_module(_mod)
+    _mod = _load_cron_manifest_mod()
   except Exception as _e:
     res.add("Cron manifest drift", "WARN",
         f"could not load manifest module: {_e}",
@@ -2046,6 +2053,70 @@ def _bridge_unit_names() -> set:
     return out
 
 
+def _check_manifest_bridge_coverage(res, hermes_jobs) -> None:
+    """Is every in-scope, bridge-eligible MANIFEST cron scheduled somewhere?
+
+    The fleet bridge is generated from ops/install/cron-manifest.yaml on every
+    host (fleet-update, cycle 12124), with or without Hermes. A job that is
+    eligible here but has no bridge unit AND no Hermes row runs nowhere: WARN.
+    A job whose only home is a PAUSED Hermes row also runs nowhere; that may
+    be an intentional pause, so it is reported as INFO with the names.
+    Enabled Hermes rows are the migration check's business, not this one."""
+    try:
+        mod = _load_cron_manifest_mod()
+        crons = mod.load_manifest()
+    except Exception as e:
+        res.add("Fleet cron coverage", "WARN",
+            f"COULD NOT VERIFY: cannot read the cron manifest: {e}",
+            "Run the doctor with the fleet venv python (it has PyYAML)")
+        return
+    rows = {}
+    for j in hermes_jobs or []:
+        if isinstance(j, dict) and j.get("name"):
+            rows[j["name"]] = bool(j.get("enabled", True))
+    have_unit = _bridge_unit_names()
+    unscheduled, paused_nowhere = [], []
+    for c in crons:
+        if not isinstance(c, dict) or not c.get("name"):
+            continue
+        name = c["name"]
+        if not (c.get("no_agent") and c.get("script")):
+            continue
+        if c.get("context_from") or c.get("continuity") or c.get("model"):
+            continue
+        try:
+            if not mod.is_in_scope(c):
+                continue
+        except Exception:
+            continue
+        req = c.get("requires") or []
+        if isinstance(req, list) and any(not shutil.which(str(r)) for r in req):
+            continue
+        if name in have_unit:
+            continue
+        if name in rows:
+            if not rows[name]:
+                paused_nowhere.append(name)
+            continue
+        unscheduled.append(name)
+    if unscheduled:
+        res.add(f"Fleet cron coverage ({len(unscheduled)})", "WARN",
+            f"{len(unscheduled)} in-scope manifest cron(s) scheduled nowhere (no bridge "
+            f"unit, no Hermes row): {', '.join(sorted(unscheduled)[:5])}"
+            + (" …" if len(unscheduled) > 5 else ""),
+            "Run fleet-update.sh, or: fleet-bus-bridge-generate.py --from-manifest --activate"
+            + (" --launchd" if platform.system() == "Darwin" else ""))
+    else:
+        res.add("Fleet cron coverage", "PASS",
+            "every in-scope eligible manifest cron has a bridge unit or a Hermes row")
+    if paused_nowhere:
+        res.add(f"Fleet cron paused on Hermes ({len(paused_nowhere)})", "INFO",
+            "paused Hermes row and no bridge unit — runs nowhere: "
+            + ", ".join(sorted(paused_nowhere)),
+            "Intentional pause: nothing to do. Otherwise remove the Hermes row "
+            "(hermes cron remove) and re-run fleet-update.sh to bridge it")
+
+
 def check_cron_bridge_migration(res) -> None:
     """Have this host's eligible no_agent crons been migrated to the fleet bridge?
 
@@ -2070,13 +2141,16 @@ def check_cron_bridge_migration(res) -> None:
             f"not applicable on {platform.system()} — the fleet cron bridge "
             f"is systemd-based (Linux) or launchd-based (macOS)")
         return
-    if not JOBS_FILE.exists():
+    jobs = []
+    if JOBS_FILE.exists():
+        try:
+            data = json.loads(JOBS_FILE.read_text())
+        except (json.JSONDecodeError, OSError):
+            return
+        jobs = data.get("jobs", []) if isinstance(data, dict) else data
+    _check_manifest_bridge_coverage(res, jobs)
+    if not jobs:
         return
-    try:
-        data = json.loads(JOBS_FILE.read_text())
-    except (json.JSONDecodeError, OSError):
-        return
-    jobs = data.get("jobs", []) if isinstance(data, dict) else data
 
     have_unit = _bridge_unit_names()
     pending = []

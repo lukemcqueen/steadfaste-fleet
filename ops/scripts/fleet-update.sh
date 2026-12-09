@@ -4001,6 +4001,55 @@ print("in-sync" if (d.get("drifted") == [] and d.get("missing") == []
     rm -f "$_CM_JSON" "$_CM_ERR"
   fi
 
+  # ── Fleet cron bridge (manifest-driven, every host) ─────────
+  # The fleet's no_agent crons are FLEET functionality: launchd plists
+  # (com.fleet-bridge-*) on macOS, user systemd timers (fleet-bridge-*) on
+  # Linux, all run by fleet-bus-bridge-run.py. Their source of truth is
+  # ops/install/cron-manifest.yaml, so they are generated from it here on
+  # EVERY host, with or without Hermes (cycle 12124). The generator honors
+  # scope, `requires:`, operator pauses, and the one-owner rule (a name with
+  # a Hermes row stays with the Hermes adapter below). Runs BEFORE the Hermes
+  # installers, which already skip bridge-owned names — so a new no_agent
+  # cron lands on the bridge, not on Hermes. Idempotent: an in-sync host
+  # rewrites nothing and loads nothing. Non-fatal for the deploy, never
+  # reported as success when it failed.
+  case "$(uname -s)" in
+    Darwin|Linux)
+      local _bg_script _bg_resolver _bg_py _bg_out _bg_rc _bg_mode
+      _bg_script="${REPO_DIR:-$HOME/steadfaste-fleet}/ops/scripts/fleet-bus-bridge-generate.py"
+      [[ -f "$_bg_script" ]] || _bg_script="${FLEET_DEPLOY_HOME}/scripts/fleet-bus-bridge-generate.py"
+      _bg_resolver="${FLEET_DEPLOY_HOME:-$HOME/.steadfaste-fleet}/scripts/lib/python-with-module.sh"
+      [[ -f "$_bg_resolver" ]] || _bg_resolver="${REPO_DIR:-$HOME/steadfaste-fleet}/ops/scripts/lib/python-with-module.sh"
+      _bg_py=""
+      if [[ -f "$_bg_resolver" ]]; then
+        _bg_py="$(bash "$_bg_resolver" --print yaml 2>/dev/null)" || _bg_py=""
+      fi
+      _bg_mode=""
+      [[ "$(uname -s)" == "Darwin" ]] && _bg_mode="--launchd"
+      if [[ ! -f "$_bg_script" ]]; then
+        warn "Fleet cron bridge: generator not found — fleet crons NOT installed"
+      elif [[ -z "$_bg_py" ]]; then
+        warn "Fleet cron bridge: COULD NOT VERIFY an interpreter that imports yaml — fleet crons NOT installed (install PyYAML into the fleet venv, or set FLEET_PYTHON in ~/.steadfaste-fleet/agent.env)"
+      else
+        _bg_rc=0
+        _bg_out="$(FLEET_REPO="${REPO_DIR:-$HOME/steadfaste-fleet}" "$_bg_py" "$_bg_script" --from-manifest --activate $_bg_mode 2>&1)" || _bg_rc=$?
+        # A downgraded delivery exits 0 but must not be invisible.
+        if [[ "$_bg_out" == *DOWNGRADED-DELIVERY* ]]; then
+          printf '%s\n' "$_bg_out" | grep 'DOWNGRADED-DELIVERY' | while IFS= read -r _l; do warn "Fleet cron bridge: ${_l#\[bridge\] }"; done
+        fi
+        if (( _bg_rc != 0 )); then
+          warn "Fleet cron bridge FAILED (rc=${_bg_rc}) — fleet crons may not be scheduled:"
+          printf '%s\n' "$_bg_out" | tail -8 | sed 's/^/      /' >&2
+          warn "  re-run by hand: $_bg_py $_bg_script --from-manifest --activate $_bg_mode"
+        else
+          info "Fleet cron bridge: $(printf '%s\n' "$_bg_out" | grep '^\[bridge\] manifest:' | sed 's/^\[bridge\] manifest: //')"
+        fi
+      fi
+      ;;
+    *) info "Fleet cron bridge: no supported service manager on $(uname -s) — skipped" ;;
+  esac
+
+  # ── Hermes cron adapter (agent crons + rows Hermes still owns) ──
   # Install/update universal crons (idempotent — skips existing)
   if [[ -z "$_CRON_NEEDS" ]] && command -v hermes &>/dev/null; then
     FLEET_DEPLOY_HOME="${FLEET_DEPLOY_HOME}" bash "${FLEET_DEPLOY_HOME}/scripts/install-crons.sh" 2>/dev/null && \
@@ -4073,7 +4122,7 @@ print("in-sync" if (d.get("drifted") == [] and d.get("missing") == []
       fi
     fi
   else
-    info "Hermes not found — skip cron install (run install-crons.sh after Hermes setup)"
+    info "Hermes not found — Hermes cron adapter skipped (fleet bridge crons were installed above; agent crons need Hermes)"
   fi
 
   # ── Cron manifest auto-repair ──────────────────────────────

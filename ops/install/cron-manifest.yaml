@@ -40,6 +40,9 @@ crons:
   provider: ''
 - name: agent-hermes-update
   scope: universal
+  # Hermes integration job: only scheduled where the hermes CLI exists.
+  requires:
+  - hermes
   schedule: 23 22 * * *
   script: agent-hermes-update.sh
   prompt: ''
