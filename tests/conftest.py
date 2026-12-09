@@ -130,3 +130,17 @@ _HARNESS_ENV = (
 def _harness_neutral_env(monkeypatch):
     for name in _HARNESS_ENV:
         monkeypatch.delenv(name, raising=False)
+
+
+# ── No test ever runs a REAL reviewer (2026-12-09) ───────────────────────────
+# The reviewer backend is resolved process env first, then the host's fleet
+# .env files (fleet_lib.envfile). A host whose ~/.steadfaste-fleet/.env says
+# ADVERSARIAL_REVIEW_BACKEND=claude made tests that stub only the HTTP path
+# (test_plan_reviewer_budget, test_adversarial_review_retry, ...) launch a real,
+# paid `claude` Opus review with a 900 s timeout: runs stalled for 20+ minutes.
+# Pinning the code default in the process env outranks every file, so each test
+# sees the same backend on every host. A test of the claude backend sets it
+# itself with monkeypatch.setenv (or passes env=), which still wins.
+@pytest.fixture(autouse=True)
+def _no_real_reviewer(monkeypatch):
+    monkeypatch.setenv("ADVERSARIAL_REVIEW_BACKEND", "llm")
