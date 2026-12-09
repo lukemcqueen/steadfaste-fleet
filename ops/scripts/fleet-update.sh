@@ -525,6 +525,7 @@ register "ops/scripts/install/install-pi-mcp.sh"           "${FLEET_DEPLOY_HOME}
 # step near the end of main). Registering alone wires nothing.
 register "ops/scripts/install/install-hermes-mcp.sh"       "${FLEET_DEPLOY_HOME}/scripts/install-hermes-mcp.sh"
 register "ops/scripts/install/install-claude-mcp.sh"       "${FLEET_DEPLOY_HOME}/scripts/install-claude-mcp.sh"
+register "ops/scripts/install/install-claude-usage-defaults.sh" "${FLEET_DEPLOY_HOME}/scripts/install-claude-usage-defaults.sh"
 register "ops/scripts/install/install-codex-mcp.sh"        "${FLEET_DEPLOY_HOME}/scripts/install-codex-mcp.sh"
 register "ops/scripts/install/install-opencode-mcp.sh"     "${FLEET_DEPLOY_HOME}/scripts/install-opencode-mcp.sh"
 # opencode-fleet — the fleet entrypoint (injects OPENROUTER_API_KEY from .env,
@@ -4271,7 +4272,8 @@ print("in-sync" if (d.get("drifted") == [] and d.get("missing") == []
   # still declared gaps exit 0 with an explicit "NOT wired" line, so this loop
   # is safe to run in full — the gap is VISIBLE, never silent.
   for _harness_installer in install-hermes-mcp.sh install-pi-mcp.sh \
-                            install-claude-mcp.sh install-codex-mcp.sh \
+                            install-claude-mcp.sh install-claude-governance.sh \
+                            install-codex-mcp.sh \
                             install-opencode-mcp.sh install-fleet-mcp.sh; do
     if [[ -f "${FLEET_DEPLOY_HOME}/scripts/${_harness_installer}" ]]; then
       # Capture the installer's OWN exit code, then pipe the text. The obvious

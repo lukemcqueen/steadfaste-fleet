@@ -58,7 +58,7 @@ def test_pass_notes_explicit_model(monkeypatch, tmp_path):
 def test_warn_no_model_no_window(monkeypatch, tmp_path):
     r = _run(monkeypatch, tmp_path, {"permissions": {"deny": DENY}})
     assert r["Claude usage defaults"]["status"] == "WARN"
-    assert "install-claude-governance.sh" in r["Claude usage defaults"]["fix"]
+    assert "install-claude-usage-defaults.sh" in r["Claude usage defaults"]["fix"]
 
 
 def test_warn_window_too_large(monkeypatch, tmp_path):
