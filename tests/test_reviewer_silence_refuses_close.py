@@ -150,9 +150,14 @@ def test_the_gate_refuses_a_null_reply_at_runtime():
             "session_id": "test-session-id", "started_at": "2026-10-14T00:00:00Z"}
     cycle = {"id": 999999, "outcome_note": "gate runtime probe"}
     real_call, real_mark = m._call_reviewer, m._mark_close_refused
+    real_excluded = m._excluded_session_commits
     marked = {}
     try:
         m._call_reviewer = lambda *a, **k: None
+        # Peer-session narrowing is not what this test checks, and against the real repo
+        # it costs one `git log` per commit since started_at: it grew past the suite's
+        # 120 s per-test bound as history accumulated. No commit is a peer's here.
+        m._excluded_session_commits = lambda *a, **k: []
         m._mark_close_refused = lambda *a, **k: marked.update({"called": True})
         res = m._adversarial_review_gate(lock, cycle)
         # A whole-range reviewer outage REFUSES via the lock marker and falls back to
@@ -165,6 +170,7 @@ def test_the_gate_refuses_a_null_reply_at_runtime():
             assert "UNAVAILABLE" in text.upper() or "NO usable text" in text, text
     finally:
         m._call_reviewer, m._mark_close_refused = real_call, real_mark
+        m._excluded_session_commits = real_excluded
     print("  the gate refuses a null reviewer reply at runtime, and marks the lock OK")
 
 

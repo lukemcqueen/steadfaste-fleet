@@ -3,6 +3,7 @@
 # them so `python -m pytest tests/` collects the whole suite.
 pytest
 pytest-mock
+pytest-timeout
 mcp
 pyyaml
 psutil
