@@ -309,7 +309,7 @@ def build() -> tuple[str, bool]:
         "lines the reconciler proposed were false positives of the same",
         "deployed-side-reflow shape and were NOT dropped.",
         "",
-        "## Resolution trace (2026-12-08 deploy cycle)",
+        "## Resolution trace (live delta vs the da5c2259 census)",
         "",
         "The table above is derived from the LIVE trees; the deltas below are",
         f"computed against the da5c2259 census (stranded {BASE_STRANDED}, absent",
@@ -346,9 +346,9 @@ def build() -> tuple[str, bool]:
         f"skipped-class departures ({BASE_SKIPPED} → {skipped}) are likewise not yet",
         "explained: they left the measured class without a recorded deploy or",
         "repo change — the same open question as the absent class. This entry is",
-        "of those findings (adversarial review ADV-15533-7 / ADV-15552-1/2); a",
-        "future run that identifies the removing process should extend this",
-        "trace rather than delete it.",
+        "the record of those findings (adversarial review ADV-15533-7 /",
+        "ADV-15552-1/2); a future run that identifies the removing process should",
+        "extend this trace rather than delete it.",
     ]
     return "\n".join(lines) + "\n", ok
 
