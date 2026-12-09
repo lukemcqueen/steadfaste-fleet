@@ -56,8 +56,10 @@ bad()  { echo "FAIL: $1"; FAIL=$((FAIL+1)); }
 
 # ── Extract the Linux unlock block from the real script ────────────────
 # The block lives inside check_each_mapped_file(); we cut from the Linux
-# comment through the closing `  fi` of the Darwin/Linux branch. We then
-# wrap it in a function and source it with stubs in scope.
+# comment through the 4-space `  fi` that closes the `if command -v` /
+# `elif [[ -f ]]` chain (the `fi` that closes the enclosing Darwin/Linux
+# branch is 6-space indented and comes after). We then wrap it in a function
+# and source it with stubs in scope.
 # Load-bearing tokens must be present, else the extraction is stale.
 block="$(awk '
   /# Linux: non-root chattr -i fails with/ {on=1}
@@ -84,6 +86,9 @@ fi
 
 # ── Harness: stub sudo on PATH, source the real block ──────────────────
 TMP="$(mktemp -d)"
+export TMP   # the stub sudo heredoc references $TMP at RUNTIME; export it so
+             # the stub resolves the same mktemp dir even if the ambient shell
+             # does not export TMP (fragile without this)
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/bin" "$TMP/deploy/scripts"
 
