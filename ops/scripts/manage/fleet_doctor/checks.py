@@ -1115,7 +1115,9 @@ def check_claude_usage_defaults(res: "Results") -> None:
   if not (settings.exists() or shutil.which("claude")):
     return
   name = "Claude usage defaults"
-  fix = "Run: bash ~/steadfaste-fleet/ops/scripts/install/install-claude-governance.sh"
+  fix = ("Run: fleet update (every update runs install-claude-governance.sh when Claude Code is "
+         "installed, which applies install-claude-usage-defaults.sh), or now: "
+         "bash ~/.steadfaste-fleet/scripts/install-claude-usage-defaults.sh")
   try:
     data = json.loads(settings.read_text()) if settings.exists() else {}
   except (OSError, ValueError) as exc:

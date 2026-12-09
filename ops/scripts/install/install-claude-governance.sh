@@ -64,6 +64,15 @@ case "${1:-}" in
   --check|--list) MODE="check" ;;
   --remove) MODE="remove" ;;
 esac
+# Presence gate (operator 2026-12-09): Claude governance runs IF Claude Code is installed —
+# the `claude` CLI resolves, or ~/.claude.json exists (the same rule install-claude-mcp.sh
+# uses). fleet-update runs this script on every update; a host without Claude is a no-op.
+# --check/--remove are never gated. CLAUDE_GOV_FORCE=1 skips the gate (tests, first setup).
+if [[ "$MODE" == "add" && "${CLAUDE_GOV_FORCE:-0}" != "1" && ! -f "$CLAUDE_JSON" ]] \
+   && ! command -v claude >/dev/null 2>&1 && [[ ! -x "${HOME}/.local/bin/claude" ]]; then
+  echo "claude governance: Claude Code is not installed on this host — nothing to do"
+  exit 0
+fi
 
 if [[ "$MODE" == "check" ]]; then
   echo "~/.claude.json:"
@@ -298,72 +307,17 @@ if [[ "$MODE" == "add" && -f "$NO_VERIFY_HOOK" ]]; then
 elif [[ "$MODE" == "add" ]]; then
   echo "Warning: $NO_VERIFY_HOOK not deployed — run fleet-update.sh, then this script."
 fi
-# Usage defaults (operator decision 2026-12-09, task_event #472): fleet Claude agents
-# default to model "opusplan" (Opus plans, Sonnet executes), compact sooner
-# (CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000), and never Read bulky generated files.
-# Merge only: an explicit user model wins, a smaller compact window wins, existing
-# deny rules and every other key are kept. CLAUDE_CODE_MAX_CONTEXT_TOKENS is a
-# model-window override for custom endpoints and is never touched. Removal is a manual
-# settings edit: --remove leaves it alone (like the skill hook).
+# Usage defaults (operator 2026-12-09, task_event #472) live in their own installer so
+# fleet-update runs them on EVERY update (it is in the harness installer loop); this
+# script delegates to it. --remove leaves the defaults alone.
 if [[ "$MODE" == "add" ]]; then
-  [[ -f "$CLAUDE_SETTINGS" ]] && cp -p "$CLAUDE_SETTINGS" "${CLAUDE_SETTINGS}.bak.usage-defaults"
-  "$PY_CMD" - "$CLAUDE_SETTINGS" <<'PYEOF'
-import json, os, sys
-path = sys.argv[1]
-DENY = ["Read(node_modules/**)", "Read(.venv/**)", "Read(__pycache__/**)", "Read(dist/**)",
-        "Read(*.min.js)", "Read(package-lock.json)", "Read(yarn.lock)", "Read(pnpm-lock.yaml)",
-        "Read(poetry.lock)", "Read(uv.lock)", "Read(Cargo.lock)"]
-data = {}
-if os.path.exists(path):
-    try:
-        with open(path) as f:
-            data = json.load(f)
-    except (json.JSONDecodeError, OSError) as exc:
-        print(f"usage defaults: SKIPPED, cannot parse {path}: {exc}", file=sys.stderr)
-        sys.exit(0)
-if not isinstance(data, dict):
-    print(f"usage defaults: SKIPPED, {path} is not a JSON object", file=sys.stderr)
-    sys.exit(0)
-changed = []
-notes = []
-if "model" not in data:
-    data["model"] = "opusplan"
-    changed.append("model=opusplan")
-env = data.get("env")
-if not isinstance(env, dict):
-    env = data["env"] = {}
-cur = env.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW")
-if cur is None:
-    env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = "200000"
-    changed.append("compact window=200000")
-else:
-    try:
-        if int(str(cur).strip()) > 200000:
-            env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = "200000"
-            changed.append(f"compact window {cur}->200000")
-    except ValueError:
-        notes.append(f"CLAUDE_CODE_AUTO_COMPACT_WINDOW={cur!r} is not an integer, left alone")
-perms = data.get("permissions")
-if not isinstance(perms, dict):
-    perms = data["permissions"] = {}
-deny = perms.get("deny")
-if not isinstance(deny, list):
-    deny = perms["deny"] = []
-added = [r for r in DENY if r not in deny]
-deny.extend(added)
-if added:
-    changed.append(f"{len(added)} Read deny rule(s)")
-if changed:
-    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    with open(path, "w") as f:
-        json.dump(data, f, indent=2)
-        f.write("\n")
-    print("Usage defaults applied: " + ", ".join(changed))
-else:
-    print("usage defaults already present")
-for n in notes:
-    print("usage defaults: " + n)
-PYEOF
+  _UD="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/install-claude-usage-defaults.sh"
+  [[ -f "$_UD" ]] || _UD="${HOME}/.steadfaste-fleet/scripts/install-claude-usage-defaults.sh"
+  if [[ -f "$_UD" ]]; then
+    PY_CMD="$PY_CMD" bash "$_UD" --force || echo "Warning: install-claude-usage-defaults.sh failed"
+  else
+    echo "Warning: install-claude-usage-defaults.sh not found — run fleet-update.sh"
+  fi
 fi
 echo "Done. Restart the Claude Code session to load the new servers."
 echo "Verify: bash $(cd "$(dirname "$0")" && pwd)/install-claude-governance.sh --check"
