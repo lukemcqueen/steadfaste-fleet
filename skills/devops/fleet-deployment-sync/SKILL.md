@@ -861,7 +861,8 @@ next step of the same job.
 before hand-running the reconcile.** When the deploy's own reconcile step lands (measured:
 a drift-resolution deploy left a fresh `auto: reconcile skill-drift strands (skills=1)
 [pipeline]` commit under the session's FLEET-Session tag, with the repo tree CLEAN and
-the doctor's `Skill drift` row back to ✅), re-running `reconcile-stranded-skills.py` is a
+the doctor's `Skill drift` row back to ✅ — record: commit 053c0ae1, 2026-12-08
+10:00:03+0900, `FLEET-Session: 20261204_183857_4e5f4fdb`), re-running `reconcile-stranded-skills.py` is a
 no-op on an already-converged tree — and committing again would duplicate the landing.
 The correct action is: read the auto-commit's diff (`git show --stat`), verify the
 backport carried the expected content AND the expected file (the parity capture rides the

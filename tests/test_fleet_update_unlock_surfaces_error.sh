@@ -8,10 +8,22 @@
 # --fleet-update 2>/dev/null || true` swallowed the sudo failure (a sandbox
 # with "no new privileges" cannot run sudo), so the script continued to the
 # copy, which failed obscurely and aborted the whole deploy.
+# Incident record: fix commits c9aa2d73 + c309ac56 (2026-12-08); the
+# pre-fix RED baseline for this test was bfca9dda (8 pass / 19 fail).
 #
-# Fix (41c3c3e1): capture stderr only (`2>&1 >/dev/null`) and warn with the
+# Fix (c9aa2d73/c309ac56): capture stderr only (`2>&1 >/dev/null`) and warn with the
 # real error + remediation instead of discarding it. Behavior on success
 # unchanged (silent; the helper's stdout confirmation is discarded).
+#
+# CONTRACT WITH THE SIBLING (ops/scripts/fleet-update.sh): this test extracts
+# the REAL Linux unlock block and the copy_file (Site A) block from the
+# committed script and drives them with stubbed sudo/helper. The load-bearing
+# tokens below (`local _unlock_err`, `2>&1 >/dev/null`, `warn`,
+# `hermes-plugin-lock`, `$EUID -eq 0`, `bash "$_lock_helper" unlock`, and the
+# Site A set) pin the script's behavior: if the sibling's unlock logic drifts
+# (reverts to swallowing, renames the helper, drops the EUID branch), the
+# token loop fails and this test goes RED. A change to the sibling that
+# legitimately reworks these lines must update this test in the SAME commit.
 #
 # This test drives the REAL function body extracted from the committed script
 # with a stubbed `sudo` on PATH, proving:
