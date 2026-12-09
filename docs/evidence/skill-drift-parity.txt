@@ -117,14 +117,20 @@ deployed-side-reflow shape and were NOT dropped.
 
 ## Resolution trace (2026-12-08 deploy cycle)
 
-The previous revision of this file (commit 503c2f8c) showed `Absent 0`;
-the revision before that (da5c2259) showed `Absent 136` (5 dropped-from-
-repo + 131 never-committed) and `Skipped 923`; the totals moved
-2144 → 1658 (486 files left measurement). That drop is fully explained
-by the count deltas alone (absent −136, skipped −356, in-sync +4,
-stranded +2 → −486); the 136 absent paths are gone from BOTH deployed
-trees: 0/136 exist under ~/.hermes/skills and 0/136 under
-~/.steadfaste-fleet/skills (census: `find ~/.hermes/skills` and
+The table above is derived from the LIVE trees; the deltas below are
+computed against the da5c2259 census (stranded 0, absent
+136, in-sync 1085, skipped 923), which is
+also what origin/main carried at e195fe47 (the in-range revision that
+first recorded the post-deploy counts is 59b593c3; its pre-rebase twin
+was 503c2f8c). Current live counts:
+stranded 2, absent 0, in-sync 1088,
+skipped 568. Deltas: absent -136,
+skipped -355, in-sync +3,
+stranded +2 — total
+-486
+files left measurement (2144 → 1658). The 136 absent paths are gone
+from BOTH deployed trees: 0/136 exist under ~/.hermes/skills and 0/136
+under ~/.steadfaste-fleet/skills (census: `find ~/.hermes/skills` and
 `find ~/.steadfaste-fleet/skills` for each of the 136 paths, 2026-12-08
 cycle 15552; deploy logs ~/.hermes/cache/scratch/fleet-update-1796728270.log
 and fleet-update-1796728647.log record `0 stale removed, 0 preserved`).
@@ -141,7 +147,10 @@ logs for the 2026-12-08 runs record `0 stale removed, 0 preserved`
 (deployed-only files are never auto-deleted), the reconcile script
 never unlinks anything, and there is no detector-scope change in the
 da5c2259..HEAD range — the files were present at the da5c2259 census
-and gone by the 2026-12-08 regen, with no recorded deletion. This
-entry is the record of that finding (adversarial review ADV-15533-7);
-a future run that identifies the removing process should extend this
+and gone by the 2026-12-08 regen, with no recorded deletion. The
+skipped-class departures (923 → 568) are likewise not yet explained:
+they left the measured class without a recorded deploy or repo change,
+the same open question as the absent class. This entry is the record
+of those findings (adversarial review ADV-15533-7 / ADV-15552-1/2); a
+future run that identifies the removing process should extend this
 trace rather than delete it.

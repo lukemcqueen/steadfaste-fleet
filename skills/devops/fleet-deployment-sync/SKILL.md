@@ -731,9 +731,11 @@ convert_env_to_symlink() {   # run from the repo root; fail-closed on divergence
   if cmp -s "$deploy_env" "$repo_env"; then
     echo IDENTICAL                                # content matches — safe to relink
     sha256sum "$deploy_env" "$repo_env"           # record for the report
-    cp -a "$deploy_env" "$deploy_env.bak-$(date +%Y%m%d%H%M%S)"  # recovery point
-    rm "$deploy_env"
-    ln -s "$repo_env" "$deploy_env"               # sanctioned shape
+    # Chain every step: the backup is the recovery point, so a failed cp must
+    # STOP before rm/ln — never delete the only copy of divergent data.
+    cp -a "$deploy_env" "$deploy_env.bak-$(date +%Y%m%d%H%M%S)" || { echo "BACKUP FAILED — aborting conversion"; return 1; }
+    rm "$deploy_env" || { echo "RM FAILED — aborting conversion"; return 1; }
+    ln -s "$repo_env" "$deploy_env" || { echo "LINK FAILED — deploy .env missing, restore from backup"; return 1; }
     # then re-run the sanctioned deploy; the consolidate-env guard passes
   else
     echo "DIFFERENT — merge deployed-only keys into the repo canonical first:"

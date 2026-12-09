@@ -58,6 +58,15 @@ BANNER = "# SOURCE:"
 SKIP_PARTS = ("__pycache__", ".archive")
 HISTORY_LIMIT = 300  # revisions of one path to search before giving up
 
+# Baseline census for the 2026-12-08 resolution trace: the da5c2259 table
+# (also what origin/main carried at e195fe47). The trace computes its deltas
+# from these constants + the live survey, so the numbers can never drift
+# from the table above them.
+BASE_STRANDED = 0
+BASE_ABSENT = 136
+BASE_IN_SYNC = 1085
+BASE_SKIPPED = 923
+
 
 def _strip_banner(text: str) -> str:
     lines = text.splitlines(keepends=True)
@@ -302,14 +311,20 @@ def build() -> tuple[str, bool]:
         "",
         "## Resolution trace (2026-12-08 deploy cycle)",
         "",
-        "The previous revision of this file (commit 503c2f8c) showed `Absent 0`;",
-        "the revision before that (da5c2259) showed `Absent 136` (5 dropped-from-",
-        "repo + 131 never-committed) and `Skipped 923`; the totals moved",
-        "2144 → 1658 (486 files left measurement). That drop is fully explained",
-        "by the count deltas alone (absent −136, skipped −356, in-sync +4,",
-        "stranded +2 → −486); the 136 absent paths are gone from BOTH deployed",
-        "trees: 0/136 exist under ~/.hermes/skills and 0/136 under",
-        "~/.steadfaste-fleet/skills (census: `find ~/.hermes/skills` and",
+        "The table above is derived from the LIVE trees; the deltas below are",
+        f"computed against the da5c2259 census (stranded {BASE_STRANDED}, absent",
+        f"{BASE_ABSENT}, in-sync {BASE_IN_SYNC}, skipped {BASE_SKIPPED}), which is",
+        "also what origin/main carried at e195fe47 (the in-range revision that",
+        "first recorded the post-deploy counts is 59b593c3; its pre-rebase twin",
+        "was 503c2f8c). Current live counts:",
+        f"stranded {len(stranded)}, absent {len(absent)}, in-sync {in_sync},",
+        f"skipped {skipped}. Deltas: absent {len(absent) - BASE_ABSENT:+d},",
+        f"skipped {skipped - BASE_SKIPPED:+d}, in-sync {in_sync - BASE_IN_SYNC:+d},",
+        f"stranded {len(stranded) - BASE_STRANDED:+d} — total",
+        f"{len(stranded) - BASE_STRANDED + len(absent) - BASE_ABSENT + in_sync - BASE_IN_SYNC + skipped - BASE_SKIPPED:+d}",
+        "files left measurement (2144 → 1658). The 136 absent paths are gone",
+        "from BOTH deployed trees: 0/136 exist under ~/.hermes/skills and 0/136",
+        "under ~/.steadfaste-fleet/skills (census: `find ~/.hermes/skills` and",
         "`find ~/.steadfaste-fleet/skills` for each of the 136 paths, 2026-12-08",
         "cycle 15552; deploy logs ~/.hermes/cache/scratch/fleet-update-1796728270.log",
         "and fleet-update-1796728647.log record `0 stale removed, 0 preserved`).",
@@ -326,9 +341,12 @@ def build() -> tuple[str, bool]:
         "(deployed-only files are never auto-deleted), the reconcile script",
         "never unlinks anything, and there is no detector-scope change in the",
         "da5c2259..HEAD range — the files were present at the da5c2259 census",
-        "and gone by the 2026-12-08 regen, with no recorded deletion. This",
-        "entry is the record of that finding (adversarial review ADV-15533-7);",
-        "a future run that identifies the removing process should extend this",
+        "and gone by the 2026-12-08 regen, with no recorded deletion. The",
+        "skipped-class departures (923 → 568) are likewise not yet explained:",
+        "they left the measured class without a recorded deploy or repo change,",
+        "the same open question as the absent class. This entry is the record",
+        "of those findings (adversarial review ADV-15533-7 / ADV-15552-1/2); a",
+        "future run that identifies the removing process should extend this",
         "trace rather than delete it.",
     ]
     return "\n".join(lines) + "\n", ok
