@@ -739,8 +739,8 @@ convert_env_to_symlink() {   # run from the repo root; fail-closed on divergence
     # then re-run the sanctioned deploy; the consolidate-env guard passes
   else
     echo "DIFFERENT — merge deployed-only keys into the repo canonical first. Key names only (never print .env values):"
-    diff <(sed -n 's/^\([A-Za-z0-9_]*\)=.*/\1/p' "$deploy_env" | sort -u) \
-         <(sed -n 's/^\([A-Za-z0-9_]*\)=.*/\1/p' "$repo_env" | sort -u) || true
+    diff <(sed -nE 's/^[[:space:]]*(export[[:space:]]+)?([A-Za-z0-9_]+)=.*/\2/p' "$deploy_env" | sort -u) \
+         <(sed -nE 's/^[[:space:]]*(export[[:space:]]+)?([A-Za-z0-9_]+)=.*/\2/p' "$repo_env" | sort -u) || true
     return 1   # never relink over a diverged deployed copy
   fi
 }
@@ -749,7 +749,9 @@ convert_env_to_symlink() {   # run from the repo root; fail-closed on divergence
 The conversion's backup adds to `Env backup sprawl` — settle it with the doctor's own
 instruction: keep ONE recovery point and delete the rest, but PROVE nothing is lost first.
 For each copy list its KEY NAMES only and diff against the live `.env`
-(`sed -n 's/^\([A-Za-z0-9_]*\)=.*/\1/p' <file> | sort -u`), then confirm any key unique to a
+(`sed -nE 's/^[[:space:]]*(export[[:space:]]+)?([A-Za-z0-9_]+)=.*/\2/p' <file> | sort -u`
+— the pattern also catches `export KEY=...` and indented lines, so a
+deployed-only key in those shapes is not silently invisible), then confirm any key unique to a
 copy has no live reader (`grep -rn <KEY>` across the repo — a key that is commented out in
 the live file has no reader). Record the survivors' sha256, keep the newest, delete the rest.
 

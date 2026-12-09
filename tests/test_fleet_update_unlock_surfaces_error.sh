@@ -19,9 +19,11 @@
 # against the pre-fix revision"). NOTE: that 8/8 is an EARLIER, smaller
 # test revision measured against the same pre-fix script; the 8/19 recorded
 # at commit time was an intermediate assertion set, and the CURRENT set
-# (33 case assertions + 9 token-loop checks) measures 11 pass / 25 fail —
-# each is a different measurement of the same pre-fix script, not a
-# contradiction.
+# measures 11 pass / 25 fail (36 emissions = 27 case assertions + 10
+# token-loop checks of which 7 fire FAIL against pre-fix — the other 3
+# tokens are present and emit nothing — + 2 one-off guards: the
+# swallow-pattern grep and the EUID-substitution check). Each number is a
+# different measurement of the same pre-fix script, not a contradiction.
 #
 # Fix (c9aa2d73/c309ac56): capture stderr only (`2>&1 >/dev/null`) and warn with the
 # real error + remediation instead of discarding it. Behavior on success
