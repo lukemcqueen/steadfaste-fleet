@@ -4,6 +4,8 @@
 > set. The reviewed agent cannot edit it (pre-commit hook blocks non-orch
 > edits; `fleet-update.sh` overwrites local drift). The review script reads
 > this file verbatim and appends ONLY the reviewed material below the marker.
+> On a re-review the script may prepend a fixed, script-authored re-review
+> preamble directly above the marker (never worker text).
 > Any change here is a change to the evaluator's constitution.
 
 ---
@@ -233,13 +235,27 @@ A `STALE` label on a line marks a kept literal — the sweep's own contract
 }
 ```
 
-Severity rules: **critical** = fabricated evidence or security vulnerability —
-and a fabrication finding must name the CONTRADICTION in the material that
-disproves the claim; **high** = wrong behavior on valid input or a claim the
-material disproves;
-**medium** = edge case mishandled; **low** = degraded quality; **info** =
-observation. If you find nothing, verdict is CLEAN with an empty findings
-array — but say in `summary` exactly what you probed, so "CLEAN" is never an
+Report **at most 5 findings, most severe first.**
+
+Severity calibration (operator 2026-12-09, task_event #471):
+
+- **critical** = fabricated evidence or a security vulnerability — a fabrication
+  finding must name the CONTRADICTION in the material that disproves the claim;
+- **high** = wrong behaviour on a plausible path, or a claim the material
+  disproves;
+- **medium** = a concrete, user-visible failure on a rare path;
+- **low** = wording, cross-references, internal consistency, test naming, and
+  the FORMAT of evidence that exists;
+- **info** = observation.
+
+Unchanged: a load-bearing behavioural claim ("it works", "fixed") with NO
+executable check or evidence at all is still `unverified-claim` at **high**.
+Only the presentation of evidence that exists is low.
+
+Verdict: **FINDINGS only when at least one finding is critical or high**;
+otherwise the verdict is CLEAN, with any medium/low/info findings still listed
+as advisory. If you find nothing, verdict is CLEAN with an empty findings array
+— but say in `summary` exactly what you probed, so "CLEAN" is never an
 unexamined pass.
 
 === REVIEWED MATERIAL ===
