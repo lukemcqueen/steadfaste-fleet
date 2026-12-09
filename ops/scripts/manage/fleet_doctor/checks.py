@@ -1088,6 +1088,103 @@ def check_claude_no_verify_hook(res: "Results") -> None:
             "not registered in ~/.claude/settings.json — Claude Code can skip git hooks", fix)
 
 
+_USAGE_DENY_RULES = (
+  "Read(node_modules/**)", "Read(.venv/**)", "Read(__pycache__/**)", "Read(dist/**)",
+  "Read(*.min.js)", "Read(package-lock.json)", "Read(yarn.lock)", "Read(pnpm-lock.yaml)",
+  "Read(poetry.lock)", "Read(uv.lock)", "Read(Cargo.lock)")
+_USAGE_COMPACT_WINDOW = 200000
+_USAGE_MAX_CLAUDE_MD_LINES = 200
+
+
+def _mcp_commands(servers) -> dict:
+  """name -> normalised command (command + args) for an mcpServers mapping."""
+  out = {}
+  if not isinstance(servers, dict):
+    return out
+  for name, spec in servers.items():
+    spec = spec if isinstance(spec, dict) else {}
+    out[name] = " ".join([str(spec.get("command", ""))] + [str(a) for a in spec.get("args") or []])
+  return out
+
+
+def check_claude_usage_defaults(res: "Results") -> None:
+  """Fleet Claude Code usage defaults (operator 2026-12-09, task_event #472): model opusplan,
+  compact around 200k, no Reads of bulky generated files, short always-loaded CLAUDE.md, and
+  few/unambiguous MCP servers. Read-only. Silent when Claude Code is not set up on this host."""
+  settings = HOME / ".claude" / "settings.json"
+  if not (settings.exists() or shutil.which("claude")):
+    return
+  name = "Claude usage defaults"
+  fix = "Run: bash ~/steadfaste-fleet/ops/scripts/install/install-claude-governance.sh"
+  try:
+    data = json.loads(settings.read_text()) if settings.exists() else {}
+  except (OSError, ValueError) as exc:
+    res.add(name, "WARN", f"cannot read {settings}: {exc}", fix)
+    return
+  if not isinstance(data, dict):
+    data = {}
+  problems = []
+  env = data.get("env") if isinstance(data.get("env"), dict) else {}
+  model = data.get("model")
+  window = env.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW")
+  if not model and window is None:
+    problems.append("no model and no CLAUDE_CODE_AUTO_COMPACT_WINDOW set")
+  if window is not None:
+    try:
+      if int(str(window).strip()) > _USAGE_COMPACT_WINDOW:
+        problems.append(f"CLAUDE_CODE_AUTO_COMPACT_WINDOW={window} is above {_USAGE_COMPACT_WINDOW}")
+    except ValueError:
+      pass  # a non-integer value is the user's; the installer leaves it alone too
+  perms = data.get("permissions") if isinstance(data.get("permissions"), dict) else {}
+  deny = perms.get("deny") if isinstance(perms.get("deny"), list) else []
+  missing = [r for r in _USAGE_DENY_RULES if r not in deny]
+  if missing:
+    problems.append("missing deny rules: " + ", ".join(missing))
+  if problems:
+    res.add(name, "WARN", "; ".join(problems), fix)
+  else:
+    note = f"model={model}" if model and model != "opusplan" else "opusplan/compact/deny defaults set"
+    res.add(name, "PASS", note)
+
+  big = []
+  for md in (HOME / ".claude" / "CLAUDE.md", FLEET_REPO / "CLAUDE.md"):
+    try:
+      n = len(md.read_text().splitlines()) if md.is_file() else 0
+    except OSError:
+      n = 0
+    if n > _USAGE_MAX_CLAUDE_MD_LINES:
+      big.append(f"{md} ({n} lines)")
+  if big:
+    res.add("Claude CLAUDE.md size", "WARN", "over " + str(_USAGE_MAX_CLAUDE_MD_LINES) + " lines: "
+            + ", ".join(big),
+            "Loaded into every session; keep it short — move detail into skills/docs")
+
+  user_servers, project_servers = {}, {}
+  try:
+    cj = HOME / ".claude.json"
+    if cj.is_file():
+      user_servers = _mcp_commands((json.loads(cj.read_text()) or {}).get("mcpServers"))
+  except (OSError, ValueError, AttributeError):
+    pass
+  try:
+    pj = FLEET_REPO / ".mcp.json"
+    if pj.is_file():
+      project_servers = _mcp_commands((json.loads(pj.read_text()) or {}).get("mcpServers"))
+  except (OSError, ValueError, AttributeError):
+    pass
+  clash = sorted(n for n in user_servers.keys() & project_servers.keys()
+                 if user_servers[n] != project_servers[n])
+  if clash:
+    res.add("Claude MCP servers", "WARN",
+            "defined in user and project scope with different commands: " + ", ".join(clash),
+            "Keep one definition per name (user scope via install-claude-governance.sh)")
+  else:
+    count = len(user_servers.keys() | project_servers.keys())
+    res.add("Claude MCP servers", "INFO",
+            f"{count} user+project MCP server(s); each loaded server's tool definitions "
+            "cost context every request")
+
+
 def check_dev_repo_claude(res: "Results") -> None:
   """1c. Dev repos: CLAUDE.md present when a Claude agent is configured.
 

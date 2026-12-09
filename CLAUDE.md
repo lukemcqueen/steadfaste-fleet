@@ -93,3 +93,8 @@ mechanisms that govern Hermes agents. Bypassing them is a security incident.
 As in AGENTS.md §Scope: every rule governs *changes*; investigation is always
 permitted. Reads are free; writes go through the gates above. Irreversible or
 sensitive writes (deploys, schema migrations, credential changes) ask first.
+
+## Usage habits (operator 2026-12-09, task_event #472)
+
+- Run `/clear` before starting an unrelated task; use `/compact` to keep going in a long one.
+- Point at specific files and functions instead of vague requests.

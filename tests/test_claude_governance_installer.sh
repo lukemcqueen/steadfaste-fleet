@@ -231,6 +231,56 @@ RC=$?
 grep -q "mcp repair: ERROR" "$TD/repair.err" || { echo "  FAIL  8c: no stderr ERROR for malformed repo file"; FAILS=$((FAILS+1)); }
 check "8c: malformed repo .mcp.json exits non-zero with a loud stderr ERROR" "$([ $RC -ne 0 ] && echo 1 || echo 0)"
 
+# 9. Usage defaults (task_event #472): opusplan model, compact window, Read deny rules.
+#    Merge only: user choices win, other keys survive, second run changes nothing.
+SET="$HOME_T/.claude/settings.json"
+usage_case() { # usage_case <name> <settings-json-or-""> <python assertions on d>
+  if [[ -n "$2" ]]; then printf '%s' "$2" > "$SET"; else rm -f "$SET"; fi
+  rm -f "$MCP_T/.mcp.json"
+  MCP_REPO_ROOT="$MCP_T" bash "$SCRIPT" >/dev/null 2>&1
+  python3 - "$SET" <<EOF2
+import json, sys
+d = json.load(open(sys.argv[1]))
+ALL = ["Read(node_modules/**)", "Read(.venv/**)", "Read(__pycache__/**)", "Read(dist/**)",
+       "Read(*.min.js)", "Read(package-lock.json)", "Read(yarn.lock)", "Read(pnpm-lock.yaml)",
+       "Read(poetry.lock)", "Read(uv.lock)", "Read(Cargo.lock)"]
+deny = d["permissions"]["deny"]
+assert all(r in deny for r in ALL), "missing deny rules: %s" % [r for r in ALL if r not in deny]
+assert len(deny) == len(set(deny)), "duplicate deny rules"
+$3
+EOF2
+  check "$1" "$([ $? -eq 0 ] && echo 1 || echo 0)"
+}
+usage_case "9a: fresh settings -> opusplan, window 200000, all deny rules" "" \
+  'assert d["model"] == "opusplan" and d["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] == "200000"'
+usage_case "9b: existing model sonnet kept" '{"model":"sonnet"}' \
+  'assert d["model"] == "sonnet"'
+usage_case "9c: smaller window 150000 kept" '{"env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"150000"}}' \
+  'assert d["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] == "150000"'
+usage_case "9d: larger window 1000000 lowered to 200000" '{"env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"1000000"}}' \
+  'assert d["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] == "200000"'
+usage_case "9e: non-integer window left alone" '{"env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"lots"}}' \
+  'assert d["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] == "lots"'
+usage_case "9f: CLAUDE_CODE_MAX_CONTEXT_TOKENS and other keys untouched" \
+  '{"theme":"light","env":{"CLAUDE_CODE_MAX_CONTEXT_TOKENS":"500000","FOO":"bar"}}' \
+  'assert d["env"]["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] == "500000" and d["env"]["FOO"] == "bar" and d["theme"] == "light"'
+usage_case "9g: user deny rules kept first, order preserved" \
+  '{"permissions":{"deny":["Bash(rm -rf /)","Read(uv.lock)"]}}' \
+  'assert deny[0] == "Bash(rm -rf /)" and deny[1] == "Read(uv.lock)"'
+# idempotent: a second run leaves the file byte-identical
+cp "$SET" "$TD/settings.once"
+SECOND="$(MCP_REPO_ROOT="$MCP_T" bash "$SCRIPT" 2>&1)"
+case "$SECOND" in *"usage defaults already present"*) R9H=1 ;; *) R9H=0 ;; esac
+check "9h: second run reports already present" "$R9H"
+cmp -s "$SET" "$TD/settings.once"
+check "9i: second run leaves settings.json byte-identical" "$([ $? -eq 0 ] && echo 1 || echo 0)"
+bash "$SCRIPT" --remove >/dev/null 2>&1
+python3 -c "
+import json,sys
+d=json.load(open('$SET'))
+assert d['model']=='opusplan' and 'Read(uv.lock)' in d['permissions']['deny']"
+check "9j: --remove leaves usage defaults alone" "$([ $? -eq 0 ] && echo 1 || echo 0)"
+
 echo
 if [[ "$FAILS" -gt 0 ]]; then echo "$FAILS FAILED"; exit 1; fi
 echo "ALL PASS"
