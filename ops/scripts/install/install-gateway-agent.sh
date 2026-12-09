@@ -25,6 +25,15 @@
 #   bash install-gateway-agent.sh <agent>            # render + (re)load the job
 #   bash install-gateway-agent.sh <agent> --check    # validate only, change nothing
 #
+# The PRIMARY gateway: the first agent a host put on Telegram runs from
+# ~/.steadfaste-fleet/gateway.yaml as com.hermes.fleet-gateway (macOS) or
+# fleet-gateway.service (Linux), not as gateway-<agent>.yaml. When there is no
+# gateway-<agent>.yaml and gateway.yaml has a `kind: command` backend named
+# <agent> (pi on most hosts), <agent> IS the primary gateway: --check validates
+# gateway.yaml, and install (re)loads the primary job from its template, never a
+# second job for the same bot. The primary may omit state_namespace (it owns the
+# default namespace); every other gateway must set its own.
+#
 # Refuses (exit 1, nothing loaded) when: the config is missing or not JSON; it has
 # no state_namespace (two bots see the same chat id — shared per-chat state makes
 # /new on one bot rotate another agent's session); its token_ref is unset; or that
@@ -40,9 +49,17 @@ if command -v launchctl >/dev/null 2>&1; then
 elif command -v systemctl >/dev/null 2>&1; then
   RUNNER=systemd
 else
-  echo "✗ neither launchctl (macOS) nor systemctl (Linux) found — this installer needs one of them" >&2
-  exit 1
+  # --check validates config, tokens and the backend CLI: it needs no runner, so
+  # it works on any host (a container, a Linux box without systemd). Loading or
+  # restarting a job does, and refuses below via need_runner.
+  RUNNER=none
 fi
+need_runner() {
+  if [[ "$RUNNER" == "none" ]]; then
+    echo "✗ neither launchctl (macOS) nor systemctl (Linux) found — cannot $1 (--check needs neither)" >&2
+    exit 1
+  fi
+}
 
 # Bootstrap a job and PROVE it is loaded: `launchctl` can exit 0 while printing an
 # error, and a bootstrap issued right after a bootout can race the teardown — so the
@@ -88,6 +105,7 @@ load_verified_systemd() {
 # both runners can exit 0 while printing an error. Exit 1 if any loaded job did
 # not come back.
 if [[ "${1:-}" == "--restart-loaded" ]]; then
+  need_runner "restart gateway jobs"
   rc=0
   if [[ "$RUNNER" == "launchd" ]]; then
     for plist in "$HOME"/Library/LaunchAgents/com.hermes.fleet-gateway-*.plist; do
@@ -134,22 +152,45 @@ fi
 DEPLOY="${FLEET_DEPLOY_HOME:-$HOME/.steadfaste-fleet}"
 ENV_FILE="${FLEET_ENV_FILE:-$HOME/steadfaste-fleet/.env}"
 CONFIG="$DEPLOY/gateway-$agent.yaml"
-LABEL="com.hermes.fleet-gateway-$agent"
+PRIMARY=0
+if [[ ! -f "$CONFIG" && -f "$DEPLOY/gateway.yaml" ]] && python3 - "$DEPLOY/gateway.yaml" "$agent" <<'PY'
+import json, sys
+try:
+    cfg = json.load(open(sys.argv[1], encoding="utf-8"))
+except (OSError, ValueError):
+    sys.exit(1)          # unreadable: not proven to be this agent (validation reports it)
+names = {str(b.get("name")) for b in cfg.get("backends") or []
+         if isinstance(b, dict) and b.get("kind") == "command"}
+sys.exit(0 if sys.argv[2] in names else 1)
+PY
+then
+  CONFIG="$DEPLOY/gateway.yaml"
+  PRIMARY=1
+  echo "ℹ $agent is the primary gateway (gateway.yaml)"
+fi
+if [[ "$PRIMARY" == 1 ]]; then
+  LABEL="com.hermes.fleet-gateway"
+  UNIT="fleet-gateway"
+else
+  LABEL="com.hermes.fleet-gateway-$agent"
+  UNIT="fleet-gateway-$agent"
+fi
 if [[ "$RUNNER" == "launchd" ]]; then
   TEMPLATE="${GATEWAY_PLIST_TEMPLATE:-$DEPLOY/templates/com.hermes.fleet-gateway.plist}"
   JOB_DEST="$HOME/Library/LaunchAgents/$LABEL.plist"
 else
   TEMPLATE="${GATEWAY_UNIT_TEMPLATE:-$DEPLOY/templates/fleet-gateway.service}"
-  JOB_DEST="$HOME/.config/systemd/user/fleet-gateway-$agent.service"
+  JOB_DEST="$HOME/.config/systemd/user/$UNIT.service"
 fi
 
 [[ -f "$CONFIG" ]] || { echo "✗ no config at $CONFIG (start from gateway-$agent.example.yaml)" >&2; exit 1; }
 
 # Validate the config against the env — fingerprints only, a token is never printed.
 HERMES_ENV="${HERMES_ENV_FILE:-$HOME/.hermes/.env}"
-python3 - "$CONFIG" "$ENV_FILE" "$DEPLOY" "$agent" "$HERMES_ENV" <<'PY'
+python3 - "$CONFIG" "$ENV_FILE" "$DEPLOY" "$agent" "$HERMES_ENV" "$PRIMARY" <<'PY'
 import glob, hashlib, json, os, sys
-config, env_file, deploy, agent, hermes_env = sys.argv[1:6]
+config, env_file, deploy, agent, hermes_env, primary = sys.argv[1:7]
+primary = primary == "1"
 
 def env_values(path):
     vals = {}
@@ -176,7 +217,7 @@ def load(path):
 
 cfg = load(config)
 ns = str(cfg.get("state_namespace") or "")
-if not ns:
+if not ns and not primary:
     sys.exit(f"✗ {config}: set \"state_namespace\": \"{agent}\" — without it this bot "
              "shares /new, /model and /restart state with the other gateway")
 ref = ((cfg.get("bots") or [{}])[0]).get("token_ref", "")
@@ -210,12 +251,12 @@ for other in sorted(glob.glob(os.path.join(deploy, "gateway*.yaml"))):
     if oref and env.get(oref) == token:
         sys.exit(f"✗ {ref} is the same bot as {os.path.basename(other)} ({oref}, "
                  f"sha {fp(token)}) — one bot per agent")
-    if str(o.get("state_namespace") or "") == ns:
+    if ns and str(o.get("state_namespace") or "") == ns:
         sys.exit(f"✗ state_namespace {ns!r} is already used by {os.path.basename(other)}")
 against = ("Hermes and every other gateway" if hermes_tokens
            else "every other gateway (Hermes NOT checked)")
 print(f"✓ {os.path.basename(config)}: token_ref {ref} (sha {fp(token)}), "
-      f"state_namespace {ns}, distinct from {against}")
+      f"state_namespace {ns or '(default — primary gateway)'}, distinct from {against}")
 PY
 
 # Backend runnability: every `kind: command` backend should define a `doctor`
@@ -280,9 +321,19 @@ fi
 
 # Render: the template's label, log and config become this agent's. --check above
 # exits before this — validation never needs a template, only install does.
+need_runner "load the gateway job"
 [[ -f "$TEMPLATE" ]] || { echo "✗ no job template at $TEMPLATE (run fleet-update.sh)" >&2; exit 1; }
 mkdir -p "$(dirname "$JOB_DEST")"
-if [[ "$RUNNER" == "launchd" ]]; then
+if [[ "$PRIMARY" == 1 ]]; then
+  # The template IS the primary job (its label, log and config are gateway.yaml's).
+  cp "$TEMPLATE" "$JOB_DEST.tmp"
+  grep -q "gateway.yaml" "$JOB_DEST.tmp" \
+    || { rm -f "$JOB_DEST.tmp"; echo "✗ template does not name gateway.yaml" >&2; exit 1; }
+  if [[ "$RUNNER" == "launchd" ]] && command -v plutil >/dev/null 2>&1; then
+    plutil -lint "$JOB_DEST.tmp" >/dev/null
+  fi
+  mv "$JOB_DEST.tmp" "$JOB_DEST"
+elif [[ "$RUNNER" == "launchd" ]]; then
   sed -e "s#<string>com.hermes.fleet-gateway</string>#<string>$LABEL</string>#" \
       -e "s#com.hermes.fleet-gateway.log#$LABEL.log#" \
       -e "s#\.steadfaste-fleet/gateway.yaml#.steadfaste-fleet/gateway-$agent.yaml#" \
@@ -314,9 +365,9 @@ if [[ "$RUNNER" == "launchd" ]]; then
   fi
   echo "✓ loaded $LABEL — log: ~/Library/Logs/$LABEL.log"
 else
-  if ! load_verified_systemd "fleet-gateway-$agent"; then
-    echo "✗ fleet-gateway-$agent is not active after install — journalctl --user -u fleet-gateway-$agent.service" >&2
+  if ! load_verified_systemd "$UNIT"; then
+    echo "✗ $UNIT is not active after install — journalctl --user -u $UNIT.service" >&2
     exit 1
   fi
-  echo "✓ loaded fleet-gateway-$agent.service — logs: journalctl --user -u fleet-gateway-$agent.service"
+  echo "✓ loaded $UNIT.service — logs: journalctl --user -u $UNIT.service"
 fi

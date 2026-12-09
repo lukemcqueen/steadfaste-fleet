@@ -965,6 +965,9 @@ register "ops/scripts/fleet_gateway/pi_control.py" "${FLEET_DEPLOY_HOME}/scripts
 # The CLAUDE CODE harness adapter: uuid session ids, resume-vs-create, headless
 # /compact. Run by gateway-claude.yaml with the stock python3 — stdlib only.
 register "ops/scripts/fleet_gateway/claude_control.py" "${FLEET_DEPLOY_HOME}/scripts/fleet_gateway/claude_control.py"
+# Brings live gateway configs up to the current contract (adds the adapters'
+# commands.doctor to configs that predate it). Run by repair_gateway_configs below.
+register "ops/scripts/fleet_gateway/config_repair.py" "${FLEET_DEPLOY_HOME}/scripts/fleet_gateway/config_repair.py"
 # One more coding agent on its own Telegram bot = a config + this installer
 # (renders com.hermes.fleet-gateway-<agent> from the gateway plist template).
 register "ops/scripts/install/install-gateway-agent.sh" "${FLEET_DEPLOY_HOME}/scripts/install-gateway-agent.sh"
@@ -1244,6 +1247,30 @@ restart_dashboard() {
     systemctl daemon-reload 2>/dev/null || true
     systemctl --user daemon-reload 2>/dev/null || true
     SERVICE_CTL restart steadfaste-fleet-dashboard 2>&1 | sed 's/^/    /'
+  fi
+}
+
+# Live gateway configs (gateway.yaml, gateway-<agent>.yaml) are host-owned, so
+# deploying a new example never updates them. config_repair.py adds what the
+# current contract expects and a config predates (today: the adapters'
+# commands.doctor, which install-gateway-agent.sh --check runs). Idempotent,
+# atomic, never touches an edited-meanwhile file; same on macOS and Linux (it
+# derives paths from the config itself). Runs with the venv python when present,
+# else any python3 (stdlib only). A failure warns; it never aborts the update.
+repair_gateway_configs() {
+  local tool="${FLEET_DEPLOY_HOME}/scripts/fleet_gateway/config_repair.py" py
+  [[ -f "$tool" ]] || return 0
+  if [[ -x "${FLEET_DEPLOY_HOME}/venv/bin/python3" ]]; then
+    py="${FLEET_DEPLOY_HOME}/venv/bin/python3"
+  else
+    py="$(command -v python3 || true)"
+  fi
+  [[ -n "$py" ]] || { warn "  no python3 — gateway config repair skipped"; return 0; }
+  local mode=""
+  if $DRY_RUN; then mode="--dry-run"; fi
+  # shellcheck disable=SC2086  # $mode is empty or one flag
+  if ! "$py" "$tool" --deploy "${FLEET_DEPLOY_HOME}" $mode 2>&1 | sed 's/^/  /'; then
+    warn "  gateway config repair reported a problem (see above)"
   fi
 }
 
@@ -3927,6 +3954,9 @@ main() {
 
   # Install pre-commit scoring hook in repo
   install_precommit_hook
+
+  # Live gateway configs: add what the current contract expects (idempotent)
+  repair_gateway_configs
 
   # Write notification files (monitored by operator dashboard / messenger)
   write_notification_files
