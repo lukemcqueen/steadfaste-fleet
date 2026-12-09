@@ -38,7 +38,7 @@ or removed entirely after all agents are confirmed on the bus.
 | Layer | What it does | Who runs it |
 |-------|-------------|-------------|
 | **API backend** (Agent Bus :8905 + nginx) | Stores messages, serves the HTTP API | **Only Moses and Esther** (the gateway does this automatically) |
-| **MCP client** (`fleet-bus-mcp.py` in Hermes config) | Provides `inbox_send`/`inbox_read`/`inbox_watch` tools to the agent | **Orchestrators only** (Moses, Esther) — the doctor enforces this (`ORCH_ONLY_MCP_SERVERS`); workers use `contact-orchestrator.sh` / `lib.fleet_bus.bus_send` over HTTP instead |
+| **MCP client** (`fleet-bus-mcp.py`, registered as `agent-bus`) | Provides `inbox_send`/`inbox_read`/`inbox_watch` tools to the agent | **Every agent on every host** (since 2026-12-09, cycle 12357 — one MCP surface for claude, pi, codex, opencode and hermes; `mcp-surface.inc.sh`). It is an HTTP client using the same `~/steadfaste-fleet/.env` bus keys as `contact-orchestrator.sh` / `lib.fleet_bus.bus_send` |
 
 The confusion is that "agent inbox" sounds like one thing. It's two (and was formerly known as the Agent Inbox):
 1. The **server** that holds the messages → only Moses & Esther
@@ -172,10 +172,10 @@ curl -s -u "your_username:your_password" \
  https://your-domain.com:13004/api/pgmq/queues
 ```
 
-**Workers (Gisu, Joseph, Kustos, Titus):** Do NOT add an `fleet-bus` entry to
-`config.yaml` — the MCP client is orchestrator-only. Your bus access is the
-HTTP client (`~/steadfaste-fleet/.env` + `contact-orchestrator.sh`), which
-the installer sets up. Verify it with:
+**Workers (Gisu, Joseph, Kustos, Titus):** the fleet installers register the
+`agent-bus` MCP client for every harness on your host (cycle 12357); do not add it
+by hand. It reads the same `~/steadfaste-fleet/.env` bus keys as the HTTP client
+(`contact-orchestrator.sh`), which the installer sets up. Verify the bus with:
 ```bash
 bash ~/.steadfaste-fleet/scripts/contact-orchestrator.sh "TEST: connectivity" "ping"
 ```

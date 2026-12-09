@@ -84,13 +84,15 @@ def test_a_missing_server_is_a_FAIL_with_the_exact_add_command():
     assert "hermes mcp add fleet-context" in fix, fix
 
 
-def test_orchestrator_only_servers_are_judged_by_role():
+def test_no_server_is_orchestrator_only():
+    """Cycle 12357: every coding agent gets the same surface on every host, so a
+    missing executor/agent-bus is a FAIL everywhere — never 'correct here'."""
     m = _load()
-    absent = m.audit(GOOD, {"executor": "x.py"}, exists=lambda p: True, is_orch=False)
-    assert absent[0][1] == "PASS" and "correct here" in absent[0][2], absent
-    present_cfg = GOOD.replace("mcp_servers:", "mcp_servers:\n  executor:\n    command: /opt/venv/bin/python3")
-    warn = m.audit(present_cfg, {"executor": "x.py"}, exists=lambda p: True, is_orch=False)
-    assert warn[0][1] == "WARN", warn
+    assert not hasattr(m, "ORCH_ONLY")
+    absent = m.audit(GOOD, {"executor": "x.py"}, exists=lambda p: True)
+    assert absent[0][1] == "FAIL" and "not configured" in absent[0][2], absent
+    # the old --orch flag still parses (existing invocations), and changes nothing
+    assert "--orch" in MOD.read_text()
 
 
 def test_cli_reports_and_exits_1_on_a_dead_path():
@@ -152,13 +154,10 @@ def test_the_expected_map_agrees_with_the_doctors():
     block = _re.search(r"EXPECTED_MCP_SERVERS\s*=\s*\{(.*?)\}", cfg, _re.DOTALL)
     assert block, "the doctor's EXPECTED_MCP_SERVERS was not found — update this test"
     doctor_map = dict(_re.findall(r'"([a-z][a-z0-9-]*)":\s*"([^"]*)"', block.group(1)))
-    orch = _re.search(r"ORCH_ONLY_MCP_SERVERS\s*=\s*\{([^}]*)\}", cfg)
-    assert orch, "the doctor's ORCH_ONLY_MCP_SERVERS was not found — update this test"
-    doctor_orch = set(_re.findall(r'"([^"]+)"', orch.group(1)))
+    assert "ORCH_ONLY_MCP_SERVERS" not in cfg, "no MCP server is orchestrator-only (cycle 12357)"
     m = _load()
     assert set(m.DEFAULT_EXPECTED) == set(doctor_map), (set(m.DEFAULT_EXPECTED), set(doctor_map))
     assert m.DEFAULT_EXPECTED == doctor_map, (m.DEFAULT_EXPECTED, doctor_map)
-    assert m.ORCH_ONLY == doctor_orch, (m.ORCH_ONLY, doctor_orch)
     print("  the wiring map matches the doctor's map (keys AND values) ✓")
 
 
