@@ -502,7 +502,7 @@ def test_installer_check_fails_a_backend_whose_cli_cannot_run(tmp_path):
     answer. doctor must make --check refuse it."""
     r = _installer_check(tmp_path, "claude", {
         "gateway-claude.yaml": _backend_cfg("TELEGRAM_BOT_TOKEN_CLAUDE", "claude",
-                                            ["/bin/false"]),
+                                            [sys.executable, "-c", "raise SystemExit(1)"]),
     }, ["TELEGRAM_BOT_TOKEN_CLAUDE=111:claude"])
     assert r.returncode == 1
     assert "doctor FAILED" in r.stdout + r.stderr
@@ -512,7 +512,7 @@ def test_installer_check_fails_a_backend_whose_cli_cannot_run(tmp_path):
 def test_installer_check_passes_a_backend_whose_doctor_is_ok(tmp_path):
     r = _installer_check(tmp_path, "claude", {
         "gateway-claude.yaml": _backend_cfg("TELEGRAM_BOT_TOKEN_CLAUDE", "claude",
-                                            ["/bin/true"]),
+                                            [sys.executable, "-c", "pass"]),
     }, ["TELEGRAM_BOT_TOKEN_CLAUDE=111:claude"])
     assert r.returncode == 0, r.stdout + r.stderr
     assert "doctor ok" in r.stdout + r.stderr
