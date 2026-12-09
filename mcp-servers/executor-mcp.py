@@ -100,8 +100,25 @@ def _governance_lock_open() -> bool:
 
 
 def _is_orchestrator() -> bool:
-    """Host-derived orchestrator check — mirror of the enforcer's rule."""
-    return True  # executor server runs on orchestrator hosts (esther/moses)
+    """Host-derived orchestrator check (R0.7) — the fleet's one identity rule.
+
+    Delegates to fleet_lib.identity.is_orchestrator(): hostname is moses/esther AND
+    the real home is /home/<host>; env vars grant nothing. This server runs on EVERY
+    host (one MCP surface for all agents), so this is the only thing keeping
+    data_tier 'full' (brain personal data) away from workers. It fails CLOSED: if
+    fleet_lib cannot be imported, the host is treated as a non-orchestrator.
+    """
+    for _p in Path(__file__).resolve().parents:
+        for _root in (_p, _p / "ops" / "scripts"):
+            if (_root / "fleet_lib" / "identity.py").is_file():
+                if str(_root) not in sys.path:
+                    sys.path.insert(0, str(_root))
+                try:
+                    from fleet_lib.identity import is_orchestrator
+                    return bool(is_orchestrator())
+                except Exception:  # noqa: BLE001 — fail closed, never open
+                    return False
+    return False
 
 
 # ── Routing (deterministic capability table — never LLM-judged) ──
