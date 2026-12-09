@@ -60,7 +60,8 @@ Why:
   the committed diff. So the `--re-review` resample-to-CLEAN concern
   (ADV-14431-7) does not grant a pass on this gate. `--re-review` remains the
   legit orchestrator path for genuinely re-judging a plan after findings are
-  fixed; the audit trail is preserved in `adversarial_reviews_history`.
+  fixed (since 2026-12-09, task_event #471: delta-only, at most once per cycle —
+  `FLEET_REVIEW_REREVIEW_CAP`, default 1); the audit trail is preserved in `adversarial_reviews_history`.
 - **The review MCP has no write path, enforced by contract test**: no import of
   record-review.py, no `INSERT INTO adversarial_reviews`, no sqlite connect to
   the loop-governance store, AND no indirect path (`subprocess`/`os.system`/

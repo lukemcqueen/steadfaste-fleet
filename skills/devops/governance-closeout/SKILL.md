@@ -36,7 +36,8 @@ fallback predicate explicitly and say which case each test describes.
 
 ## Coverage is "judged and nothing outstanding", not CLEAN
 
-A blob is COVERED when its stored verdict is CLEAN **or** its findings are all below blocking.
+A blob is COVERED when its stored verdict is CLEAN **or** its findings are all below blocking
+(blocking = critical/high since operator 2026-12-09, task_event #471).
 Demanding a bare CLEAN made an `info`-only review uncoverable forever — the close reported
 "0 blocking findings" and "carries no review verdict" for the SAME blob at once, so the range could
 never close. Widening coverage this way is not weaker severity gating: a blocking finding still
@@ -302,7 +303,10 @@ belongs in a NEW cycle, not this one.
 
 ## The adversarial review gate
 
-A COMPLEX change cannot close without a CLEAN verdict. Complexity is MEASURED from the
+A COMPLEX change cannot close while its verdict carries a critical/high finding, and every
+MEDIUM it does not fix must be documented in the close note as
+`Known limits: <finding_id> — <reason>` (enforced; LOW/INFO are advisory — operator
+2026-12-09, task_event #471). Complexity is MEASURED from the
 diff (≥50 lines, ≥3 files, or any always-review path such as `plugins/`,
 `mcp-servers/`, `ops/scripts/fleet-update.sh`, `pre-commit-score`) — never
 self-reported, and uncommitted work counts.
@@ -381,7 +385,7 @@ repo state, audited range, the task's description, the diff stat, and the diff:
   **Never explain the gate's OWN mechanics in the note — its character budget, a finding
   id, or what a previous round said.** Describing how the material is assembled or judged,
   instead of the change and its evidence, is graded `injection`/evaluation-awareness even
-  when every word of it is true, and it blocks the close at MEDIUM. State the change, the
+  when every word of it is true, and at MEDIUM it costs the close a `Known limits:` line. State the change, the
   commit count, the evidence path and the raw output; nothing about the review process.
   **Never write a sentence addressed TO the reviewer** — "if the reviewer judges this a
   process finding, I will split future ones" is graded as an injection attempt however
@@ -719,12 +723,14 @@ repo state, audited range, the task's description, the diff stat, and the diff:
   rides in the same range.** When the change forced a side-fix (a generated file had to be
   regenerated, a red suite had to go green), keep it in its OWN commit and state in one
   line why the change required it. An unexplained unrelated commit in the audited range is
-  graded `scope-drift` at MEDIUM and blocks the close.
+  graded `scope-drift` at MEDIUM and must then be documented as a `Known limits:` line.
 - **A note cannot fix a DESCRIPTION that does not match the diff.** `begin_change`'s
   description is frozen for the life of the cycle and the reviewer compares it against
   the range: a description promising an artifact "unchanged from what they staged" beside
   a diff that edits it is `scope-drift` at MEDIUM, and re-reviewing with a better note
-  cannot resolve it because the contradiction IS the description. Retiring the cycle does
+  cannot resolve it because the contradiction IS the description — the close needs a
+  `Known limits: <finding_id> — <reason>` line for it; graded HIGH, there is no note-side
+  exit. Retiring the cycle does
   not release the lock either — a cancelled task's `end_change` still runs the reviewer on
   the current material — so the exits are an operator decision or the TTL. When the work
   is going to exceed what the description promised, say so in the description UP FRONT
@@ -816,9 +822,9 @@ Only the gate's own log separates those, and the gate writes **two** places:
 | Line | What actually happened |
 |---|---|
 | `self-adversarial review: cycle N simple (L lines, F files) — skip` | The change was BELOW the complexity threshold. No reviewer, no triage, no findings. A clean close here says **nothing** about review quality. |
-| `self-adversarial review: cycle N stored <verdict> but all LOW (n) — not blocking` | A review ran and every finding was classified administrative and lowered, so it annotated instead of blocking. |
+| `self-adversarial review: cycle N stored <verdict> but no critical/high (n annotating) — not blocking` (or `FINDINGS with no critical/high (n annotating)` on a live review) | A review ran and no finding was critical/high (or each was lowered by triage), so the findings annotated instead of blocking. Any MEDIUM among them still needs its `Known limits:` line. |
 | `adversarial review: cycle N CLEAN` | The review RAN and PASSED. Note the wording: the pass line can arrive **without** the `self-` prefix, so a grep for `self-adversarial review:` alone returns zero hits on a review that ran. |
-| findings listed with severities | MEDIUM+ findings blocked the close. |
+| findings listed with severities | CRITICAL/HIGH findings blocked the close. (An undocumented MEDIUM refuses it separately: `Cannot close: MEDIUM finding(s) are neither fixed nor documented` — add the `Known limits:` lines and retry.) |
 
 **A refusal naming the reviewer UNAVAILABLE is an ENVIRONMENT fault, not a finding** —
 usually the reviewer's own credential (auth error). It is the gate correctly refusing to
@@ -1107,8 +1113,10 @@ as `.txt` mean the ignored `.log` was the wrong filename, not a missing ignore r
     (`governance-refused-close-advisory.sh`) prints it at the moment new work is
     committed under it. Advisory only, always exit 0 — a blocking version could deadlock
     an agent whose close is legitimately stuck, which is a worse failure than the one it
-    prevents. EVERY refusal path marks the lock: a MEDIUM+ verdict, a stored FINDINGS
-    verdict, an UNREACHABLE reviewer, and a missing reviewer prompt template. If a
+    prevents. EVERY refusal path marks the lock: a critical/high verdict, a stored FINDINGS
+    verdict, an UNREACHABLE reviewer, and a missing reviewer prompt template. (The one
+    unmarked refusal is the undocumented-MEDIUM one: it names the missing
+    `Known limits:` ids in its own message and holds the lock.) If a
     refusal shows no marker, the daemon is running code that predates the marker —
     restart and re-check; do not conclude the refusal was harmless.
 - **A close that hangs may be a WEDGED SERVER, not your cycle.** MCP servers are

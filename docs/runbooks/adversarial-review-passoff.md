@@ -167,6 +167,9 @@ rereview_change(task_id="<task>", note="<what changed + the evidence>")
 - It **refuses an unchanged note**: re-review exists to re-judge a *fixed*
   change, not to re-roll a verdict.
 - Exactly one verdict is kept per cycle; a re-review replaces it and is logged.
+- Only critical/high findings refuse the close. A MEDIUM you do not fix needs no
+  re-review: document it in the close note as `Known limits: <finding_id> — <reason>`.
+  LOW/INFO are advisory (operator 2026-12-09, task_event #471).
 
 Without this, a FINDINGS verdict was permanent — you could fix everything and
 still never close, which pushed agents toward an override. Fixing the friction

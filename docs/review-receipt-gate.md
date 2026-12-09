@@ -89,7 +89,8 @@ receipt**. Push immediately after closing; if you commit again, re-review.
 Cycles that change no code have their review **skipped** (`simple (0 lines, 0
 files) — skip`). The receipt is therefore written at the point the review gate
 **stops objecting**, before the lock is released — covering all three ways a
-close succeeds: review CLEAN, review skipped as simple, and all-LOW findings.
+close succeeds: review CLEAN, review skipped as simple, and findings with nothing
+critical/high (each unfixed MEDIUM documented as a `Known limits:` line).
 
 > The close being *permitted* is the authorisation event. A CLEAN review is one
 > route to it, not the only one.

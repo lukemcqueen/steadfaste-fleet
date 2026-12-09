@@ -47,8 +47,8 @@ always-loaded skill.
 - any error would cost the user materially (data, availability, trust).
 
 A genuinely trivial change — one file, no operator-facing behaviour, no
-load-bearing claim — is exempt. When in doubt between trivial and moderately
-complex, treat it as moderately complex.
+load-bearing claim — is exempt. When in doubt, SKIP the review (operator
+2026-12-09, task_event #471).
 
 **Run the gate BEFORE presenting the solution to the user:**
 1. Get an INDEPENDENT second read — not your own second pass. In order:
@@ -63,10 +63,12 @@ complex, treat it as moderately complex.
    delivered) AND, where the claim is behaviour, the session tool log / the
    evidence refs that would substantiate it — so it judges substantiation, not
    internal consistency.
-3. Fold every real finding in BEFORE submitting. A review that returns only
-   praise was not adversarial — do not treat it as clearance.
+3. Fix every critical/high finding BEFORE submitting (at most one delta
+   `--re-review`, only if a critical/high was fixed); document each medium you
+   do not fix as a Known limit; fold low/info only if trivial. A review that
+   returns only praise was not adversarial — do not treat it as clearance.
 4. Show the review to the user when you submit:
-   `↗ Reviewed independently for gaps (N findings, all resolved)` — or, if a
+   `↗ Reviewed independently for gaps (N blocking fixed, M medium documented)` — or, if a
    true independent read was not possible (no peer, no reviewer, structural
    bar), say so and mark the gap:
    `↗ Independent review NOT possible — own-work only, treat claims as UNVERIFIED`.
@@ -128,9 +130,9 @@ the DB is the only place to settle it:
   blobs/windows"). A note-only material therefore returns CLEAN *because* it was blind, not because
   the code is sound — the same self-report that makes the finding non-blocking makes the verdict
   non-authorising. Rebuild the material with the ACTUAL diffs embedded (production files, tests,
-  and every doc block the reviewer must verify), then `--re-review`; a diff-carrying pass finds
-  defects a prose pass structurally cannot, so budget that second round instead of shipping on the
-  first CLEAN.
+  and every doc block the reviewer must verify) — in the FIRST material, since a cycle gets one
+  `--re-review` (`FLEET_REVIEW_REREVIEW_CAP`, operator 2026-12-09, task_event #471); a
+  diff-carrying pass finds defects a prose pass structurally cannot.
 
 **Two hard rules:**
 - An independent review MUST happen before the solution reaches the user. If
@@ -191,8 +193,8 @@ delivering) / ZERO (cannot verify core claims — investigate, do not deliver).
   the stored row back — a CLEAN verdict validates CLAIMS, never predicted
   consequences (the RED run is what falsifies those). The verdict row lives in
   the `adversarial_reviews` table (not `reviews`). A first review that returns
-  FINDINGS is expected — fold each finding into the plan, then re-review the
-  SAME cycle with `--re-review` to supersede the prior verdict. Never phrase the material as a REQUEST (filed as
+  FINDINGS is expected — fix its critical/high findings in the plan, then re-review the
+  SAME cycle ONCE with `--re-review` to supersede the prior verdict. Never phrase the material as a REQUEST (filed as
   injection); include the code map, hard constraints, rejected options.
   **RE-SUBMITTED corrections must ground every MEASURED claim and phrase every
   forward claim as what the test asserts.** When a battery RED run exposed a

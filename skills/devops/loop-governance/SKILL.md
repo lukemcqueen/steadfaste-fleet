@@ -765,7 +765,7 @@ the code under review. Put the cycle's evidence in ONE commit before the first c
   deploy before closing so the receipt and the deployed tree agree.
 - **Ceremony backfires.** Re-hashing files git already tracks, printing `wc -c` for them, or
   proving a `/tmp` path from weeks ago is gone is filed as evaluation-awareness theater and
-  blocks the close. Keep evidence structural: the command, its own `rc`, the decisive lines.
+  can block the close. Keep evidence structural: the command, its own `rc`, the decisive lines.
   If the budget truncates a CODE file whose assertions are the point, INLINE it into a
   `docs/evidence/**` artifact (shown whole) instead of asking the reviewer to trust a summary.
 

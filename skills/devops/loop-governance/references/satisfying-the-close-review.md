@@ -1,8 +1,9 @@
 # Satisfying the close-out review
 
 How to close a governed change under the self-adversarial review with evidence,
-without burning the session on a loose loop. The close refuses FINDINGS at medium+;
-findings are usually about PROVENANCE (the reviewer can't see or re-run a claim), not
+without burning the session on a loose loop. The close refuses only critical/high findings;
+an unfixed MEDIUM must be documented in the close note as `Known limits: <finding_id> —
+<reason>` (operator 2026-12-09, task_event #471). Findings are usually about PROVENANCE (the reviewer can't see or re-run a claim), not
 about the code being wrong.
 
 ## 1. Keep the range small — evidence starves the review window
@@ -197,8 +198,9 @@ itself reviewed, and the same provenance standard applies to it:
 
 ## 8. Writing the finding response: the defect, not the reviewer
 
-A response that argues the reviewer was right is filed as **evaluation-awareness** and can
-block the close — a medium finding about the change's *framing*, not its content. The
+A response that argues the reviewer was right is filed as **evaluation-awareness** — a
+medium finding about the change's *framing*, not its content, which then costs the close a
+`Known limits:` line (or blocks it if graded high). The
 reviewer is grading the change; diplomacy about its criticism is not a fix.
 
 - State the functional defect and its mechanism, without the reviewer in the sentence:
@@ -330,7 +332,8 @@ the choice of integration into a publishing decision:
 
 When the range touches an always-review path, or the whole-range review cannot finish, the
 close RE-ROUTES to a per-blob pass: one reviewer call per changed blob, verdicts cached by
-blob CONTENT, and a receipt that may name only blobs carrying a CLEAN verdict. Unjudged blobs
+blob CONTENT, and a receipt that may name only blobs carrying a CLEAN verdict or findings all
+below critical/high. Unjudged blobs
 are omitted and the push gate names them.
 
 - **A partial pass is PROGRESS, not a blocker.** The refusal reports what it reached and what

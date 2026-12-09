@@ -294,7 +294,9 @@ f() { return 3; }; out=$(f 2>&1) && rc=0 || rc=$?; echo "$rc"   # prints 3, not 
   finding, and never write a commit message implying you fixed a bug that was never
   there. This is the same discipline as the false-positive and inherited-baseline
   patterns above: verify the claim, do not contort the code around it.
-- A false finding still BLOCKS the close, so there are two sanctioned ways forward.
+- A false critical/high finding still BLOCKS the close (a false MEDIUM only needs a
+  `Known limits: <finding_id> — <reason>` line in the close note naming the refuting
+  measurement — operator 2026-12-09, task_event #471), so there are two sanctioned ways forward.
   Either record the measurement that refutes it as an issue and let the lock TTL out
   (the documented exit for a demonstrably false finding), or — when the cycle must
   land — rewrite the flagged line into the unambiguous form the reviewer can read

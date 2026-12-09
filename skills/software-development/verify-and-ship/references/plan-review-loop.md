@@ -1,20 +1,26 @@
 # The plan-review loop — material, verdicts, folding
 
-How to run a PLAN through the governed adversarial reviewer and reach CLEAN. The standing
-operator rule is: non-trivial builds get the plan pro-reviewed BEFORE any code is written.
+How to run a PLAN through the governed adversarial reviewer and act on its verdict. The standing
+operator rule is: non-trivial builds get the plan pro-reviewed BEFORE any code is written — ONE
+round by default, fix critical/high only, at most one delta re-review, unfixed mediums listed in a
+"Known limits" section of the plan; when in doubt, skip the review (operator 2026-12-09,
+task_event #471).
 
 ```bash
 <repo>/venv/bin/python3 ops/scripts/orch-bus/adversarial-review.py \
     --cycle-id <id> --review --reviewer-id <name> --material-file <path>
-# after folding findings, supersede the verdict (full rewrite of the material):
+# only after fixing a critical/high: supersede the verdict ONCE (full rewrite of the material;
+# delta-only, FLEET_REVIEW_REREVIEW_CAP default 1, exit 3 at the cap if blocking remains):
 <repo>/venv/bin/python3 ops/scripts/orch-bus/adversarial-review.py \
     --cycle-id <id> --review --re-review --reviewer-id <name> --material-file <path-r2>
 ```
 
 - `--material-file` is required in practice: the reviewer's window sees ONLY that file, and pasting
   material inline on the command line is read as a request (filed as injection).
-- The runner prints NOTHING on its success path. A supersede line ("superseded <verdict> into
-  history") is the only stdout you can trust, and even that tells you nothing about the verdict.
+- The runner prints ONE decision line after recording a review: `review: N blocking
+  (critical/high) — fix them; at most one --re-review`, or `review: no blocking findings —
+  proceed; M medium must be fixed or documented under "Known limits"; …`. Read the stored row
+  for the findings themselves.
 - The cycle must be open (`begin_change`) — the review is keyed to the cycle id, one row per cycle.
 
 ## Reading the verdict from the store
@@ -32,7 +38,7 @@ print(c.execute("SELECT reviewer_model, prompt_tokens, completion_tokens, reason
   is not, so this is the portable read.
 - The `verdict` COLUMN reads `FINDINGS` whenever any finding exists, including info-only ones whose
   JSON verdict is `CLEAN`. Read the severities out of the JSON in `summary` before deciding whether
-  you are blocked.
+  you are blocked (only critical/high block).
 - `summary` is truncated by the store; the tail of a long finding can be cut. What you can read is
   enough to act on; do not assume the text ends where the field does.
 - `completion_tokens` at the caller's cap with empty content = the reviewer reasoned to the cap and
@@ -81,5 +87,6 @@ Findings that keep coming back, and the fold that clears each:
   instead of leaving it to be discovered as a contradiction.
 - A finding whose own `recommendation` says it is a property of the reviewer's window is
   non-blocking: fix the change, fold it if the fold is cheap, and do not re-roll the reviewer.
-- Budget two rounds: one FINDINGS round is normal, and an info finding on the first CLEAN is common.
-  Re-review costs one call, and a plan shipping with a fake guard in it costs the whole build.
+- Budget ONE round plus at most one delta re-review (the round cap): a critical/high on the first
+  round is normal — fix it and re-review once; medium/low/info on a CLEAN are advisory, never a
+  reason to re-review. A plan shipping with a fake guard in it (a high) costs the whole build.

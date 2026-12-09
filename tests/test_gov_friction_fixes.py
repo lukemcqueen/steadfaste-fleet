@@ -514,7 +514,7 @@ def main():
     test_review_range_scoped_to_authored_commits()
     print("F. scoping never lessens review")
     test_foreign_always_review_commit_still_triggers()
-    print("G. severity policy: MEDIUM+ blocks, LOW annotates")
+    print("G. severity policy: CRITICAL/HIGH block, MEDIUM/LOW annotate")
     test_severity_policy_blocks_high_and_above()
     print("H. refutation + triage layers")
     test_refute_layer_is_conservative()
