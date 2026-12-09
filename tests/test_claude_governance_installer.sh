@@ -273,6 +273,10 @@ usage_case "9d: larger window 1000000 lowered to 200000" '{"env":{"CLAUDE_CODE_A
   'assert d["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] == "200000"'
 usage_case "9e: non-integer window left alone" '{"env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"lots"}}' \
   'assert d["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] == "lots"'
+usage_case "9k: fresh settings -> subagents on sonnet" "" \
+  'assert d["env"]["CLAUDE_CODE_SUBAGENT_MODEL"] == "sonnet"'
+usage_case "9l: user subagent model kept" '{"env":{"CLAUDE_CODE_SUBAGENT_MODEL":"haiku"}}' \
+  'assert d["env"]["CLAUDE_CODE_SUBAGENT_MODEL"] == "haiku"'
 usage_case "9f: CLAUDE_CODE_MAX_CONTEXT_TOKENS and other keys untouched" \
   '{"theme":"light","env":{"CLAUDE_CODE_MAX_CONTEXT_TOKENS":"500000","FOO":"bar"}}' \
   'assert d["env"]["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] == "500000" and d["env"]["FOO"] == "bar" and d["theme"] == "light"'
