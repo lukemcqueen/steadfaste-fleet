@@ -233,36 +233,6 @@ def test_worktree_with_a_process_inside_is_kept(repo):
         proc.wait()
 
 
-def test_discover_finds_only_fleet_managed_main_checkouts(tmp_path, monkeypatch):
-    for name, marker, git in (("managed", True, True), ("plain", False, True), ("nogit", True, False)):
-        (tmp_path / name).mkdir()
-        if marker:
-            (tmp_path / name / ".steadfaste-fleet").mkdir()
-        if git:
-            (tmp_path / name / ".git").mkdir()
-    mod = _load()
-    monkeypatch.setattr(mod, "HOME", tmp_path)
-    assert mod.discover_repos() == [tmp_path / "managed"]
-
-
-def test_discover_skips_an_unreadable_home_entry(tmp_path, monkeypatch):
-    mod = _load()
-    good = tmp_path / "proj"
-    (good / ".git").mkdir(parents=True)
-    (good / ".steadfaste-fleet").mkdir()
-    (tmp_path / "locked").mkdir()
-    real = Path.is_dir
-
-    def is_dir(self):
-        if self.parent.name == "locked":
-            raise PermissionError(13, "denied")
-        return real(self)
-
-    monkeypatch.setattr(mod, "HOME", tmp_path)
-    monkeypatch.setattr(Path, "is_dir", is_dir)
-    assert mod.discover_repos() == [good]
-
-
 # ── Reach: pushed-but-unmerged, detached, ignored files, nested projects ──────
 
 def _pushed(main: Path, name: str) -> Path:
@@ -353,20 +323,26 @@ def test_report_mode_archives_nothing(repo, tmp_path):
     assert wt.exists() and report["worktrees"] and not (tmp_path / "archive").exists()
 
 
-def test_discover_reaches_nested_projects_and_skips_the_rest(tmp_path, monkeypatch):
-    def make(rel: str, marker: str = ".steadfaste-fleet"):
-        d = tmp_path / rel
-        (d / ".git").mkdir(parents=True)
-        if marker == ".steadfaste-fleet":
-            (d / marker).mkdir()
-        elif marker:
-            (d / marker).write_text("1. Call `begin_change` first.\n")
-        return d
+def test_checkouts_are_found_nested_and_unreadable_entries_skipped(tmp_path, monkeypatch):
+    for rel in ("Developer/AI/model", "Library/x", ".cache/y", "a/node_modules/b", "locked/z"):
+        (tmp_path / rel / ".git").mkdir(parents=True)
+    real = Path.is_dir
 
-    nested = make("Developer/AI/model")
-    by_file = make("Developer/PERSONAL/app", "CLAUDE.md")
-    for rel in ("Library/x", ".cache/y", "Developer/AI/model/vendor/z", "a/node_modules/b"):
-        make(rel)
-    mod = _load()
-    monkeypatch.setattr(mod, "HOME", tmp_path)
-    assert mod.discover_repos() == sorted([nested, by_file])
+    def is_dir(self):
+        if self.parent.name == "locked":
+            raise PermissionError(13, "denied")
+        return real(self)
+
+    monkeypatch.setattr(Path, "is_dir", is_dir)
+    assert _load().find_checkouts(tmp_path) == [tmp_path / "Developer" / "AI" / "model"]
+
+
+def test_only_the_fleet_repo_is_swept_automatically():
+    """Agents in other repos remove their own worktrees (operator, 2026-12-10)."""
+    wrapper = (REPO / "ops" / "scripts" / "agent" / "agent-worktree-cleanup.sh").read_text()
+    update = (REPO / "ops" / "scripts" / "fleet-update.sh").read_text()
+    for text in (wrapper, update, SCRIPT.read_text()):
+        assert "--discover" not in text
+    assert '--repo "$HOME/steadfaste-fleet"' in wrapper and '--repo "$REPO_DIR"' in update
+    manifest = (REPO / "ops" / "install" / "cron-manifest.yaml").read_text()
+    assert "agent-worktree-cleanup" in manifest  # the hourly trigger

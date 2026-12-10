@@ -88,7 +88,7 @@ with extra steps — it fixes one place and hides the defect from the rest.
 3. **Evidence before "done"** — claim completion only with real command output, test results, or file:line citations; report failures plainly.
 4. **Touch only what the task needs** — no drive-by refactors; see rule 6 for worktrees.
 5. **Fix the finding, never the gate** — when a hook or check blocks you, fix the underlying issue; never edit enforcement files to silence them.
-6. **Worktrees** — Work in the checkout you were started in. Create a git worktree only when another session holds a governance lock on that checkout (`check_repo_lock`) or it holds uncommitted changes that are not yours; then pass the worktree as `repo_path` to `begin_change`. Remove your worktree when your work in it is committed and pushed, merged or not (the branch keeps it), copying out any ignored file worth keeping first; `agent-janitor.py` clears other sessions' leftovers, so never remove those by hand. An uncommitted instruction-file update left by fleet-update counts as yours: commit it.
+6. **Worktrees** — Work in the checkout you were started in. Create a git worktree only when another session holds a governance lock on that checkout (`check_repo_lock`) or it holds uncommitted changes that are not yours; then pass the worktree as `repo_path` to `begin_change`. Remove a worktree you created as soon as its work is committed, pushed and the tree is clean; the branch stays, so do not wait for it to land. First keep or move any ignored file that exists only there (data, logs, results). Never remove another session's worktree without asking. An uncommitted instruction-file update left by fleet-update counts as yours: commit it.
 
 ---
 

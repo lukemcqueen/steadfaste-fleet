@@ -99,3 +99,25 @@ def test_the_real_process_walk_finds_a_registered_name(tmp_path):
     by_script = subprocess.run([sys.executable, str(script)],
                                capture_output=True, text=True).stdout.strip()
     assert (by_name, by_script) == ("agent", "agent")
+
+
+def _author_refused(chain, author, agent="titus"):
+    source = HOOK.read_text()
+    start = source.index("_ANCESTRY_LOGIN_RE=")
+    end = source.index("_commit_scope_guard() {")
+    script = "_ANCESTRY_AGENT_NAMES=claude\n" + source[start:end].replace(
+        '_ANCESTRY_AGENT_NAMES=""', "") + '_commit_author_refused "$1" "$2" "$3"\n'
+    return subprocess.run(["bash", "-c", script, "x", chain, author, agent]).returncode == 0
+
+
+def test_an_agent_may_not_commit_under_a_persons_name():
+    agent, person = "bash /bin/claude -zsh /usr/bin/login", "bash -zsh /usr/bin/login"
+    assert _author_refused(agent, "Pat Example")
+    assert not _author_refused(agent, "titus-agent")
+    assert not _author_refused(agent, "titusclaude")
+    assert not _author_refused(person, "Pat Example")
+    assert not _author_refused("bash cron", "Pat Example")  # no agent seen: not this check's call
+
+
+def test_the_hook_runs_the_author_check_on_the_commit_being_made():
+    assert '_commit_author_refused "$(_commit_scope_chain)" "$_AUTHOR_NAME" "$AGENT_NAME"' in HOOK.read_text()
