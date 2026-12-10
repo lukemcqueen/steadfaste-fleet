@@ -20,6 +20,7 @@ moses and esther hosts. No docker exec, no local-Postgres assumption.
   fleet doctor            run fleet-doctor
   fleet harness <cmd>     wire a coding agent (Pi, Claude Code, Codex) to the cortex
                        context store — list | show | install | verify | add
+  fleet model <cmd>       provider per coding agent — status | explain | use | reset
   fleet dashboard         open bus dashboard in browser
   fleet env               show current config
   fleet help              this message
@@ -32,6 +33,8 @@ Bus config comes from ~/steadfaste-fleet/.env:
   FLEET_BASIC_AUTH=user:pass              # nginx Basic auth
   FLEET_BUS_TOKEN=hbus_…                  # direct Bearer token
 """
+
+from __future__ import annotations
 
 import argparse
 import json
@@ -1456,6 +1459,19 @@ def cmd_pi(cfg: dict, args: list):
     sys.exit(_run_script(path, ["--check"]))
 
 
+def cmd_model(cfg: dict, args: list):
+    """`fleet model` — which provider each coding agent uses (fleet_lib.model_cli)."""
+    here = Path(__file__).resolve().parent
+    # Deployed: fleet_lib sits beside this file. Repo: one level up (ops/scripts).
+    for scripts in (here, here.parent):
+        if (scripts / "fleet_lib" / "model_cli.py").is_file():
+            sys.path.insert(0, str(scripts))
+            from fleet_lib import model_cli
+            sys.exit(model_cli.main(args))
+    print("fleet model: fleet_lib/model_cli.py not found — run fleet-update.sh", file=sys.stderr)
+    sys.exit(1)
+
+
 def cmd_help(cfg: dict, args: list):
     """Show this help."""
     print(__doc__.strip())
@@ -1477,6 +1493,7 @@ def cmd_help(cfg: dict, args: list):
     print("                          (list | show | install | verify | add)")
     print("  fleet pi <cmd>           — Pi's cortex wiring on THIS host, user scope")
     print("                          (install | check | skills)")
+    print("  fleet model <cmd>        — provider per coding agent (status | explain | use | reset)")
     print("  fleet dashboard          — open bus dashboard")
     print("  fleet env                — show config")
     print("  fleet help               — this message")
@@ -1496,6 +1513,7 @@ COMMANDS = {
     "doctor": cmd_doctor,
     "harness": cmd_harness,
     "pi": cmd_pi,
+    "model": cmd_model,
     "dashboard": cmd_dashboard,
     "kill": cmd_kill,
     "env": cmd_env,

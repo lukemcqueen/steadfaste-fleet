@@ -11,19 +11,60 @@
     "openrouter": {
       "mode": "auto",
       "source": "router-models.json",
-      "tier_map": {"small": "simple", "medium": "medium", "high": "hard", "escalate": "hard"}
+      "tier_map": {
+        "small": "simple",
+        "medium": "medium",
+        "high": "hard",
+        "escalate": "hard"
+      },
+      "key": "OPENROUTER_API_KEY"
     },
     "anthropic": {
       "mode": "manual",
       "tiers": {
-        "small": {"general": ["haiku"]},
-        "medium": {"general": ["sonnet"]},
-        "high": {"general": ["opus"]},
-        "escalate": {"general": ["opus"]}
+        "small": {
+          "general": [
+            "haiku"
+          ]
+        },
+        "medium": {
+          "general": [
+            "sonnet"
+          ]
+        },
+        "high": {
+          "general": [
+            "opus"
+          ]
+        },
+        "escalate": {
+          "general": [
+            "opus"
+          ]
+        }
       },
-      "effort": {"small": "low", "medium": "medium", "high": "medium", "escalate": "high"}
+      "effort": {
+        "small": "low",
+        "medium": "medium",
+        "high": "medium",
+        "escalate": "high"
+      },
+      "key": "ANTHROPIC_API_KEY",
+      "native_agents": [
+        "claude-code"
+      ]
     },
-    "openai": {"mode": "manual", "tiers": {}},
-    "local": {"mode": "manual", "tiers": {}}
+    "openai": {
+      "mode": "manual",
+      "tiers": {},
+      "key": "OPENAI_API_KEY",
+      "native_agents": [
+        "codex"
+      ]
+    },
+    "local": {
+      "mode": "manual",
+      "tiers": {}
+    }
   }
 }

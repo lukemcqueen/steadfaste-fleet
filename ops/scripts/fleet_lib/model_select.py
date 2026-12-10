@@ -54,8 +54,9 @@ def _section(data: dict, key: str, path: Path) -> dict:
 def provider_for(agent: str, role: str = "") -> tuple[str, str]:
     """(provider, where that choice came from).
 
-    This machine's entry, then the fleet's, then the fleet default. A role has
-    its own entry and never follows the agent's provider.
+    This machine's entry for the agent, this machine's default, the fleet's
+    entry, then the fleet default. A role has its own entry and never follows
+    the agent's provider.
     """
     catalog = _read(CATALOG_PATH)
     machine = _read(MACHINE_PATH, optional=True)
@@ -66,6 +67,8 @@ def provider_for(agent: str, role: str = "") -> tuple[str, str]:
     local = _section(machine, group, MACHINE_PATH)
     if name in local:
         return str(local[name]), "this machine"
+    if not role and machine.get("default"):
+        return str(machine["default"]), "this machine"
     if name in fleet:
         return str(fleet[name]), "fleet role" if role else "fleet agent"
     return str(catalog.get("default") or ""), "fleet default"
