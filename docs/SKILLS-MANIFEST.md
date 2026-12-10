@@ -39,7 +39,6 @@ their domain.
 | `blackbox` | 1.0.1 | Delegate coding tasks to the Blackbox AI multi-model CLI. | `skill_view(name='blackbox')` |
 | `evaluating-agent-frameworks` | 1.0.0 | Evaluate an external agent framework for interop. | `skill_view(name='evaluating-agent-frameworks')` |
 | `grok` | 0.1.1 | Delegate coding to xAI Grok Build CLI (features, PRs). | `skill_view(name='grok')` |
-| `honcho` | 2.0.0 | Configure and troubleshoot Honcho memory for Hermes. | `skill_view(name='honcho')` |
 | `openhands` | 0.1.0 | Delegate coding to OpenHands CLI (model-agnostic, LiteLLM). | `skill_view(name='openhands')` |
 | `pi-coding-agent` | 1.0.0 | Operate the Pi coding agent CLI — install, extensions, Jev. | `skill_view(name='pi-coding-agent')` |
 | `steadfaste-fleet` | 2.0.0 | Install, configure, and maintain Steadfaste Fleet — the observability and knowledge layer for Hermes Agent... | `skill_view(name='steadfaste-fleet')` |
@@ -718,7 +717,7 @@ their domain.
 
 ## Naming Convention
 
-Skills ported from AgentKore were renamed from `ak-*` to `hc-*`, and the
+Steadfaste skills were renamed from `ak-*` to `hc-*`, and the
 `hc-*` aliases were retired to `fleet-*` on 2026-11-12:
 - `ak-elicit` → `requirements-elicitation`
 - `ak-party` → `architecture-review`
@@ -740,7 +739,7 @@ references remain.
 
 | Date | Change |
 |------|--------|
-| 2026-06-11 | Initial manifest — 9 skills ported from AgentKore |
+| 2026-06-11 | Initial manifest — 9 Steadfaste skills |
 | 2026-06-11 | TDD merged into change-test-loop (v1.1.0), writing-plans merged into plan (v2.1.0) |
 | 2026-06-09 | Added public-contribution, skill-from-lesson (software-development), nginx-web-app-deployment (devops), SOUL.md template, updated nginx template |
 | 2026-06-09 | Added pr-review (github), package-security (devops). skill-from-lesson absorbed into save-lesson (v1.1.0). documentation-maintenance-audit absorbed into project-readiness. |

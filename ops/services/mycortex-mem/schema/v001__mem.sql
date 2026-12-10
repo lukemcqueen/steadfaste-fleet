@@ -1,5 +1,5 @@
 -- ============================================================================
--- mycortex_mem schema v001 — persistent memory (Honcho replacement)
+-- mycortex_mem schema v001 — persistent memory
 -- Backend for the mycortex-mem MemoryProvider plugin.
 -- Target: mycortex-postgres, database mycortex, schema mycortex_mem
 --

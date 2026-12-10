@@ -485,4 +485,4 @@ Time: ~10–15 turns including context and follow-ups.
 
 ## Attribution
 
-Adapted from AgentKore's requirements elicitation workflow — MIT © 2025. Originally developed for structured domain exploration in AI-assisted software projects.
+A Steadfaste requirements elicitation workflow. Originally developed for structured domain exploration in AI-assisted software projects.

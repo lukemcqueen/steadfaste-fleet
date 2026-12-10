@@ -166,11 +166,27 @@ The fleet update pipeline orchestrates coordinated rollouts across all agents us
 
 ---
 
+## 🙏 Credits
+
+Much of this is built on other people's work and ideas, including:
+
+- **Memory:** [Garry Tan](https://github.com/garrytan)'s knowledge brain (mycortex)
+- **Loop governance:** [Cobus Greyling](https://github.com/cobusgreyling/loop-engineering)'s loop and fleet engineering, [swarm-orchestrator](https://github.com/moonrunnerkc/swarm-orchestrator), [wshobson/agents](https://github.com/wshobson/agents)
+- **Model routing:** [TypeSafe Jev](docs/design/router-layer.md) and [hermes-jev-skills](https://github.com/kerpopule/hermes-jev-skills), for model efficiency
+- **Context and skills:** [12-Factor Agents](https://github.com/humanlayer/12-factor-agents), [Hermes Agent](https://github.com/NousResearch/hermes-agent), [superpowers](https://github.com/obra/superpowers), [Matt Pocock's skills](https://github.com/mattpocock/skills)
+
+Full list: [Acknowledgements](docs/ACKNOWLEDGEMENTS.md)
+
+We have tried to credit everyone, but we may have missed some. If you believe we missed a credit, please [file a request](https://github.com/lukemcqueen/steadfaste-fleet/issues/new).
+
+---
+
 ## 📚 Documentation
 
 | Document | What it covers |
 |----------|---------------|
 | [Enterprise Patterns](docs/PATTERNS.md) | Reusable patterns with file paths and reading order |
+| [Acknowledgements](docs/ACKNOWLEDGEMENTS.md) | Projects and ideas this is built on |
 | [Security Guide](docs/SECURITY.md) | 🔒 Port risks, file permissions, firewall setup, recovery |
 | [Architecture](docs/architecture.md) | System diagram, services, port map, design principles |
 | [Harness Index](ops/install/harnesses/INDEX.md) | Supported coding agents and how each is wired |
