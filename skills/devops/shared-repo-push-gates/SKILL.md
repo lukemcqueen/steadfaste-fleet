@@ -1106,8 +1106,11 @@ written while every code path looked correct.
   PATH-SCOPED amend passes the guard: `git commit --amend --only -m '<correct subject>' -- <paths>`
   builds a partial index like any `--only` commit (proven 2026-12-10, cycle #15578: the dedupe
   amend landed with the full hook chain green). Use it to fix a stale subject on a LANDED, UNPUSHED
-  commit — a NEW commit cannot change the subject of the one already in history — and the review
-  receipt survives on content coverage when the amended tip moves. **A blocked compound ran NONE of its stages**, so the retry fails
+  commit — a NEW commit cannot change the subject of the one already in history. The review
+  receipt survives an amend ONLY via content coverage (rule 2), and rule 2 requires a non-empty
+  `reviewed_blobs` — an A0 docs-only close writes an EMPTY map (rule 1 binds tip+base exactly), so
+  after an A0 close any amend moves the tip and INVALIDATES the receipt: close a NEW cycle before
+  pushing instead of trusting the old one. **A blocked compound ran NONE of its stages**, so the retry fails
   for a reason that looks unrelated: `git add <path> && git commit …` refused for a missing skill
   (or any gate) leaves the path UNSTAGED, and the next `git commit -- <path>` answers
   `error: pathspec '<path>' did not match any file(s) known to git` — which reads like a missing
