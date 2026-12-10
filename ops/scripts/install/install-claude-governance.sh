@@ -184,10 +184,16 @@ for _name in DIRECT:
     _spec = _proj.get(_name)
     if not isinstance(_spec, dict):
         continue
-    _toks = [_spec.get("command", "")] + list(_spec.get("args") or [])
+    # ADV-15583-1: an entry with NO spawnable command (url/sse-style, a typo,
+    # null) must not overwrite the DIRECT form with an empty-command server —
+    # keep the fallback like every other unusable shape.
+    _cmd = _spec.get("command")
+    if not isinstance(_cmd, str) or not _cmd.strip():
+        continue
+    _toks = [_cmd] + list(_spec.get("args") or [])
     if any(_t and not _local(_t) for _t in _toks):
         continue
-    GOVERNANCE[_name] = server(_spec.get("command", ""),
+    GOVERNANCE[_name] = server(_cmd,
                                _spec.get("args") or [],
                                {"AGENT_NAME": "{{AGENT_NAME}}"})
 

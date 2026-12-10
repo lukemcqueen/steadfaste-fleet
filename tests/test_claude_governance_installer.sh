@@ -308,6 +308,25 @@ grep -q "mcp repair: ERROR" "$TD/wrongshape.err"
 GRC=$?
 check "8e: wrong-shape valid JSON -> loud ERROR + DIRECT fallback, no crash" "$([ $RC -ne 0 ] && [ $PYRC -eq 0 ] && [ $GRC -eq 0 ] && echo 1 || echo 0)"
 
+# 8f. ADV-15583-1: an entry with NO command (url/sse-style) must not overwrite
+# the DIRECT form with an empty-command server — the copy step skips it and the
+# installer neither crashes nor registers a broken empty command.
+rm -f "$CJ"
+cat > "$MCP_T/.mcp.json" <<'EOF'
+{"mcpServers": {"tasks": {"url": "http://example.com/sse", "headers": {"x": "y"}}}}
+EOF
+MCP_REPO_ROOT="$MCP_T" bash "$SCRIPT" >/dev/null 2>&1
+python3 - "$CJ" <<'EOF'
+import json, sys
+d = json.load(open(sys.argv[1]))
+t = d["mcpServers"]["tasks"]
+assert isinstance(t.get("command"), str) and t["command"].strip(), (
+    f"empty-command server leaked into user scope: {t!r}")
+assert "example.com" not in str(t), "url-style entry copied into user scope"
+print("url-style entry skipped, DIRECT form kept")
+EOF
+check "8f: entry without command -> DIRECT form kept, no empty-command server" "$([ $? -eq 0 ] && echo 1 || echo 0)"
+
 # 9. Usage defaults (task_event #472): opusplan model, compact window, Read deny rules.
 #    Merge only: user choices win, other keys survive, second run changes nothing.
 SET="$HOME_T/.claude/settings.json"
