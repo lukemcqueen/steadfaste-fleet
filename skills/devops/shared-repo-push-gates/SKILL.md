@@ -164,11 +164,23 @@ and invalidates the receipt, so push immediately after closing. Full detail:
   away. The deciding read is the GATE LOG, not the blob map: `grep -e '<cycle id>' -e 'simple'
   ~/.steadfaste-fleet/logs/loop-governance.log`. A line reading `self-adversarial review: cycle N
   simple (L lines, F files) — skip` means NOTHING was judged (`L`/`F` are the WINDOW's numbers, never
-  the range's); a line reading `self-adversarial review: cycle N A0 docs-only (L lines, F files,
-  class A0) — no model judge` means a REAL review ran — docs-only is a no-model-judge class, so an
-  empty `reviewed_blobs` beside a `reviewed_files` list is its NORMAL shape, not a tell: the
-  `review-receipt-check.py` exact tip/base match (rule 1) authorizes it legitimately, and the blob
-  map only matters for the rebase-survival rule 2. Only a log showing skip, or the wide-range
+  the range's). A line reading `self-adversarial review: cycle N A0 docs-only (L lines, F files,
+  class A0) — no model judge` means a REAL (deterministic) review ran, and an empty `reviewed_blobs`
+  beside a `reviewed_files` list is its NORMAL shape — but only when the A0 class was assigned to a
+  range that really is docs-only. How A0 is decided and how to confirm it:
+  `mcp-servers/loop-gov-mcp.py` `_range_is_docs_only()` (l. 7210) computes the class FROM THE DIFF —
+  every path must be a doc suffix or live under a `DOC_ONLY_DIR_PREFIXES` prefix, and ANY
+  always-review path disqualifies the range even if it ends in `.md`; an empty or unparseable path
+  list is NOT docs-only (its docstring says so: "cannot be claimed from a note"). The skip decision
+  is `_decide_skip()` (l. 7406): `A0 -> skip the model judge (NO call)`, recorded in the log with
+  the same line — so the log line is the receipt's evidence, and the class name `A0` in that line
+  could only have been assigned to a range the diff predicate accepted. Observed instance: cycle
+  15513, `A0 docs-only (4 lines, 1 files, class A0) — no model judge`, receipt written with
+  `reviewed_blobs` from `review-receipt-check.py`. The empty map is then legitimate BECAUSE the
+  receipt is bound by the EXACT tip/base match (rule 1 of `ops/scripts/lib/review-receipt-check.py`,
+  l. 96-97: `tip_sha == tip and base_sha == base` → authorises; its own docstring l. 26: "a receipt
+  with no `reviewed_blobs` is only ever accepted by rule 1"); the blob map only matters for the
+  rebase-survival rule 2 (content coverage). Only a log showing skip, or the wide-range
   `close refused ... (REVIEW_INCOMPLETE)` refusal, makes the empty map hollow. Hollow remedy below;
   never push merely because a hollow receipt got accepted — a gate that accepts is exactly the thing
   the receipt exists to make meaningful.
