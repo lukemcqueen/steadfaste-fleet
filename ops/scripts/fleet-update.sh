@@ -997,6 +997,7 @@ fi
 register "ops/scripts/fleet_lib/tools.py"         "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/tools.py"
 register "ops/scripts/fleet_lib/models.py"        "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/models.py" "fleet-gateway" "restart_running_fleet_gateways"
 register "ops/scripts/fleet_lib/model_select.py"  "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/model_select.py"
+register "ops/scripts/fleet_lib/model_cli.py"     "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/model_cli.py"
 register "config/model-catalog.json"             "${FLEET_DEPLOY_HOME}/config/model-catalog.json"
 register "ops/scripts/fleet_lib/env.py"           "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/env.py"
 register "ops/scripts/fleet_lib/identity.py"      "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/identity.py"
