@@ -205,47 +205,54 @@ fi
 # fleet-governance write-gate fails CLOSED on every write-class tool call
 # ("Pi is not in a git repo and FLEET_SESSION_REPO is unset") and the agent
 # reads as broken/dumb (measured on the Titus pi bot, 2026-12-01, cycle
-# #10587). The gateway config is host-local (~/.steadfaste-fleet/gateway.yaml)
+# #10587). Gateway configs are host-local (~/.steadfaste-fleet/gateway*.yaml)
 # and NOT covered by any earlier layer, so a host can pass every server/skill
 # check and still serve a bot that cannot write. This layer fails such a host.
-GATEWAY_YAML="$DEPLOY/gateway-pi.yaml"
-if [[ ! -f "$GATEWAY_YAML" ]] && [[ -f "$DEPLOY/gateway.yaml" ]]; then
-  GATEWAY_YAML="$DEPLOY/gateway.yaml"   # hosts not yet renamed (legacy primary)
-fi
-if [[ ! -f "$GATEWAY_YAML" ]]; then
-  _line 1 NA "no fleet-gateway config ($GATEWAY_YAML) — nothing to pin (gateway-served pi absent)"
-else
+# EVERY fleet-gateway config is scanned, not just the primary: a second bot
+# ships on its own config (gateway-esther0001.yaml), and a layer that read
+# only gateway-pi.yaml/gateway.yaml let @Esther0001Bot run without the pin
+# while the audit reported NA (esther, 2026-12-10, cycle #15592).
+GATEWAY_FILES=("$DEPLOY"/gateway.yaml "$DEPLOY"/gateway-*.yaml)
+{
   _GATEWAY_TMP="$(mktemp "${TMPDIR:-/tmp}/cortex-audit-gateway.XXXXXX" 2>/dev/null)"
-  GATEWAY_YAML="$GATEWAY_YAML" python3 - <<'PY' >"$_GATEWAY_TMP"
+  GATEWAY_FILES_CSV="$(printf '%s\n' "${GATEWAY_FILES[@]}")" GATEWAY_YAML="$DEPLOY" python3 - <<'PY' >"$_GATEWAY_TMP"
 import json, os
 from pathlib import Path
-raw = Path(os.environ["GATEWAY_YAML"]).read_text()
-try:
-    doc = json.loads(raw)
-except ValueError as e:
-    print("invalid")
+cands = [ln for ln in os.environ["GATEWAY_FILES_CSV"].splitlines() if ln.strip()]
+files = [c for c in cands if Path(c).is_file() and ".example." not in Path(c).name]
+if not files:
+    print("nofile")
     raise SystemExit
-backends = doc.get("backends") or []
+invalid = []
 pi_backends = []
-for b in backends:
-    if not isinstance(b, dict):
+for f in files:
+    try:
+        doc = json.loads(Path(f).read_text())
+    except ValueError:
+        invalid.append(f)
         continue
-    if b.get("kind") != "command":
-        continue
-    cmd = b.get("command") or []
-    first = str(cmd[0]) if isinstance(cmd, list) and cmd else str(cmd)
-    base = Path(first).name if first else ""
-    if base == "pi" or "/.pi/agent/bin/pi" in first:
-        pi_backends.append(b)
+    for b in (doc.get("backends") or []):
+        if not isinstance(b, dict):
+            continue
+        if b.get("kind") != "command":
+            continue
+        cmd = b.get("command") or []
+        first = str(cmd[0]) if isinstance(cmd, list) and cmd else str(cmd)
+        base = Path(first).name if first else ""
+        if base == "pi" or "/.pi/agent/bin/pi" in first:
+            pi_backends.append((f, b))
+if invalid:
+    print("invalid:" + ",".join(invalid))
+    raise SystemExit
 if not pi_backends:
     print("nopi")
     raise SystemExit
 bad = []
-for b in pi_backends:
+for f, b in pi_backends:
     env = b.get("env") or {}
     pin = str(env.get("FLEET_SESSION_REPO") or "").strip()
     if not pin:
-        bad.append(str(b.get("name") or "pi"))
+        bad.append(f"{Path(f).name}:{b.get('name') or 'pi'}")
 print("ok" if not bad else "missing:" + ",".join(bad))
 PY
   _g_rc=$?
@@ -257,13 +264,16 @@ PY
   else
     case "$gateway_verdict" in
       ok)
-        _line 1 PASS "gateway pi backend pins FLEET_SESSION_REPO (write-gate can resolve a repo)"
+        _line 1 PASS "every gateway pi backend pins FLEET_SESSION_REPO (write-gate can resolve a repo)"
         ;;
       nopi)
-        _line 1 NA "gateway config present but no command-kind pi backend — nothing for this audit to pin"
+        _line 1 NA "gateway config(s) present but no command-kind pi backend — nothing for this audit to pin"
         ;;
-      invalid)
-        _failed 1 "$GATEWAY_YAML is not valid JSON — the gateway cannot parse its own config"
+      nofile)
+        _line 1 NA "no fleet-gateway config (gateway*.yaml in $DEPLOY) — nothing to pin (gateway-served pi absent)"
+        ;;
+      invalid:*)
+        _failed 1 "${gateway_verdict#invalid:} is not valid JSON — the gateway cannot parse its own config"
         ;;
       missing:*)
         _failed 1 "gateway pi backend(s) ${gateway_verdict#missing:} have NO FLEET_SESSION_REPO in env — every write fails closed ('Pi is not in a git repo and FLEET_SESSION_REPO is unset'). Fix: add FLEET_SESSION_REPO=<abs path to the governed checkout> to the backend env block (see ops/scripts/gateway-pi.example.yaml)"
@@ -273,7 +283,7 @@ PY
         ;;
     esac
   fi
-fi
+}
 
 # ── Layer 2: curated always-skills ──
 if [[ ! -f "$SETTINGS" ]]; then
