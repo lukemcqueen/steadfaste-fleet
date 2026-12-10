@@ -232,6 +232,21 @@ def _flash_class_token(router_models_path: str = "") -> str:
     return str((doc.get("free_tier_policy") or {}).get("class") or "flash").lower()
 
 
+def screen_reviewer_override(value: str, name: str) -> str:
+    """A reviewer override as a bare model id, or '' when unset or banned.
+
+    The flash ban covers every reviewer source: a banned override is ignored,
+    said so on stderr, and reported by fleet-doctor.
+    """
+    model = _strip_routing_label((value or "").strip())[0]
+    banned = _flash_class_token()
+    if model and banned and banned in model.lower():
+        print(f"WARNING: {name}={model} ignored: {banned}-class models may not "
+              f"review; using the routed default", file=sys.stderr)
+        return ""
+    return model
+
+
 def route_reviewer_model(router_models_path: str = "") -> str:
     """Route the reviewer via `jev route` + the fleet pool walk (the cron's process).
 
@@ -294,7 +309,7 @@ def get_reviewer_default() -> str:
 
 
 def get_reviewer_model() -> str:
-    """Resolve the reviewer default: env ADVERSARIAL_REVIEWER_MODEL, else the
+    """Resolve the reviewer default: a permitted ADVERSARIAL_REVIEWER_MODEL, else the
     routed default (never flash), else the canonical constant (fail-closed).
 
     Reads process env FIRST, then the env file, then routes, then the canonical
@@ -302,12 +317,12 @@ def get_reviewer_model() -> str:
     host's process-level override must win, exactly as loop-gov reads it), and
     differing from the generic get_model() order on purpose.
     """
-    filename = os.environ.get("ADVERSARIAL_REVIEWER_MODEL") \
+    override = os.environ.get("ADVERSARIAL_REVIEWER_MODEL") \
         or load_models_env().get("ADVERSARIAL_REVIEWER_MODEL")
-    if filename:
-        # A routing label (`openrouter:org/model`) is not an API model id.
-        return _strip_routing_label(filename)[0]
-    return get_reviewer_default()
+    # Screening also strips a routing label (`openrouter:org/model`), which is
+    # not an API model id.
+    return screen_reviewer_override(
+        override, "ADVERSARIAL_REVIEWER_MODEL") or get_reviewer_default()
 
 
 def _review_price_rates(model: str, router_models_path: str = "") -> dict:
