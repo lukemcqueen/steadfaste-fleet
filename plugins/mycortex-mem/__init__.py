@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""mycortex-mem memory plugin — MemoryProvider for local Postgres memory (Honcho replacement).
+"""mycortex-mem memory plugin — MemoryProvider for local Postgres memory.
 
 Provides cross-session user modeling with dialectic Q&A, semantic search,
 peer cards, and persistent conclusions via the mycortex-mem schema on
@@ -245,7 +245,7 @@ CONCLUDE_SCHEMA = {
 
 
 class MycortexMemMemoryProvider(MemoryProvider):
-    """Postgres-based persistent memory (Honcho replacement)."""
+    """Postgres-based persistent memory."""
 
     def __init__(self, query_rewriter: Optional[Callable[[str], str]] = None):
         self._pg: Optional[_PgConnection] = None

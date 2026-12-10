@@ -4,7 +4,7 @@
 
 ## Skill Naming
 
-Skills ported from AgentKore use descriptive names; the legacy `hc-` prefix
+Steadfaste skills use descriptive names; the legacy `hc-` prefix
 (retired 2026-11-12) is preserved as the **`fleet-` aliases** in frontmatter so
 old references still resolve (hc-party → fleet-party, hc-elicit → fleet-elicit — STALE aliases).
 

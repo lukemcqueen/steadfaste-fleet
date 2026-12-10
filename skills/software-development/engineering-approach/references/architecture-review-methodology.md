@@ -1,6 +1,6 @@
 # Architecture Review Methodology (fleet-party pattern)
 
-Structured trade-off review for complex architecture decisions. Maps to the fleet-party phase of AgentKore's `/plan` command. Run AFTER a PRD is drafted and BEFORE building begins.
+Structured trade-off review for complex architecture decisions. Maps to the fleet-party phase of Steadfaste's `/plan` command. Run AFTER a PRD is drafted and BEFORE building begins.
 
 ## When to Use
 

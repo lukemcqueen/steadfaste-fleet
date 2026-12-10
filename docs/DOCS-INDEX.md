@@ -111,6 +111,7 @@ repo; this public repo carries only framework docs (PRDs, design, reference).
 |-----|-------------|
 | `docs/SECURITY.md` | Security guide — ports, permissions, passwords, firewall (pf + fail2ban), recovery |
 | `docs/THIRD_PARTY_LICENSES.md` | Third-party license attributions |
+| `docs/ACKNOWLEDGEMENTS.md` | Credits for the projects and ideas this is built on |
 | `docs/symlink-policy.md` | Symlink policy — where symlinks are allowed/forbidden |
 
 ## Research & Advisory

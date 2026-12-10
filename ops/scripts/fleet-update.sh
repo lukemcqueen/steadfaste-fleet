@@ -1005,7 +1005,7 @@ register "ops/services/mycortex/schema/v002__rls-admin-reader-grants.sql" "${FLE
 register "ops/services/mycortex/schema/v003__admin-schema-version-grant.sql" "${FLEET_DEPLOY_HOME}/services/mycortex/schema/v003__admin-schema-version-grant.sql"
 register "ops/services/mycortex/schema/v004__embeddings.sql" "${FLEET_DEPLOY_HOME}/services/mycortex/schema/v004__embeddings.sql"
 
-# mycortex-mem — persistent memory provider (Honcho replacement)
+# mycortex-mem — persistent memory provider
 register "ops/services/mycortex-mem/migrate.py"            "${FLEET_DEPLOY_HOME}/services/mycortex-mem/migrate.py"
 register "ops/services/mycortex-mem/schema/v001__mem.sql"  "${FLEET_DEPLOY_HOME}/services/mycortex-mem/schema/v001__mem.sql"
 # S2c — memory + session over one store: the shared psql seam + checkpoint schema.
@@ -2816,8 +2816,8 @@ deploy_mycortex_plugin() {
 }
 
 # ── Memory + Guard Plugin Deploy ─────────────────────────────
-# Deploys the mycortex-mem (persistent memory provider, Honcho
-# replacement) and prompt-guard (LLM request middleware) plugins as
+# Deploys the mycortex-mem (persistent memory provider)
+# and prompt-guard (LLM request middleware) plugins as
 # plain COPIES to ~/.hermes/plugins/. Sources of truth live in the
 # repo plugins/ dir — the deployed copies are deploy artifacts, and
 # fleet-doctor's Deploy sync check verifies repo↔deployed parity.
@@ -3620,7 +3620,7 @@ main() {
     fi
   fi
 
-  # ── Apply mycortex-mem schema (memory provider — Honcho replacement) ──
+  # ── Apply mycortex-mem schema (memory provider) ──
   # Gate: only hosts whose memory.provider is mycortex-mem need this schema.
   # A host with a different provider (or none) would otherwise hard-fail the
   # ENTIRE update when the migration can't apply — bricking its deploy

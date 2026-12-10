@@ -6,7 +6,7 @@ description: |
 
   Triggers: 'fix tests', 'make tests pass', 'refactor', 'change-test loop', 'debug failing test'
 version: 1.1.0
-author: Titus (ported from AgentKore)
+author: Titus (Steadfaste)
 ---
 
 # Change-Test Loop
