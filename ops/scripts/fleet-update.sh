@@ -3374,6 +3374,9 @@ main() {
 
   # Source OS config for nginx path variables (NGINX_CONFIG_DIR, NGINX_LOG_DIR, NGINX_HTPASSWD)
   local os_config="${FLEET_DEPLOY_HOME}/scripts/install/os-config.sh"
+  # First deploy: nothing is deployed yet, so use the repo copy (it defines
+  # ensure_agent_identity below).
+  [[ -f "$os_config" ]] || os_config="${REPO_DIR}/ops/scripts/install/os-config.sh"
   [[ -f "$os_config" ]] && source "$os_config" 2>/dev/null || true
 
   # ── Agent identity (git authorship) ──
