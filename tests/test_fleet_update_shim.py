@@ -16,6 +16,7 @@ pinned here:
    non-mutating invocation; running the full deploy in a unit test would
    mutate the host.
 """
+import os
 import subprocess
 from pathlib import Path
 
@@ -35,3 +36,12 @@ def test_status_reaches_the_real_script():
     # The banner + the status section are produced by fleet-update.sh itself —
     # reaching them proves the real script ran.
     assert "Changed files since last update" in run.stdout
+
+def test_status_never_rewrites_the_git_author():
+    def author():
+        return subprocess.run(["git", "-C", str(SCRIPT.parent), "config", "--get", "user.name"],
+                              capture_output=True, text=True).stdout
+    before = author()
+    subprocess.run(["bash", str(SCRIPT), "--status"], capture_output=True, timeout=120,
+                   env={**os.environ, "AGENT_NAME": "someone-else"})
+    assert author() == before

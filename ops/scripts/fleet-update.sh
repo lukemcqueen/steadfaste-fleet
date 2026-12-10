@@ -3392,8 +3392,12 @@ main() {
     error "  ${HOME}/.steadfaste-fleet/agent.env  (AGENT_NAME=<your-agent>)"
     exit 1
   fi
-  git config user.name  "$(git_author_name)"  2>/dev/null || true
-  git config user.email "$(git_author_email)" 2>/dev/null || true
+  # --status / --dry-run only report: an AGENT_NAME in the caller's environment
+  # must not re-author the checkout (config is shared by every worktree).
+  if ! $STATUS_ONLY && ! $DRY_RUN; then
+    git config user.name  "$(git_author_name)"  2>/dev/null || true
+    git config user.email "$(git_author_email)" 2>/dev/null || true
+  fi
   info "Agent identity: ${AGENT_NAME} (git author: $(git_author_name) <$(git_author_email)>)"
 
   # ── The fleet interpreter, DECLARED once per host ──
