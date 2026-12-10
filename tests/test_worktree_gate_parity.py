@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -118,3 +119,14 @@ def test_one_sessions_lock_never_blocks_or_releases_anothers(tmp_path, monkeypat
     srv._session_lock_path("sess_a").write_text('{"repo_slug": "steadfaste-fleet"}')
     monkeypatch.setattr(srv, "get_session_id", lambda args=None: "sess_b")
     assert srv._read_lock({}) is None   # begin_change for B sees no conflict
+
+
+def test_a_hook_environment_cannot_reach_the_real_repo(tmp_path):
+    """conftest drops git's location variables, so fixtures stay in their temp repos."""
+    probe = tmp_path / "test_probe.py"
+    probe.write_text("import os\ndef test_x():\n    assert 'GIT_DIR' not in os.environ\n")
+    (tmp_path / "conftest.py").write_text((REPO / "tests" / "conftest.py").read_text())
+    run = subprocess.run([sys.executable, "-m", "pytest", str(probe), "-q", "-p", "no:warnings"],
+                         cwd=tmp_path, env={**os.environ, "GIT_DIR": str(REPO / ".git")},
+                         capture_output=True, text=True)
+    assert run.returncode == 0, run.stdout + run.stderr
