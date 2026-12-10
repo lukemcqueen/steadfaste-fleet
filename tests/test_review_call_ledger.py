@@ -576,3 +576,11 @@ def test_legacy_table_is_migrated_in_place(gov, monkeypatch):
     assert legacy == (10, None, None)   # pre-migration rows stay, still unpriced
     assert total == 2
 
+
+
+def test_a_labelled_reviewer_override_resolves_to_the_bare_api_id(monkeypatch):
+    import fleet_lib.models as m
+    monkeypatch.setenv("ADVERSARIAL_REVIEWER_MODEL", "openrouter:org/some-model")
+    assert m.get_reviewer_model() == "org/some-model"
+    monkeypatch.setenv("ADVERSARIAL_REVIEWER_MODEL", "qwen2.5:3b")  # a tag, not a label
+    assert m.get_reviewer_model() == "qwen2.5:3b"
