@@ -243,3 +243,21 @@ def test_discover_finds_only_fleet_managed_main_checkouts(tmp_path, monkeypatch)
     mod = _load()
     monkeypatch.setattr(mod, "HOME", tmp_path)
     assert mod.discover_repos() == [tmp_path / "managed"]
+
+
+def test_discover_skips_an_unreadable_home_entry(tmp_path, monkeypatch):
+    mod = _load()
+    good = tmp_path / "proj"
+    (good / ".git").mkdir(parents=True)
+    (good / ".steadfaste-fleet").mkdir()
+    (tmp_path / "locked").mkdir()
+    real = Path.is_dir
+
+    def is_dir(self):
+        if self.parent.name == "locked":
+            raise PermissionError(13, "denied")
+        return real(self)
+
+    monkeypatch.setattr(mod, "HOME", tmp_path)
+    monkeypatch.setattr(Path, "is_dir", is_dir)
+    assert mod.discover_repos() == [good]

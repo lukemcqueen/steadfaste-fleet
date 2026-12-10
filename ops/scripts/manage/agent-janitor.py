@@ -130,7 +130,8 @@ CACHE_NAMES = {"node_modules", "__pycache__", ".venv", "venv", "dist", "build",
 
 
 def precious_ignored(path: Path) -> list[str]:
-    out = _out(path, "status", "--porcelain", "--ignored", "--untracked-files=normal")
+    out = _out(path, "--no-optional-locks", "status", "--porcelain", "--ignored",
+               "--untracked-files=normal")
     found = []
     for line in out.splitlines():
         if not line.startswith("!! "):
@@ -173,9 +174,15 @@ def process_cwds() -> list[Path] | None:
 
 def discover_repos() -> list[Path]:
     """Fleet-managed projects: main checkouts under $HOME carrying .steadfaste-fleet/."""
-    return sorted(d for d in HOME.iterdir()
-                  if not d.name.startswith(".") and (d / ".git").is_dir()
-                  and (d / ".steadfaste-fleet").is_dir())
+    found = []
+    for d in HOME.iterdir():
+        try:  # an unsearchable entry (root-owned, macOS TCC) must not end the run
+            if (not d.name.startswith(".") and (d / ".git").is_dir()
+                    and (d / ".steadfaste-fleet").is_dir()):
+                found.append(d)
+        except OSError:
+            continue
+    return sorted(found)
 
 
 def sweep_repo(repo: Path, apply: bool, branches: bool = True,
@@ -216,7 +223,10 @@ def sweep_repo(repo: Path, apply: bool, branches: bool = True,
             why = "locked"
         elif cwd == path.resolve() or path.resolve() in cwd.parents:
             why = "current directory"
-        elif _out(path, "status", "--porcelain") or git(path, "status").returncode != 0:
+        # --no-optional-locks: a probe must not rewrite the index (that resets
+        # the idle clock) or take index.lock under a working agent.
+        elif (_out(path, "--no-optional-locks", "status", "--porcelain")
+              or git(path, "--no-optional-locks", "status").returncode != 0):
             why = "has uncommitted or untracked changes"
         elif not landed(repo, branch):
             why = "branch not landed on origin/main"
@@ -226,8 +236,8 @@ def sweep_repo(repo: Path, apply: bool, branches: bool = True,
             why = "cannot tell whether a process is using it"
         elif any(c == path.resolve() or path.resolve() in c.parents for c in cwds):
             why = "a process is working in it"
-        elif precious_ignored(path):
-            why = f"holds ignored files that removal would delete: {', '.join(precious_ignored(path)[:3])}"
+        elif keep := precious_ignored(path):
+            why = f"holds ignored files that removal would delete: {', '.join(keep[:3])}"
         if why:
             report["kept"].append(f"{path} [{branch}]: {why}")
             continue

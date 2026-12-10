@@ -105,3 +105,16 @@ def test_governance_server_names_a_worktree_after_its_main_checkout(home):
     # the receipt and review still read the worktree itself, not the main checkout
     assert srv._session_repo_path({"repo_path": str(home / "steadfaste-fleet-wt")}) \
         == home / "steadfaste-fleet-wt"
+
+
+def test_one_sessions_lock_never_blocks_or_releases_anothers(tmp_path, monkeypatch):
+    pytest.importorskip("mcp")
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "loopgov_two", REPO / "mcp-servers" / "loop-gov-mcp.py")
+    srv = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(srv)
+    monkeypatch.setattr(srv, "GOVERNANCE_STATE_DIR", tmp_path)
+    srv._session_lock_path("sess_a").write_text('{"repo_slug": "steadfaste-fleet"}')
+    monkeypatch.setattr(srv, "get_session_id", lambda args=None: "sess_b")
+    assert srv._read_lock({}) is None   # begin_change for B sees no conflict

@@ -53,7 +53,7 @@ SEED_ANCHOR = "see the worktree rule below."
 
 
 def upsert_block(text: str) -> str:
-    if BEGIN in text and END in text:
+    if BEGIN in text and END in text.split(BEGIN, 1)[1]:
         head, rest = text.split(BEGIN, 1)
         tail = rest.split(END, 1)[1].lstrip("\n")
         return head + BLOCK + tail
@@ -90,13 +90,16 @@ def sync(home: Path, apply: bool) -> list[str]:
             done.append(f"{verb} {path}")
     for repo in sorted(home.iterdir()):
         # main checkouts only; the fleet repo gets the text through git
-        if repo.name == "steadfaste-fleet" or not (repo / ".git").is_dir():
+        try:  # an unsearchable entry must not end the run
+            if repo.name == "steadfaste-fleet" or not (repo / ".git").is_dir():
+                continue
+        except OSError:
             continue
         for name in ("CLAUDE.md", "AGENTS.md"):
             path = repo / name
-            if not path.is_file() or path.is_symlink():
-                continue
             try:
+                if not path.is_file() or path.is_symlink():
+                    continue
                 old = path.read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError):
                 done.append(f"skipped (unreadable) {path}")
