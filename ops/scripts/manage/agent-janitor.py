@@ -8,7 +8,8 @@ of judgement. What actually accumulated was mechanical:
 
   * dead worktree registrations (a removed directory, e.g. a pytest tmp tree,
     stays listed as `prunable` in the main repo forever);
-  * linked worktrees + branches whose work already LANDED on origin/main;
+  * linked worktrees whose work already LANDED on origin/main, or is at least
+    committed and PUSHED;
   * local branches that landed (fast-forward, merge, or squash);
   * this agent's OWN task slices handed out and never started (15 titus
     slices sat assigned-and-unstarted from 2026-10-20 — the live failure of
@@ -19,9 +20,14 @@ or provably dead, never uncommitted work:
 
   worktree  removed only when: linked (never the main checkout), not locked, not
             the cwd, `git status --porcelain` EMPTY (no untracked files either),
-            its branch LANDED (below), untouched for 2h, no process working in
-            it, and no ignored files other than build caches (removal would
-            delete a local .env).
+            no process working in it, and its work is safe in git:
+              LANDED (below) and untouched for 2h  -> branch deleted too
+              else PUSHED (HEAD is on a remote) and untouched for 24h
+                                                   -> branch KEPT
+            Ignored files (build caches aside) are copied to
+            ~/.steadfaste-fleet/backups/worktrees/ first. The tree is KEPT when
+            they exceed 500 MB, or hold a secret (.env, key) that differs from
+            the main checkout's copy: a secret is never copied somewhere new.
   branch    deleted only when not checked out anywhere and LANDED.
   LANDED    the branch has at least one commit of its own AND every one of them
             is on origin/main — by ancestry (ff/merge) or patch-identity
@@ -51,7 +57,7 @@ landing between that re-read and the UPDATE) is milliseconds wide and only
 ever concerns this agent's own slice — a known, stated gap.
 
 Absent pieces: a repo path that is not a checkout is reported and skipped; no
-origin/main means nothing can be proven landed, so nothing is removed; no
+origin/main means nothing can be proven landed (pushed work still can be); no
 task-db.py / no reachable store prints "task queue NOT checked" — never a
 traceback. Runs on Linux and macOS (git + Python 3.10+, no GNU-only tools).
 
@@ -60,8 +66,8 @@ Usage:
   agent-janitor.py --apply         # do the git cleanup (worktrees, branches, prune)
   agent-janitor.py --apply --release-stale-tasks   # also release own stale hand-offs
   agent-janitor.py --repo PATH ... # repos to sweep (default ~/steadfaste-fleet)
-  agent-janitor.py --discover      # plus projects under $HOME with .steadfaste-fleet/
-                                   # (their landed worktrees only)
+  agent-janitor.py --discover      # plus fleet projects anywhere under $HOME
+                                   # (their worktrees only)
   agent-janitor.py --json          # machine-readable report
 
 Exit: 0 always in report/apply mode (a janitor never blocks a deploy);
@@ -70,9 +76,11 @@ Exit: 0 always in report/apply mode (a janitor never blocks a deploy);
 from __future__ import annotations
 
 import argparse
+import filecmp
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -122,7 +130,11 @@ def landed(repo: Path, branch: str) -> bool:
     return created[-1] != tip
 
 
-IDLE_SECONDS = 2 * 3600
+IDLE_SECONDS = 2 * 3600           # landed work
+IDLE_PUSHED_SECONDS = 24 * 3600   # pushed, not merged: someone may come back to it
+ARCHIVE_ROOT = HOME / ".steadfaste-fleet" / "backups" / "worktrees"
+ARCHIVE_LIMIT = 500 * 1024 * 1024
+SECRET_SUFFIXES = (".pem", ".key", ".p12", ".pfx")
 # Ignored directories a build or test run recreates. Anything else ignored (.env,
 # local data) would be destroyed by `git worktree remove`, so the tree is kept.
 CACHE_NAMES = {"node_modules", "__pycache__", ".venv", "venv", "dist", "build",
@@ -142,13 +154,73 @@ def precious_ignored(path: Path) -> list[str]:
     return found
 
 
-def recently_used(path: Path, idle: int) -> bool:
-    """Created, committed to or staged in within `idle` seconds."""
+def pushed(path: Path) -> bool:
+    """True when HEAD is already on a remote, so removing the tree loses nothing."""
+    r = git(path, "rev-list", "-n", "1", "HEAD", "--not", "--remotes")
+    return r.returncode == 0 and not r.stdout.strip() and bool(_out(path, "remote"))
+
+
+def _files(entry: Path) -> list[Path]:
+    """Every file and symlink at or under `entry`, never following a link."""
+    if entry.is_symlink() or not entry.is_dir():
+        return [entry]
+    found = []
+    for root, dirs, names in os.walk(entry):
+        dirs[:] = [d for d in dirs if d not in CACHE_NAMES]
+        found += [Path(root) / n for n in names]
+        found += [Path(root) / d for d in dirs if (Path(root) / d).is_symlink()]
+    return found
+
+
+def _is_secret(path: Path) -> bool:
+    name = path.name
+    return (name == ".env" or name.startswith(".env.") or name.endswith(".env")
+            or name.startswith("id_") or name.endswith(SECRET_SUFFIXES))
+
+
+def to_archive(repo: Path, tree: Path) -> tuple[list[Path], str]:
+    """(files removal would lose, reason to keep the tree instead)."""
+    wanted, size = [], 0
+    for entry in precious_ignored(tree):
+        for item in _files(tree / entry.rstrip("/")):
+            twin = repo / item.relative_to(tree)
+            try:
+                if (not item.is_symlink() and twin.is_file()
+                        and filecmp.cmp(item, twin, shallow=False)):
+                    continue  # a copy of the main checkout's file
+                size += item.lstat().st_size
+            except OSError as exc:
+                return [], f"cannot read ignored file {item.name}: {exc}"
+            if _is_secret(item):
+                return [], f"holds a secret found only here: {item.relative_to(tree)}"
+            wanted.append(item)
+            if size > ARCHIVE_LIMIT:
+                return [], f"ignored files too large to archive (over {ARCHIVE_LIMIT} bytes)"
+    return wanted, ""
+
+
+def archive(repo: Path, tree: Path, files: list[Path]) -> Path:
+    """Copy `files` to a private folder; raises OSError if any copy is incomplete."""
+    dest = ARCHIVE_ROOT / repo.name / f"{tree.name}-{time.strftime('%Y%m%d-%H%M%S')}"
+    dest.mkdir(parents=True, exist_ok=True)
+    ARCHIVE_ROOT.chmod(0o700)
+    for item in files:
+        target = dest / item.relative_to(tree)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(item, target, follow_symlinks=False)
+        if target.lstat().st_size != item.lstat().st_size:
+            raise OSError(f"short copy of {item}")
+    return dest
+
+
+def recently_used(path: Path, idle: int, extra: list[Path] = []) -> bool:
+    """Created, committed to, staged in, or an ignored file written within `idle` s."""
     gitdir = _out(path, "rev-parse", "--absolute-git-dir")
     if not gitdir:
         return True  # cannot tell → keep
-    marks = [path / ".git", *(Path(gitdir) / n for n in ("HEAD", "index", "logs/HEAD"))]
-    newest = max((m.stat().st_mtime for m in marks if m.exists()), default=time.time())
+    marks = [path / ".git", *(Path(gitdir) / n for n in ("HEAD", "index", "logs/HEAD")),
+             *extra]
+    newest = max((m.lstat().st_mtime for m in marks if m.exists()), default=time.time())
     return time.time() - newest < idle
 
 
@@ -172,33 +244,69 @@ def process_cwds() -> list[Path] | None:
     return [Path(ln[1:]) for ln in out.splitlines() if ln.startswith("n/")] or None
 
 
-def discover_repos() -> list[Path]:
-    """Fleet-managed projects: main checkouts under $HOME carrying .steadfaste-fleet/."""
-    found = []
-    for d in HOME.iterdir():
+# Never walked: system and media folders (macOS asks permission to read some).
+SKIP_DIRS = {"Library", "Applications", "Movies", "Music", "Pictures", "Downloads",
+             "node_modules", "venv", "vendor", "dist", "build", "target"}
+SEARCH_DEPTH = 4
+
+
+def find_checkouts(home: Path) -> list[Path]:
+    """Main git checkouts under `home`, nested ones included (~/Developer/x/repo)."""
+    found, queue = [], [(home, 0)]
+    while queue:
+        folder, depth = queue.pop()
         try:  # an unsearchable entry (root-owned, macOS TCC) must not end the run
-            if (not d.name.startswith(".") and (d / ".git").is_dir()
-                    and (d / ".steadfaste-fleet").is_dir()):
-                found.append(d)
+            children = list(folder.iterdir())
         except OSError:
             continue
+        for d in children:
+            try:
+                if d.name.startswith(".") or d.name in SKIP_DIRS or d.is_symlink() \
+                        or not d.is_dir():
+                    continue
+                if (d / ".git").is_dir():
+                    found.append(d)
+                elif depth + 1 < SEARCH_DEPTH and not (d / ".git").exists():
+                    queue.append((d, depth + 1))
+            except OSError:
+                continue
     return sorted(found)
+
+
+def fleet_managed(repo: Path) -> bool:
+    try:
+        if (repo / ".steadfaste-fleet").is_dir():
+            return True
+    except OSError:
+        return False
+    for name in ("CLAUDE.md", "AGENTS.md"):
+        try:
+            if "begin_change" in (repo / name).read_text(encoding="utf-8", errors="ignore"):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def discover_repos() -> list[Path]:
+    """Fleet-managed main checkouts anywhere under $HOME."""
+    return [d for d in find_checkouts(HOME) if fleet_managed(d)]
 
 
 def sweep_repo(repo: Path, apply: bool, branches: bool = True,
                idle: int | None = None) -> dict:
     idle = IDLE_SECONDS if idle is None else idle
     report = {"repo": str(repo), "prunable": [], "worktrees": [], "branches": [],
-              "kept": [], "errors": []}
+              "archived": [], "kept": [], "errors": []}
     if not (repo / ".git").exists():
         report["errors"].append("not a git checkout")
         return report
     fetched = git(repo, "fetch", "-q", "origin", "main")
     if fetched.returncode != 0:
         report["errors"].append("fetch origin main failed — using the local origin/main")
-    if not _out(repo, "rev-parse", "--verify", "-q", MAIN_REF):
+    has_main = bool(_out(repo, "rev-parse", "--verify", "-q", MAIN_REF))
+    if not has_main:
         report["errors"].append(f"no {MAIN_REF} — nothing can be proven landed")
-        return report
 
     # 1. dead registrations
     dry = git(repo, "worktree", "prune", "--dry-run", "-v")
@@ -206,7 +314,7 @@ def sweep_repo(repo: Path, apply: bool, branches: bool = True,
     if apply and report["prunable"]:
         git(repo, "worktree", "prune")
 
-    # 2. landed linked worktrees
+    # 2. finished linked worktrees (landed, or pushed)
     cwd = Path.cwd().resolve()
     wts = worktrees(repo)
     checked_out = set()
@@ -216,9 +324,9 @@ def sweep_repo(repo: Path, apply: bool, branches: bool = True,
         branch = str(wt.get("branch", "")).removeprefix("refs/heads/")
         if branch:
             checked_out.add(branch)
-        if i == 0 or wt.get("prunable") or not branch:
-            continue  # main checkout, dead dir (handled above), detached HEAD
-        why = None
+        if i == 0 or wt.get("prunable"):
+            continue  # main checkout, or dead dir (handled above)
+        why, files, merged = None, [], False
         if wt.get("locked"):
             why = "locked"
         elif cwd == path.resolve() or path.resolve() in cwd.parents:
@@ -228,31 +336,46 @@ def sweep_repo(repo: Path, apply: bool, branches: bool = True,
         elif (_out(path, "--no-optional-locks", "status", "--porcelain")
               or git(path, "--no-optional-locks", "status").returncode != 0):
             why = "has uncommitted or untracked changes"
-        elif not landed(repo, branch):
-            why = "branch not landed on origin/main"
-        elif recently_used(path, idle):
-            why = f"used within the last {idle // 3600}h"
-        elif cwds is None:
-            why = "cannot tell whether a process is using it"
-        elif any(c == path.resolve() or path.resolve() in c.parents for c in cwds):
-            why = "a process is working in it"
-        elif keep := precious_ignored(path):
-            why = f"holds ignored files that removal would delete: {', '.join(keep[:3])}"
+        else:
+            merged = bool(branch) and has_main and landed(repo, branch)
+            if not merged and not pushed(path):
+                why = "has commits that are neither merged nor pushed"
+        if not why:
+            files, why = to_archive(repo, path)
+        if not why:
+            wait = idle if merged else IDLE_PUSHED_SECONDS
+            if recently_used(path, wait, files):
+                why = f"used within the last {wait // 3600}h"
+            elif cwds is None:
+                why = "cannot tell whether a process is using it"
+            elif any(c == path.resolve() or path.resolve() in c.parents for c in cwds):
+                why = "a process is working in it"
+        label = f"{path} [{branch or 'detached'}]"
         if why:
-            report["kept"].append(f"{path} [{branch}]: {why}")
+            report["kept"].append(f"{label}: {why}")
             continue
-        report["worktrees"].append(f"{path} [{branch}]")
+        report["worktrees"].append(label)
         if apply:
+            if files:
+                try:
+                    report["archived"].append(f"{path} -> {archive(repo, path, files)}")
+                except OSError as exc:
+                    report["errors"].append(f"archive {path}: {exc} — worktree kept")
+                    report["worktrees"].remove(label)
+                    continue
             r = git(repo, "worktree", "remove", str(path))
             if r.returncode != 0:
                 report["errors"].append(f"worktree remove {path}: {r.stderr.strip()[:200]}")
                 continue
             checked_out.discard(branch)
-            git(repo, "branch", "-D", branch)
-            report["branches"].append(f"{branch} (with its worktree)")
+            if merged:
+                git(repo, "branch", "-D", branch)
+                report["branches"].append(f"{branch} (with its worktree)")
+            elif branch:
+                checked_out.add(branch)  # kept: not merged yet
 
     # 3. landed local branches not checked out anywhere
-    if not branches:
+    if not branches or not has_main:
         return report
     for branch in _out(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads").splitlines():
         if branch in ("main", "master") or branch in checked_out:
@@ -329,7 +452,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--stale-days", type=int, default=14)
     ap.add_argument("--repo", action="append", type=Path)
     ap.add_argument("--discover", action="store_true",
-                    help="also clean landed worktrees in fleet-managed projects under $HOME")
+                    help="also clean finished worktrees in fleet-managed projects under $HOME")
     ap.add_argument("--no-tasks", action="store_true", help="skip the task-queue sweep")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--quiet", action="store_true", help="print only actions and errors")
@@ -357,9 +480,11 @@ def main(argv: list[str] | None = None) -> int:
         verb = "removed" if a.apply else "would remove"
         for r in result["repos"]:
             for k, label in (("prunable", "dead worktree registration"),
-                             ("worktrees", "landed worktree"), ("branches", "landed branch")):
+                             ("worktrees", "finished worktree"), ("branches", "landed branch")):
                 for item in r[k]:
                     print(f"{verb} {label}: {item}")
+            for item in r["archived"]:
+                print(f"archived ignored files: {item}")
             if not a.quiet:
                 for item in r["kept"]:
                     print(f"kept {item}")
