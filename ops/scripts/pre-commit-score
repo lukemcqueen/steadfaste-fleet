@@ -88,19 +88,48 @@ _commit_scope_verdict() {
 # `--no-verify` that skips this hook entirely, and editing this file — all same-uid, all
 # attributable, none preventable without privilege separation).
 _ANCESTRY_LOGIN_RE='sshd|login|agetty|gdm|lightdm|sddm'
-# Every agent runtime, not only Hermes: a Claude Code or Codex session started from a
-# terminal has `login` above it and was read as a human (the self-test failed on it).
-_ANCESTRY_AGENT_RE='hermes|claude|codex|opencode'
+# WHICH programs are agents is not listed here: every harness registered with the fleet
+# declares `process: [...]` in harnesses/registry.yaml.
+_ANCESTRY_AGENT_NAMES=""
+
+_commit_scope_agent_names() {
+  # Echoes the registered process names, space-separated; empty when no registry is readable.
+  local d f
+  d="$(dirname "${BASH_SOURCE[0]}")"
+  for f in "$d/../install/harnesses/registry.yaml" "$d/../harnesses/registry.yaml"; do
+    [[ -r "$f" ]] || continue
+    sed -n 's/^    process: *\[\(.*\)\].*$/\1/p' "$f" | tr ',\n' '  '
+    return 0
+  done
+}
 
 _commit_scope_classify() {
   # PURE decision, so --self-test can drive every branch with synthetic chains. Takes the walk's
   # space-separated process names; echoes "human" or "agent".
-  local chain=" $1 "
-  [[ "$chain" =~ $_ANCESTRY_AGENT_RE ]] && { echo "agent"; return 0; }
-  if [[ "$chain" =~ $_ANCESTRY_LOGIN_RE ]]; then echo "human"; return 0; fi
-  # Neither the runtime nor a login program (cron, an at-job, systemd-run, a bare service):
+  local names="${_ANCESTRY_AGENT_NAMES:-$(_commit_scope_agent_names)}" tok
+  # No registry means no way to recognise an agent: fail CLOSED.
+  [[ -n "${names// /}" ]] || { echo "agent"; return 0; }
+  for tok in $1; do
+    [[ " $names " == *" ${tok##*/} "* ]] && { echo "agent"; return 0; }
+  done
+  if [[ " $1 " =~ $_ANCESTRY_LOGIN_RE ]]; then echo "human"; return 0; fi
+  # Neither an agent nor a login program (cron, an at-job, systemd-run, a bare service):
   # fail CLOSED. A scheduled service that legitimately commits names its paths like anyone else.
   echo "agent"
+}
+
+_commit_scope_script_name() {
+  # An agent shipped as a script runs as its interpreter (`node …/pi`, `python -m hermes_cli`):
+  # echo the script or module name from the full argument list.
+  local word seen=0
+  for word in $1; do
+    if [[ "$seen" == "0" ]]; then seen=1; continue; fi
+    [[ "$word" == -* ]] && continue
+    word="${word##*/}"
+    word="${word%.js}"; word="${word%.mjs}"; word="${word%.py}"
+    echo "${word%%.*}"
+    return 0
+  done
 }
 
 _commit_scope_actor() {
@@ -112,6 +141,10 @@ _commit_scope_actor() {
     comm=$(ps -o comm= -p "$pid" 2>/dev/null | tr -d ' ')
     if [[ -z "$comm" ]]; then echo "agent"; return 0; fi
     chain="$chain $comm"
+    case "${comm##*/}" in
+      node|bun|deno|python|python[0-9]*|Python)
+        chain="$chain $(_commit_scope_script_name "$(ps -o args= -p "$pid" 2>/dev/null)")" ;;
+    esac
     ppid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
     pid="$ppid"
     hops=$((hops + 1))
