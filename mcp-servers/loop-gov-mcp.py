@@ -463,12 +463,12 @@ def _git_common_dir(path: Path) -> Optional[Path]:
             ["git", "-C", str(path), "rev-parse", "--git-common-dir"],
             timeout=5, stderr=subprocess.DEVNULL, text=True,
         ).strip()
-    except Exception:  # noqa: BLE001 — not a repo, git absent
+        if not out:
+            return None
+        common = Path(out)
+        return (common if common.is_absolute() else path / common).resolve()
+    except Exception:  # noqa: BLE001 — not a repo, git absent, unusable output
         return None
-    if not out:
-        return None
-    common = Path(out)
-    return (common if common.is_absolute() else path / common).resolve()
 
 
 def _repo_name(path: Path) -> str:
