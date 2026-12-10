@@ -168,16 +168,38 @@ bash "$SCRIPT" >/dev/null 2>&1
 python3 - "$CJ" <<'EOF'
 import json, sys
 d = json.load(open(sys.argv[1]))
-# Both role-distinct loop-gov registrations present, each role-matched.
-assert "--role" in d["mcpServers"]["loop-governance"]["args"], "lifecycle role missing"
-assert "--role" in d["mcpServers"]["review"]["args"], "review role missing"
-i = d["mcpServers"]["loop-governance"]["args"].index("--role")
-assert d["mcpServers"]["loop-governance"]["args"][i+1] == "loop-governance"
-i = d["mcpServers"]["review"]["args"].index("--role")
-assert d["mcpServers"]["review"]["args"][i+1] == "review"
+# Both role-distinct loop-gov registrations present, each role-matched. The
+# rendered form is either the DIRECT one (["<py>", "<loop-gov>", "--role", "<r>"])
+# or the .mcp.json wrapper (["-c", "<wrapper text carrying --role <r>>"]) — both
+# must carry their OWN role and never the sibling's.
+def rendered(entry):
+    return entry["command"] + " " + " ".join(entry["args"])
+lg = rendered(d["mcpServers"]["loop-governance"])
+rv = rendered(d["mcpServers"]["review"])
+assert "--role loop-governance" in lg, "lifecycle role missing: " + lg
+assert "--role review" in rv, "review role missing: " + rv
+assert "--role review" not in lg, "cross-role leak into loop-governance"
+assert "--role loop-governance" not in rv, "cross-role leak into review"
 print("single probe under both role-matched names")
 EOF
 check "6a: legacy entry replaces with loop-governance + review, role-matched" "$([ $? -eq 0 ] && echo 1 || echo 0)"
+
+# 6b. The doctor's "Claude MCP servers" check warns when the same name is defined
+# in user AND project scope with DIFFERENT commands. User scope must carry the
+# committed .mcp.json command/args VERBATIM (2026-12-10) so the normalized
+# strings match and the check stays quiet.
+python3 - "$CJ" "$REPO/.mcp.json" <<'EOF'
+import json, sys
+cj, mcp = sys.argv[1:]
+user = json.load(open(cj))["mcpServers"]
+proj = (json.load(open(mcp)) or {}).get("mcpServers") or {}
+for n in ("loop-governance", "review", "tasks", "executor", "agent-bus"):
+    u = " ".join([str(user[n]["command"])] + [str(a) for a in user[n]["args"]])
+    p = " ".join([str(proj[n]["command"])] + [str(a) for a in proj[n]["args"]])
+    assert u == p, f"{n}: user {u!r} != project {p!r}"
+print("user scope matches project .mcp.json for all 5 names")
+EOF
+check "6b: user-scope commands match project .mcp.json (no doctor clash)" "$([ $? -eq 0 ] && echo 1 || echo 0)"
 
 # 7. Claude Code / posix_spawn does NOT shell-expand ~ — a rendered command or arg
 #    that still carries a literal `~` would ENOENT at startup (see claude-governance.md §6.2).

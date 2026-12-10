@@ -104,10 +104,17 @@ if [[ -f "$CLAUDE_JSON" ]]; then
   cp -p "$CLAUDE_JSON" "${CLAUDE_JSON}.bak.governance"
 fi
 
-"$PYTHON" - "$CLAUDE_JSON" "$LOOP_GOV" "$TASK_MCP" "$EXECUTOR_MCP" "$BUS_MCP" "$AGENT_NAME" "$MODE" "$PY_CMD" <<'PYEOF'
+# The committed project-scope .mcp.json is the CANONICAL server text (portable
+# wrapper: runtime AGENT_NAME from agent.env, $HOME paths). User scope reuses it
+# verbatim so the doctor's "Claude MCP servers" check (one definition per name)
+# stays quiet; MCP_REPO_ROOT is overridable for tests, same as the repair step.
+REPO_ROOT="${MCP_REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
+REPO_MCP="$REPO_ROOT/.mcp.json"
+
+"$PYTHON" - "$CLAUDE_JSON" "$LOOP_GOV" "$TASK_MCP" "$EXECUTOR_MCP" "$BUS_MCP" "$AGENT_NAME" "$MODE" "$PY_CMD" "$REPO_MCP" <<'PYEOF'
 import json, os, sys
 
-claude_json, loop_gov, task_mcp, executor_mcp, bus_mcp, agent_name, mode, py_cmd = sys.argv[1:]
+claude_json, loop_gov, task_mcp, executor_mcp, bus_mcp, agent_name, mode, py_cmd, repo_mcp = sys.argv[1:]
 
 # Merge our governance servers into the user-scope mcpServers map,
 # preserving everything else the user already has.
@@ -117,12 +124,12 @@ def server(command, args, env=None):
         s["env"] = env
     return s
 
-GOVERNANCE = {
-    # Slice B: the ONE loop-gov binary under BOTH role-distinct names, each with the
-    # matching --role in its args (the doctor's role of record).
-    # Use the ABSOLUTE paths passed in as argv (same vars the hermes config uses);
-    # never a literal ~ — Claude Code / posix_spawn does not shell-expand it, so a
-    # tilde-prefixed command or arg ENOENTs (see docs/design/claude-governance.md).
+# Slice B: the ONE loop-gov binary under BOTH role-distinct names, each with the
+# matching --role in its args (the doctor's role of record). The DIRECT form uses
+# the ABSOLUTE paths passed in as argv (same vars the hermes config uses);
+# never a literal ~ — Claude Code / posix_spawn does not shell-expand it, so a
+# tilde-prefixed command or arg ENOENTs (see docs/design/claude-governance.md).
+DIRECT = {
     "loop-governance": server(py_cmd,
                               [loop_gov, "--role", "loop-governance"],
                               {"AGENT_NAME": "{{AGENT_NAME}}"}),
@@ -139,6 +146,28 @@ GOVERNANCE = {
                         [bus_mcp],
                         {"AGENT_NAME": "{{AGENT_NAME}}"}),
 }
+
+# Prefer the committed .mcp.json command/args for each name (2026-12-10): both
+# scopes then carry ONE identical definition and the doctor's clash check
+# passes. Skip a project entry whose paths do not resolve on THIS host — a
+# foreign-path file (another host's home) must not leak into user scope; the
+# repair step below disables that project server, and the DIRECT form stays.
+GOVERNANCE = dict(DIRECT)
+try:
+    with open(repo_mcp) as _f:
+        _proj = (json.load(_f) or {}).get("mcpServers") or {}
+except (OSError, ValueError):
+    _proj = {}
+for _name in DIRECT:
+    _spec = _proj.get(_name)
+    if not isinstance(_spec, dict):
+        continue
+    _toks = [_spec.get("command", "")] + list(_spec.get("args") or [])
+    if any(_t and _t.startswith("/") and not os.path.exists(_t) for _t in _toks):
+        continue
+    GOVERNANCE[_name] = server(_spec.get("command", ""),
+                               _spec.get("args") or [],
+                               {"AGENT_NAME": "{{AGENT_NAME}}"})
 
 # Replace the placeholder with the real agent name.
 for name in GOVERNANCE:
@@ -234,8 +263,6 @@ fi
 #  stderr): user scope was still registered, but the broken file can keep
 #  shadowing it, so the operator must fix or remove the file — never silent.
 #  MCP_REPO_ROOT overridable so tests can point at a temp checkout.
-REPO_ROOT="${MCP_REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
-REPO_MCP="$REPO_ROOT/.mcp.json"
 if [[ "$MODE" == "add" && -f "$REPO_MCP" ]]; then
   "$PYTHON" - "$CLAUDE_JSON" "$REPO_MCP" "$REPO_ROOT" <<'PYEOF2'
 import json, os, sys
