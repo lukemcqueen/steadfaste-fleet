@@ -239,6 +239,18 @@ metadata:
   every result away and the read-back reports all hosts MISSING while the data
   sits on the bus. Match on the top-level `correlation_id` and read `subject`
   from inside `body`.
+- **`git push` runs a MANDATORY dogfood that takes ~150 s — give the call a
+  600 s timeout or it dies at 120 s with the push incomplete.** The pre-push gate
+  runs `fleet-dogfood.sh` (pull → deploy → doctor → verify) whenever the push
+  touches enforcement/deploy files; a foreground `git push` with the default
+  timeout is killed mid-dogfood and the push silently never happens. Re-run with
+  `timeout=600`; the dogfood repeats but completes and the push lands. Also:
+  `git fetch`/`git pull --rebase` are WRITE-CLASS to the terminal gate, so a
+  non-fast-forward rejection (the `auto: block N suspect IPs` pipeline) is
+  resolved inside a NEW governance cycle (`git -c rebase.autoStash=true pull
+  --rebase origin main` — autostash is mandatory when the skill-reconcile
+  pipeline's in-flight edits are in the tree), then re-close the cycle (the
+  rebase rewrote the SHA and voided the receipt) and push with the fresh receipt.
 - **A `last_status: error` on this job is usually a MODEL degeneration, not a
   backlog fault — classify it before acting, and do not re-fire it to clear
   the status.** `RuntimeError: Model output entered a repetition loop and the
