@@ -153,6 +153,7 @@ refs/heads/main` tells you the HISTORY is right and nothing whatsoever about the
    **Two FAILs are point-in-time reads that SELF-CLEAR — read their mechanism before looping a re-deploy:**
    - `Bus stuck msgs` (a `<queue>` message in `processing`): PGMQ marks a read message `processing` for the visibility-timeout window; a handler/cron killed mid-read leaves it there until VT expiry re-exposes it to pending. Re-query the queue (`/api/pgmq/queue/inbox_<you>` shows `processing` vs `depth`) rather than re-deploying — it usually transitions to pending on its own and the check PASSes next run.
    - `Orphan-cycle resolution` (a reaper-closed cycle "claims an abandoned task the same session still holds a live lock for"): right after an interrupted turn, the reaped orphan often shares YOUR reacquired lock's session+task (the lock file path reuses the session ID). It is an artifact of your own open lock — close the active cycle and the FAIL clears; do not hand-edit the DB row.
+   - `Checksum: <file>` while the file's OWNING cron is mid-apply (measured: `router-models.json` flagged the moment a manually-fired `orch-model-market-scan` wrote it, minutes before the scan's governed apply committed and deployed it): pgrep the owning job before "fixing". If the owning run is alive, the FAIL is TRANSIENT — its governed apply (begin_change → apply → doctor → commit → push → deploy) lands the file and clears the check itself. Do not disposition it (dispositions never cover FAILs) and do not hand-copy the file — racing the apply's own commit+deploy is how you clobber a peer's in-flight work.
 5. **Triage the warnings — `0 fail` is the bar for the UPDATE, not a licence to ignore the rest.**
    The doctor prints `N undisposed` and names each warning/info nobody has decided about
    (`🧹 UNDISPOSED`). For each one: fix it, or record the decision in one command —
@@ -1037,6 +1038,14 @@ Deploy sync ✅. These are two different verdicts: the enforcement/critical sync
 was re-secured (fail-safe), so the HOST is healthy; the failed migration is a separate item, not
 a reason to loop re-deploys. Read the doctor's OWN `Overall:` line for whether the host is
 actually failing before diagnosing a broken deploy.
+
+Same shape for a NON-fatal install step that fails loudly on a missing identity env while its
+artifact already exists (measured: `install-profile-reader-role.sh` resolves the profile from
+`HERMES_PROFILE`/`AGENT_NAME` env only — deliberately never scans files — the deploy subprocess
+exports neither, and the `mycortex_reader_moses` role is already present). Verify the doctor
+reads clean AND the artifact exists, then note the step's env gap and move on: a step that
+fails loud while its outcome is already true is a cosmetic deploy-context gap, not a broken
+host — it only becomes a fix-worthy bug when the doctor FAILs on the missing artifact.
 
 When a migration wants a path another installed system already owns — a peer
 `publish-agent-skills.py` making `~/.agents/skills` a symlink to the fleet defaults while the
