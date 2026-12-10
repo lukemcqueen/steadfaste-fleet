@@ -140,14 +140,14 @@ _commit_scope_script_name() {
   done
 }
 
-_commit_scope_actor() {
+_commit_scope_chain() {
   # Walk the parent chain (portable: `ps -o ppid=`, so macOS/Titus works too) and classify it.
   # A chain that cannot be read is an AGENT — never a human: an unreadable chain must not read
   # as permission.
   local pid="$$" hops=0 comm ppid chain=""
   while [[ -n "$pid" && "$pid" != "0" && "$pid" != "1" && "$hops" -lt 64 ]]; do
     comm=$(ps -o comm= -p "$pid" 2>/dev/null | tr -d ' ')
-    if [[ -z "$comm" ]]; then echo "agent"; return 0; fi
+    if [[ -z "$comm" ]]; then return 1; fi
     chain="$chain $comm"
     case "${comm##*/}" in
       node|bun|deno|python|python[0-9]*|Python)
@@ -157,7 +157,25 @@ _commit_scope_actor() {
     pid="$ppid"
     hops=$((hops + 1))
   done
+  echo "$chain"
+}
+
+_commit_scope_actor() {
+  local chain
+  chain="$(_commit_scope_chain)" || { echo "agent"; return 0; }
   _commit_scope_classify "$chain"
+}
+
+_commit_author_refused() {
+  # PURE. $1 process chain, $2 commit author name, $3 this host's AGENT_NAME. Returns 0 to
+  # REFUSE: a registered agent is in the chain and the author is not this host's agent.
+  # Only a POSITIVE sighting counts — a person, or a scheduled job, is left alone.
+  local names="${_ANCESTRY_AGENT_NAMES:-$(_commit_scope_agent_names)}" tok
+  [[ "$2" == "$3"* ]] && return 1
+  for tok in $1; do
+    [[ " $names " == *" ${tok##*/} "* ]] && return 0
+  done
+  return 1
 }
 
 _commit_scope_guard() {
@@ -491,6 +509,16 @@ if [[ -z "${AGENT_NAME:-}" || "$AGENT_NAME" == "unknown" ]]; then
   echo "    Run: echo 'AGENT_NAME=<your-agent>' > ~/.steadfaste-fleet/agent.env"
   echo "    Then: bash ~/steadfaste-fleet/ops/scripts/fleet-update.sh"
   echo "    (This keeps agent commits attributed to the agent, not the human.)"
+  echo ""
+  exit 1
+fi
+# Repos with no local user.name fall back to the person's global identity, so an agent's
+# commit there would be signed as them.
+if _commit_author_refused "$(_commit_scope_chain)" "$_AUTHOR_NAME" "$AGENT_NAME"; then
+  echo ""
+  echo "❌  An agent is committing as '${_AUTHOR_NAME}', not as this host's agent."
+  echo "    Commit with the agent identity (leaves the repo's git config alone):"
+  echo "    git -c user.name='${AGENT_NAME}-agent' -c user.email='${AGENT_NAME}@hermes.local' commit -m '<msg>' -- <paths>"
   echo ""
   exit 1
 fi

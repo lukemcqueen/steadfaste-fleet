@@ -66,8 +66,6 @@ Usage:
   agent-janitor.py --apply         # do the git cleanup (worktrees, branches, prune)
   agent-janitor.py --apply --release-stale-tasks   # also release own stale hand-offs
   agent-janitor.py --repo PATH ... # repos to sweep (default ~/steadfaste-fleet)
-  agent-janitor.py --discover      # plus fleet projects anywhere under $HOME
-                                   # (their worktrees only)
   agent-janitor.py --json          # machine-readable report
 
 Exit: 0 always in report/apply mode (a janitor never blocks a deploy);
@@ -273,26 +271,6 @@ def find_checkouts(home: Path) -> list[Path]:
     return sorted(found)
 
 
-def fleet_managed(repo: Path) -> bool:
-    try:
-        if (repo / ".steadfaste-fleet").is_dir():
-            return True
-    except OSError:
-        return False
-    for name in ("CLAUDE.md", "AGENTS.md"):
-        try:
-            if "begin_change" in (repo / name).read_text(encoding="utf-8", errors="ignore"):
-                return True
-        except OSError:
-            continue
-    return False
-
-
-def discover_repos() -> list[Path]:
-    """Fleet-managed main checkouts anywhere under $HOME."""
-    return [d for d in find_checkouts(HOME) if fleet_managed(d)]
-
-
 def sweep_repo(repo: Path, apply: bool, branches: bool = True,
                idle: int | None = None) -> dict:
     idle = IDLE_SECONDS if idle is None else idle
@@ -451,8 +429,6 @@ def main(argv: list[str] | None = None) -> int:
                     help="also release this agent's own stale hand-offs (needs --apply)")
     ap.add_argument("--stale-days", type=int, default=14)
     ap.add_argument("--repo", action="append", type=Path)
-    ap.add_argument("--discover", action="store_true",
-                    help="also clean finished worktrees in fleet-managed projects under $HOME")
     ap.add_argument("--no-tasks", action="store_true", help="skip the task-queue sweep")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--quiet", action="store_true", help="print only actions and errors")
@@ -461,11 +437,6 @@ def main(argv: list[str] | None = None) -> int:
 
     repos = [Path(os.path.expanduser(str(r))) for r in (a.repo or DEFAULT_REPOS)]
     swept = [sweep_repo(r, a.apply) for r in repos if r.exists()]
-    if a.discover:
-        named = {r.resolve() for r in repos}
-        # Discovered projects: worktrees only. Their other branches are not ours.
-        swept += [sweep_repo(r, a.apply, branches=False) for r in discover_repos()
-                  if r.resolve() not in named and len(worktrees(r)) > 1]
     result = {"apply": a.apply,
               "repos": swept,
               "tasks": None if a.no_tasks else sweep_tasks(

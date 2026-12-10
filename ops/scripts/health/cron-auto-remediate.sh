@@ -208,7 +208,8 @@ case "${ACTION}" in
   fix-docker)
     if command -v docker >/dev/null 2>&1; then
       # Prune unused images and build cache only — NEVER volumes
-      docker system prune -f 2>/dev/null || true
+      docker image prune -f 2>/dev/null || true
+      docker builder prune -f --filter until=168h 2>/dev/null || true
       echo "OK"
     else
       echo "NO-DOCKER"
@@ -233,7 +234,8 @@ case "${ACTION}" in
 
     # Docker prune
     if command -v docker >/dev/null 2>&1; then
-      docker system prune -f 2>/dev/null || true
+      docker image prune -f 2>/dev/null || true
+      docker builder prune -f --filter until=168h 2>/dev/null || true
       actions+=("docker")
     fi
 

@@ -409,8 +409,8 @@ def check_resources():
                             except Exception:
                                 print("expected — silently handled", file=sys.stderr)
                         try:
-                            subprocess.run(["docker", "system", "prune", "-f"], capture_output=True, timeout=60)
-                            remediations.append("🔄 Ran docker system prune")
+                            subprocess.run(["docker", "image", "prune", "-f"], capture_output=True, timeout=60)
+                            remediations.append("🔄 Pruned dangling docker images")
                         except Exception:
                             print("expected — silently handled", file=sys.stderr)
                         subprocess.run(

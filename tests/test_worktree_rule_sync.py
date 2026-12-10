@@ -75,3 +75,29 @@ def test_nested_projects_and_the_earlier_wording_are_updated(tmp_path):
     assert m.RULE in old.read_text()
     assert m.REMOVE_WHEN in mid.read_text() and "has landed" not in mid.read_text()
     assert m.REMOVE_WHEN in m.RULE
+
+
+def test_the_rule_does_not_wait_for_a_merge_and_protects_other_sessions():
+    for phrase in ("Remove a worktree you created", "committed, pushed and the tree is clean",
+                   "the branch stays", "ignored file", "another session's worktree without asking"):
+        assert phrase in m.RULE, phrase
+    assert "has landed" not in m.RULE
+
+
+MANUAL = ("## Worktree cleanup (do not wait for the merge)\n\n"
+          "Remove a worktree you created as soon as its work is committed, pushed and the tree is clean; "
+          "the branch stays. Do not wait for the branch to land. First check for ignored files that exist "
+          "only there (data, logs, results) and keep or move any that matter. Never remove another "
+          "session's worktree without asking.\n")
+
+
+def test_the_manual_duplicate_section_is_removed_and_nothing_else(tmp_path):
+    (tmp_path / ".claude").mkdir()
+    path = tmp_path / ".claude" / "CLAUDE.md"
+    path.write_text("# mine\n\n" + m.BLOCK + MANUAL + "\n## Mine\n\nkeep\n")
+    m.sync(tmp_path, apply=True)
+    assert path.read_text() == "# mine\n\n" + m.BLOCK + "\n## Mine\n\nkeep\n"
+    edited = "# mine\n\n" + m.BLOCK + "\n" + MANUAL.replace("that matter", "you like")
+    path.write_text(edited)
+    m.sync(tmp_path, apply=True)
+    assert path.read_text() == edited

@@ -18,6 +18,7 @@ Tools:
     feedback_override Override a decision
     cache_search    Search the embedding cache
 """
+import ast
 import asyncio
 import importlib.util
 import hashlib
@@ -4378,6 +4379,40 @@ async def _list_all_tools(ctx, params=None) -> ListToolsResult:
     ])
 
 
+def _begin_change_params(source: Path):
+    """The parameters `source` declares for begin_change, or None when unreadable."""
+    try:
+        tree = ast.parse(Path(source).read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, ValueError):
+        return None
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and getattr(node.func, "id", "") == "Tool"):
+            continue
+        kw = {k.arg: k.value for k in node.keywords}
+        name, schema = kw.get("name"), kw.get("inputSchema")
+        if getattr(name, "value", None) != "begin_change" or not isinstance(schema, ast.Dict):
+            continue
+        for key, value in zip(schema.keys, schema.values):
+            if getattr(key, "value", None) == "properties" and isinstance(value, ast.Dict):
+                return frozenset(k.value for k in value.keys if isinstance(k, ast.Constant))
+    return None
+
+
+def _stale_begin_change_refusal(loaded, source: Path):
+    """A server older than its file hides new parameters from its client, which then
+    cannot send them: a worktree cycle would silently judge the main checkout."""
+    current = _begin_change_params(source)
+    if loaded is None or current is None or not current - loaded:
+        return None
+    return ("❌ This loop-governance server is out of date: begin_change now takes "
+            f"{', '.join(sorted(current - loaded))}, which this running server does not offer. "
+            "Reconnect it (Claude Code: /mcp, then reconnect loop-governance; others: restart "
+            "the agent), then call begin_change again.")
+
+
+_LOADED_BEGIN_PARAMS = _begin_change_params(Path(__file__))
+
+
 async def call_tool(ctx, params=None) -> CallToolResult:
     name = params.name if params else ""
     args = (params.arguments or {}) if params else {}
@@ -4386,6 +4421,10 @@ async def call_tool(ctx, params=None) -> CallToolResult:
         # gate): report it as unavailable, never dispatch it.
         return CallToolResult(content=[TextContent(type="text",
             text=f"Tool '{name}' is not exposed by the '{_current_role() or 'full'}' server role.")])
+    if name == "begin_change":
+        stale = _stale_begin_change_refusal(_LOADED_BEGIN_PARAMS, Path(__file__))
+        if stale:
+            return CallToolResult(content=[TextContent(type="text", text=stale)])
     try:
         handlers = {
             "begin_change": _begin_change,

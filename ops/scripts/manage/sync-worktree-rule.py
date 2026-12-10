@@ -21,9 +21,10 @@ import sys
 from pathlib import Path
 
 REMOVE_WHEN = (
-    "Remove your worktree when your work in it is committed and pushed, merged or "
-    "not (the branch keeps it), copying out any ignored file worth keeping first; "
-    "`agent-janitor.py` clears other sessions' leftovers, so never remove those by hand."
+    "Remove a worktree you created as soon as its work is committed, pushed and the "
+    "tree is clean; the branch stays, so do not wait for it to land. First keep or "
+    "move any ignored file that exists only there (data, logs, results). Never remove "
+    "another session's worktree without asking."
 )
 RULE = (
     "Work in the checkout you were started in. Create a git worktree only when "
@@ -58,12 +59,34 @@ OLD_TEXT = [
     (re.compile(r"Remove\s+your\s+worktree\s+once\s+its\s+branch\s+has\s+landed\."), REMOVE_WHEN),
 ]
 SEED_ANCHOR = "see the worktree rule below."
+# a hand-written copy of the rule in a user-level file; the managed block says it now
+MANUAL_COPY = (
+    "## Worktree cleanup (do not wait for the merge)\n\n"
+    "Remove a worktree you created as soon as its work is committed, pushed and the tree "
+    "is clean; the branch stays. Do not wait for the branch to land. First check for "
+    "ignored files that exist only there (data, logs, results) and keep or move any that "
+    "matter. Never remove another session's worktree without asking.\n"
+)
+
+
+def drop_manual_copy(text: str) -> str:
+    """Remove that exact section, and the blank line it leaves doubled."""
+    head, found, tail = text.partition(MANUAL_COPY)
+    if not found:
+        return text
+    if head.endswith("\n\n"):
+        if tail.startswith("\n"):
+            tail = tail[1:]
+        elif not tail:
+            head = head[:-1]
+    return head + tail
 
 
 def upsert_block(text: str) -> str:
     if BEGIN in text and END in text.split(BEGIN, 1)[1]:
         head, rest = text.split(BEGIN, 1)
-        tail = rest.split(END, 1)[1].lstrip("\n")
+        tail = rest.split(END, 1)[1]
+        tail = tail[1:] if tail.startswith("\n") else tail  # BLOCK ends with it
         return head + BLOCK + tail
     return (text.rstrip("\n") + "\n\n" if text.strip() else "") + BLOCK
 
@@ -100,7 +123,7 @@ def sync(home: Path, apply: bool) -> list[str]:
             continue
         path = folder / name
         old = path.read_text(encoding="utf-8") if path.exists() else ""
-        new = upsert_block(old)
+        new = drop_manual_copy(upsert_block(old))
         if new != old:
             if apply:
                 path.write_text(new, encoding="utf-8")

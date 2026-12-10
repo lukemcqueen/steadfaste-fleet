@@ -396,6 +396,7 @@ register "ops/scripts/manage/task-db.py"                "${FLEET_DEPLOY_HOME}/sc
 register "ops/scripts/manage/agent-janitor.py"          "${FLEET_DEPLOY_HOME}/scripts/agent-janitor.py"
 register "ops/scripts/agent/agent-worktree-cleanup.sh"  "${FLEET_DEPLOY_HOME}/scripts/agent-worktree-cleanup.sh"
 register "ops/scripts/manage/sync-worktree-rule.py"     "${FLEET_DEPLOY_HOME}/scripts/sync-worktree-rule.py"
+register "ops/scripts/manage/disk-cleanup.py"           "${FLEET_DEPLOY_HOME}/scripts/disk-cleanup.py"
 # Ledger repair tool (issue #188). Each host owns its own loop-governance ledger and
 # each host's pre-commit hook minted the malformed ids, so every host needs the repair
 # path, not just the orchestrator. Registering it also keeps it out of the doctor's
@@ -4620,7 +4621,7 @@ except: print('error')
   if ! $DRY_RUN && [[ -f "${FLEET_DEPLOY_HOME}/scripts/agent-janitor.py" ]]; then
     _jan_py="${_fleet_venv:-}"; [[ -x "$_jan_py" ]] || _jan_py="python3"
     "$_jan_py" "${FLEET_DEPLOY_HOME}/scripts/agent-janitor.py" --apply --no-tasks --quiet \
-      --repo "$REPO_DIR" --discover 2>&1 | sed 's/^/  /' || warn "agent-janitor failed (non-fatal)"
+      --repo "$REPO_DIR" 2>&1 | sed 's/^/  /' || warn "agent-janitor failed (non-fatal)"
   fi
 
   # ── Worktree rule: every agent's instruction files (2026-12-10) ──
