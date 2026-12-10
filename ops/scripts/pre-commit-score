@@ -1112,7 +1112,7 @@ if [[ "$SANCTIONED_PIPELINE" != "1" ]] \
   echo ""
   echo "ℹ️  Bare commit allowed — human session, so the commit-scope guard steps aside."
   echo "    It takes EVERYTHING staged (${_spared_count} path(s)); included right now:"
-  printf '%s\n' "$_spared_paths" | grep . | head -20 | sed 's/^/        /'
+  printf '%s\n' "$_spared_paths" | { grep . || true; } | head -20 | sed 's/^/        /'
   echo "    Next time, to commit only what you mean:"
   echo "        git commit -m 'your message' -- path/one path/two"
   echo ""
