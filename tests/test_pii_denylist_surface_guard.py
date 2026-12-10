@@ -39,17 +39,20 @@ import subprocess
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-_ENFORCER = REPO / "plugins" / "governance-enforcer" / "__init__.py"
-_SPEC = importlib.util.spec_from_file_location("enforcer_surface_guard", _ENFORCER)
-assert _SPEC is not None and _SPEC.loader is not None, f"cannot load {_ENFORCER}"
-enf = importlib.util.module_from_spec(_SPEC)
-_SPEC.loader.exec_module(enf)
+# Source of truth for the deny-list is now the write-class CONTRACT
+# (ops/services/fleet-governance/write_class.py) — the enforcer delegates
+# PII detection to it (RS1 hoist), so the read-side guard reads the same set.
+_CONTRACT = REPO / "ops" / "services" / "fleet-governance" / "write_class.py"
+_SPEC = importlib.util.spec_from_file_location("write_class_surface_guard", _CONTRACT)
+assert _SPEC is not None and _SPEC.loader is not None, f"cannot load {_CONTRACT}"
+wc = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(wc)
 
-LENGTHS = tuple(enf._PII_SENSITIVE_LENGTHS)
-DIGESTS = enf._PII_SENSITIVE_DIGESTS
-URL_ALLOWED = enf._PII_SENSITIVE_URL_ALLOWED
-REPO_URL_RE = enf._PII_REPO_URL_RE
-OPERATOR_OK_RE = enf._PII_SENSITIVE_OK_RE
+LENGTHS = tuple(wc._PII_SENSITIVE_LENGTHS)
+DIGESTS = wc._PII_SENSITIVE_DIGESTS
+URL_ALLOWED = wc._PII_SENSITIVE_URL_ALLOWED
+REPO_URL_RE = wc._PII_REPO_URL_RE
+OPERATOR_OK_RE = wc._PII_SENSITIVE_OK_RE
 
 _SHA = hashlib.sha256
 _SCAN_CACHE = []

@@ -36,6 +36,13 @@ assert _SPEC is not None and _SPEC.loader is not None, f"cannot load {_ENFORCER}
 enf = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(enf)
 
+# The write-class contract — loaded so tests can patch its attributes too
+_CONTRACT_PATH = _REPO / "ops" / "services" / "fleet-governance" / "write_class.py"
+_CONTRACT_SPEC = importlib.util.spec_from_file_location("write_class_t", _CONTRACT_PATH)
+assert _CONTRACT_SPEC is not None and _CONTRACT_SPEC.loader is not None, f"cannot load {_CONTRACT_PATH}"
+wc = importlib.util.module_from_spec(_CONTRACT_SPEC)
+_CONTRACT_SPEC.loader.exec_module(wc)
+
 # The repo's own public owner handle, taken from README.md rather than typed
 # here: it is already public in that URL, and reading it keeps this file free of
 # identifier literals. It is the one real deny-list value exercisable end to end
@@ -88,10 +95,13 @@ def gate(text: str) -> bool:
 
 @pytest.fixture
 def synthetic_denylist(monkeypatch):
-    """Replace the real deny-list with a synthetic one for the test's duration."""
-    monkeypatch.setattr(enf, "_PII_SENSITIVE_DIGESTS", frozenset({_SYNTH_DIGEST}))
-    monkeypatch.setattr(enf, "_PII_SENSITIVE_LENGTHS", (len(_SYNTH_TERM),))
-    monkeypatch.setattr(enf, "_PII_SENSITIVE_URL_ALLOWED", frozenset({_SYNTH_DIGEST}))
+    """Replace the real deny-list with a synthetic one for the test's duration.
+    Patches the contract (active detection) and injects it into the enforcer cache."""
+    monkeypatch.setattr(wc, "_PII_SENSITIVE_DIGESTS", frozenset({_SYNTH_DIGEST}))
+    monkeypatch.setattr(wc, "_PII_SENSITIVE_LENGTHS", (len(_SYNTH_TERM),))
+    monkeypatch.setattr(wc, "_PII_SENSITIVE_URL_ALLOWED", frozenset({_SYNTH_DIGEST}))
+    # Inject patched contract into enforcer's module cache so _load_contract returns it
+    monkeypatch.setattr(enf, "_CONTRACT_MOD", wc)
 
 
 # ── the mechanism, with synthetic digests ──────────────────────────────────
@@ -119,11 +129,11 @@ def test_a_term_embedded_in_a_longer_token_is_still_found(synthetic_denylist):
 # ── the real deny-list: configuration and the one exercisable value ────────
 
 def test_the_real_denylist_holds_digests_of_consistent_width():
-    assert enf._PII_SENSITIVE_DIGESTS, "the deny-list must not be empty"
+    assert wc._PII_SENSITIVE_DIGESTS, "the deny-list must not be empty"
     assert all(isinstance(d, bytes) and len(d) == 32
-               for d in enf._PII_SENSITIVE_DIGESTS)
-    assert len(enf._PII_SENSITIVE_LENGTHS) == len(set(enf._PII_SENSITIVE_LENGTHS))
-    assert min(enf._PII_SENSITIVE_LENGTHS) > 0
+               for d in wc._PII_SENSITIVE_DIGESTS)
+    assert len(wc._PII_SENSITIVE_LENGTHS) == len(set(wc._PII_SENSITIVE_LENGTHS))
+    assert min(wc._PII_SENSITIVE_LENGTHS) > 0
 
 
 def test_every_configured_length_is_actually_scanned(monkeypatch):
@@ -135,19 +145,20 @@ def test_every_configured_length_is_actually_scanned(monkeypatch):
     length and require every one of them to be found.
     """
     terms = []                       # assembled at runtime, never literals
-    for length in enf._PII_SENSITIVE_LENGTHS:
+    for length in wc._PII_SENSITIVE_LENGTHS:
         term = ("zz" + "term").ljust(length, "z")
         terms.append((term, hashlib.sha256(term.encode()).digest()))
-    monkeypatch.setattr(enf, "_PII_SENSITIVE_DIGESTS", frozenset(d for _, d in terms))
-    monkeypatch.setattr(enf, "_PII_SENSITIVE_URL_ALLOWED", frozenset())
-    for (term, _digest), length in zip(terms, enf._PII_SENSITIVE_LENGTHS):
+    monkeypatch.setattr(wc, "_PII_SENSITIVE_DIGESTS", frozenset(d for _, d in terms))
+    monkeypatch.setattr(wc, "_PII_SENSITIVE_URL_ALLOWED", frozenset())
+    monkeypatch.setattr(enf, "_CONTRACT_MOD", wc)
+    for (term, _digest), length in zip(terms, wc._PII_SENSITIVE_LENGTHS):
         assert gate(f"Built by {term} in Seoul"), (
             f"a term of length {length} was not scanned — its length is missing "
             f"from _PII_SENSITIVE_LENGTHS")
 
 
 def test_the_real_denylist_url_allowance_is_a_subset_of_the_denylist():
-    assert enf._PII_SENSITIVE_URL_ALLOWED <= enf._PII_SENSITIVE_DIGESTS
+    assert wc._PII_SENSITIVE_URL_ALLOWED <= wc._PII_SENSITIVE_DIGESTS
 
 
 def test_the_public_owner_handle_is_allowed_inside_the_repo_url():
@@ -275,13 +286,13 @@ def test_the_phone_narrowing_drops_the_false_positives_and_keeps_phones():
     )
 
     # 2. The fix drops them...
-    still = [s for s in non_phones if enf._PII_PHONE_RE.search(s)]
+    still = [s for s in non_phones if wc._PII_PHONE_RE.search(s)]
     assert not still, f"still treated as phones after the narrowing: {still}"
 
     # 3. ...while real phone formats fire in BOTH revisions.
     for p in (_PHONE, _PHONE_INTL):
         assert prev._PII_PHONE_RE.search(p), f"baseline did not match a phone: {p}"
-        assert enf._PII_PHONE_RE.search(p), f"the narrowing lost a phone: {p}"
+        assert wc._PII_PHONE_RE.search(p), f"the narrowing lost a phone: {p}"
 
 
 # ── the regression guard for the whole design ──────────────────────────────
@@ -435,9 +446,10 @@ def test_a_non_url_allowed_deny_entry_still_blocks_inside_a_brain_write(monkeypa
     urlterm, private = "acme", "wanaddr"
     ud = hashlib.sha256(urlterm.encode()).digest()
     pd = hashlib.sha256(private.encode()).digest()
-    monkeypatch.setattr(enf, "_PII_SENSITIVE_DIGESTS", frozenset({ud, pd}))
-    monkeypatch.setattr(enf, "_PII_SENSITIVE_LENGTHS", (len(urlterm), len(private)))
-    monkeypatch.setattr(enf, "_PII_SENSITIVE_URL_ALLOWED", frozenset({ud}))
+    monkeypatch.setattr(wc, "_PII_SENSITIVE_DIGESTS", frozenset({ud, pd}))
+    monkeypatch.setattr(wc, "_PII_SENSITIVE_LENGTHS", (len(urlterm), len(private)))
+    monkeypatch.setattr(wc, "_PII_SENSITIVE_URL_ALLOWED", frozenset({ud}))
+    monkeypatch.setattr(enf, "_CONTRACT_MOD", wc)
     assert gate_brain(f"allow {private} here"), (
         "a deny-listed identifier outside the public-surname class must still "
         "block on a brain write")
@@ -446,11 +458,11 @@ def test_a_non_url_allowed_deny_entry_still_blocks_inside_a_brain_write(monkeypa
 
 
 def test_the_brain_exemption_is_wired_into_the_pii_gate_before_the_denylist():
-    """Pin the wiring: `_check_pii_content_gate` must consult the sanctioned-brain
+    """Pin the wiring: the contract's pii_violation must consult the brain-write
     helper and branch on it inside the deny-list loop — an exemption in the lock
     gate alone is dead code for this class."""
-    source = _ENFORCER.read_text(encoding="utf-8")
-    assert "brain = _is_sanctioned_brain_write(args)" in source
+    source = _CONTRACT_PATH.read_text(encoding="utf-8")
+    assert "_is_brain_write(path)" in source
     assert "if brain:" in source
 
 
@@ -572,13 +584,13 @@ def test_a_worktree_of_the_fleet_repo_is_shared_surface(tmp_path, monkeypatch):
     other = tmp_path / "unrelated"
     other.mkdir()
     run("init", "-q", cwd=other)
-    monkeypatch.setattr(enf, "_HERMES_FLEET_REPO", fleet)
+    monkeypatch.setattr(wc, "_HERMES_FLEET_REPO", fleet)
 
-    assert enf._is_shared_surface_path(str(fleet / "docs" / "a.md"))
-    assert enf._is_shared_surface_path(str(wt / "docs" / "new-file.md")), \
+    assert wc._is_shared_surface_path(str(fleet / "docs" / "a.md"))
+    assert wc._is_shared_surface_path(str(wt / "docs" / "new-file.md")), \
         "a worktree of the fleet repo must be the shared surface"
-    assert not enf._is_shared_surface_path(str(other / "x.md"))
-    assert not enf._is_shared_surface_path(str(tmp_path / "loose.md"))
+    assert not wc._is_shared_surface_path(str(other / "x.md"))
+    assert not wc._is_shared_surface_path(str(tmp_path / "loose.md"))
 
 
 def test_the_block_names_the_line_but_never_echoes_the_value():

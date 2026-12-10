@@ -26,10 +26,12 @@ Security invariants (carried over from the enforcer, still binding):
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import os
 import re
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional
 
 # ── Tool-name write classification ──────────────────────────────────────────
 # MUST stay in lockstep with the enforcer's in-process set
@@ -552,3 +554,298 @@ def is_write_tool(tool_name: str, args: Dict[str, Any]) -> bool:
     if tool_name == "computer_use" and is_computer_use_write(args):
         return True
     return False
+
+# ── PII content gate predicate ───────────────────────────────────────────────
+# Real email addresses in the SHARED surface (~/.hermes/skills and
+# ~/steadfaste-fleet — the public repo) block the write. This closes the
+# gap where skill_manage writes never pass a git commit (so the
+# pre-commit secret-leak-detector never ran) — see the 2026-08-04
+# Titus PII incident. Writes OUTSIDE the shared surface (client
+# projects, /tmp, other repos) are never blocked — the git hook still
+# warns at commit time. Placeholder domains are allowlisted.
+# NOTE: keep PLACEHOLDER_DOMAIN_RE in sync with
+# ops/scripts/secret-leak-detector.sh (PLACEHOLDER_DOMAIN_RE).
+_PII_EMAIL_RE = re.compile(
+    r"[A-Za-z0-9._%+-]+@[A-Za-z][A-Za-z0-9.-]*\.[A-Za-z]{2,}"
+)
+_PLACEHOLDER_DOMAIN_RE = re.compile(
+    r"^(|\.*)(example\.(com|org|net)|client-domain\.com|customer\.org|"
+    r"contoso\.com|test\.com|email\.com|b\.com|ex\.com|github\.com|"
+    r"gitlab\.com|pinggy\.io|localhost\.run|openssh\.com|libssh\.org|"
+    r"cluster\.mongodb\.net|all-hands\.dev|agentmail\.to|domain\.tld|"
+    r"test|local|internal|acme)$"
+)
+
+# ── PII guard extensions (Luke 2026-08-24) ─────────────────────────────────
+# Personal identifiers that must NEVER enter the public repo / shared skills,
+# even inside otherwise-innocent prose. Each is UNIQUELY personal — NOT a
+# functional username. Bare first names (luke/amy) stay allowed because
+# they're functional bus-routing usernames in this codebase.
+#
+# Stored as digests, not literals. This file is public, and a readable
+# deny-list is itself an index of the identifiers it protects: it tells every
+# reader exactly which strings to search for. The gate hashes candidate
+# substrings of the content and matches them against these digests, so it
+# still detects a term it never spells out. Each entry is the base64 of the
+# raw SHA-256, which is shorter than hex and — unlike a hex digest — cannot
+# contain a seven-digit run that this module's own phone pattern would flag.
+# The `# length N` comment is the entry's length; it bounds the scan.
+#
+# To add or verify an entry — and to see which values these digests stand for
+# — see docs/design/pii-denylist-digests.md.
+_PII_SENSITIVE_DIGESTS = frozenset(
+    base64.b64decode(v) for v in (
+        "d8AerFldUky+80Uybr+srJdRML6hy4Cfqn8pWYJKisY=",  # length 7
+        "39FK/mZ2ftxwx3jPIwib6pGRDJGtG7qyGfqdtWUYY+s=",  # length 17
+        "t7hTWY/MlZWpd+JLj6Ej4WTVL0ZjQwfG/m/HuIGT03k=",  # length 10
+        "28twIUXEvu0Zy+fIr8K3WuPHafp2tosxuo9V1t7/9Hk=",  # length 11
+        # The operator's WAN address, seen inside the deployed nginx allow-list.
+        # Unlike a bare first name (a functional bus-routing username here) this
+        # value is uniquely personal, so it is the one that belongs under hashed
+        # control: adding it here makes any future write carrying it REFUSED,
+        # rather than merely warned about by the pre-commit detector.
+        "h+71hTGfB1rKnFei8vZJo7SWiNWtgdWR6CKwKupPw6o=",  # length 13
+    )
+)
+_PII_SENSITIVE_LENGTHS = (7, 10, 11, 13, 17)
+
+# The surname entry. It is allowed ONLY as the owner segment of the repo's own
+# public URL — the README and docs must be able to link that URL even though
+# the owner segment embeds the surname. No other entry is ever allowed.
+_PII_SENSITIVE_URL_ALLOWED = frozenset({
+    base64.b64decode("d8AerFldUky+80Uybr+srJdRML6hy4Cfqn8pWYJKisY=")
+})
+_PII_SENSITIVE_OK_RE = re.compile(r"fleet-operator(/|$)", re.IGNORECASE)
+# The repo's OWN public GitHub URL, with the owner segment left GENERIC so the
+# handle is not restated here. Covers https (github.com / raw.githubusercontent
+# .com / shields.io badge) and the git@ ssh form.
+# Both repo names are sanctioned: the current canonical name AND the renamed
+# name (steadfaste-fleet, 2026-11-03 operator-approved migration), because the
+# legacy URL redirects forever and already-published docs/tests reference it.
+# STALE-path literal: the pre-migration repo name `hermes-cortex` is kept HERE
+# on purpose. The old repo URL redirects forever on GitHub, and already-published
+# docs/tests reference it — the gate must keep recognizing the fleet's OWN
+# legacy URL as a known repo URL, or it would flag it as a leak (e.g. the
+# LEGACY literal in fleet-set-origin.sh trips on every commit). All other
+# active hermes-cortex tokens were removed 2026-11-12; this one is detection.
+_PII_REPO_URL_RE = re.compile(
+    r"(?:https?://(?:github\.com|raw\.githubusercontent\.com|"
+    r"img\.shields\.io/github/license)/|git@github\.com:)"
+    r"[A-Za-z0-9._-]+/(?:hermes-cortex|steadfaste-fleet)(?:\.git)?(?=/|$|\s|[),.;])",
+    re.IGNORECASE,
+)
+
+
+def _pii_sensitive_hits(content: str):
+    """Yield (start, end, digest) for every deny-listed identifier in content.
+
+    Matching is by SHA-256 of the candidate substring, so this module never
+    holds the identifiers themselves — only their digests. Candidate windows
+    are every substring of a deny-listed length, so a term embedded inside a
+    longer token (a URL owner segment, say) is still found.
+    """
+    low = content.lower()
+    n = len(low)
+    for length in _PII_SENSITIVE_LENGTHS:
+        if length > n:
+            continue
+        for i in range(n - length + 1):
+            if not low[i].isalnum():
+                continue
+            digest = hashlib.sha256(low[i:i + length].encode("utf-8")).digest()
+            if digest in _PII_SENSITIVE_DIGESTS:
+                yield i, i + length, digest
+
+
+# Phone numbers. The trigger is deliberately NARROW: it matches a number that is
+# phone-SHAPED, never a bare run of digits that another format also produces.
+_PII_PHONE_RE = re.compile(
+    r"(?<![\d+])"
+    r"(?:"
+    r"\+\d{8,15}"                                              # E.164
+    r"|\+\d{1,3}[-\s]\(?\d{1,4}\)?[-\s]\d{3,4}[-\s]?\d{3,4}"   # +CC then grouped
+    r"|\(?\d{2,4}\)?[-\s]\d{3,4}[-\s]\d{4}"                    # two-separator national
+    r")"
+    r"(?!\d)"
+)
+
+# Canonical UUIDs are IDENTIFIERS, not phone numbers, and they are removed
+# before the phone scan.
+_PII_UUID_RE = re.compile(
+    r"(?<![0-9a-fA-F])"
+    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+    r"(?![0-9a-fA-F])"
+)
+
+# Private server URLs — a URL whose host is NOT a well-known public site is
+# flagged as personal-infra exposure. Well-known public hosts pass.
+_PII_SERVER_URL_RE = re.compile(r"https?://([a-z0-9.-]+)", re.IGNORECASE)
+# Hardcoded absolute home paths (Linux /home/<user>/, macOS /Users/<user>/,
+# root's /root/). These are machine-specific and expose the operator account;
+# the shared surface must use ~ / $HOME / Path.home() (2026-11-04 home-folder
+# gate hardening).
+_HOME_ABS_RE = re.compile(
+    r"/(?:home/[a-zA-Z][a-zA-Z0-9_-]*(?=/)|Users/[a-zA-Z][a-zA-Z0-9_-]*(?=/)|root(?=/))",
+    re.IGNORECASE,
+)
+_PUBLIC_HOST_RE = re.compile(
+    r"^(github\.com|gitlab\.com|docs\.[a-z0-9.-]+|localhost|127\.0\.0\.1|"
+    r"[a-z0-9.-]+\.(org|io|dev|"
+    r"com|net|ai|co|app|edu)(/|$))"
+    r"|^(api\.|www\.|openai\.com|anthropic\.com|himalayas\.app|"
+    r"crossover\.com|ziprecruiter\.com|remoterocketship\.com|"
+    r"dynamitejobs\.com|jobicy\.com|seoulstart\.com|dev-korea\.com|"
+    r"kowork\.kr|weworkremotely\.com|remoteok\.com|arc\.dev|"
+    r"linkedin\.com|glassdoor\.com|indeed\.com|wellfound\.com|"
+    r"nodesk\.co|4dayweek\.io|remote\.com|anywhereremotejobs\.com|"
+    r"remotive\.com|workingnomads\.com|startuphub\.ai|jobsbyculture\.com|"
+    r"jobs-radar\.com|fwddeploy\.com|aijobs\.(ai|net)|agenticcareers\.co|"
+    r"menlovc\.com|startup\.jobs|aillmjobs\.com|arbeitnow\.com|"
+    r"relocate\.me|careers\.(bcg|ey)\\.com|"
+    r"job-boards\.greenhouse\.io|jobs\.lever\.co|jobs\.ashbyhq\.com|"
+    r"wanted\.co\.kr)"
+)
+
+# ── Path helpers ──────────────────────────────────────────────────────────────
+_HERMES_FLEET_REPO = Path.home() / "steadfaste-fleet"
+_HERMES_SKILLS_DIR = Path.home() / ".hermes" / "skills"
+
+
+def _is_shared_surface_path(path: str) -> bool:
+    """True when the target is the public repo or the shared skill lib."""
+    if not path:
+        return False
+    p = str(Path(path).expanduser().resolve())
+    repo = str(_HERMES_FLEET_REPO.resolve())
+    skills = str(_HERMES_SKILLS_DIR.resolve())
+    return (
+        p == repo
+        or p.startswith(repo + os.sep)
+        or p.startswith(skills + os.sep)
+        or _is_fleet_worktree_path(Path(p))
+    )
+
+
+def _is_fleet_worktree_path(p: Path) -> bool:
+    """True when `p` sits in a linked WORKTREE of the fleet repo."""
+    try:
+        fleet_git = (_HERMES_FLEET_REPO / ".git").resolve()
+    except OSError:
+        return False
+    for d in (p, *p.parents):
+        marker = d / ".git"
+        try:
+            if marker.is_dir():
+                return False
+            if not marker.is_file():
+                continue
+            text = marker.read_text(errors="ignore").strip()
+        except OSError:
+            return False
+        if not text.startswith("gitdir:"):
+            return False
+        gitdir = Path(text[len("gitdir:"):].strip())
+        if not gitdir.is_absolute():
+            gitdir = d / gitdir
+        try:
+            return fleet_git in gitdir.resolve().parents
+        except OSError:
+            return False
+    return False
+
+
+def _pii_where(content: str, pos: int) -> str:
+    """' (line N)' for a match offset — locates the hit WITHOUT echoing it."""
+    if pos is None or not isinstance(content, str):
+        return ""
+    return f" (line {content.count(chr(10), 0, pos) + 1})"
+
+
+def _is_brain_write(path: str) -> bool:
+    """True when path is under ~/brain (knowledge brain tree)."""
+    if not path:
+        return False
+    try:
+        brain_root = (Path.home() / "brain").resolve()
+    except (OSError, RuntimeError):
+        return False
+    try:
+        target = Path(path).expanduser().resolve()
+    except (OSError, RuntimeError):
+        return False
+    return target == brain_root or brain_root in target.parents
+
+
+def pii_violation(path: str, content: str, shared: Optional[bool] = None) -> list:
+    """Check content for PII violations.
+
+    Returns a list of violation description strings, or an empty list if clean.
+
+    Deny-listed personal identifiers block REGARDLESS of target path.
+    Emails, phone numbers, private server URLs and hardcoded home paths
+    block only on the SHARED surface (repo + ~/.hermes/skills). `shared`
+    overrides the path-derived surface scope (skill_manage writes always
+    target ~/.hermes/skills, so their caller passes shared=True).
+    """
+    if not content:
+        return []
+
+    if shared is None:
+        shared = _is_shared_surface_path(path)
+    brain = _is_brain_write(path)
+    violations = []
+
+    # ── Deny-listed personal identifiers: checked REGARDLESS of target path ──
+    for start, end, digest in _pii_sensitive_hits(content):
+        if digest in _PII_SENSITIVE_URL_ALLOWED:
+            if brain:
+                continue
+            ctx_start = max(0, start - 60)
+            ctx = content[ctx_start:end + 40]
+            if _PII_REPO_URL_RE.search(ctx) or _PII_SENSITIVE_OK_RE.search(ctx):
+                continue
+        violations.append("personal identifier (deny-list entry)"
+                          + _pii_where(content, start))
+        break  # one report per class is enough
+
+    if not shared:
+        return violations
+
+    bad_domains = set()
+    first_email = None
+    for em in _PII_EMAIL_RE.finditer(content):
+        domain = em.group(0).split("@", 1)[1]
+        if not _PLACEHOLDER_DOMAIN_RE.match(domain):
+            bad_domains.add(domain)
+            first_email = em.start() if first_email is None else first_email
+
+    if bad_domains:
+        violations.append(
+            "real email address(es) on non-placeholder domain(s): "
+            + ", ".join(sorted(bad_domains)) + _pii_where(content, first_email)
+        )
+
+    # Phone numbers. Canonical UUIDs are removed first.
+    if _PII_PHONE_RE.search(_PII_UUID_RE.sub(" ", content)):
+        _ph_lines = [i for i, ln in enumerate(content.splitlines(), 1)
+                     if _PII_PHONE_RE.search(_PII_UUID_RE.sub(" ", ln))]
+        violations.append("phone number" + (
+            f" (line {', '.join(map(str, _ph_lines[:5]))})" if _ph_lines else ""))
+
+    # Hardcoded absolute home paths
+    _home_m = _HOME_ABS_RE.search(content)
+    if _home_m:
+        violations.append("hardcoded absolute home path (use ~, $HOME, or Path.home())"
+                          + _pii_where(content, _home_m.start()))
+
+    # Private server URLs
+    for m in _PII_SERVER_URL_RE.finditer(content):
+        host = m.group(1)
+        if host.endswith(".internal") or host == "internal":
+            violations.append(f"non-public server URL host: {host}" + _pii_where(content, m.start()))
+            break
+        if not _PLACEHOLDER_DOMAIN_RE.match(host) and not _PUBLIC_HOST_RE.match(host):
+            violations.append(f"non-public server URL host: {host}" + _pii_where(content, m.start()))
+            break
+
+    return violations
