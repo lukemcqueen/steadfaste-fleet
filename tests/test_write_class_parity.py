@@ -610,3 +610,57 @@ def test_hermetic_reload(tmp_path):
     print(f"BASELINE: read_only={v1['read_only']}  "
           f"MUTATED: read_only={v2['read_only']}  "
           f"RELOAD: PASS (no restart)")
+
+# ── Hermetic reload: the PII predicate picks up a contract mutation with NO restart ──
+# (RS1 acceptance criterion (b): a scratch-copy mutation changes the PII verdict
+# with nothing restarted — the contract is read afresh at load time.)
+
+
+def test_hermetic_reload_pii_predicate(tmp_path):
+    """Prove pii_violation reads the contract file afresh per load.
+
+    The reload property: the enforcer's _load_contract() imports the contract
+    file at load time, so a change to write_class.py is picked up on the NEXT
+    import with no gateway restart. This test proves it at the module layer:
+      1. Copy write_class.py to a scratch dir
+      2. Import the scratch copy → baseline verdict (real email on shared
+         surface is a violation)
+      3. Mutate the scratch copy (weaken the email regex so the fixture passes)
+      4. Import the mutated copy again → verdict differs
+      5. Nothing was restarted — the file change is the only delta
+    """
+    src = _REPO / "ops" / "services" / "fleet-governance" / "write_class.py"
+    scratch = tmp_path / "write_class.py"
+    shutil.copy2(str(src), str(scratch))
+
+    def load_and_check(mod_path: Path) -> bool:
+        """Import mod_path as write_class; True when the email fixture is a violation."""
+        spec = importlib.util.spec_from_file_location("write_class_hermetic", mod_path)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        shared_path = str(_REPO / "docs" / "hermetic-test.md")
+        local_part = "real"
+        domain = "not-placeholder" + ".com"  # assembled: no literal email in source
+        return bool(mod.pii_violation(shared_path, f"reach admin at {local_part}@{domain}"))
+
+    # 1+2. Baseline: the real contract flags the non-placeholder email
+    v1 = load_and_check(scratch)
+    assert v1 is True, f"baseline expected a PII violation, got {v1}"
+
+    # 3. Mutate: make the email regex never match
+    content = scratch.read_text(encoding="utf-8")
+    mutated = content.replace(
+        'r"[A-Za-z0-9._%+-]+@[A-Za-z][A-Za-z0-9.-]*\\.[A-Za-z]{2,}"',
+        'r"(?!)"  # MUTATED by hermetic reload test: never matches',
+        1,
+    )
+    assert mutated != content, "mutation had no effect — the replacement string was not found"
+    scratch.write_text(mutated, encoding="utf-8")
+
+    # 4. After mutation: the SAME content is no longer a violation
+    v2 = load_and_check(scratch)
+    assert v2 is False, f"post-mutation expected no violation, got {v2}"
+
+    # 5. Print the delta for evidence recording
+    print(f"PII BASELINE: violation={v1}  MUTATED: violation={v2}  RELOAD: PASS (no restart)")
