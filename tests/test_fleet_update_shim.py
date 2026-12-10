@@ -41,7 +41,15 @@ def test_status_never_rewrites_the_git_author():
     def author():
         return subprocess.run(["git", "-C", str(SCRIPT.parent), "config", "--get", "user.name"],
                               capture_output=True, text=True).stdout
-    before = author()
-    subprocess.run(["bash", str(SCRIPT), "--status"], capture_output=True, timeout=120,
-                   env={**os.environ, "AGENT_NAME": "someone-else"})
-    assert author() == before
+    def local(*args):
+        return subprocess.run(["git", "-C", str(SCRIPT.parent), "config", "--local", *args],
+                              capture_output=True, text=True).stdout.strip()
+    before, own = author(), local("--get", "user.name")
+    try:
+        subprocess.run(["bash", str(SCRIPT), "--status"], capture_output=True, timeout=120,
+                       env={**os.environ, "AGENT_NAME": "someone-else"})
+        assert author() == before
+    finally:
+        # A regression must fail this test, not leave the host's commits misattributed.
+        if author() != before:
+            local("user.name", own) if own else local("--unset", "user.name")
