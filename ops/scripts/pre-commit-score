@@ -94,8 +94,12 @@ _ANCESTRY_AGENT_NAMES=""
 
 _commit_scope_agent_names() {
   # Echoes the registered process names, space-separated; empty when no registry is readable.
-  local d f
-  d="$(dirname "${BASH_SOURCE[0]}")"
+  local d f self="${BASH_SOURCE[0]}" link
+  while [[ -L "$self" ]]; do          # installed as a symlink: look beside the real file
+    link="$(readlink "$self")" || break
+    [[ "$link" == /* ]] && self="$link" || self="$(dirname "$self")/$link"
+  done
+  d="$(dirname "$self")"
   for f in "$d/../install/harnesses/registry.yaml" "$d/../harnesses/registry.yaml"; do
     [[ -r "$f" ]] || continue
     sed -n 's/^    process: *\[\(.*\)\].*$/\1/p' "$f" | tr ',\n' '  '
@@ -121,10 +125,14 @@ _commit_scope_classify() {
 _commit_scope_script_name() {
   # An agent shipped as a script runs as its interpreter (`node …/pi`, `python -m hermes_cli`):
   # echo the script or module name from the full argument list.
-  local word seen=0
+  local word seen=0 skip=0
   for word in $1; do
     if [[ "$seen" == "0" ]]; then seen=1; continue; fi
-    [[ "$word" == -* ]] && continue
+    if [[ "$skip" == "1" ]]; then skip=0; continue; fi
+    case "$word" in
+      -r|--require|--import|--loader|-X|-W) skip=1; continue ;;   # the next word is a value
+      -*) continue ;;
+    esac
     word="${word##*/}"
     word="${word%.js}"; word="${word%.mjs}"; word="${word%.py}"
     echo "${word%%.*}"
