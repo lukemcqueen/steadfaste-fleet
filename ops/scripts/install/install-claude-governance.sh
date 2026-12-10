@@ -190,11 +190,19 @@ for _name in DIRECT:
     _cmd = _spec.get("command")
     if not isinstance(_cmd, str) or not _cmd.strip():
         continue
-    _toks = [_cmd] + list(_spec.get("args") or [])
+    # ADV-15592-1: `args` must be a list of strings — a non-string element
+    # (a number, a dict, a bare scalar) would crash _local() at .startswith,
+    # and a dict/string is the wrong shape for posix_spawn anyway. Treat it
+    # like every other unusable shape: keep the DIRECT fallback.
+    _args = _spec.get("args")
+    if not isinstance(_args, list) or not all(
+            isinstance(_a, str) for _a in _args):
+        continue
+    _toks = [_cmd] + _args
     if any(_t and not _local(_t) for _t in _toks):
         continue
     GOVERNANCE[_name] = server(_cmd,
-                               _spec.get("args") or [],
+                               _args,
                                {"AGENT_NAME": "{{AGENT_NAME}}"})
 
 # Replace the placeholder with the real agent name.
@@ -325,7 +333,16 @@ except (OSError, ValueError) as exc:
 missing = []
 for name, cfg in (doc.get("mcpServers") or {}).items():
     cfg = cfg or {}
-    toks = [cfg.get("command", "")] + list(cfg.get("args") or [])
+    # ADV-15592-1: a non-list / non-string-element `args` is unverifiable —
+    # local_path() would crash on a number's .startswith, and a wrong-shape
+    # args cannot be trusted to spawn. Fail closed: disable the server like
+    # any missing-path entry, never leave it shadowing user scope.
+    _args = cfg.get("args")
+    if not isinstance(_args, list) or not all(
+            isinstance(_a, str) for _a in _args):
+        missing.append(name)
+        continue
+    toks = [cfg.get("command", "")] + _args
     if any(tok and not local_path(tok) for tok in toks):
         missing.append(name)
 if not missing:
