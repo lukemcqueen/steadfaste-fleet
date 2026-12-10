@@ -168,13 +168,17 @@ and invalidates the receipt, so push immediately after closing. Full detail:
   class A0) — no model judge` means a REAL (deterministic) review ran, and an empty `reviewed_blobs`
   beside a `reviewed_files` list is its NORMAL shape — but only when the A0 class was assigned to a
   range that really is docs-only. How A0 is decided and how to confirm it:
-  `mcp-servers/loop-gov-mcp.py` `_range_is_docs_only()` (l. 7210) computes the class FROM THE DIFF —
-  every path must be a doc suffix or live under a `DOC_ONLY_DIR_PREFIXES` prefix, and ANY
-  always-review path disqualifies the range even if it ends in `.md`; an empty or unparseable path
-  list is NOT docs-only (its docstring says so: "cannot be claimed from a note"). The skip decision
-  is `_decide_skip()` (l. 7406): `A0 -> skip the model judge (NO call)`, recorded in the log with
-  the same line — so the log line is the receipt's evidence, and the class name `A0` in that line
-  could only have been assigned to a range the diff predicate accepted. Observed instance: cycle
+  `mcp-servers/loop-gov-mcp.py` — the close-time class is `_class_for_cx()` (l. 7393) ->
+  `_review_class(paths, has_uncommitted_code=...)` (l. 7354), computed FROM THE RANGE'S PATH SET:
+  every NON-NOISE path must be documentation (doc suffix or `DOC_ONLY_DIR_PREFIXES`), the range
+  non-empty, and ANY always-review or protected path disqualifies the range even if it ends in
+  `.md`; ambiguous/empty/unparseable answers `C` (fail-closed). The skip decision is
+  `_review_skip_needed()` (l. 7405): `A0 -> skip the model judge (NO call)`, recorded by
+  `_record_review_class()` with its inputs — so the log line IS the receipt's evidence, and the
+  class name `A0` in that line was assigned by `_review_class()` on the range's path set. NOTE: the
+  review-material banner "every path in this range is documentation" uses a DIFFERENT classifier,
+  `_range_is_docs_only()` (l. 7210), which only picks the docs budget for the text shown to a judge
+  — it is not the close's A0 authority and the two can disagree. Observed instance: cycle
   15513, `A0 docs-only (4 lines, 1 files, class A0) — no model judge`, receipt written with
   `reviewed_blobs` from `review-receipt-check.py`. The empty map is then legitimate BECAUSE the
   receipt is bound by the EXACT tip/base match (rule 1 of `ops/scripts/lib/review-receipt-check.py`,

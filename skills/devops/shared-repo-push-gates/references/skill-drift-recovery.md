@@ -34,10 +34,14 @@ treatment — read the report line to pick:
   reached git. FIX = `cp` deployed → repo (creating the target dir if the
   repo never had it) and commit.
 
-Recovery ordering: fix BOTH classes, then verify the parity table
-(`--apply` rewrites docs/evidence/skill-drift-parity.txt itself as a side
-effect — check the git diff includes the recount, do not run a separate
-regeneration), verify **Verdict PASS** (0 stranded / 0 absent), then commit
+Recovery ordering: fix BOTH classes — the stranded supersets via
+`reconcile-stranded-skills.py --apply` AND the absent files via `cp` — then
+regenerate the parity table by hand: `python3
+ops/scripts/manage/check-skill-drift-parity.py` (run from a repo checkout)
+WRITES docs/evidence/skill-drift-parity.txt itself; check the git diff
+includes the recount. `--apply` NEVER touches the table — it only copies
+files, so a pure ABSENT-class fix (`cp`) leaves the table stale unless the
+checker is run. Verify **Verdict PASS** (0 stranded / 0 absent), then commit
 everything in ONE governed change (skills/ is an always-review path:
 adversarial gate + close + receipt).
 
