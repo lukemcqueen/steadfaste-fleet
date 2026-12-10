@@ -241,6 +241,59 @@ def test_pi_integration_audit() -> None:
         _check("names fleet-context as missing", "fleet-context" in line, line or r.stdout[-300:])
         _check("names the fix in that same line", "install-pi-mcp.sh" in line, line or r.stdout[-300:])
 
+    print("G. a SECOND-bot gateway config with a pi backend lacking FLEET_SESSION_REPO fails, naming the file")
+    # Layer 1.5 used to read only gateway-pi.yaml / gateway.yaml (the primary), so a
+    # second bot on its own config (gateway-esther0001.yaml, @Esther0001Bot) shipped
+    # without the pin while the audit reported NA — measured on esther 2026-12-10
+    # (cycle 15592): every write-class call failed closed and the audit said PASS.
+    with tempfile.TemporaryDirectory() as td:
+        home = Path(td)
+        dep = _host(home)
+        import json as _json
+        pi_launcher = home / ".pi" / "agent" / "bin" / "pi"
+        cfg = {"backends": [{"name": "pi", "kind": "command",
+                             "command": [str(pi_launcher)],
+                             "env": {"FLEET_SESSION_HARNESS": "pi",
+                                     "FLEET_SESSION_KEY": "{session_id}"}}],
+               "bots": [{"token_ref": "TELEGRAM_BOT_TOKEN_ESTHER0001", "channel": "telegram"}],
+               "routing": {"default": "pi", "overrides": {}}}
+        (dep / "gateway-esther0001.yaml").write_text(_json.dumps(cfg))
+        r = _run(home, dep)
+        _check("exit 1", r.returncode == 1, r.stdout[-300:])
+        _check("names the second-bot file", "gateway-esther0001.yaml" in r.stdout, r.stdout[-300:])
+        _check("names the missing pin", "FLEET_SESSION_REPO" in r.stdout, r.stdout[-300:])
+
+    print("H. the same second-bot config WITH the pin passes")
+    with tempfile.TemporaryDirectory() as td:
+        home = Path(td)
+        dep = _host(home)
+        import json as _json
+        pi_launcher = home / ".pi" / "agent" / "bin" / "pi"
+        cfg = {"backends": [{"name": "pi", "kind": "command",
+                             "command": [str(pi_launcher)],
+                             "env": {"FLEET_SESSION_HARNESS": "pi",
+                                     "FLEET_SESSION_KEY": "{session_id}",
+                                     "FLEET_SESSION_REPO": "/srv/example-repo"}}],
+               "bots": [{"token_ref": "TELEGRAM_BOT_TOKEN_ESTHER0001", "channel": "telegram"}],
+               "routing": {"default": "pi", "overrides": {}}}
+        (dep / "gateway-esther0001.yaml").write_text(_json.dumps(cfg))
+        r = _run(home, dep)
+        _check("exit 0", r.returncode == 0, r.stdout[-300:])
+
+    print("I. a non-pi backend (claude) in a second-bot config is NA, never FAIL")
+    with tempfile.TemporaryDirectory() as td:
+        home = Path(td)
+        dep = _host(home)
+        import json as _json
+        cfg = {"backends": [{"name": "claude", "kind": "command",
+                             "command": ["/usr/bin/python3", "/srv/example-repo/scripts/fleet_gateway/claude_control.py", "turn"]}],
+               "bots": [{"token_ref": "TELEGRAM_BOT_TOKEN_CLAUDE", "channel": "telegram"}],
+               "routing": {"default": "claude", "overrides": {}}}
+        (dep / "gateway-claude.yaml").write_text(_json.dumps(cfg))
+        r = _run(home, dep)
+        _check("exit 0", r.returncode == 0, r.stdout[-300:])
+        _check("reports NA, not FAIL", "NA" in r.stdout, r.stdout[-300:])
+
     assert not _F, f"{len(_F)} audit check(s) failed: {', '.join(_F)}"
 
 
