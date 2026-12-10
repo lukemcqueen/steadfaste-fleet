@@ -82,8 +82,8 @@ machine reader.
 | Absent from the repo (deployed under a repo-owned skill) | 1 |
 |   ↳ path dropped from repo history | 0 |
 |   ↳ path never committed | 1 |
-| Files in sync | 1116 |
-| Skipped (Hermes defaults, or repo ahead) | 569 |
+| Files in sync | 1117 |
+| Skipped (Hermes defaults, or repo ahead) | 568 |
 
 **Verdict: FAIL**
 
@@ -124,9 +124,9 @@ first recorded the post-deploy counts is 59b593c3; its pre-rebase twin
 was 503c2f8c). Historical record — what the 2026-12-08 regen observed:
 stranded 2, absent 0, in-sync
 1088, skipped 568. Current live counts:
-stranded 0, absent 1, in-sync 1116,
-skipped 569. Live deltas: absent -135,
-skipped -354, in-sync +31,
+stranded 0, absent 1, in-sync 1117,
+skipped 568. Live deltas: absent -135,
+skipped -355, in-sync +32,
 stranded +0 — total
 -458
 files left measurement (2144
