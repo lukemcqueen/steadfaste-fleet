@@ -30,6 +30,15 @@ cd ~/steadfaste-fleet
 echo "1.2.3.4" >> ops/install/deploy/nginx/blocked_ips.add
 ```
 
+**Check the IP is not already present before appending.** The append-only
+pre-commit guard prevents SHRINK but does not dedup, so the daily pipeline
+and earlier sessions can have added the same IP already (the list carries
+hundreds of duplicated entries from exactly this). Grep HEAD for the IP
+before editing, and read the pipeline's own auto-commits (`git log -1 --
+ops/install/deploy/nginx/blocked_ips.add`) to see whether a candidate local
+edit is a stale third copy. Committing a duplicate bloats the list and is
+rejected only by review, never by the guard.
+
 ### Commit and deploy immediately:
 
 ```bash

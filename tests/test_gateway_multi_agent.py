@@ -211,6 +211,14 @@ if "stream-json" in argv:
         print(json.dumps({{"type": t, **base, **kw}}), flush=True)
 
     ev("system", subtype="init", cwd=os.getcwd(), tools=[])
+    # Real claude (probe 2026-12-10) emits thinking as BOTH a system
+    # thinking_tokens ticker and assistant content blocks of type "thinking"
+    # (text may be empty — `thinking_display: updates` — so the block's mere
+    # presence is the signal).
+    ev("system", subtype="thinking_tokens", estimated_tokens=50, estimated_tokens_delta=50)
+    ev("assistant", message={{"role": "assistant", "content": [
+        {{"type": "thinking", "thinking": "the two legs are two hours each",
+          "signature": "SIG"}}]}})
     ev("assistant", message={{"role": "assistant", "content": [
         {{"type": "tool_use", "id": "t1", "name": "Bash",
           "input": {{"command": "date -u", "description": "date"}}}}]}})
@@ -313,6 +321,25 @@ def test_stream_mode_uses_stream_json_and_separates_channels(fake_claude):
     assert r.stdout.count("the final answer") == 1, \
         "the answer is not duplicated by the terminal result event"
     print("  stream mode → stream-json argv, answer on stdout, tool progress on stderr ✓")
+
+
+def test_stream_mode_surfaces_thinking_progress(fake_claude):
+    """Interim THINKING is visible: claude's stream-json carries both a
+    `system` thinking_tokens ticker and assistant content blocks of type
+    "thinking" (probe 2026-12-10: opus emits `thinking_display: updates`
+    with the block's text possibly empty). The adapter must surface these as
+    progress on stderr — one line that a human reads as "the model is
+    thinking" — and must NEVER leak the reasoning text into the reply
+    (stdout stays the answer)."""
+    env = os.environ.copy()
+    env["CLAUDE_GATEWAY_STREAM"] = "1"
+    r = _run("turn", "--session-id", "fleet-claude-9", "--model", "opus", "hello", env=env)
+    assert r.returncode == 0
+    assert "🧠" in r.stderr or "thinking" in r.stderr.lower(), \
+        f"thinking activity is surfaced as progress on stderr: {r.stderr!r}"
+    assert "thinking" not in r.stdout.lower() or "the final answer" in r.stdout, \
+        f"reasoning never becomes the reply: {r.stdout!r}"
+    print("  thinking blocks + ticker → one-line progress on stderr, never the reply ✓")
 
 
 def test_without_the_env_the_turn_stays_text_mode(fake_claude):

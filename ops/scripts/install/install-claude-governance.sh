@@ -104,10 +104,17 @@ if [[ -f "$CLAUDE_JSON" ]]; then
   cp -p "$CLAUDE_JSON" "${CLAUDE_JSON}.bak.governance"
 fi
 
-"$PYTHON" - "$CLAUDE_JSON" "$LOOP_GOV" "$TASK_MCP" "$EXECUTOR_MCP" "$BUS_MCP" "$AGENT_NAME" "$MODE" "$PY_CMD" <<'PYEOF'
-import json, os, sys
+# The committed project-scope .mcp.json is the CANONICAL server text (portable
+# wrapper: runtime AGENT_NAME from agent.env, $HOME paths). User scope reuses it
+# verbatim so the doctor's "Claude MCP servers" check (one definition per name)
+# stays quiet; MCP_REPO_ROOT is overridable for tests, same as the repair step.
+REPO_ROOT="${MCP_REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
+REPO_MCP="$REPO_ROOT/.mcp.json"
 
-claude_json, loop_gov, task_mcp, executor_mcp, bus_mcp, agent_name, mode, py_cmd = sys.argv[1:]
+"$PYTHON" - "$CLAUDE_JSON" "$LOOP_GOV" "$TASK_MCP" "$EXECUTOR_MCP" "$BUS_MCP" "$AGENT_NAME" "$MODE" "$PY_CMD" "$REPO_MCP" <<'PYEOF'
+import json, os, re, sys
+
+claude_json, loop_gov, task_mcp, executor_mcp, bus_mcp, agent_name, mode, py_cmd, repo_mcp = sys.argv[1:]
 
 # Merge our governance servers into the user-scope mcpServers map,
 # preserving everything else the user already has.
@@ -117,12 +124,12 @@ def server(command, args, env=None):
         s["env"] = env
     return s
 
-GOVERNANCE = {
-    # Slice B: the ONE loop-gov binary under BOTH role-distinct names, each with the
-    # matching --role in its args (the doctor's role of record).
-    # Use the ABSOLUTE paths passed in as argv (same vars the hermes config uses);
-    # never a literal ~ — Claude Code / posix_spawn does not shell-expand it, so a
-    # tilde-prefixed command or arg ENOENTs (see docs/design/claude-governance.md).
+# Slice B: the ONE loop-gov binary under BOTH role-distinct names, each with the
+# matching --role in its args (the doctor's role of record). The DIRECT form uses
+# the ABSOLUTE paths passed in as argv (same vars the hermes config uses);
+# never a literal ~ — Claude Code / posix_spawn does not shell-expand it, so a
+# tilde-prefixed command or arg ENOENTs (see docs/design/claude-governance.md).
+DIRECT = {
     "loop-governance": server(py_cmd,
                               [loop_gov, "--role", "loop-governance"],
                               {"AGENT_NAME": "{{AGENT_NAME}}"}),
@@ -139,6 +146,68 @@ GOVERNANCE = {
                         [bus_mcp],
                         {"AGENT_NAME": "{{AGENT_NAME}}"}),
 }
+
+# Prefer the committed .mcp.json command/args for each name (2026-12-10): both
+# scopes then carry ONE identical definition and the doctor's clash check
+# passes. Skip a project entry whose paths do not resolve on THIS host — a
+# foreign-path file (another host's home) must not leak into user scope; the
+# repair step below disables that project server, and the DIRECT form stays.
+_FOREIGN = re.compile(r"/(?:[\w-]*home|Users|root)/[^\"'\s:;,=]+")
+
+def _local(tok: str) -> bool:
+    # Bare absolute token must resolve locally. Anything else (python3, uvx,
+    # --role, bare names) resolves via PATH or is not a path at all.
+    if tok.startswith("/"):
+        return os.path.exists(tok)
+    # Wrapper text (the -c body): the canonical wrapper is $HOME-portable, so a
+    # LITERAL absolute home path inside it is another host's path unless it
+    # exists here (2026-12-10, ADV-15583-1). Matches any segment ending in
+    # "home" (incl. the synthetic /nonexistent-home used in tests), macOS
+    # /Users, and /root — never $HOME (uppercase, $-prefixed).
+    return all(os.path.exists(m.group(0)) for m in _FOREIGN.finditer(tok))
+
+GOVERNANCE = dict(DIRECT)
+try:
+    with open(repo_mcp) as _f:
+        _doc = json.load(_f)
+except (OSError, ValueError):
+    _doc = None
+# ADV-15583-2: valid JSON in the WRONG SHAPE (top-level list, mcpServers as a
+# list) must not crash the merge — only a dict-of-dicts carries server specs;
+# anything else falls back to DIRECT just like an unreadable file.
+_proj = {}
+if isinstance(_doc, dict):
+    _m = _doc.get("mcpServers")
+    if isinstance(_m, dict):
+        _proj = _m
+for _name in DIRECT:
+    _spec = _proj.get(_name)
+    if not isinstance(_spec, dict):
+        continue
+    # ADV-15583-1: an entry with NO spawnable command (url/sse-style, a typo,
+    # null) must not overwrite the DIRECT form with an empty-command server —
+    # keep the fallback like every other unusable shape.
+    _cmd = _spec.get("command")
+    if not isinstance(_cmd, str) or not _cmd.strip():
+        continue
+    # ADV-15592-1: `args` must be a list of strings — a non-string element
+    # (a number, a dict, a bare scalar) would crash _local() at .startswith,
+    # and a dict/string is the wrong shape for posix_spawn anyway. Treat it
+    # like every other unusable shape: keep the DIRECT fallback. An ABSENT
+    # args is the NORMAL shape for a command-only stdio server — copy it
+    # with empty args (ADV-15596-1).
+    _args = _spec.get("args")
+    if _args is None:
+        _args = []
+    if not isinstance(_args, list) or not all(
+            isinstance(_a, str) for _a in _args):
+        continue
+    _toks = [_cmd] + _args
+    if any(_t and not _local(_t) for _t in _toks):
+        continue
+    GOVERNANCE[_name] = server(_cmd,
+                               _args,
+                               {"AGENT_NAME": "{{AGENT_NAME}}"})
 
 # Replace the placeholder with the real agent name.
 for name in GOVERNANCE:
@@ -234,22 +303,29 @@ fi
 #  stderr): user scope was still registered, but the broken file can keep
 #  shadowing it, so the operator must fix or remove the file — never silent.
 #  MCP_REPO_ROOT overridable so tests can point at a temp checkout.
-REPO_ROOT="${MCP_REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
-REPO_MCP="$REPO_ROOT/.mcp.json"
 if [[ "$MODE" == "add" && -f "$REPO_MCP" ]]; then
   "$PYTHON" - "$CLAUDE_JSON" "$REPO_MCP" "$REPO_ROOT" <<'PYEOF2'
-import json, os, sys
+import json, os, re, sys
 claude_json, repo_mcp, repo_root = sys.argv[1:]
 
+# Same foreign-path rule as the copy step: a bare absolute token must resolve
+# locally, and wrapper text (-c body) must not carry a LITERAL absolute home
+# path that is absent here (canonical wrapper is $HOME-portable). Anything else
+# (python3, uvx, --role, bare names) resolves via PATH or is not a path.
+_FOREIGN = re.compile(r"/(?:[\w-]*home|Users|root)/[^\"'\s:;,=]+")
+
 def local_path(tok: str) -> bool:
-    # Absolute token must resolve to something that EXISTS on this host
-    # (checks the FULL path, not just the top-level dir). Anything that is not
-    # an absolute path (python3, uvx, --role, bare names) resolves via PATH or
-    # is not a path at all and is treated as local.
-    return (not tok.startswith("/")) or os.path.exists(tok)
+    if tok.startswith("/"):
+        return os.path.exists(tok)
+    return all(os.path.exists(m.group(0)) for m in _FOREIGN.finditer(tok))
 
 try:
     doc = json.load(open(repo_mcp))
+    # ADV-15583-2: valid JSON in the wrong shape is as untrustworthy as
+    # unparseable JSON — a top-level list or a non-object mcpServers cannot be
+    # enumerated, so fail closed with the same loud ERROR as the malformed case.
+    if not isinstance(doc, dict) or not isinstance(doc.get("mcpServers"), dict):
+        raise ValueError("mcpServers must be an object")
 except (OSError, ValueError) as exc:
     # Broken repo file keeps shadowing the good user-scope servers, so the
     # operator must fix or remove it — signal failure (exit 1), never silent.
@@ -260,8 +336,35 @@ except (OSError, ValueError) as exc:
     sys.exit(1)
 missing = []
 for name, cfg in (doc.get("mcpServers") or {}).items():
-    cfg = cfg or {}
-    toks = [cfg.get("command", "")] + list(cfg.get("args") or [])
+    # ADV-15596-1: a truthy non-dict entry (a string, a list) cannot be a
+    # server spec — .get would crash. Fail closed: disable it.
+    if not isinstance(cfg, dict):
+        missing.append(name)
+        continue
+    # ADV-15596-1 (command shape): a PRESENT non-string `command` (a list
+    # or a number) would crash local_path() at .startswith. Fail closed:
+    # disable it. An ABSENT command is the normal shape for a url/sse
+    # server — `command` contributes the empty token and is skipped, so
+    # only the args are checked for that kind (and only when present).
+    _cmd = cfg.get("command")
+    if _cmd is not None and not isinstance(_cmd, str):
+        missing.append(name)
+        continue
+    # ADV-15592-1: a PRESENT but wrong-shape `args` (non-list, non-string
+    # element) is unverifiable — local_path() would crash on a number's
+    # .startswith, and a wrong-shape args cannot be trusted to spawn. Fail
+    # closed: disable the server like any missing-path entry, never leave it
+    # shadowing user scope. An ABSENT args is the NORMAL shape for a
+    # command-only stdio server and a url/sse server — never disable those
+    # (ADV-15596-1).
+    _args = cfg.get("args")
+    if _args is None:
+        _args = []
+    if not isinstance(_args, list) or not all(
+            isinstance(_a, str) for _a in _args):
+        missing.append(name)
+        continue
+    toks = ([_cmd] if isinstance(_cmd, str) else []) + _args
     if any(tok and not local_path(tok) for tok in toks):
         missing.append(name)
 if not missing:

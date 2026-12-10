@@ -30,7 +30,7 @@ their domain.
 | `macos-computer-use` | 1.0.0 | Drive the macOS desktop in the background — screenshots, mouse, keyboard, | `skill_view(name='macos-computer-use')` |
 | `macos-service-management` | 1.0.0 | Manage and troubleshoot macOS launchd services — plist authoring, exit code diagnosis, variable expansion r... | `skill_view(name='macos-service-management')` |
 
-## Autonomous Ai Agents (10 skills)
+## Autonomous Ai Agents (9 skills)
 
 | Skill | Version | Purpose | Load With |
 |-------|---------|---------|-----------|

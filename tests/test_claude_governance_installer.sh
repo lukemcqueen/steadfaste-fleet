@@ -168,16 +168,38 @@ bash "$SCRIPT" >/dev/null 2>&1
 python3 - "$CJ" <<'EOF'
 import json, sys
 d = json.load(open(sys.argv[1]))
-# Both role-distinct loop-gov registrations present, each role-matched.
-assert "--role" in d["mcpServers"]["loop-governance"]["args"], "lifecycle role missing"
-assert "--role" in d["mcpServers"]["review"]["args"], "review role missing"
-i = d["mcpServers"]["loop-governance"]["args"].index("--role")
-assert d["mcpServers"]["loop-governance"]["args"][i+1] == "loop-governance"
-i = d["mcpServers"]["review"]["args"].index("--role")
-assert d["mcpServers"]["review"]["args"][i+1] == "review"
+# Both role-distinct loop-gov registrations present, each role-matched. The
+# rendered form is either the DIRECT one (["<py>", "<loop-gov>", "--role", "<r>"])
+# or the .mcp.json wrapper (["-c", "<wrapper text carrying --role <r>>"]) — both
+# must carry their OWN role and never the sibling's.
+def rendered(entry):
+    return entry["command"] + " " + " ".join(entry["args"])
+lg = rendered(d["mcpServers"]["loop-governance"])
+rv = rendered(d["mcpServers"]["review"])
+assert "--role loop-governance" in lg, "lifecycle role missing: " + lg
+assert "--role review" in rv, "review role missing: " + rv
+assert "--role review" not in lg, "cross-role leak into loop-governance"
+assert "--role loop-governance" not in rv, "cross-role leak into review"
 print("single probe under both role-matched names")
 EOF
 check "6a: legacy entry replaces with loop-governance + review, role-matched" "$([ $? -eq 0 ] && echo 1 || echo 0)"
+
+# 6b. The doctor's "Claude MCP servers" check warns when the same name is defined
+# in user AND project scope with DIFFERENT commands. User scope must carry the
+# committed .mcp.json command/args VERBATIM (2026-12-10) so the normalized
+# strings match and the check stays quiet.
+python3 - "$CJ" "$REPO/.mcp.json" <<'EOF'
+import json, sys
+cj, mcp = sys.argv[1:]
+user = json.load(open(cj))["mcpServers"]
+proj = (json.load(open(mcp)) or {}).get("mcpServers") or {}
+for n in ("loop-governance", "review", "tasks", "executor", "agent-bus"):
+    u = " ".join([str(user[n]["command"])] + [str(a) for a in user[n]["args"]])
+    p = " ".join([str(proj[n]["command"])] + [str(a) for a in proj[n]["args"]])
+    assert u == p, f"{n}: user {u!r} != project {p!r}"
+print("user scope matches project .mcp.json for all 5 names")
+EOF
+check "6b: user-scope commands match project .mcp.json (no doctor clash)" "$([ $? -eq 0 ] && echo 1 || echo 0)"
 
 # 7. Claude Code / posix_spawn does NOT shell-expand ~ — a rendered command or arg
 #    that still carries a literal `~` would ENOENT at startup (see claude-governance.md §6.2).
@@ -242,6 +264,173 @@ MCP_REPO_ROOT="$MCP_T" bash "$SCRIPT" >/dev/null 2>"$TD/repair.err"
 RC=$?
 grep -q "mcp repair: ERROR" "$TD/repair.err" || { echo "  FAIL  8c: no stderr ERROR for malformed repo file"; FAILS=$((FAILS+1)); }
 check "8c: malformed repo .mcp.json exits non-zero with a loud stderr ERROR" "$([ $RC -ne 0 ] && echo 1 || echo 0)"
+
+# 8d. ADV-15583-1: a WRAPPER-form foreign entry (bash -c with another host's
+# literal paths inside the text — the canonical wrapper is $HOME-portable, so a
+# literal absolute home path is foreign) must be treated like a bare foreign
+# token: the repair step DISABLES the project server and the copy step keeps
+# the DIRECT user-scope form (no foreign path leaks into ~/.claude.json).
+# Uses the PII-safe /nonexistent-home convention from 8a.
+rm -f "$CJ"
+cat > "$MCP_T/.mcp.json" <<'EOF'
+{"mcpServers": {"tasks": {"command": "/bin/bash", "args": ["-c", "exec \"/nonexistent-home/.steadfaste-fleet/venv/bin/python3\" \"/nonexistent-home/.steadfaste-fleet/scripts/task-mcp.py\""]}}}
+EOF
+MCP_REPO_ROOT="$MCP_T" bash "$SCRIPT" >/dev/null 2>&1
+python3 - "$CJ" "$MCP_T" <<'EOF'
+import json, sys
+cj, repo = sys.argv[1:]
+d = json.load(open(cj))
+dis = d.get("projects", {}).get(repo, {}).get("disabledMcpjsonServers", [])
+assert "tasks" in dis, f"foreign wrapper server not disabled: {dis}"
+user_tasks = d["mcpServers"]["tasks"]
+rendered = user_tasks["command"] + " " + " ".join(user_tasks["args"])
+assert "nonexistent-home" not in rendered, f"foreign path leaked into user scope: {rendered}"
+print("foreign wrapper server disabled, user scope kept DIRECT")
+EOF
+check "8d: foreign-path WRAPPER text disabled + never copied to user scope" "$([ $? -eq 0 ] && echo 1 || echo 0)"
+
+# 8e. ADV-15583-2: VALID JSON in the wrong shape (mcpServers as a LIST) must
+# neither crash the user-scope merge (falls back to DIRECT) nor pass silently
+# (the repair step fails closed with the same loud ERROR as malformed JSON).
+rm -f "$CJ"
+printf '{"mcpServers": ["tasks", "review"]}' > "$MCP_T/.mcp.json"
+MCP_REPO_ROOT="$MCP_T" bash "$SCRIPT" >/dev/null 2>"$TD/wrongshape.err"
+RC=$?
+python3 - "$CJ" <<'EOF'
+import json, sys
+d = json.load(open(sys.argv[1]))
+for n in ("loop-governance", "review", "tasks", "executor", "agent-bus"):
+    assert n in d["mcpServers"], f"{n} missing after wrong-shape fallback"
+print("wrong-shape project file fell back to DIRECT user scope")
+EOF
+PYRC=$?
+grep -q "mcp repair: ERROR" "$TD/wrongshape.err"
+GRC=$?
+check "8e: wrong-shape valid JSON -> loud ERROR + DIRECT fallback, no crash" "$([ $RC -ne 0 ] && [ $PYRC -eq 0 ] && [ $GRC -eq 0 ] && echo 1 || echo 0)"
+
+# 8f. ADV-15583-1: an entry with NO command (url/sse-style) must not overwrite
+# the DIRECT form with an empty-command server — the copy step skips it and the
+# installer neither crashes nor registers a broken empty command.
+rm -f "$CJ"
+cat > "$MCP_T/.mcp.json" <<'EOF'
+{"mcpServers": {"tasks": {"url": "http://example.com/sse", "headers": {"x": "y"}}}}
+EOF
+MCP_REPO_ROOT="$MCP_T" bash "$SCRIPT" >/dev/null 2>&1
+python3 - "$CJ" <<'EOF'
+import json, sys
+d = json.load(open(sys.argv[1]))
+t = d["mcpServers"]["tasks"]
+assert isinstance(t.get("command"), str) and t["command"].strip(), (
+    f"empty-command server leaked into user scope: {t!r}")
+assert "example.com" not in str(t), "url-style entry copied into user scope"
+print("url-style entry skipped, DIRECT form kept")
+EOF
+check "8f: entry without command -> DIRECT form kept, no empty-command server" "$([ $? -eq 0 ] && echo 1 || echo 0)"
+
+# 8g. ADV-15592-1: an entry whose `args` is NOT a list of strings (a number
+# element, a bare scalar, a dict) must not crash the copy or repair step —
+# the copy step falls back to DIRECT and the repair step disables the server
+# (fail-closed: a wrong-shape args is unverifiable and could shadow user scope).
+rm -f "$CJ"
+cat > "$MCP_T/.mcp.json" <<'EOF'
+{"mcpServers": {"tasks": {"command": "/usr/bin/env", "args": [123]}}}
+EOF
+MCP_REPO_ROOT="$MCP_T" bash "$SCRIPT" >/dev/null 2>"$TD/wrongargs.err"
+RC=$?
+python3 - "$CJ" "$MCP_T" <<'EOF'
+import json, sys
+cj, repo = sys.argv[1:]
+d = json.load(open(cj))
+t = d["mcpServers"]["tasks"]
+assert isinstance(t.get("command"), str) and t["command"].strip(), (
+    f"wrong-shape args leaked a broken server into user scope: {t!r}")
+assert "123" not in str(t.get("args")), "non-string arg copied into user scope"
+dis = d.get("projects", {}).get(repo, {}).get("disabledMcpjsonServers", [])
+assert "tasks" in dis, f"wrong-shape-args server not disabled: {dis}"
+print("wrong-shape args: DIRECT kept, server disabled, no crash")
+EOF
+PYRC=$?
+check "8g: non-string args -> no crash, DIRECT form kept, server disabled" "$([ $RC -eq 0 ] && [ $PYRC -eq 0 ] && echo 1 || echo 0)"
+
+# 8h. ADV-15596-1: an ABSENT `args` field is the NORMAL shape for a
+# command-only stdio server ({command: x}) and a url/sse server (no command,
+# no args) — those must NOT be disabled as if their paths were missing.
+rm -f "$CJ"
+cat > "$MCP_T/.mcp.json" <<'EOF'
+{"mcpServers": {
+  "stdio-only": {"command": "/usr/bin/env"},
+  "url-only": {"url": "http://example.com/sse", "headers": {"x": "y"}}
+}}
+EOF
+MCP_REPO_ROOT="$MCP_T" bash "$SCRIPT" >/dev/null 2>&1
+python3 - "$CJ" "$MCP_T" <<'EOF'
+import json, sys
+cj, repo = sys.argv[1:]
+d = json.load(open(cj))
+dis = d.get("projects", {}).get(repo, {}).get("disabledMcpjsonServers", [])
+assert "stdio-only" not in dis, f"command-only server wrongly disabled: {dis}"
+assert "url-only" not in dis, f"url-only server wrongly disabled: {dis}"
+print("absent-args servers never disabled")
+EOF
+check "8h: command-only + url-only servers (no args) are NOT disabled" "$([ $? -eq 0 ] && echo 1 || echo 0)"
+
+# 8i. ADV-15596-1 (command/entry shape): a PRESENT non-string `command`
+# (a list or a number) would crash local_path() at .startswith, and a
+# non-dict entry would crash at .get — all fail closed: the server is
+# disabled like any unverifiable entry, never a crash. ADV-15601-1 pins
+# the falsy cases: null / "" / [] / 0 used to be coerced to {} and kept
+# enabled by `cfg = cfg or {}`; they are non-dict and now disabled. A
+# literal {} IS a dict and stays enabled (no tokens, nothing to check).
+rm -f "$CJ"
+cat > "$MCP_T/.mcp.json" <<'EOF'
+{"mcpServers": {
+  "bad-cmd": {"command": 123, "args": []},
+  "bad-entry": "just-a-string",
+  "null-entry": null,
+  "empty-string-entry": "",
+  "empty-list-entry": [],
+  "zero-entry": 0,
+  "empty-dict-entry": {}
+}}
+EOF
+MCP_REPO_ROOT="$MCP_T" bash "$SCRIPT" >/dev/null 2>"$TD/badshape.err"
+RC=$?
+python3 - "$CJ" "$MCP_T" <<'EOF'
+import json, sys
+cj, repo = sys.argv[1:]
+d = json.load(open(cj))
+dis = d.get("projects", {}).get(repo, {}).get("disabledMcpjsonServers", [])
+for n in ("bad-cmd", "bad-entry", "null-entry", "empty-string-entry",
+          "empty-list-entry", "zero-entry"):
+    assert n in dis, f"{n} server not disabled: {dis}"
+assert "empty-dict-entry" not in dis, "empty-dict entry wrongly disabled: %s" % dis
+print("wrong-shape + falsy non-dict entries disabled; empty dict kept")
+EOF
+PYRC=$?
+check "8i: non-string command / non-dict entry -> disabled, no crash" "$([ $RC -eq 0 ] && [ $PYRC -eq 0 ] && echo 1 || echo 0)"
+
+# 8j. ADV-15601-1: the _FOREIGN regex stops at path delimiters (:, ;, =, ,)
+# — a LOCAL path followed by a PATH-style assignment or a command separator
+# must NOT be misread as foreign. `PATH=...:<rest>` and `x.py;` used to be
+# captured whole, os.path.exists() failed on the composite, and a local
+# server was wrongly disabled.
+rm -f "$CJ"
+cat > "$MCP_T/.mcp.json" <<EOF
+{"mcpServers": {"tasks": {"command": "/bin/bash", "args": ["-c", "PATH=$LOCAL_PY:/usr/bin:$MCP_T exec $LOCAL_PY $MCP_T/scripts/task-mcp.py; echo ok"]}}}
+EOF
+MCP_REPO_ROOT="$MCP_T" bash "$SCRIPT" >/dev/null 2>&1
+python3 - "$CJ" "$MCP_T" <<'EOF'
+import json, sys
+cj, repo = sys.argv[1:]
+d = json.load(open(cj))
+dis = d.get("projects", {}).get(repo, {}).get("disabledMcpjsonServers", [])
+assert "tasks" not in dis, f"local PATH-assignment wrapper wrongly disabled: {dis}"
+user_tasks = d["mcpServers"]["tasks"]
+rendered = user_tasks["command"] + " " + " ".join(user_tasks["args"])
+assert "task-mcp.py" in rendered, "local wrapper lost in user scope"
+print("local PATH-assignment wrapper kept, not disabled")
+EOF
+check "8j: local path with PATH= / ; delimiters is NOT disabled" "$([ $? -eq 0 ] && echo 1 || echo 0)"
 
 # 9. Usage defaults (task_event #472): opusplan model, compact window, Read deny rules.
 #    Merge only: user choices win, other keys survive, second run changes nothing.
