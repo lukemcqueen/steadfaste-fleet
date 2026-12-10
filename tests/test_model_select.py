@@ -210,3 +210,10 @@ def test_deployed_layout_finds_its_catalog(tmp_path):
     out = subprocess.run([sys.executable, "-c", code, str(scripts)],
                          capture_output=True, text=True, check=True).stdout.strip()
     assert out == str((tmp_path / "deploy" / "config" / "model-catalog.json").resolve())
+
+
+def test_a_labelled_tier_entry_names_its_own_provider(env):
+    env["router"].write_text(json.dumps(
+        {**PINNED, "tiers": {"simple": {"general": ["nous:org/model-z"]}}}))
+    pick = ms.resolve("hermes", tier="small")
+    assert (pick["provider"], pick["model"]) == ("nous", "org/model-z")

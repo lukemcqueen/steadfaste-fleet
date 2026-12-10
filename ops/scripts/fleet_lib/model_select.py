@@ -134,4 +134,7 @@ def resolve(agent: str, tier: str | None = None, specialty: str = "general",
     if not pool:
         raise ModelSelectionError(
             f"no models in {ROUTER_MODELS_PATH} for tier '{source}'")
-    return _pick(provider, pool[0], _router_effort(router, pool[0], tier), pool, origin)
+    head = (router.get("tiers") or {}).get(source) or {}
+    label = models._strip_routing_label(
+        str((head.get(specialty) or head.get("general"))[0]))[1]
+    return _pick(label or provider, pool[0], _router_effort(router, pool[0], tier), pool, origin)
