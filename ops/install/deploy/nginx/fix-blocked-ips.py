@@ -267,6 +267,7 @@ def generate_config(repo_arg: str | None = None) -> tuple[list[str], str]:
     manual_allowed = read_manual_allowed()
 
     ips: list[str] = []
+    seen_ips: set[str] = set()
     skipped: list[str] = []
     with open(source) as f:
         for line in f:
@@ -276,7 +277,10 @@ def generate_config(repo_arg: str | None = None) -> tuple[list[str], str]:
             if is_valid_public_ip(line):
                 if _is_allowed(line, manual_allowed):
                     skipped.append(f"{line} (allow-listed)")
-                else:
+                elif line not in seen_ips:
+                    # blocked_ips.add is append-only and can contain repeated
+                    # historical entries; emit one nginx deny per unique IP.
+                    seen_ips.add(line)
                     ips.append(line)
             else:
                 skipped.append(line)
