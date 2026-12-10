@@ -1085,9 +1085,13 @@ written while every code path looked correct.
   is blocked before the `printf` runs, so the msg file still holds the PREVIOUS task's message and the
   retry lands the wrong subject under a misleading task name. Use a UNIQUE temp
   message file per commit, and after any gated commit verify
-  `git log -1 --format=%s` matches what you meant — `--amend` is REFUSED as bypass-shaped (history
-  rewrite skips the commit-scope guard), so fix a stale subject with a NEW path-scoped commit
-  (`git commit --only -F <correct-file> -- <path>`). **A blocked compound ran NONE of its stages**, so the retry fails
+  `git log -1 --format=%s` matches what you meant — a BARE `--amend` (no pathspec) is REFUSED as
+  bypass-shaped (it rewrites HEAD from the shared index, skipping the commit-scope guard), but a
+  PATH-SCOPED amend passes the guard: `git commit --amend --only -m '<correct subject>' -- <paths>`
+  builds a partial index like any `--only` commit (proven 2026-12-10, cycle #15578: the dedupe
+  amend landed with the full hook chain green). Use it to fix a stale subject on a LANDED, UNPUSHED
+  commit — a NEW commit cannot change the subject of the one already in history — and the review
+  receipt survives on content coverage when the amended tip moves. **A blocked compound ran NONE of its stages**, so the retry fails
   for a reason that looks unrelated: `git add <path> && git commit …` refused for a missing skill
   (or any gate) leaves the path UNSTAGED, and the next `git commit -- <path>` answers
   `error: pathspec '<path>' did not match any file(s) known to git` — which reads like a missing
