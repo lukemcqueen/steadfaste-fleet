@@ -289,6 +289,25 @@ print("foreign wrapper server disabled, user scope kept DIRECT")
 EOF
 check "8d: foreign-path WRAPPER text disabled + never copied to user scope" "$([ $? -eq 0 ] && echo 1 || echo 0)"
 
+# 8e. ADV-15583-2: VALID JSON in the wrong shape (mcpServers as a LIST) must
+# neither crash the user-scope merge (falls back to DIRECT) nor pass silently
+# (the repair step fails closed with the same loud ERROR as malformed JSON).
+rm -f "$CJ"
+printf '{"mcpServers": ["tasks", "review"]}' > "$MCP_T/.mcp.json"
+MCP_REPO_ROOT="$MCP_T" bash "$SCRIPT" >/dev/null 2>"$TD/wrongshape.err"
+RC=$?
+python3 - "$CJ" <<'EOF'
+import json, sys
+d = json.load(open(sys.argv[1]))
+for n in ("loop-governance", "review", "tasks", "executor", "agent-bus"):
+    assert n in d["mcpServers"], f"{n} missing after wrong-shape fallback"
+print("wrong-shape project file fell back to DIRECT user scope")
+EOF
+PYRC=$?
+grep -q "mcp repair: ERROR" "$TD/wrongshape.err"
+GRC=$?
+check "8e: wrong-shape valid JSON -> loud ERROR + DIRECT fallback, no crash" "$([ $RC -ne 0 ] && [ $PYRC -eq 0 ] && [ $GRC -eq 0 ] && echo 1 || echo 0)"
+
 # 9. Usage defaults (task_event #472): opusplan model, compact window, Read deny rules.
 #    Merge only: user choices win, other keys survive, second run changes nothing.
 SET="$HOME_T/.claude/settings.json"

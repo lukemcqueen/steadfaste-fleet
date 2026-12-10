@@ -169,9 +169,17 @@ def _local(tok: str) -> bool:
 GOVERNANCE = dict(DIRECT)
 try:
     with open(repo_mcp) as _f:
-        _proj = (json.load(_f) or {}).get("mcpServers") or {}
+        _doc = json.load(_f)
 except (OSError, ValueError):
-    _proj = {}
+    _doc = None
+# ADV-15583-2: valid JSON in the WRONG SHAPE (top-level list, mcpServers as a
+# list) must not crash the merge — only a dict-of-dicts carries server specs;
+# anything else falls back to DIRECT just like an unreadable file.
+_proj = {}
+if isinstance(_doc, dict):
+    _m = _doc.get("mcpServers")
+    if isinstance(_m, dict):
+        _proj = _m
 for _name in DIRECT:
     _spec = _proj.get(_name)
     if not isinstance(_spec, dict):
@@ -295,6 +303,11 @@ def local_path(tok: str) -> bool:
 
 try:
     doc = json.load(open(repo_mcp))
+    # ADV-15583-2: valid JSON in the wrong shape is as untrustworthy as
+    # unparseable JSON — a top-level list or a non-object mcpServers cannot be
+    # enumerated, so fail closed with the same loud ERROR as the malformed case.
+    if not isinstance(doc, dict) or not isinstance(doc.get("mcpServers"), dict):
+        raise ValueError("mcpServers must be an object")
 except (OSError, ValueError) as exc:
     # Broken repo file keeps shadowing the good user-scope servers, so the
     # operator must fix or remove it — signal failure (exit 1), never silent.
