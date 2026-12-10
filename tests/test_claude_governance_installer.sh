@@ -376,13 +376,21 @@ check "8h: command-only + url-only servers (no args) are NOT disabled" "$([ $? -
 
 # 8i. ADV-15596-1 (command/entry shape): a PRESENT non-string `command`
 # (a list or a number) would crash local_path() at .startswith, and a
-# truthy non-dict entry would crash at .get — both must fail closed:
-# the server is disabled like any unverifiable entry, never a crash.
+# non-dict entry would crash at .get — all fail closed: the server is
+# disabled like any unverifiable entry, never a crash. ADV-15601-1 pins
+# the falsy cases: null / "" / [] / 0 used to be coerced to {} and kept
+# enabled by `cfg = cfg or {}`; they are non-dict and now disabled. A
+# literal {} IS a dict and stays enabled (no tokens, nothing to check).
 rm -f "$CJ"
 cat > "$MCP_T/.mcp.json" <<'EOF'
 {"mcpServers": {
   "bad-cmd": {"command": 123, "args": []},
-  "bad-entry": "just-a-string"
+  "bad-entry": "just-a-string",
+  "null-entry": null,
+  "empty-string-entry": "",
+  "empty-list-entry": [],
+  "zero-entry": 0,
+  "empty-dict-entry": {}
 }}
 EOF
 MCP_REPO_ROOT="$MCP_T" bash "$SCRIPT" >/dev/null 2>"$TD/badshape.err"
@@ -392,9 +400,11 @@ import json, sys
 cj, repo = sys.argv[1:]
 d = json.load(open(cj))
 dis = d.get("projects", {}).get(repo, {}).get("disabledMcpjsonServers", [])
-assert "bad-cmd" in dis, f"non-string command server not disabled: {dis}"
-assert "bad-entry" in dis, f"non-dict entry server not disabled: {dis}"
-print("non-string command + non-dict entry: disabled, no crash")
+for n in ("bad-cmd", "bad-entry", "null-entry", "empty-string-entry",
+          "empty-list-entry", "zero-entry"):
+    assert n in dis, f"{n} server not disabled: {dis}"
+assert "empty-dict-entry" not in dis, "empty-dict entry wrongly disabled: %s" % dis
+print("wrong-shape + falsy non-dict entries disabled; empty dict kept")
 EOF
 PYRC=$?
 check "8i: non-string command / non-dict entry -> disabled, no crash" "$([ $RC -eq 0 ] && [ $PYRC -eq 0 ] && echo 1 || echo 0)"
