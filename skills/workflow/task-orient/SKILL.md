@@ -168,6 +168,11 @@ Measured traps (each costs a turn):
   payload is inline text, or write the script to a file and run that.
 - **A redirect to a FILE promotes a read to write-class** (`ls > out.txt`);
   `2>/dev/null` / `2>&1` do not (2026-12-03).
+- **`git fetch` is write-class even though it feels like a read** — it mutates
+  remote-tracking refs, so a lock-free verification compound containing it (or any
+  `$(...)` / `&&` chain) is refused with the generic gate-2 block. After the lock is
+  released, verify a push with bare read primitives only: `git rev-list --count
+  origin/main..HEAD`, `git status --short`, `git log --oneline -1 origin/main`.
 - When a read is blocked, change the MECHANISM (listed primitive or
   read_file/search_files) — never re-run the same shape reworded.
 
