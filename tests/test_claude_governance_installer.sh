@@ -374,6 +374,31 @@ print("absent-args servers never disabled")
 EOF
 check "8h: command-only + url-only servers (no args) are NOT disabled" "$([ $? -eq 0 ] && echo 1 || echo 0)"
 
+# 8i. ADV-15596-1 (command/entry shape): a PRESENT non-string `command`
+# (a list or a number) would crash local_path() at .startswith, and a
+# truthy non-dict entry would crash at .get — both must fail closed:
+# the server is disabled like any unverifiable entry, never a crash.
+rm -f "$CJ"
+cat > "$MCP_T/.mcp.json" <<'EOF'
+{"mcpServers": {
+  "bad-cmd": {"command": 123, "args": []},
+  "bad-entry": "just-a-string"
+}}
+EOF
+MCP_REPO_ROOT="$MCP_T" bash "$SCRIPT" >/dev/null 2>"$TD/badshape.err"
+RC=$?
+python3 - "$CJ" "$MCP_T" <<'EOF'
+import json, sys
+cj, repo = sys.argv[1:]
+d = json.load(open(cj))
+dis = d.get("projects", {}).get(repo, {}).get("disabledMcpjsonServers", [])
+assert "bad-cmd" in dis, f"non-string command server not disabled: {dis}"
+assert "bad-entry" in dis, f"non-dict entry server not disabled: {dis}"
+print("non-string command + non-dict entry: disabled, no crash")
+EOF
+PYRC=$?
+check "8i: non-string command / non-dict entry -> disabled, no crash" "$([ $RC -eq 0 ] && [ $PYRC -eq 0 ] && echo 1 || echo 0)"
+
 # 9. Usage defaults (task_event #472): opusplan model, compact window, Read deny rules.
 #    Merge only: user choices win, other keys survive, second run changes nothing.
 SET="$HOME_T/.claude/settings.json"

@@ -336,7 +336,20 @@ except (OSError, ValueError) as exc:
     sys.exit(1)
 missing = []
 for name, cfg in (doc.get("mcpServers") or {}).items():
-    cfg = cfg or {}
+    # ADV-15596-1: a truthy non-dict entry (a string, a list) cannot be a
+    # server spec — .get would crash. Fail closed: disable it.
+    if not isinstance(cfg, dict):
+        missing.append(name)
+        continue
+    # ADV-15596-1 (command shape): a PRESENT non-string `command` (a list
+    # or a number) would crash local_path() at .startswith. Fail closed:
+    # disable it. An ABSENT command is the normal shape for a url/sse
+    # server — `command` contributes the empty token and is skipped, so
+    # only the args are checked for that kind (and only when present).
+    _cmd = cfg.get("command")
+    if _cmd is not None and not isinstance(_cmd, str):
+        missing.append(name)
+        continue
     # ADV-15592-1: a PRESENT but wrong-shape `args` (non-list, non-string
     # element) is unverifiable — local_path() would crash on a number's
     # .startswith, and a wrong-shape args cannot be trusted to spawn. Fail
@@ -351,7 +364,7 @@ for name, cfg in (doc.get("mcpServers") or {}).items():
             isinstance(_a, str) for _a in _args):
         missing.append(name)
         continue
-    toks = [cfg.get("command", "")] + _args
+    toks = ([_cmd] if isinstance(_cmd, str) else []) + _args
     if any(tok and not local_path(tok) for tok in toks):
         missing.append(name)
 if not missing:
