@@ -11,3 +11,9 @@ def test_spared_path_listing_survives_an_empty_list():
     run = subprocess.run(["bash", "-c", f'set -euo pipefail; _spared_paths=""; {line.strip()}; echo ok'],
                          capture_output=True, text=True)
     assert run.returncode == 0 and "ok" in run.stdout, run.stderr
+
+
+def test_the_hook_self_test_passes():
+    run = subprocess.run(["bash", str(HOOK), "--self-test"], capture_output=True, text=True,
+                         timeout=300)
+    assert run.returncode == 0, run.stdout[-1500:]
