@@ -293,9 +293,30 @@ def cmd_turn_stream(argv: list) -> int:
                 kind = block.get("type")
                 if kind == "tool_use":
                     print(tool_progress(block), file=sys.stderr, flush=True)
+                elif kind == "thinking":
+                    # Interim reasoning (probe 2026-12-10: opus emits
+                    # `thinking_display: updates`; the block's text may be
+                    # EMPTY, so the block's presence is the signal). Surfaced
+                    # as progress — the reply channel never carries reasoning.
+                    txt = " ".join(str(block.get("thinking") or "").split())
+                    if txt:
+                        if len(txt) > 87:
+                            txt = txt[:87] + "…"
+                        print(f"🧠 {txt}", file=sys.stderr, flush=True)
+                    else:
+                        print("🧠 thinking…", file=sys.stderr, flush=True)
                 elif kind == "text" and block.get("text"):
                     print(block["text"], flush=True)
                     printed.append(block["text"])
+        elif rec.get("type") == "system" and rec.get("subtype") == "thinking_tokens":
+            # The token ticker: "the model is reasoning right now". One line,
+            # throttled by the gateway's streamer — a silent long think must
+            # not look like a dead turn.
+            n = rec.get("estimated_tokens")
+            if isinstance(n, int):
+                print(f"🧠 thinking… ({n} tokens)", file=sys.stderr, flush=True)
+            else:
+                print("🧠 thinking…", file=sys.stderr, flush=True)
         elif rec.get("type") == "result":
             result = rec.get("result")
             if (result and str(result).strip()
