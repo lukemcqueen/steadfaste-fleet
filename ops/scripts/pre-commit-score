@@ -56,16 +56,15 @@ _commit_scope_verdict() {
   if [[ -z "${GIT_INDEX_FILE:-}" ]]; then
     echo "bare"; return 0
   fi
-  case "$GIT_INDEX_FILE" in
-    /*) used="$GIT_INDEX_FILE" ;;
-    *)  # A relative GIT_INDEX_FILE is relative to the CWD, not to the git dir. If it cannot be
-        # resolved, answer "unknown" rather than letting a bogus path read as "partial".
-        if used=$(cd "$(dirname "$GIT_INDEX_FILE")" 2>/dev/null && pwd); then
-          used="$used/$(basename "$GIT_INDEX_FILE")"
-        else
-          echo "unknown"; return 0
-        fi ;;
-  esac
+  # A relative GIT_INDEX_FILE is relative to the CWD, not to the git dir. Both sides are
+  # compared as PHYSICAL paths: through a symlink (macOS /var → /private/var) the real index
+  # otherwise read as "partial", the permissive answer. Unresolvable is "unknown".
+  if used=$(cd "$(dirname "$GIT_INDEX_FILE")" 2>/dev/null && pwd -P); then
+    used="$used/$(basename "$GIT_INDEX_FILE")"
+  else
+    echo "unknown"; return 0
+  fi
+  gd=$(cd "$gd" 2>/dev/null && pwd -P) || { echo "unknown"; return 0; }
   if [[ "$used" == "$gd/index" ]]; then echo "bare"; else echo "partial"; fi
 }
 
@@ -89,17 +88,56 @@ _commit_scope_verdict() {
 # `--no-verify` that skips this hook entirely, and editing this file — all same-uid, all
 # attributable, none preventable without privilege separation).
 _ANCESTRY_LOGIN_RE='sshd|login|agetty|gdm|lightdm|sddm'
-_ANCESTRY_AGENT_RE='hermes'
+# WHICH programs are agents is not listed here: every harness registered with the fleet
+# declares `process: [...]` in harnesses/registry.yaml.
+_ANCESTRY_AGENT_NAMES=""
+
+_commit_scope_agent_names() {
+  # Echoes the registered process names, space-separated; empty when no registry is readable.
+  local d f self="${BASH_SOURCE[0]}" link
+  while [[ -L "$self" ]]; do          # installed as a symlink: look beside the real file
+    link="$(readlink "$self")" || break
+    [[ "$link" == /* ]] && self="$link" || self="$(dirname "$self")/$link"
+  done
+  d="$(dirname "$self")"
+  for f in "$d/../install/harnesses/registry.yaml" "$d/../harnesses/registry.yaml"; do
+    [[ -r "$f" ]] || continue
+    sed -n 's/^    process: *\[\(.*\)\].*$/\1/p' "$f" | tr ',\n' '  '
+    return 0
+  done
+}
 
 _commit_scope_classify() {
   # PURE decision, so --self-test can drive every branch with synthetic chains. Takes the walk's
   # space-separated process names; echoes "human" or "agent".
-  local chain=" $1 "
-  [[ "$chain" == *"$_ANCESTRY_AGENT_RE"* ]] && { echo "agent"; return 0; }
-  if [[ "$chain" =~ $_ANCESTRY_LOGIN_RE ]]; then echo "human"; return 0; fi
-  # Neither the runtime nor a login program (cron, an at-job, systemd-run, a bare service):
+  local names="${_ANCESTRY_AGENT_NAMES:-$(_commit_scope_agent_names)}" tok
+  # No registry means no way to recognise an agent: fail CLOSED.
+  [[ -n "${names// /}" ]] || { echo "agent"; return 0; }
+  for tok in $1; do
+    [[ " $names " == *" ${tok##*/} "* ]] && { echo "agent"; return 0; }
+  done
+  if [[ " $1 " =~ $_ANCESTRY_LOGIN_RE ]]; then echo "human"; return 0; fi
+  # Neither an agent nor a login program (cron, an at-job, systemd-run, a bare service):
   # fail CLOSED. A scheduled service that legitimately commits names its paths like anyone else.
   echo "agent"
+}
+
+_commit_scope_script_name() {
+  # An agent shipped as a script runs as its interpreter (`node …/pi`, `python -m hermes_cli`):
+  # echo the script or module name from the full argument list.
+  local word seen=0 skip=0
+  for word in $1; do
+    if [[ "$seen" == "0" ]]; then seen=1; continue; fi
+    if [[ "$skip" == "1" ]]; then skip=0; continue; fi
+    case "$word" in
+      -r|--require|--import|--loader|-X|-W) skip=1; continue ;;   # the next word is a value
+      -*) continue ;;
+    esac
+    word="${word##*/}"
+    word="${word%.js}"; word="${word%.mjs}"; word="${word%.py}"
+    echo "${word%%.*}"
+    return 0
+  done
 }
 
 _commit_scope_actor() {
@@ -111,6 +149,10 @@ _commit_scope_actor() {
     comm=$(ps -o comm= -p "$pid" 2>/dev/null | tr -d ' ')
     if [[ -z "$comm" ]]; then echo "agent"; return 0; fi
     chain="$chain $comm"
+    case "${comm##*/}" in
+      node|bun|deno|python|python[0-9]*|Python)
+        chain="$chain $(_commit_scope_script_name "$(ps -o args= -p "$pid" 2>/dev/null)")" ;;
+    esac
     ppid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
     pid="$ppid"
     hops=$((hops + 1))
@@ -646,14 +688,31 @@ fi
 # the "gates are scoped to what they govern" rule. Same ${HOME}/steadfaste-fleet
 # pattern as the IS_FLEET_REPO guard further down.
 _DOGFOOD_TOPLEVEL=$(git rev-parse --show-toplevel 2>/dev/null || echo "")
-if [[ "$_DOGFOOD_TOPLEVEL" == "${HOME}/steadfaste-fleet" && "$DOGFOOD_UNREADABLE" == "1" ]]; then
+# BEGIN worktree-identity (identical in every hook; tests/test_worktree_gate_parity.py)
+# The MAIN checkout of this repo: the same answer from it and from any linked worktree.
+_main_checkout() {
+  local c
+  c=$(git rev-parse --git-common-dir 2>/dev/null) || return 1
+  c=$(cd "$c" 2>/dev/null && pwd -P) || return 1
+  case "$c" in
+    */.git) printf '%s\n' "${c%/.git}" ;;
+    *) git rev-parse --show-toplevel 2>/dev/null ;;
+  esac
+}
+_MAIN_CHECKOUT=$(_main_checkout || echo "")
+_IS_FLEET=0
+if [[ -n "$_MAIN_CHECKOUT" && "$_MAIN_CHECKOUT" == "$(cd "${HOME}/steadfaste-fleet" 2>/dev/null && pwd -P)" ]]; then
+  _IS_FLEET=1
+fi
+# END worktree-identity
+if [[ "$_IS_FLEET" == 1 && "$DOGFOOD_UNREADABLE" == "1" ]]; then
   echo ""
   echo "❌  DOGFOOD — cannot read plugins/governance-enforcer/__init__.py at ~/steadfaste-fleet HEAD."
   echo "    ${DOGFOOD_FAIL_REASON:-unknown source-read failure} — refusing to compare against an unreadable source (fail closed)."
   echo ""
   exit 1
 fi
-if [[ "$_DOGFOOD_TOPLEVEL" == "${HOME}/steadfaste-fleet" && -n "$DOGFOOD_HEAD" && -f "$DOGFOOD_DEPLOY" ]]; then
+if [[ "$_IS_FLEET" == 1 && -n "$DOGFOOD_HEAD" && -f "$DOGFOOD_DEPLOY" ]]; then
   DEPLOY_HASH=$(_sha256 "$DOGFOOD_DEPLOY" | cut -d' ' -f1)
   STAGED_ENFORCER=$(git diff --cached --name-only 2>/dev/null | grep -c '^plugins/governance-enforcer/__init__.py$' || true)
   IS_ORCH=0
@@ -666,7 +725,7 @@ if [[ "$_DOGFOOD_TOPLEVEL" == "${HOME}/steadfaste-fleet" && -n "$DOGFOOD_HEAD" &
     esac
   fi
   if [[ "$DOGFOOD_HEAD" != "$DEPLOY_HASH" ]]; then
-    if [[ "$IS_ORCH" == "1" && "$STAGED_ENFORCER" -gt 0 ]]; then
+    if [[ "$IS_ORCH" == "1" && "$STAGED_ENFORCER" -gt 0 && "$_DOGFOOD_TOPLEVEL" == "$_MAIN_CHECKOUT" ]]; then
       echo ""
       echo "🔄  DOGFOOD — committed enforcer differs from deployed copy."
       echo "    Orchestrator authoring detected (staged enforcer change). Auto-deploying via sanctioned helper..."
@@ -1077,7 +1136,7 @@ fi
 # blocked at the reflexion gate, manual push at the pre-push lock gate).
 # Quality gates (adversarial, secret-leak, doc audit, syntax) still run
 # in every repo. Rule 11 pattern: ${HOME}/steadfaste-fleet comparison.
-if [[ "$REPO_ROOT" == "${HOME}/steadfaste-fleet" ]]; then
+if [[ "$_IS_FLEET" == 1 ]]; then
   IS_FLEET_REPO=1
 else
   IS_FLEET_REPO=0
@@ -1095,7 +1154,7 @@ if [[ "$SANCTIONED_PIPELINE" != "1" ]] \
   echo ""
   echo "ℹ️  Bare commit allowed — human session, so the commit-scope guard steps aside."
   echo "    It takes EVERYTHING staged (${_spared_count} path(s)); included right now:"
-  printf '%s\n' "$_spared_paths" | grep . | head -20 | sed 's/^/        /'
+  printf '%s\n' "$_spared_paths" | { grep . || true; } | head -20 | sed 's/^/        /'
   echo "    Next time, to commit only what you mean:"
   echo "        git commit -m 'your message' -- path/one path/two"
   echo ""
@@ -1312,7 +1371,7 @@ fi
 # is stored INSIDE the lock file's content, not in the filename.
 # This mirrors the MCP plugin's _has_governance_lock() and _derive_slug().
 GOVERNANCE_STATE_DIR="${HOME}/.steadfaste-fleet/state"
-REPO_SLUG=$(basename "$(git rev-parse --show-toplevel 2>/dev/null || echo 'generic')" 2>/dev/null || echo 'generic')
+REPO_SLUG=$(basename "${_MAIN_CHECKOUT:-generic}")
 
 # Scan all .governance-*.json files for one matching this repo
 LOCK_FOUND=0
@@ -1662,7 +1721,7 @@ fi
 # The config-driven guard above already handles repo-awareness via
 # docs/orchestrator-only-paths.txt (missing config = no restrictions);
 # this array is gated the same way: steadfaste-fleet repo only.
-if [[ "$REPO_ROOT" == "${HOME}/steadfaste-fleet" ]]; then
+if [[ "$_IS_FLEET" == 1 ]]; then
 ORCHESTRATOR_ONLY_PATHS=(
   "^docs/templates/"
   # "^profiles/personal/agent-profiles/"  # removed from repo (commit d43e776)

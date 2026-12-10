@@ -66,6 +66,10 @@ mcp__review__cache_search(query="<current task>")  # learn from past
 | Independent changes in same session | Score each with distinct task IDs. |
 | Config changes across 2+ files | Score once, omit `--test-file`. |
 
+## Worktrees
+
+Work in the checkout you were started in. Create a git worktree only when another session holds a governance lock on that checkout (`check_repo_lock`) or it holds uncommitted changes that are not yours; then pass the worktree as `repo_path` to `begin_change`. Remove your worktree once its branch has landed. An uncommitted instruction-file update left by fleet-update counts as yours: commit it.
+
 ## Troubleshooting
 
 | Symptom | Fix |

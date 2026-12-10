@@ -86,8 +86,9 @@ with extra steps — it fixes one place and hides the defect from the rest.
 1. **Score every change** — every code/config change runs through loop governance (`begin_change` → work → `end_change` with scores or an `unscored_reason`); never leave a PENDING cycle.
 2. **No bypass flags or hook overrides** — never `git commit --no-verify` / `git commit -n` / `git push --no-verify`, `-c core.hooksPath=…`, or `GIT_CONFIG_*`/`GIT_DIR` overrides: the agent enforcer refuses these typed skips, and pre-push refuses any commit logged as made without pre-commit. `SKIP_SCORE=1` and `force=true` do nothing — the hooks ignore them. Fix what the gate reports instead.
 3. **Evidence before "done"** — claim completion only with real command output, test results, or file:line citations; report failures plainly.
-4. **Touch only what the task needs** — no drive-by refactors; work in the assigned branch/worktree.
+4. **Touch only what the task needs** — no drive-by refactors; see rule 6 for worktrees.
 5. **Fix the finding, never the gate** — when a hook or check blocks you, fix the underlying issue; never edit enforcement files to silence them.
+6. **Worktrees** — Work in the checkout you were started in. Create a git worktree only when another session holds a governance lock on that checkout (`check_repo_lock`) or it holds uncommitted changes that are not yours; then pass the worktree as `repo_path` to `begin_change`. Remove your worktree once its branch has landed. An uncommitted instruction-file update left by fleet-update counts as yours: commit it.
 
 ---
 

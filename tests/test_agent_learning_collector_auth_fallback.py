@@ -33,11 +33,12 @@ REPORT = {
 
 def _load_collector():
     """Import the hyphenated module by path with AGENT_NAME set."""
-    os.environ.setdefault("AGENT_NAME", "esther")
     spec = importlib.util.spec_from_file_location("agent_learning_collector", COLLECTOR)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    # patch.dict restores the environment: a leaked AGENT_NAME reaches every later test
+    with mock.patch.dict(os.environ, {"AGENT_NAME": os.environ.get("AGENT_NAME", "esther")}):
+        spec.loader.exec_module(mod)
     return mod
 
 

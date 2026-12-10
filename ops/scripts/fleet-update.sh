@@ -394,6 +394,8 @@ register "ops/scripts/manage/gen-skills-manifest.py"      "${FLEET_DEPLOY_HOME}/
 register "ops/scripts/manage/gen-skills-manifest.sh"      "${FLEET_DEPLOY_HOME}/scripts/gen-skills-manifest.sh"
 register "ops/scripts/manage/task-db.py"                "${FLEET_DEPLOY_HOME}/scripts/task-db.py"
 register "ops/scripts/manage/agent-janitor.py"          "${FLEET_DEPLOY_HOME}/scripts/agent-janitor.py"
+register "ops/scripts/agent/agent-worktree-cleanup.sh"  "${FLEET_DEPLOY_HOME}/scripts/agent-worktree-cleanup.sh"
+register "ops/scripts/manage/sync-worktree-rule.py"     "${FLEET_DEPLOY_HOME}/scripts/sync-worktree-rule.py"
 # Ledger repair tool (issue #188). Each host owns its own loop-governance ledger and
 # each host's pre-commit hook minted the malformed ids, so every host needs the repair
 # path, not just the orchestrator. Registering it also keeps it out of the doctor's
@@ -3372,6 +3374,9 @@ main() {
 
   # Source OS config for nginx path variables (NGINX_CONFIG_DIR, NGINX_LOG_DIR, NGINX_HTPASSWD)
   local os_config="${FLEET_DEPLOY_HOME}/scripts/install/os-config.sh"
+  # First deploy: nothing is deployed yet, so use the repo copy (it defines
+  # ensure_agent_identity below).
+  [[ -f "$os_config" ]] || os_config="${REPO_DIR}/ops/scripts/install/os-config.sh"
   [[ -f "$os_config" ]] && source "$os_config" 2>/dev/null || true
 
   # ── Agent identity (git authorship) ──
@@ -3387,8 +3392,12 @@ main() {
     error "  ${HOME}/.steadfaste-fleet/agent.env  (AGENT_NAME=<your-agent>)"
     exit 1
   fi
-  git config user.name  "$(git_author_name)"  2>/dev/null || true
-  git config user.email "$(git_author_email)" 2>/dev/null || true
+  # --status / --dry-run only report: an AGENT_NAME in the caller's environment
+  # must not re-author the checkout (config is shared by every worktree).
+  if ! $STATUS_ONLY && ! $DRY_RUN; then
+    git config user.name  "$(git_author_name)"  2>/dev/null || true
+    git config user.email "$(git_author_email)" 2>/dev/null || true
+  fi
   info "Agent identity: ${AGENT_NAME} (git author: $(git_author_name) <$(git_author_email)>)"
 
   # ── The fleet interpreter, DECLARED once per host ──
@@ -4608,7 +4617,14 @@ except: print('error')
   if ! $DRY_RUN && [[ -f "${FLEET_DEPLOY_HOME}/scripts/agent-janitor.py" ]]; then
     _jan_py="${_fleet_venv:-}"; [[ -x "$_jan_py" ]] || _jan_py="python3"
     "$_jan_py" "${FLEET_DEPLOY_HOME}/scripts/agent-janitor.py" --apply --no-tasks --quiet \
-      --repo "$REPO_DIR" 2>&1 | sed 's/^/  /' || warn "agent-janitor failed (non-fatal)"
+      --repo "$REPO_DIR" --discover 2>&1 | sed 's/^/  /' || warn "agent-janitor failed (non-fatal)"
+  fi
+
+  # ── Worktree rule: every agent's instruction files (2026-12-10) ──
+  if ! $DRY_RUN && [[ -f "${FLEET_DEPLOY_HOME}/scripts/sync-worktree-rule.py" ]]; then
+    _wtr_py="${_fleet_venv:-}"; [[ -x "$_wtr_py" ]] || _wtr_py="python3"
+    "$_wtr_py" "${FLEET_DEPLOY_HOME}/scripts/sync-worktree-rule.py" --apply 2>&1 \
+      | sed 's/^/  /' || warn "worktree-rule sync failed (non-fatal)"
   fi
 
   # ── Auto-run doctor after update ─────────────────────────

@@ -15,8 +15,8 @@ cortex-internal sync state that no other repo can act on. It ran before the
 deploy on one host hard-blocked every ordinary commit in every unrelated repo.
 That is the "gates must be scoped to what they govern" rule.
 
-The fix: the DOGFOOD block is guarded by the same `${HOME}/steadfaste-fleet`
-comparison the IS_FLEET_REPO guard uses.
+The fix: the DOGFOOD block is guarded by `_IS_FLEET`: this checkout is
+~/steadfaste-fleet or one of its linked worktrees.
 
 Run: python3 -m pytest tests/test_dogfood_gate_scoping.py -q
 """
@@ -32,17 +32,17 @@ import pytest
 _REPO = Path(__file__).resolve().parent.parent
 _HOOK = (_REPO / "ops" / "scripts" / "pre-commit-score").read_text()
 
-_GUARD_LINE = '_DOGFOOD_TOPLEVEL=$(git rev-parse --show-toplevel 2>/dev/null || echo "")'
-_BLOCK_COND = 'if [[ "$_DOGFOOD_TOPLEVEL" == "${HOME}/steadfaste-fleet" && -n "$DOGFOOD_HEAD"'
+_GUARD_LINE = _HOOK[_HOOK.index("# BEGIN worktree-identity"):_HOOK.index("# END worktree-identity")]
+_BLOCK_COND = 'if [[ "$_IS_FLEET" == 1 && -n "$DOGFOOD_HEAD"'
 
 # The guard expression, isolated so it can be executed for real.
-_GUARD_EXPR = _GUARD_LINE + '\n[[ "$_DOGFOOD_TOPLEVEL" == "${HOME}/steadfaste-fleet" ]]'
+_GUARD_EXPR = _GUARD_LINE + '\n[[ "$_IS_FLEET" == 1 ]]'
 
 
 # ── Structural: the guard exists and wraps the block ──────────
 
 def test_dogfood_block_is_scoped_to_cortex_repo():
-    """The DOGFOOD `if` must require the repo to be ${HOME}/steadfaste-fleet."""
+    """The DOGFOOD `if` must require the repo to be the fleet repo."""
     assert _BLOCK_COND in _HOOK, (
         "DOGFOOD block is not scoped to the steadfaste-fleet repo — a stale deploy "
         "would block commits in every unrelated repo (the Titus bug)")
@@ -76,9 +76,8 @@ def _run_guard(cwd: Path, home: Path | None = None) -> int:
 def test_scope_guard_passes_in_the_cortex_repo(tmp_path):
     """In a checkout at ${HOME}/steadfaste-fleet the guard is satisfied (rc 0).
 
-    Built under a throwaway HOME (2026-12-03): the suite also runs from
-    worktrees (~/steadfaste-fleet-wt-*), where the guard is CORRECTLY false —
-    a branch's enforcer differs from the deployed copy by design."""
+    Built under a throwaway HOME (2026-12-03). Linked worktrees are covered by
+    test_worktree_gate_parity.py; the compare reads the MAIN checkout's HEAD."""
     home = tmp_path.resolve()
     fleet = home / "steadfaste-fleet"
     fleet.mkdir()

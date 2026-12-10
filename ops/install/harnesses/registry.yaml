@@ -15,6 +15,10 @@
 # failure mode is not "no docs", it is "100 docs that disagree". A registry makes
 # disagreement impossible — there is one place a harness's layer is stated.
 #
+# process: (REQUIRED) the command names the agent runs as. The commit hook reads
+#   these lines to tell an agent's commit from a person's, so registering a harness
+#   here is all it takes. Keep it a one-line [a, b] list.
+#
 # layer:
 #   mcp            harness reads an MCP server from its own config
 #   cli-extension  harness has NO MCP client; it needs an extension/shim that
@@ -51,6 +55,7 @@ defaults:
 
 harnesses:
   - name: pi
+    process: [pi]
     layer: mcp
     status: shipped
     # PRESENCE (what the doctor gates on): the harness's own artifact on THIS host.
@@ -265,6 +270,7 @@ harnesses:
       - {FLEET_CONTEXT_DEBUG: '1 = echo routine markers to stderr while diagnosing'}
 
   - name: hermes
+    process: [hermes, hermes_cli, hermes-agent, hermes-gateway]
     layer: mcp
     status: shipped
     presence:
@@ -306,6 +312,7 @@ harnesses:
       note: 'Harness side: ops/scripts/session-autocheckpoint.py at a boundary, or a cron.'
 
   - name: claude-code
+    process: [claude]
     layer: mcp
     status: shipped
     presence:
@@ -397,6 +404,7 @@ harnesses:
       - 'gateway-titus-claude.example.yaml applies cleanly; the doctor reports `Titus claude gateway` PASS.'
 
   - name: codex
+    process: [codex]
     layer: mcp
     status: shipped
     presence:
@@ -590,6 +598,7 @@ harnesses:
   # only after the verify steps below have been run on a host with the tool.
 
   - name: copilot
+    process: [copilot]
     layer: mcp
     status: planned
     presence:
@@ -618,6 +627,7 @@ harnesses:
       - 'copilot ... session identity: the resolver must answer env,unique, not per-repo/shared (`fleet-context session_identity` style probe) — UNVERIFIED until run.'
 
   - name: cursor
+    process: [cursor-agent]
     layer: mcp
     status: planned
     presence:
@@ -641,6 +651,7 @@ harnesses:
       - 'Session identity (which env var reaches the MCP child) is UNVERIFIED for Cursor — resolve it before promoting this entry.'
 
   - name: opencode
+    process: [opencode]
     layer: mcp
     status: documented
     presence:
@@ -790,6 +801,7 @@ harnesses:
       - 'bash ops/scripts/install/install-opencode-mcp.sh --check exits 0 on a wired host and 1 on an unwired one (verified 2026-12-01).'
 
   - name: docker-agent
+    process: [docker-agent, cagent]
     layer: mcp
     status: planned
     presence:
@@ -827,6 +839,7 @@ harnesses:
       - 'In that session call mem_context — the peer card must come back.'
 
   - name: kilo
+    process: [kilo, kilocode]
     layer: mcp
     status: planned
     presence:
@@ -881,6 +894,7 @@ harnesses:
       - 'Session identity (which env var reaches the MCP child) is UNVERIFIED for Kilo — resolve it before promoting this entry.'
 
   - name: steadfaste-tui
+    process: [steadfaste-tui]
     layer: none
     status: blocked
     # No presence to declare: this harness is declared UNSUPPORTED, so the doctor

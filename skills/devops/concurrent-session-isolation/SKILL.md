@@ -114,7 +114,11 @@ Drive the server loop from a background thread, submit the slow call, wait on an
 the main thread. Keep a control that exercises the OLD dispatch shape and assert
 it still blocks — without that, a green test proves nothing.
 
-## The convention: one session = one worktree = one branch = one identity
+## The convention: a worktree only when a checkout is already in use
+
+Work in the checkout you were started in. Create a git worktree only when another session holds a governance lock on that checkout (`check_repo_lock`) or it holds uncommitted changes that are not yours; then pass the worktree as `repo_path` to `begin_change`. Remove your worktree once its branch has landed. An uncommitted instruction-file update left by fleet-update counts as yours: commit it.
+
+When you do need one, give it its own branch and identity:
 
 ```bash
 # from the primary checkout
@@ -234,7 +238,7 @@ git diff --cached --name-only                                     # only YOUR fi
    A cycle whose DESCRIPTION contradicts the diff cannot be talked out of it — see
    `governance-closeout`.
    - **Pushing while a peer is dirty is blocked by the PUSH hook, and the diagnosis is not "your change is bad".** Read the hook before blaming the diff. A fleet `pre-push` (a) refuses when the branch is `ahead N, behind M` against the remote ("is behind remote — pull --rebase"), (b) demands an ACTIVE governance lock OR a CLEAN review receipt covering the range — a close writes that receipt, so a closed cycle already satisfies this half — and (c) triggers a MANDATORY dogfood (a full `pull → deploy → doctor → verify`) decided from `git diff HEAD`, i.e. the WORKING TREE. That last one is the trap: a PEER's dirty non-doc files are what make the deploy fire on YOUR push. Integrate first or stand down.
-   - **Never sidestep those gates from an off-repo worktree.** The hook scopes itself to the canonical repo top (`$_REPO_TOP == $HOME/steadfaste-fleet`), so a worktree checked out anywhere else runs NO lock gate, NO dogfood and NO doctor. That is a BYPASS wearing the costume of isolation — it is not "one worktree per session" done well. Push from the canonical tree, or not at all.
+   - **Worktrees run the same gates as the main checkout.** The hooks identify the repo by its shared git directory, so lock, receipt, doctor and dogfood apply from any linked worktree. Doctor and dogfood verify the host's deployed state from the main checkout, not the worktree's content.
    - **`ahead N, behind M` plus a peer's dirty tree has no clean local move.** A rebase needs a clean tree; `--autostash` stashes their work (forbidden); the receipt does not clear the behind-check. The correct end-state is to HOLD the local commits and report the blocker — a docs/evidence range sits committed-but-unpushed without loss, and once the range integrates a peer's own push carries yours.
 
 8. **A deploy+push races the peer's next commit.** The push gate compares HEAD with the

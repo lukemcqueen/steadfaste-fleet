@@ -26,6 +26,7 @@ import subprocess
 import sys
 import textwrap
 from pathlib import Path
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[2]
 HANDLER = REPO / "ops" / "scripts" / "agent" / "agent-message-handler.py"
@@ -33,13 +34,14 @@ HANDLER = REPO / "ops" / "scripts" / "agent" / "agent-message-handler.py"
 
 def _worker_code() -> str:
     """The worker source exactly as the handler spawns it."""
-    os.environ.setdefault("AGENT_NAME", "worker-under-test")
     sys.path.insert(0, str(REPO / "ops" / "scripts"))
     spec = importlib.util.spec_from_file_location("amh_under_test", HANDLER)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod._update_worker_code()
+    with mock.patch.dict(os.environ,
+                         {"AGENT_NAME": os.environ.get("AGENT_NAME", "worker-under-test")}):
+        spec.loader.exec_module(mod)
+        return mod._update_worker_code()
 
 
 def _stub_handler_dir(tmp_path: Path) -> tuple[Path, Path]:
