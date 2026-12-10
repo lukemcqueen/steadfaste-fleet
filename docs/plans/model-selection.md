@@ -35,7 +35,7 @@ model). Hermes is an agent, not a provider.
   - Defaults: openrouter auto; anthropic, openai and local manual.
 - **Choice, per coding agent type** (operator question, 2026-12-10): fleet-wide
   defaults per agent in the repo (claude-code: anthropic, hermes: openrouter, ...), and
-  an optional per-machine override in ~/.steadfaste-fleet/models.yaml. Order: this
+  an optional per-machine override in ~/.steadfaste-fleet/models.json (JSON: the launchers run without PyYAML). Order: this
   machine's agent entry, then the fleet's agent entry, then the fleet default.
   `fleet model use openrouter --agent claude-code` changes this machine; `--fleet`
   changes the repo default (committed like any change). `fleet model status` shows
@@ -64,6 +64,9 @@ model). Hermes is an agent, not a provider.
    real tool-using session per provider before it is listed as supported.
 4. Move gateway, crons and reviewer to the resolver; delete the old paths and the
    market scan's ability to edit settings.
+Phase 1 is built (config/model-catalog.json, fleet_lib/model_select.py); nothing
+reads the resolver until phases 3 and 4.
+
 This is the model-settings part of phase 1 of docs/plans/off-hermes.md.
 
 ## Limits to state up front

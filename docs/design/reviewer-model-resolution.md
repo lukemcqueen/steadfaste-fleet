@@ -6,7 +6,7 @@ This is the canonical, current guide for changing or wiring a reviewer model. Re
 
 `ops/scripts/fleet_lib/models.py` is the source of truth:
 
-1. `get_reviewer_model()` uses the process environment's `ADVERSARIAL_REVIEWER_MODEL`, then the fleet env-file value, when either is set.
+1. `get_reviewer_model()` uses the process environment's `ADVERSARIAL_REVIEWER_MODEL`, then the fleet env-file value, when either is set. A flash-class override is ignored with a warning (`screen_reviewer_override()`); the same screen applies to `ADVERSARIAL_REVIEW_LIGHT_MODEL`, and fleet-doctor reports the ignored value.
 2. Otherwise, `get_reviewer_default()` calls `route_reviewer_model()`:
    - `jev route` classifies the fixed adversarial-review prompt into a tier and specialty.
    - The resolver reads that tier/specialty pool from `config/router-models.json` (falls back to that tier's `general` pool).

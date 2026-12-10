@@ -11,7 +11,7 @@ deepseek/deepseek-v4-pro. The tier existed to save transport time; it silently d
 Two properties are pinned here, and both must hold together:
 
   1. With no explicit operator choice, a light-tier change is judged by the CANONICAL reviewer.
-     Choosing the cheaper judge stays POSSIBLE — it is an explicit env var, so it is an operator
+     Choosing another judge (never a flash one) stays POSSIBLE — it is an explicit env var, so it is an operator
      decision recorded in the environment rather than a default nobody picked.
   2. Every recorded blob verdict NAMES the model that produced it. The columns already exist and
      the writer already accepts them; the per-blob call site simply passed neither, so all 144
@@ -88,17 +88,23 @@ def test_the_ordinary_case_is_not_judged_by_flash():
                 os.environ[_k] = _v
 
 
-def test_the_cheaper_judge_is_still_reachable_by_an_explicit_operator_choice():
-    """Not forbidden — opt-in. A downgrade must be an operator decision visible in the environment,
-    which is exactly what the env var is."""
+def test_another_judge_is_reachable_by_an_explicit_operator_choice_but_never_flash():
+    """Opt-in: a different light judge is an operator decision visible in the environment.
+    2026-12-10 (model selection design, operator-approved): the flash ban covers overrides too."""
     mod = _mod()
-    os.environ["ADVERSARIAL_REVIEW_LIGHT_MODEL"] = "deepseek/deepseek-v4-flash"
+    saved = os.environ.get("ADVERSARIAL_REVIEW_LIGHT_MODEL")
     try:
-        assert mod._light_reviewer_model() == "deepseek/deepseek-v4-flash", mod._light_reviewer_model()
-        assert mod._reviewer_label(_light_cx()) == "deepseek/deepseek-v4-flash"
+        os.environ["ADVERSARIAL_REVIEW_LIGHT_MODEL"] = "org/other-judge"
+        assert mod._light_reviewer_model() == "org/other-judge", mod._light_reviewer_model()
+        assert mod._reviewer_label(_light_cx()) == "org/other-judge"
+        os.environ["ADVERSARIAL_REVIEW_LIGHT_MODEL"] = "deepseek/deepseek-v4-flash"
+        assert "flash" not in mod._light_reviewer_model().lower()
     finally:
-        os.environ.pop("ADVERSARIAL_REVIEW_LIGHT_MODEL", None)
-    print("  explicit ADVERSARIAL_REVIEW_LIGHT_MODEL still selects the cheaper judge ✓")
+        if saved is None:
+            os.environ.pop("ADVERSARIAL_REVIEW_LIGHT_MODEL", None)
+        else:
+            os.environ["ADVERSARIAL_REVIEW_LIGHT_MODEL"] = saved
+    print("  explicit override selects another judge, never a flash one ✓")
 
 
 def test_every_blob_verdict_records_the_model_that_judged_it():

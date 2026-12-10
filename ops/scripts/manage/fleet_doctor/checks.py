@@ -4667,6 +4667,8 @@ def check_governance(res):
         _rv_bad.append(f"ADVERSARIAL_REVIEWER_MODEL={_rv_eff_deep} in {_rv_deep_src}")
       if _rv_eff_light != _rv_canonical:
         _rv_bad.append(f"ADVERSARIAL_REVIEW_LIGHT_MODEL={_rv_eff_light} in {_rv_light_src}")
+      if any("flash" in v.lower() for v in (_rv_eff_deep, _rv_eff_light)):
+        _rv_bad.append("a flash-class override is ignored by the reviewer")
       # Deliberately NOT auto-fixed: this is an OPERATOR override in a file that also holds
       # credentials, and quietly rewriting someone's model choice is worse than reporting it.
       res.add("Adversarial reviewer model config", "WARN",

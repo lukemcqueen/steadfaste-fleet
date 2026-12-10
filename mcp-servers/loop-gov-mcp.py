@@ -4893,7 +4893,8 @@ from fleet_lib.models import (  # noqa: E402
     estimate_review_cost as estimate_review_cost,
     get_reviewer_default as get_reviewer_default,
     get_reviewer_model as get_reviewer_model,
-    review_price_snapshot as review_price_snapshot)
+    review_price_snapshot as review_price_snapshot,
+    screen_reviewer_override as _screen_reviewer_override)
 
 # Spend per tier (2026-10-13, Luke: "too expensive for the deepseek pro reviews").
 #
@@ -5870,7 +5871,8 @@ def _light_reviewer_model() -> str:
 
     An operator can still name a different model with ADVERSARIAL_REVIEW_LIGHT_MODEL, which makes
     "review this one with a separately selected model" an explicit, auditable choice instead of
-    an implicit tier default. Corrected in the same change: the previous wording here claimed the stored row
+    an implicit tier default. 2026-12-10: that choice may not be a flash-class model; the ban
+    covers every reviewer source. Corrected in the same change: the previous wording here claimed the stored row
     "said so" — it did not, because the per-blob call site passed no model at all, so all 144 rows
     in blob_reviews carried an empty reviewer_model. That is why a flash default went unnoticed
     until the operator named it: the record could not show which judge produced a verdict.
@@ -5884,7 +5886,9 @@ def _light_reviewer_model() -> str:
     heavy tier to an expensive model must not drag the light judge with it.
     Routing failure falls back to REVIEWER_MODEL_DEFAULT.
     """
-    return (_env_value("ADVERSARIAL_REVIEW_LIGHT_MODEL") or "").strip() or get_reviewer_default()
+    return _screen_reviewer_override(
+        _env_value("ADVERSARIAL_REVIEW_LIGHT_MODEL"),
+        "ADVERSARIAL_REVIEW_LIGHT_MODEL") or get_reviewer_default()
 
 
 def _tier(cx: dict) -> str:
