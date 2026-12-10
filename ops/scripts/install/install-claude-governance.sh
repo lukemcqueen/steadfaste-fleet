@@ -152,7 +152,7 @@ DIRECT = {
 # passes. Skip a project entry whose paths do not resolve on THIS host — a
 # foreign-path file (another host's home) must not leak into user scope; the
 # repair step below disables that project server, and the DIRECT form stays.
-_FOREIGN = re.compile(r"/(?:[\w-]*home|Users|root)/[^\"'\s]+")
+_FOREIGN = re.compile(r"/(?:[\w-]*home|Users|root)/[^\"'\s:;,=]+")
 
 def _local(tok: str) -> bool:
     # Bare absolute token must resolve locally. Anything else (python3, uvx,
@@ -312,7 +312,7 @@ claude_json, repo_mcp, repo_root = sys.argv[1:]
 # locally, and wrapper text (-c body) must not carry a LITERAL absolute home
 # path that is absent here (canonical wrapper is $HOME-portable). Anything else
 # (python3, uvx, --role, bare names) resolves via PATH or is not a path.
-_FOREIGN = re.compile(r"/(?:[\w-]*home|Users|root)/[^\"'\s]+")
+_FOREIGN = re.compile(r"/(?:[\w-]*home|Users|root)/[^\"'\s:;,=]+")
 
 def local_path(tok: str) -> bool:
     if tok.startswith("/"):
