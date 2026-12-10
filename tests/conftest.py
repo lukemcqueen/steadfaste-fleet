@@ -18,6 +18,13 @@ import pathlib
 
 import pytest
 
+# A git hook exports its repository-location variables, and they override
+# `git -C <tmpdir>`: a fixture running under a hook would then init/config/commit in
+# the REAL repository (ADV-12478-1).
+for _key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+             "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"):
+    os.environ.pop(_key, None)
+
 # ── Missing `mcp` must not abort the whole run (2026-12-03 friction review) ──
 # Many tests load mcp-servers/*.py, which `sys.exit(1)` at import when the `mcp`
 # package is absent. During collection that SystemExit is an INTERNALERROR that
