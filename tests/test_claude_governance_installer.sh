@@ -327,6 +327,31 @@ print("url-style entry skipped, DIRECT form kept")
 EOF
 check "8f: entry without command -> DIRECT form kept, no empty-command server" "$([ $? -eq 0 ] && echo 1 || echo 0)"
 
+# 8g. ADV-15592-1: an entry whose `args` is NOT a list of strings (a number
+# element, a bare scalar, a dict) must not crash the copy or repair step —
+# the copy step falls back to DIRECT and the repair step disables the server
+# (fail-closed: a wrong-shape args is unverifiable and could shadow user scope).
+rm -f "$CJ"
+cat > "$MCP_T/.mcp.json" <<'EOF'
+{"mcpServers": {"tasks": {"command": "/usr/bin/env", "args": [123]}}}
+EOF
+MCP_REPO_ROOT="$MCP_T" bash "$SCRIPT" >/dev/null 2>"$TD/wrongargs.err"
+RC=$?
+python3 - "$CJ" "$MCP_T" <<'EOF'
+import json, sys
+cj, repo = sys.argv[1:]
+d = json.load(open(cj))
+t = d["mcpServers"]["tasks"]
+assert isinstance(t.get("command"), str) and t["command"].strip(), (
+    f"wrong-shape args leaked a broken server into user scope: {t!r}")
+assert "123" not in str(t.get("args")), "non-string arg copied into user scope"
+dis = d.get("projects", {}).get(repo, {}).get("disabledMcpjsonServers", [])
+assert "tasks" in dis, f"wrong-shape-args server not disabled: {dis}"
+print("wrong-shape args: DIRECT kept, server disabled, no crash")
+EOF
+PYRC=$?
+check "8g: non-string args -> no crash, DIRECT form kept, server disabled" "$([ $RC -eq 0 ] && [ $PYRC -eq 0 ] && echo 1 || echo 0)"
+
 # 9. Usage defaults (task_event #472): opusplan model, compact window, Read deny rules.
 #    Merge only: user choices win, other keys survive, second run changes nothing.
 SET="$HOME_T/.claude/settings.json"
