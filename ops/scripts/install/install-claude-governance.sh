@@ -193,8 +193,12 @@ for _name in DIRECT:
     # ADV-15592-1: `args` must be a list of strings — a non-string element
     # (a number, a dict, a bare scalar) would crash _local() at .startswith,
     # and a dict/string is the wrong shape for posix_spawn anyway. Treat it
-    # like every other unusable shape: keep the DIRECT fallback.
+    # like every other unusable shape: keep the DIRECT fallback. An ABSENT
+    # args is the NORMAL shape for a command-only stdio server — copy it
+    # with empty args (ADV-15596-1).
     _args = _spec.get("args")
+    if _args is None:
+        _args = []
     if not isinstance(_args, list) or not all(
             isinstance(_a, str) for _a in _args):
         continue
@@ -333,11 +337,16 @@ except (OSError, ValueError) as exc:
 missing = []
 for name, cfg in (doc.get("mcpServers") or {}).items():
     cfg = cfg or {}
-    # ADV-15592-1: a non-list / non-string-element `args` is unverifiable —
-    # local_path() would crash on a number's .startswith, and a wrong-shape
-    # args cannot be trusted to spawn. Fail closed: disable the server like
-    # any missing-path entry, never leave it shadowing user scope.
+    # ADV-15592-1: a PRESENT but wrong-shape `args` (non-list, non-string
+    # element) is unverifiable — local_path() would crash on a number's
+    # .startswith, and a wrong-shape args cannot be trusted to spawn. Fail
+    # closed: disable the server like any missing-path entry, never leave it
+    # shadowing user scope. An ABSENT args is the NORMAL shape for a
+    # command-only stdio server and a url/sse server — never disable those
+    # (ADV-15596-1).
     _args = cfg.get("args")
+    if _args is None:
+        _args = []
     if not isinstance(_args, list) or not all(
             isinstance(_a, str) for _a in _args):
         missing.append(name)

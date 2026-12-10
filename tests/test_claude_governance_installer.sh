@@ -352,6 +352,28 @@ EOF
 PYRC=$?
 check "8g: non-string args -> no crash, DIRECT form kept, server disabled" "$([ $RC -eq 0 ] && [ $PYRC -eq 0 ] && echo 1 || echo 0)"
 
+# 8h. ADV-15596-1: an ABSENT `args` field is the NORMAL shape for a
+# command-only stdio server ({command: x}) and a url/sse server (no command,
+# no args) — those must NOT be disabled as if their paths were missing.
+rm -f "$CJ"
+cat > "$MCP_T/.mcp.json" <<'EOF'
+{"mcpServers": {
+  "stdio-only": {"command": "/usr/bin/env"},
+  "url-only": {"url": "http://example.com/sse", "headers": {"x": "y"}}
+}}
+EOF
+MCP_REPO_ROOT="$MCP_T" bash "$SCRIPT" >/dev/null 2>&1
+python3 - "$CJ" "$MCP_T" <<'EOF'
+import json, sys
+cj, repo = sys.argv[1:]
+d = json.load(open(cj))
+dis = d.get("projects", {}).get(repo, {}).get("disabledMcpjsonServers", [])
+assert "stdio-only" not in dis, f"command-only server wrongly disabled: {dis}"
+assert "url-only" not in dis, f"url-only server wrongly disabled: {dis}"
+print("absent-args servers never disabled")
+EOF
+check "8h: command-only + url-only servers (no args) are NOT disabled" "$([ $? -eq 0 ] && echo 1 || echo 0)"
+
 # 9. Usage defaults (task_event #472): opusplan model, compact window, Read deny rules.
 #    Merge only: user choices win, other keys survive, second run changes nothing.
 SET="$HOME_T/.claude/settings.json"
