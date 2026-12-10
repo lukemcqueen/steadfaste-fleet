@@ -305,7 +305,8 @@ def get_reviewer_model() -> str:
     filename = os.environ.get("ADVERSARIAL_REVIEWER_MODEL") \
         or load_models_env().get("ADVERSARIAL_REVIEWER_MODEL")
     if filename:
-        return filename
+        # A routing label (`openrouter:org/model`) is not an API model id.
+        return _strip_routing_label(filename)[0]
     return get_reviewer_default()
 
 
