@@ -15,7 +15,9 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 GUARD = "ops/scripts/lib/require-fleet-venv.sh"
 GUARD_MARKERS = ("require-fleet-venv.sh", "require_fleet_venv")
-ALLOW = {GUARD}
+#: Not a launcher: its only "exec <venv>" is a quoted .mcp.json FIXTURE the installer
+#: under test is asked to repair.
+ALLOW = {GUARD, "tests/test_claude_governance_installer.sh"}
 VENV_REF = re.compile(r"steadfaste-fleet/venv|fleet_venv_python|FLEET_VENV_DIR")
 EXEC_LINE = re.compile(r"\bexec\b")
 #: BOTH layouts. /Users/ was missing here, so the first run PASSED over a plist hardcoding
