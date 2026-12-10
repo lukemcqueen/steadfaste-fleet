@@ -64,3 +64,14 @@ def test_uncommitted_file_and_report_mode_are_untouched(tmp_path):
     assert m.sync(tmp_path, apply=True) == [f"skipped (uncommitted changes) {project}"]
     assert "someone's draft" in project.read_text()
     assert not (tmp_path / ".claude").exists()
+
+
+def test_nested_projects_and_the_earlier_wording_are_updated(tmp_path):
+    (tmp_path / "Developer" / "AI").mkdir(parents=True)
+    old = _project(tmp_path / "Developer" / "AI", "deep", "# rules\n\n" + OLD)
+    mid = _project(tmp_path / "Developer", "mid",
+                   "# rules\n\nWork here. Remove your worktree once its branch\nhas landed. More.\n")
+    m.sync(tmp_path, apply=True)
+    assert m.RULE in old.read_text()
+    assert m.REMOVE_WHEN in mid.read_text() and "has landed" not in mid.read_text()
+    assert m.REMOVE_WHEN in m.RULE

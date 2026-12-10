@@ -100,11 +100,13 @@ including `2>/dev/null`, `2>&1`, `$(git rev-parse HEAD)` inside an `echo`/`ls`/`
 argument, and metacharacters inside quotes (`grep -E 'a|b'`). Unsure? Ask the classifier (itself
 lock-free): `python3 ~/.steadfaste-fleet/scripts/loop-gov-classify.py '<command>'`.
 
-**Worktrees.** Work in the checkout you were started in. Create a git worktree only when another session holds a governance lock on that checkout (`check_repo_lock`) or it holds uncommitted changes that are not yours; then pass the worktree as `repo_path` to `begin_change`. Remove your worktree once its branch has landed. An uncommitted instruction-file update left by fleet-update counts as yours: commit it.
+**Worktrees.** Work in the checkout you were started in. Create a git worktree only when another session holds a governance lock on that checkout (`check_repo_lock`) or it holds uncommitted changes that are not yours; then pass the worktree as `repo_path` to `begin_change`. Remove your worktree when your work in it is committed and pushed, merged or not (the branch keeps it), copying out any ignored file worth keeping first; `agent-janitor.py` clears other sessions' leftovers, so never remove those by hand. An uncommitted instruction-file update left by fleet-update counts as yours: commit it.
 
-**Cleanup is automatic.** Once your branch lands on origin/main, its worktree and branch are
-removed within hours (`agent-janitor.py`: hourly cron and every fleet sync). Work that is not
-landed, uncommitted, in use, or holding ignored files such as `.env` is never touched. Inside a cycle,
+**Cleanup is automatic.** `agent-janitor.py` (hourly and on every fleet sync) searches the fleet
+projects anywhere under your home directory. A clean, unused worktree goes 2h after its branch lands
+on origin/main (branch deleted too), or 24h after its commits are pushed (branch kept). Ignored files
+are archived under `~/.steadfaste-fleet/backups/worktrees/` first. Uncommitted or unpushed work is
+never touched, nor is a tree holding a secret found nowhere else. Inside a cycle,
 `python3 ~/.steadfaste-fleet/scripts/agent-janitor.py` reports what is left (it changes nothing
 without `--apply`), including your own task hand-offs that were never started.
 

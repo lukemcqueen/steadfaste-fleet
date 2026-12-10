@@ -261,3 +261,112 @@ def test_discover_skips_an_unreadable_home_entry(tmp_path, monkeypatch):
     monkeypatch.setattr(mod, "HOME", tmp_path)
     monkeypatch.setattr(Path, "is_dir", is_dir)
     assert mod.discover_repos() == [good]
+
+
+# ── Reach: pushed-but-unmerged, detached, ignored files, nested projects ──────
+
+def _pushed(main: Path, name: str) -> Path:
+    wt = _wt(main, name)
+    commit(wt, f"work-{name}")
+    g(wt, "push", "-q", "origin", name)
+    return wt
+
+
+def _sweep(main: Path, tmp_path: Path, **over):
+    mod = _load()
+    mod.IDLE_PUSHED_SECONDS = 0
+    mod.ARCHIVE_ROOT = tmp_path / "archive"
+    for key, value in over.items():
+        setattr(mod, key, value)
+    return mod.sweep_repo(main, True)
+
+
+def _ignore(main: Path, *patterns: str) -> None:
+    commit(main, ".gitignore", "".join(p + "\n" for p in patterns))
+    g(main, "push", "-q", "origin", "main")
+
+
+def test_pushed_unmerged_worktree_is_removed_and_its_branch_kept(repo, tmp_path):
+    wt = _pushed(repo, "stacked")
+    tip = g(wt, "rev-parse", "HEAD")
+    _sweep(repo, tmp_path)
+    assert not wt.exists()
+    assert g(repo, "rev-parse", "stacked") == tip
+
+
+def test_pushed_unmerged_worktree_waits_longer_than_a_landed_one(repo, tmp_path):
+    wt = _pushed(repo, "today")
+    report = _sweep(repo, tmp_path, IDLE_PUSHED_SECONDS=24 * 3600)
+    assert wt.exists() and any("used within the last 24h" in k for k in report["kept"])
+
+
+def test_detached_worktree_is_removed_only_when_its_commit_is_pushed(repo, tmp_path):
+    safe, unsafe = repo.parent / "det-safe", repo.parent / "det-unsafe"
+    for path in (safe, unsafe):
+        g(repo, "worktree", "add", "-q", "--detach", str(path))
+    commit(unsafe, "only-here")
+    _sweep(repo, tmp_path)
+    assert not safe.exists() and unsafe.exists()
+
+
+def test_ignored_files_are_archived_then_the_worktree_is_removed(repo, tmp_path):
+    _ignore(repo, "configs/", "run.log")
+    wt = _pushed(repo, "runs")
+    (wt / "configs").mkdir()
+    (wt / "configs" / "a.json").write_text('{"a": 1}\n')
+    (wt / "run.log").write_text("kept evidence\n")
+    report = _sweep(repo, tmp_path)
+    assert not wt.exists(), report
+    saved = {p.name: p.read_text() for p in (tmp_path / "archive").rglob("*") if p.is_file()}
+    assert saved == {"a.json": '{"a": 1}\n', "run.log": "kept evidence\n"}
+
+
+def test_ignored_files_too_large_to_archive_keep_the_worktree(repo, tmp_path):
+    _ignore(repo, "ckpt/")
+    wt = _pushed(repo, "big")
+    (wt / "ckpt").mkdir()
+    (wt / "ckpt" / "w.bin").write_bytes(b"x" * 2048)
+    report = _sweep(repo, tmp_path, ARCHIVE_LIMIT=1024)
+    assert wt.exists() and any("too large to archive" in k for k in report["kept"])
+    assert not (tmp_path / "archive").exists()
+
+
+def test_a_secret_is_never_copied_and_an_identical_copy_does_not_block(repo, tmp_path):
+    _ignore(repo, ".env")
+    (repo / ".env").write_text("K=main\n")
+    same, differs = _pushed(repo, "same"), _pushed(repo, "differs")
+    (same / ".env").write_text("K=main\n")
+    (differs / ".env").write_text("K=only-here\n")
+    _sweep(repo, tmp_path)
+    assert not same.exists()
+    assert (differs / ".env").read_text() == "K=only-here\n"
+    assert not (tmp_path / "archive").exists()
+
+
+def test_report_mode_archives_nothing(repo, tmp_path):
+    _ignore(repo, "run.log")
+    wt = _pushed(repo, "dry")
+    (wt / "run.log").write_text("x\n")
+    mod = _load()
+    mod.IDLE_PUSHED_SECONDS, mod.ARCHIVE_ROOT = 0, tmp_path / "archive"
+    report = mod.sweep_repo(repo, False)
+    assert wt.exists() and report["worktrees"] and not (tmp_path / "archive").exists()
+
+
+def test_discover_reaches_nested_projects_and_skips_the_rest(tmp_path, monkeypatch):
+    def make(rel: str, marker: str = ".steadfaste-fleet"):
+        d = tmp_path / rel
+        (d / ".git").mkdir(parents=True)
+        if marker == ".steadfaste-fleet":
+            (d / marker).mkdir()
+        elif marker:
+            (d / marker).write_text("1. Call `begin_change` first.\n")
+        return d
+
+    nested = make("Developer/AI/model")
+    by_file = make("Developer/PERSONAL/app", "CLAUDE.md")
+    for rel in ("Library/x", ".cache/y", "Developer/AI/model/vendor/z", "a/node_modules/b"):
+        make(rel)
+    mod = _load()
+    monkeypatch.setattr(mod, "HOME", tmp_path)
+    assert mod.discover_repos() == sorted([nested, by_file])
