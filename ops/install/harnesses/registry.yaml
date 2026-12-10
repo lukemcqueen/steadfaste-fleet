@@ -270,7 +270,7 @@ harnesses:
       - {FLEET_CONTEXT_DEBUG: '1 = echo routine markers to stderr while diagnosing'}
 
   - name: hermes
-    process: [hermes, hermes_cli]
+    process: [hermes, hermes_cli, hermes-agent, hermes-gateway]
     layer: mcp
     status: shipped
     presence:

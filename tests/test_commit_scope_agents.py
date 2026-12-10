@@ -1,5 +1,6 @@
 """Every harness registered with the fleet is an agent to the commit-scope guard."""
 import re
+import sys
 import shutil
 import subprocess
 from pathlib import Path
@@ -75,7 +76,26 @@ def test_an_interpreter_is_named_by_its_script():
     end = source.index("_commit_scope_actor() {")
     for args, want in (("node /a/node_modules/.bin/pi --resume x", "pi"),
                        ("node --no-warnings /a/bin/codex.js", "codex"),
-                       ("python3 -m hermes_cli.main gateway run", "hermes_cli")):
+                       ("python3 -m hermes_cli.main gateway run", "hermes_cli"),
+                       ("node --require ./x.js /a/bin/pi", "pi"),
+                       ("python3 -X dev -W ignore -m hermes_cli", "hermes_cli")):
         got = subprocess.run(["bash", "-c", source[start:end] + '_commit_scope_script_name "$1"',
                               "x", args], capture_output=True, text=True).stdout.strip()
         assert got == want, args
+
+
+def test_the_real_process_walk_finds_a_registered_name(tmp_path):
+    """A live parent chain, by executable name and by interpreter + script."""
+    source = HOOK.read_text()
+    walk = tmp_path / "walk.sh"
+    walk.write_text(source[source.index("_ANCESTRY_LOGIN_RE="):source.index("_commit_scope_guard() {")]
+                    + '_ANCESTRY_AGENT_NAMES=zzagent\n_commit_scope_actor\n')
+    named = tmp_path / "zzagent"
+    named.symlink_to(shutil.which("bash"))
+    by_name = subprocess.run([str(named), "-c", f"bash {walk}; true"],
+                             capture_output=True, text=True).stdout.strip()
+    script = tmp_path / "zzagent.py"
+    script.write_text(f"import subprocess\nsubprocess.run(['bash', {str(walk)!r}])\n")
+    by_script = subprocess.run([sys.executable, str(script)],
+                               capture_output=True, text=True).stdout.strip()
+    assert (by_name, by_script) == ("agent", "agent")
