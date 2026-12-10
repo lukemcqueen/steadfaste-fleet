@@ -11,8 +11,9 @@ against the repo — SKILL.md files ONLY, never references/ or templates/.
 Direction decides the fix:
 
 - **deployed-newer** — the deployed copy holds lessons never committed:
-  `python3 ops/scripts/manage/reconcile-stranded-skills.py --report`
-  (classifies SUPERSET vs REVIEW), then `--apply` (applies ONLY pure
+  `python3 ops/scripts/manage/reconcile-stranded-skills.py` (bare run IS the
+  report — there is NO `--report` flag; it classifies SUPERSET vs REVIEW and
+  exits 1 whenever any strand exists), then `--apply` (applies ONLY pure
   supersets, +N/−0).
 - **repo-newer** — a deploy is pending: run `fleet-update.sh`.
 
@@ -33,11 +34,12 @@ treatment — read the report line to pick:
   reached git. FIX = `cp` deployed → repo (creating the target dir if the
   repo never had it) and commit.
 
-Recovery ordering: fix BOTH classes, regenerate the parity table
-(`check-skill-drift-parity.py` rewrites docs/evidence/skill-drift-parity.txt),
-verify **Verdict PASS** (0 stranded / 0 absent), then commit everything in
-ONE governed change (skills/ is an always-review path: adversarial gate +
-close + receipt).
+Recovery ordering: fix BOTH classes, then verify the parity table
+(`--apply` rewrites docs/evidence/skill-drift-parity.txt itself as a side
+effect — check the git diff includes the recount, do not run a separate
+regeneration), verify **Verdict PASS** (0 stranded / 0 absent), then commit
+everything in ONE governed change (skills/ is an always-review path:
+adversarial gate + close + receipt).
 
 ## The REVIEW (drop) class
 

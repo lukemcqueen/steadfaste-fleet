@@ -10,7 +10,7 @@ platforms: [linux, macos]
 
 Patterns, pitfalls, and portability guidance for shell scripts in the Steadfaste Fleet ecosystem. Covers bash and awk — the two most common scripting languages in the repo.
 
-Silent-failure traps: `references/exit-status-and-sudo-home.md`; stub-testing shell functions: `references/stub-testing-shell-functions.md`.
+Silent-failure traps: `references/exit-status-and-sudo-home.md`; stub-testing + fixtures: `references/git-hook-and-fixture-recipes.md`.
 
 ## Bash Pitfalls
 

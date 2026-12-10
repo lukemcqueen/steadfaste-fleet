@@ -111,9 +111,12 @@ are non-loop-gov and need no role:
 ```
 
 `install-claude-governance.sh` writes the same five servers at USER scope
-(`~/.claude.json`) with that host's absolute paths, so they also load in every
-other repo on the host. Inside this checkout project scope wins; the two scopes
-resolving to the same deployed scripts is expected, not a fault.
+(`~/.claude.json`) with the command/args copied VERBATIM from this committed
+`.mcp.json` (the doctor's "one definition per name" rule — a name in both scopes
+must carry identical commands), plus this host's `AGENT_NAME` in `env`, so they
+also load in every other repo on the host. Inside this checkout project scope
+wins; the two scopes resolving to the same deployed scripts is expected, not a
+fault.
 
 Two per-host settings are required for **unattended** (headless) use, because
 project-scope servers otherwise sit at "Pending approval" and MCP tools are

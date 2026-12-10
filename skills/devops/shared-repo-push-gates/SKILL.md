@@ -161,21 +161,17 @@ and invalidates the receipt, so push immediately after closing. Full detail:
   committed), the close measures the WINDOW rather than the range as a few lines, SKIPS the review,
   and still writes `verdict: CLEAN` bound to `base..tip`. The gate then accepts a whole unpushed
   range nobody judged — and on an always-review path that is the entire point of the binding thrown
-  away. Two cheap reads separate a real receipt from a hollow one: the gate log
-  (`grep -e '<cycle id>' -e 'simple' ~/.steadfaste-fleet/logs/loop-governance.log`; a line reading
-  `self-adversarial review: cycle N simple (L lines, F files) — skip` means NOTHING was judged, and
-  `L`/`F` are the WINDOW's numbers, never the range's) and the receipt's own `reviewed_blobs` — an
-  empty map beside a `reviewed_files` list naming every file of the range is the tell, because the
-  writer records the file list whether or not anything was reviewed. Remedy, in this order: submit
-  the range's real material to the RECORDED reviewer — `python3
-  ops/scripts/orch-bus/adversarial-review.py --cycle-id <cycle> --review --material "$(cat
-  <material-file>)"` — with the material file carrying a factual provenance block (range, commit
-  subjects, diffstat, the per-commit static gate, the committed evidence path) plus the FULL
-  `git diff <base>..HEAD`; it judges the merged range the window never saw. Act on its findings,
-  then close AGAIN over the commits carrying the fixes — the window is finally non-empty, so the
-  per-blob pass runs and the receipt it writes is backed by a real review. Never push merely because
-  the gate accepted the hollow one: a gate that accepts is exactly the thing the receipt exists to
-  make meaningful.
+  away. The deciding read is the GATE LOG, not the blob map: `grep -e '<cycle id>' -e 'simple'
+  ~/.steadfaste-fleet/logs/loop-governance.log`. A line reading `self-adversarial review: cycle N
+  simple (L lines, F files) — skip` means NOTHING was judged (`L`/`F` are the WINDOW's numbers, never
+  the range's); a line reading `self-adversarial review: cycle N A0 docs-only (L lines, F files,
+  class A0) — no model judge` means a REAL review ran — docs-only is a no-model-judge class, so an
+  empty `reviewed_blobs` beside a `reviewed_files` list is its NORMAL shape, not a tell: the
+  `review-receipt-check.py` exact tip/base match (rule 1) authorizes it legitimately, and the blob
+  map only matters for the rebase-survival rule 2. Only a log showing skip, or the wide-range
+  `close refused ... (REVIEW_INCOMPLETE)` refusal, makes the empty map hollow. Hollow remedy below;
+  never push merely because a hollow receipt got accepted — a gate that accepts is exactly the thing
+  the receipt exists to make meaningful.
   **A SECOND hollow shape, and it is the one a WIDE RANGE hits.** When the range is too wide for one
   whole-range call the gate logs `splitting to REQUIRED per-blob coverage instead of one range call`
   and then `close refused for cycle N (REVIEW_INCOMPLETE) — marker written to the lock`, and on THAT
@@ -245,6 +241,8 @@ and invalidates the receipt, so push immediately after closing. Full detail:
 - **Size the remaining close loop from the FIRST `end_change` output, never from the begin_change scope advisory or a handoff's blob count.** The begin_change "REVIEW SCOPE — N file(s) carry no verdict" advisory lists the whole range formulaically (it printed 929 then 927 for a range whose actual pending set was 4+1). Verdicts are cached by blob CONTENT, so a range reviewed across earlier sessions and cycles closes in far fewer calls than N/4 predicts; the first end_change's "still need a verdict" list IS the actual loop size.
 - **Issue `git push` BARE — a pipe or any compound makes it unprovable.** The carve-out
   recognises only a lone `git push`: `git push origin main 2>&1 | tail -3` is classified as
+  write-class; verify afterwards with bare read primitives (full sequence:
+  `references/push-sequence-doctor-receipt-verify.md`).
   write-capable needing a lock. Do not
   append a follow-up command (`&& git log`, a redirect) to the same line; run the push alone and
   read its output in the next call. **CHECK THE COMMAND SHAPE BEFORE YOU DIAGNOSE A LOCK BUG: the
@@ -1083,15 +1081,13 @@ written while every code path looked correct.
   cleanup, `git status --short` before the next `git add` and look for junk
   paths (a bare `=`, a fragment word) at the repo root.
 - **A gate-blocked `git commit -F <file>` commits with a STALE subject on retry.**
-  The enforcer rejects the WHOLE compound command —
-  `printf "...msg" > /tmp/msg && git commit -F /tmp/msg` is blocked before the
-  `printf` runs, so `/tmp/msg` still holds the PREVIOUS task's message. After
-  you satisfy the gate (load `adversarial-verifier`, etc.) and re-run the bare
-  `git commit -F /tmp/msg`, the commit lands with the wrong subject and the
-  pre-commit hook scores it under a misleading task name. Use a UNIQUE temp
+  The enforcer rejects the WHOLE compound command — `printf "...msg" > /tmp/msg && git commit -F /tmp/msg`
+  is blocked before the `printf` runs, so the msg file still holds the PREVIOUS task's message and the
+  retry lands the wrong subject under a misleading task name. Use a UNIQUE temp
   message file per commit, and after any gated commit verify
-  `git log -1 --format=%s` matches what you meant — `git commit --amend -F
-  <correct-file>` if it does not. **A blocked compound ran NONE of its stages**, so the retry fails
+  `git log -1 --format=%s` matches what you meant — `--amend` is REFUSED as bypass-shaped (history
+  rewrite skips the commit-scope guard), so fix a stale subject with a NEW path-scoped commit
+  (`git commit --only -F <correct-file> -- <path>`). **A blocked compound ran NONE of its stages**, so the retry fails
   for a reason that looks unrelated: `git add <path> && git commit …` refused for a missing skill
   (or any gate) leaves the path UNSTAGED, and the next `git commit -- <path>` answers
   `error: pathspec '<path>' did not match any file(s) known to git` — which reads like a missing
