@@ -33,10 +33,14 @@ model). Hermes is an agent, not a provider.
     the ceilings and writes a generated file. Only for per-token providers; a
     subscription has no per-token price.
   - Defaults: openrouter auto; anthropic, openai and local manual.
-- **Choice** (per host, ~/.steadfaste-fleet/models.yaml): a default and optional
-  per-agent override. `fleet model use openrouter [--agent claude-code]`,
-  `fleet model status`, `fleet model explain --agent codex --tier high`.
-  Takes effect on the next session.
+- **Choice, per coding agent type** (operator question, 2026-12-10): fleet-wide
+  defaults per agent in the repo (claude-code: anthropic, hermes: openrouter, ...), and
+  an optional per-machine override in ~/.steadfaste-fleet/models.yaml. Order: this
+  machine's agent entry, then the fleet's agent entry, then the fleet default.
+  `fleet model use openrouter --agent claude-code` changes this machine; `--fleet`
+  changes the repo default (committed like any change). `fleet model status` shows
+  each agent's provider and where it came from; `fleet model explain --agent codex
+  --tier high` shows the pick. Takes effect on the next session.
 - **Resolver** (fleet_lib, no Hermes): (agent, tier, specialty, role) returns
   provider, model, effort. Jev only classifies the work into a tier; the fleet maps
   tier to model. If Jev is unavailable: keep the current model, or the provider's
@@ -74,4 +78,4 @@ This is the model-settings part of phase 1 of docs/plans/off-hermes.md.
 ## Decisions for the operator
 - Four tiers (small/medium/high/escalate) as the common ladder? Recommended.
 - Reviewer pinned to its own provider setting? Recommended.
-- Choice per host (recommended) or fleet-wide?
+- (Resolved) Choice is per agent type: fleet default, per-machine override.
