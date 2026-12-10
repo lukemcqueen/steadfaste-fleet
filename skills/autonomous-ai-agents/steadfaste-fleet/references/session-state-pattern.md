@@ -2,22 +2,21 @@
 
 # Session State: project_current_session.md
 
-The `project_current_session.md` file at each repo root is the canonical session state persistence mechanism for steadfaste-fleet projects. It replaces the legacy `.agentkore/sessions/current.md` pattern.
+The `project_current_session.md` file at each repo root is the canonical session state persistence mechanism for steadfaste-fleet projects. It replaces the legacy hidden-directory session file.
 
-## Why Not .agentkore/
+## Why a Committed File
 
-- `.agentkore/` was an agentkore-specific dot-directory — migrating to steadfaste-fleet means removing agentkore artifacts entirely
-- Cron jobs that write to `.agentkore/sessions/current.md` recreate the directory on every run, causing leftover artifacts even after cleanup
-- `.agentkore/` files are gitignored — they're invisible to collaborators and lost on machine migration
+- Cron jobs that write to an old session path recreate its directory on every run, causing leftover artifacts even after cleanup
+- Gitignored session files are invisible to collaborators and lost on machine migration
 - `project_current_session.md` is committed to git — visible to all contributors, survives machine changes
 
 ## Setup Pattern
 
 1. Create `project_current_session.md` at repo root with Moses's template (see steadfaste-fleet repo for example)
-2. Replace all cron job prompts that referenced `.agentkore/sessions/current.md` to write to `project_current_session.md` instead
+2. Point all cron job prompts that referenced an old session path at `project_current_session.md` instead
 3. Remove the `session-manager` skill dependency from cron jobs (it hardcodes the old path)
-4. Remove legacy one-shot `session-update-*` jobs that target `.agentkore/`
-5. Delete the `.agentkore/` directory after confirming no cron jobs recreate it
+4. Remove legacy one-shot `session-update-*` jobs that target the old path
+5. Delete the old session directory after confirming no cron jobs recreate it
 
 ## Cron Job Pattern
 
@@ -35,6 +34,5 @@ Key: toolsets should include `terminal` (for git commands) and `file` (for readi
 
 ## Pitfalls
 
-- **Cron jobs with old prompts will recreate .agentkore/ on next run** — always update the prompt, not just delete the directory. Verify by checking the job's prompt_preview.
+- **Cron jobs with old prompts will recreate the old directory on next run** — always update the prompt, not just delete the directory. Verify by checking the job's prompt_preview.
 - **One-shot session-update jobs** created during active work sessions should be removed after their prompts are updated. They're easy to miss because they expire quietly.
-- **The agentkore repo itself** may have its own auto-save-session cron — update it to use project_current_session.md too.

@@ -1,6 +1,6 @@
 # mycortex-mem schema + connection lessons (2026-08-27)
 
-Titus handoff built on Esther: mycortex-mem (Honcho replacement) + prompt-guard.
+Titus handoff built on Esther: mycortex-mem + prompt-guard.
 Three real bugs caught by live testing — all schema/connection-class lessons.
 
 ## 1. sessions needs `updated_at`

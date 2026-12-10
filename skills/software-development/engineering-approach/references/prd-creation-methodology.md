@@ -1,6 +1,6 @@
 # PRD Creation Methodology (fleet-elicit pattern)
 
-Structured product requirements document creation for complex features. Maps to the fleet-elicit phase of AgentKore's `/plan` command.
+Structured product requirements document creation for complex features. Maps to the fleet-elicit phase of Steadfaste's `/plan` command.
 
 ## When to Use
 
@@ -9,7 +9,7 @@ Structured product requirements document creation for complex features. Maps to 
 - External dependencies (APIs, services) need documented contracts
 - Competitive/regulatory landscape needs analysis
 
-**Not for**: simple tasks, small UI changes, bug fixes, internal refactors. Use fast-bmad (concise task list) instead.
+**Not for**: simple tasks, small UI changes, bug fixes, internal refactors. Use a concise task list instead.
 
 ### Domain-Specific Research
 
