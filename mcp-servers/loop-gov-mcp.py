@@ -429,7 +429,12 @@ def get_session_id(args: dict | None = None) -> str:
     # losing restart stability.
     global _PROCESS_SESSION_ID
     if not _PROCESS_SESSION_ID:
+        # Per CHECKOUT, not per repo: a worktree session must not share the main
+        # checkout's fallback id (that is the collision worktrees exist to avoid).
         slug = _derive_slug()
+        own = _session_repo_env_path() or _cwd_repo_path()
+        if own is not None and own.name != slug and _repo_name(own) == slug:
+            slug = own.name
         persist = GOVERNANCE_STATE_DIR / f".session-{slug}.id"
         try:
             if persist.exists():
@@ -450,6 +455,30 @@ def get_session_id(args: dict | None = None) -> str:
 
 
 # ── Governance Lock Path ─────────────────────────────────────
+
+def _git_common_dir(path: Path) -> Optional[Path]:
+    """The repository a checkout belongs to (shared by all its worktrees)."""
+    try:
+        out = subprocess.check_output(  # noqa: S603,S607 — fixed argv
+            ["git", "-C", str(path), "rev-parse", "--git-common-dir"],
+            timeout=5, stderr=subprocess.DEVNULL, text=True,
+        ).strip()
+    except Exception:  # noqa: BLE001 — not a repo, git absent
+        return None
+    if not out:
+        return None
+    common = Path(out)
+    return (common if common.is_absolute() else path / common).resolve()
+
+
+def _repo_name(path: Path) -> str:
+    """Lock/receipt slug for a checkout: the MAIN checkout's directory name, so a
+    linked worktree and its main checkout are one repo (the git hooks agree)."""
+    common = _git_common_dir(path)
+    if common is not None and common.name == ".git":
+        return common.parent.name
+    return path.name
+
 
 def _derive_slug(args: dict | None = None, session_repo: Optional[Path] = None) -> str:
     """Derive repo slug matching the enforcer plugin's approach.
@@ -492,7 +521,7 @@ def _derive_slug(args: dict | None = None, session_repo: Optional[Path] = None) 
     # never touched — and returned permanent FINDINGS for work it could not see.
     observed = _derive_repo_path(args)
     if observed is not None:
-        return observed.name
+        return _repo_name(observed)
     # Priority 0b: legacy callers that send only a slug (no absolute path).
     if isinstance(args, dict):
         injected = str(args.get("repo_slug") or "").strip()
@@ -507,7 +536,7 @@ def _derive_slug(args: dict | None = None, session_repo: Optional[Path] = None) 
     if own is None and not _injected_session_id(args):
         own = _session_repo_env_path() or _cwd_repo_path()
     if own is not None:
-        return own.name
+        return _repo_name(own)
     # Priority 1: canonical governed repo — the repo the git hooks enforce on.
     for candidate in [HOME / "steadfaste-fleet", HOME / ".steadfaste-fleet"]:
         if (candidate / ".git").exists():
@@ -4040,6 +4069,7 @@ async def _list_all_tools(ctx, params=None) -> ListToolsResult:
                 "properties": {
                     "task_id": {"type": "string", "description": "Short task identifier (e.g. 'fix-auth-403')"},
                     "description": {"type": "string", "description": "What this change does"},
+                    "repo_path": {"type": "string", "description": "Only when you work in a git worktree: the absolute path of that worktree, so the lock and review receipt cover it."},
                     "force": {
                         "type": "boolean",
                         "description": "Force-acquire the lock even if another session holds it. Releases the existing lock first (default: false).",

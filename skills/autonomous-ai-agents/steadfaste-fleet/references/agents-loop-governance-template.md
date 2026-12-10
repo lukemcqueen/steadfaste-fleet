@@ -21,3 +21,7 @@ A standalone template for adopting loop-governance scoring in any project's
 - Multi-file change scoring guidance
 - Troubleshooting table for common scoring failures
 - Setup instructions (setup.sh, hermes mcp add, ollama pull, install-score-hook)
+
+## Worktrees
+
+Work in the checkout you were started in. Create a git worktree only when another session holds a governance lock on that checkout (`check_repo_lock`) or it holds uncommitted changes that are not yours; then pass the worktree as `repo_path` to `begin_change`. Remove your worktree once its branch has landed. An uncommitted instruction-file update left by fleet-update counts as yours: commit it.

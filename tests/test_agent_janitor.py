@@ -29,6 +29,7 @@ def _load():
     spec = importlib.util.spec_from_file_location("agent_janitor_t", SCRIPT)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    mod.IDLE_SECONDS = 0  # fixtures are seconds old; the idle rule has its own test
     return mod
 
 
@@ -190,3 +191,55 @@ def test_untracked_file_appearing_after_the_check_is_never_deleted(repo, monkeyp
     assert (wt / "late.txt").read_text() == "written after the check\n"
     # Discriminates: with `--force` added to the janitor's remove this test FAILS
     # (mutation probe, 2026-12-03, recorded in the cycle 11129 review material).
+
+
+def test_recently_used_worktree_is_kept(repo):
+    wt = _wt(repo, "busy")
+    commit(wt, "done")
+    _land_ff(repo, "busy")
+    g(repo, "push", "-q", "origin", "main")
+    mod = _load()
+    report = mod.sweep_repo(repo, True, idle=3600)
+    assert wt.exists() and any("used within" in k for k in report["kept"])
+
+
+def test_ignored_env_file_is_never_deleted_but_caches_are_fine(repo):
+    commit(repo, ".gitignore", ".env\n__pycache__/\n")
+    g(repo, "push", "-q", "origin", "main")
+    keep, drop = _wt(repo, "secrets"), _wt(repo, "caches")
+    for wt, name in ((keep, "secrets"), (drop, "caches")):
+        commit(wt, f"work-{name}")
+        g(repo, "merge", "-q", "--no-edit", name)
+    g(repo, "push", "-q", "origin", "main")
+    (keep / ".env").write_text("K=v\n")
+    (drop / "__pycache__").mkdir()
+    (drop / "__pycache__" / "a.pyc").write_text("x")
+    _load().sweep_repo(repo, True)
+    assert (keep / ".env").exists()
+    assert not drop.exists()
+
+
+def test_worktree_with_a_process_inside_is_kept(repo):
+    wt = _wt(repo, "inuse")
+    commit(wt, "done")
+    _land_ff(repo, "inuse")
+    g(repo, "push", "-q", "origin", "main")
+    proc = subprocess.Popen(["sleep", "30"], cwd=wt)
+    try:
+        _load().sweep_repo(repo, True)
+        assert wt.exists()
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+def test_discover_finds_only_fleet_managed_main_checkouts(tmp_path, monkeypatch):
+    for name, marker, git in (("managed", True, True), ("plain", False, True), ("nogit", True, False)):
+        (tmp_path / name).mkdir()
+        if marker:
+            (tmp_path / name / ".steadfaste-fleet").mkdir()
+        if git:
+            (tmp_path / name / ".git").mkdir()
+    mod = _load()
+    monkeypatch.setattr(mod, "HOME", tmp_path)
+    assert mod.discover_repos() == [tmp_path / "managed"]

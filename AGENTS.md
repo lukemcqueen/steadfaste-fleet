@@ -100,9 +100,11 @@ including `2>/dev/null`, `2>&1`, `$(git rev-parse HEAD)` inside an `echo`/`ls`/`
 argument, and metacharacters inside quotes (`grep -E 'a|b'`). Unsure? Ask the classifier (itself
 lock-free): `python3 ~/.steadfaste-fleet/scripts/loop-gov-classify.py '<command>'`.
 
-**Cleanup is automatic.** Once your branch lands on origin/main, its clean worktree and branch
-are removed on the next fleet sync (`agent-janitor.py`, run by `fleet-update.sh`); work that is
-not landed or has uncommitted changes is never touched. Inside a cycle,
+**Worktrees.** Work in the checkout you were started in. Create a git worktree only when another session holds a governance lock on that checkout (`check_repo_lock`) or it holds uncommitted changes that are not yours; then pass the worktree as `repo_path` to `begin_change`. Remove your worktree once its branch has landed. An uncommitted instruction-file update left by fleet-update counts as yours: commit it.
+
+**Cleanup is automatic.** Once your branch lands on origin/main, its worktree and branch are
+removed within hours (`agent-janitor.py`: hourly cron and every fleet sync). Work that is not
+landed, uncommitted, in use, or holding ignored files such as `.env` is never touched. Inside a cycle,
 `python3 ~/.steadfaste-fleet/scripts/agent-janitor.py` reports what is left (it changes nothing
 without `--apply`), including your own task hand-offs that were never started.
 
