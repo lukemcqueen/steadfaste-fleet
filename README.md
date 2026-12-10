@@ -1,49 +1,56 @@
-# 🧠 Steadfaste Fleet
+# Steadfaste Fleet
 
-> *A self-contained multi-agent fleet platform — installer, skill set, orchestration, enforced governance, self-healing operations, and an offline knowledge stack. Runs on your own hardware, with or without Hermes.*
+> *Shared memory, governance and skills for your coding agents, whichever agent you use. Runs on your own hardware.*
 
-**Version: 2.0.0** · [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE) · [![GitHub](https://img.shields.io/github/license/lukemcqueen/steadfaste-fleet)](LICENSE) · [![Docs](https://img.shields.io/badge/Docs-docs%2F-444444)](docs/)
+**Version: 2.0.0** · [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE) · [![Docs](https://img.shields.io/badge/Docs-docs%2F-444444)](docs/)
 
 <div align="center">
   <img src="docs/assets/steadfaste-logo.svg" alt="Steadfaste" width="320"/>
 </div>
 
-**Steadfaste Fleet** is a self-contained installer, public skill set, and multi-agent platform. It ships a **governance engine** that enforces change discipline at the tool level, a **self-healing operations system**, an **agent-to-agent messaging bus**, and a **deep offline knowledge stack** — all running on your own hardware with zero cloud dependency.
+**Steadfaste Fleet** sits above your coding agents. Each one gets the same memory, the same rules and the same skills over MCP, so you can switch agents, or run several, without starting over. It also ships change governance, an agent-to-agent messaging bus and self-healing operations.
 
-> **Runtime:** the reference runtime is [Hermes Agent](https://hermes-agent.nousresearch.com). The shipped Runtime adapter layer (`mcp-servers/` + `plugins/`) targets Hermes today, but the platform is designed to be runtime-swappable — `core/` has zero runtime dependency, so switching runtime means replacing that one adapter layer, not the platform.
+| Agent | Status |
+|-------|--------|
+| Claude Code · Codex · Pi · Hermes | Shipped |
+| OpenCode | Documented |
+| Copilot · Cursor · Docker Agent · Kilo | Planned |
+
+Support is declared in one registry. See the [harness integration index](ops/install/harnesses/INDEX.md).
+
+---
+
+## 🧠 Memory
+
+Memory lives in the fleet, not inside any one agent. What one agent learns, another can search.
+
+| Layer | Holds | How agents use it |
+|-------|-------|-------------------|
+| **Durable memory** | Peer profiles, message history and the facts distilled from it | `mem_context`, `mem_profile`, `mem_search`, `mem_conclude` |
+| **Session state** | What is done, pending, blocked and decided, keyed by `harness:repo:branch` | `session_checkpoint`, `session_restore`, `session_search` |
+| **Knowledge brain (mycortex)** | Markdown in git, indexed into Postgres | `mycortex search` (full-text) |
+
+- **One store, one tool surface.** Memory and session tools share a Postgres store, served over MCP by [`mcp-servers/fleet-context-mcp.py`](mcp-servers/fleet-context-mcp.py), with a [CLI](ops/scripts/fleet-context.py) for anything that shells out.
+- **Resume where you stopped.** `session_restore` returns the last checkpoint as structured facts (not a transcript), and `session_close` can promote its decisions into durable memory.
+- **The harness triggers checkpoints.** A killed session can't save itself, so checkpoints belong on harness hooks via [`session-autocheckpoint.py`](ops/scripts/session-autocheckpoint.py), not in a "remember to save" prompt.
+- **Git is the source of truth for knowledge.** The mycortex index can be rebuilt from your repos. Sources are isolated by default, enforced with row-level security.
+- **Fails open.** If the store is unreachable, the agent is told memory is unavailable and carries on.
+
+Design: [Memory and session](docs/design/fleet-memory-session-mcp.md) · [mycortex](docs/design/mycortex-DESIGN.md)
 
 ---
 
 ## 🏗️ Architecture
 
-The repository is organized into three layers, separating contracts from runtime integration from operations:
+| Layer | Directory | Purpose |
+|-------|-----------|---------|
+| **Core** | `core/` | Governance engine and bus server, with no agent dependency |
+| **Adapters** | `mcp-servers/`, `plugins/`, `ops/install/harnesses/` | The MCP surface and per-agent wiring |
+| **Ops** | `ops/` | Installers, health checks, services, cron infrastructure |
 
-| Layer | Directory | Purpose | Contents |
-|-------|-----------|---------|----------|
-| **Core** | `core/` | Schemas, governance, identity | Canonical type definitions, loop-governance engine, agent-identity contracts — zero runtime dependency |
-| **Runtime** | `mcp-servers/`, `plugins/` | Runtime adapter | MCP servers (`mcp-servers/`) and the governance-enforcer plugin (`plugins/governance-enforcer/`) — Hermes-shaped today, swappable |
-| **Ops** | `ops/` | Fleet operations | Installers (`ops/install/`), health scripts, watchdogs, offline stack, dashboard, agent bus, web cache, cron infrastructure |
+Supporting another coding agent means adding an adapter, not changing the platform. Detailed breakdown: [`docs/architecture.md`](docs/architecture.md)
 
-The boundary is directional: **Core ← Runtime ← Ops**. Core knows nothing about the runtime; Runtime translates Core contracts into runtime-compatible hooks and plugins; Ops uses both to keep the fleet running. Swapping the runtime (e.g. to another agent harness) means replacing only the Runtime adapter.
-
-Detailed breakdown: [`docs/architecture.md`](docs/architecture.md)
-
----
-
-## 🤖 Fleet Agents (Illustrative)
-
-The platform runs a coordinated team of specialized agents. These names are the operator's fleet; yours will differ — the repo is a framework others deploy with their own agent names.
-
-| Agent | Role | Responsibility |
-|-------|------|---------------|
-| **Moses** 🗂️ | Orchestrator | Fleet health, cron management, infrastructure, governance |
-| **Esther** 👑 | Backup Orchestrator | Cover for Moses during downtime |
-| **Titus** 🏗️ | DevOps Engineer | Fleet tooling, service health, recovery automation |
-| **Joseph** ⚙️ | Server Agent | Full-stack infra: nginx, services, web ops, fleet updates |
-| **Kustos** 🛡️ | Security | Threat detection, blocklist management, access control |
-| **Gisu** 💬 | Communications | Inbox routing, message triage, cross-agent coordination |
-
-Agents communicate via a **PGMQ-based Agent Bus** with an A2A protocol — Postgres-backed message queues with auth, health monitoring, and failover. No shared state, no race conditions.
+Agents talk to each other over a **PGMQ-based agent bus**: Postgres-backed message queues with auth, health monitoring and failover.
 
 ---
 
@@ -55,7 +62,7 @@ Every code change follows a mandatory workflow, **enforced at four levels**:
 begin_change() → work → cycle_query() → feedback_accept() → end_change() → push
 ```
 
-1. **🔴 Enforcer plugin** — blocks all write tools (`patch`, `write_file`, `terminal`) if no active governance lock exists
+1. **🔴 Write gate** — the agent's write tools are blocked if no active governance lock exists
 2. **⚡ Pre-commit hook** — every `git commit` scores the diff, logs to the governance DB, and runs adversarial verification
 3. **🕵️ Cron auditor** — runs every 6h scanning for unscored changes and cleaning stale locks
 4. **🚀 Pre-push gates** — governance lock, review receipt, syntax, doc coverage, pull-before-push
@@ -74,30 +81,13 @@ Sensors detect problems (crashed services, broken configs, stale locks), write m
 
 ---
 
-## 🎁 What You Can Take From This Repo
-
-This is a working enterprise-grade agentic harness, not just a skill pack. Each pattern is implemented in real code with exact file paths:
-
-| Take-away | Where | What you get |
-|-----------|-------|--------------|
-| 🛡️ **Bad-actor IP blocklist** | [`ops/install/deploy/nginx/blocked_ips.add`](ops/install/deploy/nginx/blocked_ips.add) | 14,000+ evidence-based blocked IPs, one per line — drop into nginx/fail2ban/UFW today |
-| 🤝 **Agent-to-agent messaging** | [`ops/scripts/lib/fleet_bus.py`](ops/scripts/lib/fleet_bus.py) | Production A2A over Postgres PGMQ — `bus_send`/`bus_read`/`bus_archive`, correlation IDs, no Kafka/Redis |
-| 💰 **RAG + semantic caching** | [`ops/web-cache/web_cache.py`](ops/web-cache/web_cache.py) | sqlite-vec + Ollama cache that answers queries **before** the LLM — cuts token spend, works offline |
-| 🔒 **Enforced change governance** | [`plugins/governance-enforcer/`](plugins/governance-enforcer/) | Change discipline **blocked at the tool level**, not suggested |
-| 🤖 **Self-healing operations** | [`ops/scripts/health/agent-remediation-sensor.py`](ops/scripts/health/agent-remediation-sensor.py) | sensor → marker → fixer pipeline that repairs crashes before you wake up |
-| 🕵️ **Threat pipeline** | [`ops/scripts/manage/agent-nginx-threat-pipeline.sh`](ops/scripts/manage/agent-nginx-threat-pipeline.sh) | Daily log scan → fail2ban bans → new blocklist entries, evidence-based |
-
-👉 **Full patterns guide with reading order:** [`docs/PATTERNS.md`](docs/PATTERNS.md)
-
----
-
 ## 🚀 Quick start — Install
 
 > **🔒 Before installing:** Read the [Security Guide](docs/SECURITY.md).
 
 ### 🐧 New Linux Server — Full Bootstrap
 
-Bare Ubuntu 24.04 VM? This single command installs Docker, Ollama, Hermes CLI, clones the repo, configures secrets, sets up nginx + Let's Encrypt SSL, hardens UFW and fail2ban, and verifies the stack.
+Bare Ubuntu 24.04 VM? This single command installs Docker, Ollama and the agent runtime, clones the repo, configures secrets, sets up nginx + Let's Encrypt SSL, hardens UFW and fail2ban, and verifies the stack.
 
 ```bash
 # One-liner — no clone needed
@@ -127,7 +117,7 @@ FLEET_PROFILE=laptop bash ~/steadfaste-fleet/ops/install/install.sh
 FLEET_OS=linux bash ~/steadfaste-fleet/ops/install/install.sh
 ```
 
-`install.sh` installs: Ollama (localhost-bound), the mycortex knowledge brain (git-in → shared Postgres index), the web cache, ~390 shared skills, scoring hooks + MCP servers, the offline stack, and — server profile only — Langfuse + the dashboard behind nginx with hardening.
+`install.sh` installs: Ollama (localhost-bound), the mycortex knowledge brain, the web cache, shared skills, scoring hooks and MCP servers, and — server profile only — Langfuse + the dashboard behind nginx with hardening.
 
 **Configuration:**
 
@@ -161,34 +151,6 @@ The fleet update pipeline orchestrates coordinated rollouts across all agents us
 
 ---
 
-## 🧠 Offline Knowledge Stack
-
-A cascade retrieval system that works with or without internet:
-
-```
-Agent query → web_cache → kiwix ZIM (localhost:8080) → mycortex (RAG) → LLM
-```
-
-- **Web Cache** — semantic search cache (sqlite-vec + Ollama embeddings) — saves API costs
-- **Offline Knowledge** — Wikipedia, WikiMed, Wikivoyage, Wikibooks available locally via a Docker ZIM server
-- **Offline Code Assistant** — 540+ curated code snippets across 30+ languages; `offline_code search`/`gen` work fully offline via Ollama, `offline_code learn` adds misses permanently
-- **Offline Reader** — zero-dependency web UI (`python3 ops/offline/offline-reader.py`) for Bible (55+ languages), hymns, and wiki reference
-- **mycortex** — git repos as source of truth → shared Postgres index (FTS + pg_texample + pgvector), fail-closed RLS per profile, no daemon. [Design doc](docs/design/mycortex-DESIGN.md)
-
-| Scenario | `prep-offline` mode | Content | Size |
-|----------|---------------------|---------|------|
-| 🌴 **Jungle Travel** | `--mode=travel` | WikiMed + Wikivoyage + Simple Wiki + Wiktionary | ~6 GB |
-| 🏗️ **Offline Dev** | `--mode=build` | Simple Wiki + Wikibooks + Wiktionary | ~7 GB |
-| 📚 **Kid Learning** | `--mode=education` | Simple Wiki + Wikibooks + Wikivoyage | ~5 GB |
-
-```bash
-prep-offline --mode=travel
-offline_knowledge stats
-offline_knowledge query "symptoms of malaria"
-```
-
----
-
 ## 🔧 Key Scripts
 
 | Script | Purpose |
@@ -208,9 +170,12 @@ offline_knowledge query "symptoms of malaria"
 
 | Document | What it covers |
 |----------|---------------|
-| [Enterprise Patterns](docs/PATTERNS.md) | 🎁 **Start here** — reusable take-aways with file paths and reading order |
+| [Enterprise Patterns](docs/PATTERNS.md) | Reusable patterns with file paths and reading order |
 | [Security Guide](docs/SECURITY.md) | 🔒 Port risks, file permissions, firewall setup, recovery |
 | [Architecture](docs/architecture.md) | System diagram, services, port map, design principles |
+| [Harness Index](ops/install/harnesses/INDEX.md) | Supported coding agents and how each is wired |
+| [Memory and Session Design](docs/design/fleet-memory-session-mcp.md) | Shared memory and checkpoint tools |
+| [Offline Tools](ops/offline/) | Optional local reference content |
 | [Loop Governance Reference](docs/loop-governance-reference.md) | Full governance workflow, scoring, enforcement layers |
 | [Review Receipt Gate](docs/review-receipt-gate.md) | 🚀 Why review must precede push, how to satisfy the gate |
 | [Fleet Reference](docs/fleet-reference.md) | Agent summary, cron table, auto-remediation pipeline |
@@ -227,4 +192,4 @@ offline_knowledge query "symptoms of malaria"
 
 ---
 
-*Version `v2.0.0` · [MIT License](LICENSE) · See [Third-Party Licenses](docs/THIRD_PARTY_LICENSES.md) for component attributions*
+See [Third-Party Licenses](docs/THIRD_PARTY_LICENSES.md) for component attributions.
