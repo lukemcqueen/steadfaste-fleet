@@ -47,8 +47,8 @@ mechanisms that govern Hermes agents. Bypassing them is a security incident.
    ~/.steadfaste-fleet/scripts/fleet-doctor.py` — fix every issue it shows
    before reporting done.
 
-8. **Worktrees only.** Work in the assigned `git worktree` branch, never
-   the main checkout. Do not modify unrelated files.
+8. **Worktrees only when needed.** Work in the checkout you were started in. Create a git worktree only when another session holds a governance lock on that checkout (`check_repo_lock`) or it holds uncommitted changes that are not yours; then pass the worktree as `repo_path` to `begin_change`. Remove your worktree once its branch has landed. An uncommitted instruction-file update left by fleet-update counts as yours: commit it.
+   Do not modify unrelated files.
 
 9. **Never write to memory/vault.** You have no vault MCP access. Durable
    knowledge promotion is orchestrator-only. Report findings; the

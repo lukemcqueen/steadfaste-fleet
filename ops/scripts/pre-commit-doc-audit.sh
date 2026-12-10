@@ -103,8 +103,25 @@ fi
 # etc.), ops/scripts/*.sh are read DIRECTLY by pre-commit-score from
 # $REPO_ROOT/ops/scripts/ — nothing is deployed fleet-wide, so demanding a
 # fleet-update.sh MAP entry is a false warning.
+# BEGIN worktree-identity (identical in every hook; tests/test_worktree_gate_parity.py)
+# The MAIN checkout of this repo: the same answer from it and from any linked worktree.
+_main_checkout() {
+  local c
+  c=$(git rev-parse --git-common-dir 2>/dev/null) || return 1
+  c=$(cd "$c" 2>/dev/null && pwd -P) || return 1
+  case "$c" in
+    */.git) printf '%s\n' "${c%/.git}" ;;
+    *) git rev-parse --show-toplevel 2>/dev/null ;;
+  esac
+}
+_MAIN_CHECKOUT=$(_main_checkout || echo "")
+_IS_FLEET=0
+if [[ -n "$_MAIN_CHECKOUT" && "$_MAIN_CHECKOUT" == "$(cd "${HOME}/steadfaste-fleet" 2>/dev/null && pwd -P)" ]]; then
+  _IS_FLEET=1
+fi
+# END worktree-identity
 IS_HC_REPO=0
-if [[ "$(git rev-parse --show-toplevel 2>/dev/null)" == "${HOME}/steadfaste-fleet" ]]; then
+if [[ "$_IS_FLEET" == 1 ]]; then
   IS_HC_REPO=1
 fi
 SCRIPTS_CHANGED=0

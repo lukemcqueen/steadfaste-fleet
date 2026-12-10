@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""Bring every agent's instruction files to the current worktree rule.
+
+Run by fleet-update on each host (Linux and macOS):
+  1. Upserts one marked block into the user-level instruction file of each
+     installed coding agent, so the rule applies in every project.
+  2. In main checkouts under $HOME, replaces the OLD fleet wording in CLAUDE.md /
+     AGENTS.md. Only exact old text is touched; a file with uncommitted changes
+     is left alone. The edit is left uncommitted for the next agent to commit.
+
+Report-only unless --apply. The rule text here is the single source;
+tests/test_worktree_rule_sync.py pins the repo's own copies to it.
+"""
+from __future__ import annotations
+
+import argparse
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+RULE = (
+    "Work in the checkout you were started in. Create a git worktree only when "
+    "another session holds a governance lock on that checkout (`check_repo_lock`) "
+    "or it holds uncommitted changes that are not yours; then pass the worktree as "
+    "`repo_path` to `begin_change`. Remove your worktree once its branch has landed. "
+    "An uncommitted instruction-file update left by fleet-update counts as yours: commit it."
+)
+BEGIN = "<!-- BEGIN fleet-worktree-rule (managed by sync-worktree-rule.py) -->"
+END = "<!-- END fleet-worktree-rule -->"
+BLOCK = f"""{BEGIN}
+## Worktrees
+
+{RULE}
+
+This replaces any "Worktrees only" or "one session = one worktree" instruction.
+If a project's CLAUDE.md or AGENTS.md still says that, update it as part of your
+change.
+{END}
+"""
+
+# agent home directory -> its user-level instruction file
+GLOBAL_FILES = {".claude": "CLAUDE.md", ".codex": "AGENTS.md",
+                ".pi/agent": "AGENTS.md", ".config/opencode": "AGENTS.md"}
+
+OLD_TEXT = [
+    (re.compile(r"\*\*Worktrees only\.\*\*\s+Work\s+in\s+the\s+assigned\s+`git\s+worktree`\s+"
+                r"branch,\s+never\s+the\s+main\s+checkout\."),
+     f"**Worktrees only when needed.** {RULE}"),
+    (re.compile(r"work in the assigned branch/worktree\."), "see the worktree rule below."),
+]
+SEED_ANCHOR = "see the worktree rule below."
+
+
+def upsert_block(text: str) -> str:
+    if BEGIN in text and END in text:
+        head, rest = text.split(BEGIN, 1)
+        tail = rest.split(END, 1)[1].lstrip("\n")
+        return head + BLOCK + tail
+    return (text.rstrip("\n") + "\n\n" if text.strip() else "") + BLOCK
+
+
+def rewrite(text: str) -> str:
+    for pattern, new in OLD_TEXT:
+        text = pattern.sub(lambda _m, new=new: new, text)
+    if SEED_ANCHOR in text and RULE not in text:
+        text = text.rstrip("\n") + f"\n\n## Worktrees\n\n{RULE}\n"
+    return text
+
+
+def is_clean(repo: Path, name: str) -> bool:
+    r = subprocess.run(["git", "-C", str(repo), "status", "--porcelain", "--", name],
+                       capture_output=True, text=True)
+    return r.returncode == 0 and not r.stdout.strip()
+
+
+def sync(home: Path, apply: bool) -> list[str]:
+    done = []
+    verb = "updated" if apply else "would update"
+    for agent_dir, name in GLOBAL_FILES.items():
+        folder = home / agent_dir
+        if not folder.is_dir():
+            continue
+        path = folder / name
+        old = path.read_text(encoding="utf-8") if path.exists() else ""
+        new = upsert_block(old)
+        if new != old:
+            if apply:
+                path.write_text(new, encoding="utf-8")
+            done.append(f"{verb} {path}")
+    for repo in sorted(home.iterdir()):
+        # main checkouts only; the fleet repo gets the text through git
+        if repo.name == "steadfaste-fleet" or not (repo / ".git").is_dir():
+            continue
+        for name in ("CLAUDE.md", "AGENTS.md"):
+            path = repo / name
+            if not path.is_file() or path.is_symlink():
+                continue
+            try:
+                old = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                done.append(f"skipped (unreadable) {path}")
+                continue
+            new = rewrite(old)
+            if new == old:
+                continue
+            if not is_clean(repo, name):
+                done.append(f"skipped (uncommitted changes) {path}")
+                continue
+            if apply:
+                path.write_text(new, encoding="utf-8")
+            done.append(f"{verb} {path}")
+    return done
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--apply", action="store_true")
+    ap.add_argument("--home", type=Path, default=Path.home())
+    a = ap.parse_args(argv)
+    for line in sync(a.home, a.apply):
+        print(f"worktree-rule: {line}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

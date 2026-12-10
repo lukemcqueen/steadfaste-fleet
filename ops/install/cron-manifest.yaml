@@ -52,6 +52,17 @@ crons:
   no_agent: true
   model: ''
   provider: ''
+- name: agent-worktree-cleanup
+  scope: universal
+  schedule: 17 * * * *
+  script: agent-worktree-cleanup.sh
+  prompt: ''
+  skill: ''
+  deliver: local
+  workdir: ''
+  no_agent: true
+  model: ''
+  provider: ''
 - name: agent-remediate-apply
   scope: universal
   schedule: '*/10 * * * *'

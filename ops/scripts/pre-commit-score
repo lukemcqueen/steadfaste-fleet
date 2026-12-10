@@ -646,14 +646,31 @@ fi
 # the "gates are scoped to what they govern" rule. Same ${HOME}/steadfaste-fleet
 # pattern as the IS_FLEET_REPO guard further down.
 _DOGFOOD_TOPLEVEL=$(git rev-parse --show-toplevel 2>/dev/null || echo "")
-if [[ "$_DOGFOOD_TOPLEVEL" == "${HOME}/steadfaste-fleet" && "$DOGFOOD_UNREADABLE" == "1" ]]; then
+# BEGIN worktree-identity (identical in every hook; tests/test_worktree_gate_parity.py)
+# The MAIN checkout of this repo: the same answer from it and from any linked worktree.
+_main_checkout() {
+  local c
+  c=$(git rev-parse --git-common-dir 2>/dev/null) || return 1
+  c=$(cd "$c" 2>/dev/null && pwd -P) || return 1
+  case "$c" in
+    */.git) printf '%s\n' "${c%/.git}" ;;
+    *) git rev-parse --show-toplevel 2>/dev/null ;;
+  esac
+}
+_MAIN_CHECKOUT=$(_main_checkout || echo "")
+_IS_FLEET=0
+if [[ -n "$_MAIN_CHECKOUT" && "$_MAIN_CHECKOUT" == "$(cd "${HOME}/steadfaste-fleet" 2>/dev/null && pwd -P)" ]]; then
+  _IS_FLEET=1
+fi
+# END worktree-identity
+if [[ "$_IS_FLEET" == 1 && "$DOGFOOD_UNREADABLE" == "1" ]]; then
   echo ""
   echo "❌  DOGFOOD — cannot read plugins/governance-enforcer/__init__.py at ~/steadfaste-fleet HEAD."
   echo "    ${DOGFOOD_FAIL_REASON:-unknown source-read failure} — refusing to compare against an unreadable source (fail closed)."
   echo ""
   exit 1
 fi
-if [[ "$_DOGFOOD_TOPLEVEL" == "${HOME}/steadfaste-fleet" && -n "$DOGFOOD_HEAD" && -f "$DOGFOOD_DEPLOY" ]]; then
+if [[ "$_IS_FLEET" == 1 && -n "$DOGFOOD_HEAD" && -f "$DOGFOOD_DEPLOY" ]]; then
   DEPLOY_HASH=$(_sha256 "$DOGFOOD_DEPLOY" | cut -d' ' -f1)
   STAGED_ENFORCER=$(git diff --cached --name-only 2>/dev/null | grep -c '^plugins/governance-enforcer/__init__.py$' || true)
   IS_ORCH=0
@@ -666,7 +683,7 @@ if [[ "$_DOGFOOD_TOPLEVEL" == "${HOME}/steadfaste-fleet" && -n "$DOGFOOD_HEAD" &
     esac
   fi
   if [[ "$DOGFOOD_HEAD" != "$DEPLOY_HASH" ]]; then
-    if [[ "$IS_ORCH" == "1" && "$STAGED_ENFORCER" -gt 0 ]]; then
+    if [[ "$IS_ORCH" == "1" && "$STAGED_ENFORCER" -gt 0 && "$_DOGFOOD_TOPLEVEL" == "$_MAIN_CHECKOUT" ]]; then
       echo ""
       echo "🔄  DOGFOOD — committed enforcer differs from deployed copy."
       echo "    Orchestrator authoring detected (staged enforcer change). Auto-deploying via sanctioned helper..."
@@ -1077,7 +1094,7 @@ fi
 # blocked at the reflexion gate, manual push at the pre-push lock gate).
 # Quality gates (adversarial, secret-leak, doc audit, syntax) still run
 # in every repo. Rule 11 pattern: ${HOME}/steadfaste-fleet comparison.
-if [[ "$REPO_ROOT" == "${HOME}/steadfaste-fleet" ]]; then
+if [[ "$_IS_FLEET" == 1 ]]; then
   IS_FLEET_REPO=1
 else
   IS_FLEET_REPO=0
@@ -1312,7 +1329,7 @@ fi
 # is stored INSIDE the lock file's content, not in the filename.
 # This mirrors the MCP plugin's _has_governance_lock() and _derive_slug().
 GOVERNANCE_STATE_DIR="${HOME}/.steadfaste-fleet/state"
-REPO_SLUG=$(basename "$(git rev-parse --show-toplevel 2>/dev/null || echo 'generic')" 2>/dev/null || echo 'generic')
+REPO_SLUG=$(basename "${_MAIN_CHECKOUT:-generic}")
 
 # Scan all .governance-*.json files for one matching this repo
 LOCK_FOUND=0
@@ -1662,7 +1679,7 @@ fi
 # The config-driven guard above already handles repo-awareness via
 # docs/orchestrator-only-paths.txt (missing config = no restrictions);
 # this array is gated the same way: steadfaste-fleet repo only.
-if [[ "$REPO_ROOT" == "${HOME}/steadfaste-fleet" ]]; then
+if [[ "$_IS_FLEET" == 1 ]]; then
 ORCHESTRATOR_ONLY_PATHS=(
   "^docs/templates/"
   # "^profiles/personal/agent-profiles/"  # removed from repo (commit d43e776)

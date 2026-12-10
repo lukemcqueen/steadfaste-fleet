@@ -23,7 +23,7 @@
 #   C  an unrelated repo (guard must stay silent)
 set -uo pipefail
 
-HOOK="${HOME}/steadfaste-fleet/ops/scripts/pre-commit-score"
+HOOK="$(cd "$(dirname "$0")/.." && pwd)/ops/scripts/pre-commit-score"
 FLEET="${HOME}/steadfaste-fleet"
 SCRATCH=$(mktemp -d)
 trap 'rm -rf "$SCRATCH"' EXIT
@@ -145,7 +145,9 @@ for _tok in 'DOGFOOD_HEAD=""' 'DOGFOOD_UNREADABLE=0' 'DOGFOOD_FAIL_REASON=""' \
 done
 # The fail-closed conditional (exact match — the later compare-if shares only
 # the `if [[ "$_DOGFOOD_TOPLEVEL"` prefix, not this full condition).
-DOGFOOD_GUARD=$(sed -n '/^if \[\[ "\$_DOGFOOD_TOPLEVEL" == "\${HOME}\/steadfaste-fleet" && "\$DOGFOOD_UNREADABLE" == "1" ]]; then/,+6p' "$HOOK")
+IDENTITY=$(sed -n '/^# BEGIN worktree-identity/,/^# END worktree-identity/p' "$HOOK")
+[ -n "$IDENTITY" ] || { echo "extract identity helper failed"; exit 1; }
+DOGFOOD_GUARD=$(sed -n '/^if \[\[ "\$_IS_FLEET" == 1 && "\$DOGFOOD_UNREADABLE" == "1" ]]; then/,/^fi$/p' "$HOOK")
 [ -n "$DOGFOOD_GUARD" ] || { echo "extract dogfood guard failed"; exit 1; }
 case "$DOGFOOD_GUARD" in
   *'refusing to compare against an unreadable source'*'exit 1'*) : ;;
@@ -217,6 +219,7 @@ echo "== Scenario B1: enforcer path absent at HEAD → UNREADABLE=1, REAL guard 
   && eval "$DOGFOOD_READ" \
   && _DOGFOOD_TOPLEVEL=$(git rev-parse --show-toplevel 2>/dev/null || echo "") \
   && printf 'HEAD=%s\nUNREADABLE=%s\nTOPL=%s\n' "$DOGFOOD_HEAD" "$DOGFOOD_UNREADABLE" "$_DOGFOOD_TOPLEVEL" \
+  && eval "$IDENTITY" \
   && eval "$DOGFOOD_GUARD" ) > "$SCRATCH/b1.txt" 2>&1
 B1_RC=$?
 if [ "$B1_RC" -eq 1 ] \
@@ -276,6 +279,7 @@ echo "== Scenario B3: READABLE source falls through the REAL guard (rc=0) =="
          GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_PREFIX \
   && eval "$DOGFOOD_READ" \
   && _DOGFOOD_TOPLEVEL=$(git rev-parse --show-toplevel 2>/dev/null || echo "") \
+  && eval "$IDENTITY" \
   && eval "$DOGFOOD_GUARD" ) > "$SCRATCH/b3.txt" 2>&1
 B3_RC=$?
 if [ "$B3_RC" -eq 0 ] && ! grep -q 'Refusing to compare' "$SCRATCH/b3.txt"; then
@@ -298,6 +302,7 @@ echo "== Scenario C: full flow in an unrelated repo — unreadable source can NO
   && eval "$DOGFOOD_READ" \
   && _DOGFOOD_TOPLEVEL=$(git rev-parse --show-toplevel 2>/dev/null || echo "") \
   && printf 'UNREADABLE=%s\nTOPL=%s\n' "$DOGFOOD_UNREADABLE" "$_DOGFOOD_TOPLEVEL" \
+  && eval "$IDENTITY" \
   && eval "$DOGFOOD_GUARD" ) > "$SCRATCH/c.txt" 2>&1
 C_RC=$?
 if [ "$C_RC" -eq 0 ] && grep -q '^UNREADABLE=1$' "$SCRATCH/c.txt" \

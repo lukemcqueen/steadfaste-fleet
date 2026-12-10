@@ -81,13 +81,30 @@ done
 # every repo. Rule 11 pattern: ${HOME}/steadfaste-fleet comparison.
 FLEET_REPO_TOP="${HOME}/steadfaste-fleet"
 _REPO_TOP=$(git rev-parse --show-toplevel 2>/dev/null || echo "")
+# BEGIN worktree-identity (identical in every hook; tests/test_worktree_gate_parity.py)
+# The MAIN checkout of this repo: the same answer from it and from any linked worktree.
+_main_checkout() {
+  local c
+  c=$(git rev-parse --git-common-dir 2>/dev/null) || return 1
+  c=$(cd "$c" 2>/dev/null && pwd -P) || return 1
+  case "$c" in
+    */.git) printf '%s\n' "${c%/.git}" ;;
+    *) git rev-parse --show-toplevel 2>/dev/null ;;
+  esac
+}
+_MAIN_CHECKOUT=$(_main_checkout || echo "")
+_IS_FLEET=0
+if [[ -n "$_MAIN_CHECKOUT" && "$_MAIN_CHECKOUT" == "$(cd "${HOME}/steadfaste-fleet" 2>/dev/null && pwd -P)" ]]; then
+  _IS_FLEET=1
+fi
+# END worktree-identity
 # Overridable so the receipt gate can be exercised by a runnable test against a
 # controlled state dir (tests/test_review_receipt_gate.py). Not a bypass: an
 # empty or unknown dir yields NO lock, which blocks harder, and a dir with a lock
 # still has to satisfy the receipt gate.
 GOVERNANCE_STATE_DIR="${GOVERNANCE_STATE_DIR:-${HOME}/.steadfaste-fleet/state}"
 GOVERNANCE_STATE_REPO="$FLEET_REPO_TOP"
-REPO_SLUG=$(basename "$(git rev-parse --show-toplevel 2>/dev/null || echo 'generic')" 2>/dev/null || echo 'generic')
+REPO_SLUG=$(basename "${_MAIN_CHECKOUT:-generic}")
 LOCK_FOUND=0
 if [[ -d "$GOVERNANCE_STATE_DIR" ]]; then
   for lock_file in "$GOVERNANCE_STATE_DIR"/.governance-*.json; do
@@ -108,7 +125,7 @@ except Exception:
   done
 fi
 
-if [[ "$LOCK_FOUND" -eq 0 && "$_REPO_TOP" == "$FLEET_REPO_TOP" ]]; then
+if [[ "$LOCK_FOUND" -eq 0 && "$_IS_FLEET" == 1 ]]; then
   # ── Sanctioned pipeline push exception ──────────────────
   # The blocklist pipelines (nginx-threat-pipeline, agent-ip-submission;
   # no_agent cron) commit with subjects 'auto: ... [pipeline]' touching only
@@ -157,7 +174,7 @@ fi
 # CLEAN, and it is bound to the reviewed CONTENT (reviewed_blobs), so a commit made
 # after the close stops covering it. Same rule file as the receipt gate below — one
 # implementation, so the two can never disagree about what "covered" means.
-if [[ "$LOCK_FOUND" -eq 0 && "$_REPO_TOP" == "$FLEET_REPO_TOP" ]]; then
+if [[ "$LOCK_FOUND" -eq 0 && "$_IS_FLEET" == 1 ]]; then
   _RC_TIP=$(git rev-parse HEAD 2>/dev/null || echo "")
   _RC_BASE=$(git merge-base origin/main HEAD 2>/dev/null || true)
   if [[ -z "$_RC_BASE" ]]; then
@@ -183,7 +200,7 @@ if [[ "$LOCK_FOUND" -eq 0 && "$_REPO_TOP" == "$FLEET_REPO_TOP" ]]; then
   esac
 fi
 
-if [[ "$LOCK_FOUND" -eq 0 && "$_REPO_TOP" == "$FLEET_REPO_TOP" ]]; then
+if [[ "$LOCK_FOUND" -eq 0 && "$_IS_FLEET" == 1 ]]; then
   echo ""
   echo "❌  Push blocked: no active governance lock for this repository."
   echo "    No bypass flags available — call begin_change() before making changes, then push."
@@ -205,7 +222,7 @@ fi
 # paths listed in ops/scripts/lib/always-review-paths.txt — enforcement,
 # governance, the hooks themselves — do.
 ALWAYS_REVIEW_LIST="$_REPO_TOP/ops/scripts/lib/always-review-paths.txt"
-if [[ "$_REPO_TOP" == "$FLEET_REPO_TOP" && -f "$ALWAYS_REVIEW_LIST" ]]; then
+if [[ "$_IS_FLEET" == 1 && -f "$ALWAYS_REVIEW_LIST" ]]; then
   _TIP=$(git rev-parse HEAD 2>/dev/null || echo "")
   _BASE=$(git merge-base origin/main HEAD 2>/dev/null || true)
   [[ -n "$_BASE" ]] || _BASE=$(git rev-list --max-parents=0 HEAD 2>/dev/null | tail -1)
@@ -505,7 +522,7 @@ _is_full_fleet_committer() {
   _home=$(getent passwd "$_user" 2>/dev/null | cut -d: -f6)
   _home="${_home:-$HOME}"
   [[ -z "$_home" ]] && return 1
-  _committers=$(git -C "$FLEET_REPO_TOP" show HEAD:docs/fleet-committers.txt 2>/dev/null || true)
+  _committers=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR git -C "$FLEET_REPO_TOP" show HEAD:docs/fleet-committers.txt 2>/dev/null || true)
   [[ -z "$_committers" ]] && return 1
   while IFS=$'\n' read -r _row || [[ -n "$_row" ]]; do
     [[ "$_row" =~ ^#.*$ || -z "$_row" ]] && continue
@@ -518,8 +535,8 @@ _is_full_fleet_committer() {
 
 DOCTOR_BLOCKED=0
 FLEET_DOCTOR="${HOME}/steadfaste-fleet/ops/scripts/manage/fleet-doctor.py"
-if [[ "$_REPO_TOP" == "$FLEET_REPO_TOP" ]] && { _detect_orch || _is_full_fleet_committer; } && [[ -f "$FLEET_DOCTOR" ]]; then
-  DOCTOR_OUTPUT=$(cd "${HOME}/steadfaste-fleet/ops/scripts/manage" && python3 fleet-doctor.py --quiet 2>&1 || true)
+if [[ "$_IS_FLEET" == 1 ]] && { _detect_orch || _is_full_fleet_committer; } && [[ -f "$FLEET_DOCTOR" ]]; then
+  DOCTOR_OUTPUT=$(cd "${HOME}/steadfaste-fleet/ops/scripts/manage" && env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_PREFIX python3 fleet-doctor.py --quiet 2>&1 || true)
   # Real failure = any ❌ check line that is NOT the "Overall: FAILING"
   # summary line (counted via its own ❌). Matches on the ❌ marker, not
   # the word "FAIL" — "Overall: FAILING" would false-positive the old grep.
@@ -558,7 +575,7 @@ fi
 #   - Orchestrator hosts (moses/esther) and FULL fleet-committers only
 #     (2026-12-03: a full committer may write the enforcement/deploy files
 #     this gate exists to verify, so its pushes must dogfood too).
-if [[ "$_REPO_TOP" == "$FLEET_REPO_TOP" ]] && { _detect_orch || _is_full_fleet_committer; } && [[ -n "$CHANGED_FILES" ]]; then
+if [[ "$_IS_FLEET" == 1 ]] && { _detect_orch || _is_full_fleet_committer; } && [[ -n "$CHANGED_FILES" ]]; then
   _DOGFOOD_RELEVANT=0
   while IFS= read -r cf; do
     case "$cf" in
@@ -572,7 +589,11 @@ if [[ "$_REPO_TOP" == "$FLEET_REPO_TOP" ]] && { _detect_orch || _is_full_fleet_c
     echo "    Running fleet-dogfood.sh (pull → deploy → doctor → verify)..."
     echo ""
     if [[ -f "${HOME}/.steadfaste-fleet/scripts/fleet-dogfood.sh" ]]; then
-      bash "${HOME}/.steadfaste-fleet/scripts/fleet-dogfood.sh" --quiet 2>&1 | sed 's/^/    /'
+      if [[ "$_REPO_TOP" != "$_MAIN_CHECKOUT" ]]; then
+        echo "    Note: pushing from a worktree. Dogfood verifies the host's deployed state"
+        echo "    from the main checkout, NOT the content of this worktree."
+      fi
+      env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_PREFIX bash "${HOME}/.steadfaste-fleet/scripts/fleet-dogfood.sh" --quiet 2>&1 | sed 's/^/    /'
       _DOGFOOD_RC=${PIPESTATUS[0]}
     else
       echo "    ✗ fleet-dogfood.sh not deployed — cannot verify deployed state."

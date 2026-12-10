@@ -8,7 +8,7 @@
 #        landed inside session B's commit e40139b6);
 #     2. both author as the same identity, so commits cannot be attributed and
 #        the close-gate's author-scoping cannot tell the sessions apart.
-#   Both are fixed by "one session = one worktree = one branch = one identity".
+#   Both are fixed by giving the second session its own worktree, branch and identity.
 #
 # RULE
 #   This touches GIT AUTHORSHIP ONLY. The bus/routing identity — AGENT_NAME in

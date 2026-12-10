@@ -26,7 +26,12 @@
 set -u
 
 STATE_DIR="${GOVERNANCE_STATE_DIR:-$HOME/.steadfaste-fleet/state}"
-REPO_SLUG="${1:-$(basename "$(git rev-parse --show-toplevel 2>/dev/null || echo generic)" 2>/dev/null || echo generic)}"
+_common=$(cd "$(git rev-parse --git-common-dir 2>/dev/null)" 2>/dev/null && pwd -P || true)
+case "$_common" in
+  */.git) _main="${_common%/.git}" ;;
+  *) _main=$(git rev-parse --show-toplevel 2>/dev/null || echo generic) ;;
+esac
+REPO_SLUG="${1:-$(basename "$_main")}"
 
 [[ -d "$STATE_DIR" ]] || exit 0
 
