@@ -112,7 +112,7 @@ REPO_ROOT="${MCP_REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pw
 REPO_MCP="$REPO_ROOT/.mcp.json"
 
 "$PYTHON" - "$CLAUDE_JSON" "$LOOP_GOV" "$TASK_MCP" "$EXECUTOR_MCP" "$BUS_MCP" "$AGENT_NAME" "$MODE" "$PY_CMD" "$REPO_MCP" <<'PYEOF'
-import json, os, sys
+import json, os, re, sys
 
 claude_json, loop_gov, task_mcp, executor_mcp, bus_mcp, agent_name, mode, py_cmd, repo_mcp = sys.argv[1:]
 
@@ -152,6 +152,20 @@ DIRECT = {
 # passes. Skip a project entry whose paths do not resolve on THIS host — a
 # foreign-path file (another host's home) must not leak into user scope; the
 # repair step below disables that project server, and the DIRECT form stays.
+_FOREIGN = re.compile(r"/(?:[\w-]*home|Users|root)/[^\"'\s]+")
+
+def _local(tok: str) -> bool:
+    # Bare absolute token must resolve locally. Anything else (python3, uvx,
+    # --role, bare names) resolves via PATH or is not a path at all.
+    if tok.startswith("/"):
+        return os.path.exists(tok)
+    # Wrapper text (the -c body): the canonical wrapper is $HOME-portable, so a
+    # LITERAL absolute home path inside it is another host's path unless it
+    # exists here (2026-12-10, ADV-15583-1). Matches any segment ending in
+    # "home" (incl. the synthetic /nonexistent-home used in tests), macOS
+    # /Users, and /root — never $HOME (uppercase, $-prefixed).
+    return all(os.path.exists(m.group(0)) for m in _FOREIGN.finditer(tok))
+
 GOVERNANCE = dict(DIRECT)
 try:
     with open(repo_mcp) as _f:
@@ -163,7 +177,7 @@ for _name in DIRECT:
     if not isinstance(_spec, dict):
         continue
     _toks = [_spec.get("command", "")] + list(_spec.get("args") or [])
-    if any(_t and _t.startswith("/") and not os.path.exists(_t) for _t in _toks):
+    if any(_t and not _local(_t) for _t in _toks):
         continue
     GOVERNANCE[_name] = server(_spec.get("command", ""),
                                _spec.get("args") or [],
@@ -265,15 +279,19 @@ fi
 #  MCP_REPO_ROOT overridable so tests can point at a temp checkout.
 if [[ "$MODE" == "add" && -f "$REPO_MCP" ]]; then
   "$PYTHON" - "$CLAUDE_JSON" "$REPO_MCP" "$REPO_ROOT" <<'PYEOF2'
-import json, os, sys
+import json, os, re, sys
 claude_json, repo_mcp, repo_root = sys.argv[1:]
 
+# Same foreign-path rule as the copy step: a bare absolute token must resolve
+# locally, and wrapper text (-c body) must not carry a LITERAL absolute home
+# path that is absent here (canonical wrapper is $HOME-portable). Anything else
+# (python3, uvx, --role, bare names) resolves via PATH or is not a path.
+_FOREIGN = re.compile(r"/(?:[\w-]*home|Users|root)/[^\"'\s]+")
+
 def local_path(tok: str) -> bool:
-    # Absolute token must resolve to something that EXISTS on this host
-    # (checks the FULL path, not just the top-level dir). Anything that is not
-    # an absolute path (python3, uvx, --role, bare names) resolves via PATH or
-    # is not a path at all and is treated as local.
-    return (not tok.startswith("/")) or os.path.exists(tok)
+    if tok.startswith("/"):
+        return os.path.exists(tok)
+    return all(os.path.exists(m.group(0)) for m in _FOREIGN.finditer(tok))
 
 try:
     doc = json.load(open(repo_mcp))

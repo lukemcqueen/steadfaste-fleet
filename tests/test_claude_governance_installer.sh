@@ -265,6 +265,30 @@ RC=$?
 grep -q "mcp repair: ERROR" "$TD/repair.err" || { echo "  FAIL  8c: no stderr ERROR for malformed repo file"; FAILS=$((FAILS+1)); }
 check "8c: malformed repo .mcp.json exits non-zero with a loud stderr ERROR" "$([ $RC -ne 0 ] && echo 1 || echo 0)"
 
+# 8d. ADV-15583-1: a WRAPPER-form foreign entry (bash -c with another host's
+# literal paths inside the text — the canonical wrapper is $HOME-portable, so a
+# literal absolute home path is foreign) must be treated like a bare foreign
+# token: the repair step DISABLES the project server and the copy step keeps
+# the DIRECT user-scope form (no foreign path leaks into ~/.claude.json).
+# Uses the PII-safe /nonexistent-home convention from 8a.
+rm -f "$CJ"
+cat > "$MCP_T/.mcp.json" <<'EOF'
+{"mcpServers": {"tasks": {"command": "/bin/bash", "args": ["-c", "exec \"/nonexistent-home/.steadfaste-fleet/venv/bin/python3\" \"/nonexistent-home/.steadfaste-fleet/scripts/task-mcp.py\""]}}}
+EOF
+MCP_REPO_ROOT="$MCP_T" bash "$SCRIPT" >/dev/null 2>&1
+python3 - "$CJ" "$MCP_T" <<'EOF'
+import json, sys
+cj, repo = sys.argv[1:]
+d = json.load(open(cj))
+dis = d.get("projects", {}).get(repo, {}).get("disabledMcpjsonServers", [])
+assert "tasks" in dis, f"foreign wrapper server not disabled: {dis}"
+user_tasks = d["mcpServers"]["tasks"]
+rendered = user_tasks["command"] + " " + " ".join(user_tasks["args"])
+assert "nonexistent-home" not in rendered, f"foreign path leaked into user scope: {rendered}"
+print("foreign wrapper server disabled, user scope kept DIRECT")
+EOF
+check "8d: foreign-path WRAPPER text disabled + never copied to user scope" "$([ $? -eq 0 ] && echo 1 || echo 0)"
+
 # 9. Usage defaults (task_event #472): opusplan model, compact window, Read deny rules.
 #    Merge only: user choices win, other keys survive, second run changes nothing.
 SET="$HOME_T/.claude/settings.json"
