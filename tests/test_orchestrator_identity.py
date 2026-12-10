@@ -425,7 +425,7 @@ def test_pre_push_gates_fire_for_full_committer():
     # The doctor gate and the mandatory-dogfood gate must both consult
     # orchestrator OR full-committer — never the orch-only form again.
     gates = [ln for ln in ppp.splitlines()
-             if "_detect_orch" in ln and "FLEET_REPO_TOP" in ln]
+             if "_detect_orch" in ln and "_IS_FLEET" in ln]
     assert gates, "no pre-push fleet gates found"
     for ln in gates:
         assert "_detect_orch || _is_full_fleet_committer" in ln, \

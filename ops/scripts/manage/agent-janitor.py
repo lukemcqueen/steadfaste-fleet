@@ -19,7 +19,9 @@ or provably dead, never uncommitted work:
 
   worktree  removed only when: linked (never the main checkout), not locked, not
             the cwd, `git status --porcelain` EMPTY (no untracked files either),
-            and its branch LANDED (below).
+            its branch LANDED (below), untouched for 2h, no process working in
+            it, and no ignored files other than build caches (removal would
+            delete a local .env).
   branch    deleted only when not checked out anywhere and LANDED.
   LANDED    the branch has at least one commit of its own AND every one of them
             is on origin/main — by ancestry (ff/merge) or patch-identity
@@ -58,6 +60,8 @@ Usage:
   agent-janitor.py --apply         # do the git cleanup (worktrees, branches, prune)
   agent-janitor.py --apply --release-stale-tasks   # also release own stale hand-offs
   agent-janitor.py --repo PATH ... # repos to sweep (default ~/steadfaste-fleet)
+  agent-janitor.py --discover      # plus projects under $HOME with .steadfaste-fleet/
+                                   # (their landed worktrees only)
   agent-janitor.py --json          # machine-readable report
 
 Exit: 0 always in report/apply mode (a janitor never blocks a deploy);
@@ -71,6 +75,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 HOME = Path.home()
@@ -117,7 +122,72 @@ def landed(repo: Path, branch: str) -> bool:
     return created[-1] != tip
 
 
-def sweep_repo(repo: Path, apply: bool) -> dict:
+IDLE_SECONDS = 2 * 3600
+# Ignored directories a build or test run recreates. Anything else ignored (.env,
+# local data) would be destroyed by `git worktree remove`, so the tree is kept.
+CACHE_NAMES = {"node_modules", "__pycache__", ".venv", "venv", "dist", "build",
+               "target", ".pytest_cache", ".ruff_cache", ".mypy_cache", ".DS_Store"}
+
+
+def precious_ignored(path: Path) -> list[str]:
+    out = _out(path, "--no-optional-locks", "status", "--porcelain", "--ignored",
+               "--untracked-files=normal")
+    found = []
+    for line in out.splitlines():
+        if not line.startswith("!! "):
+            continue
+        parts = [x for x in line[3:].strip('"').split("/") if x]
+        if not any(x in CACHE_NAMES or x.endswith(".pyc") for x in parts):
+            found.append(line[3:])
+    return found
+
+
+def recently_used(path: Path, idle: int) -> bool:
+    """Created, committed to or staged in within `idle` seconds."""
+    gitdir = _out(path, "rev-parse", "--absolute-git-dir")
+    if not gitdir:
+        return True  # cannot tell → keep
+    marks = [path / ".git", *(Path(gitdir) / n for n in ("HEAD", "index", "logs/HEAD"))]
+    newest = max((m.stat().st_mtime for m in marks if m.exists()), default=time.time())
+    return time.time() - newest < idle
+
+
+def process_cwds() -> list[Path] | None:
+    """Working directories of this user's processes; None when unknowable."""
+    proc = Path("/proc")
+    if proc.is_dir():
+        found = []
+        for entry in proc.iterdir():
+            if entry.name.isdigit():
+                try:
+                    found.append(Path(os.readlink(entry / "cwd")))
+                except OSError:
+                    pass  # another user's process, or it exited
+        return found
+    try:
+        out = subprocess.run(["lsof", "-d", "cwd", "-Fn"], capture_output=True,
+                             text=True, timeout=60).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return [Path(ln[1:]) for ln in out.splitlines() if ln.startswith("n/")] or None
+
+
+def discover_repos() -> list[Path]:
+    """Fleet-managed projects: main checkouts under $HOME carrying .steadfaste-fleet/."""
+    found = []
+    for d in HOME.iterdir():
+        try:  # an unsearchable entry (root-owned, macOS TCC) must not end the run
+            if (not d.name.startswith(".") and (d / ".git").is_dir()
+                    and (d / ".steadfaste-fleet").is_dir()):
+                found.append(d)
+        except OSError:
+            continue
+    return sorted(found)
+
+
+def sweep_repo(repo: Path, apply: bool, branches: bool = True,
+               idle: int | None = None) -> dict:
+    idle = IDLE_SECONDS if idle is None else idle
     report = {"repo": str(repo), "prunable": [], "worktrees": [], "branches": [],
               "kept": [], "errors": []}
     if not (repo / ".git").exists():
@@ -140,6 +210,7 @@ def sweep_repo(repo: Path, apply: bool) -> dict:
     cwd = Path.cwd().resolve()
     wts = worktrees(repo)
     checked_out = set()
+    cwds = process_cwds()
     for i, wt in enumerate(wts):
         path = Path(wt.get("worktree", ""))
         branch = str(wt.get("branch", "")).removeprefix("refs/heads/")
@@ -152,10 +223,21 @@ def sweep_repo(repo: Path, apply: bool) -> dict:
             why = "locked"
         elif cwd == path.resolve() or path.resolve() in cwd.parents:
             why = "current directory"
-        elif _out(path, "status", "--porcelain") or git(path, "status").returncode != 0:
+        # --no-optional-locks: a probe must not rewrite the index (that resets
+        # the idle clock) or take index.lock under a working agent.
+        elif (_out(path, "--no-optional-locks", "status", "--porcelain")
+              or git(path, "--no-optional-locks", "status").returncode != 0):
             why = "has uncommitted or untracked changes"
         elif not landed(repo, branch):
             why = "branch not landed on origin/main"
+        elif recently_used(path, idle):
+            why = f"used within the last {idle // 3600}h"
+        elif cwds is None:
+            why = "cannot tell whether a process is using it"
+        elif any(c == path.resolve() or path.resolve() in c.parents for c in cwds):
+            why = "a process is working in it"
+        elif keep := precious_ignored(path):
+            why = f"holds ignored files that removal would delete: {', '.join(keep[:3])}"
         if why:
             report["kept"].append(f"{path} [{branch}]: {why}")
             continue
@@ -170,6 +252,8 @@ def sweep_repo(repo: Path, apply: bool) -> dict:
             report["branches"].append(f"{branch} (with its worktree)")
 
     # 3. landed local branches not checked out anywhere
+    if not branches:
+        return report
     for branch in _out(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads").splitlines():
         if branch in ("main", "master") or branch in checked_out:
             continue
@@ -244,6 +328,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="also release this agent's own stale hand-offs (needs --apply)")
     ap.add_argument("--stale-days", type=int, default=14)
     ap.add_argument("--repo", action="append", type=Path)
+    ap.add_argument("--discover", action="store_true",
+                    help="also clean landed worktrees in fleet-managed projects under $HOME")
     ap.add_argument("--no-tasks", action="store_true", help="skip the task-queue sweep")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--quiet", action="store_true", help="print only actions and errors")
@@ -251,8 +337,14 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
 
     repos = [Path(os.path.expanduser(str(r))) for r in (a.repo or DEFAULT_REPOS)]
+    swept = [sweep_repo(r, a.apply) for r in repos if r.exists()]
+    if a.discover:
+        named = {r.resolve() for r in repos}
+        # Discovered projects: worktrees only. Their other branches are not ours.
+        swept += [sweep_repo(r, a.apply, branches=False) for r in discover_repos()
+                  if r.resolve() not in named and len(worktrees(r)) > 1]
     result = {"apply": a.apply,
-              "repos": [sweep_repo(r, a.apply) for r in repos if r.exists()],
+              "repos": swept,
               "tasks": None if a.no_tasks else sweep_tasks(
                   a.stale_days, a.apply and a.release_stale_tasks)}
 

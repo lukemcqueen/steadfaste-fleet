@@ -72,7 +72,8 @@ def _handles(names: list[str]) -> str:
 
 def _pytest_summary() -> tuple[int, str]:
     proc = subprocess.run(
-        [sys.executable, "-m", "pytest", TARGET, "-q"],
+        # no:warnings: a host-dependent warning count is not part of the claim.
+        [sys.executable, "-m", "pytest", TARGET, "-q", "-p", "no:warnings"],
         cwd=str(REPO), capture_output=True, text=True,
     )
     lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]

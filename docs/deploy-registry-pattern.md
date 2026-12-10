@@ -31,10 +31,10 @@ no `brain-*` branches, no `legacy-brain/` directory, and no `private-data/`.
 ## The register() map
 
 `ops/scripts/fleet-update.sh` holds the deployment as data: a list of
-`register "<repo path>" "<deployed path>"` calls — **419** matching the
+`register "<repo path>" "<deployed path>"` calls — **426** matching the
 `${FLEET_DEPLOY_HOME}/` deployed shape (the count the doc test parses). There are
 also registrations to `${HOME}/…` paths; they are outside this calculation. Reconcile on
-**419** when editing: the test derives the exact total and mapping classes. One-release shims each add an entry beside the renamed file they
+**426** when editing: the test derives the exact total and mapping classes. One-release shims each add an entry beside the renamed file they
 re-export (registered: `lib/cortex_bus.py` beside `lib/fleet_bus.py`;
 `manage/cortex_doctor/__init__.py` beside `manage/fleet_doctor/`;
 `ops/scripts/cortex_gateway/__init__.py` beside `ops/scripts/fleet_gateway/` — the
@@ -45,8 +45,8 @@ forwarding shim for the renamed `fleet-update.sh` deploy script) — the shims' 
 are deleted when the old name is retired. (Count re-measured 2026-12-03;
 `tests/test_repo_resource_paths.py` computes the map numbers, so change the doc in the same commit as any `register()` edit.)
 
-**The deployed path cannot be derived from the repo path.** Only 151 of the 419
-follow the obvious "strip the leading `ops/`" rule. **268 follow no rule at all**
+**The deployed path cannot be derived from the repo path.** Only 155 of the 426
+follow the obvious "strip the leading `ops/`" rule. **271 follow no rule at all**
 and every one of those also drops a subdirectory:
 
 | repo | deployed |
@@ -176,7 +176,7 @@ to `${FLEET_DEPLOY_HOME}` (normally `~/.steadfaste-fleet`) and the mapping is
 | `ops/scripts/judgment.py` | `scripts/judgment.py` |
 | `ops/offline/hermes_paths.py` | `offline/hermes_paths.py` |
 
-Of the same 419 `${FLEET_DEPLOY_HOME}/` `register()` calls, **268 follow no rule at all** — the first two rows
+Of the same 426 `${FLEET_DEPLOY_HOME}/` `register()` calls, **271 follow no rule at all** — the first two rows
 above both live under `ops/scripts/manage/` and deploy to different depths.
 
 So a component that *guesses* — strip `ops/`, strip a subdir, try a short list of
