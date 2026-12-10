@@ -409,6 +409,29 @@ EOF
 PYRC=$?
 check "8i: non-string command / non-dict entry -> disabled, no crash" "$([ $RC -eq 0 ] && [ $PYRC -eq 0 ] && echo 1 || echo 0)"
 
+# 8j. ADV-15601-1: the _FOREIGN regex stops at path delimiters (:, ;, =, ,)
+# — a LOCAL path followed by a PATH-style assignment or a command separator
+# must NOT be misread as foreign. `PATH=...:<rest>` and `x.py;` used to be
+# captured whole, os.path.exists() failed on the composite, and a local
+# server was wrongly disabled.
+rm -f "$CJ"
+cat > "$MCP_T/.mcp.json" <<EOF
+{"mcpServers": {"tasks": {"command": "/bin/bash", "args": ["-c", "PATH=$LOCAL_PY:/usr/bin:$MCP_T exec $LOCAL_PY $MCP_T/scripts/task-mcp.py; echo ok"]}}}
+EOF
+MCP_REPO_ROOT="$MCP_T" bash "$SCRIPT" >/dev/null 2>&1
+python3 - "$CJ" "$MCP_T" <<'EOF'
+import json, sys
+cj, repo = sys.argv[1:]
+d = json.load(open(cj))
+dis = d.get("projects", {}).get(repo, {}).get("disabledMcpjsonServers", [])
+assert "tasks" not in dis, f"local PATH-assignment wrapper wrongly disabled: {dis}"
+user_tasks = d["mcpServers"]["tasks"]
+rendered = user_tasks["command"] + " " + " ".join(user_tasks["args"])
+assert "task-mcp.py" in rendered, "local wrapper lost in user scope"
+print("local PATH-assignment wrapper kept, not disabled")
+EOF
+check "8j: local path with PATH= / ; delimiters is NOT disabled" "$([ $? -eq 0 ] && echo 1 || echo 0)"
+
 # 9. Usage defaults (task_event #472): opusplan model, compact window, Read deny rules.
 #    Merge only: user choices win, other keys survive, second run changes nothing.
 SET="$HOME_T/.claude/settings.json"
