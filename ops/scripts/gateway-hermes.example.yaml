@@ -1,5 +1,5 @@
 {
-  "_comment": "A Telegram bot answered by HERMES through the fleet gateway (job: fleet-gateway-hermes). Hermes's own gateway keeps running for Hermes itself. To move a bot here: copy this file to ~/.steadfaste-fleet/gateway-hermes.yaml, replace /home/<user>, put the bot token in ~/steadfaste-fleet/.env as TELEGRAM_BOT_TOKEN_HERMES, REMOVE it from ~/.hermes/.env (one bot has one poller) and restart Hermes's gateway, then run `bash ~/.steadfaste-fleet/scripts/install-gateway-agent.sh hermes`. Model 'default' keeps Hermes's configured model; /model overrides it per chat. Turns run in HERMES_GATEWAY_WORKDIR with Hermes's own approval settings.",
+  "_comment": "A Telegram bot answered by HERMES through the fleet gateway (job: fleet-gateway-hermes). Hermes's own gateway keeps running for Hermes itself. To move a bot here: copy this file to ~/.steadfaste-fleet/gateway-hermes.yaml, replace /home/<user>, put the bot token in ~/steadfaste-fleet/.env as TELEGRAM_BOT_TOKEN_HERMES, REMOVE it from ~/.hermes/.env (one bot has one poller) and restart Hermes's gateway, then run `bash ~/.steadfaste-fleet/scripts/install-gateway-agent.sh hermes`. The model is always Hermes's configured one; /model cannot switch it yet (see docs/plans/hermes-gateway-parity.md). Turns run in HERMES_GATEWAY_WORKDIR with Hermes's own approval settings.",
   "state_namespace": "hermes",
   "backends": [
     {
@@ -24,7 +24,10 @@
         "{session_id}"
       ],
       "env": {
-        "HERMES_GATEWAY_WORKDIR": "/home/<user>/steadfaste-fleet"
+        "HERMES_GATEWAY_WORKDIR": "/home/<user>/steadfaste-fleet",
+        "FLEET_SESSION_HARNESS": "hermes",
+        "FLEET_SESSION_KEY": "{session_id}",
+        "FLEET_SESSION_REPO": "/home/<user>/steadfaste-fleet"
       },
       "commands": {
         "check_model": {

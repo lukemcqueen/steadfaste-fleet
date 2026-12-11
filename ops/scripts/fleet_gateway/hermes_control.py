@@ -15,8 +15,10 @@ Usage (argv templates live in gateway-hermes.yaml):
     hermes_control.py doctor
 
 The prompt is the LAST argument and is passed as ``--query=<prompt>``, so a
-message like ``--yolo`` reaches Hermes as text. Model ``default`` means "whatever
-Hermes is configured to use". No approval flag is passed: Hermes decides.
+message like ``--yolo`` reaches Hermes as text. No approval flag is passed: Hermes
+decides. The only model is ``default`` (whatever Hermes is configured to use):
+Hermes freezes a session's options when it is created, and ``-m`` on a chat with
+history is refused (measured 2026-12-11).
 
 Environment:
 
@@ -37,7 +39,8 @@ REFUSED = 1
 COULD_NOT_RUN = 3
 
 _SESSION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
-_MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$")
+_NO_SWITCH = ("this Hermes gateway cannot switch models yet; change Hermes's own "
+              "model setting")
 
 
 def hermes_bin() -> str:
@@ -69,15 +72,13 @@ def cmd_turn(args: list) -> int:
     session, model = opts["--session-id"], opts["--model"]
     if not _SESSION.match(session):
         raise ValueError(f"bad or missing session id {session!r}")
-    if model and not _MODEL.match(model):
-        raise ValueError(f"bad model name {model!r}")
+    if model not in ("", "default"):
+        raise ValueError(f"{_NO_SWITCH} (asked for {model!r})")
     exe = _found()
     if not exe:
         return COULD_NOT_RUN
     argv = [exe, "chat", "-Q", "--continue", session, "--create-if-missing",
             "--source", "fleet-gateway"]
-    if model and model != "default":
-        argv += ["-m", model]
     argv.append(f"--query={prompt}")
     workdir = os.path.expanduser(
         os.environ.get("HERMES_GATEWAY_WORKDIR") or "~/steadfaste-fleet")
@@ -94,10 +95,10 @@ def cmd_turn(args: list) -> int:
 
 
 def cmd_check_model(args: list) -> int:
-    if len(args) == 1 and _MODEL.match(args[0]):
-        print(f"{args[0]} will be passed to Hermes.")
+    if args == ["default"]:
+        print("default is Hermes's configured model.")
         return 0
-    print("give one model name, e.g. provider/model, or 'default'", file=sys.stderr)
+    print(_NO_SWITCH, file=sys.stderr)
     return REFUSED
 
 

@@ -63,16 +63,18 @@ def test_a_message_is_never_read_as_an_option(hermes, prompt):
     assert prompt not in argv
 
 
-def test_a_chosen_model_is_passed(hermes):
-    hermes("turn", "--session-id", "s", "--model", "openai/gpt-5", "hi")
-    argv = hermes.seen()["argv"]
-    assert argv[argv.index("-m") + 1] == "openai/gpt-5"
+def test_another_model_is_refused_not_passed(hermes):
+    """Hermes freezes a session's options: `-m` on a chat with history exits 2 and
+    the chat gets no answer. Refuse the switch instead of breaking the chat."""
+    check = hermes("check-model", "openai/gpt-5")
+    assert check.returncode == 1 and "cannot switch" in check.stderr
+    turn = hermes("turn", "--session-id", "s", "--model", "openai/gpt-5", "hi")
+    assert turn.returncode == 1 and "cannot switch" in turn.stderr
 
 
 def test_bad_arguments_are_refused(hermes):
     assert hermes("turn", "--session-id", "--yolo", "x").returncode == 1
     assert hermes("turn", "--model", "default", "x").returncode == 1   # no session
-    assert hermes("check-model", "openai/gpt-5").returncode == 0
     assert hermes("check-model", "default").returncode == 0
     assert hermes("check-model", "--yolo").returncode == 1
     assert hermes("check-model", "two words").returncode == 1
@@ -100,6 +102,11 @@ def test_example_gateway_runs_the_adapter(tmp_path):
     spec.validate()
     assert spec.session == "per_chat" and spec.model == "default"
     assert {"check_model", "doctor"} <= set(spec.commands)
+    # Same session variables the Claude and pi gateways set.
+    env = backend["env"]
+    assert env["FLEET_SESSION_HARNESS"] == "hermes"
+    assert env["FLEET_SESSION_KEY"] == "{session_id}"
+    assert env["FLEET_SESSION_REPO"] == env["HERMES_GATEWAY_WORKDIR"]
 
 
 def test_installer_gives_hermes_its_own_named_job(tmp_path):
