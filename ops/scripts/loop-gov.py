@@ -59,7 +59,7 @@ def _server_path() -> Path | None:
     """Find the governance server module. Repo layout first, then deployed."""
     here = Path(__file__).resolve()
     candidates = [
-        here.parent.parent / "mcp-servers" / SERVER_NAME,          # repo
+        here.parents[2] / "mcp-servers" / SERVER_NAME,             # repo (ops/scripts/)
         Path.home() / ".steadfaste-fleet" / "scripts" / SERVER_NAME,  # deployed
         Path.home() / "steadfaste-fleet" / "mcp-servers" / SERVER_NAME,
     ]

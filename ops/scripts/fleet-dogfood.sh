@@ -89,15 +89,8 @@ _TOT0=$SECONDS
 # side-effect), which would make THIS session's own cycle look "leaked"
 # to the doctor (no active lock → FAIL). Record it so the verify step
 # can exempt exactly this task — other leaked cycles still fail.
-DOGFOOD_OWN_TASK=""
-for _lf in "${HOME}/.steadfaste-fleet/state"/.governance-*.json; do
-  [[ -f "$_lf" ]] || continue
-  _task=$(python3 -c "import json;print(json.load(open('$_lf')).get('task_id',''))" 2>/dev/null || echo "")
-  if [[ -n "$_task" ]]; then
-    DOGFOOD_OWN_TASK="$_task"
-    break
-  fi
-done
+# Only the CALLER's own lock: another session's open task is never excused.
+DOGFOOD_OWN_TASK=$(python3 "${REPO}/ops/scripts/reflexion-check.py" --own-task 2>/dev/null || true)
 if [[ -n "$DOGFOOD_OWN_TASK" ]]; then
   echo "  (running under governance task: ${DOGFOOD_OWN_TASK} — its cycle is scored at end_change)"
 fi
