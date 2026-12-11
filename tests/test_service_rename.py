@@ -25,6 +25,8 @@ case "$1" in
     label="$(basename "$3" .plist)"
     [[ " ${STUB_BROKEN:-} " == *" $label "* ]] && { echo "Bootstrap failed" >&2; exit 5; }
     grep -qx "$label" "$S/loaded" || echo "$label" >> "$S/loaded" ;;
+  unload)
+    grep -vx "$(basename "$2" .plist)" "$S/loaded" > "$S/tmp"; mv "$S/tmp" "$S/loaded" ;;
   print-disabled) for d in ${STUB_DISABLED:-}; do echo "  \"$d\" => disabled"; done ;;
 esac
 '''

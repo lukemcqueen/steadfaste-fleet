@@ -233,3 +233,45 @@ def test_a_service_still_on_an_old_name_gets_no_second_job_file(tmp_path, old):
 def test_the_job_file_is_written_when_no_old_name_is_installed(tmp_path):
     proc, dest = _copy_dashboard(tmp_path, None)
     assert dest.read_text() == "new", proc.stdout + proc.stderr
+
+
+HERMES_ERA = "com.hermes.fleet-gateway"
+
+
+def _two_old_copies(tmp_path):
+    host = Host(tmp_path, "launchd")
+    deploy = _deploy(host)
+    _old_job(host, "launchd", running=False)
+    (host.agents / f"{HERMES_ERA}.plist").write_text(f"<string>{HERMES_ERA}</string>\n")
+    host.add("loaded", HERMES_ERA)
+    return host, deploy
+
+
+def test_the_running_copy_decides_when_two_old_jobs_are_installed(tmp_path):
+    host, deploy = _two_old_copies(tmp_path)
+    proc = host.run("fleet_move_services")
+    assert proc.returncode == 0, proc.stderr
+    assert host.get("loaded") == ["com.fleet.gateway-pi"]
+    assert host.files(host.agents) == ["com.fleet.gateway-pi.plist"]
+    _assert_renamed(deploy)
+
+
+def test_an_old_copy_that_will_not_stop_stays_installed_and_is_reported(tmp_path):
+    host, _ = _two_old_copies(tmp_path)
+    host.add("loaded", OLD)
+    proc = host.run("fleet_move_services", STUB_STUCK=HERMES_ERA)
+    assert proc.returncode != 0
+    assert f"{HERMES_ERA} did not stop" in proc.stderr
+    assert (host.agents / f"{HERMES_ERA}.plist").exists()
+
+
+@pytest.mark.parametrize("old", [f"com.fleet.{DOUBLED}update", "com.hermes.fleet-update"])
+def test_uninstalling_the_nightly_update_leaves_no_update_job(tmp_path, old):
+    host = Host(tmp_path, "launchd")
+    (host.agents / f"{old}.plist").write_text(f"<string>{old}</string>\n")
+    host.add("loaded", old)
+    proc = subprocess.run(
+        ["bash", str(REPO / "ops/scripts/install/install-fleet-update-cron.sh"), "--uninstall"],
+        env={**host.env, "FLEET_OS": "macos"}, capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    assert host.files(host.agents) == [] and host.get("loaded") == []
