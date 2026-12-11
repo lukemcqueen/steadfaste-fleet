@@ -61,16 +61,30 @@ implementation per `agent-interop.md` rule 1:
   skill_manage email→block, deny-list identifier on home path→block,
   brain write with public surname→pass. All asserted, output above.
 
-## Deliberately-malformed input still fails CLOSED
+## Malformed input and contract failure FAIL CLOSED
 
 `pii_violation` is a pure predicate: on malformed input it returns an empty
-list (no violation), and the enforcer's gate treats a contract load failure
-(`_load_contract()` returning None) as *cannot check* — logged, gate stays
-off, never a traceback. The fail-closed direction for cannot-verify is the
-pre-existing hook design (a missing contract does not crash a write; the
-write is refused by the lock gate as before). The operator remedy for a
-broken contract is named in `_load_contract`'s log: check the deployed
-`ops/services/fleet-governance/write_class.py` loads.
+list (no violation). The enforcer gate is the fail-closed layer: when the
+contract **cannot load** or its predicate **raises**, the gate now BLOCKS the
+write with a message naming the operator remedy (`fleet-update.sh` or fix the
+deployed contract copy) instead of silently passing — proven by
+`test_missing_contract_blocks_the_write_fail_closed` and
+`test_raising_contract_blocks_the_write_fail_closed` in
+`tests/test_enforcer_pii_gate.py`. This restores the fail-closed property the
+inline gate had by construction (no load-failure mode existed), which the
+initial delegation had regressed to fail-open (finding ADV-15615-1).
+
+## Deny-list parity with the pre-hoist enforcer (ADV-15615-2)
+
+The digest set is a byte-identical HOIST, not a new addition:
+`test_pii_digest_set_matches_the_pre_hoist_enforcer` extracts the digest
+strings from the base enforcer (`7cdb7108:plugins/governance-enforcer/__init__.py`)
+and asserts they equal the contract's set. The WAN-address digest and its
+comment pre-exist at the base (lines 2378/2383 of that blob) and were moved
+verbatim; the low-entropy-hash design is pre-existing
+(`docs/design/pii-denylist-digests.md`), unchanged by this range. The
+unsalted-hash exposure concern is noted as a Known limit, not a regression of
+this hoist.
 
 ## Bounds
 
