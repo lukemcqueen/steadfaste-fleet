@@ -30,6 +30,7 @@ from .config import (
   CURL,
   AGENT_ROLE,
 )
+from .gateway_integrations import PREFIX as GATEWAY_PREFIX, repair_and_restart
 from .helpers import run, run_bg
 
 
@@ -56,6 +57,17 @@ def apply_fixes(res):
   fixed = 0
   failed = 0
   fix_map = {c["name"]: c["status"] for c in res.checks}
+
+  # Fix: gateway configs behind the current contract (never starts a stopped bot)
+  if any(k.startswith(GATEWAY_PREFIX) and v != "PASS" for k, v in fix_map.items()):
+    print(" → Repairing gateway configs...")
+    ok, messages = repair_and_restart(FLEET_DEPLOY_HOME)
+    for line in messages:
+      print(f"   {line}")
+    if ok:
+      fixed += 1
+    else:
+      failed += 1
 
   # Fix: missing crons → install-crons.sh (+ dream installer if layer installed)
   if any("Crons missing" in k for k in fix_map):

@@ -3,7 +3,13 @@
 
     python3 config_repair.py [--deploy DIR] [--check | --dry-run]
 
-Today's one repair: a `kind: command` backend whose adapter has a self-check
+Two repairs. (1) A pi backend still on the shipped legacy command (the bare pi
+binary) moves to `pi_control.py turn`, which is what shows progress. Only that
+exact shape is upgraded: any extra argument, other session/model flags or output
+mode means an operator chose it, and it is left alone. The old binary is kept as
+env.PI_BIN and the previous file as <name>.before-repair.
+
+(2) A `kind: command` backend whose adapter has a self-check
 (pi_control.py / claude_control.py `doctor`) but whose config predates it gets
 `commands.doctor`. install-gateway-agent.sh --check runs that doctor to catch a
 broken CLI before a bot is (re)loaded; a config without one is only warned
@@ -18,13 +24,15 @@ alone and reported: nothing is invented.
 Contract:
   * Configs are ~/.steadfaste-fleet/gateway.yaml and gateway-*.yaml (JSON
     content, despite the name). *.example.yaml files are never touched.
-  * Only missing keys are added; nothing existing is changed or reordered.
+  * Only missing keys are added, except the legacy pi command in (1); nothing an
+    operator customised is changed or reordered.
   * Writes are atomic (temp file in the same directory + os.replace) and keep
     the file's mode. Concurrency: if the file changed between our read and our
     write (an operator editing it at the same time), the write is skipped and
     reported rather than overwriting their edit; the next run retries.
   * A config that is not readable JSON is reported and left as it is.
-  * The running gateway needs no restart: only the installer reads `doctor`.
+  * The daemon reads its config at startup: after (1) a running gateway must be
+    restarted (fleet-update and `fleet-doctor --fix` do that). (2) needs none.
 Exit codes: 0 = nothing to do or repaired; 1 = --check found configs needing a
 repair, or a config could not be read/written.
 Stdlib only: fleet-update runs it with whatever python3 the host has.
@@ -71,6 +79,41 @@ def doctor_for(backend: dict) -> dict | None:
         return None
     return {"argv": [str(compact[0]), script, "doctor"],
             "timeout_s": DOCTOR_TIMEOUT_S, "description": desc}
+
+
+def turn_upgrade(backend: dict) -> dict | None:
+    """Keys to set on a legacy pi backend, or None when it is not exactly legacy."""
+    command = backend.get("command")
+    if not (backend.get("kind") == "command" and backend.get("name") == "pi"
+            and isinstance(command, list) and len(command) == 1
+            and os.path.basename(str(command[0])) == "pi"):
+        return None
+    if (backend.get("session_args") not in (None, ["--session-id", "{session_id}"])
+            or backend.get("model_args") not in (None, [], ["--model", "{model}"])
+            or backend.get("output") not in (None, "raw")):
+        return None
+    compact = ((backend.get("commands") or {}).get("compact") or {}).get("argv") or []
+    if len(compact) < 2 or os.path.basename(str(compact[1])) != "pi_control.py":
+        return None
+    script = Path(str(compact[1]))
+    try:                       # never point at an adapter that has no `turn` yet
+        if "def cmd_turn" not in script.read_text(encoding="utf-8"):
+            return None
+    except OSError:
+        return None
+    new = {"command": [str(compact[0]), str(script), "turn"],
+           "stream": True, "stream_stderr": True}
+    if os.path.isabs(str(command[0])) and "PI_BIN" not in (backend.get("env") or {}):
+        new["env"] = {**(backend.get("env") or {}), "PI_BIN": str(command[0])}
+    return new
+
+
+def pending(cfg: dict) -> list[str]:
+    """What a repair run would change, for the doctor."""
+    out = [f"{n}: commands.doctor missing" for n, _ in plan(cfg)[0]]
+    out += [f"{b.get('name')}: legacy command, no progress messages"
+            for b in cfg.get("backends") or [] if isinstance(b, dict) and turn_upgrade(b)]
+    return out
 
 
 def plan(cfg: dict) -> tuple[list[tuple[str, dict]], list[str]]:
@@ -132,20 +175,33 @@ def run(deploy: Path, mode: str, out=sys.stdout) -> int:
             rc = 1
             continue
         repairs, unknown = plan(cfg)
+        upgrades = [(b, new) for b in cfg.get("backends") or []
+                    if isinstance(b, dict) and (new := turn_upgrade(b))]
         for name in unknown:
             print(f"⚠ {path.name}: backend {name!r} has no commands.doctor and no "
                   f"known adapter to derive one from — add it by hand", file=out)
-        if not repairs:
+        if not repairs and not upgrades:
             continue
-        names = ", ".join(n for n, _ in repairs)
+        what = "; ".join(pending(cfg))
         if mode == "check":
-            print(f"✗ {path.name}: commands.doctor missing for {names}", file=out)
+            print(f"✗ {path.name}: {what}", file=out)
             rc = 1
             continue
         if mode == "dry-run":
-            print(f"would add commands.doctor to {path.name} ({names})", file=out)
+            print(f"would repair {path.name} ({what})", file=out)
             continue
         apply(cfg, repairs)
+        for backend, new in upgrades:
+            backend.update(new)
+        if upgrades:
+            backup = path.with_name(path.name + ".before-repair")
+            try:
+                backup.write_bytes(original)
+                backup.chmod(path.stat().st_mode & 0o7777)
+            except OSError as e:
+                print(f"✗ {path.name}: could not back it up ({e}) — left as it is", file=out)
+                rc = 1
+                continue
         try:
             ok = write_if_unchanged(path, original, cfg)
         except OSError as e:
@@ -153,7 +209,7 @@ def run(deploy: Path, mode: str, out=sys.stdout) -> int:
             rc = 1
             continue
         if ok:
-            print(f"✓ {path.name}: added commands.doctor ({names})", file=out)
+            print(f"✓ {path.name}: repaired ({what})", file=out)
         else:
             print(f"⚠ {path.name}: changed while repairing — skipped, "
                   f"the next update retries", file=out)
