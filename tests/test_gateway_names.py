@@ -201,3 +201,35 @@ def test_every_example_config_is_named_for_its_agent(name):
     """A copy of an example must pass the installer, which requires the namespace."""
     agent = name[len("gateway-"):].split(".")[0].split("-")[0]
     assert json.loads((REPO / "ops/scripts" / name).read_text())["state_namespace"] == agent
+
+
+def _copy_dashboard(tmp_path, installed):
+    """Run fleet-update.sh's own copy_file for the dashboard LaunchAgent."""
+    src = (REPO / "ops/scripts/fleet-update.sh").read_text()
+    funcs = "".join(src[src.index(f"{n}() {{"):src.index("\n}\n", src.index(f"{n}() {{")) + 3]
+                    for n in ("_fleet_label", "copy_file"))
+    agents = tmp_path / "Library" / "LaunchAgents"
+    agents.mkdir(parents=True)
+    if installed:
+        (agents / f"{installed}.plist").write_text("old")
+    new = tmp_path / "new.plist"
+    new.write_text("new")
+    dest = agents / "com.fleet.dashboard.plist"
+    script = ('warn() { echo "$*"; }; info() { :; }; DRY_RUN=false\n'
+              f'REPO_DIR="{tmp_path}"; STATE_DIR="{tmp_path}/state"\n' + funcs +
+              f'copy_file "{new}" "{dest}"\n')
+    proc = subprocess.run(["bash", "-c", script], env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"},
+                          capture_output=True, text=True, timeout=30)
+    return proc, dest
+
+
+@pytest.mark.parametrize("old", [f"com.fleet.{DOUBLED}dashboard", "com.hermes.fleet-dashboard",
+                                 "com.hermes.dashboard"])
+def test_a_service_still_on_an_old_name_gets_no_second_job_file(tmp_path, old):
+    proc, dest = _copy_dashboard(tmp_path, old)
+    assert not dest.exists() and "not written" in proc.stdout, proc.stdout + proc.stderr
+
+
+def test_the_job_file_is_written_when_no_old_name_is_installed(tmp_path):
+    proc, dest = _copy_dashboard(tmp_path, None)
+    assert dest.read_text() == "new", proc.stdout + proc.stderr
