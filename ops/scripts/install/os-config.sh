@@ -107,7 +107,7 @@ ensure_agent_identity() {
 # into the repo's git config so commits carry the agent's identity.
 # Both fail closed when AGENT_NAME is unset (never emit "unknown-agent").
 git_author_name()  { [[ -n "${AGENT_NAME:-}" && "$AGENT_NAME" != "unknown" ]] || { echo "❌ AGENT_NAME not provisioned" >&2; return 1; }; echo "${AGENT_NAME}-agent"; }
-git_author_email() { [[ -n "${AGENT_NAME:-}" && "$AGENT_NAME" != "unknown" ]] || { echo "❌ AGENT_NAME not provisioned" >&2; return 1; }; echo "${AGENT_NAME}@hermes.local"; }
+git_author_email() { [[ -n "${AGENT_NAME:-}" && "$AGENT_NAME" != "unknown" ]] || { echo "❌ AGENT_NAME not provisioned" >&2; return 1; }; echo "${AGENT_NAME}@fleet.local"; }
 
 # ── Package Manager ─────────────────────────────────────────
 if [[ "$FLEET_OS" == "macos" ]]; then

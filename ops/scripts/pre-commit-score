@@ -518,7 +518,7 @@ if _commit_author_refused "$(_commit_scope_chain)" "$_AUTHOR_NAME" "$AGENT_NAME"
   echo ""
   echo "❌  An agent is committing as '${_AUTHOR_NAME}', not as this host's agent."
   echo "    Commit with the agent identity (leaves the repo's git config alone):"
-  echo "    git -c user.name='${AGENT_NAME}-agent' -c user.email='${AGENT_NAME}@hermes.local' commit -m '<msg>' -- <paths>"
+  echo "    git -c user.name='${AGENT_NAME}-agent' -c user.email='${AGENT_NAME}@fleet.local' commit -m '<msg>' -- <paths>"
   echo ""
   exit 1
 fi
@@ -588,9 +588,11 @@ mkdir -p "$LOGDIR"
 touch "$SENTINEL"
 
 # ── Enforcer plugin presence check (C5) ─────────────────────
-# If the governance enforcer plugin is not installed, block commit.
+# On a host that runs Hermes, block the commit if its governance enforcer
+# plugin is not installed. A host without Hermes has no plugin to require.
 ENFORCER_PLUGIN="${HOME}/.hermes/plugins/governance-enforcer/__init__.py"
-if [[ ! -f "$ENFORCER_PLUGIN" ]]; then
+if [[ ( -f "${HOME}/.hermes/config.yaml" || -d "${HOME}/.hermes/hermes-agent" ) \
+      && ! -f "$ENFORCER_PLUGIN" ]]; then
   echo ""
   echo "❌  Governance enforcer plugin not found at:"
   echo "    ${ENFORCER_PLUGIN}"

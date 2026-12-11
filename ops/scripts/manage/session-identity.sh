@@ -45,7 +45,7 @@ _email_domain() {
     dom="${email##*@}"
     [[ -n "$dom" && "$dom" != "$email" ]] && { printf '%s' "$dom"; return; }
   fi
-  printf 'hermes.local'
+  printf 'fleet.local'
 }
 
 _validate_tag() {

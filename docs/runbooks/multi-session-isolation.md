@@ -59,7 +59,7 @@ never inherited) and sets a session-scoped identity.
 ### Identity rules
 
 - The git identity becomes `<agent>-<tag>` / `<agent>+<tag>@<domain>`
-  (e.g. `esther-agent+2`, `esther+2@hermes.local`). A plain `2`, `3` is fine.
+  (e.g. `esther-agent+2`, `esther+2@fleet.local`). A plain `2`, `3` is fine.
 - **`AGENT_NAME` is never session-appended.** It is the bus/routing identity
   (it decides the `inbox_<agent>` queue and the on-bus name). Appending a session
   tag to it would break routing. `session-identity.sh` asserts it is unchanged

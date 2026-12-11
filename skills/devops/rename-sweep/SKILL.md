@@ -401,8 +401,8 @@ treat that as part of the deliverable, not a follow-up.
   ALSO refuses outright when a peer/reconciler left an uncommitted churn file in the tree — `git stash
   push -- <that one file>`, rebase, `git stash pop`, and never commit the peer's capture yourself.
 - **Attribute a shared-repo commit to a sibling only after verifying the identity — git author is
-  metadata, the agent registry is the identity.** An author `<name>@hermes.local` marks a fleet Hermes
-  agent, but "sibling peer" specifically means a registered host; before telling the user "sibling X
+  metadata, the agent registry is the identity.** An author `<name>@fleet.local` (older commits:
+  `<name>@hermes.local`) marks a fleet agent, but "sibling peer" specifically means a registered host; before telling the user "sibling X
   did Y", confirm X is in the operative agent registry (`ops/install/deploy/agent-registry*.json` —
   role + hostname + platform) and that the author matches that agent. Two DIFFERENT siblings can land
   topically-adjacent commits on the same shared config (one depins a reviewer in docs, another

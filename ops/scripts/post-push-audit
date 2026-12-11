@@ -43,6 +43,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
   while IFS= read -r p_commit; do
     if grep -qF "$p_commit" "$NO_VERIFY_LOG" 2>/dev/null; then
       BYPASS_FOUND=1
+      BYPASS_COMMIT="$p_commit"
       COMMIT_MSG=$(git log -1 --format="%s" "$p_commit" 2>/dev/null || echo "unknown")
       echo "⚠️  POST-PUSH: Commit ${p_commit::10} bypassed governance (--no-verify)"
       echo "    Message: ${COMMIT_MSG}"
@@ -58,26 +59,30 @@ if [[ "$BYPASS_FOUND" -eq 1 ]]; then
   touch "$BYPASS_MARKER"
 
   # ── Telegram notification ─────────────────────────────
-  # No PII in repo — reads from ~/.hermes/.env
-  HERMES_ENV="${HOME}/.hermes/.env"
-  if [[ -f "$HERMES_ENV" ]]; then
-    set -o allexport
-    source "$HERMES_ENV"
-    set +o allexport
-    if [[ -n "$TELEGRAM_BOT_TOKEN" && -n "$TELEGRAM_HOME_CHANNEL" ]]; then
-      HOSTNAME=$(hostname -s 2>/dev/null || echo "unknown")
-      MSG="⚠️ Governance bypass on ${HOSTNAME}
-Commit ${p_commit::10} pushed with --no-verify
+  # No PII in repo — the two keys come from the fleet env file; the Hermes one is
+  # still read for one release. Only these keys are read, the file is not sourced.
+  TELEGRAM_BOT_TOKEN=""
+  TELEGRAM_HOME_CHANNEL=""
+  for env_file in "${HOME}/.hermes/.env" "${HOME}/.steadfaste-fleet/.env"; do
+    [[ -f "$env_file" ]] || continue
+    for key in TELEGRAM_BOT_TOKEN TELEGRAM_HOME_CHANNEL; do
+      value=$(sed -n "s/^${key}=//p" "$env_file" | tail -1 | tr -d "\"'\r")
+      [[ -n "$value" ]] && printf -v "$key" '%s' "$value"
+    done
+  done
+  if [[ -n "$TELEGRAM_BOT_TOKEN" && -n "$TELEGRAM_HOME_CHANNEL" ]]; then
+    HOSTNAME=$(hostname -s 2>/dev/null || echo "unknown")
+    MSG="⚠️ Governance bypass on ${HOSTNAME}
+Commit ${BYPASS_COMMIT::10} pushed with --no-verify
 Message: ${COMMIT_MSG}
 Agent: $(whoami 2>/dev/null || echo unknown)
 Action: doctor now FAILs until re-pushed through pre-commit hook"
-      curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
-        -d "chat_id=${TELEGRAM_HOME_CHANNEL}" \
-        -d "text=${MSG}" \
-        -d "parse_mode=HTML" \
-        -o /dev/null -w "\n📨 Telegram notify: HTTP %{http_code}\n" 2>/dev/null || true
-      unset TELEGRAM_BOT_TOKEN TELEGRAM_HOME_CHANNEL TELEGRAM_ALLOWED_USERS
-    fi
+    curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+      -d "chat_id=${TELEGRAM_HOME_CHANNEL}" \
+      -d "text=${MSG}" \
+      -d "parse_mode=HTML" \
+      -o /dev/null -w "\n📨 Telegram notify: HTTP %{http_code}\n" 2>/dev/null || true
+    unset TELEGRAM_BOT_TOKEN TELEGRAM_HOME_CHANNEL
   fi
 fi
 

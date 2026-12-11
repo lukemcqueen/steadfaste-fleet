@@ -96,7 +96,7 @@ Pattern:
    reads agent.env; orch hosts derive AGENT_NAME from hostname and write it;
    non-orch hosts must provision it once.
 3. fleet-update.sh sets `git config user.name "AGENT_NAME-agent"` /
-   `user.email "AGENT_NAME@hermes.local"` — commits now carry the agent.
+   `user.email "AGENT_NAME@fleet.local"` — commits now carry the agent.
 4. pre-commit hook verifies agent.env exists (fails closed with setup
    instructions) and AGENT_NAME matches hostname on orch hosts.
 
@@ -234,4 +234,4 @@ root-owned, and be <60s old. `--orchestrator` stays account-bound
 - [ ] grep for residual `IS_ORCHESTRATOR` / `AGENT_TYPE` orch grants in sibling files
 - [ ] Deployed copies carry the new check (not just repo source)
 - [ ] Pre-commit self-test passes on the deployed hook
-- [ ] Agent commits show `AGENT_NAME-agent <AGENT_NAME@hermes.local>`, not the human
+- [ ] Agent commits show `AGENT_NAME-agent <AGENT_NAME@fleet.local>`, not the human
