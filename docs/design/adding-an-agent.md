@@ -114,6 +114,12 @@ daemon serves one bot (`bots[0]`), so you never route two agents through one bot
    - a sibling config it cannot read.
 4. `fleet-update.sh` restarts every LOADED per-agent job with the primary gateway.
    A job you unloaded stays unloaded.
+5. `fleet-doctor.py` reports one line per gateway config: whether the daemon accepts it,
+   the token and CLI checks above, leftover `<placeholders>`, missing files or env names,
+   and whether the job is running. `--fix` and `fleet-update.sh` apply the safe repairs
+   (`config_repair.py`: a missing `commands.doctor`; a pi config still on the shipped bare
+   `pi` command, kept as `<name>.before-repair`). Neither ever starts a stopped bot or
+   rewrites a command you customised.
 
 **Hermes.** Hermes has a gateway of its own, which keeps serving Hermes. A Telegram bot
 moves to the fleet by being listed in exactly one place: put its token in the fleet env

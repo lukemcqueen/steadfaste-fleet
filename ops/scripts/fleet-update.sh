@@ -614,6 +614,7 @@ register "ops/scripts/manage/fleet_doctor/immutability.py" "${FLEET_DEPLOY_HOME}
 register "ops/scripts/manage/fleet_doctor/mcp_names.py"     "${FLEET_DEPLOY_HOME}/scripts/fleet_doctor/mcp_names.py"
 register "ops/scripts/manage/fleet_doctor/router_layer.py"   "${FLEET_DEPLOY_HOME}/scripts/fleet_doctor/router_layer.py"
 register "ops/scripts/manage/fleet_doctor/stale_premigration_home.py" "${FLEET_DEPLOY_HOME}/scripts/fleet_doctor/stale_premigration_home.py"
+register "ops/scripts/manage/fleet_doctor/gateway_integrations.py" "${FLEET_DEPLOY_HOME}/scripts/fleet_doctor/gateway_integrations.py"
 register "ops/scripts/manage/fleet_doctor/helpers.py" "${FLEET_DEPLOY_HOME}/scripts/fleet_doctor/helpers.py"
 register "ops/scripts/manage/fleet_doctor/results.py" "${FLEET_DEPLOY_HOME}/scripts/fleet_doctor/results.py"
 # Task-model integrity: migrations must actually deploy, and no slice may be
@@ -976,6 +977,7 @@ register "ops/scripts/fleet_gateway/config_repair.py" "${FLEET_DEPLOY_HOME}/scri
 # One more coding agent on its own Telegram bot = a config + this installer
 # (renders com.fleet.fleet-gateway-<agent> from the gateway plist template).
 register "ops/scripts/install/install-gateway-agent.sh" "${FLEET_DEPLOY_HOME}/scripts/install-gateway-agent.sh"
+register "ops/scripts/gateway-pi.example.yaml" "${FLEET_DEPLOY_HOME}/gateway-pi.example.yaml"
 register "ops/scripts/gateway-claude.example.yaml" "${FLEET_DEPLOY_HOME}/gateway-claude.example.yaml"
 register "ops/scripts/gateway-hermes.example.yaml" "${FLEET_DEPLOY_HOME}/gateway-hermes.example.yaml"
 # Re-runnable acceptance check for /new, deployed so it can be re-run ON the host:
@@ -1290,9 +1292,16 @@ repair_gateway_configs() {
   [[ -n "$py" ]] || { warn "  no python3 — gateway config repair skipped"; return 0; }
   local mode=""
   if $DRY_RUN; then mode="--dry-run"; fi
+  local before after
+  before="$({ cat "${FLEET_DEPLOY_HOME}"/gateway.yaml "${FLEET_DEPLOY_HOME}"/gateway-*.yaml 2>/dev/null || true; } | cksum)"
   # shellcheck disable=SC2086  # $mode is empty or one flag
   if ! "$py" "$tool" --deploy "${FLEET_DEPLOY_HOME}" $mode 2>&1 | sed 's/^/  /'; then
     warn "  gateway config repair reported a problem (see above)"
+  fi
+  # A repaired config is read at startup only; this restarts loaded jobs and no others.
+  after="$({ cat "${FLEET_DEPLOY_HOME}"/gateway.yaml "${FLEET_DEPLOY_HOME}"/gateway-*.yaml 2>/dev/null || true; } | cksum)"
+  if [[ "$before" != "$after" ]]; then
+    restart_running_fleet_gateways
   fi
 }
 

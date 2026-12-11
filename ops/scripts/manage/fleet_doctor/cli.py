@@ -75,6 +75,7 @@ from .checks import (
     check_harness_doc_conflicts,
 )
 from .fix import apply_fixes
+from .gateway_integrations import check_gateway_integrations
 from .bus_alert import dispatch_bus_alerts
 from .task_integrity import check_task_model_integrity, check_task_query_scoping
 from . import dispositions
@@ -173,6 +174,7 @@ def main():
         check_restraint_registry,
         check_bus_grant_expiry,
         check_fleet_gateway,
+        check_gateway_integrations,
         check_fleet_env,
         check_cron_bridge_migration,
         check_cron_bridge_ownership,
