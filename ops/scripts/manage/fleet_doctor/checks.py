@@ -7470,6 +7470,25 @@ def _notepad_paused_reasons(job_ids: set[str]) -> set[str] | None:
   return out
 
 
+def _reopened_after_reap(cycle_ts, reason, lock_started) -> bool:
+  """True when the lock began after the reap, so the old close stays true.
+
+  The reap moment is the cycle's timestamp plus the age the reaper recorded.
+  Anything unreadable answers False, which keeps the contradiction reported.
+  """
+  age = re.search(r"cycle age (\d+)s", str(reason or ""))
+  if not age:
+    return False
+  try:
+    created, started = (
+        datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+        for v in (cycle_ts, lock_started))
+  except ValueError:
+    return False
+  utc = lambda d: d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+  return utc(started) > utc(created) + timedelta(seconds=int(age.group(1)))
+
+
 def check_orphan_cycle_resolution(res) -> None:
   """Orphan-cycle resolution (2026-10-02, Luke): "there should be no open cycles
   ... i want honesty and doing things the right way".
@@ -7488,7 +7507,9 @@ def check_orphan_cycle_resolution(res) -> None:
      that combination is a false abandonment claim. Deliberately NOT checking
      merely "the task holds no lock now" — a task resumed after abandonment
      legitimately holds a new lock and the old close stays true; session identity
-     is what makes the test decisive rather than noisy.
+     is what makes the test decisive rather than noisy. The same session may
+     also reopen a task whose lock had lapsed: a lock started after the reap is
+     not a contradiction.
   """
   db = FLEET_DEPLOY_HOME / "data" / "loop-governance.db"
   if not db.exists():
@@ -7500,7 +7521,8 @@ def check_orphan_cycle_resolution(res) -> None:
     con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
     try:
       reaped = con.execute(
-          "SELECT id, task_id, session_id FROM loop_cycles WHERE unscored_reason LIKE ?",
+          "SELECT id, task_id, session_id, timestamp, unscored_reason "
+          "FROM loop_cycles WHERE unscored_reason LIKE ?",
           (ORPHAN_REAPER_TAG + "%",),
       ).fetchall()
       legacy = con.execute(
@@ -7522,18 +7544,19 @@ def check_orphan_cycle_resolution(res) -> None:
   # Live locks, mirroring the gate's semantics: an unparseable lock file is
   # possibly mid-write → skip it, never guess at its contents.
   _terminal = {"completed", "cancelled"}
-  live: dict[str, set[str]] = {}
+  live: dict[tuple[str, str], str] = {}  # (session, task) -> lock started_at
   for lf in sorted((FLEET_DEPLOY_HOME / "state").glob(".governance-*.json")):
     try:
       d = json.loads(lf.read_text())
     except (OSError, ValueError):
       continue
     if d.get("task_id") and d.get("status") not in _terminal:
-      live.setdefault(str(d.get("session_id") or ""), set()).add(str(d["task_id"]))
+      live[(str(d.get("session_id") or ""), str(d["task_id"]))] = str(d.get("started_at") or "")
 
   contradictions = [
-      (cid, task, sess) for cid, task, sess in reaped
-      if str(task) in live.get(str(sess or ""), set())
+      (cid, task, sess) for cid, task, sess, ts, reason in reaped
+      if (str(sess or ""), str(task)) in live
+      and not _reopened_after_reap(ts, reason, live[(str(sess or ""), str(task))])
   ]
   if contradictions:
     shown = ", ".join(f"#{c}({t})" for c, t, _ in contradictions[:5])

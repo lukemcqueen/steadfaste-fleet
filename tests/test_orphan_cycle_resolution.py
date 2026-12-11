@@ -110,7 +110,8 @@ def _status(res: Results, name: str) -> str:
     return "<absent>"
 
 
-def _doctor_case(tmp: Path, cycle_task: str, cycle_session: str, hold_lock: bool) -> str:
+def _doctor_case(tmp: Path, cycle_task: str, cycle_session: str, hold_lock: bool,
+                 reason_tail: str = "") -> str:
     """Build a temp FLEET_DEPLOY_HOME holding one reaper-tagged close; return the check's status.
 
     Restores `doc.FLEET_DEPLOY_HOME` on the way out (success AND failure): it is
@@ -132,7 +133,7 @@ def _doctor_case(tmp: Path, cycle_task: str, cycle_session: str, hold_lock: bool
             "INSERT INTO loop_cycles (id, timestamp, task_id, session_id, decision, composite, "
             "unscored_reason, outcome_note) VALUES (?,?,?,?,'MOVE_ON',0,?,'')",
             (9001 if hold_lock else 9002, _iso(7200), cycle_task, cycle_session,
-             mcp.ORPHAN_REAPER_TAG + " abandoned: no live lock"),
+             mcp.ORPHAN_REAPER_TAG + " abandoned: no live lock" + reason_tail),
         )
         con.commit()
         con.close()
@@ -198,6 +199,19 @@ def test_orphan_cycle_resolution() -> None:
         st = _doctor_case(Path(td), "gone-task", "dead-session", hold_lock=False)
         check("truthful claim does not FAIL", st != "FAIL", f"status={st}")
         check("reaper-closed count is surfaced", st in ("PASS", "INFO"), f"status={st}")
+
+    # The row is 7200s old and the lock starts now.
+    print("B3. a task reopened AFTER the reap is not a false claim")
+    with tempfile.TemporaryDirectory() as td:
+        st = _doctor_case(Path(td), "reopened-task", "same-session", hold_lock=True,
+                          reason_tail=" and cycle age 3700s > TTL 3600s")
+        check("reopened task does not FAIL", st != "FAIL", f"status={st}")
+
+    print("B4. a lock already held at reap time still FAILS")
+    with tempfile.TemporaryDirectory() as td:
+        st = _doctor_case(Path(td), "held-task", "same-session", hold_lock=True,
+                          reason_tail=" and cycle age 7300s > TTL 3600s")
+        check("lock held at reap time FAILS", st == "FAIL", f"status={st}")
 
     print("C. no drift — writer tag == checker tag")
     check("tags agree", mcp.ORPHAN_REAPER_TAG == doc.ORPHAN_REAPER_TAG,
