@@ -59,10 +59,21 @@ need_runner() {
 # Bootstrap a job and PROVE it is loaded: `launchctl` can exit 0 while printing an
 # error, and a bootstrap issued right after a bootout can race the teardown — so the
 # result is read back with `launchctl list`, retrying a few times before failing.
+# bootout returns while a slow job (a gateway with a turn in progress) is still
+# exiting and still listed, so wait until it is gone first: otherwise the old job
+# passes for the new one and then disappears. The wait outlasts launchd's 20s
+# exit timeout.
 # Prints the last launchctl output on failure. Usage: load_verified <label> <plist>
 load_verified() {
-  local label="$1" plist="$2" out=""
+  local label="$1" plist="$2" out="" waited=0
   launchctl bootout "gui/$(id -u)/$label" >/dev/null 2>&1 || true
+  while launchctl list "$label" >/dev/null 2>&1; do
+    if (( ++waited > ${GATEWAY_STOP_WAIT_TRIES:-60} )); then
+      echo "$label did not stop — once it has: launchctl bootstrap gui/$(id -u) $plist" >&2
+      return 1
+    fi
+    sleep "${GATEWAY_STOP_POLL_S:-0.5}"
+  done
   for _ in 1 2 3 4 5; do
     out="$(launchctl bootstrap "gui/$(id -u)" "$plist" 2>&1)" || true
     if launchctl list "$label" >/dev/null 2>&1; then

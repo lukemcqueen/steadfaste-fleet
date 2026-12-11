@@ -565,7 +565,9 @@ def test_installer_check_warns_but_passes_when_a_backend_has_no_doctor(tmp_path)
 def stub_launchctl(tmp_path):
     """A launchctl that keeps 'loaded' state as files and logs every call.
     STUB_BOOTSTRAP_FAILS=<label> makes that label's bootstrap print an error and
-    exit 0 without loading — the silent failure the restart must catch."""
+    exit 0 without loading — the silent failure the restart must catch.
+    stops_after=<n>: as with a real slow job, bootout returns at once, the job
+    stays listed for n more `list` calls, and bootstrap is refused meanwhile."""
     home = tmp_path / "home"
     agents = home / "Library" / "LaunchAgents"
     agents.mkdir(parents=True)
@@ -577,22 +579,32 @@ def stub_launchctl(tmp_path):
     (bindir / "launchctl").write_text(f"""#!/bin/bash
 echo "$*" >> {log}
 case "$1" in
-  list)      [[ -f {state}/"$2" ]] ;;
-  bootout)   rm -f {state}/"${{2##*/}}" ;;
+  list)      if [[ -f {state}/"$2".stopping ]]; then
+               n=$(cat {state}/"$2".stopping)
+               if (( n <= 0 )); then rm -f {state}/"$2" {state}/"$2".stopping; exit 1; fi
+               echo $((n - 1)) > {state}/"$2".stopping; exit 0
+             fi
+             [[ -f {state}/"$2" ]] ;;
+  bootout)   label="${{2##*/}}"
+             if [[ -n "${{STUB_STOPS_AFTER:-}}" && -f {state}/"$label" ]]; then
+               echo "$STUB_STOPS_AFTER" > {state}/"$label".stopping
+             else rm -f {state}/"$label"; fi ;;
   bootstrap) label="$(basename "$3" .plist)"
+             if [[ -f {state}/"$label".stopping ]]; then echo "Bootstrap failed: 37: Operation already in progress"; exit 0; fi
              if [[ "${{STUB_BOOTSTRAP_FAILS:-}}" == "$label" ]]; then echo "Bootstrap failed: 5: Input/output error"; exit 0; fi
              touch {state}/"$label" ;;
 esac
 """)
     (bindir / "launchctl").chmod(0o755)
 
-    def run(*loaded, plists=("claude", "codex"), fails=""):
+    def run(*loaded, plists=("claude", "codex"), fails="", stops_after=""):
         for a in plists:
             (agents / f"com.fleet.gateway-{a}.plist").write_text("<plist/>")
         for a in loaded:
             (state / f"com.fleet.gateway-{a}").touch()
         env = dict(os.environ, HOME=str(home), PATH=f"{bindir}:{os.environ['PATH']}",
-                   GATEWAY_LOAD_RETRY_S="0",
+                   GATEWAY_LOAD_RETRY_S="0", GATEWAY_STOP_POLL_S="0",
+                   STUB_STOPS_AFTER=str(stops_after),
                    STUB_BOOTSTRAP_FAILS=f"com.fleet.gateway-{fails}" if fails else "")
         r = subprocess.run(["bash", str(INSTALLER), "--restart-loaded"],
                            capture_output=True, text=True, env=env)
@@ -615,6 +627,21 @@ def test_restart_loaded_reports_a_job_that_did_not_come_back(stub_launchctl):
     r, _calls, _state = stub_launchctl("claude", fails="claude")
     assert r.returncode == 1
     assert "did not come back" in r.stderr and "Input/output error" in r.stderr
+
+
+def test_restart_loaded_waits_for_a_slow_job_to_stop(stub_launchctl):
+    """2026-12-11: a deploy printed 'restarted' and the claude bot was left unloaded."""
+    r, _calls, state = stub_launchctl("claude", plists=("claude",), stops_after=8)
+    assert r.returncode == 0, r.stderr
+    assert (state / "com.fleet.gateway-claude").exists()
+    assert not (state / "com.fleet.gateway-claude.stopping").exists()
+
+
+def test_restart_loaded_does_not_claim_a_job_that_never_stops(stub_launchctl):
+    r, calls, _state = stub_launchctl("claude", plists=("claude",), stops_after=1000)
+    assert r.returncode == 1
+    assert "did not stop" in r.stderr and "✓ restarted" not in r.stdout
+    assert "bootstrap" not in calls
 
 
 def test_restart_loaded_with_no_agent_jobs_is_a_no_op(stub_launchctl):
