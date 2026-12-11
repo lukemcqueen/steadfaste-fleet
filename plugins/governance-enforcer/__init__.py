@@ -1590,9 +1590,13 @@ def _load_contract():
     if _CONTRACT_MOD is not None:
         return _CONTRACT_MOD
     import importlib.util
-    here = Path(__file__).resolve().parent.parent
+    # The enforcer lives at <repo>/plugins/governance-enforcer/__init__.py, so
+    # THREE parents up is the repo root (plugins/ is only two). In the deployed
+    # layout (~/.hermes/plugins/...) the repo-relative candidate does not exist
+    # and the home fallbacks below cover it.
+    here = Path(__file__).resolve()
     candidates = [
-        here / "ops" / "services" / "fleet-governance" / "write_class.py",
+        here.parent.parent.parent / "ops" / "services" / "fleet-governance" / "write_class.py",
         Path.home() / "steadfaste-fleet" / "ops" / "services" / "fleet-governance" / "write_class.py",
         Path.home() / ".steadfaste-fleet" / "ops" / "services" / "fleet-governance" / "write_class.py",
     ]
