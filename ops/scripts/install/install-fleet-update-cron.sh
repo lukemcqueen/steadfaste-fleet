@@ -45,7 +45,7 @@ install_cron() {
   case "$FLEET_OS" in
     macos)   fleet_move_launchd fleet-update || return 1 ;;
     linux)   fleet_move_unit "$OLD_SERVICE_NAME" "$SERVICE_NAME" || return 1 ;;
-    windows) powershell -Command "Unregister-ScheduledTask -TaskName '${OLD_SERVICE_NAME}' -Confirm:\$false" 2>/dev/null || true ;;
+    windows) _remove_old_windows_task || return 1 ;;
   esac
   if [[ "$FLEET_OS" == "macos" ]]; then
     _install_launchd
@@ -61,8 +61,11 @@ install_cron() {
 
 uninstall_cron() {
   case "$FLEET_OS" in
-    macos) fleet_move_launchd fleet-update || true ;;
-    linux) fleet_move_unit "$OLD_SERVICE_NAME" "$SERVICE_NAME" || true ;;
+    macos) fleet_move_launchd fleet-update ||
+             warn "${OLD_SERVICE_NAME} could not be moved and is still installed" ;;
+    linux) fleet_move_unit "$OLD_SERVICE_NAME" "$SERVICE_NAME" ||
+             warn "${OLD_SERVICE_NAME} could not be moved and is still installed" ;;
+    windows) _remove_old_windows_task || true ;;
   esac
   if [[ "$FLEET_OS" == "macos" ]]; then
     _uninstall_launchd
@@ -182,6 +185,15 @@ _install_windows() {
     Register-ScheduledTask -TaskName '${SERVICE_NAME}' -Action \$action -Trigger \$trigger -Principal \$principal -Force
   " 2>/dev/null && info "Windows scheduled task installed: ${SERVICE_NAME} (daily 3am)" \
     || warn "Could not install Windows scheduled task — try running as Administrator"
+}
+
+# An absent old task is fine; one that survives removal would update twice.
+_remove_old_windows_task() {
+  powershell -Command "Unregister-ScheduledTask -TaskName '${OLD_SERVICE_NAME}' -Confirm:\$false" 2>/dev/null || true
+  if powershell -Command "Get-ScheduledTask -TaskName '${OLD_SERVICE_NAME}' -ErrorAction Stop" >/dev/null 2>&1; then
+    error "could not remove the scheduled task ${OLD_SERVICE_NAME} — remove it as Administrator"
+    return 1
+  fi
 }
 
 _uninstall_windows() {

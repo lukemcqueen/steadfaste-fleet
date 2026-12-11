@@ -1869,8 +1869,11 @@ fi
 step "Installing Fleet Dashboard"
 
 # Services installed under old names move first, so nothing is installed twice.
-source "${SCRIPT_DIR}/../scripts/lib/fleet-services.sh" 2>/dev/null &&
- { fleet_move_services || warn "A service stayed on its old name; it still runs"; }
+if source "${SCRIPT_DIR}/../scripts/lib/fleet-services.sh"; then
+ fleet_move_services || warn "A service stayed on its old name; it still runs"
+else
+ warn "Could not load fleet-services.sh; services under old names were not moved"
+fi
 
 DASHBOARD_DEST="${FLEET_DEPLOY_HOME}/dashboard"
 DASHBOARD_PLIST="${FLEET_USER_HOME}/Library/LaunchAgents/com.fleet.fleet-dashboard.plist"
