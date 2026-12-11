@@ -104,6 +104,65 @@ def synthetic_denylist(monkeypatch):
     monkeypatch.setattr(enf, "_CONTRACT_MOD", wc)
 
 
+# ── fail-closed: a broken contract must not silently disable the gate ─────
+
+def test_missing_contract_blocks_the_write_fail_closed(monkeypatch):
+    """A contract that fails to load refuses the write instead of passing it.
+
+    The inline gate this replaced had no load-failure mode, so a cannot-check
+    result here would be a regression to fail-open. Block with a named remedy.
+    """
+    monkeypatch.setattr(enf, "_load_contract", lambda: None)  # simulate load failure
+    result = enf._check_pii_content_gate(
+        "write_file",
+        {"path": str(_REPO / "docs" / "test.md"), "content": "plain text"},
+    )
+    assert result is not None and result["action"] == "block"
+    msg = result["message"]
+    assert "did not load" in msg
+    assert "fleet-update.sh" in msg  # operator remedy is named
+
+
+def test_raising_contract_blocks_the_write_fail_closed(monkeypatch):
+    """A contract whose predicate raises refuses the write instead of passing it."""
+    class _Broken:
+        def pii_violation(self, path, content, shared=None):
+            raise RuntimeError("contract exploded")
+
+    monkeypatch.setattr(enf, "_CONTRACT_MOD", _Broken())
+    result = enf._check_pii_content_gate(
+        "write_file",
+        {"path": str(_REPO / "docs" / "test.md"), "content": "plain text"},
+    )
+    assert result is not None and result["action"] == "block"
+    msg = result["message"]
+    assert "raised" in msg
+    assert "fleet-update.sh" in msg
+
+
+def test_pii_digest_set_matches_the_pre_hoist_enforcer():
+    """RS1 parity: the contract's deny-list is byte-identical to the enforcer's.
+
+    Pins the disputed semantics (ADV-15615-2): the digest set is a HOIST from
+    the pre-change enforcer, not a new deny-list addition. Proves it by
+    extracting the base enforcer's digest strings from git history and
+    comparing against the contract's.
+    """
+    import subprocess
+    base_src = subprocess.run(
+        ["git", "show", "7cdb7108:plugins/governance-enforcer/__init__.py"],
+        cwd=str(_REPO), capture_output=True, text=True, check=True,
+    ).stdout
+    base_strs = set(re.findall(r'"([A-Za-z0-9+/=]{40,})"', base_src))
+    contract_strs = set(re.findall(r'"([A-Za-z0-9+/=]{40,})"',
+                                   (_REPO / "ops" / "services" / "fleet-governance" / "write_class.py").read_text()))
+    assert base_strs, "base enforcer carried no base64 digest strings"
+    assert base_strs == contract_strs, (
+        f"deny-list drifted: only-in-contract={contract_strs - base_strs} "
+        f"only-in-base={base_strs - contract_strs}"
+    )
+
+
 # ── the mechanism, with synthetic digests ──────────────────────────────────
 
 def test_synthetic_term_is_blocked_in_prose(synthetic_denylist):

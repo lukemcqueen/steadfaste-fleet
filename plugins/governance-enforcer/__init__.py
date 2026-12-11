@@ -2451,14 +2451,36 @@ def _check_pii_content_gate(tool_name: str, args: dict) -> Optional[dict]:
 
     contract = _load_contract()
     if contract is None:
-        log.warning("PII contract unavailable — PII gate cannot check content")
-        return None
+        # FAIL CLOSED: a missing contract must not silently disable the PII
+        # gate. The inline gate this replaced had no load-failure mode, so a
+        # cannot-check result here would be a regression to fail-open.
+        log.warning("PII contract unavailable — refusing shared-surface write (fail closed)")
+        return {
+            "action": "block",
+            "message": (
+                "🛑 PII GATE — cannot check this write: the write-class contract "
+                "(ops/services/fleet-governance/write_class.py) did not load. "
+                "Failing closed: the write is refused until the contract loads. "
+                "Remedy: run `bash ops/scripts/fleet-update.sh` (or check the "
+                "deployed copy imports), then retry the write."
+            ),
+        }
 
     try:
         violations = contract.pii_violation(path, content, shared=shared)
     except Exception:
-        log.warning("PII contract raised — PII gate cannot check content", exc_info=True)
-        return None
+        # FAIL CLOSED: a raising contract must not silently disable the gate.
+        log.warning("PII contract raised — refusing shared-surface write (fail closed)", exc_info=True)
+        return {
+            "action": "block",
+            "message": (
+                "🛑 PII GATE — cannot check this write: the write-class contract "
+                "(ops/services/fleet-governance/write_class.py) raised while "
+                "checking. Failing closed: the write is refused until the "
+                "contract is fixed. Remedy: fix the deployed contract copy, "
+                "run `bash ops/scripts/fleet-update.sh`, then retry the write."
+            ),
+        }
 
     if not violations:
         return None
