@@ -25,8 +25,8 @@ import json, os, re, sys, subprocess, textwrap, time, urllib.error, urllib.reque
 from pathlib import Path
 from typing import Optional
 
-# Ensure ~/.steadfaste-fleet/scripts/ is on sys.path before importing fleet_lib.paths
-_FLEET_SCRIPTS = Path.home() / ".steadfaste-fleet" / "scripts"
+# fleet_lib sits in ../scripts both in the repo (ops/scripts) and when deployed.
+_FLEET_SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 if str(_FLEET_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_FLEET_SCRIPTS))
 
