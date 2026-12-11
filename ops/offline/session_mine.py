@@ -30,6 +30,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
+# fleet_lib sits in ../scripts both in the repo (ops/scripts) and when deployed.
+_FLEET_SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+if str(_FLEET_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_FLEET_SCRIPTS))
+
 from fleet_lib.paths import ensure_scripts_path
 ensure_scripts_path()
 from fleet_lib.models import get_model

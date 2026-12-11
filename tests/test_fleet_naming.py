@@ -1,7 +1,9 @@
 """Fleet-wide things do not carry the Hermes name (docs/plans/fleet-naming.md)."""
 import importlib.util
 import re
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -92,3 +94,23 @@ def test_retired_internal_names_are_gone():
         if p.relative_to(REPO).parts[0] != "tests" and p.is_file()
         and retired.search(p.read_text(errors="replace")))
     assert offenders == []
+
+
+@pytest.mark.parametrize("script", ["session_mine.py", "lessons.py", "offline_code.py"])
+@pytest.mark.parametrize("layout", ["repo", "deployed"])
+def test_offline_scripts_find_fleet_lib_on_their_own(tmp_path, script, layout):
+    """No PYTHONPATH and an empty HOME: only the script's own location helps."""
+    if layout == "repo":
+        target = REPO / "ops" / "offline" / script
+    else:
+        target = tmp_path / "deploy" / "offline" / script
+        target.parent.mkdir(parents=True)
+        shutil.copy(REPO / "ops" / "offline" / script, target)
+        shutil.copytree(REPO / "ops" / "scripts" / "fleet_lib",
+                        tmp_path / "deploy" / "scripts" / "fleet_lib")
+    home = tmp_path / "home"
+    home.mkdir()
+    proc = subprocess.run([sys.executable, str(target), "--help"], cwd=home,
+                          env={"HOME": str(home), "PATH": "/usr/bin:/bin"},
+                          capture_output=True, text=True, timeout=60)
+    assert "ModuleNotFoundError" not in proc.stderr, proc.stderr
