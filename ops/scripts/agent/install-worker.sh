@@ -7,8 +7,8 @@
 #   bash install-worker.sh joseph       # or pass agent name as argument
 #
 # After install:
-#   systemctl --user status hermes-agent-worker
-#   journalctl --user -u hermes-agent-worker -f
+#   systemctl --user status fleet-agent-worker
+#   journalctl --user -u fleet-agent-worker -f
 
 set -euo pipefail
 
@@ -34,7 +34,11 @@ FLEET_DEPLOY_HOME="${FLEET_DEPLOY_HOME:-${HOME}/.steadfaste-fleet}"
 HERMES_HOME="${HERMES_HOME:-${HOME}/.hermes}"
 WORKER_SCRIPT_SRC="${FLEET_REPO}/ops/scripts/agent/agent-worker.py"
 WORKER_SCRIPT_DST="${HERMES_HOME}/scripts/agent-worker.py"
-SERVICE_FILE="${HOME}/.config/systemd/user/hermes-agent-worker.service"
+SERVICE_FILE="${HOME}/.config/systemd/user/fleet-agent-worker.service"
+# A worker installed under the old name is moved first, never run twice.
+_here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "${_here}/lib/fleet-services.sh" 2>/dev/null || source "${_here}/../lib/fleet-services.sh"
+fleet_move_unit "hermes-agent-worker" fleet-agent-worker || exit 1  # old name
 CONFIG_FILE="${HOME}/steadfaste-fleet/.env"
 
 # ── Grant bus permissions ──
@@ -128,21 +132,21 @@ grep -q "AGENT_NAME=${AGENT_NAME}" "$SERVICE_FILE" || {
 # ── Reload systemd and enable ──
 
 systemctl --user daemon-reload 2>/dev/null || true
-systemctl --user enable hermes-agent-worker 2>/dev/null && \
+systemctl --user enable fleet-agent-worker 2>/dev/null && \
   info "Service enabled (will auto-start on boot)" || \
   warn "Could not enable service (systemd user mode OK)"
 
-systemctl --user restart hermes-agent-worker 2>/dev/null && \
+systemctl --user restart fleet-agent-worker 2>/dev/null && \
   info "Service started" || \
-  warn "Could not start service. Try: systemctl --user start hermes-agent-worker"
+  warn "Could not start service. Try: systemctl --user start fleet-agent-worker"
 
 # ── Verify ──
 
 sleep 2
-if systemctl --user is-active hermes-agent-worker >/dev/null 2>&1; then
-  info "${GREEN}✓${RESET} hermes-agent-worker is ACTIVE for ${CYAN}${AGENT_NAME}${RESET}"
+if systemctl --user is-active fleet-agent-worker >/dev/null 2>&1; then
+  info "${GREEN}✓${RESET} fleet-agent-worker is ACTIVE for ${CYAN}${AGENT_NAME}${RESET}"
 else
-  warn "Service not active. Check: journalctl --user -u hermes-agent-worker -n 20"
+  warn "Service not active. Check: journalctl --user -u fleet-agent-worker -n 20"
 fi
 
 info "Done. Worker logs: ${HERMES_HOME}/logs/agent-worker-${AGENT_NAME}.log"

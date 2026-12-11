@@ -652,6 +652,7 @@ register "ops/scripts/lib/claude_settings.py"             "${FLEET_DEPLOY_HOME}/
 register "ops/scripts/lib/ensure-pytest.sh"               "${FLEET_DEPLOY_HOME}/scripts/lib/ensure-pytest.sh"
 # The shared launcher guard: every wrapper that execs the fleet venv sources it, so a
 # missing interpreter/payload is named instead of surfacing as bash's generic exec error.
+register "ops/scripts/lib/fleet-services.sh"              "${FLEET_DEPLOY_HOME}/scripts/lib/fleet-services.sh"
 register "ops/scripts/lib/require-fleet-venv.sh"          "${FLEET_DEPLOY_HOME}/scripts/lib/require-fleet-venv.sh"
 register "ops/scripts/lib/fleet-update-mutex.py"         "${FLEET_DEPLOY_HOME}/scripts/lib/fleet-update-mutex.py"
 # Registers the stalled-rebase fail-safe for deploy. Its job: a `git pull --rebase` interrupted
@@ -972,7 +973,7 @@ register "ops/scripts/fleet_gateway/claude_control.py" "${FLEET_DEPLOY_HOME}/scr
 # commands.doctor to configs that predate it). Run by repair_gateway_configs below.
 register "ops/scripts/fleet_gateway/config_repair.py" "${FLEET_DEPLOY_HOME}/scripts/fleet_gateway/config_repair.py"
 # One more coding agent on its own Telegram bot = a config + this installer
-# (renders com.hermes.fleet-gateway-<agent> from the gateway plist template).
+# (renders com.fleet.fleet-gateway-<agent> from the gateway plist template).
 register "ops/scripts/install/install-gateway-agent.sh" "${FLEET_DEPLOY_HOME}/scripts/install-gateway-agent.sh"
 register "ops/scripts/gateway-claude.example.yaml" "${FLEET_DEPLOY_HOME}/gateway-claude.example.yaml"
 # Re-runnable acceptance check for /new, deployed so it can be re-run ON the host:
@@ -986,13 +987,13 @@ register "ops/scripts/fleet_gateway/new_command_evidence.py" "${FLEET_DEPLOY_HOM
 register "ops/scripts/fleet_gateway/slash_parity_evidence.py" "${FLEET_DEPLOY_HOME}/scripts/fleet_gateway/slash_parity_evidence.py"
 register "ops/scripts/gateway.yaml.example"          "${FLEET_DEPLOY_HOME}/gateway.yaml.example"
 register "docs/templates/fleet-gateway.service"     "${FLEET_DEPLOY_HOME}/templates/fleet-gateway.service"
-register "docs/templates/com.hermes.fleet-gateway.plist" "${FLEET_DEPLOY_HOME}/templates/com.hermes.fleet-gateway.plist"
+register "docs/templates/com.fleet.fleet-gateway.plist" "${FLEET_DEPLOY_HOME}/templates/com.fleet.fleet-gateway.plist"
 # Install the canonical launchd agent only where the host runs the configured
 # gateway. The template copy remains registered; each update keeps the
 # LaunchAgents plist aligned with the deployed source.
 if [[ "$(uname -s)" == "Darwin" ]] && [[ -f "${FLEET_DEPLOY_HOME}/gateway.yaml" ]]; then
-  register "docs/templates/com.hermes.fleet-gateway.plist" \
-           "${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist" \
+  register "docs/templates/com.fleet.fleet-gateway.plist" \
+           "${HOME}/Library/LaunchAgents/com.fleet.fleet-gateway.plist" \
            "fleet-gateway" "restart_fleet_gateway"
 fi
 register "ops/scripts/fleet_lib/tools.py"         "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/tools.py"
@@ -1177,7 +1178,7 @@ register    "ops/install/deploy/clickhouse-config.d/03-profile-defaults.xml" "${
 # Dashboard
 register_orch "ops/services/dashboard/server.py"               "${FLEET_DEPLOY_HOME}/dashboard/server.py" "dashboard" "restart_dashboard"
 register_orch "ops/services/dashboard/static/index.html"        "${FLEET_DEPLOY_HOME}/dashboard/static/index.html" "dashboard"
-register_orch "ops/services/dashboard/com.hermes.fleet-dashboard.plist" "${HOME}/Library/LaunchAgents/com.hermes.fleet-dashboard.plist" "dashboard"
+register_orch "ops/services/dashboard/com.fleet.fleet-dashboard.plist" "${HOME}/Library/LaunchAgents/com.fleet.fleet-dashboard.plist" "dashboard"
 
 # Agent Bus
 
@@ -1187,14 +1188,16 @@ register "ops/scripts/install/service-writer.sh"          "${FLEET_DEPLOY_HOME}/
 
 restart_fleet_bus() {
   # macOS launchd
-  if launchctl list com.hermes.fleet-bus 2>/dev/null | grep -q "PID"; then
+  local bus="com.fleet.fleet-bus"
+  launchctl list "$bus" >/dev/null 2>&1 || bus="com.hermes.fleet-bus"  # old name
+  if launchctl list "$bus" 2>/dev/null | grep -q "PID"; then
     info "  Restarting Agent Bus (launchd)…"
     # unload+load (not bootout+bootstrap): the Hermes gateway lifecycle guard
     # (cron/lifecycle_guard.py) blocks literal `launchctl bootstrap` inside the
     # gateway process — even for non-gateway services. unload+load reloads the
     # plist with identical semantics and is not in the guard's blocked set.
-    launchctl unload "${HOME}/Library/LaunchAgents/com.hermes.fleet-bus.plist" 2>/dev/null || true
-    launchctl load "${HOME}/Library/LaunchAgents/com.hermes.fleet-bus.plist" 2>/dev/null || true
+    launchctl unload "${HOME}/Library/LaunchAgents/${bus}.plist" 2>/dev/null || true
+    launchctl load "${HOME}/Library/LaunchAgents/${bus}.plist" 2>/dev/null || true
     return
   fi
   # Linux systemd (scope-aware: system scope on migrated hosts, user scope elsewhere)
@@ -1243,11 +1246,22 @@ restart_langfuse() {
   fi
 }
 
+# The label this host has for a fleet service (the old name until it is moved).
+_fleet_label() {
+  if [[ -f "${HOME}/Library/LaunchAgents/com.hermes.$1.plist" ]]; then
+    echo "com.hermes.$1"  # old name
+  else
+    echo "com.fleet.$1"
+  fi
+}
+
 restart_dashboard() {
-  if launchctl list com.hermes.fleet-dashboard &>/dev/null 2>&1; then
+  local label
+  label="$(_fleet_label fleet-dashboard)"
+  if launchctl list "$label" &>/dev/null 2>&1; then
     info "  Restarting Fleet Dashboard…"
-    launchctl unload "${HOME}/Library/LaunchAgents/com.hermes.fleet-dashboard.plist" 2>/dev/null || true
-    launchctl load "${HOME}/Library/LaunchAgents/com.hermes.fleet-dashboard.plist" 2>&1 | sed 's/^/    /'
+    launchctl unload "${HOME}/Library/LaunchAgents/${label}.plist" 2>/dev/null || true
+    launchctl load "${HOME}/Library/LaunchAgents/${label}.plist" 2>&1 | sed 's/^/    /'
   elif [[ -f "/etc/systemd/system/steadfaste-fleet-dashboard.service" ]] || \
        [[ -f "${HOME}/.config/systemd/user/steadfaste-fleet-dashboard.service" ]]; then
     systemctl daemon-reload 2>/dev/null || true
@@ -1297,12 +1311,14 @@ restart_running_fleet_gateways() {
       warn "  a per-agent gateway did not come back after restart (see above)"
     fi
   fi
+  local label=com.fleet.fleet-gateway
+  [[ -f "${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist" ]] && label=com.hermes.fleet-gateway  # old name
   if command -v launchctl >/dev/null 2>&1; then
-    if launchctl list com.hermes.fleet-gateway >/dev/null 2>&1; then
+    if launchctl list "$label" >/dev/null 2>&1; then
       info "  Restarting Fleet Gateway (code changed)…"
-      launchctl kickstart -k "gui/$(id -u)/com.hermes.fleet-gateway" >/dev/null 2>&1 || true
-      if ! launchctl list com.hermes.fleet-gateway >/dev/null 2>&1; then
-        warn "  com.hermes.fleet-gateway did not come back — see ~/Library/Logs/com.hermes.fleet-gateway.log"
+      launchctl kickstart -k "gui/$(id -u)/$label" >/dev/null 2>&1 || true
+      if ! launchctl list "$label" >/dev/null 2>&1; then
+        warn "  $label did not come back — see ~/Library/Logs/$label.log"
       fi
     fi
   elif command -v systemctl >/dev/null 2>&1; then
@@ -1317,7 +1333,7 @@ restart_running_fleet_gateways() {
 }
 
 restart_fleet_gateway() {
-  # Per-agent gateways (com.hermes.fleet-gateway-<agent> on macOS launchd,
+  # Per-agent gateways (com.fleet.fleet-gateway-<agent> on macOS launchd,
   # fleet-gateway-<agent>.service on Linux systemd — one bot per coding agent)
   # run the SAME daemon code, so they restart with it. The installer owns
   # their lifecycle: it restarts only loaded/enabled jobs (an operator-paused
@@ -1330,28 +1346,30 @@ restart_fleet_gateway() {
     fi
   fi
   # macOS launchd: unload then load so launchd re-reads the installed plist.
-  if launchctl list com.hermes.fleet-gateway &>/dev/null 2>&1; then
+  local label=com.fleet.fleet-gateway
+  [[ -f "${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist" ]] && label=com.hermes.fleet-gateway  # old name
+  if launchctl list "$label" &>/dev/null 2>&1; then
     info "  Restarting Fleet Gateway…"
     # The list check above said the job is loaded, so an unload failure is
     # unexpected (a job that vanished between list and unload is the benign
     # exception) — report it, but continue to load: the load is what applies
     # the new plist, and a failed unload of a gone job is harmless.
-    if ! launchctl unload "${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist" 2>/dev/null; then
-      warn "  launchctl unload reported a failure for com.hermes.fleet-gateway (continuing with load)"
+    if ! launchctl unload "${HOME}/Library/LaunchAgents/${label}.plist" 2>/dev/null; then
+      warn "  launchctl unload reported a failure for $label (continuing with load)"
     fi
     # pipefail (set at the script top) gives the pipeline launchctl's status;
     # the if-condition is exempt from set -e, so a load failure warns instead
     # of aborting the whole update — the sed output above is still shown.
-    if ! launchctl load "${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist" 2>&1 | sed 's/^/    /'; then
-      warn "  launchctl load reported a failure for com.hermes.fleet-gateway"
+    if ! launchctl load "${HOME}/Library/LaunchAgents/${label}.plist" 2>&1 | sed 's/^/    /'; then
+      warn "  launchctl load reported a failure for $label"
     fi
-  elif [[ -f "${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist" ]]; then
+  elif [[ -f "${HOME}/Library/LaunchAgents/${label}.plist" ]]; then
     # First install (or a job launchd hasn't registered yet): the plist is on
     # disk but the agent is not loaded. Load it so the freshly installed
     # agent actually starts — otherwise it sits inert until the next login.
     info "  Starting Fleet Gateway (first install)…"
-    if ! launchctl load "${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist" 2>&1 | sed 's/^/    /'; then
-      warn "  launchctl load reported a failure for com.hermes.fleet-gateway"
+    if ! launchctl load "${HOME}/Library/LaunchAgents/${label}.plist" 2>&1 | sed 's/^/    /'; then
+      warn "  launchctl load reported a failure for $label"
     fi
   elif [[ -f "${HOME}/.config/systemd/user/fleet-gateway.service" ]]; then
     # Linux systemd (moses/esther) — restart the unit directly.
@@ -1416,6 +1434,13 @@ copy_file() {
   local src_rel="${src/#$REPO_DIR\//}"
   local backup_dir="${STATE_DIR}/deploy-backups"
   local manifest_file="${STATE_DIR}/deploy-manifest.txt"
+
+  # A service not yet moved off its old name keeps only that one: writing the new
+  # LaunchAgents file beside it would run the job twice at the next login.
+  if [[ "$dest" == */Library/LaunchAgents/com.fleet.* && -f "${dest/com.fleet./com.hermes.}" ]]; then
+    warn "  ${dest##*/} not written — the old name is still installed (see service moves above)"
+    return 0
+  fi
 
   mkdir -p "$(dirname "$dest")"
   if $DRY_RUN; then
@@ -3494,6 +3519,12 @@ main() {
 
   info "Updated: ${old_commit:0:8} → ${new_commit:0:8}"
   echo ""
+
+  # Move services off their old names BEFORE any service file is copied.
+  if ! $DRY_RUN && ! $STATUS_ONLY; then
+    source "${REPO_DIR}/ops/scripts/lib/fleet-services.sh"
+    fleet_move_services || warn "  a service stayed on its old name (see above); it still runs"
+  fi
 
   # Get changed files
   if $FORCE_ALL; then

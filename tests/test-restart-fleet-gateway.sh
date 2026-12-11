@@ -49,12 +49,12 @@ run_branch() {
     : > "$home_dir/.config/systemd/user/fleet-gateway.service"
   fi
   if [ "$plist_state" = present ]; then
-    : > "$home_dir/Library/LaunchAgents/com.hermes.fleet-gateway.plist"
+    : > "$home_dir/Library/LaunchAgents/com.fleet.fleet-gateway.plist"
   fi
   cat > "$case_dir/bin/launchctl" <<EOF
 #!/usr/bin/env bash
 echo "launchctl \$*" >> "$log"
-PLIST="\$HOME/Library/LaunchAgents/com.hermes.fleet-gateway.plist"
+PLIST="\$HOME/Library/LaunchAgents/com.fleet.fleet-gateway.plist"
 case "\$1" in
   list)   exit $lc_rc ;;
   unload|load)
@@ -78,6 +78,7 @@ esac
 EOF
   chmod +x "$case_dir/bin/launchctl" "$case_dir/bin/systemctl"
   ( export HOME="$case_dir/home"; export PATH="$case_dir/bin:/usr/bin:/bin"
+    export FLEET_DEPLOY_HOME="$case_dir/home/.steadfaste-fleet"
     # Re-declare the PRODUCTION shell options explicitly (fleet-update.sh runs
     # set -euo pipefail at its top): the extracted function must be exercised
     # under exactly the semantics it ships with, so a failure path that would
@@ -88,9 +89,9 @@ EOF
 }
 
 run_branch loaded 0 0 0 0 0 absent
-if grep -q "^launchctl list com.hermes.fleet-gateway$" "$SIM/loaded.log" \
-   && grep -q "^launchctl unload .*/Library/LaunchAgents/com.hermes.fleet-gateway.plist$" "$SIM/loaded.log" \
-   && grep -q "^launchctl load .*/Library/LaunchAgents/com.hermes.fleet-gateway.plist$" "$SIM/loaded.log" \
+if grep -q "^launchctl list com.fleet.fleet-gateway$" "$SIM/loaded.log" \
+   && grep -q "^launchctl unload .*/Library/LaunchAgents/com.fleet.fleet-gateway.plist$" "$SIM/loaded.log" \
+   && grep -q "^launchctl load .*/Library/LaunchAgents/com.fleet.fleet-gateway.plist$" "$SIM/loaded.log" \
    && ! grep -q "^systemctl" "$SIM/loaded.log" \
    && grep -q "Restarting Fleet Gateway" "$SIM/loaded/out.txt" \
    && ! grep -q "reported a failure" "$SIM/loaded/out.txt"; then
@@ -103,17 +104,17 @@ else bad "launchd loaded → expected unload+load, got: $(cat "$SIM/loaded.log")
 # pins the branch-ordering intent: list success always takes the restart path.
 run_branch loaded-noplist 0 0 0 0 0 absent
 LNP_HOME="$SIM/loaded-noplist/home"
-if grep -q "^launchctl unload .*/Library/LaunchAgents/com.hermes.fleet-gateway.plist$" "$SIM/loaded-noplist.log" \
-   && grep -q "^launchctl load .*/Library/LaunchAgents/com.hermes.fleet-gateway.plist$" "$SIM/loaded-noplist.log" \
+if grep -q "^launchctl unload .*/Library/LaunchAgents/com.fleet.fleet-gateway.plist$" "$SIM/loaded-noplist.log" \
+   && grep -q "^launchctl load .*/Library/LaunchAgents/com.fleet.fleet-gateway.plist$" "$SIM/loaded-noplist.log" \
    && ! grep -q "first install" "$SIM/loaded-noplist/out.txt" \
-   && [ ! -f "$LNP_HOME/Library/LaunchAgents/com.hermes.fleet-gateway.plist" ]; then
+   && [ ! -f "$LNP_HOME/Library/LaunchAgents/com.fleet.fleet-gateway.plist" ]; then
   ok "launchd loaded with no plist on disk → unload+load still runs (loaded branch does not gate on the file)"
 else bad "launchd loaded + plist absent → expected unload+load, got: $(cat "$SIM/loaded-noplist.log") / $(cat "$SIM/loaded-noplist/out.txt")"; fi
 
 run_branch loaded-noplist-strict 0 0 0 0 0 absent absent strict
 LNP_DIR="$SIM/loaded-noplist-strict"
-if grep -q "^launchctl unload .*/Library/LaunchAgents/com.hermes.fleet-gateway.plist$" "$LNP_DIR.log" \
-   && grep -q "^launchctl load .*/Library/LaunchAgents/com.hermes.fleet-gateway.plist$" "$LNP_DIR.log" \
+if grep -q "^launchctl unload .*/Library/LaunchAgents/com.fleet.fleet-gateway.plist$" "$LNP_DIR.log" \
+   && grep -q "^launchctl load .*/Library/LaunchAgents/com.fleet.fleet-gateway.plist$" "$LNP_DIR.log" \
    && grep -q "launchctl unload reported a failure" "$LNP_DIR/out.txt" \
    && grep -q "launchctl load reported a failure" "$LNP_DIR/out.txt"; then
   ok "launchd loaded + plist absent (STRICT stub: unload/load fail without the file) → both are still ATTEMPTED and both failures warned"
@@ -128,13 +129,13 @@ if [ ! -s "$SIM/loaded-noplist-loose.log" ] || ! grep -q "reported a failure" "$
 else bad "strict-stub control: loose stub also failed — the strict case is not discriminating"; fi
 
 run_branch unload-fails 0 1 0 0 0 absent
-if grep -q "^launchctl load .*/Library/LaunchAgents/com.hermes.fleet-gateway.plist$" "$SIM/unload-fails.log" \
+if grep -q "^launchctl load .*/Library/LaunchAgents/com.fleet.fleet-gateway.plist$" "$SIM/unload-fails.log" \
    && grep -q "unload reported a failure" "$SIM/unload-fails/out.txt"; then
   ok "unload failure → warned and still proceeded to load"
 else bad "unload failure → expected warn + load, got: $(cat "$SIM/unload-fails/out.txt")"; fi
 
 run_branch load-fails 0 0 1 0 0 absent
-if grep -q "^launchctl load .*/Library/LaunchAgents/com.hermes.fleet-gateway.plist$" "$SIM/load-fails.log" \
+if grep -q "^launchctl load .*/Library/LaunchAgents/com.fleet.fleet-gateway.plist$" "$SIM/load-fails.log" \
    && grep -q "launchctl load reported a failure" "$SIM/load-fails/out.txt"; then
   ok "load failure → warned (pipeline status surfaced via pipefail)"
 else bad "load failure → expected warn, got: $(cat "$SIM/load-fails/out.txt")"; fi
@@ -159,13 +160,13 @@ if grep -q "^systemctl --user daemon-reload$" "$SIM/notloaded-unit.log" \
 else bad "launchd absent + user unit → expected systemd restart, got: $(cat "$SIM/notloaded-unit.log")"; fi
 
 run_branch notloaded-nounit 1 1 0 0 0 absent
-if grep -q "^launchctl list com.hermes.fleet-gateway$" "$SIM/notloaded-nounit.log" \
+if grep -q "^launchctl list com.fleet.fleet-gateway$" "$SIM/notloaded-nounit.log" \
    && [ "$(wc -l < "$SIM/notloaded-nounit.log")" -eq 1 ]; then
   ok "launchd absent + no unit → probe only, no action"
 else bad "launchd absent + no unit → expected no-op, got: $(cat "$SIM/notloaded-nounit.log")"; fi
 
 run_branch notloaded-plist 1 1 0 0 0 absent present
-if grep -q "^launchctl load .*/Library/LaunchAgents/com.hermes.fleet-gateway.plist$" "$SIM/notloaded-plist.log" \
+if grep -q "^launchctl load .*/Library/LaunchAgents/com.fleet.fleet-gateway.plist$" "$SIM/notloaded-plist.log" \
    && ! grep -q "^launchctl unload" "$SIM/notloaded-plist.log" \
    && ! grep -q "^systemctl" "$SIM/notloaded-plist.log" \
    && grep -q "Starting Fleet Gateway (first install)" "$SIM/notloaded-plist/out.txt" \
@@ -174,7 +175,7 @@ if grep -q "^launchctl load .*/Library/LaunchAgents/com.hermes.fleet-gateway.pli
 else bad "plist installed but job not loaded → expected load, got: $(cat "$SIM/notloaded-plist.log") / $(cat "$SIM/notloaded-plist/out.txt")"; fi
 
 run_branch firstinstall-load-fails 1 1 1 0 0 absent present
-if grep -q "^launchctl load .*/Library/LaunchAgents/com.hermes.fleet-gateway.plist$" "$SIM/firstinstall-load-fails.log" \
+if grep -q "^launchctl load .*/Library/LaunchAgents/com.fleet.fleet-gateway.plist$" "$SIM/firstinstall-load-fails.log" \
    && grep -q "launchctl load reported a failure" "$SIM/firstinstall-load-fails/out.txt"; then
   ok "first-install load failure → warned (pipeline status surfaced via pipefail)"
 else bad "first-install load failure → expected warn, got: $(cat "$SIM/firstinstall-load-fails/out.txt")"; fi
@@ -212,7 +213,7 @@ wiring_checks() { # <file> → echoes FAILs, returns 0 if all pass
   local f="$1" fails=0
   grep -q 'if \[\[ "$(uname -s)" == "Darwin" \]\] && \[\[ -f "${FLEET_DEPLOY_HOME}/gateway.yaml" \]\]' "$f" \
     || { echo "missing Darwin+gateway.yaml guard"; fails=$((fails+1)); }
-  grep -q '"${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist" \\' "$f" \
+  grep -q '"${HOME}/Library/LaunchAgents/com.fleet.fleet-gateway.plist" \\' "$f" \
     || { echo "missing LaunchAgents install dest"; fails=$((fails+1)); }
   grep -q '"fleet-gateway" "restart_fleet_gateway"' "$f" \
     || { echo "missing unit label + restart command args"; fails=$((fails+1)); }
@@ -223,7 +224,7 @@ wiring_checks() { # <file> → echoes FAILs, returns 0 if all pass
   # conditional appears at other lines (221, 1326, 2426, 3377) and would
   # anchor the containment walk at the wrong block.
   guard_line="$(grep -n 'if \[\[ "$(uname -s)" == "Darwin" \]\] && \[\[ -f "${FLEET_DEPLOY_HOME}/gateway.yaml" \]\]' "$f" | cut -d: -f1 | head -1)"
-  install_line="$(grep -n '"${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist"' "$f" | cut -d: -f1 | head -1)"
+  install_line="$(grep -n '"${HOME}/Library/LaunchAgents/com.fleet.fleet-gateway.plist"' "$f" | cut -d: -f1 | head -1)"
   abs_fi=""
   if [ -n "$guard_line" ]; then
     abs_fi="$(closing_fi "$f" "$guard_line")"
@@ -291,7 +292,7 @@ STUB
     source "$case_dir/register-block.sh"
   ) || { echo "registration block execution failed" >&2; return 1; }
   if [ "$os" = Darwin ] && [ "$config" = present ]; then
-    printf '4\ndocs/templates/com.hermes.fleet-gateway.plist\n%s/Library/LaunchAgents/com.hermes.fleet-gateway.plist\nfleet-gateway\nrestart_fleet_gateway\n' "$case_home" > "$case_dir/expected.log"
+    printf '4\ndocs/templates/com.fleet.fleet-gateway.plist\n%s/Library/LaunchAgents/com.fleet.fleet-gateway.plist\nfleet-gateway\nrestart_fleet_gateway\n' "$case_home" > "$case_dir/expected.log"
     if ! cmp -s "$case_dir/expected.log" "$case_dir/register.log"; then
       echo "configured Darwin register args mismatch" >&2
       return 1
@@ -341,7 +342,9 @@ else bad "registration RED control: failure was not the destination mismatch"; f
 # the ADV-8711-2 fix: the probe uses the same nesting-aware closing_fi helper
 # as the structural checks.
 NESTED_GUARD="$SIM/nested-guard.sh"
-sed '/if \[\[ "$(uname -s)" == "Darwin"/a\  if true; then :; fi' "$UPDATE_SH" > "$NESTED_GUARD"
+sed '/if \[\[ "$(uname -s)" == "Darwin"/a\
+  if true; then :; fi
+' "$UPDATE_SH" > "$NESTED_GUARD"
 if registration_behavior "$NESTED_GUARD" nested > "$SIM/nested.out" 2>&1; then
   ok "registration probe: inner if inside the guard still executes the complete block"
 else bad "registration probe: nested guard failed — $(cat "$SIM/nested.out")"; fi
@@ -455,10 +458,10 @@ else bad "RED control: wiring checks still pass on a stripped copy (test is vacu
 AFTER_FI="$SIM/after-fi.sh"
 cat > "$AFTER_FI" <<'FIXTURE'
 if [[ "$(uname -s)" == "Darwin" ]] && [[ -f "${FLEET_DEPLOY_HOME}/gateway.yaml" ]]; then
-  register "docs/templates/com.hermes.fleet-gateway.plist" "${FLEET_DEPLOY_HOME}/templates/com.hermes.fleet-gateway.plist"
+  register "docs/templates/com.fleet.fleet-gateway.plist" "${FLEET_DEPLOY_HOME}/templates/com.fleet.fleet-gateway.plist"
 fi
-register "docs/templates/com.hermes.fleet-gateway.plist" \
-         "${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist" \
+register "docs/templates/com.fleet.fleet-gateway.plist" \
+         "${HOME}/Library/LaunchAgents/com.fleet.fleet-gateway.plist" \
          "fleet-gateway" "restart_fleet_gateway"
 restart_fleet_gateway) restart_fleet_gateway ;;
 FIXTURE
@@ -473,10 +476,10 @@ NESTED="$SIM/nested.sh"
 cat > "$NESTED" <<'FIXTURE'
 if [[ "$(uname -s)" == "Darwin" ]] && [[ -f "${FLEET_DEPLOY_HOME}/gateway.yaml" ]]; then
   if [[ -n "${SOME_VAR:-}" ]]; then
-    register "docs/templates/com.hermes.fleet-gateway.plist" "${FLEET_DEPLOY_HOME}/templates/com.hermes.fleet-gateway.plist"
+    register "docs/templates/com.fleet.fleet-gateway.plist" "${FLEET_DEPLOY_HOME}/templates/com.fleet.fleet-gateway.plist"
   fi
-  register "docs/templates/com.hermes.fleet-gateway.plist" \
-           "${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist" \
+  register "docs/templates/com.fleet.fleet-gateway.plist" \
+           "${HOME}/Library/LaunchAgents/com.fleet.fleet-gateway.plist" \
            "fleet-gateway" "restart_fleet_gateway"
 fi
 restart_fleet_gateway) restart_fleet_gateway ;;
@@ -489,8 +492,8 @@ else bad "nested fixture: legit install inside the outer guard was rejected"; fi
 INDENTED="$SIM/indented.sh"
 cat > "$INDENTED" <<'FIXTURE'
   if [[ "$(uname -s)" == "Darwin" ]] && [[ -f "${FLEET_DEPLOY_HOME}/gateway.yaml" ]]; then
-    register "docs/templates/com.hermes.fleet-gateway.plist" \
-             "${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist" \
+    register "docs/templates/com.fleet.fleet-gateway.plist" \
+             "${HOME}/Library/LaunchAgents/com.fleet.fleet-gateway.plist" \
              "fleet-gateway" "restart_fleet_gateway"
   fi
 restart_fleet_gateway) restart_fleet_gateway ;;
@@ -503,12 +506,12 @@ ELIF="$SIM/elif.sh"
 cat > "$ELIF" <<'FIXTURE'
 if [[ "$(uname -s)" == "Darwin" ]] && [[ -f "${FLEET_DEPLOY_HOME}/gateway.yaml" ]]; then
   if [[ -n "${SOME_VAR:-}" ]]; then
-    register "docs/templates/com.hermes.fleet-gateway.plist" "${FLEET_DEPLOY_HOME}/templates/com.hermes.fleet-gateway.plist"
+    register "docs/templates/com.fleet.fleet-gateway.plist" "${FLEET_DEPLOY_HOME}/templates/com.fleet.fleet-gateway.plist"
   elif [[ -z "${SOME_VAR:-}" ]]; then
-    register "docs/templates/com.hermes.fleet-gateway.plist" "${FLEET_DEPLOY_HOME}/templates/com.hermes.fleet-gateway.plist"
+    register "docs/templates/com.fleet.fleet-gateway.plist" "${FLEET_DEPLOY_HOME}/templates/com.fleet.fleet-gateway.plist"
   fi
-  register "docs/templates/com.hermes.fleet-gateway.plist" \
-           "${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist" \
+  register "docs/templates/com.fleet.fleet-gateway.plist" \
+           "${HOME}/Library/LaunchAgents/com.fleet.fleet-gateway.plist" \
            "fleet-gateway" "restart_fleet_gateway"
 fi
 restart_fleet_gateway) restart_fleet_gateway ;;
@@ -519,9 +522,9 @@ else bad "elif fixture: elif line broke the depth walk"; fi
 
 ONELINE="$SIM/oneline.sh"
 cat > "$ONELINE" <<'FIXTURE'
-if [[ "$(uname -s)" == "Darwin" ]] && [[ -f "${FLEET_DEPLOY_HOME}/gateway.yaml" ]]; then register "docs/templates/com.hermes.fleet-gateway.plist" "${FLEET_DEPLOY_HOME}/templates/com.hermes.fleet-gateway.plist"; fi
-register "docs/templates/com.hermes.fleet-gateway.plist" \
-         "${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist" \
+if [[ "$(uname -s)" == "Darwin" ]] && [[ -f "${FLEET_DEPLOY_HOME}/gateway.yaml" ]]; then register "docs/templates/com.fleet.fleet-gateway.plist" "${FLEET_DEPLOY_HOME}/templates/com.fleet.fleet-gateway.plist"; fi
+register "docs/templates/com.fleet.fleet-gateway.plist" \
+         "${HOME}/Library/LaunchAgents/com.fleet.fleet-gateway.plist" \
          "fleet-gateway" "restart_fleet_gateway"
 restart_fleet_gateway) restart_fleet_gateway ;;
 FIXTURE
@@ -535,10 +538,10 @@ SAMELINE="$SIM/sameline-close.sh"
 cat > "$SAMELINE" <<'FIXTURE'
 if [[ "$(uname -s)" == "Darwin" ]] && [[ -f "${FLEET_DEPLOY_HOME}/gateway.yaml" ]]; then
   if [[ -n "${SOME_VAR:-}" ]]; then
-    register "docs/templates/com.hermes.fleet-gateway.plist" "${FLEET_DEPLOY_HOME}/templates/com.hermes.fleet-gateway.plist"
+    register "docs/templates/com.fleet.fleet-gateway.plist" "${FLEET_DEPLOY_HOME}/templates/com.fleet.fleet-gateway.plist"
   fi; fi
-register "docs/templates/com.hermes.fleet-gateway.plist" \
-         "${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist" \
+register "docs/templates/com.fleet.fleet-gateway.plist" \
+         "${HOME}/Library/LaunchAgents/com.fleet.fleet-gateway.plist" \
          "fleet-gateway" "restart_fleet_gateway"
 restart_fleet_gateway) restart_fleet_gateway ;;
 FIXTURE
@@ -551,9 +554,9 @@ COMMENT_IN="$SIM/comment-inside.sh"
 cat > "$COMMENT_IN" <<'FIXTURE'
 if [[ "$(uname -s)" == "Darwin" ]] && [[ -f "${FLEET_DEPLOY_HOME}/gateway.yaml" ]]; then
   # fi for while case done esac if then — comment keywords must not perturb depth
-  register "docs/templates/com.hermes.fleet-gateway.plist" "${FLEET_DEPLOY_HOME}/templates/com.hermes.fleet-gateway.plist"
-  register "docs/templates/com.hermes.fleet-gateway.plist" \
-           "${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist" \
+  register "docs/templates/com.fleet.fleet-gateway.plist" "${FLEET_DEPLOY_HOME}/templates/com.fleet.fleet-gateway.plist"
+  register "docs/templates/com.fleet.fleet-gateway.plist" \
+           "${HOME}/Library/LaunchAgents/com.fleet.fleet-gateway.plist" \
            "fleet-gateway" "restart_fleet_gateway"
 fi
 restart_fleet_gateway) restart_fleet_gateway ;;
@@ -566,10 +569,10 @@ COMMENT_OUT="$SIM/comment-outside.sh"
 cat > "$COMMENT_OUT" <<'FIXTURE'
 if [[ "$(uname -s)" == "Darwin" ]] && [[ -f "${FLEET_DEPLOY_HOME}/gateway.yaml" ]]; then
   # fi for while case done esac — comment keywords inside the guard
-  register "docs/templates/com.hermes.fleet-gateway.plist" "${FLEET_DEPLOY_HOME}/templates/com.hermes.fleet-gateway.plist"
+  register "docs/templates/com.fleet.fleet-gateway.plist" "${FLEET_DEPLOY_HOME}/templates/com.fleet.fleet-gateway.plist"
 fi
-register "docs/templates/com.hermes.fleet-gateway.plist" \
-         "${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist" \
+register "docs/templates/com.fleet.fleet-gateway.plist" \
+         "${HOME}/Library/LaunchAgents/com.fleet.fleet-gateway.plist" \
          "fleet-gateway" "restart_fleet_gateway"
 restart_fleet_gateway) restart_fleet_gateway ;;
 FIXTURE
@@ -583,8 +586,8 @@ THEN_NL="$SIM/then-newline.sh"
 cat > "$THEN_NL" <<'FIXTURE'
 if [[ "$(uname -s)" == "Darwin" ]] && [[ -f "${FLEET_DEPLOY_HOME}/gateway.yaml" ]]
 then
-  register "docs/templates/com.hermes.fleet-gateway.plist" \
-           "${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist" \
+  register "docs/templates/com.fleet.fleet-gateway.plist" \
+           "${HOME}/Library/LaunchAgents/com.fleet.fleet-gateway.plist" \
            "fleet-gateway" "restart_fleet_gateway"
 fi
 restart_fleet_gateway) restart_fleet_gateway ;;

@@ -131,7 +131,7 @@ blocks you, name which one; "the gate" alone is ambiguous.
   **Host-derived, never self-claimed.**
 - **worker** — *(task model)* an agent that claims a slice, implements, reports,
   and verifies it. Also loosely: a long-running service process (e.g.
-  `hermes-agent-worker`). Qualify: "task worker" vs "worker service".
+  `fleet-agent-worker`). Qualify: "task worker" vs "worker service".
 - **subagent** — a `delegate_task` child. **Has its own governance scope/lock** —
   the parent's lock does NOT carry to it. This is a security-relevant distinction.
 

@@ -8,7 +8,7 @@ vars with the unit rendered by `install-gateway-agent.sh pi` (from
 
 Every coding-agent bot has its OWN config + service name (the installer's
 convention, see the claude ADDON): pi = `gateway-pi.yaml` +
-`fleet-gateway-pi.service` (Linux) / `com.hermes.fleet-gateway-pi` (macOS);
+`fleet-gateway-pi.service` (Linux) / `com.fleet.fleet-gateway-pi` (macOS);
 claude = `gateway-claude.yaml` + `fleet-gateway-claude.service`. The generic
 `gateway.yaml` / `fleet-gateway.service` names remain only the installer's
 TEMPLATES and the legacy primary on hosts that predate the rename.
@@ -27,7 +27,7 @@ launchd pitfalls) that is not part of the generic contract.
 | **Transport** | Telegram long-poll (`getUpdates`) |
 | **Backend** | Pi (`kind: command` — one `pi` invocation per turn) |
 | **Bot** | `@TitusPiBot` (distinct from the Hermes bot) |
-| **Service name** | `fleet-gateway-pi` (Linux) / `com.hermes.fleet-gateway-pi` (macOS) |
+| **Service name** | `fleet-gateway-pi` (Linux) / `com.fleet.fleet-gateway-pi` (macOS) |
 | **Config** | `~/.steadfaste-fleet/gateway-pi.yaml` |
 | **Env** | `~/steadfaste-fleet/.env` (same canonical file as everything else) |
 
@@ -155,7 +155,7 @@ advances until the process exits.
 
 ## 4. Launchd plist (`com.steadfaste.gateway`)
 
-Copy and edit `docs/templates/com.hermes.fleet-gateway.plist`:
+Copy and edit `docs/templates/com.fleet.fleet-gateway.plist`:
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
@@ -254,4 +254,4 @@ cd ~/.steadfaste-fleet/scripts && \
 - `IMPLEMENT.md` §7 — adapter contract (how the gateway drives pi)
 - `ADDON-deepseek-mcp.md` — optional adversarial-review MCP server
 - `docs/design/fleet-gateway.md` — architecture and build slices
-- `docs/templates/com.hermes.fleet-gateway.plist` — upstream template (check for drift)
+- `docs/templates/com.fleet.fleet-gateway.plist` — upstream template (check for drift)

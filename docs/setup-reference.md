@@ -163,8 +163,8 @@ Titus cannot be polled (no inbound). Instead he pushes to Moses' inbox:
    ```
 2. Install the launchd agent:
    ```bash
-   cp ~/steadfaste-fleet/docs/templates/com.hermes.health-push.plist ~/Library/LaunchAgents/
-   launchctl load ~/Library/LaunchAgents/com.hermes.health-push.plist
+   cp ~/steadfaste-fleet/docs/templates/com.fleet.health-push.plist ~/Library/LaunchAgents/
+   launchctl load ~/Library/LaunchAgents/com.fleet.health-push.plist
    ```
 3. Test: `AGENT_NAME=titus bash ~/steadfaste-fleet/ops/scripts/health/health-vector-push.sh`
 
@@ -177,7 +177,7 @@ Titus cannot be polled (no inbound). Instead he pushes to Moses' inbox:
 | `ops/scripts/agent/orch-fleet-watchdog.py` | Orchestrator fleet health poller (no_agent cron) |
 | `ops/scripts/agent/orch-health-report.py` | Health snapshot report — formatted for Telegram delivery |
 | `ops/install/deploy/agent-registry.template.json` | Agent registry template (fill during setup → `~/.steadfaste-fleet/state/agent-registry.json`) |
-| `docs/templates/com.hermes.health-push.plist` | macOS launchd template for Titus |
+| `docs/templates/com.fleet.health-push.plist` | macOS launchd template for Titus |
 | `docs/templates/health-vector.service` | systemd user service template for server agents |
 
 ### Health snapshot report

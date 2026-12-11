@@ -56,7 +56,7 @@ Sources under `~/steadfaste-fleet/` → dest under `~/.hermes/` or `~/`.
 ### Dashboard
 | `ops/services/dashboard/server.py` | `~/.steadfaste-fleet/dashboard/server.py` | `restart_dashboard` |
 | `ops/services/dashboard/static/index.html` | `~/.steadfaste-fleet/dashboard/static/index.html` | |
-| `ops/services/dashboard/com.hermes.fleet-dashboard.plist` | `~/Library/LaunchAgents/com.hermes.fleet-dashboard.plist` | |
+| `ops/services/dashboard/com.fleet.fleet-dashboard.plist` | `~/Library/LaunchAgents/com.fleet.fleet-dashboard.plist` | |
 
 ### Agent inbox
 
@@ -134,7 +134,7 @@ file copies complete:
 |----------|---------|-------------|
 | `restart_legacy_sync` | `com.legacy-brain.sync-watch` | Unloads launchd, removes stale sync-watch.sh, re-runs install-legacy-sync.sh to regenerate script + reload plist |
 | `restart_langfuse` | Docker Compose stack | Runs `docker compose up -d` in `~/langfuse/` |
-| `restart_dashboard` | `com.hermes.fleet-dashboard` (kept name — the dashboard unit keeps its pre-rename identifier) | Unloads/reloads launchd plist |
+| `restart_dashboard` | `com.fleet.fleet-dashboard` (kept name — the dashboard unit keeps its pre-rename identifier) | Unloads/reloads launchd plist |
 
 ### restart_legacy_sync Pitfall
 

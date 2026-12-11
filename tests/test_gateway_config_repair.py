@@ -163,8 +163,8 @@ def test_fleet_update_deploys_and_runs_the_repair():
 def _setup(tmp_path, configs, env_lines):
     deploy = tmp_path / "deploy"
     (deploy / "templates").mkdir(parents=True)
-    shutil.copy(_REPO / "docs" / "templates" / "com.hermes.fleet-gateway.plist",
-                deploy / "templates" / "com.hermes.fleet-gateway.plist")
+    shutil.copy(_REPO / "docs" / "templates" / "com.fleet.fleet-gateway.plist",
+                deploy / "templates" / "com.fleet.fleet-gateway.plist")
     shutil.copy(_REPO / "docs" / "templates" / "fleet-gateway.service",
                 deploy / "templates" / "fleet-gateway.service")
     for name, cfg in configs.items():
@@ -259,9 +259,9 @@ def test_installing_the_primary_reloads_its_own_job_never_a_duplicate(tmp_path, 
     assert r.returncode == 0, r.stdout + r.stderr
     calls = log.read_text()
     if runner == "launchctl":
-        job = home / "Library" / "LaunchAgents" / "com.hermes.fleet-gateway.plist"
-        assert "bootstrap" in calls and "com.hermes.fleet-gateway.plist" in calls
-        assert not list(job.parent.glob("com.hermes.fleet-gateway-*"))
+        job = home / "Library" / "LaunchAgents" / "com.fleet.fleet-gateway.plist"
+        assert "bootstrap" in calls and "com.fleet.fleet-gateway.plist" in calls
+        assert not list(job.parent.glob("com.fleet.fleet-gateway-*"))
     else:
         job = home / ".config" / "systemd" / "user" / "fleet-gateway.service"
         assert "enable --now fleet-gateway.service" in calls
