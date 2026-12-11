@@ -412,17 +412,39 @@ def _build_hermes(spec: AgentSpec, ctx: dict):
 STOP_GRACE_S = 8.0
 
 
-def _descendants(pid: int) -> list:
-    """Every process under `pid` right now (empty if `ps` is unavailable)."""
+def _proc_table(root: str = "/proc") -> list:
+    """(pid, parent) pairs from Linux's /proc, for hosts without `ps`."""
+    pairs = []
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return []
+    for name in names:
+        if not name.isdigit():
+            continue
+        try:
+            with open(os.path.join(root, name, "stat"), "rb") as handle:
+                # "pid (name) state ppid ...": the name may hold spaces and ")".
+                pairs.append((int(name), int(handle.read().rsplit(b")", 1)[1].split()[1])))
+        except (OSError, ValueError, IndexError):
+            continue
+    return pairs
+
+
+def _ps_table() -> list:
     try:
         table = subprocess.run(["ps", "-A", "-o", "pid=", "-o", "ppid="],
                                capture_output=True, text=True, timeout=10).stdout
-        children: dict = {}
-        for line in table.splitlines():
-            child, parent = line.split()
-            children.setdefault(int(parent), []).append(int(child))
+        return [(int(c), int(p)) for c, p in (line.split() for line in table.splitlines())]
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return []
+
+
+def _descendants(pid: int) -> list:
+    """Every process under `pid` right now."""
+    children: dict = {}
+    for child, parent in _ps_table() or _proc_table():
+        children.setdefault(parent, []).append(child)
     found, stack = [], [pid]
     while stack:
         for child in children.get(stack.pop(), []):

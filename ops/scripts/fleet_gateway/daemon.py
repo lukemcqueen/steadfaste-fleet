@@ -853,7 +853,7 @@ class Gateway:
             self._reply(chat, "A turn is running. Wait for it, or send /stop first.")
             return True
         self._reply(chat, "🗜️ compacting this chat's context — this can take a minute…")
-        self._launch(chat, turn)
+        self._start_turn(chat, turn)
         return True
 
     def _compact(self, chat, envelope: dict, backend, turn: dict) -> None:
@@ -1210,7 +1210,7 @@ class Gateway:
                 q.append(envelope)
                 return
             turn = self._claim(chat, envelope, backend)
-        self._launch(chat, turn)
+        self._start_turn(chat, turn)
 
     def _claim(self, chat, envelope: dict, backend, compact: bool = False) -> dict:
         turn = {"ts": time.time(), "envelope": envelope, "backend": backend,
@@ -1218,7 +1218,7 @@ class Gateway:
         self.inflight[chat] = turn
         return turn
 
-    def _launch(self, chat, turn: dict) -> None:
+    def _start_turn(self, chat, turn: dict) -> None:
         """Run a claimed turn: off the poll loop when this gateway is concurrent."""
         if self.concurrent_turns and not _answers_async(turn["backend"]):
             threading.Thread(target=self._run_turn, args=(chat, turn), daemon=True,
@@ -1290,7 +1290,7 @@ class Gateway:
             if backend is None:
                 return
             following = self._claim(chat, nxt, backend)
-        self._launch(chat, following)
+        self._start_turn(chat, following)
 
     # ── /stop: end what is running ─────────────────────────────
     def _stop_turn(self, chat) -> tuple:
