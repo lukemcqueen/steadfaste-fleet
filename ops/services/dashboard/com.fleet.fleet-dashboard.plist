@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>com.hermes.fleet-dashboard</string>
+    <string>com.fleet.fleet-dashboard</string>
     <key>ProgramArguments</key>
     <array>
         <string>/Users/luke/.steadfaste-fleet/dashboard/venv/bin/python3</string>

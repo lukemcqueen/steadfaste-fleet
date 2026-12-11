@@ -109,7 +109,8 @@ def _fn(name: str) -> str:
 def test_the_code_hook_restarts_only_running_gateways_on_both_runners():
     body = _fn(HOOK)
     assert "--restart-loaded" in body                         # per-agent: loaded only
-    assert "launchctl list com.hermes.fleet-gateway" in body  # macOS: only when loaded
+    assert "local label=com.fleet.fleet-gateway" in body
+    assert 'launchctl list "$label"' in body                  # macOS: only when loaded
     assert "kickstart -k" in body
     assert "is-active --quiet fleet-gateway.service" in body  # Linux: only when active
     assert "systemctl --user restart fleet-gateway.service" in body

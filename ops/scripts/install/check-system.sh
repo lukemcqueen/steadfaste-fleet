@@ -339,7 +339,7 @@ check_service_manager() {
         SERVICES=(
             "com.ollama.serve"
             "com.hermes.gateway"
-            "com.hermes.fleet-dashboard"
+            "com.fleet.fleet-dashboard"
         )
         SERVICE_NAMES=(
             "Ollama"
@@ -370,6 +370,10 @@ check_service_manager() {
     
     for i in "${!SERVICES[@]}"; do
         local label="${SERVICES[$i]}"
+        if [[ "$label" == "com.fleet.fleet-dashboard" ]] &&
+           [[ -f "$HOME/Library/LaunchAgents/com.hermes.fleet-dashboard.plist" ]]; then  # old name
+            label="com.hermes.fleet-dashboard"  # old name, not moved yet
+        fi
         local display="${SERVICE_NAMES[$i]}"
         
         if [[ "$os" == "Darwin" ]]; then

@@ -464,7 +464,7 @@ INSTALLER = _REPO / "ops" / "scripts" / "install" / "install-gateway-agent.sh"
 def _installer_check(tmp_path, agent, configs, env_lines, hermes_lines=("TELEGRAM_BOT_TOKEN=999:hermes",)):
     deploy = tmp_path / "deploy"
     (deploy / "templates").mkdir(parents=True)
-    (deploy / "templates" / "com.hermes.fleet-gateway.plist").write_text("<plist/>")
+    (deploy / "templates" / "com.fleet.fleet-gateway.plist").write_text("<plist/>")
     for name, cfg in configs.items():
         path = deploy / name
         path.write_text(cfg if isinstance(cfg, str) else json.dumps(cfg))
@@ -580,12 +580,12 @@ esac
 
     def run(*loaded, plists=("claude", "codex"), fails=""):
         for a in plists:
-            (agents / f"com.hermes.fleet-gateway-{a}.plist").write_text("<plist/>")
+            (agents / f"com.fleet.fleet-gateway-{a}.plist").write_text("<plist/>")
         for a in loaded:
-            (state / f"com.hermes.fleet-gateway-{a}").touch()
+            (state / f"com.fleet.fleet-gateway-{a}").touch()
         env = dict(os.environ, HOME=str(home), PATH=f"{bindir}:{os.environ['PATH']}",
                    GATEWAY_LOAD_RETRY_S="0",
-                   STUB_BOOTSTRAP_FAILS=f"com.hermes.fleet-gateway-{fails}" if fails else "")
+                   STUB_BOOTSTRAP_FAILS=f"com.fleet.fleet-gateway-{fails}" if fails else "")
         r = subprocess.run(["bash", str(INSTALLER), "--restart-loaded"],
                            capture_output=True, text=True, env=env)
         return r, log.read_text() if log.exists() else "", state
@@ -596,10 +596,10 @@ def test_restart_loaded_restarts_loaded_jobs_and_leaves_a_paused_one_alone(stub_
     """ADV-11344 close finding: a deploy must not re-enable a bot an operator unloaded."""
     r, calls, state = stub_launchctl("claude")          # codex installed but unloaded
     assert r.returncode == 0, r.stderr
-    assert "restarted com.hermes.fleet-gateway-claude" in r.stdout
-    assert "com.hermes.fleet-gateway-codex is not loaded" in r.stdout
+    assert "restarted com.fleet.fleet-gateway-claude" in r.stdout
+    assert "com.fleet.fleet-gateway-codex is not loaded" in r.stdout
     assert "bootstrap" in calls and "fleet-gateway-codex.plist" not in calls
-    assert not (state / "com.hermes.fleet-gateway-codex").exists()
+    assert not (state / "com.fleet.fleet-gateway-codex").exists()
 
 
 def test_restart_loaded_reports_a_job_that_did_not_come_back(stub_launchctl):
@@ -687,11 +687,11 @@ def test_install_path_fails_when_the_job_does_not_load(stub_launchctl, tmp_path)
     _stub, _calls, _state = stub_launchctl(plists=())       # builds HOME + stub launchctl
     deploy = tmp_path / "deploy"
     (deploy / "templates").mkdir(parents=True)
-    (deploy / "templates" / "com.hermes.fleet-gateway.plist").write_text(
+    (deploy / "templates" / "com.fleet.fleet-gateway.plist").write_text(
         '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>'
-        '<key>Label</key><string>com.hermes.fleet-gateway</string>'
+        '<key>Label</key><string>com.fleet.fleet-gateway</string>'
         '<key>Program</key><string>/bin/true --config .steadfaste-fleet/gateway.yaml '
-        'com.hermes.fleet-gateway.log</string></dict></plist>\n')
+        'com.fleet.fleet-gateway.log</string></dict></plist>\n')
     (deploy / "gateway-claude.yaml").write_text(json.dumps(_cfg("TELEGRAM_BOT_TOKEN_CLAUDE", "claude")))
     env_file = tmp_path / "fleet.env"
     env_file.write_text("TELEGRAM_BOT_TOKEN_CLAUDE=111:claude\n")
@@ -701,8 +701,8 @@ def test_install_path_fails_when_the_job_does_not_load(stub_launchctl, tmp_path)
                PATH=f"{tmp_path / 'bin'}:{os.environ['PATH']}", GATEWAY_LOAD_RETRY_S="0")
     ok = subprocess.run(["bash", str(INSTALLER), "claude"], capture_output=True, text=True, env=env)
     assert ok.returncode == 0, ok.stderr
-    assert "✓ loaded com.hermes.fleet-gateway-claude" in ok.stdout
-    env["STUB_BOOTSTRAP_FAILS"] = "com.hermes.fleet-gateway-claude"
+    assert "✓ loaded com.fleet.fleet-gateway-claude" in ok.stdout
+    env["STUB_BOOTSTRAP_FAILS"] = "com.fleet.fleet-gateway-claude"
     bad = subprocess.run(["bash", str(INSTALLER), "claude"], capture_output=True, text=True, env=env)
     assert bad.returncode == 1
     assert "not loaded after bootstrap" in bad.stderr and "✓ loaded" not in bad.stdout

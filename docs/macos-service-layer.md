@@ -16,11 +16,13 @@ docs audit, which both pointed at this file before it existed.
 
 | Template | Label | What it runs | Notes |
 |---|---|---|---|
-| `com.hermes.fleet-gateway.plist` | `com.hermes.fleet-gateway` | the decoupled messaging gateway daemon (`fleet_gateway/daemon.py`) | No Hermes dependency. Sources `~/steadfaste-fleet/.env`, runs the launcher guard, execs the **fleet venv**. Exits **75** for `/restart` on macOS. |
+| `com.fleet.fleet-gateway.plist` | `com.fleet.fleet-gateway` | the decoupled messaging gateway daemon (`fleet_gateway/daemon.py`) | No Hermes dependency. Sources `~/steadfaste-fleet/.env`, runs the launcher guard, execs the **fleet venv**. Exits **75** for `/restart` on macOS. |
 | `com.hermes.gateway.plist` | `com.hermes.gateway` | the **Hermes** runtime gateway (`hermes_agent.gateway.run`) | The one service that legitimately uses the Hermes venv (the module lives there). Candidates for decommission as hosts migrate. |
-| `com.hermes.fleet-dashboard.plist` | `com.hermes.fleet-dashboard` | the fleet dashboard (`dashboard/server.py`) | Dedicated dashboard venv, or the fleet venv as Option B. |
-| `com.hermes.health-push.plist` | `com.hermes.health-push` | `ops/scripts/health/health-vector-push.sh` every 10 min | **Client-only agents (Titus, Gisu, Joseph) install this.** Set `AGENT_NAME` per host. |
+| `com.fleet.fleet-dashboard.plist` | `com.fleet.fleet-dashboard` | the fleet dashboard (`dashboard/server.py`) | Dedicated dashboard venv, or the fleet venv as Option B. |
+| `com.fleet.health-push.plist` | `com.fleet.health-push` | `ops/scripts/health/health-vector-push.sh` every 10 min | **Client-only agents (Titus, Gisu, Joseph) install this.** Set `AGENT_NAME` per host. |
 | `com.docker.docker.plist` | `com.docker.docker` | Docker Desktop, unattended | So containers with `restart:` policy come back after login. |
+
+Services the fleet creates are named `com.fleet.<name>` (systemd: `fleet-<name>`). Hosts installed under the older `com.hermes.<name>` names are moved by `fleet-update.sh` (`ops/scripts/lib/fleet-services.sh`): the old job is stopped first, a paused job stays paused, and the old one is restored if the new one does not start. Moved files are kept in `~/.steadfaste-fleet/state/old-services/`. `com.hermes.gateway` and `ai.hermes.gateway` belong to Hermes and keep their names.
 
 ## The three launchd rules (each one cost a broken service)
 
@@ -58,16 +60,16 @@ docs audit, which both pointed at this file before it existed.
 ## Install / check / remove
 
 ```bash
-cp docs/templates/com.hermes.fleet-gateway.plist ~/Library/LaunchAgents/
-launchctl load  ~/Library/LaunchAgents/com.hermes.fleet-gateway.plist
-launchctl list com.hermes.fleet-gateway            # check
-tail -f ~/Library/Logs/com.hermes.fleet-gateway.log
-launchctl unload ~/Library/LaunchAgents/com.hermes.fleet-gateway.plist   # remove
-rm ~/Library/LaunchAgents/com.hermes.fleet-gateway.plist
+cp docs/templates/com.fleet.fleet-gateway.plist ~/Library/LaunchAgents/
+launchctl load  ~/Library/LaunchAgents/com.fleet.fleet-gateway.plist
+launchctl list com.fleet.fleet-gateway            # check
+tail -f ~/Library/Logs/com.fleet.fleet-gateway.log
+launchctl unload ~/Library/LaunchAgents/com.fleet.fleet-gateway.plist   # remove
+rm ~/Library/LaunchAgents/com.fleet.fleet-gateway.plist
 ```
 
 ⚠️ **Only one poller per bot token.** Stop the incumbent (`com.hermes.gateway`) before loading
-`com.hermes.fleet-gateway`, or the two 409 against each other.
+`com.fleet.fleet-gateway`, or the two 409 against each other.
 
 ## Enforced, not documented-only
 

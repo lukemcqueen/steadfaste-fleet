@@ -21,7 +21,11 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/os-config.sh"
 
-SERVICE_NAME="com.hermes.fleet-update"
+source "${SCRIPT_DIR}/../lib/fleet-services.sh" 2>/dev/null || source "${SCRIPT_DIR}/lib/fleet-services.sh"
+# launchd labels are reverse-DNS; systemd units and the other runners are not.
+SERVICE_NAME="com.fleet.fleet-update"
+[[ "$FLEET_OS" == "macos" ]] || SERVICE_NAME="fleet-update"
+OLD_SERVICE_NAME="com.hermes.fleet-update"  # old name
 UPDATE_SCRIPT="${FLEET_DEPLOY_HOME:-${HOME}/.steadfaste-fleet}/scripts/fleet-update.sh"
 STATE_DIR="${FLEET_DEPLOY_HOME:-${HOME}/.steadfaste-fleet}/state"
 mkdir -p "$STATE_DIR"
@@ -38,6 +42,11 @@ install_cron() {
     return 1
   fi
 
+  case "$FLEET_OS" in
+    macos)   fleet_move_launchd fleet-update || return 1 ;;
+    linux)   fleet_move_unit "$OLD_SERVICE_NAME" "$SERVICE_NAME" || return 1 ;;
+    windows) powershell -Command "Unregister-ScheduledTask -TaskName '${OLD_SERVICE_NAME}' -Confirm:\$false" 2>/dev/null || true ;;
+  esac
   if [[ "$FLEET_OS" == "macos" ]]; then
     _install_launchd
   elif [[ "$FLEET_OS" == "linux" ]]; then
@@ -51,6 +60,10 @@ install_cron() {
 }
 
 uninstall_cron() {
+  case "$FLEET_OS" in
+    macos) fleet_move_launchd fleet-update || true ;;
+    linux) fleet_move_unit "$OLD_SERVICE_NAME" "$SERVICE_NAME" || true ;;
+  esac
   if [[ "$FLEET_OS" == "macos" ]]; then
     _uninstall_launchd
   elif [[ "$FLEET_OS" == "linux" ]]; then
@@ -179,12 +192,12 @@ _uninstall_windows() {
 # ── Crontab fallback ─────────────────────────────────────────
 _install_crontab() {
   local cron_line="0 3 * * * ${UPDATE_SCRIPT} >> ${STATE_DIR}/cron-output.log 2>> ${STATE_DIR}/cron-error.log"
-  (crontab -l 2>/dev/null | grep -v "${SERVICE_NAME}" || true; echo "${cron_line}") | crontab -
+  (crontab -l 2>/dev/null | grep -vF "${UPDATE_SCRIPT}" || true; echo "${cron_line}") | crontab -
   info "crontab entry installed: ${SERVICE_NAME} (daily 3am)"
 }
 
 _uninstall_crontab() {
-  crontab -l 2>/dev/null | grep -v "${SERVICE_NAME}" | crontab - 2>/dev/null || true
+  crontab -l 2>/dev/null | grep -vF "${UPDATE_SCRIPT}" | crontab - 2>/dev/null || true
   info "crontab entry removed: ${SERVICE_NAME}"
 }
 

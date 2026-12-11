@@ -508,11 +508,11 @@ For agents with no inbound access (`health_method="inbox"`). Runs on a cron/laun
 bash ~/steadfaste-fleet/ops/scripts/health-vector-push.sh
 ```
 
-**macOS launchd plist** at `docs/templates/com.hermes.health-push.plist`:
+**macOS launchd plist** at `docs/templates/com.fleet.health-push.plist`:
 ```xml
 <dict>
     <key>Label</key>
-    <string>com.hermes.health-push</string>
+    <string>com.fleet.health-push</string>
     <key>ProgramArguments</key>
     <array>
         <string>/bin/bash</string>
@@ -531,9 +531,9 @@ bash ~/steadfaste-fleet/ops/scripts/health-vector-push.sh
     <key>RunAtLoad</key>
     <true/>
     <key>StandardOutPath</key>
-    <string>/tmp/com.hermes.health-push.log</string>
+    <string>/tmp/com.fleet.health-push.log</string>
     <key>StandardErrorPath</key>
-    <string>/tmp/com.hermes.health-push.err</string>
+    <string>/tmp/com.fleet.health-push.err</string>
 </dict>
 ```
 
@@ -719,15 +719,15 @@ Copy the script to `~/.hermes/scripts/` first. See AGENTS.md for full setup.
 
 2. **Install the launchd push agent:**
    ```bash
-   cp ~/steadfaste-fleet/docs/templates/com.hermes.health-push.plist ~/Library/LaunchAgents/
-   launchctl load ~/Library/LaunchAgents/com.hermes.health-push.plist
+   cp ~/steadfaste-fleet/docs/templates/com.fleet.health-push.plist ~/Library/LaunchAgents/
+   launchctl load ~/Library/LaunchAgents/com.fleet.health-push.plist
    ```
 
 3. **Test:**
    ```bash
    AGENT_NAME=titus bash ~/steadfaste-fleet/ops/scripts/health-vector-push.sh
    ```
-   Silent = success. Errors go to `/tmp/com.hermes.health-push.err`.
+   Silent = success. Errors go to `/tmp/com.fleet.health-push.err`.
 
 ## Diagnostic Procedure: "Hourly report says 🔴 unreachable, manual run is green"
 

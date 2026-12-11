@@ -96,7 +96,7 @@ daemon serves one bot (`bots[0]`), so you never route two agents through one bot
 | config | `~/.steadfaste-fleet/gateway.yaml` | `gateway-claude.yaml` | `gateway-<agent>.yaml` |
 | token env (`~/steadfaste-fleet/.env`) | `PI_TELEGRAM_BOT_TOKEN` | `TELEGRAM_BOT_TOKEN_CLAUDE` | `TELEGRAM_BOT_TOKEN_<AGENT>` |
 | `state_namespace` | none (original filenames) | `claude` | `<agent>` (**required**) |
-| launchd job | `com.hermes.fleet-gateway` | `com.hermes.fleet-gateway-claude` | `com.hermes.fleet-gateway-<agent>` |
+| launchd job | `com.fleet.fleet-gateway` | `com.fleet.fleet-gateway-claude` | `com.fleet.fleet-gateway-<agent>` |
 | adapter | `fleet_gateway/pi_control.py` | `fleet_gateway/claude_control.py` | only if the CLI needs one |
 
 **Steps** (worked example: `ops/install/harnesses/claude-code/ADDON-telegram-gateway.md`):

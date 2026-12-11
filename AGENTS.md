@@ -336,7 +336,7 @@ Non-orchestrators: submit proposals via the orchestrator inbox (`📝 PROPOSAL: 
 
 ## Agent Worker
 
-Install `hermes-agent-worker` systemd `--user` service to poll inbox every 30s. See [`docs/operations-reference.md`](docs/operations-reference.md).
+Install `fleet-agent-worker` systemd `--user` service to poll inbox every 30s. See [`docs/operations-reference.md`](docs/operations-reference.md).
 
 ## Contact Protocol
 

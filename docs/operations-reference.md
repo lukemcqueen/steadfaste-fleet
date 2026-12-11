@@ -238,7 +238,7 @@ bash ops/scripts/agent/install-worker.sh <YOUR_NAME>
 
 The installer:
 1. Copies `agent-worker.py` to `~/.hermes/scripts/`
-2. Creates systemd `--user` service at `~/.config/systemd/user/hermes-agent-worker.service`
+2. Creates systemd `--user` service at `~/.config/systemd/user/fleet-agent-worker.service`
 3. Auto-grants bus permissions if running on the bus machine
 4. Starts the service via `systemctl --user start`
 5. Verifies it's running
@@ -270,7 +270,7 @@ Also accepts `FLEET_BUS_FALLBACK_URL` and `FLEET_BUS_AUTH` (primary names). Depr
 > pull the latest code and restart:
 > ```bash
 > cd ~/steadfaste-fleet && git pull && bash ops/scripts/fleet-update.sh
-> systemctl --user restart hermes-agent-worker
+> systemctl --user restart fleet-agent-worker
 >```
 > Run `fleet-doctor` after to verify no warnings.
 

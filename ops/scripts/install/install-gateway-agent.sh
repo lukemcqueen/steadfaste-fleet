@@ -6,13 +6,13 @@
 #
 #   config   ~/.steadfaste-fleet/gateway-<agent>.yaml   (a `kind: command` backend,
 #            its own `state_namespace`, its own `bots[0].token_ref`)
-#   job      macOS:  com.hermes.fleet-gateway-<agent>   (launchd, rendered from
-#                    docs/templates/com.hermes.fleet-gateway.plist — the same
+#   job      macOS:  com.fleet.fleet-gateway-<agent>   (launchd, rendered from
+#                    docs/templates/com.fleet.fleet-gateway.plist — the same
 #                    guard, venv and /restart exit-75 policy as the original gateway)
 #            Linux:  fleet-gateway-<agent>.service      (systemd --user, rendered
 #                    from docs/templates/fleet-gateway.service — same guard, venv
 #                    and Restart=always policy as the primary unit)
-#   log      macOS:  ~/Library/Logs/com.hermes.fleet-gateway-<agent>.log
+#   log      macOS:  ~/Library/Logs/com.fleet.fleet-gateway-<agent>.log
 #            Linux:  journalctl --user -u fleet-gateway-<agent>.service
 #
 # The runner is capability-detected, not uname-guessed: `launchctl` present ->
@@ -26,7 +26,7 @@
 #   bash install-gateway-agent.sh <agent> --check    # validate only, change nothing
 #
 # The PRIMARY gateway: the first agent a host put on Telegram runs from
-# ~/.steadfaste-fleet/gateway.yaml as com.hermes.fleet-gateway (macOS) or
+# ~/.steadfaste-fleet/gateway.yaml as com.fleet.fleet-gateway (macOS) or
 # fleet-gateway.service (Linux), not as gateway-<agent>.yaml. When there is no
 # gateway-<agent>.yaml and gateway.yaml has a `kind: command` backend named
 # <agent> (pi on most hosts), <agent> IS the primary gateway: --check validates
@@ -108,7 +108,8 @@ if [[ "${1:-}" == "--restart-loaded" ]]; then
   need_runner "restart gateway jobs"
   rc=0
   if [[ "$RUNNER" == "launchd" ]]; then
-    for plist in "$HOME"/Library/LaunchAgents/com.hermes.fleet-gateway-*.plist; do
+    for plist in "$HOME"/Library/LaunchAgents/com.fleet.fleet-gateway-*.plist \
+                 "$HOME"/Library/LaunchAgents/com.hermes.fleet-gateway-*.plist; do  # old name
       [[ -f "$plist" ]] || continue
       label="$(basename "$plist" .plist)"
       if ! launchctl list "$label" >/dev/null 2>&1; then
@@ -169,14 +170,14 @@ then
   echo "ℹ $agent is the primary gateway (gateway.yaml)"
 fi
 if [[ "$PRIMARY" == 1 ]]; then
-  LABEL="com.hermes.fleet-gateway"
+  LABEL="com.fleet.fleet-gateway"
   UNIT="fleet-gateway"
 else
-  LABEL="com.hermes.fleet-gateway-$agent"
+  LABEL="com.fleet.fleet-gateway-$agent"
   UNIT="fleet-gateway-$agent"
 fi
 if [[ "$RUNNER" == "launchd" ]]; then
-  TEMPLATE="${GATEWAY_PLIST_TEMPLATE:-$DEPLOY/templates/com.hermes.fleet-gateway.plist}"
+  TEMPLATE="${GATEWAY_PLIST_TEMPLATE:-$DEPLOY/templates/com.fleet.fleet-gateway.plist}"
   JOB_DEST="$HOME/Library/LaunchAgents/$LABEL.plist"
 else
   TEMPLATE="${GATEWAY_UNIT_TEMPLATE:-$DEPLOY/templates/fleet-gateway.service}"
@@ -322,6 +323,15 @@ fi
 # Render: the template's label, log and config become this agent's. --check above
 # exits before this — validation never needs a template, only install does.
 need_runner "load the gateway job"
+# An install under the old name is moved first: never two pollers on one bot.
+if [[ "$RUNNER" == "launchd" ]]; then
+  _here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  SERVICES_LIB="$_here/lib/fleet-services.sh"           # deployed: scripts/lib
+  [[ -f "$SERVICES_LIB" ]] || SERVICES_LIB="$_here/../lib/fleet-services.sh"  # repo
+  source "$SERVICES_LIB"
+  FLEET_SERVICE_RUNNER=launchd fleet_move_launchd "${LABEL#com.fleet.}" \
+    || { echo "✗ the old-name job could not be moved — nothing changed" >&2; exit 1; }
+fi
 [[ -f "$TEMPLATE" ]] || { echo "✗ no job template at $TEMPLATE (run fleet-update.sh)" >&2; exit 1; }
 mkdir -p "$(dirname "$JOB_DEST")"
 if [[ "$PRIMARY" == 1 ]]; then
@@ -334,8 +344,8 @@ if [[ "$PRIMARY" == 1 ]]; then
   fi
   mv "$JOB_DEST.tmp" "$JOB_DEST"
 elif [[ "$RUNNER" == "launchd" ]]; then
-  sed -e "s#<string>com.hermes.fleet-gateway</string>#<string>$LABEL</string>#" \
-      -e "s#com.hermes.fleet-gateway.log#$LABEL.log#" \
+  sed -e "s#<string>com.fleet.fleet-gateway</string>#<string>$LABEL</string>#" \
+      -e "s#com.fleet.fleet-gateway.log#$LABEL.log#" \
       -e "s#\.steadfaste-fleet/gateway.yaml#.steadfaste-fleet/gateway-$agent.yaml#" \
       "$TEMPLATE" > "$JOB_DEST.tmp"
   grep -q "<string>$LABEL</string>" "$JOB_DEST.tmp" && grep -q "gateway-$agent.yaml" "$JOB_DEST.tmp" \

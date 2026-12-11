@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # health-vector-push.sh — Push health vector to Moses via Agent Bus.
 # Runs via launchd on client-only agents (every 10m — see
-# docs/templates/com.hermes.health-push.plist). Silent when healthy.
+# docs/templates/com.fleet.health-push.plist). Silent when healthy.
 set -euo pipefail
 
 # ── Config ──

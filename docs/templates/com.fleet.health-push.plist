@@ -16,11 +16,11 @@
 
   Setup:
     1. Set AGENT_NAME below to YOUR agent name (titus / gisu / joseph / …)
-    2. cp this file to ~/Library/LaunchAgents/com.hermes.health-push.plist
-    3. launchctl load ~/Library/LaunchAgents/com.hermes.health-push.plist
+    2. cp this file to ~/Library/LaunchAgents/com.fleet.health-push.plist
+    3. launchctl load ~/Library/LaunchAgents/com.fleet.health-push.plist
 
   Check:
-    tail -f /tmp/com.hermes.health-push.err
+    tail -f /tmp/com.fleet.health-push.err
 
   ⚠️ Script lives in health/ (not scripts/ root) and the repo must be at
      ~/steadfaste-fleet. If yours is elsewhere, change the $HOME path below.
@@ -28,7 +28,7 @@
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>com.hermes.health-push</string>
+    <string>com.fleet.health-push</string>
 
     <!-- $HOME is expanded by the shell (launchd will not); exec keeps no shell around. -->
     <key>ProgramArguments</key>
@@ -53,7 +53,7 @@
     <integer>600</integer>
 
     <key>StandardErrorPath</key>
-    <string>/tmp/com.hermes.health-push.err</string>
+    <string>/tmp/com.fleet.health-push.err</string>
 
     <key>StandardOutPath</key>
     <string>/dev/null</string>

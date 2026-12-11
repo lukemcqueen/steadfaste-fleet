@@ -3252,28 +3252,33 @@ def check_services(res):
 
   # Worker service conflict check
   if IS_LINUX:
-    worker_active = run_bg(["systemctl", "--user", "is-active", "hermes-agent-worker"], timeout=5).strip()
+    worker = "fleet-agent-worker"
+    worker_active = run_bg(["systemctl", "--user", "is-active", worker], timeout=5).strip()
+    if worker_active != "active":
+      old = run_bg(["systemctl", "--user", "is-active", "hermes-agent-worker"], timeout=5).strip()  # old name
+      if old == "active":
+        worker, worker_active = "hermes-agent-worker", old  # old name
     if worker_active == "active":
       handler_cron_active = run_bg(["crontab", "-l"], timeout=5)
       has_handler = "agent-message-handler" in handler_cron_active
       if has_handler:
         res.add("worker-service", "WARN",
-            "hermes-agent-worker active + agent-message-handler cron — "
+            f"{worker} active + agent-message-handler cron — "
             "worker consumes inbox messages with vt=120 and skips non-workflow types, "
             "preventing the handler from seeing them",
-            "Stop/disable: systemctl --user stop hermes-agent-worker && "
-            "systemctl --user disable hermes-agent-worker && "
-            "rm ~/.config/systemd/user/hermes-agent-worker.service && "
+            f"Stop/disable: systemctl --user stop {worker} && "
+            f"systemctl --user disable {worker} && "
+            f"rm ~/.config/systemd/user/{worker}.service && "
             "systemctl --user daemon-reload")
       else:
         res.add("worker-service", "PASS",
-            "hermes-agent-worker active (no handler cron — no conflict)")
+            f"{worker} active (no handler cron — no conflict)")
     elif worker_active == "inactive" or "inactive" in worker_active:
-      res.add("worker-service", "PASS", "hermes-agent-worker not active")
+      res.add("worker-service", "PASS", f"{worker} not active")
     elif worker_active:
       res.add("worker-service", "WARN",
-          f"hermes-agent-worker state: {worker_active}",
-          "systemctl --user status hermes-agent-worker")
+          f"{worker} state: {worker_active}",
+          f"systemctl --user status {worker}")
 
 
 # Canonical user-unit table per agent role (units/1 evidence 2026-12-03:
@@ -3300,7 +3305,9 @@ CANONICAL_USER_UNITS = {
     "health-vector.service",          # all surveyed hosts
     "ollama.service",                 # joseph, kustos
     "com.ollama.serve.service",       # kustos
-    "hermes-agent-worker.service",    # joseph
+    "fleet-agent-worker.service",     # joseph
+    "hermes-agent-worker.service",    # old name, until moved
+    "fleet-update.timer",             # daily update
     "cortex-dashboard.service",       # joseph
     "homebrew.postgresql@14.service", # joseph
     "com.hermes.cortex-update.timer", # joseph
