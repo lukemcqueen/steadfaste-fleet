@@ -45,6 +45,8 @@ import select
 import signal
 import subprocess
 import sys
+import threading
+import tempfile
 import time
 
 # The launcher is a symlink into a bin dir that is not on a service PATH, so a
@@ -106,6 +108,12 @@ def _rpc(base_argv: list, command: dict, *, deadline_s: float = 120.0) -> dict:
         # spawned, instead of leaving them to hold our pipes (and the host) open.
         start_new_session=True,
     )
+    if threading.current_thread() is threading.main_thread():
+        # /stop signals OUR group; pi has its own, so pass the stop on.
+        def stop(*_):
+            _kill(proc)
+            raise SystemExit(COULD_NOT_VERIFY)
+        signal.signal(signal.SIGTERM, stop)
     req = {"id": "pi-control-1", **command}
     try:
         assert proc.stdin is not None
@@ -431,7 +439,83 @@ def cmd_stats(args) -> int:
     return 0
 
 
+# ── turn: one gateway message, with progress ─────────────────────────────────
+
+def _step(event: dict) -> str:
+    args = event.get("args") or {}
+    detail = next((str(args[k]) for k in ("command", "path", "pattern", "url", "query")
+                   if args.get(k)), "")
+    detail = " ".join(detail.split())[:80]
+    return f"🔧 {event.get('toolName', 'tool')}" + (f": {detail}" if detail else "")
+
+
+def cmd_turn(argv: list) -> int:
+    """``turn --session-id S [--model M] <prompt>`` for the gateway.
+
+    ``pi -p`` prints nothing until it finishes, so this reads ``--mode json``:
+    tool calls and interim remarks go to stderr (the gateway's progress channel),
+    the last assistant message alone to stdout. The prompt is the LAST argument and
+    is never parsed as an option here. pi stays in this process group, so the
+    gateway's /stop reaches it.
+    """
+    rest, prompt = argv[:-1], argv[-1] if argv else ""
+    opts = {"--session-id": "", "--model": ""}
+    for i in range(0, len(rest), 2):
+        if rest[i] not in opts or i + 1 >= len(rest):
+            print(f"pi-control: unexpected argument {rest[i]!r}", file=sys.stderr)
+            return REFUSED
+        opts[rest[i]] = rest[i + 1]
+    if not argv or not opts["--session-id"]:
+        print("pi-control: turn needs --session-id and a prompt", file=sys.stderr)
+        return REFUSED
+    cmd = [_pi_bin(), "--mode", "json", "-p"]
+    for flag, value in opts.items():
+        if value:
+            cmd += [flag, value]
+    answer, error = "", ""
+    with tempfile.TemporaryFile("w+") as noise:      # extensions log to stderr
+        try:
+            proc = subprocess.Popen(cmd + [prompt], stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=noise,
+                                    text=True, bufsize=1)
+        except OSError as e:
+            print(f"pi-control: could not run pi ({e})", file=sys.stderr)
+            return COULD_NOT_VERIFY
+        for line in proc.stdout or ():
+            try:
+                event = json.loads(line)
+                kind = event.get("type")
+            except (ValueError, AttributeError):
+                continue
+            if kind == "tool_execution_start":
+                if answer:
+                    print(f"💬 {' '.join(answer.split())[:120]}", file=sys.stderr)
+                    answer = ""
+                print(_step(event), file=sys.stderr, flush=True)
+            elif kind == "message_end":
+                message = event.get("message") or {}
+                if message.get("role") != "assistant":
+                    continue
+                content = message.get("content") or []
+                answer = "".join(b.get("text", "") for b in content
+                                 if isinstance(b, dict) and b.get("type") == "text").strip()
+                error = (str(message.get("errorMessage") or "error")
+                         if message.get("stopReason") == "error" else "")
+        rc = proc.wait()
+        if answer:
+            print(answer, flush=True)
+        if rc == 0 and not error:
+            return 0
+        noise.seek(0)
+        tail = " ".join(noise.read()[-400:].split())
+    print(error or f"pi exited {rc}: {tail}", file=sys.stderr)
+    return COULD_NOT_VERIFY
+
+
 def main(argv=None) -> int:
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ["turn"]:
+        return cmd_turn(argv[1:])
     ap = argparse.ArgumentParser(prog="pi-control",
                                  description="pi commands the gateway cannot send "
                                              "as a prompt (compact, check-model, state, stats)")

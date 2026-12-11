@@ -610,8 +610,15 @@ class TelegramAdapter(TransportAdapter):
         media = extract_media(msg)
         if not text and not media:
             return None
-        reply_to = (msg.get("reply_to_message") or {}).get("message_id")
+        replied = msg.get("reply_to_message") or {}
+        reply_to = replied.get("message_id")
+        # The text the human is answering: their selected quote, else the whole
+        # message. A forum topic's opening service message has neither.
+        quoted = ((msg.get("quote") or {}).get("text") or replied.get("text")
+                  or replied.get("caption") or "")[:2000]
         return {
+            "reply_to_text": quoted,
+            "reply_to_bot": bool((replied.get("from") or {}).get("is_bot")),
             "msg_id": env.new_msg_id(),
             "ts": msg.get("date", time.time()),
             "from_agent": "",

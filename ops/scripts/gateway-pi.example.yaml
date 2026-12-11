@@ -4,11 +4,15 @@
     {
       "name": "pi",
       "kind": "command",
-      "command": ["/home/<user>/.pi/agent/bin/pi"],
+      # Turns go through pi_control.py so tool calls show as progress (`pi -p` alone
+      # prints nothing until it is done). If pi is not at ~/.pi/agent/bin/pi or
+      # ~/.local/bin/pi, set PI_BIN to its absolute path in `env`.
+      "command": ["/usr/bin/python3", "/home/<user>/.steadfaste-fleet/scripts/fleet_gateway/pi_control.py", "turn"],
       "output": "raw",
       "timeout_s": 300,
       "reply_mode": "sync",
       "stream": true,
+      "stream_stderr": true,
       # Model default: OMIT `model` to use the fleet session model (the same
       # plumbing as the Hermes session — fleet_lib.models: SESSION_MODEL env →
       # ~/.steadfaste-fleet/.env → config/router-models.json baseline, label-

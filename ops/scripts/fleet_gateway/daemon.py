@@ -55,6 +55,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import signal
 import plistlib
 import re
 import subprocess
@@ -245,12 +246,16 @@ class _TypingKeeper(threading.Thread):
 class _Streamer:
     """Show a turn's progress by editing ONE message (never a message per partial).
 
-    Throttled because Telegram rate-limits edits: a partial every line would be rejected and
-    would also be unreadable. On any failure it gives up (failed=True) and the final text is
-    delivered normally — streaming is a courtesy, never the delivery path.
+    Two kinds of input. `partial` is the answer as it grows: the message becomes the
+    answer. `progress` (tool steps) and `heartbeat` (a quiet agent) turn it into a
+    "Working" note instead, and the answer then arrives as a NEW message so the phone
+    notifies. Throttled because Telegram rate-limits edits. On any failure it gives up
+    (failed=True) and the final text is delivered normally.
     """
 
     MIN_INTERVAL_S = 1.5
+    HEARTBEAT_EVERY_S = 10.0
+    SHOWN_STEPS = 5
 
     def __init__(self, gateway, chat, envelope):
         self.gw = gateway
@@ -260,38 +265,100 @@ class _Streamer:
         self.last_sent = ""
         self.last_at = 0.0
         self.failed = False
+        self.started = time.time()
+        self.steps: list = []
+        self.count = 0
+        self.text = ""
+        self.working = False
+        self.closed = False
+        self._lock = threading.RLock()
 
     @property
     def streamed(self) -> bool:
         return self.message_id is not None and not self.failed
 
     def partial(self, text: str) -> None:
-        if self.failed or not text or text == self.last_sent:
+        with self._lock:
+            if self.closed or not text:
+                return
+            self.text = text
+            self._show(self._working_view() if self.working else text)
+
+    def progress(self, line: str) -> None:
+        with self._lock:
+            if self.closed or not line:
+                return
+            line = line[:200]
+            # A reasoning ticker replaces itself rather than filling the list.
+            if line.startswith("🧠") and self.steps and self.steps[-1].startswith("🧠"):
+                self.steps[-1] = line
+            else:
+                self.steps.append(line)
+                self.count += 1
+            self.working = True
+            self._show(self._working_view())
+
+    def heartbeat(self, after_s: float) -> None:
+        with self._lock:
+            now = time.time()
+            if (self.closed or now - self.started < after_s
+                    or now - self.last_at < self.HEARTBEAT_EVERY_S):
+                return
+            self.working = True
+            self._show(self._working_view())
+
+    def _elapsed(self) -> str:
+        s = int(time.time() - self.started)
+        return f"{s // 60}m {s % 60:02d}s" if s >= 60 else f"{s}s"
+
+    def _working_view(self) -> str:
+        view = [f"⏳ Working ({self._elapsed()})"]
+        view += [f"• {step}" for step in self.steps[-self.SHOWN_STEPS:]]
+        if self.text:
+            view += ["", self.text[-1500:]]
+        return "\n".join(view)
+
+    def _show(self, view: str) -> None:
+        if self.failed or view == self.last_sent:
             return
         now = time.time()
         if now - self.last_at < self.MIN_INTERVAL_S:
             return
         self.last_at = now
-        self.last_sent = text
+        self.last_sent = view
         tr = self.gw.transport
         if self.message_id is None:
             send_text = getattr(tr, "send_text", None)
-            if not send_text:
-                self.failed = True
-                return
-            self.message_id = send_text(self.chat, text, self.thread_id)
-            if self.message_id is None:
-                self.failed = True
-        elif not tr.edit_message(self.chat, self.message_id, text):
+            if send_text:
+                self.message_id = send_text(self.chat, view, self.thread_id)
+            self.failed = self.message_id is None
+        elif not tr.edit_message(self.chat, self.message_id, view):
             self.failed = True
+
+    def _note(self, text: str) -> None:
+        if self.streamed:
+            self.gw.transport.edit_message(self.chat, self.message_id, text)
 
     def finish(self, final_text: str) -> bool:
         """True when the streamed message already carries the final text (do not resend)."""
-        if not self.streamed:
-            return False
-        if not final_text or final_text == self.last_sent:
-            return True
-        return bool(self.gw.transport.edit_message(self.chat, self.message_id, final_text))
+        with self._lock:
+            self.closed = True
+            if not self.streamed:
+                return False
+            if self.working:
+                # Throttled steps still belong in the record of what was done.
+                steps = "".join(f"\n• {s}" for s in self.steps[-self.SHOWN_STEPS:])
+                self._note(f"✅ Done in {self._elapsed()}{steps}")
+                return False
+            if not final_text or final_text == self.last_sent:
+                return True
+            return bool(self.gw.transport.edit_message(self.chat, self.message_id,
+                                                       final_text))
+
+    def stopped(self) -> None:
+        with self._lock:
+            self.closed = True
+            self._note(f"🛑 Stopped after {self._elapsed()}")
 
 
 class Gateway:
@@ -306,8 +373,13 @@ class Gateway:
                  models: "ModelBook | None" = None,
                  restarts: "RestartBook | None" = None,
                  model_menu: list | None = None,
-                 model_page_size: int = 6):
+                 model_page_size: int = 6,
+                 concurrent_turns: bool = False):
         self.transport = transport
+        # True (the daemon): a synchronous agent's turn runs in a worker thread, so
+        # this gateway keeps reading messages (/stop) while it works.
+        self.concurrent_turns = concurrent_turns
+        self._turn_lock = threading.RLock()   # inflight + queues
         self.backends = backends          # agent_name -> BackendAdapter
         self.default_agent = default_agent
         self.routing_overrides = routing_overrides or {}
@@ -491,6 +563,8 @@ class Gateway:
         if command in ("/approve", "/deny") and self.pairing is not None:
             return self._handle_pair_command(command, envelope)
         if command == "/stop":
+            if getattr(backend, "cancel", None) is not None and not _answers_async(backend):
+                return self._handle_stop(chat)
             dropped = self._interrupt(chat)
             # ALSO forward it: the gateway can drop a pending reply, but only the
             # agent can stop work it has already started. tg_kind marks it as a
@@ -759,21 +833,33 @@ class Gateway:
     def _handle_compact(self, chat, envelope: dict, backend) -> bool:
         """Compact this chat's agent-side context.
 
-        Compaction is a session operation, not a message: pi handles `/compact`
-        only in its interactive/RPC surfaces, so forwarding the text would just
-        add the four characters to the conversation. The backend declares HOW
-        (`commands.compact` in gateway.yaml); the gateway only decides WHEN.
+        Compaction is a session operation, not a message: forwarding the text would
+        just add it to the conversation. The backend declares HOW (`commands.compact`);
+        the gateway only decides WHEN: never beside a running turn on the same
+        session, and it occupies the chat so messages queue and /stop reaches it.
 
         The interim line matters: a real compaction is an LLM call over the whole
-        session (measured ~1m46s on a 71-message pi session) and this call blocks
-        the turn, so silence for two minutes reads as a hung bot.
+        session (measured ~1m46s on a 71-message pi session).
         """
-        controller = getattr(backend, "control", None)
-        if controller is None:
+        if getattr(backend, "control", None) is None:
             self._reply(chat, "⚠️ /compact is not supported by this agent backend.")
             return True
+        with self._turn_lock:
+            if chat in self.inflight:
+                turn = None
+            else:
+                turn = self._claim(chat, envelope, backend, compact=True)
+        if turn is None:
+            self._reply(chat, "A turn is running. Wait for it, or send /stop first.")
+            return True
         self._reply(chat, "🗜️ compacting this chat's context — this can take a minute…")
-        rc, out, err = controller("compact", envelope)
+        self._launch(chat, turn)
+        return True
+
+    def _compact(self, chat, envelope: dict, backend, turn: dict) -> None:
+        rc, out, err = backend.control("compact", envelope)
+        if turn["stopped"]:
+            return
         if rc == 0:
             self._reply(chat, f"🗜️ {out or 'context compacted.'}")
         elif rc == 3:
@@ -782,7 +868,6 @@ class Gateway:
             self._reply(chat, "⚠️ /compact is not supported by this agent backend.")
         else:
             self._reply(chat, f"⚠️ /compact: {err or out or 'the agent refused it'}")
-        return True
 
     # ── /restart: bring the gateway back with fresh code ───────
     RESTART_EXIT_DELAY_S = 1.5
@@ -964,6 +1049,7 @@ class Gateway:
     def _exit_for_restart(self, code: int = 0) -> None:
         """Let the reply land, then exit with the code OUR supervisor restarts on."""
         time.sleep(self.RESTART_EXIT_DELAY_S)
+        self.stop_all()
         os._exit(code)
 
     # ── /new: start a fresh session, ARCHIVING the old one ─────
@@ -1005,6 +1091,7 @@ class Gateway:
     # ── busy / interrupt (G6) ──────────────────────────────────
     # ── typing indicator (parity: "typing…" while a turn runs) ──
     TYPING_REFRESH_S = 4.0        # Telegram shows the action for ~5s
+    HEARTBEAT_AFTER_S = 8.0       # a turn this old with nothing shown says "Working"
 
     def _typing(self, chat, envelope=None) -> None:
         """Best-effort: feature-detected, so a transport without typing still works."""
@@ -1028,6 +1115,8 @@ class Gateway:
         for chat, st in list(self.inflight.items()):
             if now - st.get("typing_ts", 0) >= self.TYPING_REFRESH_S:
                 self._typing(chat, st.get("envelope"))
+            if st.get("streamer") is not None:
+                st["streamer"].heartbeat(self.HEARTBEAT_AFTER_S)
 
     # ── DM pairing (parity: unknown senders can enrol, with the owner's consent) ──
     def _sender_allowed(self, sender: str) -> bool:
@@ -1111,61 +1200,88 @@ class Gateway:
 
     def _dispatch_or_queue(self, chat, envelope: dict, backend) -> None:
         """One in-flight turn per chat; arrivals wait their turn (two-level guard)."""
-        if chat in self.inflight:
-            q = self.queues.setdefault(chat, [])
-            if len(q) >= self.max_queue:
-                print(f"⚠️  queue full for chat {chat} — dropping oldest",
-                      file=sys.stderr)
-                q.pop(0)
-            q.append(envelope)
-            return
-        self._start_turn(chat, envelope, backend)
+        with self._turn_lock:
+            if chat in self.inflight:
+                q = self.queues.setdefault(chat, [])
+                if len(q) >= self.max_queue:
+                    print(f"⚠️  queue full for chat {chat} — dropping oldest",
+                          file=sys.stderr)
+                    q.pop(0)
+                q.append(envelope)
+                return
+            turn = self._claim(chat, envelope, backend)
+        self._launch(chat, turn)
 
-    def _start_turn(self, chat, envelope: dict, backend) -> None:
+    def _claim(self, chat, envelope: dict, backend, compact: bool = False) -> dict:
+        turn = {"ts": time.time(), "envelope": envelope, "backend": backend,
+                "compact": compact, "stopped": False, "streamer": None}
+        self.inflight[chat] = turn
+        return turn
+
+    def _launch(self, chat, turn: dict) -> None:
+        """Run a claimed turn: off the poll loop when this gateway is concurrent."""
+        if self.concurrent_turns and not _answers_async(turn["backend"]):
+            threading.Thread(target=self._run_turn, args=(chat, turn), daemon=True,
+                             name="fleet-gateway-turn").start()
+        else:
+            self._run_turn(chat, turn)
+
+    def _run_turn(self, chat, turn: dict) -> None:
         """Dispatch one turn. A SYNCHRONOUS backend reply frees the chat at once.
 
         The hermes backend is async (bus enqueue → None, reply arrives via
         poll_replies), but the seam also allows a backend that returns a reply
-        directly — the original daemon sent it, and dropping it here was a
-        regression caught by test_fleet_gateway_daemon.py.
-
-        A None reply is ambiguous on its own, so the BACKEND declares which it is
-        (`async_replies`). For a synchronous backend None means the turn ENDED with
-        nothing to say, and the chat must be freed: leaving it in flight made every
-        later message queue behind a turn that could never complete, so the agent
-        went permanently silent after one empty turn (measured live with pi).
+        directly. A None reply is ambiguous on its own, so the BACKEND declares which
+        it is (`async_replies`). For a synchronous backend None means the turn ENDED
+        with nothing to say, and the chat must be freed: leaving it in flight made
+        every later message queue behind a turn that could never complete.
         """
-        self.inflight[chat] = {"ts": time.time(), "envelope": envelope}
-        self._typing(chat, envelope)
-        streamer = None
-        if getattr(backend, "supports_stream", False) and hasattr(self.transport, "edit_message"):
-            streamer = _Streamer(self, chat, envelope)
-            reply = backend.dispatch(envelope, sink=streamer.partial)
-        else:
-            reply = backend.dispatch(envelope)
-        if reply is not None:
-            self._annotate_restart(reply, chat)
-            if streamer is not None and streamer.finish(reply.get("body") or ""):
-                pass                      # already on screen, updated in place
+        envelope, backend = turn["envelope"], turn["backend"]
+        try:
+            if turn["compact"]:
+                self._compact(chat, envelope, backend, turn)
             else:
-                self.transport.send(reply)
-            self._next_from_queue(chat)
-        elif not _answers_async(backend):
-            self._next_from_queue(chat)
+                self._typing(chat, envelope)
+                streams = bool(getattr(backend, "supports_stream", False))
+                streamer = None
+                if hasattr(self.transport, "edit_message") and (
+                        streams or (self.concurrent_turns and not _answers_async(backend))):
+                    streamer = turn["streamer"] = _Streamer(self, chat, envelope)
+                reply = (backend.dispatch(envelope, sink=streamer.partial)
+                         if streamer is not None and streams
+                         else backend.dispatch(envelope))
+                if turn["stopped"]:
+                    if streamer is not None:
+                        streamer.stopped()
+                    return                # /stop already freed the chat
+                if reply is None:
+                    if streamer is not None:
+                        streamer.finish("")
+                    if _answers_async(backend):
+                        return            # the reply arrives through drain_outbound
+                else:
+                    self._annotate_restart(reply, chat)
+                    # True = already on screen, updated in place
+                    if streamer is None or not streamer.finish(reply.get("body") or ""):
+                        self.transport.send(reply)
+        except Exception as e:  # noqa: BLE001 — a worker that dies would wedge its chat
+            if not self.concurrent_turns:
+                raise
+            print(f"⚠️  turn for chat {chat} failed: {type(e).__name__}: {e}",
+                  file=sys.stderr)
+            self._reply(chat, f"⚠️ the gateway could not finish that turn: {e}")
+        self._next_from_queue(chat, turn)
 
-    def _next_from_queue(self, chat) -> None:
-        """The chat is free → run queued turns until one is async or the queue empties.
+    def _next_from_queue(self, chat, turn: dict | None = None) -> None:
+        """The chat is free → start the next queued turn, if any.
 
-        Iterative rather than recursive: a synchronous backend would otherwise
-        recurse once per queued message.
-
-        A turn ENDS when a synchronous backend returns (with a reply, or with None
-        meaning the agent had nothing to say). It ends LATER only for an async
-        backend, whose reply arrives through drain_outbound — so only that case may
-        leave the chat in flight.
+        With `turn`, only if that turn still owns the chat (/stop may have freed it
+        and a newer one taken its place).
         """
-        self.inflight.pop(chat, None)
-        while True:
+        with self._turn_lock:
+            if turn is not None and self.inflight.get(chat) is not turn:
+                return
+            self.inflight.pop(chat, None)
             q = self.queues.get(chat) or []
             if not q:
                 return
@@ -1173,14 +1289,37 @@ class Gateway:
             backend = self.backends.get(nxt.get("to_agent"))
             if backend is None:
                 return
-            self.inflight[chat] = {"ts": time.time(), "envelope": nxt}
-            reply = backend.dispatch(nxt)
-            if reply is None and _answers_async(backend):
-                return                   # async backend → wait for its reply
-            if reply is not None:
-                self._annotate_restart(reply, chat)
-                self.transport.send(reply)   # sync backend → the chat is free again
-            self.inflight.pop(chat, None)
+            following = self._claim(chat, nxt, backend)
+        self._launch(chat, following)
+
+    # ── /stop: end what is running ─────────────────────────────
+    def _stop_turn(self, chat) -> tuple:
+        """Free the chat and end its running work → (was running, queued dropped)."""
+        with self._turn_lock:
+            dropped = len(self.queues.pop(chat, []) or [])
+            turn = self.inflight.pop(chat, None)
+            if turn is not None:
+                turn["stopped"] = True
+        if turn is None:
+            return False, dropped
+        cancel = getattr(turn["backend"], "cancel", None)
+        if cancel is not None:
+            cancel(turn["envelope"])
+        return True, dropped
+
+    def _handle_stop(self, chat) -> bool:
+        running, dropped = self._stop_turn(chat)
+        if not running:
+            self._reply(chat, "Nothing is running.")
+            return True
+        tail = f" Dropped {dropped} queued message(s)." if dropped else ""
+        self._reply(chat, f"🛑 Stopped.{tail}")
+        return True
+
+    def stop_all(self) -> None:
+        """Before this process exits: no agent may keep working unattended."""
+        for chat in list(self.inflight):
+            self._stop_turn(chat)
 
     # ── outbound drain (async replies) ─────────────────────────
     def drain_outbound(self) -> None:
@@ -1434,7 +1573,7 @@ def build_gateway(config_path: Path) -> Gateway:
         pairing = _pairing.PairingStore(store_path)
         print(f"🔐 DM pairing enabled ({len(pairing.approved)} approved chat(s))",
               file=sys.stderr)
-    gw = Gateway(transport=transport, backends=backends,
+    gw = Gateway(concurrent_turns=True, transport=transport, backends=backends,
                  default_agent=routing.get("default", DEFAULT_BACKEND_AGENT),
                  routing_overrides=routing.get("overrides", {}),
                  allowed_users=allowed, pairing=pairing, sessions=sessions,
@@ -1505,6 +1644,13 @@ def main() -> int:
         # This is where the chat finally hears "back, and your session continues".
         gw.announce_restarts()
         publish_menu(gw)
+
+        def on_term(signum, _frame):
+            gw.stop_all()                 # agents run in their own process groups
+            signal.signal(signum, signal.SIG_DFL)
+            os.kill(os.getpid(), signum)  # die as before, so the supervisor sees it
+
+        signal.signal(signal.SIGTERM, on_term)
         gw.run_locked()
     return 0
 

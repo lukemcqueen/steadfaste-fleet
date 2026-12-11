@@ -1,5 +1,5 @@
 {
-  "_comment": "A Telegram bot answered by HERMES through the fleet gateway (job: fleet-gateway-hermes). Hermes's own gateway keeps running for Hermes itself. To move a bot here: copy this file to ~/.steadfaste-fleet/gateway-hermes.yaml, replace /home/<user>, put the bot token in ~/steadfaste-fleet/.env as TELEGRAM_BOT_TOKEN_HERMES, REMOVE it from ~/.hermes/.env (one bot has one poller) and restart Hermes's gateway, then run `bash ~/.steadfaste-fleet/scripts/install-gateway-agent.sh hermes`. The model is always Hermes's configured one; /model cannot switch it yet (see docs/plans/hermes-gateway-parity.md). Turns run in HERMES_GATEWAY_WORKDIR with Hermes's own approval settings.",
+  "_comment": "A Telegram bot answered by HERMES through the fleet gateway (job: fleet-gateway-hermes). Hermes's own gateway keeps running for Hermes itself. To move a bot here: copy this file to ~/.steadfaste-fleet/gateway-hermes.yaml, replace /home/<user>, put the bot token in ~/steadfaste-fleet/.env as TELEGRAM_BOT_TOKEN_HERMES, REMOVE it from ~/.hermes/.env (one bot has one poller) and restart Hermes's gateway, then run `bash ~/.steadfaste-fleet/scripts/install-gateway-agent.sh hermes`. Turns run through `hermes acp` in HERMES_GATEWAY_WORKDIR with Hermes's own approval settings; a request for approval is refused, since the bot cannot ask yet (see docs/plans/hermes-gateway-parity.md). /model takes a name Hermes lists, /compact compresses the chat's session, /stop cancels the turn.",
   "state_namespace": "hermes",
   "backends": [
     {
@@ -11,6 +11,8 @@
         "turn"
       ],
       "output": "raw",
+      "stream": true,
+      "stream_stderr": true,
       "timeout_s": 1800,
       "reply_mode": "sync",
       "model": "default",
@@ -30,6 +32,19 @@
         "FLEET_SESSION_REPO": "/home/<user>/steadfaste-fleet"
       },
       "commands": {
+        "compact": {
+          "argv": [
+            "/usr/bin/python3",
+            "/home/<user>/.steadfaste-fleet/scripts/fleet_gateway/hermes_control.py",
+            "compact",
+            "--session-id",
+            "{session_id}",
+            "--model",
+            "{model}"
+          ],
+          "timeout_s": 420,
+          "description": "compress this chat's Hermes session (an LLM call)"
+        },
         "check_model": {
           "argv": [
             "/usr/bin/python3",
