@@ -200,8 +200,16 @@ fleet_move_unit() {  # <old> <new> — systemd user units, without the suffix
     [[ -d "$dir/$new.service.d" && ! -d "$dir/$old.service.d" ]] &&
       mv "$dir/$new.service.d" "$dir/$old.service.d"
     systemctl --user daemon-reload >/dev/null 2>&1 || true
-    [[ "$enabled" == 1 ]] && systemctl --user enable "$old.$primary" >/dev/null 2>&1
-    [[ "$active" == 1 ]] && systemctl --user start "$old.$primary" >/dev/null 2>&1
+    ok=1
+    if [[ "$enabled" == 1 ]]; then
+      systemctl --user enable "$old.$primary" >/dev/null 2>&1 || ok=0
+    fi
+    if [[ "$active" == 1 ]]; then
+      systemctl --user start "$old.$primary" >/dev/null 2>&1 || ok=0
+      systemctl --user is-active --quiet "$old.$primary" || ok=0
+    fi
+    [[ "$ok" == 1 ]] ||
+      _fs_say "✗ could not restart $old either — systemctl --user enable --now $old.$primary"
     _fs_say "✗ $new did not start — $old restored"
     return 1
   fi

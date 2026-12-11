@@ -315,3 +315,12 @@ def test_system_check_reports_the_fleet_gateway(tmp_path, old_installed, label):
                           env=host.env, capture_output=True, text=True, timeout=60)
     line = [l for l in proc.stdout.splitlines() if "Fleet Gateway" in l]
     assert line and "not yet installed" not in line[0], proc.stdout + proc.stderr
+
+
+def test_linux_rollback_says_when_the_old_unit_stays_down(tmp_path):
+    host = Host(tmp_path, "systemd")
+    (host.units / "hermes-agent-worker.service").write_text("[Service]\n")
+    host.add("loaded", "hermes-agent-worker.service")
+    proc = host.run("fleet_move_services || true",
+                    STUB_BROKEN="fleet-agent-worker.service hermes-agent-worker.service")
+    assert "could not restart hermes-agent-worker either" in proc.stderr  # old name
