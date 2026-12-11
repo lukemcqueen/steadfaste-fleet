@@ -464,7 +464,7 @@ INSTALLER = _REPO / "ops" / "scripts" / "install" / "install-gateway-agent.sh"
 def _installer_check(tmp_path, agent, configs, env_lines, hermes_lines=("TELEGRAM_BOT_TOKEN=999:hermes",)):
     deploy = tmp_path / "deploy"
     (deploy / "templates").mkdir(parents=True)
-    (deploy / "templates" / "com.fleet.fleet-gateway.plist").write_text("<plist/>")
+    (deploy / "templates" / "com.fleet.gateway-agent.plist").write_text("<plist/>")
     for name, cfg in configs.items():
         path = deploy / name
         path.write_text(cfg if isinstance(cfg, str) else json.dumps(cfg))
@@ -493,7 +493,7 @@ def test_installer_ignores_the_deployed_example_of_the_same_bot(tmp_path):
     r = _installer_check(tmp_path, "claude", {
         "gateway-claude.yaml": _cfg("TELEGRAM_BOT_TOKEN_CLAUDE", "claude"),
         "gateway-claude.example.yaml": _cfg("TELEGRAM_BOT_TOKEN_CLAUDE", "claude"),
-        "gateway.yaml": _cfg("PI_TELEGRAM_BOT_TOKEN"),
+        "gateway-pi.yaml": _cfg("PI_TELEGRAM_BOT_TOKEN", "pi"),
     }, ["TELEGRAM_BOT_TOKEN_CLAUDE=111:claude", "PI_TELEGRAM_BOT_TOKEN=222:pi"])
     assert r.returncode == 0, r.stderr
     assert "111:claude" not in r.stdout + r.stderr          # never prints the token
@@ -502,9 +502,9 @@ def test_installer_ignores_the_deployed_example_of_the_same_bot(tmp_path):
 def test_installer_refuses_a_second_gateway_on_the_same_bot(tmp_path):
     r = _installer_check(tmp_path, "claude", {
         "gateway-claude.yaml": _cfg("TELEGRAM_BOT_TOKEN_CLAUDE", "claude"),
-        "gateway.yaml": _cfg("PI_TELEGRAM_BOT_TOKEN"),
+        "gateway-pi.yaml": _cfg("PI_TELEGRAM_BOT_TOKEN", "pi"),
     }, ["TELEGRAM_BOT_TOKEN_CLAUDE=222:same", "PI_TELEGRAM_BOT_TOKEN=222:same"])
-    assert r.returncode == 1 and "same bot as gateway.yaml" in r.stderr
+    assert r.returncode == 1 and "same bot as gateway-pi.yaml" in r.stderr
     assert "222:same" not in r.stdout + r.stderr
 
 
@@ -580,12 +580,12 @@ esac
 
     def run(*loaded, plists=("claude", "codex"), fails=""):
         for a in plists:
-            (agents / f"com.fleet.fleet-gateway-{a}.plist").write_text("<plist/>")
+            (agents / f"com.fleet.gateway-{a}.plist").write_text("<plist/>")
         for a in loaded:
-            (state / f"com.fleet.fleet-gateway-{a}").touch()
+            (state / f"com.fleet.gateway-{a}").touch()
         env = dict(os.environ, HOME=str(home), PATH=f"{bindir}:{os.environ['PATH']}",
                    GATEWAY_LOAD_RETRY_S="0",
-                   STUB_BOOTSTRAP_FAILS=f"com.fleet.fleet-gateway-{fails}" if fails else "")
+                   STUB_BOOTSTRAP_FAILS=f"com.fleet.gateway-{fails}" if fails else "")
         r = subprocess.run(["bash", str(INSTALLER), "--restart-loaded"],
                            capture_output=True, text=True, env=env)
         return r, log.read_text() if log.exists() else "", state
@@ -596,10 +596,10 @@ def test_restart_loaded_restarts_loaded_jobs_and_leaves_a_paused_one_alone(stub_
     """ADV-11344 close finding: a deploy must not re-enable a bot an operator unloaded."""
     r, calls, state = stub_launchctl("claude")          # codex installed but unloaded
     assert r.returncode == 0, r.stderr
-    assert "restarted com.fleet.fleet-gateway-claude" in r.stdout
-    assert "com.fleet.fleet-gateway-codex is not loaded" in r.stdout
-    assert "bootstrap" in calls and "fleet-gateway-codex.plist" not in calls
-    assert not (state / "com.fleet.fleet-gateway-codex").exists()
+    assert "restarted com.fleet.gateway-claude" in r.stdout
+    assert "com.fleet.gateway-codex is not loaded" in r.stdout
+    assert "bootstrap" in calls and "gateway-codex.plist" not in calls
+    assert not (state / "com.fleet.gateway-codex").exists()
 
 
 def test_restart_loaded_reports_a_job_that_did_not_come_back(stub_launchctl):
@@ -616,7 +616,7 @@ def test_restart_loaded_with_no_agent_jobs_is_a_no_op(stub_launchctl):
 
 def test_fleet_update_delegates_per_agent_restarts_to_the_installer():
     src = (_REPO / "ops" / "scripts" / "fleet-update.sh").read_text()
-    body = src[src.index("restart_fleet_gateway() {"):]
+    body = src[src.index("restart_running_fleet_gateways() {"):]
     body = body[:body.index("\n}\n")]
     assert "install-gateway-agent.sh\" --restart-loaded" in body
 
@@ -660,10 +660,10 @@ def test_installer_refuses_when_a_sibling_config_cannot_be_read(tmp_path):
     claimed the bot was distinct from every other gateway."""
     r = _installer_check(tmp_path, "claude", {
         "gateway-claude.yaml": _cfg("TELEGRAM_BOT_TOKEN_CLAUDE", "claude"),
-        "gateway.yaml": "bots:\n  - token_ref: PI_TELEGRAM_BOT_TOKEN\n",   # real YAML, not JSON
+        "gateway-pi.yaml": "bots:\n  - token_ref: PI_TELEGRAM_BOT_TOKEN\n",   # real YAML, not JSON
     }, ["TELEGRAM_BOT_TOKEN_CLAUDE=111:claude", "PI_TELEGRAM_BOT_TOKEN=111:claude"])
     assert r.returncode == 1
-    assert "gateway.yaml cannot be read" in r.stderr and "✓" not in r.stdout
+    assert "gateway-pi.yaml cannot be read" in r.stderr and "✓" not in r.stdout
 
 
 def test_installer_refuses_the_hermes_bot(tmp_path):
@@ -687,11 +687,8 @@ def test_install_path_fails_when_the_job_does_not_load(stub_launchctl, tmp_path)
     _stub, _calls, _state = stub_launchctl(plists=())       # builds HOME + stub launchctl
     deploy = tmp_path / "deploy"
     (deploy / "templates").mkdir(parents=True)
-    (deploy / "templates" / "com.fleet.fleet-gateway.plist").write_text(
-        '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>'
-        '<key>Label</key><string>com.fleet.fleet-gateway</string>'
-        '<key>Program</key><string>/bin/true --config .steadfaste-fleet/gateway.yaml '
-        'com.fleet.fleet-gateway.log</string></dict></plist>\n')
+    template = _REPO / "docs" / "templates" / "com.fleet.gateway-agent.plist"
+    (deploy / "templates" / template.name).write_text(template.read_text())
     (deploy / "gateway-claude.yaml").write_text(json.dumps(_cfg("TELEGRAM_BOT_TOKEN_CLAUDE", "claude")))
     env_file = tmp_path / "fleet.env"
     env_file.write_text("TELEGRAM_BOT_TOKEN_CLAUDE=111:claude\n")
@@ -701,11 +698,14 @@ def test_install_path_fails_when_the_job_does_not_load(stub_launchctl, tmp_path)
                PATH=f"{tmp_path / 'bin'}:{os.environ['PATH']}", GATEWAY_LOAD_RETRY_S="0")
     ok = subprocess.run(["bash", str(INSTALLER), "claude"], capture_output=True, text=True, env=env)
     assert ok.returncode == 0, ok.stderr
-    assert "✓ loaded com.fleet.fleet-gateway-claude" in ok.stdout
-    env["STUB_BOOTSTRAP_FAILS"] = "com.fleet.fleet-gateway-claude"
+    assert "✓ loaded com.fleet.gateway-claude" in ok.stdout
+    env["STUB_BOOTSTRAP_FAILS"] = "com.fleet.gateway-claude"
     bad = subprocess.run(["bash", str(INSTALLER), "claude"], capture_output=True, text=True, env=env)
     assert bad.returncode == 1
     assert "not loaded after bootstrap" in bad.stderr and "✓ loaded" not in bad.stdout
+    job = (tmp_path / "home" / "Library" / "LaunchAgents" / "com.fleet.gateway-claude.plist").read_text()
+    assert "<string>com.fleet.gateway-claude</string>" in job
+    assert "gateway-claude.yaml" in job and "@AGENT@" not in job
 
 
 def test_resume_is_chosen_for_a_transcript_in_another_project_dir(fake_claude):

@@ -339,13 +339,11 @@ check_service_manager() {
         SERVICES=(
             "com.ollama.serve"
             "com.hermes.gateway"
-            "com.fleet.fleet-gateway"
-            "com.fleet.fleet-dashboard"
+            "com.fleet.dashboard"
         )
         SERVICE_NAMES=(
             "Ollama"
             "Hermes Gateway"
-            "Fleet Gateway"
             "Fleet Dashboard"
         )
         local svc_mgr="launchd"
@@ -354,13 +352,11 @@ check_service_manager() {
         SERVICES=(
             "ollama"
             "hermes-gateway"
-            "fleet-gateway"
             "fleet-dashboard"
         )
         SERVICE_NAMES=(
             "Ollama"
             "Hermes Gateway"
-            "Fleet Gateway"
             "Fleet Dashboard"
         )
         local svc_mgr="systemd"
@@ -370,14 +366,29 @@ check_service_manager() {
         return
     fi
     
+    # one fleet gateway per agent, found from its config
+    local cfg agent
+    for cfg in "${FLEET_DEPLOY_HOME:-$HOME/.steadfaste-fleet}"/gateway-*.yaml; do
+        [[ -f "$cfg" && "$cfg" != *.example* ]] || continue
+        agent="$(basename "$cfg" .yaml)"; agent="${agent#gateway-}"
+        if [[ "$os" == "Darwin" ]]; then
+            SERVICES+=("com.fleet.gateway-$agent")
+        else
+            SERVICES+=("fleet-gateway-$agent")
+        fi
+        SERVICE_NAMES+=("Fleet Gateway ($agent)")
+    done
+
     local managed=0 unmanaged_found=0 not_installed=0
     
     for i in "${!SERVICES[@]}"; do
         local label="${SERVICES[$i]}"
         if [[ "$label" == com.fleet.* ]] &&
-           [[ ! -f "$HOME/Library/LaunchAgents/${label}.plist" ]] &&
-           [[ -f "$HOME/Library/LaunchAgents/com.hermes.${label#com.fleet.}.plist" ]]; then  # old name
-            label="com.hermes.${label#com.fleet.}"  # old name, not moved yet
+           [[ ! -f "$HOME/Library/LaunchAgents/${label}.plist" ]]; then
+            local was doubled="fleet-" short="${label#com.fleet.}"
+            for was in "com.fleet.${doubled}$short" "com.hermes.fleet-$short"; do  # old name
+                [[ -f "$HOME/Library/LaunchAgents/${was}.plist" ]] && label="$was"  # not moved yet
+            done
         fi
         local display="${SERVICE_NAMES[$i]}"
         

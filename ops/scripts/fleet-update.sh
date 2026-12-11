@@ -964,7 +964,7 @@ register "ops/scripts/fleet_gateway/restarts.py"   "${FLEET_DEPLOY_HOME}/scripts
 # declared usage_command (pi-control stats) or the hermes agent's own state.db.
 register "ops/scripts/fleet_gateway/usage.py"      "${FLEET_DEPLOY_HOME}/scripts/fleet_gateway/usage.py" "fleet-gateway" "restart_running_fleet_gateways"
 # The PI harness adapter: pi's session operations the gateway cannot express as a
-# prompt (`/compact` lives in pi's RPC mode). Declared per host in gateway.yaml under
+# prompt (`/compact` lives in pi's RPC mode). Declared per host in gateway-<agent>.yaml under
 # backends[].commands, and run with the stock python3 — stdlib only.
 register "ops/scripts/fleet_gateway/pi_control.py" "${FLEET_DEPLOY_HOME}/scripts/fleet_gateway/pi_control.py"
 # The CLAUDE CODE harness adapter: uuid session ids, resume-vs-create, headless
@@ -975,7 +975,7 @@ register "ops/scripts/fleet_gateway/hermes_control.py" "${FLEET_DEPLOY_HOME}/scr
 # commands.doctor to configs that predate it). Run by repair_gateway_configs below.
 register "ops/scripts/fleet_gateway/config_repair.py" "${FLEET_DEPLOY_HOME}/scripts/fleet_gateway/config_repair.py"
 # One more coding agent on its own Telegram bot = a config + this installer
-# (renders com.fleet.fleet-gateway-<agent> from the gateway plist template).
+# (renders com.fleet.gateway-<agent> from the gateway plist template).
 register "ops/scripts/install/install-gateway-agent.sh" "${FLEET_DEPLOY_HOME}/scripts/install-gateway-agent.sh"
 register "ops/scripts/gateway-pi.example.yaml" "${FLEET_DEPLOY_HOME}/gateway-pi.example.yaml"
 register "ops/scripts/gateway-claude.example.yaml" "${FLEET_DEPLOY_HOME}/gateway-claude.example.yaml"
@@ -989,17 +989,12 @@ register "ops/scripts/fleet_gateway/new_command_evidence.py" "${FLEET_DEPLOY_HOM
 # too) against a LIVE agent, on the deployed tree:
 #   python3 ~/.steadfaste-fleet/scripts/fleet_gateway/slash_parity_evidence.py
 register "ops/scripts/fleet_gateway/slash_parity_evidence.py" "${FLEET_DEPLOY_HOME}/scripts/fleet_gateway/slash_parity_evidence.py"
-register "ops/scripts/gateway.yaml.example"          "${FLEET_DEPLOY_HOME}/gateway.yaml.example"
-register "docs/templates/fleet-gateway.service"     "${FLEET_DEPLOY_HOME}/templates/fleet-gateway.service"
-register "docs/templates/com.fleet.fleet-gateway.plist" "${FLEET_DEPLOY_HOME}/templates/com.fleet.fleet-gateway.plist"
-# Install the canonical launchd agent only where the host runs the configured
-# gateway. The template copy remains registered; each update keeps the
-# LaunchAgents plist aligned with the deployed source.
-if [[ "$(uname -s)" == "Darwin" ]] && [[ -f "${FLEET_DEPLOY_HOME}/gateway.yaml" ]]; then
-  register "docs/templates/com.fleet.fleet-gateway.plist" \
-           "${HOME}/Library/LaunchAgents/com.fleet.fleet-gateway.plist" \
-           "fleet-gateway" "restart_fleet_gateway"
-fi
+register "ops/scripts/gateway-hermes-bus.example.yaml" "${FLEET_DEPLOY_HOME}/gateway-hermes-bus.example.yaml"
+# Every gateway job is rendered from these by install-gateway-agent.sh; the restart
+# hook re-renders the loaded ones.
+register "docs/templates/fleet-gateway-agent.service"  "${FLEET_DEPLOY_HOME}/templates/fleet-gateway-agent.service"
+register "docs/templates/com.fleet.gateway-agent.plist" "${FLEET_DEPLOY_HOME}/templates/com.fleet.gateway-agent.plist" "fleet-gateway" "restart_running_fleet_gateways"
+register "ops/scripts/fleet_gateway/rename.py" "${FLEET_DEPLOY_HOME}/scripts/fleet_gateway/rename.py"
 register "ops/scripts/fleet_lib/tools.py"         "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/tools.py"
 register "ops/scripts/fleet_lib/models.py"        "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/models.py" "fleet-gateway" "restart_running_fleet_gateways"
 register "ops/scripts/fleet_lib/model_select.py"  "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/model_select.py"
@@ -1182,7 +1177,7 @@ register    "ops/install/deploy/clickhouse-config.d/03-profile-defaults.xml" "${
 # Dashboard
 register_orch "ops/services/dashboard/server.py"               "${FLEET_DEPLOY_HOME}/dashboard/server.py" "dashboard" "restart_dashboard"
 register_orch "ops/services/dashboard/static/index.html"        "${FLEET_DEPLOY_HOME}/dashboard/static/index.html" "dashboard"
-register_orch "ops/services/dashboard/com.fleet.fleet-dashboard.plist" "${HOME}/Library/LaunchAgents/com.fleet.fleet-dashboard.plist" "dashboard"
+register_orch "ops/services/dashboard/com.fleet.dashboard.plist" "${HOME}/Library/LaunchAgents/com.fleet.dashboard.plist" "dashboard"
 
 # Agent Bus
 
@@ -1192,8 +1187,8 @@ register "ops/scripts/install/service-writer.sh"          "${FLEET_DEPLOY_HOME}/
 
 restart_fleet_bus() {
   # macOS launchd
-  local bus="com.fleet.fleet-bus"
-  launchctl list "$bus" >/dev/null 2>&1 || bus="com.hermes.fleet-bus"  # old name
+  local bus
+  bus="$(_fleet_label bus)"
   if launchctl list "$bus" 2>/dev/null | grep -q "PID"; then
     info "  Restarting Agent Bus (launchd)…"
     # unload+load (not bootout+bootstrap): the Hermes gateway lifecycle guard
@@ -1250,18 +1245,21 @@ restart_langfuse() {
   fi
 }
 
-# The label this host has for a fleet service (the old name until it is moved).
+# The label this host has for a fleet service (an old name until it is moved).
 _fleet_label() {
-  if [[ -f "${HOME}/Library/LaunchAgents/com.hermes.$1.plist" ]]; then
-    echo "com.hermes.$1"  # old name
-  else
-    echo "com.fleet.$1"
-  fi
+  local old doubled="fleet-"
+  for old in "com.fleet.${doubled}$1" "com.hermes.fleet-$1" "com.hermes.$1"; do  # old name
+    if [[ -f "${HOME}/Library/LaunchAgents/${old}.plist" ]]; then
+      echo "$old"
+      return
+    fi
+  done
+  echo "com.fleet.$1"
 }
 
 restart_dashboard() {
   local label
-  label="$(_fleet_label fleet-dashboard)"
+  label="$(_fleet_label dashboard)"
   if launchctl list "$label" &>/dev/null 2>&1; then
     info "  Restarting Fleet Dashboard…"
     launchctl unload "${HOME}/Library/LaunchAgents/${label}.plist" 2>/dev/null || true
@@ -1274,7 +1272,7 @@ restart_dashboard() {
   fi
 }
 
-# Live gateway configs (gateway.yaml, gateway-<agent>.yaml) are host-owned, so
+# Live gateway configs (gateway-<agent>.yaml) are host-owned, so
 # deploying a new example never updates them. config_repair.py adds what the
 # current contract expects and a config predates (today: the adapters'
 # commands.doctor, which install-gateway-agent.sh --check runs). Idempotent,
@@ -1293,13 +1291,13 @@ repair_gateway_configs() {
   local mode=""
   if $DRY_RUN; then mode="--dry-run"; fi
   local before after
-  before="$({ cat "${FLEET_DEPLOY_HOME}"/gateway.yaml "${FLEET_DEPLOY_HOME}"/gateway-*.yaml 2>/dev/null || true; } | cksum)"
+  before="$({ cat "${FLEET_DEPLOY_HOME}"/gateway*.yaml 2>/dev/null || true; } | cksum)"
   # shellcheck disable=SC2086  # $mode is empty or one flag
   if ! "$py" "$tool" --deploy "${FLEET_DEPLOY_HOME}" $mode 2>&1 | sed 's/^/  /'; then
     warn "  gateway config repair reported a problem (see above)"
   fi
   # A repaired config is read at startup only; this restarts loaded jobs and no others.
-  after="$({ cat "${FLEET_DEPLOY_HOME}"/gateway.yaml "${FLEET_DEPLOY_HOME}"/gateway-*.yaml 2>/dev/null || true; } | cksum)"
+  after="$({ cat "${FLEET_DEPLOY_HOME}"/gateway*.yaml 2>/dev/null || true; } | cksum)"
   if [[ "$before" != "$after" ]]; then
     restart_running_fleet_gateways
   fi
@@ -1311,90 +1309,38 @@ repair_gateway_configs() {
 # A running process keeps the code it loaded, so without this a deployed fix
 # never ran until something else restarted the gateway (measured 2026-12-09:
 # cycle 12331's lock fix deployed, both gateways still on the old code).
-# Restarts ONLY what is running — an operator-paused gateway stays paused; the
-# plist hook (restart_fleet_gateway) is what loads a first install.
-#   per-agent: install-gateway-agent.sh --restart-loaded (launchd or systemd)
-#   primary:   macOS launchctl kickstart -k when loaded, verified with list;
-#              Linux systemctl --user restart when active, verified with is-active.
+# Restarts ONLY what is running — an operator-paused gateway stays paused; a first
+# install is install-gateway-agent.sh's job, never a deploy side effect.
+#   gateway-<agent>: install-gateway-agent.sh --restart-loaded (launchd or systemd)
+#   a host not yet renamed: its old generic job, restarted only when running.
 restart_running_fleet_gateways() {
   if [[ -f "${FLEET_DEPLOY_HOME}/scripts/install-gateway-agent.sh" ]]; then
     if ! bash "${FLEET_DEPLOY_HOME}/scripts/install-gateway-agent.sh" --restart-loaded 2>&1 | sed 's/^/  /'; then
-      warn "  a per-agent gateway did not come back after restart (see above)"
+      warn "  a gateway did not come back after restart (see above)"
     fi
   fi
-  local label=com.fleet.fleet-gateway
-  [[ -f "${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist" ]] && label=com.hermes.fleet-gateway  # old name
+  local label doubled="fleet-"
   if command -v launchctl >/dev/null 2>&1; then
-    if launchctl list "$label" >/dev/null 2>&1; then
+    for label in "com.fleet.${doubled}gateway" "com.hermes.fleet-gateway"; do  # old name
+      launchctl list "$label" >/dev/null 2>&1 || continue
       info "  Restarting Fleet Gateway (code changed)…"
       launchctl kickstart -k "gui/$(id -u)/$label" >/dev/null 2>&1 || true
       if ! launchctl list "$label" >/dev/null 2>&1; then
         warn "  $label did not come back — see ~/Library/Logs/$label.log"
       fi
-    fi
+    done
   elif command -v systemctl >/dev/null 2>&1; then
-    if systemctl --user is-active --quiet fleet-gateway.service 2>/dev/null; then
+    local was="fleet-gateway.service"  # old name, until renamed
+    if systemctl --user is-active --quiet $was 2>/dev/null; then  # old name
       info "  Restarting Fleet Gateway (code changed)…"
-      systemctl --user restart fleet-gateway.service >/dev/null 2>&1 || true
-      if ! systemctl --user is-active --quiet fleet-gateway.service; then
-        warn "  fleet-gateway.service did not come back — journalctl --user -u fleet-gateway.service"
+      systemctl --user restart $was >/dev/null 2>&1 || true
+      if ! systemctl --user is-active --quiet $was; then
+        warn "  $was did not come back — journalctl --user -u $was"
       fi
     fi
   fi
 }
 
-restart_fleet_gateway() {
-  # Per-agent gateways (com.fleet.fleet-gateway-<agent> on macOS launchd,
-  # fleet-gateway-<agent>.service on Linux systemd — one bot per coding agent)
-  # run the SAME daemon code, so they restart with it. The installer owns
-  # their lifecycle: it restarts only loaded/enabled jobs (an operator-paused
-  # bot stays paused) and verifies each came back; the runner is
-  # capability-detected inside the installer. Tested:
-  # tests/test_gateway_multi_agent.py.
-  if [[ -f "${FLEET_DEPLOY_HOME}/scripts/install-gateway-agent.sh" ]]; then
-    if ! bash "${FLEET_DEPLOY_HOME}/scripts/install-gateway-agent.sh" --restart-loaded; then
-      warn "  a per-agent gateway did not come back after restart (see above)"
-    fi
-  fi
-  # macOS launchd: unload then load so launchd re-reads the installed plist.
-  local label=com.fleet.fleet-gateway
-  [[ -f "${HOME}/Library/LaunchAgents/com.hermes.fleet-gateway.plist" ]] && label=com.hermes.fleet-gateway  # old name
-  if launchctl list "$label" &>/dev/null 2>&1; then
-    info "  Restarting Fleet Gateway…"
-    # The list check above said the job is loaded, so an unload failure is
-    # unexpected (a job that vanished between list and unload is the benign
-    # exception) — report it, but continue to load: the load is what applies
-    # the new plist, and a failed unload of a gone job is harmless.
-    if ! launchctl unload "${HOME}/Library/LaunchAgents/${label}.plist" 2>/dev/null; then
-      warn "  launchctl unload reported a failure for $label (continuing with load)"
-    fi
-    # pipefail (set at the script top) gives the pipeline launchctl's status;
-    # the if-condition is exempt from set -e, so a load failure warns instead
-    # of aborting the whole update — the sed output above is still shown.
-    if ! launchctl load "${HOME}/Library/LaunchAgents/${label}.plist" 2>&1 | sed 's/^/    /'; then
-      warn "  launchctl load reported a failure for $label"
-    fi
-  elif [[ -f "${HOME}/Library/LaunchAgents/${label}.plist" ]]; then
-    # First install (or a job launchd hasn't registered yet): the plist is on
-    # disk but the agent is not loaded. Load it so the freshly installed
-    # agent actually starts — otherwise it sits inert until the next login.
-    info "  Starting Fleet Gateway (first install)…"
-    if ! launchctl load "${HOME}/Library/LaunchAgents/${label}.plist" 2>&1 | sed 's/^/    /'; then
-      warn "  launchctl load reported a failure for $label"
-    fi
-  elif [[ -f "${HOME}/.config/systemd/user/fleet-gateway.service" ]]; then
-    # Linux systemd (moses/esther) — restart the unit directly.
-    # daemon-reload failures are unexpected (unit files changed since the
-    # last load) — report but continue: the restart below is what applies the
-    # new unit, and its output is shown.
-    if ! systemctl --user daemon-reload 2>/dev/null; then
-      warn "  systemctl --user daemon-reload reported a failure (continuing with restart)"
-    fi
-    if ! systemctl --user restart fleet-gateway 2>&1 | sed 's/^/    /'; then
-      warn "  systemctl --user restart fleet-gateway reported a failure"
-    fi
-  fi
-}
 # restart_agent_inbox — removed; use restart_fleet_bus instead
 
 restart_health_server() {
@@ -3979,13 +3925,7 @@ main() {
         restart_langfuse)    restart_langfuse ;;
         restart_dashboard)   restart_dashboard ;;
         restart_fleet_bus)  restart_fleet_bus ;;
-        restart_fleet_gateway) restart_fleet_gateway ;;
-        restart_running_fleet_gateways)
-          # The plist hook restarts the same gateways (and more): never twice.
-          case " ${TO_RESTART[*]} " in
-            *" restart_fleet_gateway "*) continue ;;
-          esac
-          restart_running_fleet_gateways ;;
+        restart_running_fleet_gateways) restart_running_fleet_gateways ;;
         restart_health_server) restart_health_server ;;
         *)                   warn "Unknown restart command: $cmd" ;;
       esac

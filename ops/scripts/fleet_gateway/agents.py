@@ -2,7 +2,7 @@
 
 The gateway's promise (ADR-0005, docs/design/fleet-gateway-parity.md) is that swapping or
 adding an agent never changes the poll → dispatch → reply loop. This module is where that
-promise is made mechanical: a `backend:` entry in gateway.yaml names a **kind**, the kind
+promise is made mechanical: a `backend:` entry in gateway-<agent>.yaml names a **kind**, the kind
 names an implementation, and everything agent-specific (the command, the timeout, what the
 agent can do) is DATA in the spec.
 
@@ -19,7 +19,7 @@ routing or daemon change. Registering a kind is intended to be boring.
 
 Design rules this module enforces, each because the alternative was a silent failure:
 
-- **Unknown kind fails closed** and names the kinds that exist. A typo in gateway.yaml must
+- **Unknown kind fails closed** and names the kinds that exist. A typo in gateway-<agent>.yaml must
   never mean "no backend" and a swallowed message (the rehearsal lost messages exactly this
   way).
 - **A spec is validated at build time**, not on first dispatch: a ``command`` kind with no
@@ -50,7 +50,7 @@ from . import usage as _usage
 # A backend with NO model pin must default to the SAME model the Hermes session
 # resolves — fleet_lib.models is the single authority (SESSION_MODEL env →
 # ~/.steadfaste-fleet/.env → config/router-models.json baseline, label-stripped),
-# the identical source hermes materializes into model.default. The gateway.yaml
+# the identical source hermes materializes into model.default. The gateway-<agent>.yaml
 # pin drifted once to a model pi cannot resolve (kimi-k2.6) and every dispatch
 # exited 1 — the default must come from the plumbing, not a stale copy. Import
 # is lazy: the daemon runs from ~/.steadfaste-fleet/scripts/ where fleet_lib
@@ -177,7 +177,7 @@ def _commands_map(raw: dict) -> dict:
 
 @dataclass
 class AgentSpec:
-    """Everything agent-specific, as DATA (gateway.yaml ``backends:`` entry)."""
+    """Everything agent-specific, as DATA (gateway-<agent>.yaml ``backends:`` entry)."""
 
     name: str
     kind: str = "hermes"
@@ -745,7 +745,7 @@ class CommandBackend:
         here, not read from a file, so the backend stays a pure function of the
         envelope it was handed — the gateway owns the store. The FINAL fallback is
         the fleet plumbing, so an unpinned backend follows the Hermes session
-        model instead of a stale gateway.yaml copy (the kimi-k2.6 dispatch-kill
+        model instead of a stale gateway-<agent>.yaml copy (the kimi-k2.6 dispatch-kill
         regression, 2026-11-30).
         """
         override = str(inbound.get("model_override") or "").strip()
@@ -1042,7 +1042,7 @@ def _which(exe: str) -> str:
 # ── the factory (what the daemon calls) ──────────────────────────────────
 
 def build_backends(specs: list, ctx: dict) -> dict:
-    """authoritative: gateway.yaml ``backends:`` → {agent_name: BackendAdapter}.
+    """authoritative: gateway-<agent>.yaml ``backends:`` → {agent_name: BackendAdapter}.
 
     Every spec is validated before any backend is built, so one bad entry is a startup
     error naming that entry — never a half-wired gateway that silently drops messages.

@@ -59,7 +59,7 @@ Every difference named below is now closed, and the row names the test that hold
 | DM pairing flow | ✅ | ✅ code → owner `/approve` (only an env-allowed user), single-use, TTL-bounded, per-sender rate-limited, persisted across restarts; ON by default as the incumbent is, `TELEGRAM_PAIRING=off` for a silent refusal | `tests/test_gateway_pairing.py` |
 | Per-chat agent sessions | ✅ | ✅ spec `session: per_chat` + `session_args`; deterministic `fleet-<agent>-<chat>` id, so continuity survives a restart | `tests/test_gateway_agent_registry.py` |
 | `/new` — start a fresh session (ARCHIVE) | ➖ | ✅ `/new` bumps a PERSISTED per-chat generation → `fleet-<agent>-<chat>-g<N>`; the previous transcript stays on disk under its own derivable id and is NAMED in the reply. Generation 0 keeps the unsuffixed id, so an existing conversation never moves | `tests/test_gateway_new_session.py` |
-| `/model <name>` — switch the model for THIS chat | ✅ (session-scoped) | ✅ gateway-level: a PERSISTED per-chat override (`models.py`) published on the envelope as `model_override` and substituted into the backend's `model_args` (`--model {model}`), so the NEXT turn really runs the new model. No argument reports the chat's model and the default; `/model reset` returns to the default. Optional validation: a spec may declare `check_model`, and a name the agent rejects is refused instead of stored. **A bare `/model` posts an inline PICKER when `models:` is configured in `gateway.yaml`** (the Hermes-style menu): one page of models, the model IN FORCE ticked, `next ▶`/`◀ prev` when the list runs past a page, tap to switch, `↩︎ default` only for a chat that has an override. The menu is rewritten IN PLACE (`editMessageText`) and re-rendered from current state, so a stale button can only be *out of range* — it can never apply a different model than the one it showed | `tests/test_gateway_slash_parity.py` |
+| `/model <name>` — switch the model for THIS chat | ✅ (session-scoped) | ✅ gateway-level: a PERSISTED per-chat override (`models.py`) published on the envelope as `model_override` and substituted into the backend's `model_args` (`--model {model}`), so the NEXT turn really runs the new model. No argument reports the chat's model and the default; `/model reset` returns to the default. Optional validation: a spec may declare `check_model`, and a name the agent rejects is refused instead of stored. **A bare `/model` posts an inline PICKER when `models:` is configured in `gateway-<agent>.yaml`** (the Hermes-style menu): one page of models, the model IN FORCE ticked, `next ▶`/`◀ prev` when the list runs past a page, tap to switch, `↩︎ default` only for a chat that has an override. The menu is rewritten IN PLACE (`editMessageText`) and re-rendered from current state, so a stale button can only be *out of range* — it can never apply a different model than the one it showed | `tests/test_gateway_slash_parity.py` |
 | `/compact` — compact this chat's context | ✅ (in-process agent) | ✅ gateway-level through the backend's DECLARED control command (`commands.compact`): pi's `/compact` lives in pi's RPC mode, so `pi_control.py` drives it and prints one line the gateway relays (measured: 69,980 → 20,267 tokens on a 71-message session, ~1m46s). rc=2 (not declared) and rc=3 (could not run) are reported distinctly, never as success | `tests/test_gateway_slash_parity.py` |
 | `/restart` — reload the gateway | ✅ | ✅ gateway-level: reply, then exit; the EXIT CODE is derived from the supervisor — `Restart=always` brings a systemd unit back on any exit, while a launchd job whose plist says `SuccessfulExit=false` is relaunched only after a NON-zero exit (so macOS exits 75, EX_TEMPFAIL). No privileges needed under `NoNewPrivileges=true`. REFUSED with a message naming the missing half when nothing would bring the process back — unsupervised, exiting is a kill — and, on a launchd host, when the job's own plist gives launchd no restart condition. **Observable afterwards** (2026-10-08): the new process announces itself at startup — "♻ Gateway restarted successfully. Your session continues." — and the AGENT is told the same fact on its first prompt, because the session deliberately survives and an agent asked "did you restart?" otherwise answers "no" | `tests/test_gateway_slash_parity.py` |
 | Message edits | ✅ | ✅ `editMessageText` (approval outcomes, streaming updates) | `tests/test_gateway_approvals.py` |
@@ -74,7 +74,7 @@ cannot do. Additive, never a capability removed.
 | Capability | incumbent | target | Evidence |
 |---|---|---|---|
 | Telegram `/` command menu | ✅ (60 commands) | ✅ `setMyCommands` at startup: the gateway's commands plus per-bot `menu:` agent commands; names Telegram would reject are filtered with a warning; a failure never stops the gateway | `tests/test_gateway_multi_agent.py` |
-| More than one coding agent on Telegram | ➖ | ✅ one gateway process per bot (`gateway-<agent>.yaml`, `com.fleet.fleet-gateway-<agent>` via `install-gateway-agent.sh`); `state_namespace` keeps per-chat state per bot (same chat id on every bot), and the default namespace keeps the original filenames | `tests/test_gateway_multi_agent.py` |
+| More than one coding agent on Telegram | ➖ | ✅ one gateway process per bot (`gateway-<agent>.yaml`, `com.fleet.gateway-<agent>` via `install-gateway-agent.sh`); `state_namespace` keeps per-chat state per bot (same chat id on every bot), and the default namespace keeps the original filenames | `tests/test_gateway_multi_agent.py` |
 | Claude Code backend | ➖ | ✅ `kind: command` + `claude_control.py`: uuid5 session ids, resume-or-create, headless `/compact` proven by a new `compact_boundary`, offline `/model` check | `tests/test_gateway_multi_agent.py`, `ops/install/harnesses/claude-code/ADDON-telegram-gateway.md` |
 
 ### Where the target wins (unchanged)
@@ -148,7 +148,7 @@ land there (or choose a different reply mechanism and document it); (b) re-run t
 second-bot rehearsal to a delivered reply; (c) exercise the rollback on the live bot.
 
 Two further findings from the same rehearsal, both fixed: the rehearsal config's
-placeholder agent ("hermes", copied from `gateway.yaml.example`) has no queue and a failed
+placeholder agent ("hermes", copied from `gateway-hermes-bus.example.yaml`) has no queue and a failed
 dispatch was swallowed silently — now a WARNING naming the queue; and the token file handed
 over was mode 0644, now 0600.
 
@@ -288,11 +288,11 @@ gateway config (JSON — the gateway loads it with `json.loads`).
 
 ```bash
 # 1. see the block (dry run — writes nothing)
-python3 ops/scripts/manage/gateway-model-list.py --config ~/.steadfaste-fleet/gateway.yaml \
+python3 ops/scripts/manage/gateway-model-list.py --config ~/.steadfaste-fleet/gateway-<agent>.yaml \
     --from-pi 'openrouter/*'
 
 # 2. apply it: merges ONLY the models key, preserves every other key, idempotent
-python3 ops/scripts/manage/gateway-model-list.py --config ~/.steadfaste-fleet/gateway.yaml \
+python3 ops/scripts/manage/gateway-model-list.py --config ~/.steadfaste-fleet/gateway-<agent>.yaml \
     --from-pi 'openrouter/*' --write
 
 # 3. restart the gateway — it reads its config once, at startup
@@ -311,7 +311,7 @@ python3 ops/scripts/manage/gateway-model-list.py --config ~/.steadfaste-fleet/ga
 Worked example — **Titus** (`pi`, macOS):
 
 ```bash
-python3 gateway-model-list.py --config ~/.steadfaste-fleet/gateway.yaml --from-pi 'openrouter/*' --write
+python3 gateway-model-list.py --config ~/.steadfaste-fleet/gateway-<agent>.yaml --from-pi 'openrouter/*' --write
 ```
 
 A host whose backend cannot take a model at all (a shim, no `model_args`) is warned at

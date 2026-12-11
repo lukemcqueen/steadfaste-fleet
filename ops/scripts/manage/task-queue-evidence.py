@@ -275,7 +275,7 @@ def main() -> int:
                "PYTEST_ADDOPTS": "-p no:cacheprovider",
                # Legacy harness test uses the CLI identity resolver. A fixed,
                # synthetic identity keeps evidence independent of host profile.
-               "HC_AGENT": "evidence-test-agent",
+               "FLEET_AGENT": "evidence-test-agent",
                "AGENT_NAME": "evidence-test-agent"}
         test_file = _harness_test(cwd)
         if test_file is None:

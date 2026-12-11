@@ -21,7 +21,8 @@ REPO="${REPO:-$HOME/steadfaste-fleet}"
 DEPLOY="${FLEET_DEPLOY_HOME:-$HOME/.steadfaste-fleet}"
 OUT="${1:-$REPO/docs/evidence/gateway-cutover-evidence.md}"
 GUARD="$DEPLOY/scripts/fleet_gateway/guard_distinct_token.py"
-PROD_CONFIG="$DEPLOY/gateway.yaml"
+# the config of the gateway that holds the live Hermes bot token
+PROD_CONFIG="${PROD_CONFIG:-$DEPLOY/gateway-hermes.yaml}"
 SECOND_CONFIG="$DEPLOY/gateway-esther0001.yaml"
 PROBE_UNIT="$HOME/.config/systemd/user/fleet-gateway-guard-probe.service"
 
@@ -52,7 +53,7 @@ set -a
 set +a
 
 PROD_OUT="$(/usr/bin/python3 "$GUARD" "$PROD_CONFIG" 2>&1)"; PROD_RC=$?
-_say "\$ guard_distinct_token.py gateway.yaml        # production = the LIVE bot"
+_say "\$ guard_distinct_token.py $(basename "$PROD_CONFIG")        # production = the LIVE bot"
 _say "$PROD_OUT"
 _say "exit=$PROD_RC   (expected: non-zero, REFUSING TO START)"
 _say ""
@@ -80,7 +81,7 @@ Description=THROWAWAY probe — the live-token guard must fail this unit
 [Service]
 Type=oneshot
 EnvironmentFile=-%h/steadfaste-fleet/.env
-ExecStartPre=/usr/bin/python3 %h/.steadfaste-fleet/scripts/fleet_gateway/guard_distinct_token.py %h/.steadfaste-fleet/gateway.yaml
+ExecStartPre=/usr/bin/python3 %h/.steadfaste-fleet/scripts/fleet_gateway/guard_distinct_token.py $PROD_CONFIG
 ExecStart=/bin/true
 PROBE
   systemctl --user daemon-reload >/dev/null 2>&1

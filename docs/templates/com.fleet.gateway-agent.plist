@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  Steadfaste Fleet — fleet-gateway Launchd Plist (macOS counterpart of
-  docs/templates/fleet-gateway.service, which is Linux/systemd only).
+  Steadfaste Fleet — gateway-@AGENT@ Launchd Plist (macOS counterpart of
+  docs/templates/fleet-gateway-agent.service, which is Linux/systemd only).
 
   The decoupled messaging gateway daemon. Independent of com.hermes.gateway:
   no dependency on the Hermes runtime (see docs/design/fleet-gateway.md).
@@ -21,13 +21,12 @@
       in the log as "NO INTERPRETER at <path> … how to fix it" (rc 78) instead
       of an unexplained exec failure.
 
-  Setup:
-    1. cp this file to ~/Library/LaunchAgents/com.fleet.fleet-gateway.plist
-    2. launchctl load ~/Library/LaunchAgents/com.fleet.fleet-gateway.plist
+  Setup:  bash ~/.steadfaste-fleet/scripts/install-gateway-agent.sh @AGENT@
+          (it renders this template; do not copy it by hand)
 
-  Check:  launchctl list com.fleet.fleet-gateway
-          tail -f ~/Library/Logs/com.fleet.fleet-gateway.log
-  Remove: launchctl unload ~/Library/LaunchAgents/com.fleet.fleet-gateway.plist
+  Check:  launchctl list com.fleet.gateway-@AGENT@
+          tail -f ~/Library/Logs/com.fleet.gateway-@AGENT@.log
+  Remove: launchctl unload ~/Library/LaunchAgents/com.fleet.gateway-@AGENT@.plist
 
   ⚠️ Only ONE poller per bot token — stop com.hermes.gateway first, or the two
   will 409 against each other.
@@ -35,7 +34,7 @@
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>com.fleet.fleet-gateway</string>
+    <string>com.fleet.gateway-@AGENT@</string>
 
     <!-- Source the canonical env, check the pieces, then exec the daemon (no
          shell left running). The guard exits 78 with a named path if the venv
@@ -44,7 +43,7 @@
     <array>
         <string>/bin/bash</string>
         <string>-lc</string>
-        <string>mkdir -p "$HOME/Library/Logs"; exec >>"$HOME/Library/Logs/com.fleet.fleet-gateway.log" 2>&amp;1; set -a; . "$HOME/steadfaste-fleet/.env"; set +a; . "$HOME/.steadfaste-fleet/scripts/lib/require-fleet-venv.sh"; require_fleet_venv "$HOME/.steadfaste-fleet/scripts/fleet_gateway/daemon.py"; exec "$HOME/.steadfaste-fleet/venv/bin/python3" "$HOME/.steadfaste-fleet/scripts/fleet_gateway/daemon.py" --config "$HOME/.steadfaste-fleet/gateway.yaml"</string>
+        <string>mkdir -p "$HOME/Library/Logs"; exec >>"$HOME/Library/Logs/com.fleet.gateway-@AGENT@.log" 2>&amp;1; set -a; . "$HOME/steadfaste-fleet/.env"; set +a; . "$HOME/.steadfaste-fleet/scripts/lib/require-fleet-venv.sh"; require_fleet_venv "$HOME/.steadfaste-fleet/scripts/fleet_gateway/daemon.py"; exec "$HOME/.steadfaste-fleet/venv/bin/python3" "$HOME/.steadfaste-fleet/scripts/fleet_gateway/daemon.py" --config "$HOME/.steadfaste-fleet/gateway-@AGENT@.yaml"</string>
     </array>
 
     <key>EnvironmentVariables</key>

@@ -23,13 +23,13 @@
 
   Option 2 used to point at the HERMES venv, the tree this fleet is moving off.
 
-  Copy to: ~/Library/LaunchAgents/com.fleet.fleet-dashboard.plist
-  Load:    launchctl load ~/Library/LaunchAgents/com.fleet.fleet-dashboard.plist
+  Copy to: ~/Library/LaunchAgents/com.fleet.dashboard.plist
+  Load:    launchctl load ~/Library/LaunchAgents/com.fleet.dashboard.plist
 -->
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>com.fleet.fleet-dashboard</string>
+    <string>com.fleet.dashboard</string>
 
     <!-- OPTION A: dedicated venv (shown). OPTION B: fleet venv — swap the
          interpreter for "$HOME/.steadfaste-fleet/venv/bin/python3" below. -->

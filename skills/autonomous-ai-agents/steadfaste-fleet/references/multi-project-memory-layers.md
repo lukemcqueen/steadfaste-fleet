@@ -47,8 +47,8 @@ templates in the steadfaste-fleet repo at `docs/templates/` using a
 
 ```bash
 sed "s|FLEET_HOME|${FLEET_HOME}|g" \
-  docs/templates/com.fleet.fleet-dashboard.plist \
-  > ~/Library/LaunchAgents/com.fleet.fleet-dashboard.plist
+  docs/templates/com.fleet.dashboard.plist \
+  > ~/Library/LaunchAgents/com.fleet.dashboard.plist
 ```
 
 **Boot chain (startup order on login):**
@@ -60,7 +60,7 @@ launchd
  |   +-- All containers restart (restart: always/unless-stopped)
  +-- com.legacy-brain.sync-watch       (Mycortex memory sync daemon)
  +-- ai.hermes.gateway            (Hermes agent gateway)
- +-- com.fleet.fleet-dashboard  (Flask dashboard, :8901)
+ +-- com.fleet.dashboard  (Flask dashboard, :8901)
 ```
 
 **Full boot verification:**
@@ -76,7 +76,7 @@ curl -s http://localhost:11434/api/tags               # Ollama models
 
 | Template | Purpose |
 |----------|---------|
-| `docs/templates/com.fleet.fleet-dashboard.plist` | Dashboard with dedicated venv |
+| `docs/templates/com.fleet.dashboard.plist` | Dashboard with dedicated venv |
 | `docs/templates/com.docker.docker.plist` | Docker Desktop (--unattended) |
 | `docs/templates/gitignore.brain` | Brain source .gitignore |
 
@@ -89,11 +89,11 @@ python3 -m venv ~/.steadfaste-fleet/dashboard/venv
 
 # Install plist (replace FLEET_HOME with actual path)
 sed "s|FLEET_HOME|/Users/$(whoami)|g" \
-  docs/templates/com.fleet.fleet-dashboard.plist \
-  > ~/Library/LaunchAgents/com.fleet.fleet-dashboard.plist
+  docs/templates/com.fleet.dashboard.plist \
+  > ~/Library/LaunchAgents/com.fleet.dashboard.plist
 
 # Load
-launchctl load ~/Library/LaunchAgents/com.fleet.fleet-dashboard.plist
+launchctl load ~/Library/LaunchAgents/com.fleet.dashboard.plist
 ```
 
 **Generic plist structure:**

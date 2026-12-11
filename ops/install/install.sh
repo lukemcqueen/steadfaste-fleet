@@ -1523,7 +1523,7 @@ fi
 AUTO_UPDATE_SCRIPT="${SCRIPTS_DIR}/install-fleet-update-cron.sh"
 if [[ -f "$AUTO_UPDATE_SCRIPT" ]]; then
  _old_update=com.hermes.fleet-update  # old name
-if launchctl list com.fleet.fleet-update &>/dev/null 2>&1 || \
+if launchctl list com.fleet.update &>/dev/null 2>&1 || \
  launchctl list "$_old_update" &>/dev/null 2>&1 || \
    systemctl --user list-timers 2>/dev/null | grep -q "fleet-update" || \
    crontab -l 2>/dev/null | grep -q "fleet-update"; then
@@ -1876,7 +1876,7 @@ else
 fi
 
 DASHBOARD_DEST="${FLEET_DEPLOY_HOME}/dashboard"
-DASHBOARD_PLIST="${FLEET_USER_HOME}/Library/LaunchAgents/com.fleet.fleet-dashboard.plist"
+DASHBOARD_PLIST="${FLEET_USER_HOME}/Library/LaunchAgents/com.fleet.dashboard.plist"
 
 if [[ -f "$DASHBOARD_DEST/server.py" ]]; then
  skip "Fleet Dashboard already installed"
@@ -1890,7 +1890,7 @@ else
  else
   # Download minimal version from GitHub
   curl -fsSL "https://raw.githubusercontent.com/lukemcqueen/steadfaste-fleet/main/ops/services/dashboard/server.py" -o "$DASHBOARD_DEST/server.py"
-  curl -fsSL "https://raw.githubusercontent.com/lukemcqueen/steadfaste-fleet/main/ops/services/dashboard/com.fleet.fleet-dashboard.plist" -o "$DASHBOARD_PLIST"
+  curl -fsSL "https://raw.githubusercontent.com/lukemcqueen/steadfaste-fleet/main/ops/services/dashboard/com.fleet.dashboard.plist" -o "$DASHBOARD_PLIST"
   # Download static assets
   curl -fsSL "https://raw.githubusercontent.com/lukemcqueen/steadfaste-fleet/main/ops/services/dashboard/static/index.html" -o "$DASHBOARD_DEST/static/index.html"
  fi
@@ -1906,18 +1906,18 @@ else
 
  # Install service (launchd on macOS, systemd on Linux)
  if [[ "$FLEET_OS" == "macos" ]]; then
-  DASHBOARD_PLIST="${FLEET_USER_HOME}/Library/LaunchAgents/com.fleet.fleet-dashboard.plist"
+  DASHBOARD_PLIST="${FLEET_USER_HOME}/Library/LaunchAgents/com.fleet.dashboard.plist"
   if [[ ! -f "$DASHBOARD_PLIST" ]]; then
    # The kept template is $HOME-self-expanding (launchd runs it via bash -lc), so
    # no placeholder substitution is needed — copy it directly.
-   cp "${REPO_ROOT}/docs/templates/com.fleet.fleet-dashboard.plist" "$DASHBOARD_PLIST" 2>/dev/null || \
+   cp "${REPO_ROOT}/docs/templates/com.fleet.dashboard.plist" "$DASHBOARD_PLIST" 2>/dev/null || \
    cat > "$DASHBOARD_PLIST" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>com.fleet.fleet-dashboard</string>
+  <string>com.fleet.dashboard</string>
   <key>ProgramArguments</key>
   <array>
     <string>${DASHBOARD_DEST}/venv/bin/python3</string>
@@ -2287,7 +2287,7 @@ printf "          com.ollama.serve\n"
 printf "          agent-mycortex-sync (cron, every 15 min)\n"
 if [[ "$FLEET_PROFILE" == "server" ]]; then
 printf "          com.docker.docker\n"
-printf "          com.fleet.fleet-dashboard\n"
+printf "          com.fleet.dashboard\n"
 printf "          homebrew.mxcl.nginx\n"
 fi
 printf "\n"

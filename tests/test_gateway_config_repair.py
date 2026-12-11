@@ -159,14 +159,14 @@ def test_fleet_update_deploys_and_runs_the_repair():
     assert "--dry-run" in body and "config_repair.py" in body
 
 
-# ── (d) the primary gateway is addressable by its agent's name ────────────────
+# ── (d) the installer knows one name per agent ───────────────────────────────
 def _setup(tmp_path, configs, env_lines):
     deploy = tmp_path / "deploy"
     (deploy / "templates").mkdir(parents=True)
-    shutil.copy(_REPO / "docs" / "templates" / "com.fleet.fleet-gateway.plist",
-                deploy / "templates" / "com.fleet.fleet-gateway.plist")
-    shutil.copy(_REPO / "docs" / "templates" / "fleet-gateway.service",
-                deploy / "templates" / "fleet-gateway.service")
+    shutil.copy(_REPO / "docs" / "templates" / "com.fleet.gateway-agent.plist",
+                deploy / "templates" / "com.fleet.gateway-agent.plist")
+    shutil.copy(_REPO / "docs" / "templates" / "fleet-gateway-agent.service",
+                deploy / "templates" / "fleet-gateway-agent.service")
     for name, cfg in configs.items():
         _write(deploy / name, cfg)
     env_file = tmp_path / "fleet.env"
@@ -194,37 +194,36 @@ def _check(env, agent):
                           capture_output=True, text=True, env=env, timeout=120)
 
 
-def test_pi_check_validates_the_primary_gateway_yaml(tmp_path):
+def _pi(doctor_ok=True):
+    return {"state_namespace": "pi", **_pi_primary(doctor_ok)}
+
+
+def test_check_on_the_old_generic_name_says_how_to_rename_and_changes_nothing(tmp_path):
     env, _ = _setup(tmp_path, {"gateway.yaml": _pi_primary()},
                     ["PI_TELEGRAM_BOT_TOKEN=222:pi"])
     r = _check(env, "pi")
-    out = r.stdout + r.stderr
-    assert r.returncode == 0, out
-    assert "pi is the primary gateway (gateway.yaml)" in out
-    assert "default — primary gateway" in out and "doctor ok" in out
-    assert "222:pi" not in out
+    assert r.returncode == 1 and "old name" in r.stderr and "fleet-update.sh" in r.stderr
+    deploy = Path(env["FLEET_DEPLOY_HOME"])
+    assert (deploy / "gateway.yaml").exists() and not (deploy / "gateway-pi.yaml").exists()
 
 
-def test_the_primary_still_fails_a_broken_cli(tmp_path):
-    env, _ = _setup(tmp_path, {"gateway.yaml": _pi_primary(doctor_ok=False)},
+def test_check_fails_a_broken_cli(tmp_path):
+    env, _ = _setup(tmp_path, {"gateway-pi.yaml": _pi(doctor_ok=False)},
                     ["PI_TELEGRAM_BOT_TOKEN=222:pi"])
     r = _check(env, "pi")
     assert r.returncode == 1 and "doctor FAILED" in r.stdout + r.stderr
 
 
-def test_an_agent_the_primary_does_not_serve_still_needs_its_own_config(tmp_path):
-    env, _ = _setup(tmp_path, {"gateway.yaml": _pi_primary()},
-                    ["PI_TELEGRAM_BOT_TOKEN=222:pi"])
+def test_an_agent_without_its_own_config_is_refused(tmp_path):
+    env, _ = _setup(tmp_path, {"gateway-pi.yaml": _pi()}, ["PI_TELEGRAM_BOT_TOKEN=222:pi"])
     r = _check(env, "codex")
     assert r.returncode == 1 and "no config at" in r.stderr and "gateway-codex.yaml" in r.stderr
 
 
-def test_an_own_config_wins_over_the_primary_and_must_be_a_different_bot(tmp_path):
-    own = {"state_namespace": "pi2", "bots": [{"token_ref": "PI2_TOKEN"}]}
-    env, _ = _setup(tmp_path, {"gateway.yaml": _pi_primary(), "gateway-pi.yaml": own},
-                    ["PI_TELEGRAM_BOT_TOKEN=222:pi", "PI2_TOKEN=222:pi"])
+def test_a_leftover_generic_config_on_the_same_bot_is_refused(tmp_path):
+    env, _ = _setup(tmp_path, {"gateway.yaml": _pi_primary(), "gateway-pi.yaml": _pi()},
+                    ["PI_TELEGRAM_BOT_TOKEN=222:pi"])
     r = _check(env, "pi")
-    assert "primary gateway" not in r.stdout
     assert r.returncode == 1 and "same bot as gateway.yaml" in r.stderr
 
 
@@ -250,8 +249,8 @@ def _toolbin(tmp_path, runner):
 
 
 @pytest.mark.parametrize("runner", ["launchctl", "systemctl"])
-def test_installing_the_primary_reloads_its_own_job_never_a_duplicate(tmp_path, runner):
-    env, home = _setup(tmp_path, {"gateway.yaml": _pi_primary()},
+def test_installing_renders_the_agents_own_job(tmp_path, runner):
+    env, home = _setup(tmp_path, {"gateway-pi.yaml": _pi()},
                        ["PI_TELEGRAM_BOT_TOKEN=222:pi"])
     env["PATH"], log = _toolbin(tmp_path, runner)
     r = subprocess.run([shutil.which("bash"), str(INSTALLER), "pi"],
@@ -259,21 +258,18 @@ def test_installing_the_primary_reloads_its_own_job_never_a_duplicate(tmp_path, 
     assert r.returncode == 0, r.stdout + r.stderr
     calls = log.read_text()
     if runner == "launchctl":
-        job = home / "Library" / "LaunchAgents" / "com.fleet.fleet-gateway.plist"
-        assert "bootstrap" in calls and "com.fleet.fleet-gateway.plist" in calls
-        assert not list(job.parent.glob("com.fleet.fleet-gateway-*"))
+        job = home / "Library" / "LaunchAgents" / "com.fleet.gateway-pi.plist"
+        assert "bootstrap" in calls and "com.fleet.gateway-pi.plist" in calls
     else:
-        job = home / ".config" / "systemd" / "user" / "fleet-gateway.service"
-        assert "enable --now fleet-gateway.service" in calls
-        assert not list(job.parent.glob("fleet-gateway-*"))
-    assert job.read_text().count("gateway.yaml") >= 1
-    assert "gateway-pi.yaml" not in job.read_text()
+        job = home / ".config" / "systemd" / "user" / "fleet-gateway-pi.service"
+        assert "enable --now fleet-gateway-pi.service" in calls
+    assert "gateway-pi.yaml" in job.read_text() and "@AGENT@" not in job.read_text()
 
 
 def test_with_no_job_runner_check_works_and_install_refuses_clearly(tmp_path):
     """A host with neither launchctl nor systemctl (a container, a Linux box
     without systemd) can still validate; only loading a job needs a runner."""
-    env, home = _setup(tmp_path, {"gateway.yaml": _pi_primary()},
+    env, home = _setup(tmp_path, {"gateway-pi.yaml": _pi()},
                        ["PI_TELEGRAM_BOT_TOKEN=222:pi"])
     env["PATH"], _log = _toolbin(tmp_path, "systemctl")
     (Path(env["PATH"]) / "systemctl").unlink()           # no runner at all

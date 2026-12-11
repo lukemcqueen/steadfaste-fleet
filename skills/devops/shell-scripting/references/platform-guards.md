@@ -13,7 +13,7 @@ halfway through a job render:
 
 ```bash
 # macOS-only: this installer renders and loads a launchd job. Linux hosts use
-# docs/templates/fleet-gateway.service (systemd user unit). Refuse early.
+# docs/templates/fleet-gateway-agent.service (systemd user unit). Refuse early.
 if [[ "$(uname -s)" != "Darwin" ]]; then
   echo "<installer> is macOS-only (launchd). On Linux install <systemd equivalent>." >&2
   exit 2

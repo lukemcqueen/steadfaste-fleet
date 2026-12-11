@@ -20,7 +20,7 @@ import gateway_envelope as ENV  # noqa: E402
 import fleet_gateway.daemon as DAEMON  # noqa: E402
 import fleet_gateway.hermes_backend as HB  # noqa: E402
 
-EXAMPLE = _REPO / "ops" / "scripts" / "gateway.yaml.example"
+EXAMPLE = _REPO / "ops" / "scripts" / "gateway-hermes-bus.example.yaml"
 CHAT = "12345"
 
 

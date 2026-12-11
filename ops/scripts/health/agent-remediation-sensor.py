@@ -456,11 +456,11 @@ def check_fleet_bus():
     svc_out = ""
     
     if sys.platform == "darwin":
-        svc_out, _, svc_rc = run("{ launchctl list com.fleet.fleet-bus || launchctl list com.hermes.fleet-bus; } 2>/dev/null | awk 'NR==2 {print $1}'")
+        svc_out, _, svc_rc = run("{ launchctl list com.fleet.bus || launchctl list com.hermes.fleet-bus; } 2>/dev/null | awk 'NR==2 {print $1}'")
         svc_ok = (svc_rc == 0 and svc_out.strip() not in ("", "-"))
         
         if not svc_ok:
-            fb_out, _, fb_rc = run("{ launchctl list com.fleet.fleet-bus-fallback || launchctl list com.hermes.fleet-bus-fallback; } 2>/dev/null | awk 'NR==2 {print $1}'")
+            fb_out, _, fb_rc = run("{ launchctl list com.fleet.bus-fallback || launchctl list com.hermes.fleet-bus-fallback; } 2>/dev/null | awk 'NR==2 {print $1}'")
             if fb_rc == 0 and fb_out.strip() not in ("", "-"):
                 svc_ok = True
     elif sys.platform.startswith("linux"):

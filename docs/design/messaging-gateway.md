@@ -23,7 +23,7 @@ true multi-agent harness".)
 │  TransportAdapters (one interface):                     │
 │    telegram_adapter  whatsapp_adapter  ...(next)        │
 │    start/stop/parse/send/health                         │
-│  Routing table (gateway.yaml):                          │
+│  Routing table (gateway-<agent>.yaml):                          │
 │    chat_id/number → AGENT_NAME (default fallback)       │
 │  Per-bot advisory locks (pg_try_advisory_lock)          │
 │  Enqueue-then-ack, archive-after-send, SentLedger dedup │
@@ -83,11 +83,11 @@ true multi-agent harness".)
    POST inbox_<AGENT>; agent name = queue name), mint per-agent scoped
    token, add routing-table row. Target: new coding agent < 30 min, no
    gateway restart beyond config reload.
-9. **Adapter contract**: register in gateway.yaml as {channel, app_id,
+9. **Adapter contract**: register in gateway-<agent>.yaml as {channel, app_id,
    credential_ref, handler: parse→envelope, send(envelope)}. Routing
    lives in the gateway's table, never in the adapter. WhatsApp adapter
    ≈ 200 lines + credentials, zero agent-side changes.
-10. **Config-as-code**: gateway.yaml declaring bots, adapters, routing,
+10. **Config-as-code**: gateway-<agent>.yaml declaring bots, adapters, routing,
     per-agent tokens; `gateway reload` applies without dropping polls —
     N-bots/N-agents = data change, not code change.
 11. **Hermes gateway migration** (SRE cutover): maintenance window —
@@ -137,7 +137,7 @@ true multi-agent harness".)
 ## Deliverables (next)
 
 - [ ] ADR: messaging gateway (framework decision — public)
-- [ ] gateway.yaml schema + envelope v1 spec
+- [ ] gateway-<agent>.yaml schema + envelope v1 spec
 - [ ] server.py prefix-wildcard ACL change (~3 lines) + tests
 - [ ] msg-gateway.py daemon (MVP slice)
 - [ ] standard coding-agent shim generator

@@ -1,7 +1,7 @@
 # Adding an agent to the gateway — it's config, not code
 
 The gateway's `poll → dispatch → reply` loop is agent-agnostic. An agent is a **backend
-spec** in `gateway.yaml`; the spec names a **kind**, and a kind is one implementation of the
+spec** in `gateway-<agent>.yaml`; the spec names a **kind**, and a kind is one implementation of the
 `BackendAdapter` seam (`ops/scripts/fleet_gateway/backend.py`).
 
 ```
@@ -93,10 +93,10 @@ daemon serves one bot (`bots[0]`), so you never route two agents through one bot
 | | Pi | Claude Code | Hermes | your agent |
 |---|---|---|---|---|
 | bot | @TitusPiBot | @TitusCBot | its bot, moved off Hermes's gateway | BotFather `/newbot` |
-| config | `~/.steadfaste-fleet/gateway.yaml` | `gateway-claude.yaml` | `gateway-hermes.yaml` | `gateway-<agent>.yaml` |
+| config | `~/.steadfaste-fleet/gateway-pi.yaml` | `gateway-claude.yaml` | `gateway-hermes.yaml` | `gateway-<agent>.yaml` |
 | token env (`~/steadfaste-fleet/.env`) | `PI_TELEGRAM_BOT_TOKEN` | `TELEGRAM_BOT_TOKEN_CLAUDE` | `TELEGRAM_BOT_TOKEN_HERMES` | `TELEGRAM_BOT_TOKEN_<AGENT>` |
-| `state_namespace` | none (original filenames) | `claude` | `hermes` | `<agent>` (**required**) |
-| launchd job | `com.fleet.fleet-gateway` | `com.fleet.fleet-gateway-claude` | `com.fleet.fleet-gateway-hermes` | `com.fleet.fleet-gateway-<agent>` |
+| `state_namespace` | `pi` | `claude` | `hermes` | `<agent>` (**required**) |
+| launchd job | `com.fleet.gateway-pi` | `com.fleet.gateway-claude` | `com.fleet.gateway-hermes` | `com.fleet.gateway-<agent>` |
 | adapter | `fleet_gateway/pi_control.py` | `fleet_gateway/claude_control.py` | `fleet_gateway/hermes_control.py` | only if the CLI needs one |
 
 **Steps** (worked example: `ops/install/harnesses/claude-code/ADDON-telegram-gateway.md`):

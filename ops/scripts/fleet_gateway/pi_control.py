@@ -16,7 +16,7 @@ what a chat is, which model is the default, or when compaction should happen. Th
 gateway decides *whether* to compact; this decides only *how to talk to pi about
 it*, and prints one human line the gateway relays verbatim.
 
-Usage (argv templates live in gateway.yaml, never here):
+Usage (argv templates live in gateway-<agent>.yaml, never here):
 
     pi-control compact     --session-id fleet-pi-<chat> [--model M] [--instructions TEXT]
     pi-control check-model <provider/model>

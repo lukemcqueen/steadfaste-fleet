@@ -3292,7 +3292,8 @@ CANONICAL_USER_UNITS = {
   "orchestrator": {
     "fleet-bus.service",              # esther, moses
     "fleet-dashboard.service",        # esther, moses
-    "fleet-gateway.service",          # esther (legacy primary); macOS launchd hosts
+    "fleet-gateway.service",          # old name, until fleet-update renames it
+    "fleet-gateway-hermes.service",   # a Hermes-backed gateway, renamed
     "fleet-gateway-claude.service",   # moses — claude bot (per-agent, 2026-12-04)
     "fleet-gateway-pi.service",       # moses — pi bot (per-agent, 2026-12-07)
     "hermes-gateway.service",         # all surveyed hosts
@@ -7247,17 +7248,11 @@ def check_fleet_gateway(res: "Results") -> None:
                 f"daemon does not import hermetically: {p.stderr.strip()[-200:]}",
                 "run fleet-update.sh")
         return
-    cfg_paths = [HOME / ".steadfaste-fleet" / "gateway.yaml"]
-    if not cfg_paths[0].is_file():
-        # Per-agent naming (2026-12-07): every coding-agent bot has its own
-        # config (gateway-pi.yaml, gateway-claude.yaml) + unit. Resolve the
-        # installed spellings rather than naming one — a check that asserts
-        # only the retired spelling FAILs against nothing.
-        cfg_paths = sorted(p for p in (HOME / ".steadfaste-fleet").glob("gateway*.yaml")
-                           if ".example" not in p.name)
-    if not cfg_paths or not cfg_paths[0].is_file():
-        res.add("fleet-gateway", "WARN",
-                "no gateway config found (gateway.yaml or gateway-<agent>.yaml)")
+    # one config per agent: gateway-<agent>.yaml (+ the old name until renamed)
+    cfg_paths = sorted(p for p in (HOME / ".steadfaste-fleet").glob("gateway*.yaml")
+                       if ".example" not in p.name)
+    if not cfg_paths:
+        res.add("fleet-gateway", "WARN", "no gateway config found (gateway-<agent>.yaml)")
         return
     for cfg in cfg_paths:
         try:
@@ -7269,8 +7264,6 @@ def check_fleet_gateway(res: "Results") -> None:
             return
     unit_dir = HOME / ".config" / "systemd" / "user"
     units = sorted(unit_dir.glob("fleet-gateway*.service"))
-    if not units:
-        units = [unit_dir / "fleet-gateway.service"]  # legacy primary, esther
     for unit in units:
         if not unit.is_file():
             continue

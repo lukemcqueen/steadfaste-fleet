@@ -235,7 +235,7 @@ Four pitfalls in this exact order cost a turn each:
 
 ### Hand-installed service units (bus/gateway/dashboard) — rename by FLIP, not regeneration
 
-The generator owns only `fleet-bridge-*` units. A hand-installed service unit (`fleet-bus.service`, `fleet-gateway.service`, dashboard) has no generator — rename it with the flip sequence, and never let old + new run at once:
+The generator owns only `fleet-bridge-*` units. A hand-installed service unit (`fleet-bus.service`, `fleet-gateway-<agent>.service`, dashboard) has no generator — rename it with the flip sequence, and never let old + new run at once:
 
 1. Write the NEW unit (`~/.config/systemd/user/fleet-<name>.service`) with the current ExecStart/env, `systemctl --user daemon-reload` + `enable` (staged, NOT started — enable alone avoids the port/token conflict).
 2. `systemctl --user stop <old>.service` BEFORE `start fleet-<name>.service` — two services on one port (8903) fail to bind, and two pollers on one Telegram bot token get a 409. The order is stop-then-start, never start-then-stop.

@@ -4,14 +4,13 @@
 answering a Telegram bot distinct from the Hermes bot. This is the macOS
 (launchd) walkthrough; Linux/systemd uses the same `gateway-pi.yaml` and env
 vars with the unit rendered by `install-gateway-agent.sh pi` (from
-`docs/templates/fleet-gateway.service`).
+`docs/templates/fleet-gateway-agent.service`).
 
 Every coding-agent bot has its OWN config + service name (the installer's
 convention, see the claude ADDON): pi = `gateway-pi.yaml` +
-`fleet-gateway-pi.service` (Linux) / `com.fleet.fleet-gateway-pi` (macOS);
-claude = `gateway-claude.yaml` + `fleet-gateway-claude.service`. The generic
-`gateway.yaml` / `fleet-gateway.service` names remain only the installer's
-TEMPLATES and the legacy primary on hosts that predate the rename.
+`fleet-gateway-pi.service` (Linux) / `com.fleet.gateway-pi` (macOS);
+claude = `gateway-claude.yaml` + `fleet-gateway-claude.service`. There are no
+generic names: `fleet-update.sh` renames a host that still has them.
 
 Kept in its own file on purpose: `../pi/IMPLEMENT.md` §7 covers the adapter
 contract; this doc covers the **host-specific wiring** (bot token, env, plist,
@@ -27,12 +26,12 @@ launchd pitfalls) that is not part of the generic contract.
 | **Transport** | Telegram long-poll (`getUpdates`) |
 | **Backend** | Pi (`kind: command` — one `pi` invocation per turn) |
 | **Bot** | `@TitusPiBot` (distinct from the Hermes bot) |
-| **Service name** | `fleet-gateway-pi` (Linux) / `com.fleet.fleet-gateway-pi` (macOS) |
+| **Service name** | `fleet-gateway-pi` (Linux) / `com.fleet.gateway-pi` (macOS) |
 | **Config** | `~/.steadfaste-fleet/gateway-pi.yaml` |
 | **Env** | `~/steadfaste-fleet/.env` (same canonical file as everything else) |
 
 Both gateways run in parallel: Hermes (`ai.hermes.gateway`) owns one bot token,
-steadfaste (`com.steadfaste.gateway`) owns another. Telegram allows one poller
+steadfaste (`com.fleet.gateway-pi`) owns another. Telegram allows one poller
 per bot, so there is no 409 conflict.
 
 ---
@@ -136,7 +135,7 @@ The daemon reads `TELEGRAM_BOT_TOKEN_PI` because `gateway-pi.yaml` names it in
 ```
 
 Place at `~/.steadfaste-fleet/gateway-pi.yaml` (outside the repo) — the pi bot
-must NOT use the generic `gateway.yaml` name: with several coding-agent bots on
+is never named generically: with several coding-agent bots on
 one machine, every bot needs its own config + unit (`gateway-<agent>.yaml` /
 `fleet-gateway-<agent>.service`), and `state_namespace` (here `pi`) keeps the
 per-chat state files distinct so `/new` on one bot cannot rotate another's
@@ -153,61 +152,14 @@ advances until the process exits.
 
 ---
 
-## 4. Launchd plist (`com.steadfaste.gateway`)
+## 4. Launchd job (`com.fleet.gateway-pi`)
 
-Copy and edit `docs/templates/com.fleet.fleet-gateway.plist`:
+The installer renders `docs/templates/com.fleet.gateway-agent.plist` for the agent
+(Linux: `fleet-gateway-agent.service`) and loads it. Do not write the job by hand.
 
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist ...>
-<plist version="1.0">
-<dict>
-    <key>Label</key>
-    <string>com.steadfaste.gateway</string>
-
-    <key>ProgramArguments</key>
-    <array>
-        <string>/bin/bash</string>
-        <string>-lc</string>
-        <string>set -a; . "$HOME/steadfaste-fleet/.env"; set +a; exec /usr/bin/python3 "$HOME/.steadfaste-fleet/scripts/fleet_gateway/daemon.py" --config "$HOME/.steadfaste-fleet/gateway-pi.yaml"</string>
-    </array>
-
-    <key>EnvironmentVariables</key>
-    <dict>
-        <key>PATH</key>
-        <string>/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin</string>
-    </dict>
-
-    <key>WorkingDirectory</key>
-    <string>/Users/luke/.steadfaste-fleet/scripts</string>
-
-    <key>RunAtLoad</key>
-    <true/>
-
-    <!-- CRITICAL: SuccessfulExit=false so /restart works.
-         The daemon exits 75 (EX_TEMPFAIL) on /restart; launchd
-         relaunches only after a NON-zero exit with this key. -->
-    <key>KeepAlive</key>
-    <dict>
-        <key>SuccessfulExit</key>
-        <false/>
-    </dict>
-
-    <key>ThrottleInterval</key>
-    <integer>15</integer>
-
-    <key>StandardOutPath</key>
-    <string>/Users/luke/Library/Logs/com.steadfaste.gateway.log</string>
-    <key>StandardErrorPath</key>
-    <string>/Users/luke/Library/Logs/com.steadfaste.gateway.log</string>
-</dict>
-</plist>
-```
-
-Install:
 ```bash
-cp com.steadfaste.gateway.plist ~/Library/LaunchAgents/
-launchctl load ~/Library/LaunchAgents/com.steadfaste.gateway.plist
+bash ~/.steadfaste-fleet/scripts/install-gateway-agent.sh pi --check   # validate only
+bash ~/.steadfaste-fleet/scripts/install-gateway-agent.sh pi           # install + load
 ```
 
 ---
@@ -232,7 +184,7 @@ plist's `KeepAlive` is wrong. Fix it, `launchctl unload`, `launchctl load`, retr
 
 ```bash
 # Service running?
-launchctl list com.steadfaste.gateway | grep PID
+launchctl list com.fleet.gateway-pi | grep PID
 
 # Bot reachable?
 curl -s "https://api.telegram.org/bot<TELEGRAM_BOT_TOKEN_PI>/getMe"
@@ -254,4 +206,4 @@ cd ~/.steadfaste-fleet/scripts && \
 - `IMPLEMENT.md` §7 — adapter contract (how the gateway drives pi)
 - `ADDON-deepseek-mcp.md` — optional adversarial-review MCP server
 - `docs/design/fleet-gateway.md` — architecture and build slices
-- `docs/templates/com.fleet.fleet-gateway.plist` — upstream template (check for drift)
+- `docs/templates/com.fleet.gateway-agent.plist` — upstream template (check for drift)

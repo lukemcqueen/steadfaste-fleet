@@ -587,7 +587,7 @@ backend. `pi` itself needs no new adapter — it is DECLARED, not coded:
   `~/.steadfaste-fleet/gateway-pi.yaml` (OUTSIDE the repo) — every coding-agent
   bot has its OWN config + unit (pi: `gateway-pi.yaml` +
   `fleet-gateway-pi.service`; claude: `gateway-claude.yaml` + …), so with
-  several bots on one machine the generic `gateway.yaml` name is only the
+  several bots on one machine the generic `gateway-<agent>.yaml` name is only the
   installer's template. `command` is an ARGV LIST,
   so use the ABSOLUTE pi launcher path (`/home/<user>/.local/bin/pi` etc.) — a
   relative or `~`-containing path is a per-message silent no-op. Use
@@ -624,7 +624,7 @@ backend. `pi` itself needs no new adapter — it is DECLARED, not coded:
   every bus signature forgeable. The bot+config are assembled per host: env vars
   into the canonical fleet env (`~/steadfaste-fleet/.env`), `gateway-pi.yaml`
   from the example, then `enable --now` the unit. Full reference: `docs/templates/
-  fleet-gateway.service` + `docs/design/fleet-gateway.md` (CR5 pi = the record,
+  fleet-gateway-<agent>.service` + `docs/design/fleet-gateway.md` (CR5 pi = the record,
   live on the second-bot `@Esther0001Bot`).
 - **`TELEGRAM_API_BASE` is required and fails CLOSED — an `active` unit is not a
   WORKING gateway.** The transport resolves the API base at call time and refuses
@@ -671,7 +671,7 @@ Set the model defaults (preserve existing keys — `extensions`, `skills`):
 `deepseek-flash-latest`; the **adversarial reviewer** uses the strongest tier,
 `deepseek-v4-pro` (`ops/scripts/manage/reviewer-agent-pi.sh`, overridable with
 `REVIEWER_PI_MODEL`). Every coding agent can override per agent in its own
-`gateway.yaml` backend `model:` field, and per chat via `/model`. A reviewer
+`gateway-<agent>.yaml` backend `model:` field, and per chat via `/model`. A reviewer
 should never silently drop to the cheap/fast default.
 
 **Do NOT source an env file to supply the key.** Pi's docs support a `!command`
@@ -807,7 +807,7 @@ Rules:
   sweep on a pi host points at pi's own project state, not at the gate.
 
 ## Pitfalls
-- **A gateway-served pi MUST pin `FLEET_SESSION_REPO` in the backend env or every write fails closed.** The gateway daemon runs with cwd outside any git repo (a deploy dir, even `/` on macOS launchd), and pi spawned per-dispatch inherits that cwd — so the fleet-governance extension resolves NO repo and refuses every write-class tool call with "Pi is not in a git repo and FLEET_SESSION_REPO is unset". The agent can read but never cd/write/edit, which reads as "not smart" (measured on the Titus pi bot 2026-12-01, governance cycle #10587; reproduced in the live transcript at ~/.pi/agent/sessions/----/2026-12-01T02-24-47-965Z_fleet-pi-1270130526.jsonl). Fix: `gateway.yaml` backend `env:` must carry `FLEET_SESSION_REPO: /abs/path/to/the-checkout` (plus FLEET_SESSION_HARNESS and FLEET_SESSION_KEY — the OLD `CORTEX_SESSION_*` names are read by no current extension). Same gap lives in `ops/scripts/gateway-pi.example.yaml`; the audit (`audit-pi-integration.sh`, Layer 1.5) now FAILS a host whose gateway pi backend env lacks the pin, so verify with the audit, then with a real pi turn from the gateway's spawn path.
+- **A gateway-served pi MUST pin `FLEET_SESSION_REPO` in the backend env or every write fails closed.** The gateway daemon runs with cwd outside any git repo (a deploy dir, even `/` on macOS launchd), and pi spawned per-dispatch inherits that cwd — so the fleet-governance extension resolves NO repo and refuses every write-class tool call with "Pi is not in a git repo and FLEET_SESSION_REPO is unset". The agent can read but never cd/write/edit, which reads as "not smart" (measured on the Titus pi bot 2026-12-01, governance cycle #10587; reproduced in the live transcript at ~/.pi/agent/sessions/----/2026-12-01T02-24-47-965Z_fleet-pi-1270130526.jsonl). Fix: `gateway-<agent>.yaml` backend `env:` must carry `FLEET_SESSION_REPO: /abs/path/to/the-checkout` (plus FLEET_SESSION_HARNESS and FLEET_SESSION_KEY — the OLD `CORTEX_SESSION_*` names are read by no current extension). Same gap lives in `ops/scripts/gateway-pi.example.yaml`; the audit (`audit-pi-integration.sh`, Layer 1.5) now FAILS a host whose gateway pi backend env lacks the pin, so verify with the audit, then with a real pi turn from the gateway's spawn path.
 - **A uvx/npx-style MCP entry is a launcher, not a broken script.** `uvx ableton-mcp` has args[0] = a PACKAGE name; an audit that demands `Path(args[0]).exists()` flags a healthy foreign server as "script missing" and fails the whole Pi integration audit on a working host. Exempt launcher commands (uvx, npx, bunx, deno, bun, dlx, yarn, pnpm) from the args[0]-exists check — interpreter-style entries (python3/node + a script) keep it.
 - **A presence probe can be wrong about a managed install.** `command -v pi` reports
   "missing" on a host where Pi is installed and working, because the entrypoint is a

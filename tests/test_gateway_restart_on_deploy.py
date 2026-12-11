@@ -93,8 +93,7 @@ def test_the_import_graph_is_what_we_think_it_is():
 
 def test_every_file_the_gateway_loads_restarts_it_when_deployed():
     regs = _registers()
-    missing = sorted(f for f in runtime_files() if f in regs and regs[f] not in
-                     (HOOK, "restart_fleet_gateway"))
+    missing = sorted(f for f in runtime_files() if f in regs and regs[f] != HOOK)
     assert not missing, f"gateway code deployed without a restart hook: {missing}"
     unregistered = sorted(f for f in runtime_files() if f not in regs)
     assert not unregistered, f"gateway code never deployed: {unregistered}"
@@ -108,20 +107,19 @@ def _fn(name: str) -> str:
 
 def test_the_code_hook_restarts_only_running_gateways_on_both_runners():
     body = _fn(HOOK)
-    assert "--restart-loaded" in body                         # per-agent: loaded only
-    assert "local label=com.fleet.fleet-gateway" in body
-    assert 'launchctl list "$label"' in body                  # macOS: only when loaded
+    assert "install-gateway-agent.sh\" --restart-loaded" in body   # gateway-<agent>
+    # a host not yet renamed: the old generic job, only when loaded or active
+    assert 'launchctl list "$label" >/dev/null 2>&1 || continue' in body
     assert "kickstart -k" in body
-    assert "is-active --quiet fleet-gateway.service" in body  # Linux: only when active
-    assert "systemctl --user restart fleet-gateway.service" in body
+    assert 'local was="fleet-gateway.service"' in body
+    assert "is-active --quiet $was" in body
+    assert "systemctl --user restart $was" in body
     assert "launchctl load" not in body and "enable" not in body   # never re-enables a paused one
 
 
-def test_the_hook_is_dispatched_and_never_doubles_the_plist_restart():
+def test_the_hook_is_dispatched():
     src = FLEET_UPDATE.read_text()
-    disp = src[src.index("restart_fleet_gateway) restart_fleet_gateway ;;"):]
-    disp = disp[:disp.index("esac\n    done")]
-    assert f"{HOOK})" in disp and "*\" restart_fleet_gateway \"*) continue" in disp
+    assert f"{HOOK}) {HOOK} ;;" in src
 
 
 def test_fleet_update_still_parses():

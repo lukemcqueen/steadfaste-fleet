@@ -9,10 +9,10 @@ through the fleet gateway. Claude Code is the worked example; Pi is
 | | Pi | Claude Code | agent N |
 |---|---|---|---|
 | Bot | @TitusPiBot | @TitusCBot | its own bot (BotFather `/newbot`) |
-| Config | `~/.steadfaste-fleet/gateway.yaml` | `~/.steadfaste-fleet/gateway-claude.yaml` | `gateway-<agent>.yaml` |
-| launchd job | `com.fleet.fleet-gateway` | `com.fleet.fleet-gateway-claude` | `com.fleet.fleet-gateway-<agent>` |
+| Config | `~/.steadfaste-fleet/gateway-pi.yaml` | `~/.steadfaste-fleet/gateway-claude.yaml` | `gateway-<agent>.yaml` |
+| launchd job | `com.fleet.gateway-pi` | `com.fleet.gateway-claude` | `com.fleet.gateway-<agent>` |
 | Token env (in `~/steadfaste-fleet/.env`) | `PI_TELEGRAM_BOT_TOKEN` | `TELEGRAM_BOT_TOKEN_CLAUDE` | `TELEGRAM_BOT_TOKEN_<AGENT>` |
-| `state_namespace` | none (the original filenames) | `claude` | `<agent>` (**required**) |
+| `state_namespace` | `pi` | `claude` | `<agent>` (**required**) |
 | Adapter | `pi_control.py` | `claude_control.py` | only if its CLI needs one |
 
 All of them run the same daemon code. They also share the same allowlist
@@ -74,7 +74,7 @@ cp ~/.steadfaste-fleet/gateway-claude.example.yaml ~/.steadfaste-fleet/gateway-c
 # 3. validate, then render + load the job
 bash ~/.steadfaste-fleet/scripts/install-gateway-agent.sh claude --check
 bash ~/.steadfaste-fleet/scripts/install-gateway-agent.sh claude
-# macOS (launchd):  tail -f ~/Library/Logs/com.fleet.fleet-gateway-claude.log
+# macOS (launchd):  tail -f ~/Library/Logs/com.fleet.gateway-claude.log
 # Linux (systemd):  journalctl --user -u fleet-gateway-claude.service -f
 ```
 
@@ -82,7 +82,7 @@ The installer picks its runner by capability — `launchctl` present means launc
 (macOS), otherwise `systemctl` present means systemd (Linux) — and renders the
 same config against the right template. On Linux the unit is
 `fleet-gateway-<agent>.service` in `~/.config/systemd/user/`; on macOS it is the
-`com.fleet.fleet-gateway-<agent>` launchd job. If the `claude` CLI is not on the
+`com.fleet.gateway-<agent>` launchd job. If the `claude` CLI is not on the
 unit's PATH (e.g. a mise/nix wrapper), set `CLAUDE_BIN` to its absolute path in
 the config's `backends[0].env` — the adapter looks there first.
 

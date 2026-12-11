@@ -23,7 +23,7 @@ source "${SCRIPT_DIR}/os-config.sh"
 
 source "${SCRIPT_DIR}/../lib/fleet-services.sh" 2>/dev/null || source "${SCRIPT_DIR}/lib/fleet-services.sh"
 # launchd labels are reverse-DNS; systemd units and the other runners are not.
-SERVICE_NAME="com.fleet.fleet-update"
+SERVICE_NAME="com.fleet.update"
 [[ "$FLEET_OS" == "macos" ]] || SERVICE_NAME="fleet-update"
 OLD_SERVICE_NAME="com.hermes.fleet-update"  # old name
 UPDATE_SCRIPT="${FLEET_DEPLOY_HOME:-${HOME}/.steadfaste-fleet}/scripts/fleet-update.sh"
@@ -43,7 +43,7 @@ install_cron() {
   fi
 
   case "$FLEET_OS" in
-    macos)   fleet_move_launchd fleet-update || return 1 ;;
+    macos)   fleet_move_launchd update || return 1 ;;
     linux)   fleet_move_unit "$OLD_SERVICE_NAME" "$SERVICE_NAME" || return 1 ;;
     windows) _remove_old_windows_task || return 1 ;;
   esac

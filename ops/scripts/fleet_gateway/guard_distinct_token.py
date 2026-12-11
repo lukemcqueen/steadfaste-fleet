@@ -4,7 +4,7 @@
 Both gateway units read the SAME canonical env (`~/steadfaste-fleet/.env`). What
 separates them is only the ``token_ref`` in their config:
 
-    gateway.yaml                token_ref: TELEGRAM_BOT_TOKEN                  <- the PRIMARY bot
+    gateway-hermes.yaml         token_ref: TELEGRAM_BOT_TOKEN                  <- the PRIMARY bot
     gateway-esther0001.yaml     token_ref: TELEGRAM_BOT_TOKEN_ESTHER0001        <- a SECOND bot
 
 The family is documented in docs/env-vars.md: TELEGRAM_BOT_TOKEN is the primary, and
