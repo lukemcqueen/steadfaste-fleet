@@ -70,6 +70,18 @@ for hook in pre-commit post-commit post-merge; do
     fi
 done
 
+# ── What is being pushed ──────────────────────────────────
+# Git passes one "<local-ref> <local-sha> <remote-ref> <remote-sha>" line per ref.
+# Every content gate below judges these commits, never just the checked-out branch.
+PUSH_REFS=""
+[[ -t 0 ]] || PUSH_REFS=$(cat)
+_ZERO=0000000000000000000000000000000000000000
+PUSH_TIPS=""
+while read -r _lref _lsha _rref _rsha; do
+  [[ -n "${_lsha:-}" && "$_lsha" != "$_ZERO" ]] || continue
+  PUSH_TIPS+="$(git rev-parse -q --verify "${_lsha}^{commit}" 2>/dev/null || true)"$'\n'
+done <<< "$PUSH_REFS"
+
 # ── Governance lock check ─────────────────────────────────
 # Before allowing a push, verify an active governance lock exists.
 # SCOPE (Luke 2026-08-06): the lock requirement applies ONLY in the
@@ -223,9 +235,11 @@ fi
 # governance, the hooks themselves — do.
 ALWAYS_REVIEW_LIST="$_REPO_TOP/ops/scripts/lib/always-review-paths.txt"
 if [[ "$_IS_FLEET" == 1 && -f "$ALWAYS_REVIEW_LIST" ]]; then
-  _TIP=$(git rev-parse HEAD 2>/dev/null || echo "")
+  while IFS= read -r _TIP; do
+  [[ -n "$_TIP" ]] || continue
   _BASE=$(git merge-base origin/main HEAD 2>/dev/null || true)
   [[ -n "$_BASE" ]] || _BASE=$(git rev-list --max-parents=0 HEAD 2>/dev/null | tail -1)
+  _BASE=$(git merge-base origin/main "$_TIP" 2>/dev/null || echo "$_BASE")
   if [[ -n "$_TIP" && -n "$_BASE" ]]; then
     _RANGE_FILES=$(git diff --name-only "${_BASE}..${_TIP}" 2>/dev/null || true)
     _NEEDS_RECEIPT=0
@@ -275,26 +289,63 @@ if [[ "$_IS_FLEET" == 1 && -f "$ALWAYS_REVIEW_LIST" ]]; then
       fi
     fi
   fi
+  done <<< "$( { git rev-parse HEAD 2>/dev/null; printf '%s' "$PUSH_TIPS"; } | awk 'NF && !seen[$0]++' )"
 fi
 
 # ── Changed-files syntax check ────────────────────────────
 # Structural verification: parse every changed file at push time.
 # Unlike a marker file, this cannot be skipped or faked — the hook
 # runs the checker itself and blocks on failures.
-CHANGED_FILES=$(git diff HEAD --name-only --diff-filter=ACMR 2>/dev/null || true)
+_EMPTY_TREE=4b825dc642cb6eb9a060e54bf8d69288fbee4904
+_names() { git -c core.quotePath=false diff --name-only --no-renames --diff-filter=ACMR "$@"; }
+CHANGED_FILES=$(_names HEAD 2>/dev/null || true)
 SYNTAX_FAILED=0
+
+# Parse <path> as committed at <sha>.
+_check_blob() {
+  local sha="$1" path="$2" err=""
+  case "$path" in
+    *.py) err=$(git show "$sha:$path" | python3 -c 'import sys; compile(sys.stdin.buffer.read(), sys.argv[1], "exec")' "$path" 2>&1) && return 0 ;;
+    *.sh) err=$(git show "$sha:$path" | bash -n 2>&1) && return 0 ;;
+    *) return 0 ;;
+  esac
+  echo "  ❌ $path — syntax error in ${sha::10}" >&2
+  printf '%s\n' "$err" | tail -n 4 | sed 's/^/    /' >&2
+  SYNTAX_FAILED=1
+}
+
+PUSHED_FILES=""
+while read -r _lref _lsha _rref _rsha; do
+  [[ -n "${_lsha:-}" && "$_lsha" != "$_ZERO" ]] || continue
+  # Base: what the remote has; for a new branch, where it left origin/main.
+  _from=""
+  if [[ "$_rsha" != "$_ZERO" ]] && git cat-file -e "${_rsha}^{commit}" 2>/dev/null; then
+    _from="$_rsha"
+  else
+    _from=$(git merge-base origin/main "$_lsha" 2>/dev/null || true)
+  fi
+  if ! _files=$(_names "${_from:-$_EMPTY_TREE}" "$_lsha" 2>/dev/null); then
+    echo "❌  Push blocked: cannot list the files pushed by $_lref." >&2
+    exit 1
+  fi
+  while IFS= read -r cf; do
+    [[ -n "$cf" ]] || continue
+    _check_blob "$_lsha" "$cf"
+    PUSHED_FILES+="$cf"$'\n'
+  done <<< "$_files"
+done <<< "$PUSH_REFS"
 if [[ -n "$CHANGED_FILES" ]]; then
   while IFS= read -r cf; do
     case "$cf" in
       *.py)
-        if ! python3 -c "import py_compile; py_compile.compile('$cf', doraise=True)" 2>/dev/null; then
+        if [[ -f "$cf" ]] && ! python3 -c "import py_compile; py_compile.compile('$cf', doraise=True)" 2>/dev/null; then
           echo "  ❌ $cf — syntax error" >&2
           python3 -c "import py_compile; py_compile.compile('$cf', doraise=True)" 2>&1 | sed 's/^/    /' >&2 || true
           SYNTAX_FAILED=1
         fi
         ;;
       *.sh)
-        if ! bash -n "$cf" 2>/dev/null; then
+        if [[ -f "$cf" ]] && ! bash -n "$cf" 2>/dev/null; then
           echo "  ❌ $cf — shell syntax error" >&2
           bash -n "$cf" 2>&1 | sed 's/^/    /' >&2 || true
           SYNTAX_FAILED=1
@@ -303,6 +354,7 @@ if [[ -n "$CHANGED_FILES" ]]; then
     esac
   done <<< "$CHANGED_FILES"
 fi
+CHANGED_FILES=$(printf '%s\n%s' "$CHANGED_FILES" "$PUSHED_FILES" | awk 'NF && !seen[$0]++')
 
 if [[ "$SYNTAX_FAILED" -ne 0 ]]; then
   echo ""
@@ -339,12 +391,9 @@ if [[ "$HAS_CODE_CHANGE" -eq 1 && "$HAS_DOC_CHANGE" -eq 0 ]]; then
   # exit 1
 fi
 
-# Get the remote and branch being pushed
-# Git passes: <local-ref> <local-sha> <remote-ref> <remote-sha>
-# We read from stdin (one line per ref being pushed)
 while read -r local_ref local_sha remote_ref remote_sha; do
-  # Skip deletion pushes
-  if [[ "$local_sha" == "0000000000000000000000000000000000000000" ]]; then
+  # Skip blank input and deletion pushes
+  if [[ -z "${local_sha:-}" || "$local_sha" == "$_ZERO" ]]; then
     continue
   fi
 
@@ -352,13 +401,11 @@ while read -r local_ref local_sha remote_ref remote_sha; do
   branch="${local_ref#refs/heads/}"
   remote_branch="${remote_ref#refs/heads/}"
 
-  # Only check pushes to main — feature branches can be messy
-  if [[ "$branch" != "main" ]]; then
-    continue
-  fi
+  # The remote-state check is for main; the no-verify gate below is for EVERY ref.
+  if [[ "$branch" == "main" || "$remote_branch" == "main" ]]; then
 
   # Fetch and check
-  if ! git fetch origin "$branch" 2>/dev/null; then
+  if ! git fetch origin "$remote_branch" 2>/dev/null; then
     # First push to a brand-new repo/branch: the remote ref doesn't exist
     # yet, so fetch legitimately fails with "couldn't find remote ref main".
     # Discriminate via ls-remote: exit 2 = ref ABSENT (first push, nothing
@@ -368,7 +415,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     # exists to guarantee remote state is verifiable, so an unverifiable
     # remote blocks the push.
     LSRC=0
-    git ls-remote --exit-code origin "$branch" >/dev/null 2>&1 || LSRC=$?
+    git ls-remote --exit-code origin "$remote_branch" >/dev/null 2>&1 || LSRC=$?
     if [[ $LSRC -eq 2 ]]; then
       : # ref absent → first push (empty repo or new branch): nothing to verify.
     else
@@ -380,18 +427,16 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     fi
   fi
 
-  # Check if local is behind remote
-  BEHIND=$(git rev-list --count "$remote_ref..HEAD" 2>/dev/null || echo "0")
-  AHEAD=$(git rev-list --count "HEAD..$remote_ref" 2>/dev/null || echo "0")
-
-  if [[ "$AHEAD" -gt 0 ]]; then
+  # Refuse a push that would drop commits the remote has.
+  if [[ "$remote_sha" != "$_ZERO" ]] && ! git merge-base --is-ancestor "$remote_sha" "$local_sha" 2>/dev/null; then
     echo ""
-    echo "❌  pre-push-pull: Local branch '$branch' is $AHEAD commit(s) behind remote."
+    echo "❌  pre-push-pull: '$local_ref' is behind remote '$remote_branch' — pushing it would drop commits."
     echo "    Pull before push to avoid conflicts or lost changes:"
-    echo "      git pull --rebase origin $branch"
+    echo "      git pull --rebase origin $remote_branch"
     echo "    No bypass flags available."
     echo ""
     exit 1
+  fi
   fi
 
   # ── No-verify commit gate ──────────────────────────────
@@ -477,7 +522,7 @@ except Exception:
       exit 1
     fi
   fi
-done
+done <<< "$PUSH_REFS"
 
 # ── Doctor regression check (orchestrators, steadfaste-fleet only) ──
 # Run doctor on EVERY steadfaste-fleet push by an orchestrator host.
@@ -536,7 +581,7 @@ _is_full_fleet_committer() {
 DOCTOR_BLOCKED=0
 FLEET_DOCTOR="${HOME}/steadfaste-fleet/ops/scripts/manage/fleet-doctor.py"
 if [[ "$_IS_FLEET" == 1 ]] && { _detect_orch || _is_full_fleet_committer; } && [[ -f "$FLEET_DOCTOR" ]]; then
-  DOCTOR_OUTPUT=$(cd "${HOME}/steadfaste-fleet/ops/scripts/manage" && env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_PREFIX python3 fleet-doctor.py --quiet 2>&1 || true)
+  DOCTOR_OUTPUT=$(cd "${HOME}/steadfaste-fleet/ops/scripts/manage" && env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_PREFIX python3 fleet-doctor.py --quiet 2>&1) && _DOCTOR_RC=0 || _DOCTOR_RC=$?
   # Real failure = any ❌ check line that is NOT the "Overall: FAILING"
   # summary line (counted via its own ❌). Matches on the ❌ marker, not
   # the word "FAIL" — "Overall: FAILING" would false-positive the old grep.
@@ -558,6 +603,18 @@ if [[ "$_IS_FLEET" == 1 ]] && { _detect_orch || _is_full_fleet_committer; } && [
     echo ""
     DOCTOR_BLOCKED=1
   fi
+fi
+
+# A doctor that crashed printed no ❌ lines: that is not a pass.
+if [[ "${_DOCTOR_RC:-0}" -ne 0 ]] && grep -q '^Traceback (most recent call last)' <<< "${DOCTOR_OUTPUT:-}"; then
+  echo "❌  Push blocked: fleet-doctor crashed."
+  tail -n 6 <<< "$DOCTOR_OUTPUT" | sed 's/^/    /'
+  DOCTOR_BLOCKED=1
+fi
+
+# The push is already refused: do not deploy for it.
+if [[ "$DOCTOR_BLOCKED" -ne 0 ]]; then
+  exit 1
 fi
 
 # ── MANDATORY DOGFOOD (2026-08-05, Luke directive) ─────────
@@ -613,10 +670,6 @@ if [[ "$_IS_FLEET" == 1 ]] && { _detect_orch || _is_full_fleet_committer; } && [
       echo ""
     fi
   fi
-fi
-
-if [[ "$DOCTOR_BLOCKED" -ne 0 ]]; then
-  exit 1
 fi
 
 exit 0
