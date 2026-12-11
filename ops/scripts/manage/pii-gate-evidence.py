@@ -138,6 +138,13 @@ def build() -> tuple[str, bool]:
     return text, ok
 
 
+def _same_but_for_head(s: str) -> str:
+    # The pytest row names the HEAD it ran on. A committed file can never name
+    # the commit that contains it, so that one value is not compared.
+    return re.sub(r"(passes on the redacted revision \| \w+ \| )[0-9a-f]{7,40}:",
+                  r"\1<head>:", s)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="PII-gate redaction evidence")
     ap.add_argument("--check", action="store_true",
@@ -145,12 +152,6 @@ def main() -> int:
     args = ap.parse_args()
 
     text, ok = build()
-
-    def _same_but_for_head(s):
-        # The pytest row names the HEAD it ran on. A committed file can never name
-        # the commit that contains it, so that one value is not compared.
-        return re.sub(r"(passes on the redacted revision \| \w+ \| )[0-9a-f]{7,40}:",
-                      r"\1<head>:", s)
 
     if args.check:
         if not ARTIFACT.exists():

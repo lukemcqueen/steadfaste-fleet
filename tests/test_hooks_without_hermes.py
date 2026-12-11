@@ -107,6 +107,7 @@ def test_notice_names_the_commit(tmp_path):
 def test_fleet_env_file_wins(tmp_path):
     sent = _post_push(tmp_path, {".hermes/.env": "old-chan", ".steadfaste-fleet/.env": "fleet-chan"})
     assert "chat_id=fleet-chan" in sent
+    assert "chat_id=old-chan" not in sent
 
 
 def test_agent_email_domain_is_not_hermes_specific():
