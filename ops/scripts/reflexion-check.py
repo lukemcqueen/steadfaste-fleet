@@ -130,6 +130,73 @@ def caller_session_ids() -> list[str]:
     return [i for i in ids if i]
 
 
+# `/clear` gives Claude's shell a new session id, but its MCP server keeps the one
+# it started with and files the lock under it. Both are children of one Claude
+# process, so the server records that process on the lock (`harness_pid`).
+CLAUDE_LABEL = "sess_claude_session_"
+
+
+def _parent_pid(pid: int) -> int:
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+        return int(stat.rsplit(")", 1)[1].split()[1])
+    except (OSError, ValueError, IndexError):
+        pass  # no procfs (macOS)
+    try:
+        out = subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)],
+                             capture_output=True, text=True, timeout=5).stdout
+        return int(out.strip())
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return 0
+
+
+def harness_pid() -> int:
+    """The Claude process this command runs under, or 0. The variable alone is
+    not believed: that process must be an ancestor of this one."""
+    try:
+        wanted = int(os.environ.get("CLAUDE_PID", ""))
+    except ValueError:
+        return 0
+    pid = os.getpid()
+    for _ in range(64):
+        pid = _parent_pid(pid)
+        if pid <= 1:
+            return 0
+        if pid == wanted:
+            return wanted
+    return 0
+
+
+def _from_my_harness(lock: dict, pid: int) -> bool:
+    return bool(pid) and lock.get("harness_pid") == pid \
+        and str(lock.get("session_id") or "").startswith(CLAUDE_LABEL)
+
+
+def evidence_session_id(session_id: str) -> str:
+    """Where this context's skill loads are recorded. After `/clear` the lock
+    keeps the old id, but the skills must be loaded again, under the new one."""
+    current = _sanitise(os.environ.get("CLAUDE_CODE_SESSION_ID", ""))
+    if current and session_id.startswith(CLAUDE_LABEL) \
+            and session_id not in caller_session_ids():
+        return CLAUDE_LABEL + current
+    return session_id
+
+
+def own_task_id() -> str:
+    """The task of this caller's own lock, in any repo; "" if it holds none."""
+    mine, pid = set(caller_session_ids()), harness_pid()
+    for path in sorted(glob.glob(str(GOV_DIR / ".governance-*.json"))):
+        try:
+            with open(path) as fh:
+                lock = json.load(fh)
+        except (OSError, json.JSONDecodeError):
+            continue
+        if isinstance(lock, dict) and (lock.get("session_id") in mine
+                                       or _from_my_harness(lock, pid)):
+            return str(lock.get("task_id") or "")
+    return ""
+
+
 def _locks_for(slug: str, root: "Path | None") -> list[dict]:
     """This repo's locks: those on this very tree first, then newest heartbeat."""
     here = os.path.realpath(str(root)) if root else ""
@@ -156,7 +223,8 @@ def _locks_for(slug: str, root: "Path | None") -> list[dict]:
 def active_session_id(slug: str, require_own: bool = False) -> str:
     """The session the gates ask about. Another session's evidence never counts.
 
-    1. The committer's own lock.
+    1. The committer's own lock: by session id, else (after `/clear`) the lock
+       its own Claude process holds.
     2. A caller that names its session may otherwise use only a shared (unnamed)
        lock on this very tree: a harness whose MCP server got no session id.
     3. Else, if other sessions hold locks here: refused when `require_own`,
@@ -176,6 +244,10 @@ def active_session_id(slug: str, require_own: bool = False) -> str:
     for sid in mine:
         if sid in held:
             return sid
+    pid = harness_pid()
+    for d in locks:
+        if _from_my_harness(d, pid):
+            return d["session_id"]
     for d in locks:
         if d["_here"] and SHARED_SESSION_ID.fullmatch(str(d["session_id"])):
             return d["session_id"]
@@ -352,7 +424,13 @@ def main() -> int:
     ap.add_argument("--skip-no-session", action="store_true",
                     help="exit 0 (skip) when no active governance session — for non-HC repos "
                          "where an ungoverned/human commit has no session to judge")
+    ap.add_argument("--own-task", action="store_true",
+                    help="print the task of this caller's own governance lock, then exit")
     a = ap.parse_args()
+
+    if a.own_task:
+        print(own_task_id())
+        return EXIT_LOADED
 
     if not a.skill.strip():
         print("reflexion-check: --skill must not be empty", file=sys.stderr)
@@ -371,6 +449,9 @@ def main() -> int:
         print(f"NO-SESSION — this session holds no governance lock for repo '{slug}'; "
               "call begin_change() before committing", file=sys.stderr)
         return EXIT_NOT_LOADED
+
+    if not a.session.strip():
+        session_id = evidence_session_id(session_id)
 
     code, message = skill_loaded(a.skill.strip(), session_id)
     if code == EXIT_NOT_LOADED:

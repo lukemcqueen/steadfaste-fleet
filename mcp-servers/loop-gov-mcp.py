@@ -4765,6 +4765,9 @@ def _begin_change(args: dict) -> CallToolResult:
         "started_at": now_iso,
         "agent": os.environ.get("AGENT_NAME", "unknown"),
         "session_id": session_id,
+        # Claude keeps this server through `/clear` while its shell gets a new
+        # session id; the commit gates then find this lock by the owning process.
+        "harness_pid": os.getppid() if session_id.startswith("sess_claude_session_") else None,
         # P1-A: differentiate cron/daemon locks from interactive locks so
         # purge loops (enforcer + MCP + purge script) never let a cron
         # session delete an interactive session's fresh lock.
