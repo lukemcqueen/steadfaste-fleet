@@ -375,6 +375,7 @@ check_service_manager() {
     for i in "${!SERVICES[@]}"; do
         local label="${SERVICES[$i]}"
         if [[ "$label" == com.fleet.* ]] &&
+           [[ ! -f "$HOME/Library/LaunchAgents/${label}.plist" ]] &&
            [[ -f "$HOME/Library/LaunchAgents/com.hermes.${label#com.fleet.}.plist" ]]; then  # old name
             label="com.hermes.${label#com.fleet.}"  # old name, not moved yet
         fi
