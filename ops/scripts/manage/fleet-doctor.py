@@ -27,17 +27,17 @@ import sys
 
 # Ensure the package directory AND the scripts parent are on the path.
 # This handles both deployment (~/.steadfaste-fleet/scripts/) and in-repo
-# (ops/scripts/manage/) layouts so that hermes_paths and lib.fleet_bus
+# (ops/scripts/manage/) layouts so that fleet_lib and lib.fleet_bus
 # are importable regardless of CWD.
 _this_dir = os.path.dirname(os.path.abspath(__file__))
 _pkg_dir = os.path.join(_this_dir, "fleet_doctor")
 if os.path.isdir(_pkg_dir):
     if _this_dir not in sys.path:
         sys.path.insert(0, _this_dir)
-    # In-repo case: hermes_paths.py lives in ops/scripts/ (parent of manage/)
+    # In-repo case: fleet_lib/ lives in ops/scripts/ (parent of manage/)
     _parent = os.path.dirname(_this_dir)
-    _hermes_paths = os.path.join(_parent, "hermes_paths.py")
-    if os.path.exists(_hermes_paths) and _parent not in sys.path:
+    _fleet_paths = os.path.join(_parent, "fleet_lib", "paths.py")
+    if os.path.exists(_fleet_paths) and _parent not in sys.path:
         sys.path.insert(0, _parent)
 
 

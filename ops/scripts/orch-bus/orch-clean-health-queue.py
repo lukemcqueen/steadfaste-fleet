@@ -31,7 +31,7 @@ if not REPO.is_dir() or not REPO_VAR:
             REPO = c
             break
 
-from hermes_paths import ensure_scripts_path
+from fleet_lib.paths import ensure_scripts_path
 ensure_scripts_path()
 from lib.fleet_bus import bus_read, bus_archive
 

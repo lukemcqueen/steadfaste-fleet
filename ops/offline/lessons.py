@@ -26,9 +26,9 @@ import json, os, re, sys, textwrap, urllib.error, urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
-from hermes_paths import ensure_scripts_path
+from fleet_lib.paths import ensure_scripts_path
 ensure_scripts_path()
-from hermes_models import get_model
+from fleet_lib.models import get_model
 from typing import Optional
 
 # ── Config ──────────────────────────────────────────────────

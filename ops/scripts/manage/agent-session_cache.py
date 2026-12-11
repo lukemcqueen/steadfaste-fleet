@@ -31,7 +31,7 @@ SESSION_DIR = HOME / ".steadfaste-fleet" / "sessions"
 SKILLS_DIR = HOME / ".steadfaste-fleet" / "skills" / "software-development"
 OLLAMA_URL = "http://localhost:11434/api/embeddings"
 
-# hermes_models.py lives in the deployed scripts dir (and ops/scripts in the
+# fleet_lib.models lives in the deployed scripts dir (and ops/scripts in the
 # repo). Relying on it happening to sit beside this file breaks every other
 # copy — e.g. tools/loop-governance/, where module-level import raised
 # ModuleNotFoundError and the whole build died before doing any work.
@@ -40,11 +40,11 @@ for _cand in (
     HOME / ".steadfaste-fleet" / "scripts",
     HOME / "steadfaste-fleet" / "ops" / "scripts",
 ):
-    if (_cand / "hermes_models.py").is_file() and str(_cand) not in sys.path:
+    if (_cand / "fleet_lib" / "models.py").is_file() and str(_cand) not in sys.path:
         sys.path.insert(0, str(_cand))
 
 try:
-    from hermes_models import get_model
+    from fleet_lib.models import get_model
 except ImportError:  # fail-soft: documented default, same as loop_scorer
     def get_model(env_var: str, default: str) -> str:
         return os.environ.get(env_var, default)

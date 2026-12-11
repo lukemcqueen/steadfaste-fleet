@@ -35,9 +35,9 @@ import sys
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone, timedelta
-from hermes_tz import format_timestamp
+from fleet_lib.tz import format_timestamp
 
-from hermes_models import get_model
+from fleet_lib.models import get_model
 
 # ── Config ──────────────────────────────────────────────────────────────
 OLLAMA_TAGS_URL = "http://localhost:11434/api/tags"

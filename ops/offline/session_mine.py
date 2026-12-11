@@ -30,9 +30,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
-from hermes_paths import ensure_scripts_path
+from fleet_lib.paths import ensure_scripts_path
 ensure_scripts_path()
-from hermes_models import get_model
+from fleet_lib.models import get_model
 
 EMBEDDING_MODEL = get_model("EMBEDDING_MODEL", "nomic-embed-text:v1.5")
 

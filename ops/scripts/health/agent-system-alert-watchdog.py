@@ -29,9 +29,9 @@ if str(SCRIPT_DIR) not in sys.path:
 PARENT_DIR = SCRIPT_DIR.parent
 if str(PARENT_DIR) not in sys.path:
     sys.path.insert(0, str(PARENT_DIR))
-from hermes_tz import format_timestamp
+from fleet_lib.tz import format_timestamp
 from state_tracker import StateTracker
-from hermes_models import load_models_env
+from fleet_lib.models import load_models_env
 
 _MODELS_ENV = load_models_env()
 _EMBEDDING_MODEL = _MODELS_ENV.get("EMBEDDING_MODEL", "nomic-embed-text:v1.5")

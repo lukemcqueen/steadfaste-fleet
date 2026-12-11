@@ -24,7 +24,7 @@ import urllib.request
 
 OLLAMA_URL = "http://localhost:11434/api/embeddings"
 try:
-    from hermes_models import get_model
+    from fleet_lib.models import get_model
 except ImportError:
     # Ensure the scripts directory is on sys.path when running from
     # installable CLI tools (score-cycle) or subdirectories
@@ -38,7 +38,7 @@ except ImportError:
         resolved = candidate.resolve()
         if resolved.is_dir() and str(resolved) not in sys.path:
             sys.path.insert(0, str(resolved))
-    from hermes_models import get_model
+    from fleet_lib.models import get_model
 
 NOMIC_MODEL = get_model("EMBEDDING_MODEL", "nomic-embed-text:v1.5")
 

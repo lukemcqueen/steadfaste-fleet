@@ -42,7 +42,7 @@ import subprocess
 import sys
 import threading
 from datetime import datetime, timedelta, timezone
-from hermes_tz import get_timezone
+from fleet_lib.tz import get_timezone
 from pathlib import Path
 
 try:

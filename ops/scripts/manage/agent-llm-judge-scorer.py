@@ -17,7 +17,7 @@ import json, os, re, sys, time, urllib.request, urllib.error
 from base64 import b64encode
 from datetime import datetime, timedelta, timezone
 
-from hermes_models import get_model
+from fleet_lib.models import get_model
 
 # ── Config ──────────────────────────────────────────────────────────────
 LANGFUSE_BASE = "http://localhost:3000"

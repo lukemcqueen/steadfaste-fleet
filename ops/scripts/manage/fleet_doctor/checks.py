@@ -2605,7 +2605,7 @@ def check_cron_runtime_scripts(res):
 def _check_bus_e2e(res):
   """End-to-end bus test: config → health → self round-trip → stuck msgs → EXEC path."""
   try:
-    from hermes_paths import ensure_scripts_path
+    from fleet_lib.paths import ensure_scripts_path
     ensure_scripts_path()
     from lib.fleet_bus import bus_send, bus_read, bus_archive, bus_archives, bus_health
   except (ImportError, RuntimeError) as _bus_import_err:

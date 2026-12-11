@@ -15,7 +15,7 @@ import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from hermes_tz import format_timestamp, get_timezone
+from fleet_lib.tz import format_timestamp, get_timezone
 
 HOME = Path.home()
 STATE_DIR = HOME / ".hermes" / "state"

@@ -15,7 +15,7 @@ import subprocess
 import sys
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
-from hermes_tz import get_timezone
+from fleet_lib.tz import get_timezone
 
 KST = get_timezone()
 

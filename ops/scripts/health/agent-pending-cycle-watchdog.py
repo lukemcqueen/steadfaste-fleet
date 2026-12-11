@@ -35,7 +35,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from state_tracker import StateTracker
-from hermes_tz import format_timestamp
+from fleet_lib.tz import format_timestamp
 
 FLEET_DEPLOY_HOME = Path(os.environ.get("FLEET_DEPLOY_HOME", str(Path.home() / ".steadfaste-fleet")))
 DB_PATH = Path(os.environ.get("PENDING_DB_PATH", str(FLEET_DEPLOY_HOME / "data" / "loop-governance.db")))
