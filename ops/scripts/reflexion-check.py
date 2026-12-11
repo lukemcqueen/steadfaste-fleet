@@ -132,7 +132,9 @@ def caller_session_ids() -> list[str]:
 
 # `/clear` gives Claude's shell a new session id, but its MCP server keeps the one
 # it started with and files the lock under it. Both are children of one Claude
-# process, so the server records that process on the lock (`harness_pid`).
+# process, so the server records that process on the lock (`harness_pid`). A
+# server started before that code records nothing; the id it was started with is
+# still in its environment, and it is that same process's child.
 CLAUDE_LABEL = "sess_claude_session_"
 
 
@@ -167,9 +169,47 @@ def harness_pid() -> int:
     return 0
 
 
+def _started_with(pid: int) -> str:
+    """CLAUDE_CODE_SESSION_ID in that process's environment, or "". Nothing else
+    of the environment is kept or shown."""
+    try:
+        entries = Path(f"/proc/{pid}/environ").read_bytes().decode(errors="replace").split("\0")
+    except OSError:  # no procfs (macOS): `ps e` appends the environment
+        try:
+            entries = subprocess.run(["ps", "eww", "-o", "command=", "-p", str(pid)],
+                                     capture_output=True, text=True, timeout=5).stdout.split()
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+    values = [e.partition("=")[2] for e in entries if e.startswith("CLAUDE_CODE_SESSION_ID=")]
+    return _sanitise(values[-1]) if values else ""
+
+
+# An interpreter RUNNING the server, not a command that only mentions its name.
+GOV_SERVER = re.compile(r"\S+(\s+-[A-Za-z]+)*\s+(\S*/)?loop-gov-mcp\.py(\s|$)")
+
+
+def _server_session_ids(harness: int) -> set[str]:
+    """The session ids the governance servers of that Claude process file under."""
+    try:
+        table = subprocess.run(["ps", "-axww", "-o", "pid=,ppid=,command="],
+                               capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return set()
+    found = set()
+    for line in table.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) == 3 and parts[1] == str(harness) and GOV_SERVER.match(parts[2]):
+            value = _started_with(int(parts[0]))
+            if value:
+                found.add(CLAUDE_LABEL + value)
+    return found
+
+
 def _from_my_harness(lock: dict, pid: int) -> bool:
-    return bool(pid) and lock.get("harness_pid") == pid \
-        and str(lock.get("session_id") or "").startswith(CLAUDE_LABEL)
+    session = str(lock.get("session_id") or "")
+    if not pid or not session.startswith(CLAUDE_LABEL):
+        return False
+    return lock.get("harness_pid") == pid or session in _server_session_ids(pid)
 
 
 def evidence_session_id(session_id: str) -> str:

@@ -82,6 +82,65 @@ def test_the_variable_alone_is_not_believed(gate, monkeypatch):
         other.wait()
 
 
+@pytest.fixture
+def old_server(tmp_path):
+    """A governance server from before `harness_pid`: only its environment says
+    which session it files under. `under` puts it below another process."""
+    script = tmp_path / "loop-gov-mcp.py"
+    script.write_text("import time; print('up', flush=True); time.sleep(60)\n")
+    started = []
+
+    def start(session="before", under=False, name=script):
+        if name != script:
+            name.write_text(script.read_text())
+        command = [sys.executable, str(name)]
+        if under:  # another harness: a process of its own between us and the server
+            command = [sys.executable, "-c",
+                       "import subprocess, sys; subprocess.run(sys.argv[1:])", *command]
+        proc = subprocess.Popen(command, stdout=subprocess.PIPE, text=True,
+                                start_new_session=True,
+                                env={**os.environ, "CLAUDE_CODE_SESSION_ID": session})
+        started.append(proc)
+        assert proc.stdout.readline().strip() == "up"
+
+    yield start
+    for proc in started:
+        os.killpg(proc.pid, 9)
+        proc.wait()
+
+
+def own_task(tmp_path, harness):
+    """`--own-task` in a fresh context: HOME holds one lock with no harness_pid."""
+    state = tmp_path / "home" / ".steadfaste-fleet" / "state"
+    state.mkdir(parents=True, exist_ok=True)
+    (state / f".governance-{OLD}.json").write_text(json.dumps(
+        {"session_id": OLD, "repo_slug": "proj", "task_id": "mine"}))
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("CLAUDE", "HERMES_", "FLEET_", "PI_", "CODEX_"))}
+    env.update(HOME=str(tmp_path / "home"), CLAUDE_PID=str(harness),
+               CLAUDE_CODE_SESSION_ID="after")
+    done = subprocess.run([sys.executable, str(GATE), "--own-task"], env=env,
+                          capture_output=True, text=True, timeout=60)
+    return done.stdout.strip()
+
+
+def test_a_server_started_before_the_fix_still_names_its_lock(tmp_path, old_server):
+    old_server()
+    assert own_task(tmp_path, os.getpid()) == "mine"
+
+
+@pytest.mark.parametrize("how", ["another harness's server", "another session",
+                                 "not a governance server"])
+def test_only_my_own_servers_id_counts(tmp_path, old_server, how):
+    if how == "another harness's server":
+        old_server(under=True)
+    elif how == "another session":
+        old_server(session="somebody-else")
+    else:
+        old_server(name=tmp_path / "some-other-server.py")
+    assert own_task(tmp_path, os.getpid()) == ""
+
+
 def test_end_to_end_with_the_real_server(tmp_path):
     home, repo = tmp_path / "home", tmp_path / "proj"
     home.mkdir()
