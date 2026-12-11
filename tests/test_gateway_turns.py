@@ -118,6 +118,22 @@ def test_stop_reaches_a_child_that_left_the_group(tmp_path):
     assert not (tmp_path / "late").exists()
 
 
+@pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="Linux /proc only")
+def test_stop_reaches_that_child_without_ps(tmp_path, monkeypatch):
+    """Minimal Linux images have no `ps`."""
+    monkeypatch.setenv("PATH", str(tmp_path))
+    test_stop_reaches_a_child_that_left_the_group(tmp_path)
+
+
+def test_the_proc_table_is_read_past_odd_process_names(tmp_path):
+    for pid, name, parent in ((10, "agent", 1), (11, "sh (x) y", 10), (12, "sleep", 11)):
+        (tmp_path / str(pid)).mkdir()
+        (tmp_path / str(pid) / "stat").write_text(f"{pid} ({name}) S {parent} 10 10 0\n")
+    (tmp_path / "99").mkdir()  # exited while being read: no stat file
+    (tmp_path / "meminfo").write_text("x")
+    assert sorted(A._proc_table(str(tmp_path))) == [(10, 1), (11, 10), (12, 11)]
+
+
 def test_stop_with_nothing_running_says_so(tmp_path):
     gw, tr = gateway(agent(tmp_path, SLOW))
     gw._turn(msg("/stop"))
