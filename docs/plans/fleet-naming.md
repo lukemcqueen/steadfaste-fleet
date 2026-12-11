@@ -63,9 +63,12 @@ script rewrites every `auth_basic_user_file` line in every config it migrates,
 copies the password file to the new name with the same owner and mode, and
 leaves a symlink at the old path for one release, so a config it did not know
 about still authenticates. After the reload it requests one protected location
-and expects 401, then reads the error log for a failure to open the password
-file; either failure restores the backup. A test runs a real nginx on a
-migrated config and logs in with a test password.
+with a made-up user, which forces nginx to open the file (a request with no
+credentials never does). It passes only on 401 **and** the error log saying that
+user "was not found in" the new path; a missing file (403), an unreadable file
+(500) or no such log line restores the backup. A test runs a real nginx on a
+migrated config, logs in with a test password, and shows that a missing and an
+unreadable file each fail the check and restore the backup.
 
 ## Stage 5 — root helpers and sudo rules (one sudo command per host)
 `hermes-plugin-lock` and `hermes-nginx-clean-restart` become `fleet-*`;
@@ -84,6 +87,12 @@ does not apply to it. If the script stops part way, running it again finishes.
 
 ## Cleanup (next release)
 Remove the shims, the old-name fallbacks and the old-name detection.
+
+## Review
+Two rounds by the fleet reviewer (cycle 13096). Each found one high finding,
+both about the password file; both are fixed above. The second fix has had no
+further round (one re-review is the limit), so Stage 4's real-nginx test is its
+proof.
 
 ## Known limits
 - Linux stages are tested in a container: no real systemd, root sudoers or
