@@ -145,3 +145,6 @@ tests/artifacts/
 
 # Operator message dumps — personal content, never public (extract-human-messages.py)
 user_msgs.json
+
+# Per-machine Claude Code settings and their backups
+.claude/settings.local.json*
