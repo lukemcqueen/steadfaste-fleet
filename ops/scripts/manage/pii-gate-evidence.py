@@ -84,7 +84,10 @@ def _pytest_summary() -> tuple[int, str]:
 def build() -> tuple[str, bool]:
     """Return (artifact text, all_claims_hold)."""
     pre_src = _git("show", f"{PRE_FIX_COMMIT}:{TARGET}")
-    fixed_src = (REPO / TARGET).read_text(encoding="utf-8")
+    # The redaction claim scans the FIXED BLOB from git, not the working tree:
+    # the tree gains tests over time (RS1 added three), so attributing a
+    # working-tree scan to 87b6991e would be a false label.
+    fixed_src = _git("show", f"{FIX_COMMIT}:{TARGET}")
 
     pre_hits = _scan(pre_src)
     fixed_hits = _scan(fixed_src)
@@ -94,6 +97,10 @@ def build() -> tuple[str, bool]:
     clean = len(fixed_hits) == 0
     passing = rc == 0
     ok = discriminates and clean and passing
+
+    # The pytest row records the revision that was ACTUALLY run (the current
+    # HEAD), never a fixed historical commit the tree no longer equals.
+    head_sha = _git("rev-parse", "--short", "HEAD").strip()
 
     rows = [
         ("The guard DISCRIMINATES - the pre-fix revision trips it",
@@ -105,7 +112,7 @@ def build() -> tuple[str, bool]:
          f"{FIX_COMMIT}: {len(fixed_hits)} component(s)"),
         ("tests/test_enforcer_pii_gate.py passes on the redacted revision",
          "PASS" if passing else "FAIL",
-         summary),
+         f"{head_sha}: {summary}"),
     ]
 
     body = "\n".join(f"| {a} | {b} | {c} |" for a, b, c in rows)
