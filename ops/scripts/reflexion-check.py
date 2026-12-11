@@ -110,6 +110,11 @@ SESSION_ENV = (
 )
 
 
+# The only shape the loop-gov server mints for a caller that named no session.
+# Anything else (Hermes, cron_, bg_, another harness) is somebody's own lock.
+SHARED_SESSION_ID = re.compile(r"sess_[0-9a-f]{12}")
+
+
 def _sanitise(raw: str, limit: int = 80) -> str:
     cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", (raw or "").strip())
     cleaned = re.sub(r"\.{2,}", ".", cleaned)
@@ -171,9 +176,8 @@ def active_session_id(slug: str, require_own: bool = False) -> str:
     for sid in mine:
         if sid in held:
             return sid
-    named = tuple(f"sess_{label}_" for _, label in SESSION_ENV)
     for d in locks:
-        if d["_here"] and not str(d["session_id"]).startswith(named):
+        if d["_here"] and SHARED_SESSION_ID.fullmatch(str(d["session_id"])):
             return d["session_id"]
     return "" if require_own else mine[0]
 
