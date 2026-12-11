@@ -1420,26 +1420,27 @@ fi
 GOVERNANCE_STATE_DIR="${HOME}/.steadfaste-fleet/state"
 REPO_SLUG=$(basename "${_MAIN_CHECKOUT:-generic}")
 
-# Scan all .governance-*.json files for one matching this repo
+# Scan all .governance-*.json files for one matching this repo. Legacy locks
+# (no repo_slug) are accepted for upgrade compat; unreadable ones never count.
+_lock_for_repo() {
+  python3 - "$1" "$2" 2>/dev/null <<'PY' || echo 0
+import glob, json, os, sys
+state, repo = sys.argv[1], sys.argv[2]
+found = 0
+for path in glob.glob(os.path.join(glob.escape(state), ".governance-*.json")):
+    try:
+        with open(path) as handle:
+            if (json.load(handle).get("repo_slug") or repo) == repo:
+                found = 1
+                break
+    except Exception:
+        pass
+print(found)
+PY
+}
 LOCK_FOUND=0
 if [[ -d "$GOVERNANCE_STATE_DIR" ]]; then
-  for lock_file in "$GOVERNANCE_STATE_DIR"/.governance-*.json; do
-    [[ -f "$lock_file" ]] || continue
-    FILE_SLUG=$(python3 -c "
-import json
-try:
-    d = json.load(open('$lock_file'))
-    slug = d.get('repo_slug')
-    # Legacy locks (no repo_slug) accepted for upgrade compat
-    print(slug if slug else '$REPO_SLUG')
-except:
-    print('')
-" 2>/dev/null)
-    if [[ "$FILE_SLUG" == "$REPO_SLUG" ]]; then
-      LOCK_FOUND=1
-      break
-    fi
-  done
+  LOCK_FOUND=$(_lock_for_repo "$GOVERNANCE_STATE_DIR" "$REPO_SLUG")
 fi
 
 # ── ADVISORY: committing under a REFUSED close (stacking warning) ──
@@ -1919,19 +1920,41 @@ ADV_SCANNED=0
 # scripts are named explicitly because they live directly in ops/scripts/
 # (no subdirectory prefix to match).
 ADV_A4_PREFIXES="plugins/|hooks/|mcp-servers/|ops/scripts/manage/|ops/scripts/fleet_doctor/|ops/scripts/quality/|tests/|ops/scripts/pre-commit-score|ops/scripts/fleet-update.sh|ops/scripts/change-validate.sh|ops/scripts/secret-leak-detector.sh"
-while IFS= read -r adv_file; do
-  [[ -n "$adv_file" ]] || continue
-  ADV_SCANNED=$((ADV_SCANNED + 1))
-  ADV_LEVEL="A2"
-  if echo "$adv_file" | grep -qE "^($ADV_A4_PREFIXES)"; then
-    ADV_LEVEL="A4"
-  fi
-  if ! ADV_OUTPUT=$(python3 "$ADVERSARIAL_SCRIPT" --file "$REPO_ROOT/$adv_file" --level "$ADV_LEVEL" --gate 2>&1); then
-        ADV_FAILED=$((ADV_FAILED + 1))
-        echo "   ❌  $adv_file (level $ADV_LEVEL):" | sed 's/^/   /'
-        echo "$ADV_OUTPUT" | grep -E "❌|FAIL|CRITICAL|Medium|High" | head -5 | sed 's/^/      /' || true
-      fi
-done <<< "$STAGED_FILES"
+# One scanner process per file, up to 8 at a time. Results are read back in
+# staged order; a scan that left no verdict counts as failed.
+_adv_scan_all() {
+  local tmp adv_file level n=0 i
+  local files=() levels=()
+  tmp=$(mktemp -d) || return 1
+  while IFS= read -r adv_file; do
+    [[ -n "$adv_file" ]] || continue
+    level="A2"
+    if [[ "$adv_file" =~ ^($ADV_A4_PREFIXES) ]]; then
+      level="A4"
+    fi
+    files[n]="$adv_file"
+    levels[n]="$level"
+    ( rc=0
+      python3 "$ADVERSARIAL_SCRIPT" --file "$REPO_ROOT/$adv_file" --level "$level" --gate >"$tmp/$n.out" 2>&1 || rc=$?
+      echo "$rc" >"$tmp/$n.rc" ) &
+    n=$((n + 1))
+    if (( n % 8 == 0 )); then wait; fi
+  done <<< "$1"
+  wait
+  ADV_SCANNED=$n
+  for (( i = 0; i < n; i++ )); do
+    if [[ "$(cat "$tmp/$i.rc" 2>/dev/null)" != "0" ]]; then
+      ADV_FAILED=$((ADV_FAILED + 1))
+      echo "   ❌  ${files[i]} (level ${levels[i]}):" | sed 's/^/   /'
+      grep -E "❌|FAIL|CRITICAL|Medium|High" "$tmp/$i.out" 2>/dev/null | head -5 | sed 's/^/      /' || true
+    fi
+  done
+  rm -rf "$tmp"
+}
+if ! _adv_scan_all "$STAGED_FILES"; then
+  echo "❌  Adversarial scan could not run. Failing closed."
+  exit 1
+fi
 if [[ "$ADV_FAILED" -gt 0 ]]; then
   echo ""
   echo "❌  Adversarial scan blocked: ${ADV_FAILED} file(s) have findings."
