@@ -104,6 +104,54 @@ def synthetic_denylist(monkeypatch):
     monkeypatch.setattr(enf, "_CONTRACT_MOD", wc)
 
 
+# ── contract resolution from the enforcer's OWN repo (not $HOME) ──────────
+
+def test_contract_resolves_from_the_enforcers_own_repo(tmp_path, monkeypatch):
+    """The repo-relative candidate must resolve WITHOUT the $HOME fallbacks.
+
+    ADV-15615-3: the loader used `.parent.parent` which lands on plugins/, so
+    the repo-relative candidate was dead code and resolution depended on the
+    hard-coded ~/steadfaste-fleet / ~/.steadfaste-fleet fallbacks. In a worktree
+    or a checkout not at ~/steadfaste-fleet, the enforcer would silently load
+    the MAIN checkout's contract, not the one under test. This test copies the
+    enforcer to a fake checkout with the contract beside it, points HOME at an
+    empty tmp dir, and asserts the contract resolves from the enforcer's own
+    repo path.
+    """
+    import subprocess, textwrap, sys, os
+
+    fake_repo = tmp_path / "fake-checkout"
+    (fake_repo / "plugins" / "governance-enforcer").mkdir(parents=True)
+    (fake_repo / "ops" / "services" / "fleet-governance").mkdir(parents=True)
+    src_enf = (_REPO / "plugins" / "governance-enforcer" / "__init__.py").read_text(encoding="utf-8")
+    src_con = (_REPO / "ops" / "services" / "fleet-governance" / "write_class.py").read_text(encoding="utf-8")
+    (fake_repo / "plugins" / "governance-enforcer" / "__init__.py").write_text(src_enf, encoding="utf-8")
+    (fake_repo / "ops" / "services" / "fleet-governance" / "write_class.py").write_text(src_con, encoding="utf-8")
+
+    probe = (
+        "import importlib.util\n"
+        "from pathlib import Path\n"
+        f"spec = importlib.util.spec_from_file_location('enf_probe',\n"
+        f"    r'{fake_repo}/plugins/governance-enforcer/__init__.py')\n"
+        "enf = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(enf)\n"
+        "mod = enf._load_contract()\n"
+        "assert mod is not None, 'contract did not load from the fake checkout'\n"
+        "print(mod.__file__)\n"
+    )
+
+    env = dict(os.environ)
+    empty_home = tmp_path / "empty-home"
+    empty_home.mkdir(exist_ok=True)
+    env["HOME"] = str(empty_home)
+    proc = subprocess.run([sys.executable, "-c", probe], capture_output=True,
+                          text=True, env=env, cwd=str(tmp_path), timeout=60)
+    assert proc.returncode == 0, f"probe failed: {proc.stderr}"
+    resolved = proc.stdout.strip()
+    expected = str(fake_repo / "ops" / "services" / "fleet-governance" / "write_class.py")
+    assert resolved == expected, f"contract resolved from {resolved}, expected {expected}"
+
+
 # ── fail-closed: a broken contract must not silently disable the gate ─────
 
 def test_missing_contract_blocks_the_write_fail_closed(monkeypatch):

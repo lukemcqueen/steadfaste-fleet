@@ -52,23 +52,26 @@ implementation per `agent-interop.md` rule 1:
   `test_enforcer_hook_truth_and_reload`, `test_enforcer_mycortex_readonly`,
   `test_enforcer_plan_review_carveout`, `test_enforcer_recovery_lane_frozen`,
   `test_enforcer_reload_hermetic`, `test_enforcer_tmp_cleanup`,
-  `test_enforcer_yaml_compat`, `test_doctor_stale_enforcer`) → **240 passed,
-  4 skipped**; the 2 `test_enforcer_yaml_compat` failures are PRE-EXISTING
-  (reproduced on a clean tree before this change — PyYAML environment issue,
-  not caused by RS1).
+  `test_doctor_stale_enforcer`) → **240 passed, 4 skipped**; the 2
+  `test_enforcer_yaml_compat` failures are PRE-EXISTING — reproduced at the
+  base commit 7cdb7108 in a worktree, captured in
+  `docs/evidence/yaml-compat-base-failure-2026-12-11.md` (`KeyError:
+  'blocking'`, test-vs-manifest drift, unrelated to the PII hoist).
 - Live hook-path probe (enforcer imported as the plugin loads it):
   clean→pass, shared email→block, phone→block, non-shared email→pass,
   skill_manage email→block, deny-list identifier on home path→block,
   brain write with public surname→pass. All asserted, output above.
 
-## Malformed input and contract failure FAIL CLOSED
+## Contract load/raise failure FAILS CLOSED; malformed content is treated as clean
 
 `pii_violation` is a pure predicate: on malformed input it returns an empty
-list (no violation). The enforcer gate is the fail-closed layer: when the
-contract **cannot load** or its predicate **raises**, the gate now BLOCKS the
-write with a message naming the operator remedy (`fleet-update.sh` or fix the
-deployed contract copy) instead of silently passing — proven by
-`test_missing_contract_blocks_the_write_fail_closed` and
+list (no violation) — a malformed arg is treated as clean, which is acceptable
+because the gate's job is to catch PII the agent intends to write, and an empty
+content string is not PII. The enforcer gate is the fail-closed layer for
+CANT-CHECK states: when the contract **cannot load** or its predicate **raises**,
+the gate now BLOCKS the write with a message naming the operator remedy
+(`fleet-update.sh` or fix the deployed contract copy) instead of silently
+passing — proven by `test_missing_contract_blocks_the_write_fail_closed` and
 `test_raising_contract_blocks_the_write_fail_closed` in
 `tests/test_enforcer_pii_gate.py`. This restores the fail-closed property the
 inline gate had by construction (no load-failure mode existed), which the
