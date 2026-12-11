@@ -28,7 +28,7 @@ def extract_gate(text):
         if line.strip().startswith(MARKER):
             out = [line]
             for nxt in lines[i + 1:]:
-                if nxt.rstrip("\n") == "done":
+                if nxt.rstrip("\n").split(" ")[0] == "done":
                     return "".join(out)
                 out.append(nxt)
     return ""
@@ -54,8 +54,8 @@ def make_env(tmp_path):
         "HOME": str(home),
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_CONFIG_NOSYSTEM": "1",
-        "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
-        "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
+        "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+        "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com",
     })
 
     def git(*args):
