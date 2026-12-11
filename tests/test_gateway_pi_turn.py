@@ -5,6 +5,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[1]
 ADAPTER = REPO / "ops" / "scripts" / "fleet_gateway" / "pi_control.py"
 EXAMPLE = REPO / "ops" / "scripts" / "gateway-pi.example.yaml"
@@ -42,7 +44,16 @@ def test_tool_calls_are_progress_and_the_last_message_is_the_answer(tmp_path):
     assert "extension chatter" not in r.stderr
     argv = json.loads((tmp_path / "argv.json").read_text())
     assert argv == ["--mode", "json", "-p", "--session-id", "fleet-pi-1",
-                    "--model", "m/x", "-h me"]
+                    "--model", "m/x", "\n-h me"]
+
+
+@pytest.mark.parametrize("message,sent", [
+    ("- milk\n- eggs", "\n- milk\n- eggs"), ("--help", "\n--help"),
+    ("@/etc/hosts", "\n@/etc/hosts"), ("hi - there", "hi - there")])
+def test_a_message_is_never_read_by_pi_as_an_option_or_a_file(tmp_path, message, sent):
+    r = run(tmp_path, EVENTS, "--session-id", "s", message)
+    assert r.returncode == 0, r.stderr
+    assert json.loads((tmp_path / "argv.json").read_text())[-1] == sent
 
 
 def test_a_failed_turn_says_why(tmp_path):

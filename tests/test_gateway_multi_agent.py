@@ -253,6 +253,14 @@ def _run(*args, env=None):
                           capture_output=True, text=True, env=env or os.environ.copy())
 
 
+@pytest.mark.parametrize("stream", ["0", "1"])
+def test_a_message_starting_with_a_dash_follows_the_option_separator(fake_claude, stream):
+    done = _run("turn", "--session-id", "fleet-claude-42", "- milk",
+                env={**os.environ, "CLAUDE_GATEWAY_STREAM": stream})
+    assert done.returncode == 0, done.stderr
+    assert fake_claude["calls"]()[0]["argv"][-2:] == ["--", "- milk"]
+
+
 def test_first_turn_creates_the_session_later_turns_resume_it(fake_claude):
     r1 = _run("turn", "--session-id", "fleet-claude-42", "--model", "opus", "hello")
     r2 = _run("turn", "--session-id", "fleet-claude-42", "--model", "opus", "again")

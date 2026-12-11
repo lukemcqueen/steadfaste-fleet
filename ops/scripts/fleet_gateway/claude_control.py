@@ -234,7 +234,7 @@ def cmd_turn(args: list) -> int:
                          stream=stream)
     else:
         argv = base_argv(exe, "", opts["model"], resume=False, stream=stream)[:-2]
-    argv.append(prompt)
+    argv += ["--", prompt]  # a message like "- item" is not an option
     if stream:
         return cmd_turn_stream(argv)
     try:
