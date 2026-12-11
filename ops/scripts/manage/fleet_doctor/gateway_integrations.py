@@ -100,6 +100,8 @@ def _run(argv, timeout=90, **kw):
 
 def job_state(name: str) -> tuple:
     """(state, job id). state: running | down | off | unknown (no job runner)."""
+    # macOS (darwin) has launchd, Linux has systemd; detect the runner, as the
+    # installer does, so tests can drive either with a stub.
     if shutil.which("launchctl"):
         for prefix in LABEL_PREFIXES:
             rc, out = _run(["launchctl", "list", prefix + name], timeout=15)
