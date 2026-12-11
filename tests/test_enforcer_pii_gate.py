@@ -210,6 +210,9 @@ def test_pii_digest_set_matches_the_pre_hoist_enforcer():
     comparing against the contract's.
     """
     import subprocess
+    if subprocess.run(["git", "cat-file", "-e", "7cdb7108^{commit}"],
+                      cwd=str(_REPO), capture_output=True).returncode != 0:
+        pytest.skip("base commit 7cdb7108 is not in this clone (no history)")
     base_src = subprocess.run(
         ["git", "show", "7cdb7108:plugins/governance-enforcer/__init__.py"],
         cwd=str(_REPO), capture_output=True, text=True, check=True,
