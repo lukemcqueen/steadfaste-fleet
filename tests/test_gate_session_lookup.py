@@ -15,7 +15,7 @@ REPO = Path(__file__).resolve().parents[1]
 
 MINE = "sess_claude_session_mine"
 PEER = "sess_session_key_fleet-pi-1"
-SHARED = "sess_0f3a9c"  # per-repo id: a harness whose MCP server gets no session variable
+SHARED = "sess_0f3a9c5d21be"  # per-repo id: a harness whose MCP server gets no session variable
 
 
 def load():
@@ -73,6 +73,22 @@ def test_a_shared_id_lock_on_this_tree_still_counts(gate, monkeypatch):
     lock(PEER)
     lock(SHARED)
     assert ask(require_own=True) == SHARED
+
+
+@pytest.mark.parametrize("other", ["20260101_hermes", "cron_job1_20260101", "bg_job1_2", "local-abc"])
+def test_somebody_elses_unprefixed_lock_is_not_a_shared_one(gate, monkeypatch, other):
+    _, lock, ask, _ = gate
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "mine")
+    lock(other)
+    assert ask(require_own=True) == ""
+    assert ask(require_own=False) == MINE
+
+
+def test_the_shared_shape_is_the_one_the_server_mints(gate):
+    module, _, _, _ = gate
+    server = (REPO / "mcp-servers" / "loop-gov-mcp.py").read_text()
+    assert 'f"sess_{uuid.uuid4().hex[:12]}"' in server
+    assert module.SHARED_SESSION_ID.fullmatch("sess_" + "a1" * 6)
 
 
 def test_no_locks_means_no_session(gate, monkeypatch):
