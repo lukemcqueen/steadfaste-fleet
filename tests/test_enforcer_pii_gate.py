@@ -106,6 +106,19 @@ def synthetic_denylist(monkeypatch):
 
 # ── contract resolution from the enforcer's OWN repo (not $HOME) ──────────
 
+def test_non_text_content_is_refused_fail_closed():
+    """A bytes/dict/list payload must not pass as clean (ADV-15615-3 medium)."""
+    assert wc.pii_violation("/tmp/x.md", b"real bytes") == [
+        "non-text content cannot be scanned for PII (expected str)"
+    ]
+    assert wc.pii_violation("/tmp/x.md", {"patch": "text"}) == [
+        "non-text content cannot be scanned for PII (expected str)"
+    ]
+    assert wc.pii_violation("/tmp/x.md", ["hunk1", "hunk2"]) == [
+        "non-text content cannot be scanned for PII (expected str)"
+    ]
+
+
 def test_contract_resolves_from_the_enforcers_own_repo(tmp_path, monkeypatch):
     """The repo-relative candidate must resolve WITHOUT the $HOME fallbacks.
 
