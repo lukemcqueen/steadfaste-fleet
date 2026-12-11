@@ -90,14 +90,14 @@ The pi example above serves ONE bot. To put another coding agent (Claude Code, C
 OpenCode, …) on Telegram, give it its **own bot and its own gateway process**. One
 daemon serves one bot (`bots[0]`), so you never route two agents through one bot.
 
-| | Pi | Claude Code | your agent |
-|---|---|---|---|
-| bot | @TitusPiBot | @TitusCBot | BotFather `/newbot` |
-| config | `~/.steadfaste-fleet/gateway.yaml` | `gateway-claude.yaml` | `gateway-<agent>.yaml` |
-| token env (`~/steadfaste-fleet/.env`) | `PI_TELEGRAM_BOT_TOKEN` | `TELEGRAM_BOT_TOKEN_CLAUDE` | `TELEGRAM_BOT_TOKEN_<AGENT>` |
-| `state_namespace` | none (original filenames) | `claude` | `<agent>` (**required**) |
-| launchd job | `com.fleet.fleet-gateway` | `com.fleet.fleet-gateway-claude` | `com.fleet.fleet-gateway-<agent>` |
-| adapter | `fleet_gateway/pi_control.py` | `fleet_gateway/claude_control.py` | only if the CLI needs one |
+| | Pi | Claude Code | Hermes | your agent |
+|---|---|---|---|---|
+| bot | @TitusPiBot | @TitusCBot | its bot, moved off Hermes's gateway | BotFather `/newbot` |
+| config | `~/.steadfaste-fleet/gateway.yaml` | `gateway-claude.yaml` | `gateway-hermes.yaml` | `gateway-<agent>.yaml` |
+| token env (`~/steadfaste-fleet/.env`) | `PI_TELEGRAM_BOT_TOKEN` | `TELEGRAM_BOT_TOKEN_CLAUDE` | `TELEGRAM_BOT_TOKEN_HERMES` | `TELEGRAM_BOT_TOKEN_<AGENT>` |
+| `state_namespace` | none (original filenames) | `claude` | `hermes` | `<agent>` (**required**) |
+| launchd job | `com.fleet.fleet-gateway` | `com.fleet.fleet-gateway-claude` | `com.fleet.fleet-gateway-hermes` | `com.fleet.fleet-gateway-<agent>` |
+| adapter | `fleet_gateway/pi_control.py` | `fleet_gateway/claude_control.py` | `fleet_gateway/hermes_control.py` | only if the CLI needs one |
 
 **Steps** (worked example: `ops/install/harnesses/claude-code/ADDON-telegram-gateway.md`):
 
@@ -114,6 +114,15 @@ daemon serves one bot (`bots[0]`), so you never route two agents through one bot
    - a sibling config it cannot read.
 4. `fleet-update.sh` restarts every LOADED per-agent job with the primary gateway.
    A job you unloaded stays unloaded.
+
+**Hermes.** Hermes has a gateway of its own, which keeps serving Hermes. A Telegram bot
+moves to the fleet by being listed in exactly one place: put its token in the fleet env
+as `TELEGRAM_BOT_TOKEN_HERMES`, remove it from `~/.hermes/.env`, restart Hermes's
+gateway, then install `hermes` as above (example: `gateway-hermes.example.yaml`).
+Anything Hermes itself sends to Telegram (cron deliveries, notifications) needs its
+own gateway to hold a bot, so check that before moving the only one. Turns run
+`hermes chat -Q`, one named Hermes session per Telegram chat, with Hermes's own model
+(`default`) and approval settings. There is no `/compact` for this backend.
 
 **Why `state_namespace` is required.** Every bot sees the SAME chat id for one person.
 With shared books, `/new` on the Claude bot rotated Pi's session, and `/model opus`
