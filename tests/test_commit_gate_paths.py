@@ -123,3 +123,37 @@ def test_a_failing_git_does_not_read_as_nothing_to_review(tmp_path):
     spec.loader.exec_module(prc)
     needs_review, detail = prc.staged_slice(str(tmp_path / "not-a-repo"))
     assert needs_review and "could-not-verify" in detail
+
+
+@pytest.mark.parametrize("locks,found", [
+    ([], "0"),
+    (["not json"], "0"),
+    (['{"repo_slug": "elsewhere"}'], "0"),
+    (["not json", '{"repo_slug": "mine"}'], "1"),
+    (["{}"], "1"),  # a legacy lock names no repo
+])
+def test_which_locks_count_for_a_repo(tmp_path, locks, found):
+    for number, body in enumerate(locks):
+        (tmp_path / f".governance-s{number}.json").write_text(body)
+    script = function("_lock_for_repo") + f'_lock_for_repo "{tmp_path}" mine\n'
+    assert run(["bash", "-c", script], tmp_path, dict(os.environ)).stdout.strip() == found
+
+
+def test_parallel_scans_report_every_failure_in_staged_order(tmp_path):
+    scanner = tmp_path / "scan.py"
+    scanner.write_text(
+        "import sys\n"
+        "name, level = sys.argv[2], sys.argv[4]\n"
+        "print('CRITICAL', name, level)\n"
+        "sys.exit(1 if 'bad' in name else 0)\n")
+    names = [f"f{number}" for number in range(20)]
+    names[3], names[11] = "tests/bad-first", "bad-second"
+    script = ("set -euo pipefail\n"
+              f'ADVERSARIAL_SCRIPT="{scanner}"\nREPO_ROOT="{tmp_path}"\n'
+              'ADV_FAILED=0\nADV_SCANNED=0\nADV_A4_PREFIXES="plugins/|tests/"\n'
+              + function("_adv_scan_all")
+              + '_adv_scan_all "$1"\necho "$ADV_SCANNED $ADV_FAILED"\n')
+    done = run(["bash", "-c", script, "bash", "\n".join(names)], tmp_path, dict(os.environ))
+    out = done.stdout
+    assert out.strip().splitlines()[-1] == "20 2", done.stderr + out
+    assert out.index("tests/bad-first (level A4)") < out.index("bad-second (level A2)")
