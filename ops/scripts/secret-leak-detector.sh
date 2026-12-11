@@ -63,7 +63,10 @@ if ! git rev-parse --git-dir >/dev/null 2>&1; then
 fi
 
 REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || true)
-if [[ -n "$REPO_ROOT" && "$REPO_ROOT" == "$PII_PUBLIC_REPO" ]]; then
+# The public repo is the same repo from any of its linked worktrees or a symlink.
+_git_dir_of() { ( cd "$1" 2>/dev/null && cd "$(git rev-parse --git-common-dir 2>/dev/null)" 2>/dev/null && pwd -P ) || true; }
+_PUBLIC_GIT=$(_git_dir_of "$PII_PUBLIC_REPO")
+if [[ -n "$_PUBLIC_GIT" && "$(_git_dir_of "$REPO_ROOT")" == "$_PUBLIC_GIT" ]]; then
   IS_PUBLIC_REPO=1
 fi
 
@@ -74,7 +77,7 @@ fi
 PLACEHOLDER_DOMAIN_RE='^(.*\.)?(example\.(com|org|net)|client-domain\.com|customer\.org|contoso\.com|test\.com|email\.com|b\.com|ex\.com|github\.com|gitlab\.com|pinggy\.io|localhost\.run|openssh\.com|libssh\.org|cluster\.mongodb\.net|all-hands\.dev|agentmail\.to|domain\.tld|test|local|internal|acme)$'
 
 # Get staged files (non-binary, non-lock)
-STAGED_FILES=$(git diff --cached --name-only --diff-filter=ACMR \
+STAGED_FILES=$(git -c core.quotePath=false diff --cached --name-only --no-renames --diff-filter=ACMR \
   | grep -v '\.lock$' \
   | grep -v 'package-lock\.json\|yarn\.lock\|pnpm-lock\.yaml' \
   | grep -v '\.svg$\|\.png$\|\.jpg$\|\.jpeg$\|\.gif$\|\.ico$\|\.woff2?$\|\.ttf$' \
@@ -83,14 +86,18 @@ STAGED_FILES=$(git diff --cached --name-only --diff-filter=ACMR \
 [[ -z "$STAGED_FILES" ]] && exit 0
 
 # Check each staged file
-for FILE in $STAGED_FILES; do
+while IFS= read -r FILE; do
   # Skip non-text files
   if [[ "$FILE" == *.pyc ]] || [[ "$FILE" == *.pyo ]]; then
     continue
   fi
 
   # Get the staged content (what would be committed)
-  STAGED_CONTENT=$(git show ":${FILE}" 2>/dev/null || true)
+  if ! STAGED_CONTENT=$(git show ":${FILE}" 2>/dev/null); then
+    [[ "$(git ls-files -s -- "$FILE" 2>/dev/null)" == 160000\ * ]] && continue  # submodule
+    error "BLOCKED — cannot read the staged content of ${FILE}"
+    exit 1
+  fi
   [[ -z "$STAGED_CONTENT" ]] && continue
 
   # Strip comment lines (bash/sh # comments) to avoid false positives
@@ -118,9 +125,9 @@ for FILE in $STAGED_FILES; do
 
   # === Pattern 1: printf + quoted string + redirection ===
   # Matches: printf 'something' > file or printf "something" > file
-  if echo "$CODE_CONTENT" | grep -En "printf[[:space:]]+['\"][^'\"]{8,}['\"][[:space:]]*([|>]|>>)" >/dev/null 2>&1; then
+  MATCHES=$(grep -En "printf[[:space:]]+['\"][^'\"]{8,}['\"][[:space:]]*([|>]|>>)" <<< "$CODE_CONTENT" 2>/dev/null || true)
+  if [[ -n "$MATCHES" ]]; then
     # Get the matching lines for reporting
-    MATCHES=$(echo "$CODE_CONTENT" | grep -En "printf[[:space:]]+['\"][^'\"]{8,}['\"][[:space:]]*([|>]|>>)" 2>/dev/null || true)
     if [[ -n "$MATCHES" ]]; then
       echo "$FILE|printf_redirect|$MATCHES" >> "$DETECTION_FILE"
     fi
@@ -134,8 +141,8 @@ for FILE in $STAGED_FILES; do
   #   - operand must be a literal (no $) — quoted variables are excluded
   #   - pipe target must be a sensitive tool (gh, pass, kubectl, docker
   #     login, vault, ssh, gcloud, aws) — text transforms excluded
-  if echo "$CODE_CONTENT" | grep -En "echo[[:space:]]+['\"][^'\"]*[^$][^'\"]*['\"][[:space:]]*\|[[:space:]]*(gh|pass|kubectl|docker[[:space:]]+login|vault|ssh|gcloud|aws)[[:space:]]" >/dev/null 2>&1; then
-    MATCHES=$(echo "$CODE_CONTENT" | grep -En "echo[[:space:]]+['\"][^'\"]*[^$][^'\"]*['\"][[:space:]]*\|[[:space:]]*(gh|pass|kubectl|docker[[:space:]]+login|vault|ssh|gcloud|aws)[[:space:]]" 2>/dev/null || true)
+  MATCHES=$(grep -En "echo[[:space:]]+['\"][^'\"]*[^$][^'\"]*['\"][[:space:]]*\|[[:space:]]*(gh|pass|kubectl|docker[[:space:]]+login|vault|ssh|gcloud|aws)[[:space:]]" <<< "$CODE_CONTENT" 2>/dev/null || true)
+  if [[ -n "$MATCHES" ]]; then
     if [[ -n "$MATCHES" ]]; then
       echo "$FILE|echo_pipe|$MATCHES" >> "$DETECTION_FILE"
     fi
@@ -148,8 +155,8 @@ for FILE in $STAGED_FILES; do
   # 3b. WARNS: any other curl -u "user:pass" (placeholders like
   #     your-password / $(cat file) / short demo values).
   _BLOCK_HIT=0
-  if echo "$CODE_CONTENT" | grep -En "curl[[:space:]]+.*-u[[:space:]]+['\"][^'\"]+:[A-Za-z0-9]{12,}['\"]" >/dev/null 2>&1; then
-    MATCHES=$(echo "$CODE_CONTENT" | grep -En "curl[[:space:]]+.*-u[[:space:]]+['\"][^'\"]+:[A-Za-z0-9]{12,}['\"]" 2>/dev/null || true)
+  MATCHES=$(grep -En "curl[[:space:]]+.*-u[[:space:]]+['\"][^'\"]+:[A-Za-z0-9]{12,}['\"]" <<< "$CODE_CONTENT" 2>/dev/null || true)
+  if [[ -n "$MATCHES" ]]; then
     if [[ -n "$MATCHES" ]]; then
       echo "$FILE|curl_basic_auth_block|$MATCHES" >> "$DETECTION_FILE"
       BLOCKING_ISSUES=$((BLOCKING_ISSUES + 1))
@@ -165,8 +172,8 @@ for FILE in $STAGED_FILES; do
 
   # === Pattern 4: Command substitution with secret literal ===
   # Matches: VAR='longsecret' or export VAR='longsecret'
-  if echo "$CODE_CONTENT" | grep -En "(^|export[[:space:]]+)[A-Z_]+[[:space:]]*=[[:space:]]*['\"][A-Za-z0-9_!@#$%^&*()]{20,}['\"]" >/dev/null 2>&1; then
-    MATCHES=$(echo "$CODE_CONTENT" | grep -En "(^|export[[:space:]]+)[A-Z_]+[[:space:]]*=[[:space:]]*['\"][A-Za-z0-9_!@#$%^&*()]{20,}['\"]" 2>/dev/null || true)
+  MATCHES=$(grep -En "(^|export[[:space:]]+)[A-Z_]+[[:space:]]*=[[:space:]]*['\"][A-Za-z0-9_!@#$%^&*()]{20,}['\"]" <<< "$CODE_CONTENT" 2>/dev/null || true)
+  if [[ -n "$MATCHES" ]]; then
     if [[ -n "$MATCHES" ]]; then
       echo "$FILE|literal_secret_var|$MATCHES" >> "$DETECTION_FILE"
     fi
@@ -175,8 +182,8 @@ for FILE in $STAGED_FILES; do
   # === Pattern 5: PII — hardcoded /home/<user>/ paths ===
   # Matches: /home/<any-real-username>/
   # Skips: /home/user/, /home/nobody/
-  if echo "$STAGED_CONTENT" | grep -En "/home/[a-z]{2,12}/" >/dev/null 2>&1; then
-    MATCHES=$(echo "$STAGED_CONTENT" | grep -En "/home/[a-z]{2,12}/" 2>/dev/null || true)
+  MATCHES=$(grep -En "/home/[a-z]{2,12}/" <<< "$STAGED_CONTENT" 2>/dev/null || true)
+  if [[ -n "$MATCHES" ]]; then
     # Filter out allowlisted patterns
     SAFE_MATCHES=""
     while IFS= read -r line; do
@@ -192,8 +199,8 @@ for FILE in $STAGED_FILES; do
   # === Pattern 6: PII — non-placeholder domains in URL examples ===
   # Matches: https://example.com or http://example.net (real-looking)
   # Skips: your-domain.com, example.com, github.com, etc.
-  if echo "$STAGED_CONTENT" | grep -Eo "https?://[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}" >/dev/null 2>&1; then
-    MATCHES=$(echo "$STAGED_CONTENT" | grep -En "https?://[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}" 2>/dev/null || true)
+  MATCHES=$(grep -En "https?://[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}" <<< "$STAGED_CONTENT" 2>/dev/null || true)
+  if [[ -n "$MATCHES" ]]; then
     SAFE_MATCHES=""
     while IFS= read -r line; do
       if ! echo "$line" | grep -Eq "(your-domain|example\.(com|org|net|io)|localhost|127\.0\.0\.1|github\.com|gitlab\.com|bitbucket\.org|pypi\.org|npmjs\.com|docker\.com|python\.org|nodejs\.org|nginx\.org|apache\.org|letsencrypt\.org|stackoverflow\.com|npm\.|docker\.|documentation\.|hermes-agent\.nousresearch|raw\.githubusercontent|ollama\.com|apple\.com|gutenberg\.org|ankiweb\.net|webtoons\.com|talktomeinkorean\.com|howtostudykorean\.com|docs\.pytest|apps\.ankiweb|api\.telegram\.org)"; then
@@ -212,8 +219,10 @@ for FILE in $STAGED_FILES; do
   # project/client repos (never breaks non-fleet work).
   # Scans STAGED_CONTENT (docs-class PII, like patterns 5/6).
   EMAIL_RE='[A-Za-z0-9._%+-]+@[A-Za-z][A-Za-z0-9.-]*\.[A-Za-z]{2,}'
-  if echo "$STAGED_CONTENT" | grep -Eo "$EMAIL_RE" >/dev/null 2>&1; then
-    EMAIL_MATCHES=$(echo "$STAGED_CONTENT" | grep -Eo "$EMAIL_RE" 2>/dev/null || true)
+  EMAIL_TEXT="$STAGED_CONTENT"
+  [[ "$EMAIL_TEXT" == *@* ]] && EMAIL_TEXT=$(sed -E 's/\\[ntr]@/ @/g' <<< "$EMAIL_TEXT")
+  EMAIL_MATCHES=$(grep -Eo "$EMAIL_RE" <<< "$EMAIL_TEXT" 2>/dev/null || true)
+  if [[ -n "$EMAIL_MATCHES" ]]; then
     if [[ -n "$EMAIL_MATCHES" ]]; then
       while IFS= read -r EMAIL; do
         [[ -z "$EMAIL" ]] && continue
@@ -244,8 +253,8 @@ for FILE in $STAGED_FILES; do
       : ;;  # blocklist data — public IPs are the content, skip pattern 8
     *)
   IP_RE='[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}'
-  if echo "$STAGED_CONTENT" | grep -Eo "$IP_RE" >/dev/null 2>&1; then
-    IP_MATCHES=$(echo "$STAGED_CONTENT" | grep -Eo "$IP_RE" 2>/dev/null || true)
+  IP_MATCHES=$(grep -Eo "$IP_RE" <<< "$STAGED_CONTENT" 2>/dev/null || true)
+  if [[ -n "$IP_MATCHES" ]]; then
     if [[ -n "$IP_MATCHES" ]]; then
       while IFS= read -r IPADDR; do
         [[ -z "$IPADDR" ]] && continue
@@ -266,7 +275,7 @@ for FILE in $STAGED_FILES; do
   fi
       ;;
   esac
-done
+done <<< "$STAGED_FILES"
 
 # Report findings
 if [[ -s "$DETECTION_FILE" ]]; then

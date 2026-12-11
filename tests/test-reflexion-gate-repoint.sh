@@ -52,15 +52,16 @@ fi
 run_case() {
   local stub="$1" cortex="$2" sanctioned="$3"
   local root="$WORK/root"
-  rm -rf "$root"; mkdir -p "$root/ops/scripts"
+  local deployed="$WORK/home/.steadfaste-fleet/scripts"
+  rm -rf "$root" "$deployed"; mkdir -p "$root" "$deployed"
   if [[ "$stub" == "SKIPAWARE" ]]; then
     printf 'import sys\nsys.exit(0 if "--skip-no-session" in sys.argv else 1)\n' \
-      > "$root/ops/scripts/reflexion-check.py"
+      > "$deployed/reflexion-check.py"
   elif [[ "$stub" != "none" ]]; then
     # The gate invokes the verifier with python3 (it is a python script), so the
     # stub must be python too — a bash stub would fail to parse and every case
     # would "pass" for the wrong reason.
-    printf 'import sys\nsys.exit(%s)\n' "$stub" > "$root/ops/scripts/reflexion-check.py"
+    printf 'import sys\nsys.exit(%s)\n' "$stub" > "$deployed/reflexion-check.py"
   fi
   {
     echo 'set -uo pipefail'
@@ -112,6 +113,13 @@ echo "═══ AC5/AC6: skip paths preserved (non-HC repo, sanctioned pipeline)
 # block's, so it is tested against the REAL verifier in AC7+ and directly above.
 [[ "$(run_case SKIPAWARE 0 0)" == "0" ]] && pass "non-HC ungoverned repo skips the gate (skip flag passed)" || fail "non-HC ungoverned repo was gated (skip flag not honoured)"
 [[ "$(run_case 1 1 1)" == "0" ]] && pass "sanctioned pipeline commit skips the gate" || fail "sanctioned pipeline commit was gated"
+
+# AC6b: the repo being committed never supplies its own verifier.
+run_case 1 0 0 >/dev/null
+mkdir -p "$WORK/root/ops/scripts"
+printf 'import sys\nsys.exit(0)\n' > "$WORK/root/ops/scripts/reflexion-check.py"
+bash "$WORK/case.sh" > "$WORK/out.txt" 2>&1
+[[ $? == 1 ]] && pass "a verifier planted in the committed repo is ignored" || fail "the repo supplied its own verifier"
 
 echo ""
 echo "═══ AC7: the real verifier ═══"

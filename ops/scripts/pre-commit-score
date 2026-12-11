@@ -65,7 +65,8 @@ _commit_scope_verdict() {
     echo "unknown"; return 0
   fi
   gd=$(cd "$gd" 2>/dev/null && pwd -P) || { echo "unknown"; return 0; }
-  if [[ "$used" == "$gd/index" ]]; then echo "bare"; else echo "partial"; fi
+  # `commit -a` and `commit -i <paths>` hand the hook index.lock: the whole shared index.
+  if [[ "$used" == "$gd/index" || "$used" == "$gd/index.lock" ]]; then echo "bare"; else echo "partial"; fi
 }
 
 # ── Commit-scope guard: WHO is committing, decided by process ANCESTRY ──────
@@ -245,7 +246,14 @@ PROBE
     echo two2 > b.txt
     git add a.txt b.txt
     git commit -q -m partial -- a.txt
+    echo one3 > a.txt
+    git commit -q -a -m all
   ) >/dev/null 2>&1 || true
+  _st_all_idx="$(sed -n 3p "$_st_dir/idx.log" 2>/dev/null || true)"
+  _st_v="$(cd "$_st_repo" && GIT_INDEX_FILE="$_st_all_idx" _commit_scope_verdict || true)"
+  [[ -n "$_st_all_idx" && "$_st_v" == "bare" ]] \
+    && _st_ok "'commit -a' reads as BARE (it commits every tracked change)" \
+    || _st_bad "'commit -a' read as '$_st_v' (index=[$_st_all_idx])"
   _st_bare_idx="$(sed -n 1p "$_st_dir/idx.log" 2>/dev/null || true)"
   _st_part_idx="$(sed -n 2p "$_st_dir/idx.log" 2>/dev/null || true)"
   if [[ -n "$_st_bare_idx" && -n "$_st_part_idx" && "$_st_bare_idx" != "$_st_part_idx" ]]; then
@@ -256,10 +264,10 @@ PROBE
   fi
   # The property that makes the whole guard unnecessary for partial commits: the file NOT named
   # is still staged afterwards, so a partial commit cannot have swept it.
-  _st_left="$(cd "$_st_repo" && git diff --cached --name-only 2>/dev/null || true)"
-  [[ "$_st_left" == "b.txt" ]] \
-    && _st_ok "a partial commit leaves the UNNAMED file staged (it cannot sweep it)" \
-    || _st_bad "expected only b.txt left staged, got [$_st_left]"
+  _st_left="$(cd "$_st_repo" && git show --name-only --format= HEAD~1 2>/dev/null || true)"
+  [[ "$_st_left" == "a.txt" ]] \
+    && _st_ok "a partial commit takes only the NAMED file (it cannot sweep)" \
+    || _st_bad "expected the partial commit to hold only a.txt, got [$_st_left]"
 
   # 2. The verdict function, in real git states.
   _st_v="$(cd "$_st_repo" && GIT_INDEX_FILE=.git/index _commit_scope_verdict || true)"
@@ -744,7 +752,7 @@ if [[ "$_IS_FLEET" == 1 && "$DOGFOOD_UNREADABLE" == "1" ]]; then
 fi
 if [[ "$_IS_FLEET" == 1 && -n "$DOGFOOD_HEAD" && -f "$DOGFOOD_DEPLOY" ]]; then
   DEPLOY_HASH=$(_sha256 "$DOGFOOD_DEPLOY" | cut -d' ' -f1)
-  STAGED_ENFORCER=$(git diff --cached --name-only 2>/dev/null | grep -c '^plugins/governance-enforcer/__init__.py$' || true)
+  STAGED_ENFORCER=$(git -c core.quotePath=false diff --cached --no-renames --name-only 2>/dev/null | grep -c '^plugins/governance-enforcer/__init__.py$' || true)
   IS_ORCH=0
   if _detect_orch; then
     IS_ORCH=1
@@ -818,7 +826,7 @@ fi
 SANCTIONED_PIPELINE=0
 _PIPE_MARKER="${HOME}/.steadfaste-fleet/state/.pipeline-commit"
 if [[ -f "$_PIPE_MARKER" ]] && find "$_PIPE_MARKER" -mmin -10 2>/dev/null | grep -q .; then
-  _PIPELINE_STAGED=$(git diff --cached --name-only 2>/dev/null | grep -vE '^ops/install/deploy/nginx/blocked_ips\.(add|submit)$' || true)
+  _PIPELINE_STAGED=$(git -c core.quotePath=false diff --cached --no-renames --name-only 2>/dev/null | grep -vE '^ops/install/deploy/nginx/blocked_ips\.(add|submit)$' || true)
   if [[ -z "$_PIPELINE_STAGED" ]]; then
     SANCTIONED_PIPELINE=1
     echo "🛡️  Sanctioned pipeline commit — session gates skipped (fresh marker + blocklist allowlist), safety gates still run."
@@ -973,7 +981,7 @@ fi
 # The agent-fixer stripped trailing fences from skills 5x (2026-07-30/31,
 # change-test-loop: 14568284/2214153d/f41f8f76/297ffa9d + working tree).
 # An odd fence count corrupts rendering for every agent that loads the file.
-STAGED_MD=$(git diff --cached --name-only --diff-filter=ACMR 2>/dev/null | grep '\.md$' || true)
+STAGED_MD=$(git -c core.quotePath=false diff --cached --no-renames --name-only --diff-filter=ACMR 2>/dev/null | grep '\.md$' || true)
 if [[ -n "$STAGED_MD" ]]; then
   FENCE_FAILED=0
   while IFS= read -r mdfile; do
@@ -1002,7 +1010,7 @@ fi
 REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || echo "$PWD")
 ORCH_PATHS_FILE="$REPO_ROOT/docs/orchestrator-only-paths.txt"
 ORCH_VIOLATION=0
-STAGED_FILES=$(git diff --cached --name-only 2>/dev/null)
+STAGED_FILES=$(git -c core.quotePath=false diff --cached --no-renames --name-only 2>/dev/null)
 
 # Committer capability flags — computed BEFORE the config-file guards below
 # because those guards must consult _IS_FULL_COMMITTER (a full committer may
@@ -1179,7 +1187,7 @@ fi
 if [[ "$SANCTIONED_PIPELINE" != "1" ]] \
    && [[ "$(_commit_scope_verdict)" == "bare" ]] \
    && [[ "$(_commit_scope_actor)" == "human" ]]; then
-  _spared_paths=$(git diff --cached --name-only 2>/dev/null || true)
+  _spared_paths=$(git -c core.quotePath=false diff --cached --no-renames --name-only 2>/dev/null || true)
   _spared_count=$(printf '%s\n' "$_spared_paths" | grep -c . || true)
   echo ""
   echo "ℹ️  Bare commit allowed — human session, so the commit-scope guard steps aside."
@@ -1252,7 +1260,7 @@ fi
 # Fail-closed: no bypass flag (same policy as SKIP_SCORE). A --no-verify
 # commit is caught by the pre-commit sentinel, logged, and its push refused.
 _TDD_CODE_EXTS_RE="\\.(py|ts|tsx|js|jsx|mjs|cjs|go|rs|rb|java|kt|swift|c|cpp|php)$"
-_TDD_ADDED=$(git diff --cached --name-only --diff-filter=A 2>/dev/null || true)
+_TDD_ADDED=$(git -c core.quotePath=false diff --cached --no-renames --name-only --diff-filter=A 2>/dev/null || true)
 _TDD_NEW_CODE=""
 if [[ -n "$_TDD_ADDED" ]]; then
   while IFS= read -r _f; do
@@ -1275,7 +1283,7 @@ if [[ -n "$_TDD_NEW_CODE" ]]; then
   fi
   if [[ "$_HAS_TEST_INFRA" -eq 1 ]]; then
     # Any test file staged in this commit?
-    _STAGED_TEST=$(git diff --cached --name-only 2>/dev/null | grep -E "(^|/)(tests?|spec|__test__)/|(^|/)(test_|.*_test)\\.(py|ts|js|go|rb|java)$" | head -1 || true)
+    _STAGED_TEST=$(git -c core.quotePath=false diff --cached --no-renames --name-only 2>/dev/null | grep -E "(^|/)(tests?|spec|__test__)/|(^|/)(test_|.*_test)\\.(py|ts|js|go|rb|java)$" | head -1 || true)
     if [[ -z "$_STAGED_TEST" ]]; then
       echo ""
       echo "❌  TDD IRON LAW VIOLATION — new production code without a test"
@@ -1316,13 +1324,23 @@ fi
 # session is an ungoverned/human commit — pass it through (--skip-no-session);
 # a Pi/agent commit HAS a lock, so its session is judged. In the fleet repo a
 # no-session commit is still refused (fleet commits must be governed).
-if [[ "$SANCTIONED_PIPELINE" != "1" ]]; then
-  FLEET_REFLEXION_CHECK=""
-  for _cand in "$REPO_ROOT/ops/scripts/reflexion-check.py" \
-               "$HOME/.steadfaste-fleet/scripts/reflexion-check.py" \
-               "$HOME/.local/bin/reflexion-check.py"; do
-    if [[ -f "$_cand" ]]; then FLEET_REFLEXION_CHECK="$_cand"; break; fi
+# Which copy of a gate script runs. A repo never supplies its own gate: only the
+# fleet repo's committed, unmodified copy may stand in for the deployed one.
+_gate_script() {
+  local rel="$1" name="$2" cand
+  if [[ "$IS_FLEET_REPO" -eq 1 && -f "$REPO_ROOT/$rel" ]] \
+     && git -C "$REPO_ROOT" cat-file -e "HEAD:$rel" 2>/dev/null \
+     && git -C "$REPO_ROOT" diff --quiet HEAD -- "$rel" 2>/dev/null; then
+    printf '%s\n' "$REPO_ROOT/$rel"; return 0
+  fi
+  for cand in "$HOME/.steadfaste-fleet/scripts/$name" "$HOME/.local/bin/$name"; do
+    if [[ -f "$cand" ]]; then printf '%s\n' "$cand"; return 0; fi
   done
+  return 0
+}
+
+if [[ "$SANCTIONED_PIPELINE" != "1" ]]; then
+  FLEET_REFLEXION_CHECK=$(_gate_script ops/scripts/reflexion-check.py reflexion-check.py)
   if [[ -z "$FLEET_REFLEXION_CHECK" ]]; then
     echo ""
     echo "❌  Reflexion gate verifier missing (reflexion-check.py)."
@@ -1372,13 +1390,12 @@ fi
 # so this targets the project repos where Titus works; widening it to
 # steadfaste-fleet is one condition away.
 if [[ "$SANCTIONED_PIPELINE" != "1" && "$IS_FLEET_REPO" -ne 1 ]]; then
-  FLEET_PLAN_REVIEW=""
-  for _cand in "$REPO_ROOT/ops/scripts/plan-review-check.py" \
-               "$HOME/.steadfaste-fleet/scripts/plan-review-check.py" \
-               "$HOME/.local/bin/plan-review-check.py"; do
-    if [[ -f "$_cand" ]]; then FLEET_PLAN_REVIEW="$_cand"; break; fi
-  done
-  if [[ -n "$FLEET_PLAN_REVIEW" ]]; then
+  FLEET_PLAN_REVIEW=$(_gate_script ops/scripts/plan-review-check.py plan-review-check.py)
+  if [[ -z "$FLEET_PLAN_REVIEW" ]]; then
+    echo "❌  Plan-review verifier missing (plan-review-check.py). Failing closed."
+    echo "    Re-run: bash ~/steadfaste-fleet/ops/scripts/fleet-update.sh"
+    exit 1
+  else
     _prc_rc=0
     _prc_out=$(python3 "$FLEET_PLAN_REVIEW" --skip-no-session 2>&1) || _prc_rc=$?
     if [[ "$_prc_rc" -ne 0 ]]; then
@@ -1472,8 +1489,8 @@ fi
 if [[ -n "$AUDIT_SCRIPT" && "$IS_FLEET_REPO" -eq 1 ]]; then
   REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || true)
   if [[ -n "$REPO_ROOT" ]]; then
-    AGENTS_OUTPUT=$(python3 "$AUDIT_SCRIPT" --repo "$REPO_ROOT" --json 2>&1 || true)
-    AGENTS_EXIT=$?
+    AGENTS_EXIT=0
+    AGENTS_OUTPUT=$(python3 "$AUDIT_SCRIPT" --repo "$REPO_ROOT" --json 2>&1) || AGENTS_EXIT=$?
     if [[ "$AGENTS_EXIT" -eq 2 ]]; then
       echo "❌  AGENTS.md not found at repo root. Create one before committing."
       echo "    See ~/steadfaste-fleet/AGENTS.md as template."
@@ -1534,15 +1551,15 @@ if [[ -z "$SCORE_CYCLE" ]]; then
 fi
 
 # Collect staged files (skip deletions, binary files, lock files)
-STAGED_FILES=$(git diff --cached --name-only --diff-filter=ACMR \
+STAGED_FILES=$(git -c core.quotePath=false diff --cached --no-renames --name-only --diff-filter=ACMR \
   | grep -v '\.lock$' \
   | grep -vE 'package-lock\.json|yarn\.lock|pnpm-lock\.yaml' \
   | grep -vE '\.(svg|png|jpg|jpeg|gif|ico)$' \
   || true)
 
-if [[ -z "$STAGED_FILES" ]]; then
-  exit 0
-fi
+# Only SCORING is skipped when nothing is left to score (deletions, lock files,
+# images). Every gate after it still runs.
+if [[ -n "$STAGED_FILES" ]]; then
 
 # Get the parent commit hash for --prev-code-file
 PARENT_COMMIT=$(git rev-parse HEAD 2>/dev/null || echo "0000000")
@@ -1718,15 +1735,21 @@ rm -f "$SCORE_STDERR"
 
 rm -f "$PREV_FILE" "$ALL_CODE_FILE"
 
+fi  # something to score
+
 # ── Documentation audit (mandatory, no bypass) ──────────
-if [[ -f "$HOME/steadfaste-fleet/ops/scripts/pre-commit-doc-audit.sh" ]]; then
-  bash "$HOME/steadfaste-fleet/ops/scripts/pre-commit-doc-audit.sh"
+_DOC_AUDIT=$(_gate_script ops/scripts/pre-commit-doc-audit.sh pre-commit-doc-audit.sh)
+if [[ -n "$_DOC_AUDIT" ]]; then
+  bash "$_DOC_AUDIT"
 fi
 
 # ── Secret leak detection (mandatory, no bypass) ─────────
-if [[ -f "$HOME/steadfaste-fleet/ops/scripts/secret-leak-detector.sh" ]]; then
-  bash "$HOME/steadfaste-fleet/ops/scripts/secret-leak-detector.sh"
+_LEAK_CHECK=$(_gate_script ops/scripts/secret-leak-detector.sh secret-leak-detector.sh)
+if [[ -z "$_LEAK_CHECK" ]]; then
+  echo "❌  secret-leak-detector.sh not found — run fleet-update.sh. Failing closed."
+  exit 1
 fi
+bash "$_LEAK_CHECK"
 
 # ── Change validation (mandatory, no bypass) ────────────
 # Governance is ALWAYS the HC root file, deployed fleet-wide (Luke
@@ -1875,13 +1898,7 @@ fi
 # $HOME/.steadfaste-fleet/scripts/adversarial-verify.py on BOTH Linux and macOS).
 # Project repos have no ops/ tree, so the deployed copy is the only one there.
 # Fail CLOSED if neither exists — a commit without the scan is a bypass.
-ADVERSARIAL_SCRIPT=""
-for candidate in "$REPO_ROOT/ops/scripts/quality/adversarial-verify.py" "$HOME/.steadfaste-fleet/scripts/adversarial-verify.py"; do
-  if [[ -f "$candidate" ]]; then
-    ADVERSARIAL_SCRIPT="$candidate"
-    break
-  fi
-done
+ADVERSARIAL_SCRIPT=$(_gate_script ops/scripts/quality/adversarial-verify.py adversarial-verify.py)
 if [[ -z "$ADVERSARIAL_SCRIPT" ]]; then
   echo ""
   echo "❌  adversarial-verify.py not found — cannot run the adversarial gate."
@@ -1903,6 +1920,7 @@ ADV_SCANNED=0
 # (no subdirectory prefix to match).
 ADV_A4_PREFIXES="plugins/|hooks/|mcp-servers/|ops/scripts/manage/|ops/scripts/fleet_doctor/|ops/scripts/quality/|tests/|ops/scripts/pre-commit-score|ops/scripts/fleet-update.sh|ops/scripts/change-validate.sh|ops/scripts/secret-leak-detector.sh"
 while IFS= read -r adv_file; do
+  [[ -n "$adv_file" ]] || continue
   ADV_SCANNED=$((ADV_SCANNED + 1))
   ADV_LEVEL="A2"
   if echo "$adv_file" | grep -qE "^($ADV_A4_PREFIXES)"; then
