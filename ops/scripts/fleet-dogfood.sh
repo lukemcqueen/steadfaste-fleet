@@ -43,10 +43,30 @@ _detect_orch() {
   return 1
 }
 
-if ! _detect_orch; then
-  echo "❌  fleet-dogfood: orchestrator-only (moses/esther hosts)."
-  echo "    Dogfood verifies the deployed steadfaste-fleet state — a"
-  echo "    non-orchestrator cannot run the full deploy/verify cycle."
+# A full fleet-committer may change what the deploy installs, and pre-push-pull
+# requires them to dogfood, so they must be able to. Same function as the hook's.
+FLEET_REPO_TOP="$REPO"
+_is_full_fleet_committer() {
+  local _home _row _rhome _rtok _committers _user
+  _user=$(id -un 2>/dev/null || echo "$USER")
+  _home=$(getent passwd "$_user" 2>/dev/null | cut -d: -f6)
+  _home="${_home:-$HOME}"
+  [[ -z "$_home" ]] && return 1
+  _committers=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR git -C "$FLEET_REPO_TOP" show HEAD:docs/fleet-committers.txt 2>/dev/null || true)
+  [[ -z "$_committers" ]] && return 1
+  while IFS=$'\n' read -r _row || [[ -n "$_row" ]]; do
+    [[ "$_row" =~ ^#.*$ || -z "$_row" ]] && continue
+    _rhome="${_row%% *}"
+    _rtok="${_row#* }"
+    [[ "$_rtok" == "full" && "$_home" == "$_rhome" ]] && return 0
+  done <<< "$_committers"
+  return 1
+}
+
+if ! _detect_orch && ! _is_full_fleet_committer; then
+  echo "❌  fleet-dogfood: orchestrators (moses/esther) and full fleet-committers only."
+  echo "    Dogfood verifies the deployed steadfaste-fleet state; this host"
+  echo "    may not run the full deploy/verify cycle."
   exit 1
 fi
 
