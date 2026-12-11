@@ -244,7 +244,7 @@ harnesses:
           reaches the bus reply path the same Hermes-hosted agent does.
         verify:
           - 'pi mcp list shows agent-bus (so the reply leg writes to out_<titus>).'
-          - 'gateway.yaml has an agents.titus entry with backend=command and the pi binary on PATH.'
+          - 'gateway-<agent>.yaml has an agents.titus entry with backend=command and the pi binary on PATH.'
           - 'gateway-titus-pi.example.yaml applies cleanly to a host with pi; the doctor adds a Titus pi gateway PASS row.'
           - 'fleet-update.sh runs the installer on any host where pi is present and reports `Titus pi gateway` in the doctor.'
     # Built-in tools only: the memory/session surface is NOT a --tools entry any
@@ -328,7 +328,7 @@ harnesses:
       (verified 2026-11-11): Claude Code injects `CLAUDE_CODE_SESSION_ID` into
       stdio MCP children since v2.1.154, so the resolver answers "env, unique"
       once the harness lifecycle hook sets `FLEET_SESSION_KEY`. The `command`
-      backend in gateway.yaml (`command: ["claude"]`) is the SAME door as pi —
+      backend in gateway-<agent>.yaml (`command: ["claude"]`) is the SAME door as pi —
       no daemon, transport, or backend code change.
       The repo's tracked .mcp.json is host-agnostic: every server command is
       `/bin/bash -c` with `$HOME` and `${AGENT_NAME:-...}` expanded by bash at
@@ -391,7 +391,7 @@ harnesses:
           `pi_control.py`).
         verify:
           - 'claude mcp list shows fleet-context AND agent-bus.'
-          - 'gateway.yaml has `agents.titus` with backend=command and the claude binary on PATH.'
+          - 'gateway-<agent>.yaml has `agents.titus` with backend=command and the claude binary on PATH.'
           - 'gateway-titus-claude.example.yaml applies; the doctor adds "Titus claude gateway" PASS.'
           - 'fleet-update.sh runs the installer on any host where claude is present and reports `Titus claude gateway` in the doctor.'
     tools_base: [Read, Bash, Edit, Write]
@@ -569,14 +569,14 @@ harnesses:
         adapter: command
         register: ops/scripts/install/install-codex-mcp.sh
         from: ops/scripts/fleet_gateway/agents.py
-        requires: 'codex on PATH; a gateway.yaml agents.<name> entry with backend=command'
+        requires: 'codex on PATH; a gateway-<agent>.yaml agents.<name> entry with backend=command'
         why: |
           The `command` backend shells out to the CLI per dispatch (the SAME
           CommandBackend class pi/claude use). Shape: command ["codex", "exec"],
           model_args ["--model", "{model}"], output raw. The model_providers +
           auto_approve wiring above is what makes the headless reply path work
           (measured: codex-fleet exec "Reply with exactly: OK" prints OK). An
-          operator wires the gateway.yaml entry; the MCP half ships agent-bus
+          operator wires the gateway-<agent>.yaml entry; the MCP half ships agent-bus
           only on orchestrator hosts today.
     tools_base: [bash, exec]
     run: |

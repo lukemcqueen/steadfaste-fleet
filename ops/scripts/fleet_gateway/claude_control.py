@@ -20,7 +20,7 @@ ONE IMPLEMENTATION, A THIN WAY IN. No policy here. The gateway decides when to
 compact, which model a chat uses and what a session is. This file only decides how
 to say it to ``claude``.
 
-Usage (argv templates live in gateway.yaml):
+Usage (argv templates live in gateway-<agent>.yaml):
 
     claude-control turn    --session-id fleet-claude-<chat> --model M  <prompt>
     claude-control compact --session-id fleet-claude-<chat> --model M

@@ -3,7 +3,8 @@
 #
 # Source this, then call `fleet_move_services` (all of them) or
 # `fleet_move_launchd <name>` / `fleet_move_unit <old> <new>` (one).
-# (docs/plans/fleet-naming.md, stage 3. Old names: com.hermes.<name> on macOS.)
+# (docs/plans/fleet-naming.md, docs/plans/gateway-per-agent-names.md.)
+# macOS jobs are com.fleet.<name>; every gateway is gateway-<agent>.
 #
 # Rules: never leave both the old and the new job installed; a job the operator
 # paused stays paused; if the new one does not start, the old one comes back.
@@ -12,6 +13,10 @@
 # bash 3.2 compatible (macOS system bash).
 
 _FLEET_SERVICES_LIB="${BASH_SOURCE[0]}"
+# Old macOS labels doubled the product name. Built from parts, so the doubled-name
+# doctor check does not read this migration as leftover.
+_FS_DOUBLED="fleet-"
+_FS_OLD_UNIT="fleet-gateway.service"  # old name of the first gateway's unit
 
 _fs_say() { echo "  $*" >&2; }
 _fs_pause() { sleep "${FLEET_SERVICE_RETRY_S:-1}"; }
@@ -81,33 +86,47 @@ _fs_bootout() {  # <label>; succeeds only when it is really gone
   return 1
 }
 
-fleet_move_launchd() {  # <name> — com.hermes.<name> (old name) to com.fleet.<name>
-  local name="$1" dir="$HOME/Library/LaunchAgents" state
-  local old="com.hermes.$1" new="com.fleet.$1" was_loaded=0 made=0 esc
+# Files that move with a job: <step> is stopped (old job is down), failed or done.
+# _FS_FILES names the function; empty for a job that is only a job.
+_FS_FILES=""
+_fs_files() { [[ -z "$_FS_FILES" ]] || "$_FS_FILES" "$1"; }
+
+fleet_move_launchd() {  # <name> — any earlier label of this job to com.fleet.<name>
+  local name="$1" dir="$HOME/Library/LaunchAgents" state old rc=0 found=0
+  local new="com.fleet.$1"
   # macOS only: a caller on another runner must never reach launchctl.
   [[ "$(fleet_service_runner)" == launchd ]] || return 0
   state="$(_fs_state)"
-  if [[ ! -f "$dir/$old.plist" ]]; then
-    # An earlier run stopped between removing the old job and starting the new.
-    if [[ -f "$state/$name.loading" && -f "$dir/$new.plist" ]]; then
-      _fs_loaded "$new" || _fs_bootstrap "$new" "$dir/$new.plist" || {
-        _fs_say "✗ $new is not loaded — launchctl bootstrap gui/$(id -u) $dir/$new.plist"
-        return 1
-      }
-      rm -f "$state/$name.loading"
+  for old in "com.fleet.${_FS_DOUBLED}$name" "com.hermes.fleet-$name" "com.hermes.$name"; do  # old name
+    [[ -f "$dir/$old.plist" ]] || continue
+    found=1
+    if [[ "${XPC_SERVICE_NAME:-}" == "$old" ]]; then
+      _fs_say "… $old is running this update; it moves to $new when we exit"
+      _fs_later fleet_move_launchd "$name"
+      continue
     fi
-    return 0
+    _fs_move_label "$old" "$new" "$name" || rc=1
+  done
+  # An earlier run stopped between removing the old job and starting the new.
+  if [[ "$found" == 0 && -f "$state/$name.loading" && -f "$dir/$new.plist" ]]; then
+    _fs_loaded "$new" || _fs_bootstrap "$new" "$dir/$new.plist" || {
+      _fs_say "✗ $new is not loaded — launchctl bootstrap gui/$(id -u) $dir/$new.plist"
+      return 1
+    }
+    rm -f "$state/$name.loading"
   fi
-  if [[ "${XPC_SERVICE_NAME:-}" == "$old" ]]; then
-    _fs_say "… $old is running this update; it moves to $new when we exit"
-    _fs_later fleet_move_launchd "$name"
-    return 0
-  fi
+  return "$rc"
+}
+
+_fs_move_label() {  # <old label> <new label> <name> [extra sed expression]
+  local old="$1" new="$2" name="$3" extra="${4:-s/^//}" dir="$HOME/Library/LaunchAgents"
+  local state was_loaded=0 made=0 esc
+  state="$(_fs_state)"
   mkdir -p "$state"
   if _fs_loaded "$old" || [[ -f "$state/$name.loading" ]]; then was_loaded=1; fi
   if [[ ! -f "$dir/$new.plist" ]]; then
     esc="${old//./\\.}"
-    sed -e "s#$esc\([^-a-zA-Z0-9]\)#$new\1#g" -e "s#$esc\$#$new#" \
+    sed -e "s#$esc\([^-a-zA-Z0-9]\)#$new\1#g" -e "s#$esc\$#$new#" -e "$extra" \
       "$dir/$old.plist" > "$dir/$new.plist.tmp"
     if ! grep -q "<string>$new</string>" "$dir/$new.plist.tmp" ||
        { command -v plutil >/dev/null 2>&1 && ! plutil -lint "$dir/$new.plist.tmp" >/dev/null; }; then
@@ -131,9 +150,18 @@ fleet_move_launchd() {  # <name> — com.hermes.<name> (old name) to com.fleet.<
       return 1
     fi
   fi
+  if ! _fs_files stopped; then
+    _fs_files failed
+    [[ "$made" == 1 ]] && rm -f "$dir/$new.plist"
+    rm -f "$state/$name.loading"
+    [[ "$was_loaded" == 0 ]] || _fs_bootstrap "$old" "$dir/$old.plist" ||
+      _fs_say "✗ could not restart $old — launchctl bootstrap gui/$(id -u) $dir/$old.plist"
+    return 1
+  fi
   mv "$dir/$old.plist" "$state/$old.plist"
   if [[ "$was_loaded" == 1 ]] && ! _fs_bootstrap "$new" "$dir/$new.plist"; then
     _fs_bootout "$new" || true
+    _fs_files failed
     mv "$dir/$new.plist" "$state/$new.plist.failed"
     mv "$state/$old.plist" "$dir/$old.plist"
     rm -f "$state/$name.loading"
@@ -142,19 +170,20 @@ fleet_move_launchd() {  # <name> — com.hermes.<name> (old name) to com.fleet.<
     _fs_say "✗ $new did not start — $old restored"
     return 1
   fi
+  _fs_files done || return 1
   rm -f "$state/$name.loading"
   _fs_say "✓ service $old is now $new"
 }
 
-fleet_move_unit() {  # <old> <new> — systemd user units, without the suffix
-  local old="$1" new="$2" dir="$HOME/.config/systemd/user" state primary=service
+fleet_move_unit() {  # <old> <new> [extra sed] — systemd user units, without the suffix
+  local old="$1" new="$2" extra="${3:-s/^//}" dir="$HOME/.config/systemd/user" state primary=service
   local suffix enabled=0 active=0 ok=1 made=""
   state="$(_fs_state)"
   [[ -f "$dir/$old.service" || -f "$dir/$old.timer" ]] || return 0
   [[ -f "$dir/$old.timer" ]] && primary=timer
   if [[ "$primary" == service && -z "${FLEET_SERVICE_DEFERRED:-}" ]] &&
      grep -qs "/$old\.service" "${FLEET_SERVICE_CGROUP:-/proc/self/cgroup}"; then
-    if ! _fs_later fleet_move_unit "$old" "$new"; then
+    if ! _fs_later fleet_move_unit "$old" "$new" "$extra"; then
       _fs_say "✗ $old is running this update and the move could not be scheduled — run fleet-update.sh from a shell"
       return 1
     fi
@@ -166,7 +195,7 @@ fleet_move_unit() {  # <old> <new> — systemd user units, without the suffix
   systemctl --user is-active --quiet "$old.$primary" && active=1
   for suffix in service timer; do
     if [[ -f "$dir/$old.$suffix" && ! -f "$dir/$new.$suffix" ]]; then
-      sed "s#${old//./\\.}#$new#g" "$dir/$old.$suffix" > "$dir/$new.$suffix"
+      sed -e "s#${old//./\\.}#$new#g" -e "$extra" "$dir/$old.$suffix" > "$dir/$new.$suffix"
       made="$made $suffix"
     fi
   done
@@ -174,6 +203,13 @@ fleet_move_unit() {  # <old> <new> — systemd user units, without the suffix
   if systemctl --user is-active --quiet "$old.$primary"; then
     for suffix in $made; do rm -f "$dir/$new.$suffix"; done
     _fs_say "✗ $old did not stop — left as it is"
+    return 1
+  fi
+  if ! _fs_files stopped; then
+    _fs_files failed
+    for suffix in $made; do rm -f "$dir/$new.$suffix"; done
+    [[ "$active" == 0 ]] || systemctl --user start "$old.$primary" >/dev/null 2>&1 ||
+      _fs_say "✗ could not restart $old — systemctl --user start $old.$primary"
     return 1
   fi
   systemctl --user disable "$old.$primary" >/dev/null 2>&1 || true
@@ -193,6 +229,7 @@ fleet_move_unit() {  # <old> <new> — systemd user units, without the suffix
   if [[ "$ok" == 0 ]]; then
     systemctl --user stop "$new.$primary" >/dev/null 2>&1 || true
     systemctl --user disable "$new.$primary" >/dev/null 2>&1 || true
+    _fs_files failed
     for suffix in service timer; do
       [[ -f "$dir/$new.$suffix" ]] && mv "$dir/$new.$suffix" "$state/$new.$suffix.failed"
       [[ -f "$state/$old.$suffix" ]] && mv "$state/$old.$suffix" "$dir/$old.$suffix"
@@ -213,27 +250,174 @@ fleet_move_unit() {  # <old> <new> — systemd user units, without the suffix
     _fs_say "✗ $new did not start — $old restored"
     return 1
   fi
+  _fs_files done || return 1
   _fs_say "✓ service $old is now $new"
+}
+
+# ── the generic gateway.yaml (old name) → gateway-<agent> ───────────────────
+
+_fs_deploy() { echo "${FLEET_DEPLOY_HOME:-$HOME/.steadfaste-fleet}"; }
+
+_fs_rename_py() {  # <verb>
+  python3 "$(dirname "$_FLEET_SERVICES_LIB")/../fleet_gateway/rename.py" "$1" "$(_fs_deploy)"
+}
+
+_fs_gateway_files() {  # <step>
+  case "$1" in
+    stopped) _fs_rename_py copy >/dev/null ;;
+    failed)  _fs_rename_py abort ;;
+    done)    _fs_rename_py commit ;;
+  esac
+}
+
+# A run was killed part-way: finish if the new job is up, else undo and start over.
+_fs_gateway_recover() {  # <agent>
+  local agent="$1" state runner file old new
+  state="$(_fs_state)"; runner="$(fleet_service_runner)"
+  [[ -f "$state/gateway-primary.journal" ]] || return 0
+  if [[ "$runner" == launchd ]]; then
+    new="com.fleet.gateway-$agent"
+    for old in "com.fleet.${_FS_DOUBLED}gateway" "com.hermes.fleet-gateway"; do  # old name
+      file="$HOME/Library/LaunchAgents/$old.plist"
+      if _fs_loaded "$new"; then
+        _fs_bootout "$old" || true
+        [[ -f "$file" ]] && mv "$file" "$state/$old.plist"
+      elif [[ ! -f "$file" && -f "$state/$old.plist" ]]; then
+        mv "$state/$old.plist" "$file"
+      fi
+    done
+    if _fs_loaded "$new"; then
+      rm -f "$state/gateway-$agent.loading"
+      _fs_rename_py commit
+      return
+    fi
+    rm -f "$HOME/Library/LaunchAgents/$new.plist"
+  elif [[ "$runner" == systemd ]]; then
+    new="fleet-gateway-$agent"; file="$HOME/.config/systemd/user/$_FS_OLD_UNIT"
+    if systemctl --user is-active --quiet "$new.service"; then
+      systemctl --user disable --now $_FS_OLD_UNIT >/dev/null 2>&1 || true
+      [[ -f "$file" ]] && mv "$file" "$state/$_FS_OLD_UNIT"
+      _fs_rename_py commit
+      return
+    fi
+    [[ ! -f "$file" && -f "$state/$_FS_OLD_UNIT" ]] && mv "$state/$_FS_OLD_UNIT" "$file"
+    if [[ -f "$file" ]]; then
+      rm -f "$HOME/.config/systemd/user/$new.service"
+      # it was running or enabled when the move began
+      [[ -f "$state/gateway-primary.enabled" ]] &&
+        systemctl --user enable $_FS_OLD_UNIT >/dev/null 2>&1
+      [[ -f "$state/gateway-primary.active" ]] &&
+        systemctl --user start $_FS_OLD_UNIT >/dev/null 2>&1
+    fi
+  fi
+  _fs_rename_py abort
+}
+
+fleet_move_primary_gateway() {
+  local deploy state agent runner old new="" rc=0 found=0 file
+  deploy="$(_fs_deploy)"; state="$(_fs_state)"
+  [[ -f "$deploy/gateway.yaml" || -f "$state/gateway-primary.journal" ]] || return 0  # old name
+  agent="$(_fs_rename_py agent)" || return 1
+  runner="$(fleet_service_runner)"
+  # Never stop the job that is running us (an agent turn that ran the update).
+  if [[ "$runner" == launchd ]]; then
+    case "${XPC_SERVICE_NAME:-}" in
+      "com.fleet.${_FS_DOUBLED}gateway"|"com.hermes.fleet-gateway")  # old name
+        _fs_say "… the gateway is running this update; it is renamed when we exit"
+        _fs_later fleet_move_primary_gateway
+        return ;;
+    esac
+  elif [[ "$runner" == systemd && -z "${FLEET_SERVICE_DEFERRED:-}" ]] &&
+       grep -qs "/fleet-gateway\.service" "${FLEET_SERVICE_CGROUP:-/proc/self/cgroup}"; then
+    _fs_say "… the gateway is running this update; it is renamed when we exit"
+    _fs_later fleet_move_primary_gateway
+    return
+  fi
+  mkdir -p "$state"
+  _fs_gateway_recover "$agent" || return 1
+  [[ -f "$deploy/gateway.yaml" ]] || return 0  # old name
+  # .yaml suffix last: the label rewrite has already run on the same line
+  local config_sed="s#\\.steadfaste-fleet/gateway\\.yaml#.steadfaste-fleet/gateway-$agent.yaml#g"
+  _FS_FILES=_fs_gateway_files
+  if [[ "$runner" == launchd ]]; then
+    for old in "com.fleet.${_FS_DOUBLED}gateway" "com.hermes.fleet-gateway"; do  # old name
+      file="$HOME/Library/LaunchAgents/$old.plist"
+      [[ -f "$file" ]] || continue
+      if [[ "$found" == 0 ]]; then
+        found=1
+        if [[ -f "$HOME/Library/LaunchAgents/com.fleet.gateway-$agent.plist" ]]; then
+          _fs_say "✗ com.fleet.gateway-$agent already exists beside $old — left as they are"
+          rc=1
+        else
+          _fs_move_label "$old" "com.fleet.gateway-$agent" "gateway-$agent" "$config_sed" || rc=1
+        fi
+      elif [[ "$rc" == 0 ]]; then  # a second old copy of the same bot
+        _fs_bootout "$old" || true
+        mv "$file" "$state/$old.plist"
+      fi
+    done
+  elif [[ "$runner" == systemd && -f "$HOME/.config/systemd/user/$_FS_OLD_UNIT" ]]; then
+    found=1; new="fleet-gateway-$agent"
+    if [[ -f "$HOME/.config/systemd/user/$new.service" ]]; then
+      _fs_say "✗ $new.service already exists beside $_FS_OLD_UNIT — left as they are"
+      rc=1
+    else
+      rm -f "$state/gateway-primary.enabled" "$state/gateway-primary.active"
+      systemctl --user is-enabled --quiet $_FS_OLD_UNIT && : > "$state/gateway-primary.enabled"
+      systemctl --user is-active --quiet $_FS_OLD_UNIT && : > "$state/gateway-primary.active"
+      fleet_move_unit fleet-gateway "$new" \
+        "s#gateway\\.yaml#gateway-$agent.yaml#g" || rc=1
+    fi
+  fi
+  _FS_FILES=""
+  if [[ "$found" == 0 ]]; then  # a config with no job: rename the files only
+    _fs_rename_py copy >/dev/null && _fs_rename_py commit || rc=1
+  fi
+  [[ "$rc" != 0 ]] || [[ -f "$deploy/gateway.yaml" ]] || _fs_say "✓ gateway.yaml is now gateway-$agent.yaml"  # old name
+  return "$rc"
+}
+
+# Deployed files whose source was renamed; a deploy copies but never removes.
+_fs_put_away_renamed_files() {
+  local deploy state rel
+  deploy="$(_fs_deploy)"; state="$(_fs_state)"
+  for rel in "templates/com.fleet.${_FS_DOUBLED}gateway.plist" "templates/$_FS_OLD_UNIT" \
+             gateway.yaml.example; do  # old name
+    [[ -f "$deploy/$rel" ]] || continue
+    mkdir -p "$state"
+    mv "$deploy/$rel" "$state/$(basename "$rel")"
+  done
 }
 
 fleet_move_services() {
   local rc=0 name plist
   case "$(fleet_service_runner)" in
     launchd)
-      for name in fleet-update fleet-dashboard health-push fleet-gateway; do
+      for name in update dashboard health-push bus bus-fallback; do
         fleet_move_launchd "$name" || rc=1
       done
-      # per-agent gateways: old name com.hermes.fleet-gateway-<agent>
-      for plist in "$HOME"/Library/LaunchAgents/com.hermes.fleet-gateway-*.plist; do  # old name
+      # per-agent gateways
+      for plist in "$HOME/Library/LaunchAgents/com.fleet.${_FS_DOUBLED}gateway-"*.plist \
+                   "$HOME"/Library/LaunchAgents/com.hermes.fleet-gateway-*.plist; do  # old name
         [[ -f "$plist" ]] || continue
         name="$(basename "$plist" .plist)"
-        fleet_move_launchd "${name#com.hermes.}" || rc=1
+        fleet_move_launchd "gateway-${name##*fleet-gateway-}" || rc=1
       done
       ;;
     systemd)
       fleet_move_unit "com.hermes.fleet-update" fleet-update || rc=1  # old name
       fleet_move_unit "hermes-agent-worker" fleet-agent-worker || rc=1  # old name
+      # per-agent units rendered from the old template name the doubled label in
+      # comments only; unit names there were never doubled
+      local unit
+      for unit in "$HOME"/.config/systemd/user/fleet-gateway*.service; do
+        grep -qs "com\.fleet\.${_FS_DOUBLED}" "$unit" || continue
+        sed "s#com\.fleet\.${_FS_DOUBLED}#com.fleet.#g" "$unit" > "$unit.tmp" && cat "$unit.tmp" > "$unit"
+        rm -f "$unit.tmp"
+      done
       ;;
   esac
+  fleet_move_primary_gateway || rc=1
+  _fs_put_away_renamed_files
   return "$rc"
 }

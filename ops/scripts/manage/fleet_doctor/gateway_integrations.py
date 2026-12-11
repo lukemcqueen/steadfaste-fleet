@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Doctor check: can every gateway integration on this host actually answer?
 
-One result per live config (gateway.yaml, gateway-<agent>.yaml). It asks the
+One result per live config (gateway-<agent>.yaml; the old gateway.yaml is a FAIL). It asks the
 things that already decide whether a bot works, rather than re-deciding them:
 
   * the daemon's own backend builder (a config it rejects never starts);
@@ -49,6 +49,10 @@ def env_file() -> Path:
     return Path(os.environ.get("FLEET_ENV_FILE") or Path.home() / "steadfaste-fleet" / ".env")
 
 
+OLD_CONFIG = "gateway.yaml"  # old name
+_OLD_JOB = "fleet-gateway"
+
+
 def load_repair(deploy: Path):
     """config_repair.py as deployed, else the repo copy beside this module."""
     for path in (deploy / "scripts" / "fleet_gateway" / "config_repair.py",
@@ -86,8 +90,13 @@ def agent_of(path: Path, cfg: dict) -> str:
     return ""
 
 
-def job_name(path: Path) -> str:
-    return "fleet-gateway" if path.name == "gateway.yaml" else f"fleet-gateway-{path.stem[8:]}"
+def job_names(path: Path) -> list:
+    """Names this config's job can have, current first. launchd names carry no
+    prefix here; the old generic ones are still looked for until moved."""
+    if path.name == OLD_CONFIG:
+        return [_OLD_JOB]
+    agent = path.stem[len("gateway-"):]
+    return [f"gateway-{agent}", f"fleet-gateway-{agent}"]
 
 
 def _run(argv, timeout=90, **kw):
@@ -98,16 +107,19 @@ def _run(argv, timeout=90, **kw):
         return 127, str(e)
 
 
-def job_state(name: str) -> tuple:
+def job_state(names: list) -> tuple:
     """(state, job id). state: running | down | off | unknown (no job runner)."""
     # macOS (darwin) has launchd, Linux has systemd; detect the runner, as the
     # installer does, so tests can drive either with a stub.
     if shutil.which("launchctl"):
-        for prefix in LABEL_PREFIXES:
-            rc, out = _run(["launchctl", "list", prefix + name], timeout=15)
-            if rc == 0:
-                return ("running" if '"PID"' in out else "down"), prefix + name
-        return "off", LABEL_PREFIXES[0] + name
+        for name in names:
+            for prefix in LABEL_PREFIXES:
+                rc, out = _run(["launchctl", "list", prefix + name], timeout=15)
+                if rc == 0:
+                    return ("running" if '"PID"' in out else "down"), prefix + name
+        return "off", LABEL_PREFIXES[0] + names[0]
+    # systemd units are fleet-gateway-<agent>; the old generic one has no suffix
+    name = _OLD_JOB if names == [_OLD_JOB] else names[-1]
     unit = name + ".service"
     if shutil.which("systemctl"):
         if _run(["systemctl", "--user", "is-active", "--quiet", unit], timeout=15)[0] == 0:
@@ -206,7 +218,7 @@ def repair_and_restart(deploy: Path) -> tuple:
     for path, old in before.items():
         if path.read_bytes() == old:
             continue
-        state, job = job_state(job_name(path))
+        state, job = job_state(job_names(path))
         if state not in ("running", "down"):
             continue
         if job.endswith(".service"):
@@ -232,7 +244,7 @@ def check_gateway_integrations(res) -> None:
     for path in configs:
         try:
             agent, problems, notes = inspect(path, deploy, env_path, repair)
-            state, job = job_state(job_name(path))
+            state, job = job_state(job_names(path))
         except Exception as e:  # noqa: BLE001 — one odd config must not stop the doctor
             res.add(f"{PREFIX}: {path.name}", "WARN", f"could not be checked: {e!r}")
             continue
@@ -254,5 +266,9 @@ def check_gateway_integrations(res) -> None:
             status, fix = "WARN", repair_cmd
         else:
             status = "PASS"
+        if path.name == OLD_CONFIG:
+            status = "FAIL"
+            problems.insert(0, "every gateway is named for its agent; this is the old generic name")
+            fix = f"bash {deploy}/scripts/fleet-update.sh --force  # renames it and its job"
         detail = "; ".join(problems + notes) or f"{agent}: config, token, CLI ok; {job} {state}"
         res.add(name, status, detail, fix)

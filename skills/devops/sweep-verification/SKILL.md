@@ -223,7 +223,7 @@ discovering them in a later grep.
     services are not proof of completion.** A symlink at the old location keeps
     `~/old-name` resolving, so the host works while a live surface still loads the
     old path. "Fully migrated" is false until EVERY live surface is repointed, not
-    just the code: enumerate them (`repos.yaml`, `config.yaml`, `gateway.yaml`,
+    just the code: enumerate them (`repos.yaml`, `config.yaml`, `gateway-<agent>.yaml`,
     `agent.env`, `cron/jobs.json`, shell rc, root-owned copies) and grep each for
     the token; only when they are empty are the symlinks genuinely removable
     (`rm -f ~/old ~/.old`).

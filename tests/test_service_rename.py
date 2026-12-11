@@ -106,32 +106,35 @@ def linux(tmp_path):
 
 
 def test_loaded_service_moves_and_stays_loaded(mac):
-    mac.agent("fleet-gateway")
+    mac.agent("fleet-gateway-claude")
     proc = mac.run("fleet_move_services")
     assert proc.returncode == 0, proc.stderr
-    assert mac.files(mac.agents) == ["com.fleet.fleet-gateway.plist"]
-    assert mac.get("loaded") == ["com.fleet.fleet-gateway"]
-    body = (mac.agents / "com.fleet.fleet-gateway.plist").read_text()
-    assert "<string>com.fleet.fleet-gateway</string>" in body
-    assert "Logs/com.fleet.fleet-gateway.log" in body
+    assert mac.files(mac.agents) == ["com.fleet.gateway-claude.plist"]
+    assert mac.get("loaded") == ["com.fleet.gateway-claude"]
+    body = (mac.agents / "com.fleet.gateway-claude.plist").read_text()
+    assert "<string>com.fleet.gateway-claude</string>" in body
+    assert "Logs/com.fleet.gateway-claude.log" in body
     # a longer name and Hermes's own service are not this service
-    assert "com.hermes.fleet-gateway-claude and ai.hermes.gateway" in body
+    assert "com.hermes.fleet-gateway-claude-claude and ai.hermes.gateway" in body
 
 
 def test_every_fleet_service_moves_and_others_are_left(mac):
-    ours = ["fleet-gateway", "fleet-gateway-claude", "fleet-dashboard",
-            "fleet-update", "health-push"]
-    for name in ours + ["gateway"]:
+    for name in ["fleet-gateway-claude", "fleet-dashboard", "fleet-update",
+                 "health-push", "gateway"]:
         mac.agent(name)
+    doubled = "com.fleet." + "fleet-gateway-pi"
+    (mac.agents / f"{doubled}.plist").write_text(f"<string>{doubled}</string>")
+    mac.add("loaded", doubled)
     assert mac.run("fleet_move_services").returncode == 0
     assert mac.get("loaded") == sorted(
-        [f"com.fleet.{n}" for n in ours] + ["com.hermes.gateway"])
+        [f"com.fleet.{n}" for n in ("gateway-claude", "gateway-pi", "dashboard",
+                                    "update", "health-push")] + ["com.hermes.gateway"])
 
 
 def test_paused_service_is_renamed_but_not_started(mac):
     mac.agent("fleet-gateway-claude", loaded=False)
     assert mac.run("fleet_move_services").returncode == 0
-    assert mac.files(mac.agents) == ["com.fleet.fleet-gateway-claude.plist"]
+    assert mac.files(mac.agents) == ["com.fleet.gateway-claude.plist"]
     assert mac.get("loaded") == []
 
 
@@ -143,38 +146,38 @@ def test_disabled_stays_disabled(mac):
 
 
 def test_new_service_that_will_not_start_restores_the_old_one(mac):
-    mac.agent("fleet-gateway")
-    proc = mac.run("fleet_move_services", STUB_BROKEN="com.fleet.fleet-gateway")
+    mac.agent("fleet-gateway-claude")
+    proc = mac.run("fleet_move_services", STUB_BROKEN="com.fleet.gateway-claude")
     assert proc.returncode != 0
-    assert mac.files(mac.agents) == ["com.hermes.fleet-gateway.plist"]
-    assert mac.get("loaded") == ["com.hermes.fleet-gateway"]
+    assert mac.files(mac.agents) == ["com.hermes.fleet-gateway-claude.plist"]
+    assert mac.get("loaded") == ["com.hermes.fleet-gateway-claude"]
 
 
 def test_old_service_that_will_not_stop_changes_nothing(mac):
-    mac.agent("fleet-gateway")
-    proc = mac.run("fleet_move_services", STUB_STUCK="com.hermes.fleet-gateway")
+    mac.agent("fleet-gateway-claude")
+    proc = mac.run("fleet_move_services", STUB_STUCK="com.hermes.fleet-gateway-claude")
     assert proc.returncode != 0
-    assert mac.files(mac.agents) == ["com.hermes.fleet-gateway.plist"]
-    assert mac.get("loaded") == ["com.hermes.fleet-gateway"]
+    assert mac.files(mac.agents) == ["com.hermes.fleet-gateway-claude.plist"]
+    assert mac.get("loaded") == ["com.hermes.fleet-gateway-claude"]
 
 
 def test_both_files_present_keeps_the_new_one_only(mac):
     mac.agent("fleet-dashboard", loaded=False)
-    (mac.agents / "com.fleet.fleet-dashboard.plist").write_text("newer")
-    mac.add("loaded", "com.fleet.fleet-dashboard")
+    (mac.agents / "com.fleet.dashboard.plist").write_text("newer")
+    mac.add("loaded", "com.fleet.dashboard")
     assert mac.run("fleet_move_services").returncode == 0
-    assert mac.files(mac.agents) == ["com.fleet.fleet-dashboard.plist"]
-    assert (mac.agents / "com.fleet.fleet-dashboard.plist").read_text() == "newer"
+    assert mac.files(mac.agents) == ["com.fleet.dashboard.plist"]
+    assert (mac.agents / "com.fleet.dashboard.plist").read_text() == "newer"
 
 
 def test_rerun_finishes_an_interrupted_move(mac):
-    (mac.agents / "com.fleet.fleet-gateway.plist").write_text("x")
+    (mac.agents / "com.fleet.dashboard.plist").write_text("x")
     marker = mac.home / ".steadfaste-fleet" / "state" / "old-services"
     marker.mkdir(parents=True)
-    (marker / "fleet-gateway.loading").write_text("")
+    (marker / "dashboard.loading").write_text("")
     assert mac.run("fleet_move_services").returncode == 0
-    assert mac.get("loaded") == ["com.fleet.fleet-gateway"]
-    assert not (marker / "fleet-gateway.loading").exists()
+    assert mac.get("loaded") == ["com.fleet.dashboard"]
+    assert not (marker / "dashboard.loading").exists()
 
 
 def test_service_running_the_update_is_moved_after_it_exits(mac):
@@ -182,10 +185,10 @@ def test_service_running_the_update_is_moved_after_it_exits(mac):
     proc = mac.run("fleet_move_services", XPC_SERVICE_NAME="com.hermes.fleet-update")
     assert proc.returncode == 0, proc.stderr
     deadline = time.time() + 30
-    while time.time() < deadline and mac.get("loaded") != ["com.fleet.fleet-update"]:
+    while time.time() < deadline and mac.get("loaded") != ["com.fleet.update"]:
         time.sleep(0.2)
-    assert mac.get("loaded") == ["com.fleet.fleet-update"]
-    assert mac.files(mac.agents) == ["com.fleet.fleet-update.plist"]
+    assert mac.get("loaded") == ["com.fleet.update"]
+    assert mac.files(mac.agents) == ["com.fleet.update.plist"]
 
 
 def _unit(linux, name, suffixes, running=True):
@@ -295,8 +298,8 @@ def test_linux_unit_stays_put_when_the_move_cannot_be_scheduled(tmp_path):
 
 
 @pytest.mark.parametrize("old_installed,label", [
-    (False, "com.fleet.fleet-gateway"),
-    (True, "com.hermes.fleet-gateway"),  # old name
+    (False, "com.fleet.gateway-pi"),
+    (True, "com.hermes.fleet-gateway-pi"),  # old name
 ])
 def test_system_check_reports_the_fleet_gateway(tmp_path, old_installed, label):
     host = Host(tmp_path, "launchd")
@@ -304,8 +307,11 @@ def test_system_check_reports_the_fleet_gateway(tmp_path, old_installed, label):
     uname.write_text("#!/bin/sh\necho Darwin\n")
     uname.chmod(0o755)
     if old_installed:
-        host.agent("fleet-gateway", loaded=False)
+        host.agent("fleet-gateway-pi", loaded=False)
     host.add("loaded", label)
+    deploy = host.home / ".steadfaste-fleet"
+    deploy.mkdir(parents=True, exist_ok=True)
+    (deploy / "gateway-pi.yaml").write_text("{}")
     source = (REPO / "ops/scripts/install/check-system.sh").read_text()
     start = source.index("check_service_manager() {")
     func = source[start:source.index("\n}\n", start) + 3]

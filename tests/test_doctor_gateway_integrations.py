@@ -72,7 +72,7 @@ def host(tmp_path, monkeypatch):
 def _legacy(host) -> dict:
     """The shape shipped before the turn adapter: the bare pi binary."""
     adapter = str(host["deploy"] / "scripts" / "fleet_gateway" / "pi_control.py")
-    return {"backends": [{
+    return {"state_namespace": "pi", "backends": [{
         "name": "pi", "kind": "command", "command": [str(host["pi"])], "output": "raw",
         "session": "per_chat", "session_args": ["--session-id", "{session_id}"],
         "model_args": ["--model", "{model}"], "model": "m/x",
@@ -83,13 +83,13 @@ def _legacy(host) -> dict:
         "routing": {"default": "pi"}}
 
 
-def _write(host, cfg, name="gateway.yaml") -> Path:
+def _write(host, cfg, name="gateway-pi.yaml") -> Path:
     path = host["deploy"] / name
     path.write_text(cfg if isinstance(cfg, str) else json.dumps(cfg))
     return path
 
 
-def _load(host, label="com.fleet.fleet-gateway", running=True):
+def _load(host, label="com.fleet.gateway-pi", running=True):
     (host["home"] / "jobs" / label).write_text('{ "PID" = 7; }' if running else "{ }")
 
 
@@ -110,13 +110,21 @@ def test_a_healthy_running_integration_passes(host):
     _write(host, _upgraded(host))
     _load(host)
     name, status, detail, _ = _check(host)
-    assert (name, status) == ("Gateway integration: gateway.yaml", "PASS"), detail
+    assert (name, status) == ("Gateway integration: gateway-pi.yaml", "PASS"), detail
 
 
 def test_the_old_job_name_still_counts_as_running(host):
     _write(host, _upgraded(host))
-    _load(host, "com.hermes.fleet-gateway")
+    _load(host, "com.hermes.fleet-gateway-pi")
     assert _check(host)[1] == "PASS"
+
+
+def test_the_old_generic_config_name_fails_with_the_rename_command(host):
+    _write(host, _upgraded(host), name="gateway.yaml")
+    _load(host, "com.fleet." + "fleet-gateway")
+    _, status, detail, fix = _check(host)
+    assert status == "FAIL" and "named for its agent" in detail, detail
+    assert "fleet-update.sh --force" in fix
 
 
 def test_not_loaded_warns_with_the_command_and_starts_nothing(host):
@@ -172,11 +180,11 @@ def test_fix_upgrades_backs_up_and_restarts_only_a_loaded_job(host):
     original = path.read_bytes()
     _load(host)
     ok, messages = G.repair_and_restart(host["deploy"])
-    assert ok and messages == ["restarted com.fleet.fleet-gateway"]
+    assert ok and messages == ["restarted com.fleet.gateway-pi"]
     backend = json.loads(path.read_text())["backends"][0]
     assert backend["command"][1:] == [str(host["deploy"] / "scripts/fleet_gateway/pi_control.py"), "turn"]
     assert backend["stream_stderr"] is True and backend["env"]["PI_BIN"] == str(host["pi"])
-    assert path.with_name("gateway.yaml.before-repair").read_bytes() == original
+    assert path.with_name("gateway-pi.yaml.before-repair").read_bytes() == original
     assert _check(host)[1] == "PASS"
     assert G.repair_and_restart(host["deploy"]) == (True, [])          # idempotent
 

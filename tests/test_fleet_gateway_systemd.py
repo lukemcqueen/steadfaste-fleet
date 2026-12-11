@@ -18,8 +18,8 @@ sys.path.insert(0, str(_REPO / "ops" / "scripts"))
 import fleet_gateway.daemon  # noqa: E402,F401
 import fleet_gateway.hermes_backend  # noqa: E402,F401
 
-UNIT = _REPO / "docs" / "templates" / "fleet-gateway.service"
-EXAMPLE = _REPO / "ops" / "scripts" / "gateway.yaml.example"
+UNIT = _REPO / "docs" / "templates" / "fleet-gateway-agent.service"
+EXAMPLE = _REPO / "ops" / "scripts" / "gateway-hermes-bus.example.yaml"
 
 
 def _directives(text: str) -> list[str]:
@@ -44,7 +44,7 @@ def test_unit_execstart_targets_deployed_daemon_with_config():
     body = UNIT.read_text()
     assert "fleet_gateway/daemon.py" in body
     assert "--config" in body
-    assert "gateway.yaml" in body
+    assert "gateway-@AGENT@.yaml" in body
 
 
 def test_unit_sources_env_from_cortex_env_file():

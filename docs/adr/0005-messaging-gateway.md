@@ -51,7 +51,7 @@ Key commitments (party-converged):
 7. **Coding-agent shim**: one generated ~100-line shim (poll out_<AGENT>,
    POST inbox_<AGENT>) + scoped token + routing row — new coding agent in
    <30 min.
-8. **Config-as-code**: gateway.yaml (bots, adapters, routing, tokens);
+8. **Config-as-code**: gateway-<agent>.yaml (bots, adapters, routing, tokens);
    `gateway reload` without dropping polls.
 
 ## Consequences

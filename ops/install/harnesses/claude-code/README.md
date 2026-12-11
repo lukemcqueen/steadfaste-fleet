@@ -15,7 +15,7 @@ installer. Per `cross-agent-design > references/harness-session-identity.md`
 (verified 2026-11-11): Claude Code injects `CLAUDE_CODE_SESSION_ID` into
 stdio MCP children since v2.1.154, so the resolver answers "env, unique"
 once the harness lifecycle hook sets `FLEET_SESSION_KEY`. The `command`
-backend in gateway.yaml (`command: ["claude"]`) is the SAME door as pi —
+backend in gateway-<agent>.yaml (`command: ["claude"]`) is the SAME door as pi —
 no daemon, transport, or backend code change.
 The repo's tracked .mcp.json is host-agnostic: every server command is
 `/bin/bash -c` with `$HOME` and `${AGENT_NAME:-...}` expanded by bash at

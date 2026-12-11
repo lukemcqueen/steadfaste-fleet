@@ -92,7 +92,7 @@ is not loaded until the gateway restarts. Two independent failure modes:
 > restart for a code change is the in-process ENFORCEMENT/PLUGIN layer
 > (governance-enforcer plugin, the loop-gov/`review` MCP, mycortex-*). It is NOT the
 > messaging transport: the poll→dispatch→reply loop is already decoupled to the
-> standalone `fleet-gateway.service`, so a `hermes gateway restart` is never about
+> standalone `fleet-gateway-<agent>.service`, so a `hermes gateway restart` is never about
 > messaging. When asked "why must we still restart the hermes gateway?", point at the
 > plugin/MCP layer and the deploy≠load mechanism, never at the already-standalone
 > messaging.
@@ -333,14 +333,14 @@ Concrete shapes — paths, the callback envelope, callback-data encoding, and th
 
 ## Enabling the decoupled fleet-gateway (a CLI-agent backend)
 
-The repo ships a standalone `fleet-gateway` unit (`docs/templates/fleet-gateway.service`)
+The repo ships a standalone `fleet-gateway` unit (`docs/templates/fleet-gateway-agent.service`)
 that answers a messaging bot with a pluggable backend, including a `kind: command` CLI
 coding agent (pi, Codex, Claude Code). It is deliberately INDEPENDENT of
 `hermes-gateway.service` — own unit, own config, no `After=`/`Wants=` on the incumbent.
 Enablement is a concrete sequence; books/detail: `pi-coding-agent`, `steadfaste-fleet`.
 
-1. **Config**: copy `ops/scripts/gateway.yaml.example` (or `gateway-pi.example.yaml` for a
-   CLI backend) to `~/.steadfaste-fleet/gateway.yaml` — OUTSIDE the repo. A CLI backend entry
+1. **Config**: copy `ops/scripts/gateway-hermes-bus.example.yaml` (or `gateway-pi.example.yaml` for a
+   CLI backend) to `~/.steadfaste-fleet/gateway-<agent>.yaml` — OUTSIDE the repo. A CLI backend entry
    is `kind: command` with an ABSOLUTE launcher path: `command` is an argv list, so `~`/`$HOME`
    are NOT expanded and the launcher is often a symlink into a dir not on a service PATH — a
    relative or guessed path is a silent per-message no-op.
@@ -360,10 +360,9 @@ Enablement is a concrete sequence; books/detail: `pi-coding-agent`, `steadfaste-
    `/etc`/root operation. Run the installer only inside a governed cycle (see `loop-governance`):
    `begin_change` → install → `end_change`. Verify the actual result with
    `systemctl --user is-active fleet-gateway-claude.service` and inspect its journal if inactive.
-   The primary generic `fleet-gateway.service` has no installer script — it is still rendered by
-   hand from `docs/templates/fleet-gateway.service` into `~/.config/systemd/user/`, then
-   `daemon-reload` + `enable --now`, as steps 1-2 and 4 describe; do not copy a per-agent unit
-   template by hand.
+   Every gateway, a Hermes-backed one included, is `gateway-<agent>.yaml` +
+   `fleet-gateway-<agent>.service` and goes through this installer. A host that still has the
+   old generic names is renamed by `fleet-update.sh`.
 4. **Provider key** for the CLI backend via the `!command` pattern pointing at
    `env-value.sh <VAR>` — it supplies exactly the one var, so the agent never inherits the whole
    env file.
@@ -379,12 +378,12 @@ Pitfalls that cost a cycle here:
   coexists with `hermes-gateway.service` and needs no incumbent stopped. This is the guard
   working, not a bug to bypass.
 - **`install-gateway-agent.sh` install mode ENABLES and STARTS the unit — to re-point or rename a
-  deliberately-parked bot, render the unit yourself with the installer's seds and leave it disabled.**
+  deliberately-parked bot, render the unit yourself from the template and leave it disabled.**
   `--check` validates without loading, but install mode ends in the load-verified step (`enable --now`):
-  running it on an operator-paused bot resurrects it.  The render is the installer's OWN substitution pass from
-  `docs/templates/fleet-gateway.service` (`fleet-gateway.service` → `fleet-gateway-<agent>.service`,
-  `gateway.yaml` → `gateway-<agent>.yaml`, plus the Description label) written to
-  `~/.config/systemd/user/`; `systemd-analyze verify` it, `daemon-reload`, and keep `disabled`.
+  running it on an operator-paused bot resurrects it.  Replace `@AGENT@` in
+  `docs/templates/fleet-gateway-agent.service` with the agent name, write it to
+  `~/.config/systemd/user/fleet-gateway-<agent>.service`; `systemd-analyze verify` it,
+  `daemon-reload`, and keep `disabled`.
   Prove the pause survived: `is-enabled` still reads `disabled` after the swap.
 - **The unit's `ExecStart` interpreter must actually have the deps.** The template defaults to
   `/usr/bin/python3`; the fleet deps live in the fleet venv `~/.steadfaste-fleet/venv/bin/python3`.
@@ -409,8 +408,7 @@ step either finds the break or rules it out; stop at the first red.
 
 1. **Config** — the live `~/.steadfaste-fleet/gateway*.yaml` (OUTSIDE the repo;
    per-agent naming since 2026-12-07: pi = `gateway-pi.yaml`, claude =
-   `gateway-claude.yaml`; `gateway.yaml` is only the legacy primary / installer
-   template): backend
+   `gateway-claude.yaml`): backend
    argv (ABSOLUTE paths), `stream`, `model`, `reply_mode`. Compare against the repo
    examples; verify the model pi can resolve.
 2. **Daemon env** — the unit's `EnvironmentFile` is `~/steadfaste-fleet/.env`; confirm the
@@ -425,7 +423,7 @@ step either finds the break or rules it out; stop at the first red.
 5. **Inbound peek** — raw `getUpdates?offset=<persisted>` returns only NEWER updates
    WITHOUT consuming them (the offset advances only when you pass a higher one):
    0 pending = nothing stuck in Telegram's queue for the bot.
-6. **Journal + unit** — `journalctl --user -u fleet-gateway.service`, `systemctl
+6. **Journal + unit** — `journalctl --user -u fleet-gateway-<agent>.service`, `systemctl
    --user show <unit> -p Restart -p NRestarts`, and kernel/dmesg OOM for the death cause.
 7. **Backend session transcripts — the record of whether a turn RAN.** The CLI
    agent's own session files (pi: `~/.pi/agent/sessions/--home-moses--/*hc-pi-<chat>.jsonl` —

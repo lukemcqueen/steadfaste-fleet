@@ -16,9 +16,9 @@ docs audit, which both pointed at this file before it existed.
 
 | Template | Label | What it runs | Notes |
 |---|---|---|---|
-| `com.fleet.fleet-gateway.plist` | `com.fleet.fleet-gateway` | the decoupled messaging gateway daemon (`fleet_gateway/daemon.py`) | No Hermes dependency. Sources `~/steadfaste-fleet/.env`, runs the launcher guard, execs the **fleet venv**. Exits **75** for `/restart` on macOS. |
+| `com.fleet.gateway-agent.plist` | `com.fleet.gateway-<agent>` | the decoupled messaging gateway daemon (`fleet_gateway/daemon.py`) | No Hermes dependency. Sources `~/steadfaste-fleet/.env`, runs the launcher guard, execs the **fleet venv**. Exits **75** for `/restart` on macOS. |
 | `com.hermes.gateway.plist` | `com.hermes.gateway` | the **Hermes** runtime gateway (`hermes_agent.gateway.run`) | The one service that legitimately uses the Hermes venv (the module lives there). Candidates for decommission as hosts migrate. |
-| `com.fleet.fleet-dashboard.plist` | `com.fleet.fleet-dashboard` | the fleet dashboard (`dashboard/server.py`) | Dedicated dashboard venv, or the fleet venv as Option B. |
+| `com.fleet.dashboard.plist` | `com.fleet.dashboard` | the fleet dashboard (`dashboard/server.py`) | Dedicated dashboard venv, or the fleet venv as Option B. |
 | `com.fleet.health-push.plist` | `com.fleet.health-push` | `ops/scripts/health/health-vector-push.sh` every 10 min | **Client-only agents (Titus, Gisu, Joseph) install this.** Set `AGENT_NAME` per host. |
 | `com.docker.docker.plist` | `com.docker.docker` | Docker Desktop, unattended | So containers with `restart:` policy come back after login. |
 
@@ -59,17 +59,20 @@ Services the fleet creates are named `com.fleet.<name>` (systemd: `fleet-<name>`
 
 ## Install / check / remove
 
+Every gateway is named for its agent. Create `~/.steadfaste-fleet/gateway-<agent>.yaml`,
+then let the installer render the job (the template holds `@AGENT@`, so do not copy it by hand):
+
 ```bash
-cp docs/templates/com.fleet.fleet-gateway.plist ~/Library/LaunchAgents/
-launchctl load  ~/Library/LaunchAgents/com.fleet.fleet-gateway.plist
-launchctl list com.fleet.fleet-gateway            # check
-tail -f ~/Library/Logs/com.fleet.fleet-gateway.log
-launchctl unload ~/Library/LaunchAgents/com.fleet.fleet-gateway.plist   # remove
-rm ~/Library/LaunchAgents/com.fleet.fleet-gateway.plist
+bash ~/.steadfaste-fleet/scripts/install-gateway-agent.sh <agent> --check   # validate only
+bash ~/.steadfaste-fleet/scripts/install-gateway-agent.sh <agent>           # install + load
+launchctl list com.fleet.gateway-<agent>            # check
+tail -f ~/Library/Logs/com.fleet.gateway-<agent>.log
+launchctl unload ~/Library/LaunchAgents/com.fleet.gateway-<agent>.plist   # remove
+rm ~/Library/LaunchAgents/com.fleet.gateway-<agent>.plist
 ```
 
 ⚠️ **Only one poller per bot token.** Stop the incumbent (`com.hermes.gateway`) before loading
-`com.fleet.fleet-gateway`, or the two 409 against each other.
+`com.fleet.gateway-<agent>`, or the two 409 against each other.
 
 ## Enforced, not documented-only
 

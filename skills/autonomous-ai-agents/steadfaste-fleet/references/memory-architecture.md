@@ -86,7 +86,7 @@ This prevents memory bloat — only durable, reusable, non-obvious, high-impact 
 | Docker Desktop | `com.docker.docker` | `docs/templates/com.docker.docker.plist` |
 | Legacy Sync | `com.legacy-brain.sync-watch` | Created by `scripts/install-legacy-sync.sh` |
 | Hermes Gateway | `ai.hermes.gateway` | Created by Hermes Agent install |
-| Fleet Dashboard | `com.fleet.fleet-dashboard` | `docs/templates/com.fleet.fleet-dashboard.plist` |
+| Fleet Dashboard | `com.fleet.dashboard` | `docs/templates/com.fleet.dashboard.plist` |
 
 **Plist template convention:** Templates in `docs/templates/` use `FLEET_HOME` as a placeholder. Replace before installing:
 ```bash

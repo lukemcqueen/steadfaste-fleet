@@ -39,7 +39,7 @@ characters of conversation and nothing more. They are therefore gateway-level:
   - `/model`    per-chat model override, published on the envelope the backend
                 builds its argv from — models.py
   - `/compact`  a session operation, run through the backend's declared control
-                command (`commands.compact` in gateway.yaml) — pi speaks RPC
+                command (`commands.compact` in gateway-<agent>.yaml) — pi speaks RPC
   - `/restart`  exit + the SUPERVISOR's own restart policy: `Restart=always` under
                 systemd (exit 0), and a non-zero exit under a launchd job whose plist
                 says `SuccessfulExit=false` — read from the job's own plist, never
@@ -401,13 +401,13 @@ class Gateway:
         # The `/model` PICKER's list (2026-10-12). Gateway-owned, not backend-owned: a
         # menu is a UI decision, and a backend's raw model list can run to hundreds of
         # entries (pi lists every OpenRouter model) — an operator curates the handful
-        # worth switching between, in gateway.yaml. Empty = the text-only `/model`.
+        # worth switching between, in gateway-<agent>.yaml. Empty = the text-only `/model`.
         raw_menu = list(model_menu or [])
         self.model_menu = [str(m).strip() for m in raw_menu if str(m).strip()]
         # Say so when an entry vanishes: a blank line in the YAML config silently
         # shortening the picker is a config error the operator cannot see otherwise.
         if len(self.model_menu) != len(raw_menu):
-            print(f"⚠️  gateway.yaml models: {len(raw_menu) - len(self.model_menu)} "
+            print(f"⚠️  gateway-<agent>.yaml models: {len(raw_menu) - len(self.model_menu)} "
                   f"blank entr{'y' if len(raw_menu) - len(self.model_menu) == 1 else 'ies'} "
                   f"ignored ({len(self.model_menu)} usable)", file=sys.stderr)
         self.model_page_size = max(1, int(model_page_size or 6))
@@ -417,7 +417,7 @@ class Gateway:
         if self.model_menu and not any(
             getattr(getattr(b, "spec", None), "model_args", None) for b in self.backends.values()
         ):
-            print("⚠️  gateway.yaml configures models: for the /model picker, but no backend "
+            print("⚠️  gateway-<agent>.yaml configures models: for the /model picker, but no backend "
                   "declares model_args — a selection would be stored and never applied: the "
                   "menu is a no-op on this host until a backend takes {model}.", file=sys.stderr)
         # offset tracks the transport's own offset (transport owns the truth).
@@ -1441,7 +1441,7 @@ class Gateway:
         return max(DEFAULT_POLL_SECONDS, lock.retry_in())
 
 
-# ── config → wiring (env + gateway.yaml) ───────────────────────────────────
+# ── config → wiring (env + gateway-<agent>.yaml) ───────────────────────────────────
 
 def _build_backends(cfg: dict) -> dict:
     """Build BackendAdapters from config through the agent registry (agents.py)."""
@@ -1457,10 +1457,10 @@ def _build_backends(cfg: dict) -> dict:
             "envelope is HMAC-signed so agents can verify it came from the "
             "gateway; an empty key makes those signatures forgeable by "
             "anyone. Set GATEWAY_SECRET (e.g. `openssl rand -hex 32`) in the "
-            "env, or 'secret' in gateway.yaml.")
+            "env, or 'secret' in gateway-<agent>.yaml.")
     headers = _bus_headers(bus_token, bus_auth, bus_url)
     # The registry validates every entry and fails closed on an unknown kind, so a typo in
-    # gateway.yaml is a startup error naming the entry instead of a silent no-backend drop.
+    # gateway-<agent>.yaml is a startup error naming the entry instead of a silent no-backend drop.
     from .agents import build_backends
     return build_backends(cfg.get("backends", [DEFAULT_BACKEND_AGENT]),
                           {"bus_url": bus_url, "bus_headers": headers, "secret": secret})
@@ -1496,7 +1496,7 @@ def _parse_allowed_users(raw: str) -> set:
 
 
 def build_gateway(config_path: Path) -> Gateway:
-    """gateway.yaml + env → a wired Gateway (transport + backends + routing).
+    """gateway-<agent>.yaml + env → a wired Gateway (transport + backends + routing).
 
     Uses the SAME Telegram env vars Hermes uses — no invented names:
       TELEGRAM_BOT_TOKEN      the bot (via bots[].token_ref)
@@ -1506,11 +1506,11 @@ def build_gateway(config_path: Path) -> Gateway:
     data = json.loads(config_path.read_text())
     bots = [BotConfig.from_dict(b) for b in data.get("bots", [])]
     if not bots:
-        raise SystemExit("gateway.yaml: no bots configured")
+        raise SystemExit("gateway-<agent>.yaml: no bots configured")
     bot = bots[0]
     token = os.environ.get(bot.token_ref, "")
     if not token:
-        raise SystemExit(f"gateway.yaml: {bot.token_ref} not set in env")
+        raise SystemExit(f"gateway-<agent>.yaml: {bot.token_ref} not set in env")
 
     allowed = _parse_allowed_users(os.environ.get("TELEGRAM_ALLOWED_USERS", ""))
     if not allowed:
@@ -1629,7 +1629,7 @@ def publish_menu(gw, now: Optional[float] = None) -> bool:
 def main() -> int:
     import argparse
     ap = argparse.ArgumentParser(description="fleet-gateway daemon")
-    ap.add_argument("--config", default="gateway.yaml")
+    ap.add_argument("--config", required=True, help="gateway-<agent>.yaml")
     ap.add_argument("--once", action="store_true")
     ap.add_argument("--outbound-only", action="store_true")
     args = ap.parse_args()

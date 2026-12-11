@@ -50,7 +50,7 @@ SRE 4, Security 5, Product 8) converged on this design. Full detail:
 7. **Expansion**: new coding agent = generated ~100-line shim (poll
    out_<AGENT>, POST inbox_<AGENT>) + scoped token + routing row (< 30
    min). New app = ~200-line adapter (start/stop/parse/send).
-   Config-as-code: gateway.yaml + reload without dropping polls.
+   Config-as-code: gateway-<agent>.yaml + reload without dropping polls.
 
 ## Envelope v1 (frozen before 2nd adapter)
 

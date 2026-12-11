@@ -29,7 +29,7 @@ per-harness work is wiring the agent in as a backend and reporting it.
    installer, `from: ops/scripts/fleet_gateway/agents.py` (the file that owns
    the kind registration), a `requires:` (the CLI + the bus reply path), a
    `why:` citing the parity doc, and `verify:` items that EXERCISE the seam
-   (the gateway.yaml agents entry, the doctor row, the installer running).
+   (the gateway-<agent>.yaml agents entry, the doctor row, the installer running).
    - Indent: `capabilities:` at 6 spaces, capability key at 6, its children at
      8, `verify:` list items at 10. The registry is YAML-validated on every
      write; a bad indent refuses the whole patch.
@@ -52,7 +52,7 @@ per-harness work is wiring the agent in as a backend and reporting it.
    a forwarded prompt). Bot routing `default: <agent>`.
 4. **Doctor row.** A harness that is present but unwired must be REPORTED, never
    silent (rule 9). The check reads: presence → bus reply MCP registered →
-   gateway.yaml carries the agent spec. Emit PASS / WARN (naming the missing
+   gateway-<agent>.yaml carries the agent spec. Emit PASS / WARN (naming the missing
    half) / DEFERRED (harness absent — not a fault).
 5. **Parity tests — SPLIT, never conflate.** An echo-backed test through the
    daemon proves the DAEMON/SERIALIZER surface, never the HARNESS. Write two
@@ -61,7 +61,7 @@ per-harness work is wiring the agent in as a backend and reporting it.
      `/bin/echo` so the reply body IS the argv; assert the closed features.
      Host-neutral, no harness involved.
    - harness parity: drive the REAL binary (`pi --version` / `claude --version`
-     exit 0 and print sane output), that gateway.yaml loads the harness's
+     exit 0 and print sane output), that gateway-<agent>.yaml loads the harness's
      `command:` spec without raising (AgentSpec.from_dict + validate), and that
      the harness's MCP servers (per the registry verify list) are registered
      (`pi/claude mcp list`). One e2e bus round-trip for the host that has a live

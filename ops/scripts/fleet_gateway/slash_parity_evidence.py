@@ -4,7 +4,7 @@ slash commands against a LIVE agent, on the DEPLOYED tree.
 
 WHAT IT PROVES, and what it deliberately does not. Every command here is driven
 through the real `Gateway` (the deployed package) with the real `CommandBackend`
-spawned from the live `gateway.yaml` spec — so a pi turn is a real pi process and
+spawned from the live `gateway-<agent>.yaml` spec — so a pi turn is a real pi process and
 a real model call. Only the TRANSPORT is stubbed: a script cannot be the systemd
 unit's main process, so it must not poll the bot token (a second poller 409s the
 live channel). The Telegram leg is proven separately by the reply-path evidence.
@@ -190,7 +190,7 @@ def main() -> int:
                       " | ".join(b[:120] for b in bodies))
             else:
                 check("no compact command declared — the gateway says so", False,
-                      "declare commands.compact in gateway.yaml")
+                      "declare commands.compact in gateway-<agent>.yaml")
         else:
             print("\n[4]/[5] skipped (--no-llm)")
 
