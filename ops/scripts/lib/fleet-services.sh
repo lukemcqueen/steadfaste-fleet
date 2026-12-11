@@ -29,11 +29,23 @@ fleet_service_runner() {
   fi
 }
 
-# Run "$@" in its own session once this process has exited. Used when the job
-# being moved is the one running us: stopping it here would kill the move.
+# Run "$@" once this process has exited. Used when the job being moved is the one
+# running us: stopping it here would kill the move.
 _fs_later() {
-  local log="${FLEET_DEPLOY_HOME:-$HOME/.steadfaste-fleet}/logs"
+  local log="${FLEET_DEPLOY_HOME:-$HOME/.steadfaste-fleet}/logs" var
   mkdir -p "$log"
+  if [[ "$(fleet_service_runner)" == systemd ]]; then
+    # A new session stays in the unit's cgroup and dies with it, so the waiter
+    # needs a transient unit of its own. It inherits only what we pass.
+    local -a pass=("--setenv=FLEET_SERVICE_DEFERRED=1")
+    for var in HOME PATH FLEET_DEPLOY_HOME FLEET_SERVICE_RUNNER FLEET_SERVICE_RETRY_S; do
+      [[ -n "${!var:-}" ]] && pass+=("--setenv=$var=${!var}")
+    done
+    systemd-run --user --collect --quiet --unit="fleet-service-rename-$$" "${pass[@]}" -- \
+      bash -c 'exec >>"$3" 2>&1; while kill -0 "$1" 2>/dev/null; do sleep 1; done; source "$2"; shift 3; "$@"' \
+      bash "$$" "$_FLEET_SERVICES_LIB" "$log/service-rename.log" "$@"
+    return
+  fi
   python3 - "$$" "$_FLEET_SERVICES_LIB" "$log/service-rename.log" "$@" <<'PY'
 import os, subprocess, sys
 pid, lib, log, *call = sys.argv[1:]
@@ -141,9 +153,12 @@ fleet_move_unit() {  # <old> <new> — systemd user units, without the suffix
   [[ -f "$dir/$old.service" || -f "$dir/$old.timer" ]] || return 0
   [[ -f "$dir/$old.timer" ]] && primary=timer
   if [[ "$primary" == service && -z "${FLEET_SERVICE_DEFERRED:-}" ]] &&
-     grep -qs "/$old\.service" /proc/self/cgroup; then
+     grep -qs "/$old\.service" "${FLEET_SERVICE_CGROUP:-/proc/self/cgroup}"; then
+    if ! _fs_later fleet_move_unit "$old" "$new"; then
+      _fs_say "✗ $old is running this update and the move could not be scheduled — run fleet-update.sh from a shell"
+      return 1
+    fi
     _fs_say "… $old is running this update; it moves to $new when we exit"
-    _fs_later fleet_move_unit "$old" "$new"
     return 0
   fi
   mkdir -p "$state"
