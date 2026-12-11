@@ -709,7 +709,7 @@ _PUBLIC_HOST_RE = re.compile(
 )
 
 # ── Path helpers ──────────────────────────────────────────────────────────────
-_HERMES_FLEET_REPO = Path.home() / "steadfaste-fleet"
+_FLEET_REPO_ROOT = Path.home() / "steadfaste-fleet"
 _HERMES_SKILLS_DIR = Path.home() / ".hermes" / "skills"
 
 
@@ -718,7 +718,7 @@ def _is_shared_surface_path(path: str) -> bool:
     if not path:
         return False
     p = str(Path(path).expanduser().resolve())
-    repo = str(_HERMES_FLEET_REPO.resolve())
+    repo = str(_FLEET_REPO_ROOT.resolve())
     skills = str(_HERMES_SKILLS_DIR.resolve())
     return (
         p == repo
@@ -731,7 +731,7 @@ def _is_shared_surface_path(path: str) -> bool:
 def _is_fleet_worktree_path(p: Path) -> bool:
     """True when `p` sits in a linked WORKTREE of the fleet repo."""
     try:
-        fleet_git = (_HERMES_FLEET_REPO / ".git").resolve()
+        fleet_git = (_FLEET_REPO_ROOT / ".git").resolve()
     except OSError:
         return False
     for d in (p, *p.parents):

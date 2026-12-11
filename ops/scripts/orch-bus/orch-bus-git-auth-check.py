@@ -29,8 +29,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # repo: lib/ in
 from lib.fleet_bus import bus_send, bus_read
 
 HOME = Path.home()
-HERMES_STATE = HOME / ".steadfaste-fleet" / "state"
-REGISTRY_PATH = HERMES_STATE / "agent-registry.json"
+FLEET_STATE = HOME / ".steadfaste-fleet" / "state"
+REGISTRY_PATH = FLEET_STATE / "agent-registry.json"
 FLEET_REPO = HOME / "steadfaste-fleet"
 
 

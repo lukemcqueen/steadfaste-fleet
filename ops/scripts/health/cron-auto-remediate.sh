@@ -20,7 +20,7 @@
 # ─────────────────────────────────────────────────────────────
 set -euo pipefail
 
-HERMES_SCRIPTS="${HOME}/.steadfaste-fleet/scripts"
+DEPLOY_SCRIPTS="${HOME}/.steadfaste-fleet/scripts"
 FLEET_REPO="${HOME}/steadfaste-fleet"
 FLEET_SCRIPTS="${FLEET_REPO}/ops/scripts"
 ACTION="${1:-diagnose}"
@@ -34,8 +34,8 @@ case "${ACTION}" in
     for script in agent-service-recovery.py agent-system-alert-watchdog.py \
                   cron-auto-remediate.sh \
                   daily-lesson-mine.sh update-session-state.sh; do
-      if [ ! -f "${HERMES_SCRIPTS}/${script}" ]; then
-        issues+=("MISSING:${HERMES_SCRIPTS}/${script}")
+      if [ ! -f "${DEPLOY_SCRIPTS}/${script}" ]; then
+        issues+=("MISSING:${DEPLOY_SCRIPTS}/${script}")
       fi
     done
 
@@ -63,12 +63,12 @@ case "${ACTION}" in
     fi
 
     # Check permissions
-    for script in "${HERMES_SCRIPTS}"/*.sh; do
+    for script in "${DEPLOY_SCRIPTS}"/*.sh; do
       if [ -f "${script}" ] && [ ! -x "${script}" ]; then
         issues+=("PERMS:${script}")
       fi
     done
-    for script in "${HERMES_SCRIPTS}"/*.py; do
+    for script in "${DEPLOY_SCRIPTS}"/*.py; do
       if [ -f "${script}" ] && [ ! -x "${script}" ]; then
         issues+=("PERMS:${script}")
       fi
@@ -164,9 +164,9 @@ case "${ACTION}" in
                   langfuse-retention-prune.py lesson-compound-stats-brief.sh \
                   llm-judge-scorer.py agent-memory-to-brain-sync.py memory-compress.py \
                   web-cache-backup.sh web-cache-prune.sh; do
-      if [ ! -f "${HERMES_SCRIPTS}/${script}" ] && [ -f "${FLEET_SCRIPTS}/${script}" ]; then
-        cp "${FLEET_SCRIPTS}/${script}" "${HERMES_SCRIPTS}/${script}"
-        chmod +x "${HERMES_SCRIPTS}/${script}"
+      if [ ! -f "${DEPLOY_SCRIPTS}/${script}" ] && [ -f "${FLEET_SCRIPTS}/${script}" ]; then
+        cp "${FLEET_SCRIPTS}/${script}" "${DEPLOY_SCRIPTS}/${script}"
+        chmod +x "${DEPLOY_SCRIPTS}/${script}"
         echo "RESTORED:${script}"
         fixed=$((fixed + 1))
       fi
@@ -176,8 +176,8 @@ case "${ACTION}" in
 
   # ── Fix permissions ───────────────────────────────────────
   fix-perms)
-    chmod +x "${HERMES_SCRIPTS}"/*.sh 2>/dev/null || true
-    chmod +x "${HERMES_SCRIPTS}"/*.py 2>/dev/null || true
+    chmod +x "${DEPLOY_SCRIPTS}"/*.sh 2>/dev/null || true
+    chmod +x "${DEPLOY_SCRIPTS}"/*.py 2>/dev/null || true
     echo "OK"
     ;;
 

@@ -30,8 +30,8 @@ import uuid
 from datetime import datetime, timezone
 
 HOME = Path.home()
-HERMES_STATE = HOME / ".steadfaste-fleet" / "state"
-DISPATCH_LOG = HERMES_STATE / "fleet-update-state.json"
+FLEET_STATE = HOME / ".steadfaste-fleet" / "state"
+DISPATCH_LOG = FLEET_STATE / "fleet-update-state.json"
 FLEET_REPO = HOME / "steadfaste-fleet"
 
 

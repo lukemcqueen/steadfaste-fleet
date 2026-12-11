@@ -1,7 +1,10 @@
 """Fleet-wide things do not carry the Hermes name (docs/plans/fleet-naming.md)."""
+import importlib.util
 import re
 import subprocess
 from pathlib import Path
+
+import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -36,3 +39,56 @@ def test_shims_still_work_for_one_release():
             "from hermes_paths import ensure_scripts_path\n"
             "from hermes_models import get_model, load_models_env\n")
     subprocess.run(["python3", "-c", code], cwd=REPO / "ops" / "scripts", check=True)
+
+
+# ── Stage 2: variables ───────────────────────────────────────────
+NGINX = REPO / "ops" / "install" / "deploy" / "nginx"
+
+
+def _load(path, name):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.mark.parametrize("env,expected", [
+    ({"FLEET_SERVICES": "bus"}, "bus"),
+    ({"HERMES_SERVICES": "grafana"}, "grafana"),
+    ({"FLEET_SERVICES": "bus", "HERMES_SERVICES": "grafana"}, "bus"),
+    ({}, None),
+])
+def test_services_setting_prefers_the_fleet_name(monkeypatch, env, expected):
+    mod = _load(NGINX / "hermes-services-apply.py", "services_apply_naming")
+    monkeypatch.delenv("FLEET_SERVICES", raising=False)
+    monkeypatch.delenv("HERMES_SERVICES", raising=False)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    assert mod.services_setting() == expected
+
+    line = next(l for l in (NGINX / "install-nginx-full.sh").read_text().splitlines()
+                if l.startswith("SERVICES_SETTING="))
+    out = subprocess.run(["bash", "-c", f'set -u\n{line}\nprintf %s "$SERVICES_SETTING"'],
+                         env={"PATH": "/usr/bin:/bin", **env},
+                         capture_output=True, text=True, check=True).stdout
+    assert out == (expected or "")
+
+
+def test_agent_name_wins_over_the_old_alias(monkeypatch):
+    mod = _load(REPO / "ops" / "scripts" / "agent-daily-bible-reading.py", "bible_naming")
+    monkeypatch.setenv("AGENT_NAME", "new")
+    monkeypatch.setenv("HERMES_AGENT_NAME", "old")
+    assert mod.detect_agent_name() == "new"
+    monkeypatch.delenv("AGENT_NAME")
+    assert mod.detect_agent_name() == "old"
+
+
+def test_retired_internal_names_are_gone():
+    retired = re.compile(
+        r"\b_?HERMES_(STATE|TZ_PATH|CRONS_SCRIPT|FLEET_ENV)\b|\b_HERMES_FLEET_REPO\b")
+    offenders = sorted(
+        str(p.relative_to(REPO))
+        for p in _tracked("*.py", "*.sh")
+        if p.relative_to(REPO).parts[0] != "tests" and p.is_file()
+        and retired.search(p.read_text(errors="replace")))
+    assert offenders == []

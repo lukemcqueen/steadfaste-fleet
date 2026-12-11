@@ -40,11 +40,11 @@ hosts that had no fallback configured.
   `listen` when extras are toggled.
 * Deploy gate (`metrics_sink_decision()` in `hermes-services-apply.py`, mirrored in
   `install-nginx-full.sh`):
-  * `HERMES_SERVICES` unset → deploy **iff** a local VictoriaMetrics answers
+  * `FLEET_SERVICES` unset → deploy **iff** a local VictoriaMetrics answers
     (`FLEET_VM_HEALTH_URL`, default `http://127.0.0.1:8428/-/healthy`). The default now
     works on hosts that have a sink and never creates a dead listener on hosts that don't.
-  * `HERMES_SERVICES` set with `metrics`/`extra`/`all` → deploy (explicit).
-  * `HERMES_SERVICES` set without them → do not deploy (explicit wins; if a live xx005
+  * `FLEET_SERVICES` set with `metrics`/`extra`/`all` → deploy (explicit).
+  * `FLEET_SERVICES` set without them → do not deploy (explicit wins; if a live xx005
     block is being removed, the operator gets the drift warning).
 * The client's failure accounting is bounded: first failure of an outage alerts (exit 1,
   self-diagnosing, names this runbook); later ticks inside the cooldown exit 0 with a
@@ -93,10 +93,10 @@ grep -rE "listen 1[34]00[0-9]" /etc/nginx/sites-available/ /etc/nginx/conf.d/ 2>
 # 2. Confirm the backend is alive (the proxy is the only missing piece).
 curl -s http://127.0.0.1:8428/-/healthy        # expect "OK"
 
-# 3. Apply. HERMES_SERVICES is no longer required for metrics — the gate
+# 3. Apply. FLEET_SERVICES is no longer required for metrics — the gate
 #    auto-detects the backend. Set it only to be explicit.
 sudo python3 ~/.steadfaste-fleet/scripts/hermes-services-apply.py
-#    …or explicitly:  sudo env HERMES_SERVICES=all python3 ~/.steadfaste-fleet/scripts/hermes-services-apply.py
+#    …or explicitly:  sudo env FLEET_SERVICES=all python3 ~/.steadfaste-fleet/scripts/hermes-services-apply.py
 
 # 4. Validate BEFORE reloading — never reload a config that fails the check.
 sudo nginx -t && sudo systemctl reload nginx

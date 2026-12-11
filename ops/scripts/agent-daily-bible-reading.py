@@ -159,7 +159,7 @@ DEEPSEEK_REASONING = LLM_REASONING
 def detect_agent_name() -> str:
     """Detect the agent's name from env var, config, .env, or SOUL.md header."""
     # 1. Env var override
-    env_name = os.environ.get("HERMES_AGENT_NAME") or os.environ.get("AGENT_NAME")
+    env_name = os.environ.get("AGENT_NAME") or os.environ.get("HERMES_AGENT_NAME")
     if env_name:
         return env_name
 

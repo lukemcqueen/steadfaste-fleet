@@ -248,7 +248,14 @@ def discover_ssl_certs(domain="", explicit_cert=None, explicit_key=None, user_ho
 
 # ── File deployment helper ───────────────────────────────────────────
 
-def metrics_sink_decision(hermes_services_env, vm_present):
+def services_setting():
+    """The opt-in service list: FLEET_SERVICES, else the old HERMES_SERVICES
+    (accepted for one release). None when neither is set."""
+    value = os.environ.get("FLEET_SERVICES")
+    return value if value is not None else os.environ.get("HERMES_SERVICES")
+
+
+def metrics_sink_decision(services_env, vm_present):
     """Decide whether to deploy the push-metrics sink (metrics-sink.conf).
 
     The push CLIENT is universal (cron `agent-push-metrics`, every 5m on every
@@ -257,21 +264,21 @@ def metrics_sink_decision(hermes_services_env, vm_present):
     consecutive runs and each failure fed the escalation loop (2026-09-23).
 
     Rules:
-      - HERMES_SERVICES set and contains metrics|extra|all -> deploy (explicit)
-      - HERMES_SERVICES set without them                   -> do not deploy
+      - FLEET_SERVICES set and contains metrics|extra|all -> deploy (explicit)
+      - FLEET_SERVICES set without them                   -> do not deploy
         (an explicit config always wins over a default)
-      - HERMES_SERVICES unset (the default)                -> deploy iff a local
+      - FLEET_SERVICES unset (the default)                -> deploy iff a local
         VictoriaMetrics backend answers, so a host never gets a proxy pointing
         at a service it does not run
 
     Returns (deploy: bool, reason: str) — the reason is printed so an operator
     can see WHY a host has or lacks the sink.
     """
-    if hermes_services_env is not None:
-        svc = hermes_services_env.lower()
+    if services_env is not None:
+        svc = services_env.lower()
         if any(name in svc for name in ("metrics", "extra", "all")):
-            return True, f"explicit (HERMES_SERVICES={svc})"
-        return False, f"explicitly excluded (HERMES_SERVICES={svc})"
+            return True, f"explicit (FLEET_SERVICES={svc})"
+        return False, f"explicitly excluded (FLEET_SERVICES={svc})"
     if vm_present:
         return True, "auto-detected local VictoriaMetrics backend"
     return False, "no local VictoriaMetrics backend answered (host without a sink)"
@@ -559,9 +566,10 @@ def main():
     extra_src = services_avail_dir / extras_conf
 
     # Orchestrators (Moses, Esther) get extras; others get core only.
-    # Controlled via HERMES_SERVICES env var (comma-separated).
-    hermes_services = os.environ.get("HERMES_SERVICES", "dashboard,langfuse,health").lower()
-    needs_extra = any(svc in hermes_services for svc in ["grafana", "bus", "metrics", "extra", "all"])
+    # Controlled via FLEET_SERVICES env var (comma-separated).
+    setting = services_setting()
+    fleet_services = (setting if setting is not None else "dashboard,langfuse,health").lower()
+    needs_extra = any(svc in fleet_services for svc in ["grafana", "bus", "metrics", "extra", "all"])
 
     if extra_src.is_file() and needs_extra:
         if args.dry_run:
@@ -590,7 +598,7 @@ def main():
                 os.unlink(tmp3.name)
     else:
         if args.dry_run:
-            print(f"  → Would disable extra services (no match in HERMES_SERVICES={hermes_services})")
+            print(f"  → Would disable extra services (no match in FLEET_SERVICES={fleet_services})")
         else:
             extra_dst = services_enabled_dir / extras_conf
             if extra_dst.exists():
@@ -618,11 +626,11 @@ def main():
                     print(
                         f"  ⚠️  Extra services disabled, but the core conf does NOT define: "
                         f"{', '.join(orphaned)} — those ports will stop being served. "
-                        f"Set HERMES_SERVICES to include bus,grafana (or 'all') "
+                        f"Set FLEET_SERVICES to include bus,grafana (or 'all') "
                         f"on orchestrator hosts before re-applying."
                     )
                 extra_dst.unlink()
-                print(f"  ○ Extra services: disabled (HERMES_SERVICES={hermes_services})")
+                print(f"  ○ Extra services: disabled (FLEET_SERVICES={fleet_services})")
 
     # ── Push-metrics sink (xx005) — deployed by DEFAULT where a sink exists ──
     # Split out of orch-hermes-services.conf (2026-09-23). The push CLIENT is
@@ -631,15 +639,15 @@ def main():
     # pushes were refused 1053 consecutive runs and each failure fed the
     # escalation loop (sensor → P1 issue → task reopen → governance cycle).
     # Rules:
-    #   HERMES_SERVICES set WITH metrics|extra|all → deploy (explicit)
-    #   HERMES_SERVICES set WITHOUT it             → do NOT deploy (explicit wins)
-    #   HERMES_SERVICES unset (the default)        → auto-detect: deploy only if a
+    #   FLEET_SERVICES set WITH metrics|extra|all → deploy (explicit)
+    #   FLEET_SERVICES set WITHOUT it             → do NOT deploy (explicit wins)
+    #   FLEET_SERVICES unset (the default)        → auto-detect: deploy only if a
     #     local VictoriaMetrics backend answers, so no host gets a proxy pointing
     #     at a service it doesn't run (that was the old all-or-nothing bundle).
     metrics_conf = "metrics-sink.conf"
     metrics_src = services_avail_dir / metrics_conf
     metrics_dst = services_enabled_dir / metrics_conf
-    metrics_explicit = metrics_sink_decision(os.environ.get("HERMES_SERVICES"), False)[0]
+    metrics_explicit = metrics_sink_decision(services_setting(), False)[0]
 
     vm_health_url = os.environ.get("FLEET_VM_HEALTH_URL",
                                    "http://127.0.0.1:8428/-/healthy")
@@ -652,7 +660,7 @@ def main():
         vm_present = False
 
     deploy_metrics, metrics_why = metrics_sink_decision(
-        os.environ.get("HERMES_SERVICES"), vm_present
+        services_setting(), vm_present
     )
 
     if metrics_src.is_file() and deploy_metrics:

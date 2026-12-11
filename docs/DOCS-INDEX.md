@@ -89,7 +89,7 @@ A lightweight map of all project documents. Files are grouped by topic.
 | `ops/scripts/lib/fleet_bus.py` | **Shared bus library** — HTTP API wrapper: bus_send, bus_read, bus_archive, bus_list_queues (used by all fleet scripts) |
 | `ops/scripts/agent/agent-message-handler.py` | **Agent message handler** — polls inbox for UPDATE_REQUEST, ROLLBACK_REQUEST, GIT_AUTH_CHECK; runs fleet-update, posts results |
 | `ops/scripts/install-crons.sh` | Cron registration — creates agent-message-handler cron (inbox polling), auto-remediation, health, memory sync, scoring, and audit crons |
-| `docs/env-vars.md` | Environment variable reference — FLEET_* vars, SSL, deploy scripts, HERMES_SERVICES for nginx service split |
+| `docs/env-vars.md` | Environment variable reference — FLEET_* vars, SSL, deploy scripts, FLEET_SERVICES for nginx service split |
 | `ops/install/install.sh` | Main installer script (moved from root in v2.0.0) |
 | `ops/scripts/` | Health checks, watchdogs, governance, installers — scripts across subdirectories |
 | `ops/install/deploy/docker-compose.victoria-metrics.yml` | **VictoriaMetrics + Grafana stack** — Docker compose: metrics storage (3mo retention) + visualization dashboard. Grafana at :3030 |

@@ -707,7 +707,7 @@ def test_a_worktree_of_the_fleet_repo_is_shared_surface(tmp_path, monkeypatch):
     other = tmp_path / "unrelated"
     other.mkdir()
     run("init", "-q", cwd=other)
-    monkeypatch.setattr(wc, "_HERMES_FLEET_REPO", fleet)
+    monkeypatch.setattr(wc, "_FLEET_REPO_ROOT", fleet)
 
     assert wc._is_shared_surface_path(str(fleet / "docs" / "a.md"))
     assert wc._is_shared_surface_path(str(wt / "docs" / "new-file.md")), \
