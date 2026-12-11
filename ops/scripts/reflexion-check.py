@@ -16,7 +16,7 @@ hides a failure of HC's own recording instead of surfacing it.
 
 SESSION IDENTITY
 ----------------
-The session is the repo's ACTIVE GOVERNANCE LOCK (`session_id`), which is exactly
+The session is the committer's ACTIVE GOVERNANCE LOCK (`session_id`), which is exactly
 what the gate always used. The writer records under the same key — the enforcer
 plugin has the Hermes session id, and it is the lock's session_id — so the
 question and the answer cannot disagree about which session they mean.
@@ -39,6 +39,7 @@ import glob
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -98,16 +99,36 @@ def repo_root() -> "Path | None":
     return None
 
 
-def active_session_id(slug: str) -> str:
-    """The session the gate asks about: this repo's active governance lock.
+# Session variables a harness exports, and the label loop-gov-mcp.py puts in the
+# lock's session id (`sess_<label>_<value>`). tests/test_gate_session_lookup.py
+# holds both of these to the server's own table and sanitiser.
+SESSION_ENV = (
+    ("FLEET_SESSION_KEY", "session_key"),
+    ("PI_SESSION_ID", "pi_session_id"),
+    ("CLAUDE_CODE_SESSION_ID", "claude_session"),
+    ("CODEX_SESSION_ID", "codex_session"),
+)
 
-    Precedence is the incumbent's, unchanged: (1) the current session's own lock,
-    (2) the first interactive (non-cron/bg) lock, (3) the first matching lock.
-    Multiple sessions can hold locks on one repo at once, so picking a cron
-    session's lock here would judge an interactive commit by a cron's evidence.
-    """
-    current = os.environ.get("HERMES_SESSION_ID", "")
-    matching: list[dict] = []
+
+def _sanitise(raw: str, limit: int = 80) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", (raw or "").strip())
+    cleaned = re.sub(r"\.{2,}", ".", cleaned)
+    return cleaned.strip("._-")[:limit]
+
+
+def caller_session_ids() -> list[str]:
+    """The ids THIS process's own lock could carry, most specific first."""
+    ids = [os.environ.get("HERMES_SESSION_ID", "").strip()]
+    for var, label in SESSION_ENV:
+        value = _sanitise(os.environ.get(var, ""))
+        ids.append(f"sess_{label}_{value}" if value else "")
+    return [i for i in ids if i]
+
+
+def _locks_for(slug: str, root: "Path | None") -> list[dict]:
+    """This repo's locks: those on this very tree first, then newest heartbeat."""
+    here = os.path.realpath(str(root)) if root else ""
+    found = []
     for path in glob.glob(str(GOV_DIR / ".governance-*.json")):
         try:
             with open(path) as fh:
@@ -115,19 +136,46 @@ def active_session_id(slug: str) -> str:
         except (OSError, json.JSONDecodeError):
             # A lock being written atomically can read partial — skip, never fail.
             continue
-        if d.get("repo_slug") == slug:
-            matching.append(d)
+        if not isinstance(d, dict) or not d.get("session_id"):
+            continue
+        tree = str(d.get("repo_path") or "")
+        d["_here"] = bool(here and tree) and os.path.realpath(tree) == here
+        if d["_here"] or d.get("repo_slug") == slug:
+            found.append(d)
+    found.sort(key=lambda d: str(d.get("heartbeat_at") or ""), reverse=True)
+    found.sort(key=lambda d: (not d["_here"],
+                              str(d["session_id"]).startswith(AUTOMATED_SESSION_PREFIXES)))
+    return found
 
-    for d in matching:
-        if current and d.get("session_id") == current:
-            return d.get("session_id") or ""
-    for d in matching:
-        sid = d.get("session_id") or ""
-        if sid and not sid.startswith(("cron_", "bg_")):
+
+def active_session_id(slug: str, require_own: bool = False) -> str:
+    """The session the gates ask about. Another session's evidence never counts.
+
+    1. The committer's own lock.
+    2. A caller that names its session may otherwise use only a shared (unnamed)
+       lock on this very tree: a harness whose MCP server got no session id.
+    3. Else, if other sessions hold locks here: refused when `require_own`,
+       otherwise judged on the caller's OWN id (never skipped, never borrowed).
+    A caller with no session id at all gets the best lock for this tree.
+    Returns "" when there is no lock to speak of.
+    """
+    root = repo_root()
+    # Asked about a repo other than the one we are in: this tree's path says nothing.
+    locks = _locks_for(slug, root if root and root.name == slug else None)
+    if not locks:
+        return ""
+    mine = caller_session_ids()
+    if not mine:
+        return locks[0]["session_id"]
+    held = {d["session_id"] for d in locks}
+    for sid in mine:
+        if sid in held:
             return sid
-    if matching:
-        return matching[0].get("session_id") or ""
-    return ""
+    named = tuple(f"sess_{label}_" for _, label in SESSION_ENV)
+    for d in locks:
+        if d["_here"] and not str(d["session_id"]).startswith(named):
+            return d["session_id"]
+    return "" if require_own else mine[0]
 
 
 def _import_module(path: Path):
@@ -295,7 +343,7 @@ def main() -> int:
         description="Answer the reflexion gate's question from HC's own store.")
     ap.add_argument("--skill", default=DEFAULT_SKILL, help=f"skill name (default: {DEFAULT_SKILL})")
     ap.add_argument("--session", default="",
-                    help="session id override (default: this repo's active governance lock)")
+                    help="session id override (default: the committer's own governance lock)")
     ap.add_argument("--repo-slug", default="", help="repo slug override (default: git toplevel name)")
     ap.add_argument("--skip-no-session", action="store_true",
                     help="exit 0 (skip) when no active governance session — for non-HC repos "
@@ -307,7 +355,7 @@ def main() -> int:
         return EXIT_USAGE
 
     slug = a.repo_slug or repo_slug()
-    session_id = a.session.strip() or active_session_id(slug)
+    session_id = a.session.strip() or active_session_id(slug, require_own=not a.skip_no_session)
     if not session_id:
         if a.skip_no_session:
             # An ungoverned commit (a human git commit, or a process with no
@@ -316,7 +364,7 @@ def main() -> int:
             print(f"NO-SESSION — reflexion gate skipped for repo '{slug}' "
                   "(no governed session; nothing to judge)")
             return EXIT_LOADED
-        print(f"NO-SESSION — no active governance lock for repo '{slug}'; "
+        print(f"NO-SESSION — this session holds no governance lock for repo '{slug}'; "
               "call begin_change() before committing", file=sys.stderr)
         return EXIT_NOT_LOADED
 
