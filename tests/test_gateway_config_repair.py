@@ -229,7 +229,8 @@ def test_a_leftover_generic_config_on_the_same_bot_is_refused(tmp_path):
 
 def _toolbin(tmp_path, runner):
     """A PATH holding only what the installer needs, plus a stub job runner.
-    The stub records calls and reports every job as loaded/active."""
+    The stub records calls and reports every job as loaded/active, except a
+    launchd job between its bootout and the next bootstrap."""
     bindir = tmp_path / "bin"
     bindir.mkdir()
     for tool in ("bash", "python3", "sed", "grep", "cp", "mv", "rm", "mkdir", "dirname",
@@ -238,7 +239,9 @@ def _toolbin(tmp_path, runner):
         if found:
             (bindir / tool).symlink_to(found)
     log = tmp_path / f"{runner}.log"
-    body = {"launchctl": 'echo "$*" >> {log}\nexit 0\n',
+    body = {"launchctl": 'echo "$*" >> {log}\ncase "$1" in\n'
+                         '  bootout) : > {log}.out ;;\n  bootstrap) rm -f {log}.out ;;\n'
+                         '  list) [[ ! -f {log}.out ]] ;;\nesac\n',
             "systemctl": 'echo "$*" >> {log}\nexit 0\n'}[runner].format(log=log)
     (bindir / runner).write_text("#!/bin/bash\n" + body)
     (bindir / runner).chmod(0o755)
