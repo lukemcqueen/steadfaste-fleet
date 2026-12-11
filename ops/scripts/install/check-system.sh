@@ -335,15 +335,17 @@ check_service_manager() {
     local -a SERVICE_NAMES=()
     
     if [[ "$os" == "Darwin" ]]; then
-        # macOS: launchd labels
+        # macOS: launchd labels (com.hermes.gateway is Hermes's own gateway)
         SERVICES=(
             "com.ollama.serve"
             "com.hermes.gateway"
+            "com.fleet.fleet-gateway"
             "com.fleet.fleet-dashboard"
         )
         SERVICE_NAMES=(
             "Ollama"
             "Hermes Gateway"
+            "Fleet Gateway"
             "Fleet Dashboard"
         )
         local svc_mgr="launchd"
@@ -352,11 +354,13 @@ check_service_manager() {
         SERVICES=(
             "ollama"
             "hermes-gateway"
+            "fleet-gateway"
             "fleet-dashboard"
         )
         SERVICE_NAMES=(
             "Ollama"
             "Hermes Gateway"
+            "Fleet Gateway"
             "Fleet Dashboard"
         )
         local svc_mgr="systemd"
@@ -370,9 +374,9 @@ check_service_manager() {
     
     for i in "${!SERVICES[@]}"; do
         local label="${SERVICES[$i]}"
-        if [[ "$label" == "com.fleet.fleet-dashboard" ]] &&
-           [[ -f "$HOME/Library/LaunchAgents/com.hermes.fleet-dashboard.plist" ]]; then  # old name
-            label="com.hermes.fleet-dashboard"  # old name, not moved yet
+        if [[ "$label" == com.fleet.* ]] &&
+           [[ -f "$HOME/Library/LaunchAgents/com.hermes.${label#com.fleet.}.plist" ]]; then  # old name
+            label="com.hermes.${label#com.fleet.}"  # old name, not moved yet
         fi
         local display="${SERVICE_NAMES[$i]}"
         

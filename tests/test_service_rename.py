@@ -239,3 +239,79 @@ def test_no_installer_creates_a_hermes_named_service():
             if any(c in line for c in created) and "old name" not in line:
                 offenders.append(f"{rel}:{number}")
     assert offenders == []
+
+
+# systemd-run stand-in: like the real one, the command gets only the variables
+# passed with --setenv, and runs outside the caller.
+SYSTEMD_RUN = r'''#!/usr/bin/env bash
+echo "systemd-run $*" >> "$STUB_STATE/calls"
+[[ -n "${STUB_NO_SYSTEMD_RUN:-}" ]] && exit 1
+vars=("STUB_STATE=$STUB_STATE")
+while [[ "$1" != "--" ]]; do
+  [[ "$1" == --setenv=* ]] && vars+=("${1#--setenv=}")
+  shift
+done
+shift
+nohup env -i "${vars[@]}" "$@" >/dev/null 2>&1 &
+'''
+
+
+def _inside_old_worker(host, tmp_path):
+    unit = host.units / "hermes-agent-worker.service"
+    unit.write_text("[Service]\nExecStart=/bin/true\n")
+    host.add("loaded", "hermes-agent-worker.service")
+    host.add("enabled", "hermes-agent-worker.service")
+    stub = tmp_path / "bin" / "systemd-run"
+    stub.write_text(SYSTEMD_RUN)
+    stub.chmod(0o755)
+    cgroup = tmp_path / "cgroup"
+    cgroup.write_text("0::/user.slice/app.slice/hermes-agent-worker.service\n")
+    return {"FLEET_SERVICE_CGROUP": str(cgroup)}
+
+
+def test_linux_unit_running_the_update_moves_from_outside_its_cgroup(tmp_path):
+    host = Host(tmp_path, "systemd")
+    env = _inside_old_worker(host, tmp_path)
+    proc = host.run("fleet_move_services", **env)
+    assert proc.returncode == 0, proc.stderr
+    assert "systemd-run --user" in (host.state / "calls").read_text()
+    new = host.units / "fleet-agent-worker.service"
+    for _ in range(100):
+        if "fleet-agent-worker.service" in (host.state / "loaded").read_text():
+            break
+        time.sleep(0.2)
+    assert new.exists()
+    assert "fleet-agent-worker.service" in (host.state / "loaded").read_text()
+    assert not (host.units / "hermes-agent-worker.service").exists()
+
+
+def test_linux_unit_stays_put_when_the_move_cannot_be_scheduled(tmp_path):
+    host = Host(tmp_path, "systemd")
+    env = _inside_old_worker(host, tmp_path)
+    proc = host.run("fleet_move_services", STUB_NO_SYSTEMD_RUN="1", **env)
+    assert proc.returncode != 0
+    assert (host.units / "hermes-agent-worker.service").exists()
+    assert "hermes-agent-worker.service" in (host.state / "loaded").read_text()
+
+
+@pytest.mark.parametrize("old_installed,label", [
+    (False, "com.fleet.fleet-gateway"),
+    (True, "com.hermes.fleet-gateway"),  # old name
+])
+def test_system_check_reports_the_fleet_gateway(tmp_path, old_installed, label):
+    host = Host(tmp_path, "launchd")
+    uname = tmp_path / "bin" / "uname"
+    uname.write_text("#!/bin/sh\necho Darwin\n")
+    uname.chmod(0o755)
+    if old_installed:
+        host.agent("fleet-gateway", loaded=False)
+    host.add("loaded", label)
+    source = (REPO / "ops/scripts/install/check-system.sh").read_text()
+    start = source.index("check_service_manager() {")
+    func = source[start:source.index("\n}\n", start) + 3]
+    shim = 'for f in pass warn info fail; do eval "$f() { echo $f \\"\\$2\\"; }"; done\n'
+    script = shim + "header() { :; }\njson_append() { :; }\nMODE=x\n" + func
+    proc = subprocess.run(["bash", "-c", script + "check_service_manager"],
+                          env=host.env, capture_output=True, text=True, timeout=60)
+    line = [l for l in proc.stdout.splitlines() if "Fleet Gateway" in l]
+    assert line and "not yet installed" not in line[0], proc.stdout + proc.stderr
