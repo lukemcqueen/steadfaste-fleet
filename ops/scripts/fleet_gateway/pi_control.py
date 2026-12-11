@@ -129,6 +129,7 @@ def _rpc(base_argv: list, command: dict, *, deadline_s: float = 120.0) -> dict:
     exited_at: float | None = None
     out = proc.stdout
     assert out is not None
+    pending = b""
     try:
         while True:
             remaining = deadline - time.monotonic()
@@ -142,17 +143,21 @@ def _rpc(base_argv: list, command: dict, *, deadline_s: float = 120.0) -> dict:
                 raise SystemExit(COULD_NOT_VERIFY)
             ready, _, _ = select.select([out], [], [], min(remaining, 0.5))
             if ready:
-                line = out.readline()
-                if not line:
+                # Raw read, own line buffer: pi writes events and the response in
+                # one burst, and a buffered readline() would take the first line and
+                # leave the response where select() cannot see it.
+                chunk = os.read(out.fileno(), 65536)
+                if not chunk:
                     break                  # EOF — pi closed its stdout
-                # pi reserves stdout for protocol records, but be defensive: a stray
-                # diagnostic line must not crash the adapter.
-                try:
-                    record = json.loads(line)
-                except ValueError:
-                    continue
-                if record.get("id") == req["id"] and record.get("type") == "response":
-                    return record
+                *lines, pending = (pending + chunk).split(b"\n")
+                for line in lines:
+                    # a stray diagnostic line must not crash the adapter
+                    try:
+                        record = json.loads(line)
+                    except ValueError:
+                        continue
+                    if record.get("id") == req["id"] and record.get("type") == "response":
+                        return record
                 continue
             if proc.poll() is not None:
                 # pi is gone. Give anything still buffered a moment to arrive, then

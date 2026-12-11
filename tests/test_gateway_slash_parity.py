@@ -805,6 +805,30 @@ def test_pi_control_compacts_when_the_session_has_messages(tmp_path):
     assert "1,000" in done.stdout and "100" in done.stdout
 
 
+def test_pi_control_reads_a_response_sent_in_one_burst_with_its_events(tmp_path):
+    """pi writes compaction_start, compaction_end and the response in one write
+    and stays alive; the response must not sit unread until the deadline."""
+    fake = tmp_path / "fake-pi"
+    fake.write_text("""#!/usr/bin/env python3
+import json, sys
+for line in sys.stdin:
+    cmd = json.loads(line)
+    reply = {"id": cmd["id"], "type": "response", "success": True,
+             "data": {"messageCount": 3, "tokensBefore": 1000, "estimatedTokensAfter": 100}}
+    events = [{"type": "compaction_start"}, {"type": "compaction_end"}, reply]
+    sys.stdout.write("".join(json.dumps(e) + "\\n" for e in events))
+    sys.stdout.flush()
+""")
+    fake.chmod(0o755)
+    done = subprocess.run(
+        [sys.executable, str(PI_CONTROL), "compact", "--session-id", "fleet-pi-1",
+         "--timeout-s", "5"],
+        capture_output=True, text=True, timeout=60,
+        env={**os.environ, "PI_BIN": str(fake)})
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "1,000" in done.stdout
+
+
 def test_pi_control_runs_its_rpc_calls_without_mcp(tmp_path):
     """--no-mcp is LOAD-BEARING, not an optimisation.
 
