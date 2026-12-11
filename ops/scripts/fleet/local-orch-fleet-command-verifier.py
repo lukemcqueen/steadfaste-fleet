@@ -29,7 +29,7 @@ STATE_DIR = Path.home() / ".steadfaste-fleet" / "state"
 
 # Shared Telegram notify module (single Bot API copy — R-9/M-3). Token and
 # chat id are read from ~/.hermes/.env inside the module; never hardcoded.
-from hermes_paths import ensure_scripts_path
+from fleet_lib.paths import ensure_scripts_path
 ensure_scripts_path()
 from lib.telegram_notify import notify as notify_telegram  # noqa: E402
 

@@ -71,11 +71,11 @@ def is_valid_transition(from_state: str, to_state: str) -> bool:
     return to_state in allowed
 
 
-# Ensure hermes_models.py is importable. Candidates in order:
+# Ensure fleet_lib.models is importable. Candidates in order:
 #   1. ~/.hermes/scripts            — Hermes agent scripts dir (often a symlink
 #      to ~/.steadfaste-fleet/scripts, but NOT guaranteed — macOS hosts can lack it)
 #   2. ~/.steadfaste-fleet/scripts     — canonical deploy location; fleet-update.sh
-#      registers hermes_models.py here on EVERY host (add 2026-08-25: the old
+#      registers fleet_lib here on EVERY host (add 2026-08-25: the old
 #      _REPO_SCRIPTS computed ~/.steadfaste-fleet/tools/scripts which never exists)
 #   3. <script_dir>/scripts         — repo-layout fallback (mcp-servers/../scripts)
 _HERMES_HOME = Path.home() / ".hermes"
@@ -110,19 +110,19 @@ try:
 except ImportError:
     pass
 
-# Fail-soft: hermes_models is a model-name LOOKUP with a documented default —
+# Fail-soft: fleet_lib.models is a model-name LOOKUP with a documented default —
 # NOT an enforcement gate. If it cannot be imported (e.g. macOS host without
 # the ~/.hermes/scripts symlink), degrade to the default instead of killing the
 # MCP server at import (Titus 2026-08-25: "subprocess has exited", governance
 # lockout). The embedding model only affects scoring quality, never enforcement.
 try:
-    from hermes_models import get_model
+    from fleet_lib.models import get_model
 
     NOMIC_MODEL = get_model("EMBEDDING_MODEL", "nomic-embed-text:v1.5")
 except Exception as _model_lookup_err:
     NOMIC_MODEL = "nomic-embed-text:v1.5"
     print(
-        "[mcp-server] WARNING: hermes_models.py not importable "
+        "[mcp-server] WARNING: fleet_lib.models not importable "
         f"({_model_lookup_err.__class__.__name__}: {_model_lookup_err}) — "
         f"using default embedding model '{NOMIC_MODEL}'",
         file=sys.stderr,

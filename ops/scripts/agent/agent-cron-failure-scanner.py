@@ -17,7 +17,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional, Tuple
-from hermes_tz import format_timestamp, get_timezone
+from fleet_lib.tz import format_timestamp, get_timezone
 
 # Import failure state for inbox alert dedup
 # cron_failure_state.py is in ops/scripts/ (parent of agent/ directory)

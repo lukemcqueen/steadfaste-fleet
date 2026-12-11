@@ -19,7 +19,7 @@ State tracked in:
 import json, os, subprocess, sys
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
-from hermes_tz import get_timezone
+from fleet_lib.tz import get_timezone
 
 HOME = Path.home()
 STATE_FILE = HOME / ".hermes" / "state" / "bus-audit-watchdog.state"
@@ -133,7 +133,7 @@ def main():
             if len(parts) >= 2:
                 qname = parts[0].strip()
                 try: cnt = int(parts[1].strip())
-                except: continue
+                except ValueError: continue
                 dlq_counts[qname] = cnt
 
     for qname, cnt in dlq_counts.items():
@@ -166,7 +166,7 @@ def main():
                 try:
                     cnt = int(parts[1].strip())
                     age = int(parts[2].strip())
-                except: continue
+                except ValueError: continue
                 stuck_msgs[qname] = (cnt, age)
 
     for qname, (cnt, age_min) in stuck_msgs.items():

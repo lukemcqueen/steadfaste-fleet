@@ -66,7 +66,7 @@ from pathlib import Path
 
 try:
     from state_tracker import StateTracker  # deployed ops lib
-    from hermes_tz import format_timestamp
+    from fleet_lib.tz import format_timestamp
 except ImportError:  # pragma: no cover - standalone fallback only on missing lib
     class StateTracker:  # type: ignore
         def __init__(self, *a, **k): pass

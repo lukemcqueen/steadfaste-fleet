@@ -17,7 +17,7 @@ changes are detected.
 import json, os, subprocess, sys, time
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
-from hermes_tz import format_timestamp
+from fleet_lib.tz import format_timestamp
 
 from state_tracker import StateTracker
 from typing import Optional

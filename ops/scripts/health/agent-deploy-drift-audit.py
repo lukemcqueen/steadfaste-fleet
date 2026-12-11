@@ -41,7 +41,7 @@ import re
 import sys
 from pathlib import Path
 
-# state_tracker.py + hermes_tz.py live beside the script when deployed
+# state_tracker.py + fleet_lib live beside the script when deployed
 # (~/.steadfaste-fleet/scripts/) and one level up when run from the repo
 # (ops/scripts/health/). Resolve before importing them.
 _HERE = Path(__file__).resolve().parent
@@ -51,7 +51,7 @@ for _candidate in (_HERE, _HERE.parent):
         break
 
 from state_tracker import StateTracker  # noqa: E402
-from hermes_tz import format_timestamp  # noqa: E402
+from fleet_lib.tz import format_timestamp  # noqa: E402
 
 FLEET_REPO = Path(os.environ.get("FLEET_REPO", str(Path.home() / "steadfaste-fleet")))
 FLEET_DEPLOY_HOME = Path(os.environ.get("FLEET_DEPLOY_HOME", str(Path.home() / ".steadfaste-fleet")))

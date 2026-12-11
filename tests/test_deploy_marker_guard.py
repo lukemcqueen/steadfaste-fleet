@@ -35,17 +35,15 @@ def _load_auditor():
     """Import the auditor module without running main().
 
     Loaded by PATH through importlib (not exec) because it lives under
-    ops/scripts/manage/ and imports hermes_tz/state_tracker from the deployed scripts
-    dir, which the repo does not have — stub those two first so the module body can
-    execute.
+    ops/scripts/manage/ and imports fleet_lib and state_tracker from the scripts dir —
+    put that on the path and stub state_tracker so the module body can execute.
     """
     import sys
     import types
 
-    if "hermes_tz" not in sys.modules:
-        hermes_tz = types.ModuleType("hermes_tz")
-        hermes_tz.format_timestamp = lambda fmt: "2026-10-03 16:30 KST"
-        sys.modules["hermes_tz"] = hermes_tz
+    scripts = str(Path(__file__).resolve().parents[1] / "ops" / "scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)  # fleet_lib
     if "state_tracker" not in sys.modules:
         state_tracker = types.ModuleType("state_tracker")
         state_tracker.StateTracker = object

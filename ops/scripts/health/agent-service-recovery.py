@@ -34,7 +34,7 @@ from platform_utils import (
     is_linux,
 )
 from state_tracker import StateTracker
-from hermes_tz import format_timestamp
+from fleet_lib.tz import format_timestamp
 
 from datetime import datetime, timezone, timedelta
 
@@ -281,7 +281,7 @@ def main():
         if action == "silent":
             return  # same errors as last time
 
-        from hermes_tz import format_timestamp
+        from fleet_lib.tz import format_timestamp
         hostname = os.uname().nodename[:12]
         ts = format_timestamp("%Y-%m-%d %H:%M %Z")
         print(f"[{ts}] service-recovery:")

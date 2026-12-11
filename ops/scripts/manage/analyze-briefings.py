@@ -13,7 +13,7 @@ import re
 import subprocess
 import sys
 from datetime import datetime, timedelta
-from hermes_tz import format_timestamp
+from fleet_lib.tz import format_timestamp
 
 
 CRON_OUTPUT_DIR = os.path.expanduser("~/.hermes/cron/output/21d92b65a833")

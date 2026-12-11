@@ -39,7 +39,7 @@ if str(PARENT_DIR) not in sys.path:
     sys.path.insert(0, str(PARENT_DIR))
 
 try:
-    from hermes_tz import format_timestamp
+    from fleet_lib.tz import format_timestamp
 except ImportError:
     def format_timestamp(fmt: str) -> str:
         return datetime.now().astimezone().strftime(fmt)

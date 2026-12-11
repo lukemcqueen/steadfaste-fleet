@@ -39,12 +39,12 @@ import urllib.error
 from datetime import datetime, timezone
 from pathlib import Path
 
-# Ensure hermes_models is importable from different repo/deploy directories
+# Ensure fleet_lib is importable from different repo/deploy directories
 _SCRIPT_DIR = Path(__file__).resolve().parent
 _SCRIPTS_DIR = _SCRIPT_DIR.parent / "scripts"
 if _SCRIPTS_DIR.exists() and str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
-from hermes_models import get_model
+from fleet_lib.models import get_model
 
 # ── Configuration ──────────────────────────────────────────────
 

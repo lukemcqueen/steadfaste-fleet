@@ -7,7 +7,7 @@ import sqlite3
 import subprocess
 import sys
 from datetime import datetime, timezone, timedelta
-from hermes_tz import get_timezone
+from fleet_lib.tz import get_timezone
 
 HERMES_DB = os.path.expanduser("~/.hermes/state.db")
 SESSION_WINDOW_HOURS = 72  # how far back to consider "active"

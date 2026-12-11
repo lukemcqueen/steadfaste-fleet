@@ -32,7 +32,7 @@ class _AlwaysAlert:
 def load(path, repo=None):
     """Import a watchdog by path with its dedup tracker stubbed.
 
-    Watchdogs import shared helpers (e.g. hermes_tz) from ops/scripts, which is on
+    Watchdogs import shared helpers (e.g. fleet_lib) from ops/scripts, which is on
     the cron's path but not on a bare interpreter's. Without those entries the import
     raises ModuleNotFoundError and every downstream claim reads EMPTY — a wall of
     failures against a correct fix. So the probe fixes its own path first.

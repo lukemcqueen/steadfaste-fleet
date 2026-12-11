@@ -5,7 +5,7 @@ Silent exit (0) when nothing changed — no output = no notification."""
 
 import json, os, subprocess, sys
 from datetime import datetime, timezone, timedelta
-from hermes_tz import get_timezone
+from fleet_lib.tz import get_timezone
 
 REPO = os.environ.get("ECHOKOREAN_REPO", os.path.expanduser("~/Developer/PERSONAL/echokorean"))
 SESSION_FILE = os.path.join(REPO, ".steadfaste-fleet", "sessions", "current.md")

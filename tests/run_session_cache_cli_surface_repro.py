@@ -4,7 +4,7 @@
 Why this exists: `session-cache-build` (the CLI the loop-governance skill tells
 agents to use for the embedding cache) pointed at a stale, UNREGISTERED duplicate
 at tools/loop-governance/session_cache.py. That copy did a module-level
-`from hermes_models import get_model`, and hermes_models.py is not importable
+`from hermes_models import get_model`, and fleet_lib.models is not importable
 from the tools/loop-governance/ directory, so EVERY invocation died before doing
 any work:
 
@@ -65,12 +65,12 @@ def main():
         or re.search(r"sys\.path\.insert\(0,", src)
     )
     check(
-        "canonical builder resolves hermes_models via a sys.path fallback",
+        "canonical builder resolves fleet_lib.models via a sys.path fallback",
         has_path_fallback,
     )
     check(
-        "canonical builder guards the hermes_models import",
-        "from hermes_models import get_model" in src
+        "canonical builder guards the fleet_lib.models import",
+        "from fleet_lib.models import get_model" in src
         and ("try:" in src and "except ImportError" in src),
     )
 
@@ -91,7 +91,7 @@ def main():
         )
         check(
             "relocated copy does not raise ModuleNotFoundError",
-            "ModuleNotFoundError" not in combined and "No module named 'hermes_models'" not in combined,
+            "ModuleNotFoundError" not in combined and "No module named 'fleet_lib'" not in combined,
             (r.stderr or "").strip().splitlines()[-1] if r.stderr else "",
         )
 

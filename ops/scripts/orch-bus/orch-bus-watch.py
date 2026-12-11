@@ -14,7 +14,7 @@ import json
 import os
 import sys
 from datetime import datetime, timezone, timedelta
-from hermes_tz import format_timestamp
+from fleet_lib.tz import format_timestamp
 
 # Add src to path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))

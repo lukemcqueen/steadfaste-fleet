@@ -27,7 +27,7 @@ from datetime import datetime, timezone, timedelta
 from typing import Optional
 
 try:
-    from hermes_tz import format_timestamp as _fmt_ts
+    from fleet_lib.tz import format_timestamp as _fmt_ts
 except ImportError:
     def _fmt_ts(fmt: str = "%Y-%m-%d %H:%M %Z") -> str:
         return datetime.now().astimezone().strftime(fmt)

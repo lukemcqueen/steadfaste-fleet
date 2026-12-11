@@ -31,7 +31,7 @@ import sys
 import time
 import urllib.request
 from datetime import datetime, timezone, timedelta
-from hermes_tz import format_timestamp
+from fleet_lib.tz import format_timestamp
 from pathlib import Path
 from typing import Optional
 
@@ -40,7 +40,7 @@ FLEET_ENV = HOME / "steadfaste-fleet" / ".env"
 
 # Ensure lib.fleet_bus is importable (same pattern as orch-clean-health-queue.py)
 try:
-    from hermes_paths import ensure_scripts_path
+    from fleet_lib.paths import ensure_scripts_path
     ensure_scripts_path()
 except Exception:
     pass  # not fatal — bus read degrades to None
