@@ -99,7 +99,7 @@ def parse_pass_pct(pytest_output: str) -> int | None:
     """
     passed_m = re.search(r"(\d+)\s+passed", pytest_output)
     failed_m = re.search(r"(\d+)\s+failed", pytest_output)
-    errors_m = re.search(r"(\d+)\s+errors", pytest_output)
+    errors_m = re.search(r"(\d+)\s+errors?\b", pytest_output)
 
     if passed_m:
         passed = int(passed_m.group(1))

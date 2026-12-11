@@ -80,12 +80,12 @@ def staged_slice(repo_root: str) -> tuple[bool, str]:
     try:
         names = subprocess.run(
             ["git", "-C", repo_root, "diff", "--cached", "--name-only", "-z"],
-            capture_output=True, text=True, timeout=10).stdout.split("\0")
+            capture_output=True, text=True, timeout=10, check=True).stdout.split("\0")
         names = [n for n in names if n]
         numstat = subprocess.run(
             ["git", "-C", repo_root, "diff", "--cached", "--numstat"],
-            capture_output=True, text=True, timeout=10).stdout
-    except (OSError, subprocess.TimeoutExpired) as exc:
+            capture_output=True, text=True, timeout=10, check=True).stdout
+    except (OSError, subprocess.SubprocessError) as exc:
         return True, f"could-not-verify staged set: {exc}"
 
     src = [n for n in names if Path(n).suffix in SOURCE_EXT]
