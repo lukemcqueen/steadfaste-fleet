@@ -41,6 +41,7 @@ jobs:
     # Ratchet: once a run here is green, delete `continue-on-error`.
     name: pytest — Python 3.12
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
