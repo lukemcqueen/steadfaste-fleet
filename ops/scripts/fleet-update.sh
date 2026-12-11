@@ -1394,9 +1394,13 @@ copy_file() {
 
   # A service not yet moved off its old name keeps only that one: writing the new
   # LaunchAgents file beside it would run the job twice at the next login.
-  if [[ "$dest" == */Library/LaunchAgents/com.fleet.* && -f "${dest/com.fleet./com.hermes.}" ]]; then
-    warn "  ${dest##*/} not written — the old name is still installed (see service moves above)"
-    return 0
+  if [[ "$dest" == */Library/LaunchAgents/com.fleet.*.plist ]]; then
+    local service="${dest##*/com.fleet.}"
+    service="${service%.plist}"
+    if [[ "$(_fleet_label "$service")" != "com.fleet.$service" ]]; then
+      warn "  ${dest##*/} not written — the old name is still installed (see service moves above)"
+      return 0
+    fi
   fi
 
   mkdir -p "$(dirname "$dest")"
