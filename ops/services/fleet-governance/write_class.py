@@ -602,8 +602,10 @@ _PII_SENSITIVE_DIGESTS = frozenset(
         # The operator's WAN address, seen inside the deployed nginx allow-list.
         # Unlike a bare first name (a functional bus-routing username here) this
         # value is uniquely personal, so it is the one that belongs under hashed
-        # control: adding it here makes any future write carrying it REFUSED,
-        # rather than merely warned about by the pre-commit detector.
+        # control. HOISTED VERBATIM from the pre-RS1 enforcer deny-list
+        # (parity, not a new entry — see test_pii_digest_set_matches_the_pre_hoist_enforcer):
+        # a write carrying it is REFUSED, rather than merely warned about by
+        # the pre-commit detector.
         "h+71hTGfB1rKnFei8vZJo7SWiNWtgdWR6CKwKupPw6o=",  # length 13
     )
 )
@@ -789,6 +791,10 @@ def pii_violation(path: str, content: str, shared: Optional[bool] = None) -> lis
     """
     if not content:
         return []
+    if not isinstance(content, str):
+        # Non-text payloads (bytes, dict, list of hunks) cannot be scanned for
+        # PII — fail closed rather than treat them as clean.
+        return ["non-text content cannot be scanned for PII (expected str)"]
 
     if shared is None:
         shared = _is_shared_surface_path(path)

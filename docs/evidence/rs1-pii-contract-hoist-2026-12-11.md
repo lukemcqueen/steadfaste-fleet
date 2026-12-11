@@ -57,10 +57,12 @@ implementation per `agent-interop.md` rule 1:
   base commit 7cdb7108 in a worktree, captured in
   `docs/evidence/yaml-compat-base-failure-2026-12-11.md` (`KeyError:
   'blocking'`, test-vs-manifest drift, unrelated to the PII hoist).
-- Live hook-path probe (enforcer imported as the plugin loads it):
-  clean→pass, shared email→block, phone→block, non-shared email→pass,
-  skill_manage email→block, deny-list identifier on home path→block,
-  brain write with public surname→pass. All asserted, output above.
+- Live hook-path probe (enforcer imported as the plugin loads it) — all
+  asserted in-session, outcomes inline: clean→pass, shared email→block,
+  phone→block, non-shared email→pass, skill_manage email→block, deny-list
+  identifier on home path→block, brain write with public surname→pass
+  (`python3` probe over `_check_pii_content_gate`, rc=0,
+  `ALL END-TO-END HOOK GATE TESTS PASSED`).
 
 ## Contract load/raise failure FAILS CLOSED; malformed content is treated as clean
 
