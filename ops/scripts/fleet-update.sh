@@ -969,6 +969,7 @@ register "ops/scripts/fleet_gateway/pi_control.py" "${FLEET_DEPLOY_HOME}/scripts
 # The CLAUDE CODE harness adapter: uuid session ids, resume-vs-create, headless
 # /compact. Run by gateway-claude.yaml with the stock python3 — stdlib only.
 register "ops/scripts/fleet_gateway/claude_control.py" "${FLEET_DEPLOY_HOME}/scripts/fleet_gateway/claude_control.py"
+register "ops/scripts/fleet_gateway/hermes_control.py" "${FLEET_DEPLOY_HOME}/scripts/fleet_gateway/hermes_control.py"
 # Brings live gateway configs up to the current contract (adds the adapters'
 # commands.doctor to configs that predate it). Run by repair_gateway_configs below.
 register "ops/scripts/fleet_gateway/config_repair.py" "${FLEET_DEPLOY_HOME}/scripts/fleet_gateway/config_repair.py"
@@ -976,6 +977,7 @@ register "ops/scripts/fleet_gateway/config_repair.py" "${FLEET_DEPLOY_HOME}/scri
 # (renders com.fleet.fleet-gateway-<agent> from the gateway plist template).
 register "ops/scripts/install/install-gateway-agent.sh" "${FLEET_DEPLOY_HOME}/scripts/install-gateway-agent.sh"
 register "ops/scripts/gateway-claude.example.yaml" "${FLEET_DEPLOY_HOME}/gateway-claude.example.yaml"
+register "ops/scripts/gateway-hermes.example.yaml" "${FLEET_DEPLOY_HOME}/gateway-hermes.example.yaml"
 # Re-runnable acceptance check for /new, deployed so it can be re-run ON the host:
 #   python3 ~/.steadfaste-fleet/scripts/fleet_gateway/new_command_evidence.py
 # The runner .sh beside it is repo-only (like run-cutover-evidence.sh) — a .sh cannot

@@ -1,0 +1,71 @@
+{
+  "_comment": "A Telegram bot answered by HERMES through the fleet gateway (job: fleet-gateway-hermes). Hermes's own gateway keeps running for Hermes itself. To move a bot here: copy this file to ~/.steadfaste-fleet/gateway-hermes.yaml, replace /home/<user>, put the bot token in ~/steadfaste-fleet/.env as TELEGRAM_BOT_TOKEN_HERMES, REMOVE it from ~/.hermes/.env (one bot has one poller) and restart Hermes's gateway, then run `bash ~/.steadfaste-fleet/scripts/install-gateway-agent.sh hermes`. Model 'default' keeps Hermes's configured model; /model overrides it per chat. Turns run in HERMES_GATEWAY_WORKDIR with Hermes's own approval settings.",
+  "state_namespace": "hermes",
+  "backends": [
+    {
+      "name": "hermes",
+      "kind": "command",
+      "command": [
+        "/usr/bin/python3",
+        "/home/<user>/.steadfaste-fleet/scripts/fleet_gateway/hermes_control.py",
+        "turn"
+      ],
+      "output": "raw",
+      "timeout_s": 1800,
+      "reply_mode": "sync",
+      "model": "default",
+      "model_args": [
+        "--model",
+        "{model}"
+      ],
+      "session": "per_chat",
+      "session_args": [
+        "--session-id",
+        "{session_id}"
+      ],
+      "env": {
+        "HERMES_GATEWAY_WORKDIR": "/home/<user>/steadfaste-fleet"
+      },
+      "commands": {
+        "check_model": {
+          "argv": [
+            "/usr/bin/python3",
+            "/home/<user>/.steadfaste-fleet/scripts/fleet_gateway/hermes_control.py",
+            "check-model",
+            "{model}"
+          ],
+          "timeout_s": 30,
+          "description": "is this a usable model name? (offline)"
+        },
+        "doctor": {
+          "argv": [
+            "/usr/bin/python3",
+            "/home/<user>/.steadfaste-fleet/scripts/fleet_gateway/hermes_control.py",
+            "doctor"
+          ],
+          "timeout_s": 45,
+          "description": "self-check: is the hermes CLI runnable?"
+        }
+      },
+      "capabilities": [
+        "code",
+        "review"
+      ]
+    }
+  ],
+  "bots": [
+    {
+      "token_ref": "TELEGRAM_BOT_TOKEN_HERMES",
+      "channel": "telegram",
+      "initial_offset": 0,
+      "routing": {
+        "default": "hermes",
+        "overrides": {}
+      }
+    }
+  ],
+  "routing": {
+    "default": "hermes",
+    "overrides": {}
+  }
+}
