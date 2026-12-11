@@ -142,6 +142,15 @@ def apply(cfg: dict, repairs: list[tuple[str, dict]]) -> None:
                 b.setdefault("commands", {})["doctor"] = doc
 
 
+def write_private(path: Path, data: bytes, mode: int) -> None:
+    """A copy that is never wider than owner-only until it holds `mode`."""
+    if path.is_symlink() or path.exists():
+        path.unlink()
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
+        f.write(data)
+    os.chmod(path, mode)
+
+
 def write_if_unchanged(path: Path, original: bytes, cfg: dict) -> bool:
     """Atomic replace, only if the file still holds what we read."""
     data = (json.dumps(cfg, indent=2, ensure_ascii=False) + "\n").encode()
@@ -196,8 +205,7 @@ def run(deploy: Path, mode: str, out=sys.stdout) -> int:
         if upgrades:
             backup = path.with_name(path.name + ".before-repair")
             try:
-                backup.write_bytes(original)
-                backup.chmod(path.stat().st_mode & 0o7777)
+                write_private(backup, original, path.stat().st_mode & 0o7777)
             except OSError as e:
                 print(f"✗ {path.name}: could not back it up ({e}) — left as it is", file=out)
                 rc = 1

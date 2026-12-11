@@ -188,6 +188,21 @@ def test_fix_never_starts_an_unloaded_bot(host):
     assert "kickstart" not in log and "bootstrap" not in log
 
 
+def test_the_backup_is_never_wider_than_the_config(host, monkeypatch):
+    """Even if the final chmod fails under an open umask, the copy stays private."""
+    def no_chmod(*_a, **_k):
+        raise OSError("chmod refused")
+    monkeypatch.setattr(CR.os, "chmod", no_chmod)
+    copy = host["home"] / "copy"
+    old = os.umask(0)
+    try:
+        with pytest.raises(OSError):
+            CR.write_private(copy, b"x", 0o600)
+    finally:
+        os.umask(old)
+    assert stat.S_IMODE(copy.stat().st_mode) == 0o600
+
+
 @pytest.mark.parametrize("custom", [
     {"command": ["PI", "--thinking", "high"]},
     {"command": ["/opt/wrapper"]},
