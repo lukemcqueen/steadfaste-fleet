@@ -45,7 +45,7 @@ def _cron_ts(name: str) -> str:
 
 UID = os.getuid()
 LANGFUSE_DIR = str(Path.home() / "langfuse")
-HERMES_SCRIPTS = Path.home() / ".steadfaste-fleet" / "scripts"
+DEPLOY_SCRIPTS = Path.home() / ".steadfaste-fleet" / "scripts"
 FLEET_REPO_ENV = os.environ.get("FLEET_REPO", "")
 
 def _docker_via_sg(container: str) -> bool:
@@ -93,7 +93,7 @@ def _check_scripts() -> bool:
         "cron-auto-remediate.sh",
     ]
     for name in critical:
-        sp = HERMES_SCRIPTS / name
+        sp = DEPLOY_SCRIPTS / name
         if not sp.exists():
             return False
         if not os.access(str(sp), os.X_OK):
@@ -157,7 +157,7 @@ def _try_restore_scripts() -> str | None:
         "web-cache-backup.sh", "web-cache-prune.sh",
     ]
     for name in critical:
-        target = HERMES_SCRIPTS / name
+        target = DEPLOY_SCRIPTS / name
         source = FLEET_SCRIPTS / name
         if not source.exists():
             # Search subdirectories (health/, manage/, etc.)

@@ -21,6 +21,9 @@
 # ─────────────────────────────────────────────────────────────
 set -euo pipefail
 
+# Opt-in service list. HERMES_SERVICES is the old name, accepted for one release.
+SERVICES_SETTING="${FLEET_SERVICES-${HERMES_SERVICES-}}"
+
 # ── Source derivation ───────────────────────────────────────
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [ -n "${SUDO_USER:-}" ]; then
@@ -214,8 +217,8 @@ for src in "${FLEET_REPO}/ops/install/deploy/nginx/hermes-zone-defs.conf" "${FLE
       EXTRAS_SRC="${FLEET_REPO}/ops/install/deploy/nginx/orch-hermes-services.conf"
       EXTRAS_DST="${NGINX_DIR}/conf.d/orch-hermes-services.conf"
       # Orchestrators (Moses, Esther) get extras; others get core only.
-      # Controlled via HERMES_SERVICES env var (comma-separated).
-      if [ -f "$EXTRAS_SRC" ] && grep -qiE 'grafana|bus|metrics|extra|all' <<< "${HERMES_SERVICES:-dashboard,langfuse,health}"; then
+      # Controlled via FLEET_SERVICES env var (comma-separated).
+      if [ -f "$EXTRAS_SRC" ] && grep -qiE 'grafana|bus|metrics|extra|all' <<< "${SERVICES_SETTING:-dashboard,langfuse,health}"; then
         mkdir -p "${NGINX_DIR}/conf.d"
         < "$EXTRAS_SRC" sed \
           -e "s|__SSL_CERT__|${ssl_cert:-__SSL_CERT__}|g" \
@@ -237,13 +240,13 @@ for src in "${FLEET_REPO}/ops/install/deploy/nginx/hermes-zone-defs.conf" "${FLE
       # universal (agent-push-metrics, every 5m on every host) but the sink was
       # opt-in and defaulted OFF, so remote agents' pushes were refused 1053
       # consecutive runs and each failure fed the escalation loop.
-      # Explicit HERMES_SERVICES wins; when it is unset (the default) the sink
+      # Explicit FLEET_SERVICES wins; when it is unset (the default) the sink
       # is deployed only if a local VictoriaMetrics backend actually answers —
       # a host never gets a proxy pointing at a service it doesn't run.
       METRICS_SRC="${FLEET_REPO}/ops/install/deploy/nginx/metrics-sink.conf"
       METRICS_DST="${NGINX_DIR}/conf.d/metrics-sink.conf"
       VM_HEALTH_URL="${FLEET_VM_HEALTH_URL:-http://127.0.0.1:8428/-/healthy}"
-      if [ -z "${HERMES_SERVICES:-}" ]; then
+      if [ -z "$SERVICES_SETTING" ]; then
         if curl -fsS --max-time 2 -o /dev/null "$VM_HEALTH_URL" 2>/dev/null; then
           METRICS_ON=1
           METRICS_WHY="auto-detected local VictoriaMetrics backend"
@@ -251,12 +254,12 @@ for src in "${FLEET_REPO}/ops/install/deploy/nginx/hermes-zone-defs.conf" "${FLE
           METRICS_ON=0
           METRICS_WHY="no backend answered ${VM_HEALTH_URL}"
         fi
-      elif grep -qiE 'metrics|extra|all' <<< "${HERMES_SERVICES}"; then
+      elif grep -qiE 'metrics|extra|all' <<< "$SERVICES_SETTING"; then
         METRICS_ON=1
-        METRICS_WHY="explicit (HERMES_SERVICES=${HERMES_SERVICES})"
+        METRICS_WHY="explicit (FLEET_SERVICES=${SERVICES_SETTING})"
       else
         METRICS_ON=0
-        METRICS_WHY="explicitly excluded (HERMES_SERVICES=${HERMES_SERVICES})"
+        METRICS_WHY="explicitly excluded (FLEET_SERVICES=${SERVICES_SETTING})"
       fi
       if [ -f "$METRICS_SRC" ] && [ "$METRICS_ON" = "1" ]; then
         mkdir -p "$(dirname "$METRICS_DST")"

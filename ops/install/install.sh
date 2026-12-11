@@ -1511,11 +1511,11 @@ if [[ -f "$(_scripts)/manage/analyze-failures.py" ]]; then
  info " Installed analyze-failures.py"
 fi
 
-HERMES_TZ_PATH="${SCRIPTS_DIR}/hermes_tz.py"
+TZ_SHIM_PATH="${SCRIPTS_DIR}/hermes_tz.py"
 if [[ -f "$(_scripts)/hermes_tz.py" ]]; then
- cp "$(_scripts)/hermes_tz.py" "$HERMES_TZ_PATH" 2>/dev/null || \
+ cp "$(_scripts)/hermes_tz.py" "$TZ_SHIM_PATH" 2>/dev/null || \
   warn "hermes_tz.py copy failed"
- chmod +x "$HERMES_TZ_PATH"
+ chmod +x "$TZ_SHIM_PATH"
  info " Installed hermes_tz.py (timezone helper)"
 fi
 
@@ -1550,17 +1550,17 @@ else
 fi
 
 # ── Essential Hermes Crons ──────────────────────────────────────
-HERMES_CRONS_SCRIPT="${SCRIPTS_DIR}/install-crons.sh"
-if [[ -f "$HERMES_CRONS_SCRIPT" ]]; then
+CRONS_SCRIPT="${SCRIPTS_DIR}/install-crons.sh"
+if [[ -f "$CRONS_SCRIPT" ]]; then
  step "Creating essential Hermes cron jobs (auto-remediation, health, memory sync…)"
  # Verify Hermes is installed first
  if ! command -v hermes &>/dev/null && [[ ! -x "${FLEET_DEPLOY_HOME}/hermes-agent/venv/bin/hermes" ]]; then
   warn "Hermes Agent not found — cron jobs cannot be created"
   warn " Install Hermes Agent first: https://hermes-agent.nousresearch.com/docs"
-  warn " Then run: bash ${HERMES_CRONS_SCRIPT}"
+  warn " Then run: bash ${CRONS_SCRIPT}"
   skip "Hermes not installed"
  else
-  bash "$HERMES_CRONS_SCRIPT" 2>&1 | sed 's/^/ /'
+  bash "$CRONS_SCRIPT" 2>&1 | sed 's/^/ /'
   ok
  fi
 else
@@ -1642,13 +1642,13 @@ ok
 # ─────────────────────────────────────────────────────────────
 step "Installing Hermes skills from repo"
 SKILLS_REPO="${SCRIPT_DIR}/../skills"
-HERMES_SKILLS="${FLEET_DEPLOY_HOME}/skills"
+SKILLS_DEST_DIR="${FLEET_DEPLOY_HOME}/skills"
 if [[ -d "$SKILLS_REPO" ]]; then
  count=0
  while IFS= read -r -d '' skill_file; do
   # Compute destination path relative to skills/ dir
   rel_path="${skill_file#$SKILLS_REPO/}"
-  dest="${HERMES_SKILLS}/${rel_path}"
+  dest="${SKILLS_DEST_DIR}/${rel_path}"
   dest_dir="$(dirname "$dest")"
   if [[ ! -f "$dest" ]]; then
    mkdir -p "$dest_dir"
@@ -1659,7 +1659,7 @@ if [[ -d "$SKILLS_REPO" ]]; then
  # Also copy reference files
  while IFS= read -r -d '' ref_file; do
   rel_path="${ref_file#$SKILLS_REPO/}"
-  dest="${HERMES_SKILLS}/${rel_path}"
+  dest="${SKILLS_DEST_DIR}/${rel_path}"
   dest_dir="$(dirname "$dest")"
   if [[ ! -f "$dest" ]]; then
    mkdir -p "$dest_dir"
@@ -2122,7 +2122,7 @@ if [[ -d "$OFFLINE_REPO" ]]; then
  info " Installed prep-offline content downloader"
 
  # Copy SKILL.md for Hermes agent
- SKILL_DEST="${HERMES_SKILLS}/software-development"
+ SKILL_DEST="${SKILLS_DEST_DIR}/software-development"
  mkdir -p "$SKILL_DEST"
  if [[ ! -f "${SKILL_DEST}/SKILL.md" ]] || ! grep -q "offline-knowledge" "${SKILL_DEST}/SKILL.md" 2>/dev/null; then
   cp "${OFFLINE_REPO}/SKILL.md" "${SKILL_DEST}/offline-knowledge.SKILL.md" 2>/dev/null || true

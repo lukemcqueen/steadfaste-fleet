@@ -26,9 +26,9 @@ from pathlib import Path
 from typing import Optional
 
 # Ensure ~/.steadfaste-fleet/scripts/ is on sys.path before importing fleet_lib.paths
-_HERMES_SCRIPTS = Path.home() / ".steadfaste-fleet" / "scripts"
-if str(_HERMES_SCRIPTS) not in sys.path:
-    sys.path.insert(0, str(_HERMES_SCRIPTS))
+_FLEET_SCRIPTS = Path.home() / ".steadfaste-fleet" / "scripts"
+if str(_FLEET_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_FLEET_SCRIPTS))
 
 from fleet_lib.paths import ensure_scripts_path
 ensure_scripts_path()
