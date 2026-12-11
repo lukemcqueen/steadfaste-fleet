@@ -61,7 +61,7 @@ install_cron() {
 
 uninstall_cron() {
   case "$FLEET_OS" in
-    macos) fleet_move_launchd fleet-update ||
+    macos) fleet_move_launchd update ||
              warn "${OLD_SERVICE_NAME} could not be moved and is still installed" ;;
     linux) fleet_move_unit "$OLD_SERVICE_NAME" "$SERVICE_NAME" ||
              warn "${OLD_SERVICE_NAME} could not be moved and is still installed" ;;

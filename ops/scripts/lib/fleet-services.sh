@@ -270,6 +270,16 @@ _fs_gateway_files() {  # <step>
   esac
 }
 
+# Stop an old copy and set its file aside; one that will not stop stays installed.
+_fs_retire() {  # <label>
+  local file="$HOME/Library/LaunchAgents/$1.plist"
+  _fs_bootout "$1" || {
+    _fs_say "✗ $1 did not stop — still installed; launchctl bootout gui/$(id -u)/$1"
+    return 1
+  }
+  [[ ! -f "$file" ]] || mv "$file" "$(_fs_state)/$1.plist"
+}
+
 # A run was killed part-way: finish if the new job is up, else undo and start over.
 _fs_gateway_recover() {  # <agent>
   local agent="$1" state runner file old new
@@ -280,8 +290,7 @@ _fs_gateway_recover() {  # <agent>
     for old in "com.fleet.${_FS_DOUBLED}gateway" "com.hermes.fleet-gateway"; do  # old name
       file="$HOME/Library/LaunchAgents/$old.plist"
       if _fs_loaded "$new"; then
-        _fs_bootout "$old" || true
-        [[ -f "$file" ]] && mv "$file" "$state/$old.plist"
+        _fs_retire "$old" || true  # it says so; the new job is up either way
       elif [[ ! -f "$file" && -f "$state/$old.plist" ]]; then
         mv "$state/$old.plist" "$file"
       fi
@@ -340,9 +349,17 @@ fleet_move_primary_gateway() {
   local config_sed="s#\\.steadfaste-fleet/gateway\\.yaml#.steadfaste-fleet/gateway-$agent.yaml#g"
   _FS_FILES=_fs_gateway_files
   if [[ "$runner" == launchd ]]; then
+    local -a copies=()  # a loaded copy goes first: the new job inherits its state
     for old in "com.fleet.${_FS_DOUBLED}gateway" "com.hermes.fleet-gateway"; do  # old name
+      [[ -f "$HOME/Library/LaunchAgents/$old.plist" ]] || continue
+      if _fs_loaded "$old"; then
+        copies=("$old" ${copies[@]+"${copies[@]}"})
+      else
+        copies+=("$old")
+      fi
+    done
+    for old in ${copies[@]+"${copies[@]}"}; do
       file="$HOME/Library/LaunchAgents/$old.plist"
-      [[ -f "$file" ]] || continue
       if [[ "$found" == 0 ]]; then
         found=1
         if [[ -f "$HOME/Library/LaunchAgents/com.fleet.gateway-$agent.plist" ]]; then
@@ -352,8 +369,7 @@ fleet_move_primary_gateway() {
           _fs_move_label "$old" "com.fleet.gateway-$agent" "gateway-$agent" "$config_sed" || rc=1
         fi
       elif [[ "$rc" == 0 ]]; then  # a second old copy of the same bot
-        _fs_bootout "$old" || true
-        mv "$file" "$state/$old.plist"
+        _fs_retire "$old" || rc=1
       fi
     done
   elif [[ "$runner" == systemd && -f "$HOME/.config/systemd/user/$_FS_OLD_UNIT" ]]; then
