@@ -473,6 +473,10 @@ def cmd_turn(argv: list) -> int:
     if not argv or not opts["--session-id"]:
         print("pi-control: turn needs --session-id and a prompt", file=sys.stderr)
         return REFUSED
+    # pi has no "--": it reads a leading "-" as an option and "@" as a file to
+    # attach, so a chat message starting with either gets a line break first.
+    if prompt.startswith(("-", "@")):
+        prompt = "\n" + prompt
     cmd = [_pi_bin(), "--mode", "json", "-p"]
     for flag, value in opts.items():
         if value:
