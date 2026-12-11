@@ -146,12 +146,18 @@ def main() -> int:
 
     text, ok = build()
 
+    def _same_but_for_head(s):
+        # The pytest row names the HEAD it ran on. A committed file can never name
+        # the commit that contains it, so that one value is not compared.
+        return re.sub(r"(passes on the redacted revision \| \w+ \| )[0-9a-f]{7,40}:",
+                      r"\1<head>:", s)
+
     if args.check:
         if not ARTIFACT.exists():
             print(f"MISSING artifact: {ARTIFACT}")
             return 1
         committed = ARTIFACT.read_text(encoding="utf-8")
-        if committed != text:
+        if _same_but_for_head(committed) != _same_but_for_head(text):
             print("STALE artifact - regenerate: "
                   "bash ops/scripts/manage/run-pii-gate-evidence.sh")
             for a, b in zip(committed.splitlines(), text.splitlines()):

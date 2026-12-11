@@ -49,7 +49,11 @@ def _load_enforcer():
     return mod
 
 
-ENF = _load_enforcer()
+# The deny-list lives in the write-class contract, loaded the way the gate loads it.
+ENF = _load_enforcer()._load_contract()
+if ENF is None:
+    print("COULD NOT VERIFY: the PII contract did not load")
+    sys.exit(3)
 LENGTHS = tuple(ENF._PII_SENSITIVE_LENGTHS)
 DIGESTS = ENF._PII_SENSITIVE_DIGESTS
 URL_ALLOWED = ENF._PII_SENSITIVE_URL_ALLOWED
