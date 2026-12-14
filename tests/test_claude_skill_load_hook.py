@@ -25,6 +25,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -159,3 +160,37 @@ def test_session_identity_contract_the_hook_parses(monkeypatch, tmp_path):
     text = gov._session_identity({}).content[0].text
     body = json.loads(text[text.index("{"):])
     assert body["effective_session_id"] == "sess_claude_session_hook-contract-1", body
+
+
+def _gate():
+    spec = importlib.util.spec_from_file_location(
+        "reflexion_check_t", REPO / "ops" / "scripts" / "reflexion-check.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.path.insert(0, str(REPO / "ops" / "scripts"))
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_after_clear_the_read_is_recorded_where_the_gate_looks(monkeypatch):
+    """The lock still names the pre-/clear id, so session_identity returns it. The
+    gate reads under the CURRENT id; the hook must write there, or every commit
+    after /clear is refused 'task-orient not loaded'."""
+    old = "sess_claude_session_old-before-clear"
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "76b8409c-new")
+    mod = _load()
+    _, calls, _ = _run(mod, _payload(sid="76b8409c-new"), resolve=lambda sid, cwd: old)
+    written = calls[0]["session_key"]
+    assert written == "sess_claude_session_76b8409c-new"
+    assert written == _gate().evidence_session_id(old)      # the writer and the checker agree
+
+
+def test_a_lock_keyed_to_this_context_is_left_alone():
+    mod = _load()
+    _, calls, _ = _run(mod, _payload(sid="abc-123"))
+    assert calls[0]["session_key"] == "sess_claude_session_abc-123"
+
+
+def test_a_non_claude_key_is_never_rewritten():
+    mod = _load()
+    _, calls, _ = _run(mod, _payload(sid="abc-123"), resolve=lambda sid, cwd: "sess_pi_xyz")
+    assert calls[0]["session_key"] == "sess_pi_xyz"

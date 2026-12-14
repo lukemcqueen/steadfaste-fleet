@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -64,6 +65,30 @@ def resolve_session_key(session_id: str, cwd: str) -> str:
         return ""
 
 
+CLAUDE_LABEL = "sess_claude_session_"
+
+
+def own_key(session_id: str) -> str:
+    """This Claude context's own governance id (same form as reflexion-check's)."""
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", (session_id or "").strip())
+    cleaned = re.sub(r"\.{2,}", ".", cleaned).strip("._-")[:80]
+    return CLAUDE_LABEL + cleaned if cleaned else ""
+
+
+def gate_key(effective: str, session_id: str) -> str:
+    """The key the reflexion gate READS (reflexion-check.evidence_session_id).
+
+    After `/clear` the covering lock keeps the old context's id, so
+    `session_identity` answers with it; but the gate asks for the skills under
+    the CURRENT context's id, since they must be loaded again. Writing under the
+    lock's id left every skill read invisible and every commit refused.
+    """
+    own = own_key(session_id)
+    if own and effective.startswith(CLAUDE_LABEL) and effective != own:
+        return own
+    return effective
+
+
 def record_event(*, tool_name: str, content: dict, session_key: str) -> None:
     """Write through the one shared implementation (context_tools.session_tool_event)."""
     import importlib.util
@@ -91,6 +116,7 @@ def handle(payload: dict,
                   "governance session id; the reflexion gate will report this skill "
                   "NOT-LOADED.\n")
         return 0
+    key = gate_key(key, str(payload.get("session_id") or ""))
     try:
         record(tool_name="read", content={"path": path}, session_key=key)
     except Exception as exc:  # noqa: BLE001 — reported, never raised into the harness
