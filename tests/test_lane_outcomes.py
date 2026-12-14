@@ -90,7 +90,7 @@ def test_a_model_the_caller_chose_is_not_held_against_the_lane(tmp_path):
     _agents(tmp_path)
     _run(tmp_path, "a1", "jev-lane-escalate", "claude-fable-5-2", named=True)
     c = _check(tmp_path)[lo.CHECK_NAME]
-    assert c["status"] == "PASS" and "0 of 1" in c["detail"]
+    assert c["status"] == "WARN" and "none could be judged" in c["detail"]   # never PASS on nothing
 
 
 def test_no_runs_is_reported_not_passed_silently(tmp_path):
@@ -161,7 +161,7 @@ def test_an_unjudgeable_declaration_is_skipped_not_flagged(tmp_path):
     agents = _agents(tmp_path)
     (agents / "jev-lane-small.md").write_text("---\nname: x\nmodel: inherit\n---\n")
     _run(tmp_path, "a1", "jev-lane-small", "claude-opus-5-5")
-    assert _check(tmp_path)[lo.CHECK_NAME]["status"] == "PASS"       # 0 judged, nothing to hold
+    assert _check(tmp_path)[lo.CHECK_NAME]["status"] == "WARN"       # 0 judged: said, not passed
 
 
 def test_a_run_with_no_recorded_model_is_not_called_flattened(tmp_path):
@@ -170,7 +170,7 @@ def test_a_run_with_no_recorded_model_is_not_called_flattened(tmp_path):
     _run(tmp_path, "a1", "jev-lane-small", "")
     for f in (tmp_path / "projects").rglob("agent-a1.jsonl"):
         f.write_text("")                                            # no assistant rows either
-    assert _check(tmp_path)[lo.CHECK_NAME]["status"] == "PASS"
+    assert lo.flattened(lo.collect(tmp_path / "projects", tmp_path / "agents")) == []
 
 
 def test_both_files_are_in_the_deploy_map():
@@ -179,3 +179,14 @@ def test_both_files_are_in_the_deploy_map():
     src = (_REPO / "ops" / "scripts" / "fleet-update.sh").read_text()
     assert '"ops/scripts/manage/fleet_doctor/lane_outcomes.py"' in src
     assert '"ops/scripts/manage/lane-outcomes.py"' in src
+
+
+def test_a_renamed_layout_field_is_reported_not_passed(tmp_path):
+    """ADV-14250-1: if Claude Code stops writing modelNotNamed, no run can be judged."""
+    _agents(tmp_path)
+    _run(tmp_path, "a1", "jev-lane-small", "claude-haiku-5-5")
+    for m in (tmp_path / "projects").rglob("*.meta.json"):
+        d = json.loads(m.read_text())
+        d.pop("modelNotNamed", None)
+        m.write_text(json.dumps(d))
+    assert _check(tmp_path)[lo.CHECK_NAME]["status"] == "WARN"

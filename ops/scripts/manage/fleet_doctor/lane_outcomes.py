@@ -215,6 +215,16 @@ def check_lane_models(res, projects: Optional[Path] = None, agents: Optional[Pat
         return
     lanes = sorted({r["lane"] for r in rows})
     judged = sum(1 for r in rows if r.get("model_not_named") and r.get("declared_model"))
+    if not judged:
+        # Never PASS on nothing it could read: Claude Code may have renamed `modelNotNamed`,
+        # or every lane file declares something unjudgeable (`inherit`).
+        res.add(CHECK_NAME, "WARN",
+                f"{len(rows)} lane run(s) in {days}d but none could be judged (no run marked "
+                "caller-unnamed, or no lane file declares haiku/sonnet/opus) — the check is "
+                "verifying nothing",
+                fix="Inspect a recent ~/.claude/projects/*/*/subagents/agent-*.meta.json for the "
+                    "`modelNotNamed` field and the model: line of ~/.claude/agents/jev-lane-*.md.")
+        return
     res.add(CHECK_NAME, "PASS", f"{judged} of {len(rows)} lane run(s) in {days}d judged (the rest "
             f"had a caller-chosen model), every judged one on its declared model "
             f"(lanes seen: {', '.join(lanes)})")
