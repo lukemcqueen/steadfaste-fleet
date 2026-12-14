@@ -1,0 +1,146 @@
+"""Jev lane routing P1 (docs/plans/jev-lane-routing-measure-first.md): the recorder and
+the doctor check that every lane subagent ran on the model its agent file declares."""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+_REPO = Path(__file__).resolve().parent.parent
+_MANAGE = _REPO / "ops" / "scripts" / "manage"
+if str(_MANAGE) not in sys.path:
+    sys.path.insert(0, str(_MANAGE))
+
+from fleet_doctor import lane_outcomes as lo  # noqa: E402
+from fleet_doctor.results import Results  # noqa: E402
+
+DECLARED = {"jev-lane-small": "haiku", "jev-lane-medium": "sonnet",
+            "jev-lane-high": "opus", "jev-lane-escalate": "opus"}
+
+
+def _agents(tmp_path):
+    d = tmp_path / "agents"
+    d.mkdir()
+    for name, model in DECLARED.items():
+        (d / f"{name}.md").write_text(f"---\nname: {name}\nmodel: {model}\neffort: low\n---\nbody\n")
+    return d
+
+
+def _run(tmp_path, agent_id, agent_type, ran, named=False, desc="secret task text",
+         session="s1", in_tok=10, out_tok=5):
+    """One subagent run laid out the way Claude Code writes it."""
+    sub = tmp_path / "projects" / "proj" / session / "subagents"
+    sub.mkdir(parents=True, exist_ok=True)
+    meta = {"agentType": agent_type, "description": desc, "model": ran, "finished": True}
+    if not named:
+        meta["modelNotNamed"] = True
+    (sub / f"agent-{agent_id}.meta.json").write_text(json.dumps(meta))
+    rows = [{"type": "user", "timestamp": "2026-12-14T01:00:00Z", "message": {}},
+            # the same streamed message twice: it must be counted once
+            {"type": "assistant", "timestamp": "2026-12-14T01:00:05Z",
+             "message": {"id": "m1", "model": ran,
+                         "usage": {"input_tokens": in_tok, "output_tokens": out_tok}}},
+            {"type": "assistant", "timestamp": "2026-12-14T01:00:09Z",
+             "message": {"id": "m1", "model": ran,
+                         "usage": {"input_tokens": in_tok, "output_tokens": out_tok}}}]
+    (sub / f"agent-{agent_id}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+
+def _check(tmp_path):
+    res = Results()
+    lo.check_lane_models(res, projects=tmp_path / "projects", agents=tmp_path / "agents")
+    return {c["name"]: c for c in res.checks}
+
+
+def test_collect_reads_model_tokens_and_hashes_the_task(tmp_path):
+    _agents(tmp_path)
+    _run(tmp_path, "a1", "jev-lane-small", "claude-haiku-5-5", in_tok=7, out_tok=3)
+    (row,) = lo.collect(tmp_path / "projects", tmp_path / "agents")
+    assert (row["lane"], row["declared_model"], row["ran_models"]) == ("small", "haiku", ["claude-haiku-5-5"])
+    assert (row["input_tokens"], row["output_tokens"]) == (7, 3)       # duplicate message counted once
+    assert "secret task text" not in json.dumps(row) and len(row["task_hash"]) == 12
+
+
+def test_non_lane_subagents_are_ignored(tmp_path):
+    _agents(tmp_path)
+    _run(tmp_path, "g1", "general-purpose", "claude-opus-5-5")
+    assert lo.collect(tmp_path / "projects", tmp_path / "agents") == []
+
+
+def test_check_passes_when_every_lane_ran_on_its_declared_model(tmp_path):
+    _agents(tmp_path)
+    _run(tmp_path, "a1", "jev-lane-small", "claude-haiku-5-5")
+    _run(tmp_path, "a2", "jev-lane-escalate", "claude-opus-5-5")
+    c = _check(tmp_path)[lo.CHECK_NAME]
+    assert c["status"] == "PASS" and "2 of 2" in c["detail"]
+
+
+def test_check_catches_a_flattened_lane(tmp_path):
+    """Negative control: this is the failure the check exists for."""
+    _agents(tmp_path)
+    _run(tmp_path, "a1", "jev-lane-small", "claude-sonnet-5-5")      # haiku lane run on sonnet
+    c = _check(tmp_path)[lo.CHECK_NAME]
+    assert c["status"] == "WARN" and "declared haiku, ran claude-sonnet-5-5" in c["detail"]
+
+
+def test_a_model_the_caller_chose_is_not_held_against_the_lane(tmp_path):
+    _agents(tmp_path)
+    _run(tmp_path, "a1", "jev-lane-escalate", "claude-fable-5-2", named=True)
+    c = _check(tmp_path)[lo.CHECK_NAME]
+    assert c["status"] == "PASS" and "0 of 1" in c["detail"]
+
+
+def test_no_runs_is_reported_not_passed_silently(tmp_path):
+    _agents(tmp_path)
+    (tmp_path / "projects").mkdir()
+    assert _check(tmp_path)[lo.CHECK_NAME]["status"] == "INFO"
+
+
+def test_silent_without_a_claude_projects_dir(tmp_path):
+    assert _check(tmp_path) == {}
+
+
+def test_old_runs_fall_outside_the_window(tmp_path):
+    _agents(tmp_path)
+    _run(tmp_path, "a1", "jev-lane-small", "claude-sonnet-5-5")
+    meta = next((tmp_path / "projects").rglob("*.meta.json"))
+    old = time.time() - 40 * 86400
+    import os
+    os.utime(meta, (old, old))
+    assert _check(tmp_path)[lo.CHECK_NAME]["status"] == "INFO"
+
+
+def test_record_is_idempotent_and_safe_under_concurrency(tmp_path):
+    _agents(tmp_path)
+    for i in range(4):
+        _run(tmp_path, f"a{i}", "jev-lane-medium", "claude-sonnet-5-5")
+    rows = lo.collect(tmp_path / "projects", tmp_path / "agents")
+    store = tmp_path / "state" / "lane-outcomes.jsonl"
+    added = []
+    threads = [threading.Thread(target=lambda: added.append(lo.record(rows, store))) for _ in range(6)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    lines = store.read_text().splitlines()
+    assert sum(added) == 4 and len(lines) == 4                        # six racers, four rows
+    assert len({json.loads(l)["agent_id"] for l in lines}) == 4
+    assert lo.record(rows, store) == 0
+
+
+def test_the_recorder_script_runs_and_summarises(tmp_path):
+    _agents(tmp_path)
+    _run(tmp_path, "a1", "jev-lane-high", "claude-opus-5-5")
+    cmd = [sys.executable, str(_MANAGE / "lane-outcomes.py"), "--projects", str(tmp_path / "projects"),
+           "--agents", str(tmp_path / "agents"), "--store", str(tmp_path / "s.jsonl")]
+    out = subprocess.run(cmd + ["--summary"], capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0 and "high" in out.stdout and "flattened: 0 of 1" in out.stdout
+    assert not (tmp_path / "s.jsonl").exists()                        # --summary writes nothing
+    out = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    assert "1 new recorded" in out.stdout and (tmp_path / "s.jsonl").exists()
+
+
+def test_the_check_is_registered_in_both_doctor_lists():
+    src = (_MANAGE / "fleet_doctor" / "cli.py").read_text()
+    assert src.count("check_lane_models,") == 2 and "import check_lane_models" in src

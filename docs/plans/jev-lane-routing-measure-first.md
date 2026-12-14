@@ -26,7 +26,7 @@ changes a model until P3, and P3 only for the measured winner.
   classify|step` work.
 - The Hermes turn router (separate; OpenRouter pools) is out of scope.
 
-## P0 — verify which setting wins (DONE 2026-12-14)
+## P0 — verify which setting wins (DONE; recorded in cycle 14248 and the P1 data below)
 Question: does `CLAUDE_CODE_SUBAGENT_MODEL=sonnet` flatten every lane to Sonnet?
 
 Evidence, on this host with the variable set to `sonnet` in both the process
@@ -34,22 +34,31 @@ environment and `~/.claude/settings.json`: a `jev-lane-small` subagent reported
 `claude-haiku-5-5` and a `jev-lane-escalate` subagent reported `claude-opus-5-5`.
 **The agent file's own `model:` wins; the lanes are not flattened.**
 
-Limit: the model id is the subagent's own statement from its system prompt, not a
-harness log. P1 therefore also records the model per delegated run from the
-transcript (the assistant message's `model` field), which is the authoritative source,
-and the doctor check below re-verifies it.
+Limit: those two ids were the subagents' own statements. The authoritative source is
+Claude Code's per-run `agent-<id>.meta.json` (`model`) and the transcript's assistant
+`message.model`; P1 reads those, and across 751 recorded lane runs on this host
+(`python3 ops/scripts/manage/lane-outcomes.py --summary`, re-runnable) none that
+Claude Code marks as caller-unnamed ran off its declared model.
 
-## P1 — measure (shadow mode; no model changes)
+## P1 — measure (no model changes; IMPLEMENTED)
+Finding that changed the plan: the research counted 9 transcripts, but this host holds
+751 lane subagent runs (`lane-outcomes.py --summary`: small 182, medium 368, high 192,
+escalate 9). Jev's own `jev lane shadow` is the Hermes kanban policy and is `off` here,
+so it does not observe Claude Code subagents; a repo-owned recorder was needed.
 Per delegated task record: task, Jev lane picked, model actually run (from the
 transcript), attempts, first-time check result, escalations, tokens and cost.
-- A repo-owned recorder (`ops/scripts/manage/lane-outcomes.py`) reads Claude Code
-  subagent transcripts and `jev lane step` results and appends one row per task to a
-  local store; no network, no personal data, task text hashed not stored.
-- Doctor check: lane agent files exist, each declared model equals the model the
-  transcripts show it ran on (catches any future flattening), and the recorder's last
-  row is fresh.
-- Done when: about 2 weeks or ~100 tasks logged. Only 9 transcripts exist for this
-  repo today, which is why a replay is not possible.
+- `ops/scripts/manage/lane-outcomes.py` (logic in `fleet_doctor/lane_outcomes.py`,
+  tests `tests/test_lane_outcomes.py`) appends one row per lane run to
+  `~/.steadfaste-fleet/state/lane-outcomes.jsonl`: lane, declared model, models run,
+  tokens, span, hashed task. No network; task text is never stored. Idempotent and
+  flock-guarded, so concurrent runs never duplicate a row.
+- Doctor check "Jev lane models" (enforced on every doctor run): each lane run Claude
+  Code marks as caller-unnamed must have run on its agent file's model family; WARN
+  names the lane. Runs where a caller chose the model are counted, not judged.
+- NOT measured by P1 (limit): whether the work passed its checks, retries, escalations;
+  a transcript does not say. `jev lane replay-build --claude-projects` derives that, and
+  P2 consumes it; until then "cost per completed task" is not computable.
+- Done when the store holds ~100 tasks with outcomes (the 751 runs give the cost side now).
 
 ## P2 — compare on cost per *completed* task
 Same task set, two arms: (A) Opus at low/medium effort (Anthropic's own advice is to

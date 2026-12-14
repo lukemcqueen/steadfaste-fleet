@@ -13,6 +13,7 @@ from .router_layer import check_jev_layer, check_provider_policy
 from .mcp_names import check_mcp_role_names, check_mcp_command_paths
 from .stale_premigration_home import check_stale_premigration_home
 from .env_backup_sprawl import check_env_backup_sprawl
+from .lane_outcomes import check_lane_models
 from .checks import (
     check_repo,
     check_deployed_gate_smoke,
@@ -130,6 +131,7 @@ def main():
         check_dev_repo_claude,
         check_claude_no_verify_hook,
         check_claude_usage_defaults,
+        check_lane_models,
         check_restart_pending,
         check_user_template,
         check_skills,
@@ -199,6 +201,7 @@ def main():
             check_dev_repo_claude,
             check_claude_no_verify_hook,
             check_claude_usage_defaults,
+            check_lane_models,
             check_restart_pending,
             check_stale_enforcer_plugin,
             check_crons,
