@@ -200,10 +200,12 @@ def record(rows: list[dict], store: Path = STORE) -> int:
         if fresh:
             with store.open("a") as fh:
                 fh.write("".join(json.dumps(r, sort_keys=True) + "\n" for r in fresh))
+        else:
+            store.touch()       # heartbeat: a run that found nothing new still proves the cron fired
         return len(fresh)
 
 
-STALE_AFTER = 2 * 86400     # the cron runs every 6h; two days without a write means it is not running
+STALE_AFTER = 2 * 86400     # the cron runs every 6h and record() touches the store on every run, new rows or not
 
 
 def _mtime(store: Path) -> float:

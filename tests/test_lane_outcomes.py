@@ -238,3 +238,18 @@ def test_a_damaged_store_is_read_not_crashed_on(tmp_path):
         assert lo.record([{"agent_id": "z"}], tmp_path / "other.jsonl") == 1   # recorder still works
     finally:
         store.chmod(0o644)
+
+
+def test_a_cron_that_found_nothing_new_still_counts_as_running(tmp_path):
+    """ADV-14285-1 (second review): mtime must be a heartbeat. Store older than two days, all
+    old runs recorded, the cron fires with nothing new, then one new run appears: no WARN."""
+    import os, time
+    _agents(tmp_path)
+    _run(tmp_path, "a1", "jev-lane-small", "claude-haiku-5-5")
+    store = tmp_path / "fresh-store.jsonl"
+    lo.record(lo.collect(tmp_path / "projects", tmp_path / "agents", since=0), store)
+    old = time.time() - 3 * 86400
+    os.utime(store, (old, old))
+    lo.record(lo.collect(tmp_path / "projects", tmp_path / "agents", since=0), store)   # nothing new
+    _run(tmp_path, "a2", "jev-lane-small", "claude-haiku-5-5")
+    assert "Jev lane recorder" not in _check(tmp_path)
