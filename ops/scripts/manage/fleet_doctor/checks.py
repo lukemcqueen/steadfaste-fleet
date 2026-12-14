@@ -7470,23 +7470,29 @@ def _notepad_paused_reasons(job_ids: set[str]) -> set[str] | None:
   return out
 
 
-def _reopened_after_reap(cycle_ts, reason, lock_started) -> bool:
+def _reopened_after_reap(cycle_ts, reason, lock_started, newer_cycle_ts=()) -> bool:
   """True when the lock began after the reap, so the old close stays true.
 
-  The reap moment is the cycle's timestamp plus the age the reaper recorded.
+  The reap moment is the cycle's timestamp plus the age the reaper recorded. A TARGETED
+  reap (begin_change restarting the same task) records no age, so there the evidence is a
+  LATER cycle by the same session for the same task, opened with the current lock: a
+  session that restarted a task has such a cycle, a forged claim does not.
   Anything unreadable answers False, which keeps the contradiction reported.
   """
-  age = re.search(r"cycle age (\d+)s", str(reason or ""))
-  if not age:
-    return False
+  def parse(v):
+    d = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+    return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+
   try:
-    created, started = (
-        datetime.fromisoformat(str(v).replace("Z", "+00:00"))
-        for v in (cycle_ts, lock_started))
+    created, started = parse(cycle_ts), parse(lock_started)
+    age = re.search(r"cycle age (\d+)s", str(reason or ""))
+    if age:
+      return started > created + timedelta(seconds=int(age.group(1)))
+    # A cycle of the restarted run is written with the lock (seconds either side).
+    return any(parse(t) > created and parse(t) >= started - timedelta(seconds=120)
+               for t in newer_cycle_ts)
   except ValueError:
     return False
-  utc = lambda d: d if d.tzinfo else d.replace(tzinfo=timezone.utc)
-  return utc(started) > utc(created) + timedelta(seconds=int(age.group(1)))
 
 
 def check_orphan_cycle_resolution(res) -> None:
@@ -7553,10 +7559,24 @@ def check_orphan_cycle_resolution(res) -> None:
     if d.get("task_id") and d.get("status") not in _terminal:
       live[(str(d.get("session_id") or ""), str(d["task_id"]))] = str(d.get("started_at") or "")
 
+  def _newer(cid, task, sess):
+    """Timestamps of later cycles by the same session for the same task."""
+    try:
+      c2 = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+      try:
+        return [r[0] for r in c2.execute(
+            "SELECT timestamp FROM loop_cycles WHERE id>? AND task_id=? AND session_id=?",
+            (cid, task, sess))]
+      finally:
+        c2.close()
+    except Exception:
+      return []
+
   contradictions = [
       (cid, task, sess) for cid, task, sess, ts, reason in reaped
       if (str(sess or ""), str(task)) in live
-      and not _reopened_after_reap(ts, reason, live[(str(sess or ""), str(task))])
+      and not _reopened_after_reap(ts, reason, live[(str(sess or ""), str(task))],
+                                   _newer(cid, task, sess))
   ]
   if contradictions:
     shown = ", ".join(f"#{c}({t})" for c, t, _ in contradictions[:5])

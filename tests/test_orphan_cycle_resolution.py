@@ -89,9 +89,11 @@ def _fresh_env(tmp: Path, cycles: list[tuple]) -> None:
     con.close()
 
 
-def _lock(tmp: Path, task: str, session: str, status: str = "in_progress") -> None:
+def _lock(tmp: Path, task: str, session: str, status: str = "in_progress",
+          started_s: int = 0) -> None:
     (tmp / "state" / f".governance-{session}.json").write_text(
-        json.dumps({"task_id": task, "session_id": session, "status": status, "started_at": _iso(0)})
+        json.dumps({"task_id": task, "session_id": session, "status": status,
+                    "started_at": _iso(started_s)})
     )
 
 
@@ -111,7 +113,8 @@ def _status(res: Results, name: str) -> str:
 
 
 def _doctor_case(tmp: Path, cycle_task: str, cycle_session: str, hold_lock: bool,
-                 reason_tail: str = "") -> str:
+                 reason_tail: str = "", cycle_age_s: int = 7200, lock_age_s: int = 0,
+                 newer_cycle_age_s: "int | None" = None) -> str:
     """Build a temp FLEET_DEPLOY_HOME holding one reaper-tagged close; return the check's status.
 
     Restores `doc.FLEET_DEPLOY_HOME` on the way out (success AND failure): it is
@@ -132,13 +135,18 @@ def _doctor_case(tmp: Path, cycle_task: str, cycle_session: str, hold_lock: bool
         con.execute(
             "INSERT INTO loop_cycles (id, timestamp, task_id, session_id, decision, composite, "
             "unscored_reason, outcome_note) VALUES (?,?,?,?,'MOVE_ON',0,?,'')",
-            (9001 if hold_lock else 9002, _iso(7200), cycle_task, cycle_session,
+            (9001 if hold_lock else 9002, _iso(cycle_age_s), cycle_task, cycle_session,
              mcp.ORPHAN_REAPER_TAG + " abandoned: no live lock" + reason_tail),
         )
+        if newer_cycle_age_s is not None:
+            con.execute(
+                "INSERT INTO loop_cycles (id, timestamp, task_id, session_id, decision, composite, "
+                "unscored_reason, outcome_note) VALUES (9100,?,?,?,'PENDING',0,NULL,'')",
+                (_iso(newer_cycle_age_s), cycle_task, cycle_session))
         con.commit()
         con.close()
         if hold_lock:
-            _lock(tmp, cycle_task, cycle_session)
+            _lock(tmp, cycle_task, cycle_session, started_s=lock_age_s)
         res = Results()
         doc.check_orphan_cycle_resolution(res)
         return _status(res, "Orphan-cycle resolution")
@@ -212,6 +220,19 @@ def test_orphan_cycle_resolution() -> None:
         st = _doctor_case(Path(td), "held-task", "same-session", hold_lock=True,
                           reason_tail=" and cycle age 7300s > TTL 3600s")
         check("lock held at reap time FAILS", st == "FAIL", f"status={st}")
+
+    print("B5. a targeted reap (no recorded age) of a task the session then restarted is a reopen")
+    with tempfile.TemporaryDirectory() as td:
+        st = _doctor_case(Path(td), "restarted-task", "same-session", hold_lock=True,
+                          cycle_age_s=7200, lock_age_s=60, newer_cycle_age_s=60)
+        check("no-age close followed by a cycle of the new run does not FAIL",
+              st != "FAIL", f"status={st}")
+
+    print("B6. a later cycle from before the lock began proves nothing, so it still FAILS")
+    with tempfile.TemporaryDirectory() as td:
+        st = _doctor_case(Path(td), "stale-later-task", "same-session", hold_lock=True,
+                          cycle_age_s=7200, lock_age_s=60, newer_cycle_age_s=3600)
+        check("no-age close, later cycle predates the lock: FAILS", st == "FAIL", f"status={st}")
 
     print("C. no drift — writer tag == checker tag")
     check("tags agree", mcp.ORPHAN_REAPER_TAG == doc.ORPHAN_REAPER_TAG,
