@@ -171,3 +171,11 @@ def test_a_run_with_no_recorded_model_is_not_called_flattened(tmp_path):
     for f in (tmp_path / "projects").rglob("agent-a1.jsonl"):
         f.write_text("")                                            # no assistant rows either
     assert _check(tmp_path)[lo.CHECK_NAME]["status"] == "PASS"
+
+
+def test_both_files_are_in_the_deploy_map():
+    """A module imported by the deployed doctor but absent from the deploy map reaches no
+    host (the 'Deploy sync' doctor failure that blocked the first push of this change)."""
+    src = (_REPO / "ops" / "scripts" / "fleet-update.sh").read_text()
+    assert '"ops/scripts/manage/fleet_doctor/lane_outcomes.py"' in src
+    assert '"ops/scripts/manage/lane-outcomes.py"' in src

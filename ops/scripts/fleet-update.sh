@@ -608,6 +608,7 @@ register "ops/scripts/manage/fleet_doctor/dispositions.py" "${FLEET_DEPLOY_HOME}
 register "ops/scripts/manage/fleet_doctor/env_backup_sprawl.py" "${FLEET_DEPLOY_HOME}/scripts/fleet_doctor/env_backup_sprawl.py"
 register "ops/scripts/manage/fleet_doctor/fix.py"     "${FLEET_DEPLOY_HOME}/scripts/fleet_doctor/fix.py"
 register "ops/scripts/manage/fleet_doctor/immutability.py" "${FLEET_DEPLOY_HOME}/scripts/fleet_doctor/immutability.py"
+register "ops/scripts/manage/fleet_doctor/lane_outcomes.py" "${FLEET_DEPLOY_HOME}/scripts/fleet_doctor/lane_outcomes.py"
 # Every file in the package is registered INDIVIDUALLY: a new module added here
 # but not registered simply never reaches a host, and the check it holds reads
 # as absent everywhere except the machine that wrote it.
@@ -1097,6 +1098,7 @@ register_orch "ops/scripts/manage/migrate-orch-bus-names.sh"   "${FLEET_DEPLOY_H
 register "ops/scripts/post-push-audit"                     "${FLEET_DEPLOY_HOME}/scripts/post-push-audit"
 register_orch "ops/scripts/manage/orch-skill-report-process.py"    "${FLEET_DEPLOY_HOME}/scripts/orch-skill-report-process.py"
 register "ops/scripts/manage/agent-learning-collector.py" "${FLEET_DEPLOY_HOME}/scripts/agent-learning-collector.py"
+register "ops/scripts/manage/lane-outcomes.py" "${FLEET_DEPLOY_HOME}/scripts/lane-outcomes.py"
 register "ops/scripts/manage/agent-session-mine-cron.py"   "${FLEET_DEPLOY_HOME}/scripts/agent-session-mine-cron.py"
 register "ops/scripts/manage/agent-session-correction-scan.py" "${FLEET_DEPLOY_HOME}/scripts/manage/agent-session-correction-scan.py"
 # orch-bus-* scripts are orchestrator-only — run from repo path
