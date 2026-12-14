@@ -239,8 +239,10 @@ def _foreign_cycle_reason(db_path: Path, cycle_id: int, caller_slug: str | None 
     (opened before the column existed) cannot be attributed and is refused too.
     """
     import sqlite3
+    if not Path(db_path).exists():
+        return None                  # no store, no cycle: the review reports it; never create one
     try:
-        conn = sqlite3.connect(str(db_path))
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
         try:
             cols = {r[1] for r in conn.execute("PRAGMA table_info(loop_cycles)")}
             if "repo_slug" not in cols:
@@ -838,6 +840,9 @@ def _record(db_path: Path, cycle_id: int, reviewer_id: str, model: str,
 
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--repo", default=None,
+                   help="Path inside the repo this review is FOR (default: the current "
+                        "directory). A cycle can only be reviewed from the repo that opened it.")
     p.add_argument("--cycle-id", type=int, default=None,
                    help="review one specific cycle (with --material)")
     p.add_argument("--material", default=None,
@@ -923,7 +928,9 @@ def main() -> int:
         return 2
 
     db_path = Path(args.db).expanduser()
-    foreign = _foreign_cycle_reason(db_path, args.cycle_id)
+    foreign = _foreign_cycle_reason(
+        db_path, args.cycle_id,
+        _caller_repo_slug(Path(args.repo).expanduser()) if args.repo else None)
     if foreign:
         print(f"Error: {foreign}", file=sys.stderr)
         return 2

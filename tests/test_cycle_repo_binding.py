@@ -130,3 +130,30 @@ def test_the_reviewer_cli_exits_before_reviewing_a_foreign_cycle(tmp_path, monke
     rc = rev.main()
     assert rc == 2
     assert "belongs to repo 'repo-a'" in capsys.readouterr().err
+
+
+def test_a_missing_store_is_not_created_by_the_guard(tmp_path):
+    """ADV-14299-2: a mistyped --db must not leave a stray empty database behind."""
+    rev = _load(REVIEWER, "adv_rev_nodb")
+    missing = tmp_path / "typo.db"
+    assert rev._foreign_cycle_reason(missing, 1, caller_slug="repo-b") is None
+    assert not missing.exists()
+
+
+def test_repo_flag_names_the_repo_the_review_is_for(tmp_path, monkeypatch, capsys):
+    """ADV-14299-1: an orchestrator running from some other directory names the repo."""
+    import subprocess
+    rev = _load(REVIEWER, "adv_rev_repoflag")
+    repo = tmp_path / "repo-b"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    assert rev._caller_repo_slug(repo) == "repo-b"
+    db = _store(tmp_path, [(1, "repo-a")])
+    material = tmp_path / "m.md"
+    material.write_text("plan")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("sys.argv", ["adversarial-review.py", "--cycle-id", "1", "--reviewer-id",
+                                     "x", "--material-file", str(material), "--review",
+                                     "--db", str(db), "--repo", str(repo)])
+    assert rev.main() == 2
+    assert "not 'repo-b'" in capsys.readouterr().err
