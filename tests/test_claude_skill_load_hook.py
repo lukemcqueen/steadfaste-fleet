@@ -194,3 +194,30 @@ def test_a_non_claude_key_is_never_rewritten():
     mod = _load()
     _, calls, _ = _run(mod, _payload(sid="abc-123"), resolve=lambda sid, cwd: "sess_pi_xyz")
     assert calls[0]["session_key"] == "sess_pi_xyz"
+
+
+@pytest.mark.parametrize("lock_id, shell_id", [
+    ("9af7739e-resumed-original", "76b8409c-resumed-new"),   # `claude --resume`: new shell id, old lock
+    ("old-before-clear", "new-after-clear"),                  # `/clear`
+    ("same-context", "same-context"),                         # nothing changed
+])
+def test_writer_and_gate_agree_on_the_key_in_every_session_shape(monkeypatch, lock_id, shell_id):
+    """The koscap report: skills read, commit still 'not loaded', because the hook filed the
+    read under the lock's id and the gate looked under the shell's. Whatever the shape of
+    the session, the key the hook writes must be the key the gate reads."""
+    label = "sess_claude_session_"
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", shell_id)
+    mod = _load()
+    _, calls, _ = _run(mod, _payload(sid=shell_id), resolve=lambda sid, cwd: label + lock_id)
+    assert calls[0]["session_key"] == _gate().evidence_session_id(label + lock_id)
+
+
+def test_the_agreement_check_can_fail(monkeypatch):
+    """Negative control: with the rewrite removed (the pre-fix hook), the resumed shape disagrees."""
+    label = "sess_claude_session_"
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "76b8409c-resumed-new")
+    mod = _load()
+    monkeypatch.setattr(mod, "gate_key", lambda effective, session_id: effective)
+    _, calls, _ = _run(mod, _payload(sid="76b8409c-resumed-new"),
+                       resolve=lambda sid, cwd: label + "9af7739e-resumed-original")
+    assert calls[0]["session_key"] != _gate().evidence_session_id(label + "9af7739e-resumed-original")
