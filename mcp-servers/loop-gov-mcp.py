@@ -3839,6 +3839,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     # review decision used (see _ensure_review_class_col). Guarded by the
     # real-column membership test so a migration failure is visible.
     _ensure_review_class_col(conn)
+    _ensure_repo_slug_col(conn)
 
     # Add per-blob review verdicts (2026-10-16): the ONE whole-range verdict made a
     # wide range unshippable — the reviewer is a single call, so an 8-file/381-line
@@ -4519,7 +4520,8 @@ def _active_lock_refusal_text(existing: dict, shared_hint: bool = False) -> str:
     )
 
 
-def _create_pending_cycle(task_id: str, session_id: str, outcome: str) -> int:
+def _create_pending_cycle(task_id: str, session_id: str, outcome: str,
+                          repo_slug: str = "") -> int:
     """Create the PENDING cycle a governed task is SCORED against. Returns its id.
 
     ONE implementation, because there are TWO ways a task starts (2026-10-18): `begin_change`
@@ -4537,6 +4539,7 @@ def _create_pending_cycle(task_id: str, session_id: str, outcome: str) -> int:
     """
     conn = _db()
     try:
+        _ensure_repo_slug_col(conn)
         row = conn.execute(
             "SELECT COALESCE(MAX(cycle_num), 0) + 1 FROM loop_cycles WHERE task_id = ?",
             (task_id,)
@@ -4545,9 +4548,9 @@ def _create_pending_cycle(task_id: str, session_id: str, outcome: str) -> int:
         conn.execute(
             """INSERT INTO loop_cycles
                (task_id, cycle_num, completeness, quality, progress, composite,
-                no_progress, decision, user_overrode, outcome_note, session_id)
-               VALUES (?, ?, 0, 0, 0, 0, 0, 'PENDING', NULL, ?, ?)""",
-            (task_id, cycle_num, outcome, session_id)
+                no_progress, decision, user_overrode, outcome_note, session_id, repo_slug)
+               VALUES (?, ?, 0, 0, 0, 0, 0, 'PENDING', NULL, ?, ?, ?)""",
+            (task_id, cycle_num, outcome, session_id, repo_slug or None)
         )
         conn.commit()
         return int(conn.execute("SELECT last_insert_rowid()").fetchone()[0])
@@ -4723,7 +4726,9 @@ def _begin_change(args: dict) -> CallToolResult:
         outcome = "Created by begin_change — call feedback_accept to score"
         if force:
             outcome = audit_note
-        cycle_id = _create_pending_cycle(task_id, session_id, outcome)
+        cycle_id = _create_pending_cycle(
+            task_id, session_id, outcome,
+            repo_slug=_derive_slug(args, _session_repo_path(args)))
 
         pending_msg = (
             f"\n📝 Pending cycle #{cycle_id} created in loop-governance DB.\n"
@@ -7540,6 +7545,49 @@ def _ensure_review_class_col(conn: sqlite3.Connection) -> None:
                     "class recording disabled (decisions are never treated as A0)", e)
 
 
+def _ensure_repo_slug_col(conn: sqlite3.Connection) -> None:
+    """Add loop_cycles.repo_slug (2026-12-14): a cycle belongs to the repo whose session opened it.
+
+    Rows that predate the column keep NULL; the guard treats NULL as "owner unknown", which it
+    refuses for an explicit cycle_id unless the cycle is this session's own.
+    """
+    try:
+        _cols = {r[1] for r in conn.execute("PRAGMA table_info(loop_cycles)")}
+        if "repo_slug" not in _cols:
+            conn.execute("ALTER TABLE loop_cycles ADD COLUMN repo_slug TEXT")
+    except sqlite3.Error as e:  # noqa: BLE001
+        log.warning("loop-gov: could not add loop_cycles.repo_slug (%s) — "
+                    "cross-repo cycle guard cannot bind new cycles", e)
+
+
+def _foreign_cycle_reason(cycle, args: dict | None = None) -> str | None:
+    """Why this caller may NOT act on an explicitly named cycle, or None when it may.
+
+    A cycle id is a bare integer in one shared database. Without this, a session in repo B that
+    quotes a cycle id opened by repo A reviews, scores or overrides A's work (measured 2026-12-14:
+    a review was run against another project's cycle and read its blocking finding as its own).
+    The cycle must belong to the caller's repo; a cycle with no recorded repo must at least be
+    this session's own.
+    """
+    try:
+        cyc_repo = (cycle["repo_slug"] or "").strip()
+        cyc_sess = (cycle["session_id"] or "").strip()
+        cyc_id = cycle["id"]
+    except (KeyError, IndexError, TypeError):
+        cyc_repo, cyc_sess, cyc_id = "", "", "?"
+    lock = _read_lock(args) or {}
+    mine = str(lock.get("repo_slug") or "").strip() or _derive_slug(args)
+    if cyc_repo:
+        if cyc_repo != mine:
+            return (f"cycle #{cyc_id} belongs to repo '{cyc_repo}', not '{mine}' — a cycle can "
+                    "only be used from the repo that opened it. Open your own with begin_change.")
+        return None
+    if cyc_sess and cyc_sess == get_session_id(args):
+        return None
+    return (f"cycle #{cyc_id} has no recorded repo and is not this session's — it cannot be "
+            "attributed to this repo. Open your own with begin_change.")
+
+
 def _bound_per_file(sections: list, budget: int, total: int,
                     docs_only: bool) -> str:
     """Allocate the budget ACROSS the changed files so no file is invisible.
@@ -9213,6 +9261,11 @@ def _feedback_accept(args: dict) -> CallToolResult:
                 type="text",
                 text=f"Error: Cycle #{cycle_id} not found in loop-governance DB. Use cycle_query to find valid cycle IDs."
             )])
+        _foreign = _foreign_cycle_reason(conn.execute(
+            "SELECT id, session_id, repo_slug FROM loop_cycles WHERE id = ?", (cycle_id,)).fetchone(), args)
+        if _foreign:
+            conn.close()
+            return CallToolResult(content=[TextContent(type="text", text=f"Error: {_foreign}")])
         # Fix GAP #5: update decision from PENDING to MOVE_ON when accepted
         # Don't overwrite STOP decisions (from pre-commit hook score-cycle)
         current_decision = existing["decision"] or "PENDING"
@@ -9362,6 +9415,11 @@ def _feedback_override(args: dict) -> CallToolResult:
                 type="text",
                 text=f"Error: Cycle #{cycle_id} not found in loop-governance DB. Use cycle_query to find valid cycle IDs."
             )])
+        _foreign = _foreign_cycle_reason(conn.execute(
+            "SELECT id, session_id, repo_slug FROM loop_cycles WHERE id = ?", (cycle_id,)).fetchone(), args)
+        if _foreign:
+            conn.close()
+            return CallToolResult(content=[TextContent(type="text", text=f"Error: {_foreign}")])
         conn.execute(
             "UPDATE loop_cycles SET user_overrode=1, decision=?, outcome_note=?, "
             "unscored_reason=COALESCE(?, unscored_reason) WHERE id=?",
@@ -9712,7 +9770,8 @@ def _request_interruption(args: dict) -> CallToolResult:
     try:
         sub_cycle_id = _create_pending_cycle(
             sub_task_id, (state or {}).get("session_id", ""),
-            "Created by request_interruption — call feedback_accept to score")
+            "Created by request_interruption — call feedback_accept to score",
+            repo_slug=str((state or {}).get("repo_slug") or ""))
     except Exception as e:
         log.error("interruption: could not create the sub-task cycle for %s: %s", sub_task_id, e)
         return CallToolResult(content=[TextContent(type="text", text=(
@@ -9938,7 +9997,8 @@ def _promote_issue_to_task(args: dict) -> CallToolResult:
     # the two could drift. Same shape as `_request_interruption`: create first, refuse on failure.
     try:
         cycle_id = _create_pending_cycle(task_id, session_id,
-                                         f"Promoted from issue: {description}")
+                                         f"Promoted from issue: {description}",
+                                         repo_slug=_derive_slug(args, _session_repo_path(args)))
     except Exception as e:
         log.error("promote_issue_to_task: could not create the cycle for %s: %s", task_id, e)
         return CallToolResult(content=[TextContent(type="text", text=(

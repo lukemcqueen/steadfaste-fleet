@@ -214,6 +214,56 @@ def _decision_line(findings_json: str, verdict: str) -> str:
             "(fold only if trivial; never re-review for them)")
 
 
+def _caller_repo_slug(start: Path | None = None) -> str:
+    """Slug of the repo this process runs in: the MAIN checkout's directory name, so a linked
+    worktree and its main checkout are one repo (the same rule the loop-gov server uses)."""
+    import subprocess
+    try:
+        out = subprocess.run(
+            ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            cwd=str(start or Path.cwd()), capture_output=True, text=True, timeout=10)
+        common = Path(out.stdout.strip()) if out.returncode == 0 and out.stdout.strip() else None
+    except (OSError, subprocess.SubprocessError):
+        common = None
+    if common is not None and common.name == ".git":
+        return common.parent.name
+    return (start or Path.cwd()).name
+
+
+def _foreign_cycle_reason(db_path: Path, cycle_id: int, caller_slug: str | None = None):
+    """Why this process may not review `cycle_id`, or None when it may.
+
+    A cycle id is a bare integer in a database shared by every repo. A review recorded against
+    another repo's cycle reads that repo's findings as this one's (measured 2026-12-14), so a
+    cycle is reviewable only from the repo that opened it. A cycle with no recorded repo
+    (opened before the column existed) cannot be attributed and is refused too.
+    """
+    import sqlite3
+    try:
+        conn = sqlite3.connect(str(db_path))
+        try:
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(loop_cycles)")}
+            if "repo_slug" not in cols:
+                return None          # a store that predates the column: nothing to compare
+            row = conn.execute("SELECT repo_slug FROM loop_cycles WHERE id=?",
+                               (cycle_id,)).fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return None                  # an unreadable store is reported by the review itself
+    if row is None:
+        return None                  # an unknown id is reported by the review itself
+    owner = (row[0] or "").strip()
+    mine = caller_slug or _caller_repo_slug()
+    if not owner:
+        return (f"cycle #{cycle_id} has no recorded repo, so it cannot be attributed to "
+                f"'{mine}'. Open your own cycle with begin_change.")
+    if owner != mine:
+        return (f"cycle #{cycle_id} belongs to repo '{owner}', not '{mine}' — a cycle can only "
+                "be reviewed from the repo that opened it. Open your own with begin_change.")
+    return None
+
+
 def _current_review(db_path: Path, cycle_id: int):
     """``(verdict, findings_json)`` of the cycle's current row, or None."""
     if not Path(db_path).exists():
@@ -873,6 +923,10 @@ def main() -> int:
         return 2
 
     db_path = Path(args.db).expanduser()
+    foreign = _foreign_cycle_reason(db_path, args.cycle_id)
+    if foreign:
+        print(f"Error: {foreign}", file=sys.stderr)
+        return 2
     rereview_round, prior_blocking = None, None
     if args.re_review:
         done = _rereview_count(db_path, args.cycle_id)
