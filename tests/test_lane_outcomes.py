@@ -225,3 +225,16 @@ def test_a_store_the_cron_stopped_feeding_is_reported(tmp_path):
 def test_the_cron_is_in_the_manifest():
     src = (_REPO / "ops" / "install" / "cron-manifest.yaml").read_text()
     assert "name: agent-lane-outcomes" in src and "script: lane-outcomes.py" in src
+
+
+def test_a_damaged_store_is_read_not_crashed_on(tmp_path):
+    """ADV-14285-1: non-object JSON lines and an unreadable store must not raise."""
+    store = tmp_path / "s.jsonl"
+    store.write_text('[]\n1\n"x"\nnot json\n{"agent_id": "a1"}\n')
+    assert lo.known_ids(store) == {"a1"}
+    store.chmod(0)
+    try:
+        assert lo.known_ids(store) == set()
+        assert lo.record([{"agent_id": "z"}], tmp_path / "other.jsonl") == 1   # recorder still works
+    finally:
+        store.chmod(0o644)

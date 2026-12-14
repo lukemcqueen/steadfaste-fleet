@@ -172,18 +172,30 @@ def flattened(rows: list[dict]) -> list[dict]:
     return bad
 
 
+def known_ids(store: Path) -> set:
+    """agent_ids already stored. A damaged store (non-object line, unreadable file) reads as
+    what can be read, never as a crash: the doctor must report, and the recorder must append."""
+    known: set = set()
+    try:
+        text = store.read_text(errors="replace")
+    except OSError:
+        return known
+    for line in text.splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("agent_id") is not None:
+            known.add(row["agent_id"])
+    return known
+
+
 def record(rows: list[dict], store: Path = STORE) -> int:
     """Append rows whose agent_id is not stored yet; returns how many were new."""
     store.parent.mkdir(parents=True, exist_ok=True)
     with open(f"{store}.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        known = set()
-        if store.exists():
-            for line in store.read_text(errors="replace").splitlines():
-                try:
-                    known.add(json.loads(line).get("agent_id"))
-                except ValueError:
-                    continue
+        known = known_ids(store)
         fresh = [r for r in rows if r["agent_id"] not in known]
         if fresh:
             with store.open("a") as fh:
@@ -194,14 +206,15 @@ def record(rows: list[dict], store: Path = STORE) -> int:
 STALE_AFTER = 2 * 86400     # the cron runs every 6h; two days without a write means it is not running
 
 
+def _mtime(store: Path) -> float:
+    try:
+        return store.stat().st_mtime
+    except OSError:
+        return 0.0          # missing or unreadable counts as never written
+
+
 def _unrecorded(rows: list[dict], store: Path) -> int:
-    known = set()
-    if store.exists():
-        for line in store.read_text(errors="replace").splitlines():
-            try:
-                known.add(json.loads(line).get("agent_id"))
-            except ValueError:
-                continue
+    known = known_ids(store)
     return sum(1 for r in rows if r["agent_id"] not in known)
 
 
@@ -215,7 +228,7 @@ def check_lane_models(res, projects: Optional[Path] = None, agents: Optional[Pat
         return
     rows = collect(projects, agents, since=time.time() - days * 86400, with_usage=False)
     behind = _unrecorded(rows, store) if rows else 0
-    if behind and (not store.exists() or time.time() - store.stat().st_mtime > STALE_AFTER):
+    if behind and time.time() - _mtime(store) > STALE_AFTER:
         res.add("Jev lane recorder", "WARN",
                 f"{behind} lane run(s) are not in {store} and it has not been written for over "
                 "2 days — the agent-lane-outcomes cron is not feeding it",
