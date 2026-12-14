@@ -102,6 +102,7 @@ These run on every agent in the fleet. Created by `install-crons.sh`.
 | `agent-memory-to-brain-sync` | `0 */6 * * *` | no_agent | `agent-memory-to-brain-sync.py` | local | the fleet owner |
 | `agent-governance-auditor` | `0 */6 * * *` | no_agent | `agent-governance-auditor.py` | origin | the fleet owner |
 | `agent-learning-collector` | `0 */6 * * *` | no_agent | `agent-learning-collector.py` | local | the fleet owner |
+| `agent-lane-outcomes` | `15 */6 * * *` | no_agent | `lane-outcomes.py` | local | the fleet owner |
 | `agent-cron-quality-watchdog` | `*/10 * * * *` | no_agent | `agent-cron-quality-watchdog.py` | origin | the fleet owner |
 | `agent-scoring-activity-watchdog` | `0 14,20 * * *` | no_agent | `agent-scoring-activity-watchdog.py` | origin | the fleet owner |
 | `agent-model-health-watchdog` | `0 7 * * *` | no_agent | `agent-model-health-watchdog.py` | origin | the fleet owner |

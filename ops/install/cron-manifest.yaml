@@ -193,6 +193,17 @@ crons:
   no_agent: true
   model: ''
   provider: ''
+- name: agent-lane-outcomes
+  scope: universal
+  schedule: 15 */6 * * *
+  script: lane-outcomes.py
+  prompt: ''
+  skill: ''
+  deliver: local
+  workdir: ''
+  no_agent: true
+  model: ''
+  provider: ''
 - name: agent-llm-judge-scorer-weekday
   scope: universal
   schedule: 30 13,20 * * 1-5

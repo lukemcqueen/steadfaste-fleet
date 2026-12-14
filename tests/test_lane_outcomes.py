@@ -49,9 +49,10 @@ def _run(tmp_path, agent_id, agent_type, ran, named=False, desc="secret task tex
     (sub / f"agent-{agent_id}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
 
 
-def _check(tmp_path):
+def _check(tmp_path, fresh=True):
     res = Results()
-    lo.check_lane_models(res, projects=tmp_path / "projects", agents=tmp_path / "agents")
+    lo.check_lane_models(res, projects=tmp_path / "projects", agents=tmp_path / "agents",
+                         store=tmp_path / "fresh-store.jsonl" if fresh else tmp_path / "s.jsonl")
     return {c["name"]: c for c in res.checks}
 
 
@@ -201,3 +202,26 @@ def test_a_meta_with_no_model_field_is_not_a_pass(tmp_path):
         d.pop("model", None)
         m.write_text(json.dumps(d))
     assert _check(tmp_path)[lo.CHECK_NAME]["status"] == "WARN"
+
+
+def test_a_store_the_cron_stopped_feeding_is_reported(tmp_path):
+    """The recorder is only useful while something runs it: unrecorded runs plus a store
+    untouched for two days means the cron is not firing."""
+    import os, time
+    _agents(tmp_path)
+    _run(tmp_path, "a1", "jev-lane-small", "claude-haiku-5-5")
+    assert "Jev lane recorder" in _check(tmp_path)            # no store at all: reported
+    store = tmp_path / "fresh-store.jsonl"
+    rows = lo.collect(tmp_path / "projects", tmp_path / "agents", since=0)
+    lo.record(rows, store)
+    assert "Jev lane recorder" not in _check(tmp_path)        # recorded: quiet
+    _run(tmp_path, "a2", "jev-lane-small", "claude-haiku-5-5")
+    assert "Jev lane recorder" not in _check(tmp_path)        # new run but store fresh: quiet
+    old = time.time() - 3 * 86400
+    os.utime(store, (old, old))
+    assert "Jev lane recorder" in _check(tmp_path)            # new run and stale store: reported
+
+
+def test_the_cron_is_in_the_manifest():
+    src = (_REPO / "ops" / "install" / "cron-manifest.yaml").read_text()
+    assert "name: agent-lane-outcomes" in src and "script: lane-outcomes.py" in src

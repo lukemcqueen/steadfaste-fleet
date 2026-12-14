@@ -191,14 +191,36 @@ def record(rows: list[dict], store: Path = STORE) -> int:
         return len(fresh)
 
 
+STALE_AFTER = 2 * 86400     # the cron runs every 6h; two days without a write means it is not running
+
+
+def _unrecorded(rows: list[dict], store: Path) -> int:
+    known = set()
+    if store.exists():
+        for line in store.read_text(errors="replace").splitlines():
+            try:
+                known.add(json.loads(line).get("agent_id"))
+            except ValueError:
+                continue
+    return sum(1 for r in rows if r["agent_id"] not in known)
+
+
 def check_lane_models(res, projects: Optional[Path] = None, agents: Optional[Path] = None,
-                      days: int = 14) -> None:
+                      days: int = 14, store: Optional[Path] = None) -> None:
     """Doctor check; silent when this host has no Claude Code projects directory."""
     projects = PROJECTS if projects is None else projects
     agents = AGENTS if agents is None else agents
+    store = STORE if store is None else store
     if not projects.is_dir():
         return
     rows = collect(projects, agents, since=time.time() - days * 86400, with_usage=False)
+    behind = _unrecorded(rows, store) if rows else 0
+    if behind and (not store.exists() or time.time() - store.stat().st_mtime > STALE_AFTER):
+        res.add("Jev lane recorder", "WARN",
+                f"{behind} lane run(s) are not in {store} and it has not been written for over "
+                "2 days — the agent-lane-outcomes cron is not feeding it",
+                fix="Run `python3 ~/.steadfaste-fleet/scripts/lane-outcomes.py`, then check the "
+                    "agent-lane-outcomes job exists in the Hermes cron list (cron-manifest.yaml).")
     if not rows:
         res.add(CHECK_NAME, "INFO", f"no jev-lane subagent runs in the last {days} days "
                 "(nothing to verify, nothing measured)")
