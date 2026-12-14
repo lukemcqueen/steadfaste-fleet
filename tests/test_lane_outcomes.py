@@ -190,3 +190,14 @@ def test_a_renamed_layout_field_is_reported_not_passed(tmp_path):
         d.pop("modelNotNamed", None)
         m.write_text(json.dumps(d))
     assert _check(tmp_path)[lo.CHECK_NAME]["status"] == "WARN"
+
+
+def test_a_meta_with_no_model_field_is_not_a_pass(tmp_path):
+    """ADV-14258-1: modelNotNamed + a declared lane but no `model` verifies nothing."""
+    _agents(tmp_path)
+    _run(tmp_path, "a1", "jev-lane-small", "claude-haiku-5-5")
+    for m in (tmp_path / "projects").rglob("*.meta.json"):
+        d = json.loads(m.read_text())
+        d.pop("model", None)
+        m.write_text(json.dumps(d))
+    assert _check(tmp_path)[lo.CHECK_NAME]["status"] == "WARN"

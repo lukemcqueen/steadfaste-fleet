@@ -214,7 +214,8 @@ def check_lane_models(res, projects: Optional[Path] = None, agents: Optional[Pat
                     "(docs/plans/jev-lane-routing-measure-first.md, P0).")
         return
     lanes = sorted({r["lane"] for r in rows})
-    judged = sum(1 for r in rows if r.get("model_not_named") and r.get("declared_model"))
+    judged = sum(1 for r in rows if r.get("model_not_named") and r.get("declared_model")
+                 and (r.get("ran_models") or r.get("meta_model")))
     if not judged:
         # Never PASS on nothing it could read: Claude Code may have renamed `modelNotNamed`,
         # or every lane file declares something unjudgeable (`inherit`).
