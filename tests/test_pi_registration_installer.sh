@@ -48,6 +48,19 @@ if [[ ! -f "$SCRIPT" ]]; then
   exit 1
 fi
 
+# The installer reads the manifest with an interpreter that can import PyYAML and
+# finds it through the REAL home (the fleet venv). The temp HOME below hides that
+# venv, so on a host whose default python lacks yaml (macOS) the installer would
+# do nothing at all: resolve the interpreter first and hand it over.
+if [[ -z "${PYTHON:-}" ]]; then
+  PYTHON="$(bash "$REPO/ops/scripts/lib/python-with-module.sh" --print yaml 2>/dev/null || true)"
+fi
+if [[ -z "$PYTHON" ]]; then
+  echo "  FAIL  no interpreter with PyYAML on this host — the installer cannot run here"
+  exit 1
+fi
+export PYTHON
+
 TD="$(mktemp -d)"
 trap 'rm -rf "$TD"' EXIT
 export HOME="$TD/home"

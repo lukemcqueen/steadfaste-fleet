@@ -197,4 +197,9 @@ def main():
             if latest: save_last_id(latest)
         except Exception:
             print("expected — silently handled", file=sys.stderr)
+    # The DLQ/stuck state must outlive this run, or every run alerts again.
+    save_state(state)
+
+
+if __name__ == "__main__":
     main()
