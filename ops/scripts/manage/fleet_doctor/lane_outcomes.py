@@ -58,7 +58,14 @@ def declared_model(agent_type: str, agents_dir: Path = AGENTS) -> str:
         return ""
     head = text.split("---")[1] if text.startswith("---") and text.count("---") >= 2 else ""
     m = re.search(r"^model:\s*([A-Za-z0-9._-]+)\s*$", head, re.M)
-    return m.group(1).lower() if m else ""
+    return family_of(m.group(1)) if m else ""
+
+
+def family_of(value: str) -> str:
+    """haiku / sonnet / opus for an alias or a full id (`claude-haiku-5-5`); "" for anything
+    else (`inherit`, a pinned third-party id), which cannot be judged against a family."""
+    value = (value or "").lower()
+    return next((f for f in FAMILIES if f in value), "")
 
 
 def in_family(model: str, declared: str) -> bool:
@@ -157,7 +164,9 @@ def flattened(rows: list[dict]) -> list[dict]:
         declared = row.get("declared_model") or ""
         if not declared or not row.get("model_not_named"):
             continue            # no agent file to compare, or the caller chose the model
-        ran = row.get("ran_models") or [row.get("meta_model") or ""]
+        ran = [m for m in (row.get("ran_models") or [row.get("meta_model") or ""]) if m]
+        if not ran:
+            continue            # the run recorded no model at all: unverifiable, not flattened
         if not all(in_family(m, declared) for m in ran):
             bad.append(row)
     return bad

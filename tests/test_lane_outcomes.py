@@ -144,3 +144,30 @@ def test_the_recorder_script_runs_and_summarises(tmp_path):
 def test_the_check_is_registered_in_both_doctor_lists():
     src = (_MANAGE / "fleet_doctor" / "cli.py").read_text()
     assert src.count("check_lane_models,") == 2 and "import check_lane_models" in src
+
+
+def test_a_lane_file_with_a_full_model_id_is_still_judged(tmp_path):
+    """ADV-14250-1: `model: claude-haiku-5-5` is valid in an agent file; it must not make
+    every run look flattened."""
+    agents = _agents(tmp_path)
+    (agents / "jev-lane-small.md").write_text("---\nname: x\nmodel: claude-haiku-5-5\n---\n")
+    _run(tmp_path, "a1", "jev-lane-small", "claude-haiku-5-5")
+    assert _check(tmp_path)[lo.CHECK_NAME]["status"] == "PASS"
+    _run(tmp_path, "a2", "jev-lane-small", "claude-opus-5-5")        # still catches a real mismatch
+    assert _check(tmp_path)[lo.CHECK_NAME]["status"] == "WARN"
+
+
+def test_an_unjudgeable_declaration_is_skipped_not_flagged(tmp_path):
+    agents = _agents(tmp_path)
+    (agents / "jev-lane-small.md").write_text("---\nname: x\nmodel: inherit\n---\n")
+    _run(tmp_path, "a1", "jev-lane-small", "claude-opus-5-5")
+    assert _check(tmp_path)[lo.CHECK_NAME]["status"] == "PASS"       # 0 judged, nothing to hold
+
+
+def test_a_run_with_no_recorded_model_is_not_called_flattened(tmp_path):
+    """ADV-14250-2: a partial layout must not read as 'declared haiku, ran <nothing>'."""
+    _agents(tmp_path)
+    _run(tmp_path, "a1", "jev-lane-small", "")
+    for f in (tmp_path / "projects").rglob("agent-a1.jsonl"):
+        f.write_text("")                                            # no assistant rows either
+    assert _check(tmp_path)[lo.CHECK_NAME]["status"] == "PASS"
