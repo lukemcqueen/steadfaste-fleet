@@ -761,3 +761,34 @@ def test_installer_refuses_an_unset_token(tmp_path):
         "gateway-claude.yaml": _cfg("TELEGRAM_BOT_TOKEN_CLAUDE", "claude"),
     }, [])
     assert r.returncode == 1 and "not set" in r.stderr
+
+
+def _systemd_loader(tmp_path, reload_rc):
+    """load_verified_systemd lifted out of the installer, with a stub systemctl."""
+    import re
+    import shutil
+    src = (Path(__file__).resolve().parents[1] / "ops/scripts/install/install-gateway-agent.sh").read_text()
+    fn = re.search(r"^load_verified_systemd\(\) \{.*?^\}", src, re.S | re.M).group(0)
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (bindir / "systemctl").write_text(
+        "#!/bin/bash\ncase \"$2\" in\n"
+        f"  daemon-reload) echo 'Failed to connect to bus' >&2; exit {reload_rc} ;;\n"
+        "  *) exit 0 ;;\nesac\n")
+    (bindir / "systemctl").chmod(0o755)
+    (bindir / "sleep").symlink_to(shutil.which("sleep"))
+    script = tmp_path / "go.sh"
+    script.write_text(fn + '\nload_verified_systemd "fleet-gateway-claude"\n')
+    return subprocess.run(["/bin/bash", str(script)], capture_output=True, text=True,
+                          env={"PATH": str(bindir), "GATEWAY_LOAD_RETRY_S": "0"}, timeout=60)
+
+
+def test_a_failed_daemon_reload_is_reported_not_swallowed(tmp_path):
+    r = _systemd_loader(tmp_path, reload_rc=1)
+    assert r.returncode == 0                      # the unit is active: the verdict is unchanged
+    assert "daemon-reload failed" in r.stderr and "Failed to connect to bus" in r.stderr
+
+
+def test_a_good_daemon_reload_says_nothing(tmp_path):
+    r = _systemd_loader(tmp_path, reload_rc=0)
+    assert r.returncode == 0 and "daemon-reload" not in r.stderr

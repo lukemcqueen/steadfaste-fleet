@@ -91,7 +91,13 @@ load_verified() {
 # Usage: load_verified_systemd <unit-name-without-.service>
 load_verified_systemd() {
   local name="$1"
-  systemctl --user daemon-reload >/dev/null 2>&1 || true
+  # A failed reload means systemd may start the OLD unit. It is not fatal on its own (the
+  # active check below is the verdict), but it is the first thing to look at when that check
+  # fails, so say so instead of swallowing it.
+  local reload_out
+  if ! reload_out="$(systemctl --user daemon-reload 2>&1)"; then
+    echo "⚠ systemctl --user daemon-reload failed — $name.service may run a stale unit: ${reload_out:-no output}" >&2
+  fi
   systemctl --user enable --now "$name.service" >/dev/null 2>&1 || true
   for _ in 1 2 3 4 5; do
     if systemctl --user is-active --quiet "$name.service"; then
