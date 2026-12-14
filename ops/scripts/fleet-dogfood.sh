@@ -177,7 +177,7 @@ echo "   ✓ doctor: $((SECONDS - _DOCTOR0))s"
 #    flags exactly DOGFOOD_OWN_TASK's cycle, that is THIS run's cycle being
 #    scored at end_change — exempt it. Other leaked cycles still fail.
 #    (2026-08-05.)
-_DOGFOOD_FAILS=$(echo "$DOCTOR_OUT" | grep -E '^ *❌' | grep -vcE 'Overall: FAILING' || true)
+_DOGFOOD_FAILS=$(echo "$DOCTOR_OUT" | grep -E '^ *❌' | grep -vcE 'Overall: FAILING|\[host service — does not block a push\]' || true)
 if [[ -n "$DOGFOOD_OWN_TASK" ]]; then
   _OWN_CYCLES=$(echo "$DOCTOR_OUT" | grep -cE "❌.*${DOGFOOD_OWN_TASK}" || true)
   if [[ "${_OWN_CYCLES:-0}" -gt 0 ]]; then

@@ -590,7 +590,7 @@ if [[ "$_IS_FLEET" == 1 ]] && { _detect_orch || _is_full_fleet_committer; } && [
   # current task's cycle (lock held) is INFO. So a push with leaked
   # prior-task cycles IS blocked: you cannot ship while old cycles sit
   # unscored. Luke directive: clear them during cleanup, not later.
-  _DOCTOR_FAILS=$(echo "$DOCTOR_OUTPUT" | grep -E '^ *❌' | grep -vcE 'Overall: FAILING' || true)
+  _DOCTOR_FAILS=$(echo "$DOCTOR_OUTPUT" | grep -E '^ *❌' | grep -vcE 'Overall: FAILING|\[host service — does not block a push\]' || true)
   if [[ "${_DOCTOR_FAILS:-0}" -gt 0 ]]; then
     echo ""
     echo "❌  Push blocked: doctor reports $([ "${_DOCTOR_FAILS:-0}" -eq 1 ] && echo '1 failure' || echo "${_DOCTOR_FAILS} failures")."

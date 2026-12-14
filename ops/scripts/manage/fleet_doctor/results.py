@@ -13,6 +13,14 @@ from datetime import datetime, timezone
 from .config import FLEET_REPO
 
 
+# Checks about THIS HOST's services, not about the code or the governance state a push ships.
+# They stay failures (the doctor still exits non-zero and shows them), but the pre-push gate must
+# not refuse an unrelated commit because a certificate file is missing. The doctor says so on the
+# line itself; ops/scripts/pre-push-pull reads that label, so the two cannot disagree.
+HOST_SERVICE_CHECKS = frozenset({"Nginx SSL cert", "Nginx SSL key", "Nginx syntax"})
+PUSH_EXEMPT_MARKER = "[host service — does not block a push]"
+
+
 class Results:
     def __init__(self):
         self.checks = []
@@ -112,6 +120,8 @@ class Results:
                     label += f"  [{describe(c['name'], self.dispositions)}]"
                 except Exception:  # noqa: BLE001
                     pass
+            if c["status"] == "FAIL" and c["name"] in HOST_SERVICE_CHECKS:
+                label += f"  {PUSH_EXEMPT_MARKER}"
             if compact:
                 print(f"  {label}")
             else:
