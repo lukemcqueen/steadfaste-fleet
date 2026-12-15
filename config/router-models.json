@@ -240,8 +240,8 @@
       "out": 0.6
     },
     "openrouter:z-ai/glm-5.3": {
-      "in": 0.25,
-      "out": 0.3
+      "in": 0.0698,
+      "out": 1.32
     },
     "openrouter:z-ai/glm-5.3-flash": {
       "in": 0.0356,
@@ -318,11 +318,11 @@
       "out_usd_per_m": 2.0
     },
     "openrouter:z-ai/glm-5.3": {
-      "price_usd_per_m": 0.55,
-      "ratio_of_baseline": 0.73,
-      "reason": "was the hard/writing + hard/research head at its captured $1.470/M (2026-10-28); the live catalog's OUTPUT price rose (3.6/M out) so blended $/M was $3.680 on 2026-11-15, above the hard $3.00/M cap. On 2026-11-16 the live price fell back (1.4/M out) => blended $1.470/M, UNDER the cap, so the one-file-edit promotion this note invites is now AVAILABLE - but NOT auto-applied by the scan (it preserves pool membership) and re-routing it also needs its hard_whitelist entry re-added, a vetting decision. Raised to the operator in the 2026-11-16 scan report. 0.25 in + 0.3 out = $0.550/M in the 2026-12-11 scan, sig 9e9d41acee98e9e5, the prices row above - now well UNDER the hard $3.00/M cap, so the one-file-edit promotion this note invites is AVAILABLE (operator decision, NOT auto-applied by the scan; re-routing also needs its hard_whitelist entry re-added, a vetting decision).",
-      "in_usd_per_m": 0.25,
-      "out_usd_per_m": 0.3
+      "price_usd_per_m": 1.3898,
+      "ratio_of_baseline": 1.8531,
+      "reason": "was the hard/writing + hard/research head at its captured $1.470/M (2026-10-28); the live catalog's OUTPUT price rose (3.6/M out) so blended $/M was $3.680 on 2026-11-15, above the hard $3.00/M cap. On 2026-11-16 the live price fell back (1.4/M out) => blended $1.470/M, UNDER the cap, so the one-file-edit promotion that note invited was available - but NOT auto-applied. The 2026-12-11 scan priced it at 0.25 in + 0.3 out = $0.550/M; the 2026-12-12 live scan (signature 280f647e4d71ccf7) prices it at 0.0698 in + 1.32 out = $1.3898/M, still below the hard $3.00/M cap. It remains rejected/not routed; any re-promotion is an operator decision, NOT auto-applied.",
+      "in_usd_per_m": 0.0698,
+      "out_usd_per_m": 1.32
     },
     "openrouter:minimax/minimax-m3": {
       "price_usd_per_m": 1.104,
