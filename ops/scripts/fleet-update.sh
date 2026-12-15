@@ -3865,6 +3865,57 @@ main() {
     fi
   fi
 
+  # ── Ensure time MCP server registered (ALL agents) ──
+  # Fleet-owned third-party utility (uvx mcp-server-time). The gateway daemon
+  # runs under launchd's minimal PATH (/usr/bin:/bin:/usr/sbin:/sbin), so a
+  # bare "uvx" command can never spawn (measured 2026-12-01: 106 consecutive
+  # watchdog fails, cycle #10682). Register with the ABSOLUTE uvx path —
+  # resolve it here rather than hardcoding a host path, and warn (not fail)
+  # when uvx is absent, because a missing time server is non-critical.
+  if command -v hermes >/dev/null 2>&1; then
+    local time_uvx=""
+    for cand in \
+        "$(command -v uvx 2>/dev/null || true)" \
+        "${HOME}/.hermes/bin/uvx" \
+        /usr/local/bin/uvx \
+        /opt/homebrew/bin/uvx; do
+      if [[ -n "$cand" && -x "$cand" ]]; then
+        time_uvx="$cand"
+        break
+      fi
+    done
+    if [[ -z "$time_uvx" ]]; then
+      warn "  uvx CLI not found — time MCP server cannot be registered (looked on PATH, ~/.hermes/bin, /usr/local/bin, /opt/homebrew/bin); a missing time server is non-critical"
+    else
+      if hermes mcp list 2>/dev/null | grep -q "time"; then
+        # Registered already — but a bare-name command (command: uvx) can never
+        # spawn under launchd's minimal PATH. Repoint in place via the
+        # harness's own config API (non-interactive, the sanctioned route).
+        if grep -A6 "^  time:" "${HOME}/.hermes/config.yaml" 2>/dev/null | grep -q "command: uvx$"; then
+          info "time MCP runs bare 'uvx' — repointing it at ${time_uvx}"
+          if hermes config set mcp_servers.time.command "$time_uvx" >/dev/null 2>&1; then
+            info "  ✓ time MCP command repointed to ${time_uvx}"
+          else
+            warn "  could not repoint time MCP command — run: hermes config set mcp_servers.time.command ${time_uvx}"
+          fi
+        fi
+      fi
+      if ! hermes mcp list 2>/dev/null | grep -q "time"; then
+        info "Registering time MCP server (uvx ${time_uvx})…"
+        if printf 'y\n' | hermes mcp add time --command "$time_uvx" --args "--with mcp<2 mcp-server-time" >/dev/null 2>&1; then
+          if hermes mcp list 2>/dev/null | grep -q "time"; then
+            info "  ✓ time MCP registered (restart the gateway to load tools)"
+          else
+            warn "  time mcp add reported success but is not in 'hermes mcp list' — restart the gateway, then re-run this update"
+          fi
+        else
+          warn "  hermes mcp add time failed — run: python3 ${FLEET_DEPLOY_HOME}/scripts/fleet-doctor.py --fix"
+        fi
+      fi
+      unset time_uvx cand
+    fi
+  fi
+
   deploy_nginx_configs
 
   # Deploy system scripts to /usr/local/sbin/ (root-owned, NOPASSWD-safe)

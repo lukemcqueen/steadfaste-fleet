@@ -163,6 +163,14 @@ refs/heads/main` tells you the HISTORY is right and nothing whatsoever about the
    - **"Pre-existing" is not a disposition.** The tool decides what counts as known: a check with a
      live disposition prints its owner and date, and a disposition EXPIRES (30 days) after which
      the check is STALE and undisposed again. Deferring is fine; forgetting is not.
+   - **"Fix even pre-existing warn" means root-cause the deferred item, not re-defer it.** When the
+     operator says fix the warnings, every item with a live disposition is IN SCOPE — a deferral is
+     a triage decision, not a verdict that nothing is wrong. Re-open deferred WARNs with fresh eyes:
+     a warning that has sat deferred for weeks can still hide a real, fixable defect (measured: the
+     `loop-gov daemon` check deferred 2026-10-21 turned out to be a corrupt JSON stamp file from a
+     non-atomic concurrent writer — agent-fixable, not a restart-pending artifact; see
+     `references/doctor-warning-remedies.md`). Only re-defer when the investigation actually shows
+     the cause is environmental or operator-gated.
    - This is deliberately NOT a gate — nothing blocks on it, and no warning becomes a FAIL. What it
      removes is the free, silent wave-through: an undisposed warning is now visible to the operator
      in the tool's own output, and "not part of the update cycle" is only sayable about a check
@@ -819,6 +827,14 @@ git stash push -m "desc" -- <path>
 git pull --rebase origin main
 # check if upstream fixed it; if so drop the stash: git stash drop
 ```
+
+**When one change spans committable AND orchestrator-only paths, commit the subset by pathspec — never the whole change.** The pre-commit deny-list is finer-grained than the broad `docs/orchestrator-only-paths.txt` prefixes imply: on a worker host `tests/`, `mcp-servers/`, `docs/`, `skills/`, and `ops/scripts/manage/` CAN be committed, while `ops/scripts/install/` and `ops/scripts/orch-bus/` are blocked (measured: the same session committed a test file and an MCP server file but the pre-commit hook refused `install-orch-crons.sh` and `adversarial-review.py` with "Send a bus message to Moses/Esther"). Do NOT revert the whole change because one path is blocked:
+1. `git add` the committable files; `git commit --only -F <msg> -- <committable paths>` (pathspec-scoped — a bare amend or bare commit is refused).
+2. Save the blocked files' diffs: `git diff -- <blocked paths> > ~/.hermes/cache/scratch/orchestrator-<name>.diff`, then `git checkout -- <blocked paths>` so the tree stays clean.
+3. Message the orchestrator naming the diff paths + why (include the CI-failure urgency if a committed test asserts the OLD canonical — see llm-cost-optimization's "test that asserts the CANONICAL by LITERAL" pitfall).
+4. `git push` the committable subset now; do not wait for the orchestrator.
+
+**After a `git pull --rebase`, a commit you made locally can be DROPPED as "patch contents already upstream"** — a peer (or a peer's rebase) landed the identical change while you worked, so your local commit is redundant, not lost. The rebase prints `dropping <sha> <subject> -- patch contents already upstream` and leaves HEAD == origin/main with a clean tree. Verify with `git rev-parse --short HEAD origin/main` (equal) and `git status --short` (empty), then do NOT re-commit and do NOT push — there is nothing of yours left to ship. If the message appears but HEAD != origin, a merge/rebase is still in flight or a different commit is involved; check `git log --oneline -6` before concluding.
 
 ## Pitfall 7: Analytics-endpoint config bugs look like perf problems
 

@@ -471,6 +471,25 @@ def main() -> int:
             real_probe.exists() and "TraceFlags" in real_text and "SKEW:" in real_text,
             f"{real_probe} exists={real_probe.exists()} bytes={len(real_text)}",
         )
+
+        # --- S5: the `time` server is a MANAGED fleet server (uvx mcp-server-time),
+        # not an unmanaged generic probe. It must be reported by NAME with its
+        # expected tools (get_current_time/convert_time) when its probe fails.
+        wd5 = load_wd(tmp)
+        healthy_config = (
+            "  time:\n"
+            "    command: /usr/local/bin/uvx\n"
+            "    args: ['--with', 'mcp<2', 'mcp-server-time']\n"
+            "    enabled: true\n"
+        )
+        # Point the probe at a failing command so the managed map is exercised:
+        # the alert must name `time` with WARNING, not "(unmanaged)".
+        out5 = run_wd(wd5, tmp, healthy_config, runs=2)
+        check(
+            "S5 time server failure names 'time' managed (not unmanaged)",
+            "time" in out5 and "unmanaged" not in out5,
+            out5[:400],
+        )
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

@@ -71,6 +71,10 @@ EXPECTED_TOOLS = {
     "review": ("review", CRITICAL, ["rereview_change", "cycle_query", "feedback_accept"]),
     "tasks": ("tasks", CRITICAL, ["task_add", "task_update"]),
     "agent-bus": ("agent-bus (fleet-bus)", WARNING, ["inbox_read", "inbox_send"]),
+    # Fleet-owned third-party utility (uvx mcp-server-time). Managed so the
+    # probe requires its real tools; WARNING — a missing time server is
+    # annoying, never a write-deadlock.
+    "time": ("time", WARNING, ["get_current_time", "convert_time"]),
     "fleet-bus": ("agent-bus (fleet-bus)", WARNING, ["inbox_read", "inbox_send"]),
 }
 
