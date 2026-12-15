@@ -487,7 +487,11 @@ def main() -> int:
         out5 = run_wd(wd5, tmp, healthy_config, runs=2)
         check(
             "S5 time server failure names 'time' managed (not unmanaged)",
-            "time" in out5 and "unmanaged" not in out5,
+            # an alert WAS produced (probe failed), and its header names the server exactly,
+            # as a managed WARNING-class entry: "...(non-critical): time\n", never "time (unmanaged)".
+            # Verified to FAIL against the watchdog without the "time" map entry (it prints
+            # "time (unmanaged)").
+            "MCP server down (non-critical): time\n" in out5 and "(unmanaged)" not in out5,
             out5[:400],
         )
     finally:
