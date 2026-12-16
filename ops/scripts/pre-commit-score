@@ -1560,6 +1560,13 @@ STAGED_FILES=$(git -c core.quotePath=false diff --cached --no-renames --name-onl
 
 # Only SCORING is skipped when nothing is left to score (deletions, lock files,
 # images). Every gate after it still runs.
+# The report lines after the gates read these; a deletion-only commit never
+# enters the block below, and under `set -u` the unset names aborted the hook
+# AFTER every gate had passed. Default them so that path reports "nothing scored".
+SCORE_OUTPUT='{"decision":"LOOP"}'
+TASK_ID="precommit-nothing-to-score"
+PASS_PCT=100
+MEASURE_WARN=""
 if [[ -n "$STAGED_FILES" ]]; then
 
 # Get the parent commit hash for --prev-code-file
