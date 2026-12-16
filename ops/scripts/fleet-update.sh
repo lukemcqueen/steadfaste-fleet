@@ -670,6 +670,7 @@ register "ops/scripts/manage/fleet_doctor/lane_outcomes.py" "${FLEET_DEPLOY_HOME
 # Every file in the package is registered INDIVIDUALLY: a new module added here
 # but not registered simply never reaches a host, and the check it holds reads
 # as absent everywhere except the machine that wrote it.
+register "ops/scripts/manage/fleet_doctor/mcp_identity.py"  "${FLEET_DEPLOY_HOME}/scripts/fleet_doctor/mcp_identity.py"
 register "ops/scripts/manage/fleet_doctor/mcp_names.py"     "${FLEET_DEPLOY_HOME}/scripts/fleet_doctor/mcp_names.py"
 register "ops/scripts/manage/fleet_doctor/router_layer.py"   "${FLEET_DEPLOY_HOME}/scripts/fleet_doctor/router_layer.py"
 register "ops/scripts/manage/fleet_doctor/stale_premigration_home.py" "${FLEET_DEPLOY_HOME}/scripts/fleet_doctor/stale_premigration_home.py"
