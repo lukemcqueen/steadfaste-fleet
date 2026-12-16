@@ -11,6 +11,7 @@ import time
 from .results import Results
 from .router_layer import check_jev_layer, check_provider_policy
 from .mcp_names import check_mcp_role_names, check_mcp_command_paths
+from .mcp_identity import check_mcp_server_identity
 from .stale_premigration_home import check_stale_premigration_home
 from .env_backup_sprawl import check_env_backup_sprawl
 from .lane_outcomes import check_lane_models
@@ -170,6 +171,7 @@ def main():
         check_jev_layer,
         check_mcp_role_names,
         check_mcp_command_paths,
+        check_mcp_server_identity,
         check_hook_drift,
         check_cron_runtime_scripts,
         check_langfuse_observability,
