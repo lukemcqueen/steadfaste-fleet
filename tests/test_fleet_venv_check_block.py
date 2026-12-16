@@ -25,7 +25,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 DEPLOY = REPO / "ops" / "scripts" / "fleet-update.sh"
 START = "# ── The fleet venv must EXIST"
-END = "# ── Ensure tasks MCP server registered"
+END = "# ── Hermes MCP registrations: the Hermes ADAPTER's job"
 
 PREAMBLE = """#!/usr/bin/env bash
 set -uo pipefail

@@ -21,6 +21,10 @@
 #    bash install-crons.sh --dry-run    # show what would be created
 #    bash install-crons.sh --force      # recreate all crons (overwrite)
 #    bash install-crons.sh --uninstall  # remove all hermes crons
+#
+#  --uninstall works WITHOUT the hermes CLI (plan X3): the fleet's own job names
+#  are then removed from ~/.hermes/cron/jobs.json directly (backup first; every
+#  other job is untouched). Unknown option → usage, exit 2.
 # ─────────────────────────────────────────────────────────────
 set -euo pipefail
 
@@ -48,9 +52,18 @@ HERMES_CMD=""
 # agent; no new var. create_cron fails loudly if a telegram-delivering cron
 # is requested without it — a cron that delivers nowhere is the silent-loss
 # class (origin=null bug, 2026-07).
-TELEGRAM_HOME_CHANNEL="$(grep -E '^TELEGRAM_HOME_CHANNEL=' "${HERMES_HOME}/.env" 2>/dev/null | head -1 | cut -d= -f2- | tr -d '"' | tr -d "'")"
-# Try to find hermes command
+# `|| true`: a host without ~/.hermes/.env (no Hermes at all) makes grep exit 2,
+# which pipefail + set -e turned into a silent exit 2 before any option ran.
+TELEGRAM_HOME_CHANNEL="$(grep -E '^TELEGRAM_HOME_CHANNEL=' "${HERMES_HOME}/.env" 2>/dev/null | head -1 | cut -d= -f2- | tr -d '"' | tr -d "'" || true)"
+# Try to find hermes command — fleet_cli (paths.inc.sh) is the one resolver when
+# it is deployed beside os-config.sh; the loop below is the legacy fallback.
+if [[ -f "${SCRIPT_DIR}/install/paths.inc.sh" ]]; then
+  # shellcheck source=install/paths.inc.sh
+  source "${SCRIPT_DIR}/install/paths.inc.sh"
+  HERMES_CMD="$(fleet_cli hermes || true)"
+fi
 for candidate in hermes "${HERMES_HOME}/hermes-agent/venv/bin/hermes"; do
+  [[ -n "$HERMES_CMD" ]] && break
   if command -v "$candidate" &>/dev/null; then
     HERMES_CMD="$candidate"
     break
@@ -70,27 +83,20 @@ SKIPPED=0
 FAILED=0
 WOULD_CREATE=0
 
+usage() { echo "Usage: $(basename "$0") [--dry-run] [--force] [--uninstall]"; }
 parse_args() {
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --dry-run) DRY_RUN=true; shift ;;
       --force) FORCE=true; shift ;;
       --uninstall) UNINSTALL=true; shift ;;
-      *) warn "Unknown option: $1"; shift ;;
+      -h|--help) usage; exit 0 ;;
+      *) error "Unknown option: $1"; usage >&2; exit 2 ;;
     esac
   done
 }
 parse_args "$@"
 
-# ── Pre-flight checks ──────────────────────────────────────
-if $UNINSTALL; then
-  if [[ -z "$HERMES_CMD" ]]; then
-    warn "Hermes not found — nothing to uninstall"
-    exit 0
-  fi
-  info "Uninstalling Hermes cron jobs…"
-  # Allow uninstall even without hermes by removing from jobs.json
-fi
 
 # ── Helper: check if a cron job exists ────────────────────
 cron_exists() {
@@ -569,10 +575,9 @@ remove_cron() {
   fi
 }
 
-if $UNINSTALL; then
-  echo ""
-  printf "${CYAN}━━━ Uninstalling Hermes Cron Jobs ━━━${RESET}\n\n"
-  for job in \
+# The fleet's own Hermes cron names — the uninstall allow-list.
+FLEET_CRON_NAMES=""
+for job in \
     "agent-md-prune-scan" \
     "agent-md-prune-apply" \
     "agent-auto-save-sessions" \
@@ -619,13 +624,73 @@ if $UNINSTALL; then
     "agent-unannounced-probe" \
     "fleet-bus-failover-watchdog" \
     "fleet-bus-workday"; do
-  
-  
-  
-  
+  FLEET_CRON_NAMES="${FLEET_CRON_NAMES} ${job}"
+done
 
-  
-  
+# X3: without the hermes CLI, edit jobs.json directly — only the names above
+# leave; the file is backed up first and written atomically.
+uninstall_from_jobs_json() {
+  if [[ ! -f "$CRON_JOBS_FILE" ]]; then
+    info "No ${CRON_JOBS_FILE/$HOME/~} — no Hermes crons to remove"
+    return 0
+  fi
+  python3 - "$CRON_JOBS_FILE" "$FLEET_CRON_NAMES" "$DRY_RUN" <<'PY'
+import json, os, shutil, sys, time
+path, names, dry = sys.argv[1], set(sys.argv[2].split()), sys.argv[3] == "true"
+try:
+    with open(path) as fh:
+        data = json.load(fh)
+except (OSError, ValueError) as exc:
+    print(f"cannot parse {path}: {exc} — left untouched", file=sys.stderr)
+    sys.exit(1)
+def is_ours(j):
+    return isinstance(j, dict) and j.get("name") in names
+removed = []
+if isinstance(data, dict) and isinstance(data.get("jobs"), list):
+    removed = [j["name"] for j in data["jobs"] if is_ours(j)]
+    data["jobs"] = [j for j in data["jobs"] if not is_ours(j)]
+elif isinstance(data, list):
+    removed = [j["name"] for j in data if is_ours(j)]
+    data = [j for j in data if not is_ours(j)]
+elif isinstance(data, dict):
+    removed = [j["name"] for j in data.values() if is_ours(j)]
+    data = {k: j for k, j in data.items() if not is_ours(j)}
+if not removed:
+    print("no fleet crons in jobs.json")
+    sys.exit(0)
+if dry:
+    for n in removed:
+        print(f"[DRY-RUN] Would remove cron: {n}")
+    sys.exit(0)
+# Write THROUGH a symlink (a dotfiles-managed jobs.json stays a link), keep the
+# file's mode (a 0600 jobs.json carries delivery targets and prompts), and never
+# overwrite an earlier backup (pid + ns in the name, O_EXCL copy).
+real = os.path.realpath(path)
+mode = os.stat(real).st_mode & 0o7777
+backup = f"{real}.bak-fleet-uninstall-{time.strftime('%Y%m%dT%H%M%S')}-{os.getpid()}-{time.time_ns() % 10**9:09d}"
+with open(real, "rb") as src, os.fdopen(os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode), "wb") as dst:
+    shutil.copyfileobj(src, dst)
+tmp = f"{real}.tmp.{os.getpid()}"
+fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+with os.fdopen(fd, "w") as fh:
+    json.dump(data, fh, indent=2)
+    fh.write("\n")
+os.chmod(tmp, mode)
+os.replace(tmp, real)
+print(f"removed {len(removed)} fleet cron(s) from {path} (backup {backup}): {', '.join(removed)}")
+PY
+}
+
+if $UNINSTALL; then
+  echo ""
+  printf "${CYAN}━━━ Uninstalling Hermes Cron Jobs ━━━${RESET}\n\n"
+  if [[ -z "$HERMES_CMD" ]]; then
+    warn "hermes CLI not found — removing the fleet's jobs from jobs.json directly"
+    uninstall_from_jobs_json || exit 1
+    info "Uninstall complete"
+    exit 0
+  fi
+  for job in $FLEET_CRON_NAMES; do
     remove_cron "$job" || _uninstall_failed=1
   done
   if [[ "${_uninstall_failed:-0}" -ne 0 ]]; then

@@ -147,7 +147,7 @@ scoring the task's cycle. State what you actually verified.
 | `DB locked` | Concurrent score-cycle process | Wait and retry, or `rm ~/.steadfaste-fleet/data/loop-governance.db-journal` |
 | `score-cycle not found` | Deprecated — MCP-based governance in use |
 | `warning: all tests failed — score may be inaccurate` | Test suite broken | Fix tests first, then re-score |
-| MCP tool returns `error` / `tool not found` | Server not registered, or the doc named the wrong prefix (lifecycle vs review) | See the MCP-server table above — register BOTH: `hermes mcp add loop-governance --command python3 --args ~/steadfaste-fleet/mcp-servers/loop-gov-mcp.py --role loop-governance` and `hermes mcp add review --command python3 --args ~/steadfaste-fleet/mcp-servers/loop-gov-mcp.py --role review` |
+| MCP tool returns `error` / `tool not found` | Server not registered, or the doc named the wrong prefix (lifecycle vs review) | See the MCP-server table above — `fleet install <your-harness>` wires BOTH (loop-governance + review), then `fleet mcp verify` checks the deployed surface. Hermes: the hermes integration runs `hermes mcp add` for you. |
 
 **Fallback protocol:** If scoring is genuinely blocked (Ollama down, DB corrupt, network unreachable):
 1. Fix the root cause (check Ollama, MCP server, etc.)
@@ -157,10 +157,12 @@ scoring the task's cycle. State what you actually verified.
 ## Setup first time (MCP-based — old CLI tools deprecated)
 
 ```bash
-# Register BOTH role-distinct MCP servers (one loop-gov binary, two registrations):
-# lifecycle/lock (+ --role loop-governance) and review-only (+ --role review).
-hermes mcp add loop-governance --command python3 --args ~/steadfaste-fleet/mcp-servers/loop-gov-mcp.py --role loop-governance
-hermes mcp add review --command python3 --args ~/steadfaste-fleet/mcp-servers/loop-gov-mcp.py --role review
+# Wire BOTH role-distinct MCP servers (one loop-gov binary, two registrations:
+# lifecycle/lock --role loop-governance, review-only --role review) for your harness.
+fleet install <your-harness>      # e.g. claude, codex, pi, opencode, hermes
+fleet mcp list                    # the deployed surface and whether each script resolves
+fleet mcp verify                  # exit 1 if anything is missing or unresolved
+# Hermes: the hermes integration runs `hermes mcp add` for you.
 
 # Pull embedding model (required for scoring)
 ollama pull nomic-embed-text:v1.5

@@ -3,158 +3,270 @@
 # Steadfaste Fleet — Full System Installer
 # https://github.com/lukemcqueen/steadfaste-fleet
 #
-# One-line install:
+# One-line install (clones the repo to ~/steadfaste-fleet, then runs the clone's
+# own installer; git and python3 >= 3.11 are required first):
 #  curl -fsSL https://raw.githubusercontent.com/lukemcqueen/steadfaste-fleet/main/ops/install/install.sh | bash
 #
-# Or from a local clone:
-#  git clone --depth 1 https://github.com/lukemcqueen/steadfaste-fleet.git
-#  cd steadfaste-fleet && bash install.sh
+# Or from a clone (a ZIP download is not supported — the source dir must be a git clone):
+#  git clone https://github.com/lukemcqueen/steadfaste-fleet.git ~/steadfaste-fleet
+#  bash ~/steadfaste-fleet/ops/install/install.sh            [--check]
 #
-# Installs: Ollama · Bun · mycortex · Langfuse† · Fleet Dashboard† ·
-#      nginx† · Brain directory structure · Hermes plugins ·
+# Local path (plan I2/I3): preflight → root check → record the source dir →
+#   deploy (fleet-update.sh --no-wire) → host stack → `fleet install` → `fleet doctor`.
+# The lean path without the host stack is ops/install/quick-start.sh.
+#
+# Host stack: Ollama · Bun · mycortex · Langfuse† · Fleet Dashboard† ·
+#      nginx† · Brain directory structure · Hermes plugin (if Hermes is present) ·
 #      Web Cache · Offline Knowledge (kiwix ZIM) · Skills
 # † Server profile only (FLEET_PROFILE=server). Laptop profile
 #  (FLEET_PROFILE=laptop) skips Docker-dependent services.
 #
 # Platforms: macOS (native) · Linux (systemd) · Windows (scheduled tasks)
 # Set FLEET_OS to override auto-detection: darwin, linux, windows
-# Launchd services · Cron jobs (via agent)
 #
-# Idempotent — safe to re-run. Skips already-installed steps.
+# Idempotent — safe to re-run. bash 3.2 compatible (macOS /bin/bash).
 # ─────────────────────────────────────────────────────────────
 set -euo pipefail
-IFS=$'\n\t'
+
+# ── I0: local or remote? (top level, before main) ────────────
+# LOCAL iff ${BASH_SOURCE[0]} names an existing regular file whose canonical
+# path ends in ops/install/install.sh. Under `curl … | bash` it is empty (or a
+# non-file placeholder) → REMOTE. The caller's cwd never matters.
+_FLEET_I0_SRC="${BASH_SOURCE[0]:-}"
+FLEET_INSTALL_MODE="remote"
+REPO_ROOT=""
+if [[ -n "$_FLEET_I0_SRC" && -f "$_FLEET_I0_SRC" ]]; then
+ _FLEET_I0_DIR="$(cd -P "$(dirname "$_FLEET_I0_SRC")" 2>/dev/null && pwd)" || _FLEET_I0_DIR=""
+ if [[ -n "$_FLEET_I0_DIR" && "${_FLEET_I0_DIR}/$(basename "$_FLEET_I0_SRC")" == */ops/install/install.sh ]]; then
+  FLEET_INSTALL_MODE="local"
+  REPO_ROOT="$(cd -P "${_FLEET_I0_DIR}/../.." && pwd)"
+ fi
+fi
 
 # Read version from VERSION file (single source of truth)
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd 2>/dev/null)" || SCRIPT_DIR=""
-if [[ -n "$SCRIPT_DIR" && -f "${SCRIPT_DIR}/VERSION" ]]; then
- VERSION="$(cat "${SCRIPT_DIR}/VERSION")"
+if [[ -n "$REPO_ROOT" && -f "${REPO_ROOT}/VERSION" ]]; then
+ VERSION="$(cat "${REPO_ROOT}/VERSION")"
 else
  VERSION="1.0.0" # fallback for remote/curl install
 fi
 
-# ── Locate repo root ─────────────────────────────────────────
-# SCRIPT_DIR may be ops/install/ (local clone) or the tarball root (remote)
-if [[ -n "$SCRIPT_DIR" && ( "$SCRIPT_DIR" == */ops/install || "$SCRIPT_DIR" == */steadfaste-fleet-main/ops/install ) ]]; then
- REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-elif [[ -n "$SCRIPT_DIR" ]]; then
- REPO_ROOT="$SCRIPT_DIR"
-else
- REPO_ROOT=""
-fi
+# >>> fleet-inline:pre-clone
+# The REMOTE path (plan I1) — the only code that runs before a clone exists, so
+# it cannot source the helpers. It carries INLINED copies of:
+#   _ic_seam_clone_url  ← fleet_seam FLEET_TEST_CLONE_URL   (paths.inc.sh)
+#   _ic_abs             ← fleet_abs                         (paths.inc.sh)
+#   _ic_path_inside     ← fleet_path_inside                 (paths.inc.sh)
+#   _ic_is_source_root  ← fleet_is_source_root              (paths.inc.sh)
+#   _ic_check_git       ← fleet_check_git                   (prereqs.inc.sh)
+#   _ic_check_python    ← fleet_check_python                (prereqs.inc.sh)
+# each pinned to its counterpart by a behavioural equality test
+# (tests/install_paths/test_install_paths_install_sh.py). This block defines
+# functions only; main() calls _fleet_remote_install.
+_ic_deploy_dir() {
+ printf '%s' "${FLEET_DEPLOY_HOME:-${HOME}/.steadfaste-fleet}"
+}
 
-export REPO_ROOT
+_ic_seam_clone_url() {
+ local val="${FLEET_TEST_CLONE_URL:-}"
+ if [[ -n "$val" ]]; then
+  if [[ "${FLEET_TEST:-}" == "1" ]]; then
+   printf '%s\n' "$val"
+   return 0
+  fi
+  echo "warning: ignoring FLEET_TEST_CLONE_URL (FLEET_TEST is not 1)" >&2
+ fi
+ printf '%s\n' "https://github.com/lukemcqueen/steadfaste-fleet.git"
+}
 
-# ── Path resolution helpers ─────────────────────────────────
-# Maps old paths → new paths. All internal references use these.
+_ic_abs() {
+ local p="${1:-}" rest="" base out
+ if [[ "$p" != /* ]]; then
+  echo "fleet_abs: not an absolute path: '${p}'" >&2
+  return 1
+ fi
+ case "/${p}/" in
+  */./*|*/../*)
+   echo "fleet_abs: '.' or '..' component in: '${p}'" >&2
+   return 1 ;;
+ esac
+ while [[ "$p" == */ && "$p" != "/" ]]; do p="${p%/}"; done
+ base="$p"
+ while [[ "$base" != "/" && ! -d "$base" ]]; do
+  rest="/${base##*/}${rest}"
+  base="${base%/*}"
+  [[ -z "$base" ]] && base="/"
+ done
+ out="$(cd -P "$base" 2>/dev/null && pwd)" || {
+  echo "fleet_abs: cannot resolve '${base}'" >&2
+  return 1
+ }
+ if [[ "$out" == "/" ]]; then
+  printf '%s\n' "${rest:-/}"
+ else
+  printf '%s\n' "${out}${rest}"
+ fi
+}
+
+_ic_path_inside() {
+ local c p
+ c="$(_ic_abs "${1:-}" 2>/dev/null)" || return 1
+ p="$(_ic_abs "${2:-}" 2>/dev/null)" || return 1
+ [[ "$c" == "$p" ]] && return 0
+ [[ "$p" == "/" ]] && return 0
+ [[ "$c" == "$p"/* ]]
+}
+
+_ic_is_source_root() {
+ local d deploy
+ d="$(_ic_abs "${1:-}" 2>/dev/null)" || return 1
+ [[ -f "$d/AGENTS.md" && -f "$d/ops/scripts/fleet-update.sh" && -e "$d/.git" ]] || return 1
+ deploy="$(_ic_deploy_dir)"
+ if _ic_path_inside "$d" "$deploy" || _ic_path_inside "$deploy" "$d"; then
+  return 1
+ fi
+ return 0
+}
+
+_ic_check_git() {
+ if git --version </dev/null >/dev/null 2>&1; then
+  return 0
+ fi
+ echo "git is required — macOS: xcode-select --install; Linux: your package manager" >&2
+ return 1
+}
+
+_ic_check_python() {
+ local found major minor
+ found="$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])' </dev/null 2>/dev/null || true)"
+ major="${found%%.*}"
+ minor="${found#*.}"
+ if [[ "$found" =~ ^[0-9]+\.[0-9]+$ ]] && { (( major > 3 )) || (( major == 3 && minor >= 11 )); }; then
+  return 0
+ fi
+ echo "python3 >= 3.11 is required (found ${found:-none}) — macOS: brew install python@3.12" >&2
+ return 1
+}
+
+# _fleet_remote_install [args…] — plan I1 steps 1–6.
+_fleet_remote_install() {
+ local check=false a deploy src="" rec val="" cand url created="" d existing=true
+ for a in "$@"; do
+  [[ "$a" == "--check" ]] && check=true
+ done
+ printf "📡 Remote install — steadfaste-fleet installs from a git clone\n"
+ # 1) preflight BEFORE any clone (report-only; bash >= 4 is left to the clone's
+ #    own installer, which may offer brew — a host failing only that keeps the
+ #    clone, and a rerun reaches step 4).
+ if $check; then
+  local prc=0
+  _ic_check_git || prc=1
+  _ic_check_python || prc=1
+  [[ $prc -eq 0 ]] || { echo "preflight failed — nothing was written" >&2; return 1; }
+ else
+  _ic_check_git || { echo "nothing was written" >&2; return 1; }
+  _ic_check_python || { echo "nothing was written" >&2; return 1; }
+ fi
+ # 2) SRC
+ deploy="$(_ic_deploy_dir)"
+ if [[ -n "${FLEET_REPO:-}" ]]; then
+  src="$(_ic_abs "$FLEET_REPO")" || {
+   echo "ERROR: FLEET_REPO must be an absolute path with no '.' or '..' component (got '${FLEET_REPO}') — nothing was written" >&2
+   return 1
+  }
+ else
+  rec="${deploy}/state/source-dir"
+  if [[ -f "$rec" ]]; then
+   IFS= read -r val <"$rec" || true
+   val="${val#"${val%%[![:space:]]*}"}"
+   val="${val%"${val##*[![:space:]]}"}"
+   if _ic_is_source_root "$val"; then
+    src="$(_ic_abs "$val")"
+   else
+    echo "warning: ignoring recorded source dir ${val}: not a steadfaste-fleet clone" >&2
+   fi
+  fi
+  if [[ -z "$src" ]]; then
+   for cand in "${HOME}/steadfaste-fleet" "${HOME}/git/steadfaste-fleet"; do
+    if _ic_is_source_root "$cand"; then
+     src="$(_ic_abs "$cand")"
+     break
+    fi
+   done
+  fi
+  if [[ -z "$src" ]]; then
+   src="$(_ic_abs "${HOME}/steadfaste-fleet")" || {
+    echo "ERROR: cannot resolve \$HOME/steadfaste-fleet (HOME=${HOME}) — nothing was written" >&2
+    return 1
+   }
+  fi
+ fi
+ if _ic_path_inside "$src" "$deploy" || _ic_path_inside "$deploy" "$src"; then
+  echo "ERROR: the source dir ${src} and the deploy dir ${deploy} overlap — set FLEET_REPO to a path outside it; nothing was written" >&2
+  return 1
+ fi
+ url="$(_ic_seam_clone_url)"
+ if $check; then
+  if [[ ! -e "$src" ]]; then
+   echo "check: would clone ${url} into ${src}, then run its installer"
+  elif ! _ic_is_source_root "$src"; then
+   echo "check: ${src} exists and is not a steadfaste-fleet clone — set FLEET_REPO to another path" >&2
+   return 1
+  elif [[ ! -f "${src}/ops/scripts/install/paths.inc.sh" ]]; then
+   echo "check: the clone at ${src} is older than this installer — run \`git -C ${src} pull --ff-only\` and rerun" >&2
+   return 1
+  else
+   echo "check: would run the installer of the existing clone at ${src}"
+  fi
+  echo "check: nothing was written"
+  return 0
+ fi
+ # 3) absent → clone (failure removes SRC and every parent this run created)
+ if [[ ! -e "$src" ]]; then
+  existing=false
+  d="$(dirname "$src")"
+  while [[ "$d" != "/" && ! -e "$d" ]]; do
+   created="${d}"$'\n'"${created}"
+   d="$(dirname "$d")"
+  done
+  if ! mkdir -p "$(dirname "$src")" || ! git clone --depth 1 "$url" "$src" </dev/null; then
+   echo "ERROR: git clone ${url} into ${src} failed — nothing was kept" >&2
+   rm -rf "$src"
+   printf '%s' "$created" | awk 'NF' | sort -r | while IFS= read -r d; do rmdir "$d" 2>/dev/null || true; done
+   return 1
+  fi
+ fi
+ # 5) exists and is not a clone → abort, no exec
+ if ! _ic_is_source_root "$src"; then
+  echo "ERROR: ${src} exists and is not a steadfaste-fleet clone — set FLEET_REPO to another path" >&2
+  return 1
+ fi
+ # 4) a clone that predates this contract → abort, nothing exec'd
+ if [[ ! -f "${src}/ops/scripts/install/paths.inc.sh" ]]; then
+  echo "ERROR: the clone at ${src} is older than this installer — run \`git -C ${src} pull --ff-only\` and rerun" >&2
+  return 1
+ fi
+ if $existing; then
+  echo "existing clone at ${src} — running its installer (this does not upgrade it; run \`fleet update\` to upgrade)"
+ fi
+ # 6) the clone's own installer takes the LOCAL path; stdin never the curl pipe
+ exec bash "${src}/ops/install/install.sh" "$@" </dev/null
+}
+# <<< fleet-inline:pre-clone
+
+# ── Colors ──────────────────────────────────────────────────
+RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
+BLUE='\033[0;34m'; MAGENTA='\033[0;35m'; CYAN='\033[0;36m'
+BOLD='\033[1m'; RESET='\033[0m'
+STEP=0
+
+# ── Path resolution helpers (host stack) ────────────────────
 _scripts() { echo "${REPO_ROOT}/ops/scripts"; }
 _offline() { echo "${REPO_ROOT}/ops/offline"; }
 _core_gov() { echo "${REPO_ROOT}/core/governance"; }
 _deploy() { echo "${REPO_ROOT}/ops/install/deploy"; }
 _dashboard() { echo "${REPO_ROOT}/ops/services/dashboard"; }
 
-# ── Remote install detection ─────────────────────────────────
-# If running from a curl pipe, SCRIPT_DIR will be empty or
-# /dev/stdin and os-config.sh won't exist. In that case,
-# download the repo tarball and extract to a temp directory.
-REMOTE_CLEANUP=""
-if [[ -z "$REPO_ROOT" || ! -f "$(_scripts)/install/os-config.sh" ]]; then
- if [[ ! -f "${REPO_ROOT:-/dev/null}/ops/scripts/install/os-config.sh" ]]; then
-  printf "📡 Remote install detected — downloading steadfaste-fleet…\n\n"
-
-  # Check required tools
-  for cmd in curl tar mktemp; do
-   if ! command -v "$cmd" &>/dev/null; then
-    printf "\033[0;31m✗\033[0m Required tool not found: %s\n" "$cmd" >&2
-    printf " Install it first, then re-run the installer.\n" >&2
-    exit 1
-   fi
-  done
-
-  REMOTE_CLEANUP=$(mktemp -d)
-  REPO_URL="https://github.com/lukemcqueen/steadfaste-fleet/archive/refs/heads/main.tar.gz"
-
-  printf " Downloading %s …\n" "$REPO_URL"
-  curl -fsSL "$REPO_URL" | tar -xz -C "$REMOTE_CLEANUP" 2>/dev/null || {
-   printf "\033[0;31m✗\033[0m Download failed. Check your internet connection.\n" >&2
-   rm -rf "$REMOTE_CLEANUP"
-   exit 1
-  }
-
-  SCRIPT_DIR="${REMOTE_CLEANUP}/steadfaste-fleet-main"
-  printf "\033[0;32m✓\033[0m Downloaded and extracted to temp directory\n\n"
-
-  # Cleanup is handled by the existing EXIT trap below
- fi
-fi
-
-# ── Colors ──────────────────────────────────────────────────
-RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
-BLUE='\033[0;34m'; MAGENTA='\033[0;35m'; CYAN='\033[0;36m'
-BOLD='\033[1m'; RESET='\033[0m'
-
-# ── Check mode ──────────────────────────────────────────────
-# If --check is passed, run prerequisites check only and exit
-if [[ "${1:-}" == "--check" ]]; then
- source "$(_scripts)/install/os-config.sh" 2>/dev/null || true
- echo ""
- echo " ${BOLD}Steadfaste Fleet — Prerequisites Check${RESET}"
- echo ""
-
- # Python — prefer 3.12+ (macOS ships 3.9 which breaks PEP 604)
- PYTHON=$(command -v python3.12 || command -v python3 || command -v python || echo "")
- if [[ -n "$PYTHON" ]]; then
-  VER=$("$PYTHON" -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')")
-  echo " ${GREEN}✓${RESET} Python ${VER} at ${PYTHON}"
- else
-  echo " ${RED}✗${RESET} Python 3 not found"
- fi
-
- # Git
- if command -v git &>/dev/null; then
-  echo " ${GREEN}✓${RESET} Git: $(git --version 2>&1)"
- else
-  echo " ${RED}✗${RESET} Git not found"
- fi
-
- # Ollama
- if command -v ollama &>/dev/null; then
-  echo " ${GREEN}✓${RESET} Ollama binary found"
-  if curl -sf http://localhost:11434/api/tags &>/dev/null; then
-   echo " ${GREEN}✓${RESET} Ollama server running"
-   if curl -sf http://localhost:11434/api/tags | grep -q "nomic-embed-text:v1.5"; then
-    echo " ${GREEN}✓${RESET} nomic-embed-text:v1.5 model loaded"
-   else
-    echo " ${YELLOW}⚠${RESET} nomic-embed-text:v1.5 not pulled"
-   fi
-  else
-   echo " ${YELLOW}⚠${RESET} Ollama server not running"
-  fi
- else
-  echo " ${YELLOW}⚠${RESET} Ollama not installed"
- fi
-
- # Docker (needed for server profile)
- if command -v docker &>/dev/null && docker info &>/dev/null 2>&1; then
-  echo " ${GREEN}✓${RESET} Docker running"
- else
-  echo " ${YELLOW}⚠${RESET} Docker not available (needed for server profile)"
- fi
-
- # ~/.local/bin
- if echo "$PATH" | tr ':' '\n' | grep -q "${HOME}/.local/bin"; then
-  echo " ${GREEN}✓${RESET} ~/.local/bin in PATH"
- else
-  echo " ${YELLOW}⚠${RESET} ~/.local/bin not in PATH"
- fi
-
- echo ""
- echo " Run without --check to install: bash install.sh"
- echo ""
- exit 0
-fi
-STEP=0
-
+# ── Output helpers ──────────────────────────────────────────
 info() { printf "${GREEN}✓${RESET} %s\n" "$1"; }
 warn() { printf "${YELLOW}⚠${RESET} %s\n" "$1" >&2; }
 error() { printf "${RED}✗${RESET} %s\n" "$1"; }
@@ -167,25 +279,6 @@ step() {
 }
 ok()  { printf " ${GREEN}done${RESET}\n"; }
 skip() { printf " ${YELLOW}skip${RESET} — %s\n" "$1"; }
-
-# ── Abort handler ───────────────────────────────────────────
-trap 'printf "\n${RED}Installation aborted at step $STEP${RESET}\n"; rm -rf "${REMOTE_CLEANUP}"' EXIT
-
-# ── Source OS Abstraction Layer ─────────────────────────────
-source "$(_scripts)/install/os-config.sh"
-source "$(_scripts)/install/service-writer.sh"
-
-# ── Agent identity ──────────────────────────────────────────
-# Provision ~/.steadfaste-fleet/agent.env so the FIRST fleet-update.sh run
-# (which hard-fails without identity) succeeds on fresh installs. Orch hosts
-# self-derive from hostname; non-orch hosts must have AGENT_NAME set or the
-# file created manually. Warn, don't fail — the installer can still finish,
-# but the user must fix identity before fleet-update will run.
-if ! ensure_agent_identity; then
-  warn "Agent identity not provisioned — set AGENT_NAME=<your-agent> or create:"
-  warn "  ${HOME}/.steadfaste-fleet/agent.env  (AGENT_NAME=<your-agent>)"
-  warn "  fleet-update.sh will refuse to run until this is fixed."
-fi
 
 # ── Python version probe ────────────────────────────────────
 # HERMES NOW REQUIRES PYTHON 3.12+. Earlier versions (3.9, 3.10, 3.11)
@@ -217,6 +310,21 @@ find_best_python() {
  fi
  echo "$found"
 }
+
+# ─────────────────────────────────────────────────────────────
+# Host stack (plan I3) — Ollama, brain, dashboard, nginx, … unchanged in WHAT it
+# installs. Runs in a subshell under set -e (captured-and-continue): a failure
+# here is named in the summary and the exit is non-zero, but `fleet install` and
+# the doctor still run. FLEET_TEST_FAIL_AT=host-stack simulates a failure.
+# ─────────────────────────────────────────────────────────────
+_host_stack() {
+fleet_fail_at host-stack || return 1
+IFS=$'\n\t'
+# Pre-existing host-stack steps resolve some repo files relative to SCRIPT_DIR
+# (ops/install); kept as they were — the host stack's component list is unchanged.
+SCRIPT_DIR="${REPO_ROOT}/ops/install"
+# shellcheck source=../scripts/install/service-writer.sh
+source "$(_scripts)/install/service-writer.sh"
 
 # ─────────────────────────────────────────────────────────────
 # 0. System Verification Check
@@ -260,7 +368,6 @@ FLEET_USER_HOME="${FLEET_USER_HOME:-$HOME}"
 BRAIN_DIR="${FLEET_USER_HOME}/brain"
 FLEET_DEPLOY_HOME="${FLEET_DEPLOY_HOME:-${FLEET_USER_HOME}/.steadfaste-fleet}"
 
-# SCRIPT_DIR is already set at the top of the script
 
 # Brain sources — default is 'default' + optionally more
 if [[ -z "${FLEET_SOURCES:-}" ]]; then
@@ -275,11 +382,7 @@ IFS=',' read -ra SOURCES <<< "$FLEET_SOURCES"
 TOTAL_STEPS=27
 STEP=0
 
-# Ensure Hermes is installed
-if ! command -v hermes &>/dev/null && [[ ! -x "${FLEET_DEPLOY_HOME}/hermes-agent/venv/bin/hermes" ]]; then
- warn "Hermes Agent not found. Install it first: https://hermes-agent.nousresearch.com/docs"
- warn "The script will install everything else, but you'll need Hermes for the final agent-side setup."
-fi
+# Hermes is OPTIONAL (plan E1): Hermes-only steps below are gated on fleet_has_hermes.
 
 # Ensure package manager
 if [[ "$FLEET_OS" == "macos" ]] && ! command -v brew &>/dev/null; then
@@ -433,11 +536,9 @@ if docker ps --format '{{.Names}}' 2>/dev/null | grep -q '^mycortex-postgres$'; 
 else
  # Copy compose from repo if not exists
  if [[ ! -f "${MYFLEET_COMPOSE_DIR}/docker-compose.mycortex.yml" ]]; then
-  if [[ -f "${SCRIPT_DIR}/docker-compose.mycortex.yml" ]]; then
-   cp "${SCRIPT_DIR}/docker-compose.mycortex.yml" "${MYFLEET_COMPOSE_DIR}/docker-compose.mycortex.yml"
-  else
-   curl -fsSL "https://raw.githubusercontent.com/lukemcqueen/steadfaste-fleet/main/ops/install/deploy/docker-compose.mycortex.yml" -o "${MYFLEET_COMPOSE_DIR}/docker-compose.mycortex.yml"
-  fi
+  # From THIS clone (never a curl of main: the clone is the source of truth).
+  mkdir -p "${MYFLEET_COMPOSE_DIR}"
+  cp "$(_deploy)/docker-compose.mycortex.yml" "${MYFLEET_COMPOSE_DIR}/docker-compose.mycortex.yml"
  fi
  # Ensure password var exists (generate if missing)
  if ! grep -q '^MYFLEET_PG_PASSWORD=' "${MYFLEET_COMPOSE_DIR}/.env" 2>/dev/null; then
@@ -642,964 +743,56 @@ fi
 # install-crons.sh — every 15 min, per-host. No daemon needed.
 
 # ─────────────────────────────────────────────────────────────
-# 7. Hermes mycortex Plugin (/brain slash command)
+# 7. Hermes mycortex Plugin (/brain slash command) — Hermes only (E1)
 # ─────────────────────────────────────────────────────────────
 step "Installing mycortex Hermes plugin (/brain command)"
 
 PLUGIN_DIR="${FLEET_DEPLOY_HOME}/plugins/mycortex-command"
-if [[ -f "${PLUGIN_DIR}/__init__.py" ]]; then
+if ! fleet_has_hermes; then
+ skip "Hermes not present on this host — plugin not needed"
+elif [[ -f "${PLUGIN_DIR}/__init__.py" ]]; then
  skip "plugin already installed"
 else
  mkdir -p "$PLUGIN_DIR"
-
- # Copy the versioned plugin from the repo (source of truth).
- # legacy brain command is DEAD — decommissioned 2026-08-02; mycortex replaces it.
- if [[ -f "${FLEET_USER_HOME}/steadfaste-fleet/plugins/mycortex-command/__init__.py" ]]; then
-  cp "${FLEET_USER_HOME}/steadfaste-fleet/plugins/mycortex-command/__init__.py" "${PLUGIN_DIR}/__init__.py"
-  cp "${FLEET_USER_HOME}/steadfaste-fleet/plugins/mycortex-command/plugin.yaml" "${PLUGIN_DIR}/plugin.yaml"
-  info " Plugin copied from repo"
+ # Copied from THIS clone (REPO_ROOT) — never a hardcoded ~/steadfaste-fleet.
+ if [[ -f "${REPO_ROOT}/plugins/mycortex-command/__init__.py" ]]; then
+  cp "${REPO_ROOT}/plugins/mycortex-command/__init__.py" "${PLUGIN_DIR}/__init__.py"
+  cp "${REPO_ROOT}/plugins/mycortex-command/plugin.yaml" "${PLUGIN_DIR}/plugin.yaml"
+  info " Plugin copied from ${REPO_ROOT}"
+  info "Plugin written to ${PLUGIN_DIR}/"
+  info " Run /reset or /new in Hermes to activate"
+  ok
  else
-  warn "Repo plugin not found — run fleet-update.sh to deploy mycortex-command"
+  warn "plugins/mycortex-command missing from ${REPO_ROOT} — nothing written; fleet-update.sh deploys it"
  fi
- ok
- info "Plugin written to ${PLUGIN_DIR}/"
- info " Run /reset or /new in Hermes to activate"
- ok
 fi
 
 # ─────────────────────────────────────────────────────────────
-# 8. Hermes Scripts (heartbeat, memory-to-brain)
+# 8. Fleet scripts — deployed by fleet-update.sh (the deploy step ran first)
 # ─────────────────────────────────────────────────────────────
-step "Installing Hermes utility scripts"
+# The per-script copies and their stale inline heredoc fallbacks that lived here
+# are gone (plan E1): every one of those scripts is in fleet-update.sh's register
+# map, and the deploy step runs before the host stack.
+# What this step used to do, and who does it now (plan I2/I5, E1; cycle 11920):
+#   the daily update job, git hooks + per-repo pins  → `fleet install`
+#       (fleet.py _install_host_wiring; COVERED BY tests/install_paths/test_install_paths_fleet_cli.py)
+#   the Hermes crons                                → `fleet install` when hermes is allowed and invocable
+#       (COVERED BY test_install_paths_fleet_cli.py::test_install_hermes_crons_gate)
+#   the orchestrator crons                          → `fleet install` on orchestrator hosts (same gate)
+#       (fleet.py _install_orch_crons; COVERED BY tests/install_paths/test_install_paths_crons.py)
+#   the agent-learning job                          → agent-learning-collector, a Hermes cron that
+#       install-crons.sh creates; the send-agent-learning cron installer this step called was
+#       retired and deleted in cec52ee83 (COVERED BY test_install_paths_crons.py)
+#   the tasks + loop-governance Hermes MCP servers  → the Hermes adapter install-hermes-mcp.sh, run by
+#       `fleet install` (addendum M3; COVERED BY tests/install_paths/test_install_paths_mcp.py)
+# install.sh runs `fleet install` exactly once after the host stack.
+step "Fleet scripts (deployed by fleet-update.sh)"
 SCRIPTS_DIR="${FLEET_DEPLOY_HOME}/scripts"
 mkdir -p "$SCRIPTS_DIR"
-
-# ── heartbeat.py ──────────────────────────────────────────
-HEARTBEAT_PATH="${SCRIPTS_DIR}/heartbeat.py"
-if [[ -f "$HEARTBEAT_PATH" ]]; then
- # Check if repo version differs — update if so
- if [[ -f "$(_scripts)/health/heartbeat.py" ]]; then
-  if ! cmp -s "$HEARTBEAT_PATH" "$(_scripts)/health/heartbeat.py"; then
-   cp "$(_scripts)/health/heartbeat.py" "$HEARTBEAT_PATH"
-   chmod +x "$HEARTBEAT_PATH"
-   info " Updated heartbeat.py (repo version differs)"
-  else
-   skip "heartbeat.py up to date"
-  fi
- else
-  skip "heartbeat.py already exists (no repo copy to compare)"
- fi
-else
- # Prefer repo copy to prevent divergence
- if [[ -f "$(_scripts)/health/heartbeat.py" ]]; then
-  cp "$(_scripts)/health/heartbeat.py" "$HEARTBEAT_PATH"
-  chmod +x "$HEARTBEAT_PATH"
-  ok
-  info " Copied heartbeat.py from repo"
- else
- cat > "$HEARTBEAT_PATH" <<'HEARTBEAT'
-#!/usr/bin/env python3
-"""heartbeat.py — System health watchdog for Hermes/mycortex stack.
-
-Checks critical daemons and services:
- - Ollama (LLM server)
- - mycortex source health (flagged "never synced" / "0 pages")
- - Hermes gateway
- - Memory-to-brain sync freshness
- - Disk space
-
-Outputs a concise health report. Designed for cron integration:
- - Non-empty stdout on FAILURE → cron delivers alert
- - Empty stdout when healthy → silent (watchdog pattern)
- - Use --report to force output regardless of health
-"""
-import json, os, subprocess, sys, re
-from datetime import datetime, timedelta
-from pathlib import Path
-
-HERMES_HOME = Path(os.environ.get("HERMES_HOME", Path.home() / ".steadfaste-fleet"))
-BRAIN_SHARED = Path.home() / "brain" / "shared"
-NOW = datetime.now()
-
-
-def check_launchd(job_label):
-  try:
-    result = subprocess.run(["launchctl", "list", job_label],
-                capture_output=True, text=True, timeout=10)
-    if result.returncode != 0:
-      return {"status": "DOWN", "detail": f"launchctl list failed: {result.stderr.strip()}"}
-    stdout = result.stdout.strip()
-    pid_match = re.search(r'"PID"\s*=\s*(\d+);', stdout)
-    exit_match = re.search(r'"LastExitStatus"\s*=\s*(\d+);', stdout)
-    if pid_match:
-      pid = pid_match.group(1)
-      exit_code = int(exit_match.group(1)) if exit_match else 0
-      if exit_code != 0:
-        return {"status": "DEGRADED", "detail": f"Running (PID {pid}) but last exit was {exit_code}"}
-      return {"status": "UP", "detail": f"PID {pid}"}
-    parts = stdout.split("\t")
-    if len(parts) >= 2:
-      pid, exit_code = parts[0], parts[1]
-      if pid == "-":
-        return {"status": "DOWN", "detail": f"No PID (exit code: {exit_code})"}
-      return {"status": "UP", "detail": f"PID {pid}"}
-    return {"status": "ERROR", "detail": f"Unrecognized output: {stdout[:200]}"}
-  except Exception as e:
-    return {"status": "ERROR", "detail": str(e)}
-
-
-def check_systemd(unit_name):
-  """Check a systemd user service status — for Linux hosts."""
-  try:
-    result = subprocess.run(["systemctl", "--user", "is-active", unit_name],
-                capture_output=True, text=True, timeout=10)
-    status = result.stdout.strip()
-    if status == "active":
-      return {"status": "UP", "detail": unit_name}
-    elif status in ("inactive", "dead", "failed"):
-      return {"status": "DOWN", "detail": f"Unit {unit_name} is {status}"}
-    return {"status": "DEGRADED", "detail": f"Unit {unit_name}: {status}"}
-  except FileNotFoundError:
-    return {"status": "ERROR", "detail": "systemctl not found — not a systemd system"}
-  except Exception as e:
-    return {"status": "ERROR", "detail": str(e)}
-
-
-def check_service(label):
-  """Auto-detect platform and check service using launchd or systemd."""
-  try:
-    subprocess.run(["launchctl", "list"], capture_output=True, timeout=5)
-    return check_launchd(label)
-  except FileNotFoundError:
-    return check_systemd(label)
-
-
-def check_gateway_log():
-  log_dir = HERMES_HOME / "logs"
-  if not log_dir.exists():
-    return {"status": "UNKNOWN", "detail": "No log directory"}
-  recent = any(
-    (NOW - datetime.fromtimestamp(f.stat().st_mtime)) < timedelta(minutes=30)
-    for f in log_dir.glob("*.log*")
-  )
-  if recent:
-    return {"status": "UP", "detail": "Activity in last 30 min"}
-  return {"status": "DEGRADED", "detail": "No log activity in 30+ min"}
-
-
-def check_disk_usage(path="/"):
-  try:
-    result = subprocess.run(["df", "-h", path], capture_output=True, text=True, timeout=10)
-    lines = result.stdout.strip().split("\n")
-    if len(lines) >= 2:
-      pct_str = lines[1].split()[4].rstrip("%")
-      pct = int(pct_str)
-      status = "UP" if pct < 85 else "DEGRADED" if pct < 95 else "DOWN"
-      return {"status": status, "detail": f"{pct}% used on {path}"}
-  except Exception as e:
-    return {"status": "ERROR", "detail": str(e)}
-
-
-def check_memory_sync_freshness():
-  """Check when memory was last synced to brain."""
-  current = BRAIN_SHARED / "hermes-memory" / "current.md"
-  if not current.exists():
-    return {"status": "UNKNOWN", "detail": "No current.md — sync may not have run yet"}
-  mtime = datetime.fromtimestamp(current.stat().st_mtime)
-  age = NOW - mtime
-  if age < timedelta(hours=8):
-    return {"status": "UP", "detail": f"Last sync: {age.total_seconds() / 60:.0f}m ago"}
-  elif age < timedelta(hours=24):
-    return {"status": "DEGRADED", "detail": f"Last sync: {age.total_seconds() / 3600:.1f}h ago"}
-  else:
-    return {"status": "DOWN", "detail": f"Last sync: {age.total_seconds() / 3600:.1f}h ago — stale!"}
-
-
-def check_mycortex():
-  """Check mycortex health via the CLI doctor.
-
-  The legacy brain was decommissioned 2026-08-02. mycortex is a cron-synced Postgres
-  index with no daemon; doctor verifies schema version + source freshness.
-  Returns UNKNOWN (not DOWN) when mycortex isn't installed.
-  """
-  cli = Path.home() / ".steadfaste-fleet" / "scripts" / "mycortex"
-  if not cli.exists():
-    return {"status": "UNKNOWN", "detail": "mycortex not installed — run install.sh"}
-  try:
-    result = subprocess.run(
-      [str(cli), "doctor", "--json"],
-      capture_output=True, text=True, timeout=30,
-    )
-    # doctor exits 0 iff ok — authoritative. stdout mixes human lines
-    # with a trailing JSON line, so fall back to rc on parse failure.
-    if result.returncode != 0:
-      return {"status": "DEGRADED", "detail": f"mycortex doctor rc={result.returncode}"}
-    import json as _json
-    try:
-      data = _json.loads(result.stdout)
-      if data.get("ok"):
-        return {"status": "UP", "detail": f"schema {data.get('schema_version', '?')}"}
-      return {"status": "DEGRADED", "detail": "mycortex doctor reported issues"}
-    except (_json.JSONDecodeError, ValueError):
-      return {"status": "UP", "detail": "doctor OK (rc=0)"}
-  except subprocess.TimeoutExpired:
-    return {"status": "UNKNOWN", "detail": "mycortex check timed out"}
-  except Exception as e:
-    return {"status": "UNKNOWN", "detail": f"mycortex check: {e}"}
-
-
-def run():
-  checks = {
-    "Ollama": check_service("com.ollama.serve"),
-    # legacy brain sync daemon DECOMMISSIONED 2026-08-02 — mycortex replaces it
-    # (cron-synced Postgres index, no daemon to check). Health is verified
-    # via the mycortex CLI doctor below.
-    "mycortex": check_mycortex(),
-    "Gateway activity": check_gateway_log(),
-    "Memory→brain sync": check_memory_sync_freshness(),
-    "Disk usage": check_disk_usage(),
-  }
-  status_counts = {}
-  for name, result in checks.items():
-    s = result["status"]
-    status_counts[s] = status_counts.get(s, 0) + 1
-
-  overall = "HEALTHY"
-  if status_counts.get("DOWN", 0) > 0:
-    overall = "CRITICAL"
-  elif status_counts.get("ERROR", 0) > 0:
-    overall = "ERROR"
-  elif status_counts.get("DEGRADED", 0) > 0:
-    overall = "DEGRADED"
-
-  now_str = NOW.strftime("%Y-%m-%d %H:%M:%S %Z")
-  report = f"📡 Hermes Heartbeat — {now_str}\nOverall: {overall}\n\n"
-  icons = {"UP": "✅", "DEGRADED": "⚠️", "DOWN": "❌", "ERROR": "🔴", "UNKNOWN": "❓"}
-  for name, result in checks.items():
-    report += f"{icons.get(result['status'], '❓')} {name}: {result['status']} — {result['detail']}\n"
-
-  if overall == "HEALTHY" and "--report" not in sys.argv:
-    return ""
-  return report
-
-
-if __name__ == "__main__":
-  output = run()
-  if output:
-    print(output)
-HEARTBEAT
- fi
- chmod +x "$HEARTBEAT_PATH"
- ok
-fi
-
-# ── send-agent-learning.sh ─────────────────────────────────────
-SEND_LEARNING_PATH="${SCRIPTS_DIR}/send-agent-learning.sh"
-if [[ -f "$SEND_LEARNING_PATH" ]]; then
- # Check if repo version differs — update if so
- if ! cmp -s "$SEND_LEARNING_PATH" "$(_scripts)/manage/send-agent-learning.sh" 2>/dev/null; then
-  cp "$(_scripts)/manage/send-agent-learning.sh" "$SEND_LEARNING_PATH" 2>/dev/null || \
-   warn "send-agent-learning.sh copy failed"
-  chmod +x "$SEND_LEARNING_PATH"
-  info " Updated send-agent-learning.sh (repo version differs)"
- else
-  skip "send-agent-learning.sh up to date"
- fi
-else
- # Prefer repo copy to prevent divergence
- if [[ -f "$(_scripts)/manage/send-agent-learning.sh" ]]; then
-  cp "$(_scripts)/manage/send-agent-learning.sh" "$SEND_LEARNING_PATH" 2>/dev/null || \
-   warn "send-agent-learning.sh copy failed"
-  chmod +x "$SEND_LEARNING_PATH"
-  info " Copied send-agent-learning.sh from repo"
- else
-  cat > "$SEND_LEARNING_PATH" <<'SEND_LEARNING'
-#!/usr/bin/env bash
-# ─────────────────────────────────────────────────────────────
-# send-agent-learning.sh — Send recent session/brain learnings
-# from this agent to Moses via the agent inbox.
-#
-# Runs as a no_agent cron (default: every 6h).
-# Silent when no new learnings since last run.
-# Sends with status=read (informational, not actionable).
-#
-# Schedule: cron name=agent-learning-sender schedule="0 */6 * * *"
-#      script=send-agent-learning.sh no_agent=true deliver=local
-# ─────────────────────────────────────────────────────────────
-set -euo pipefail
-
-# ── Config ──
-AGENT_NAME="${HOSTNAME%%.*}"
-INBOX_URL="http://127.0.0.1:8903/send"
-STATE_DIR="${HOME}/.steadfaste-fleet/state"
-LAST_SENT_FILE="${STATE_DIR}/agent-learning-last-sent"
-INTERVAL_SECONDS="${AGENT_LEARNING_INTERVAL:-21600}" # default 6h
-SESSION_DIR="${HOME}/.steadfaste-fleet/sessions"
-BRAIN_LESSONS_DIR="${HOME}/brain/${AGENT_NAME}/lessons"
-
-mkdir -p "${STATE_DIR}"
-
-# ── Helpers ──
-log() { echo "[$(date '+%H:%M:%S')] $*"; }
-
-# ── Step 1: Rate limit ──
-if [[ -f "${LAST_SENT_FILE}" ]]; then
-  LAST_RUN=$(cat "${LAST_SENT_FILE}" 2>/dev/null || echo 0)
-  NOW=$(date +%s)
-  if [[ $((NOW - LAST_RUN)) -lt ${INTERVAL_SECONDS} ]]; then
-    exit 0 # Too soon, skip silently
-  fi
-fi
-
-# ── Step 2: Gather session takeaways ──
-SNIPPETS=""
-
-# From session DB (most recent session file)
-LATEST_SESSION=$(find "${SESSION_DIR}" -name "*.md" -type f 2>/dev/null | head -1)
-if [[ -n "${LATEST_SESSION}" && -f "${LATEST_SESSION}" ]]; then
-  # Extract the last ~30 lines (summary/takeaways section)
-  TAIL_OUT=$(tail -30 "${LATEST_SESSION}" 2>/dev/null || true)
-  if [[ -n "${TAIL_OUT}" ]]; then
-    SNIPPETS+="=== ${AGENT_NAME} — Recent session takeaways ===\n"
-    SNIPPETS+="${TAIL_OUT}\n\n"
-  fi
-fi
-
-# From brain lessons (new/modified since last run)
-if [[ -d "${BRAIN_LESSONS_DIR}" ]]; then
-  # Find lesson files newer than last run
-  NEW_LESSONS=()
-  while IFS= read -r -d '' f; do
-    NEW_LESSONS+=("$f")
-  done < <(find "${BRAIN_LESSONS_DIR}" -name "*.md" -type f -newermt "@${LAST_RUN:-0}" -print0 2>/dev/null)
-
-  if [[ ${#NEW_LESSONS[@]} -gt 0 ]]; then
-    SNIPPETS+="=== ${AGENT_NAME} — New lessons (${#NEW_LESSONS[@]}) ===\n"
-    for f in "${NEW_LESSONS[@]}"; do
-      TITLE=$(basename "${f}" .md)
-      # First non-empty line as summary
-      SUMMARY=$(grep -m1 -E '^[^#]' "${f}" 2>/dev/null | head -1 || head -1 "${f}")
-      SNIPPETS+="• ${TITLE}: ${SUMMARY}\n"
-    done
-    SNIPPETS+="\n"
-  fi
-fi
-
-# From script changes (if this agent runs install.sh/fleet-update.sh)
-CUSTOM_SCRIPTS="${HOME}/.steadfaste-fleet/scripts"
-if [[ -d "${CUSTOM_SCRIPTS}" ]]; then
-  # Check for any custom scripts not from the repo
-  REPO_SCRIPTS="${HOME}/steadfaste-fleet/ops/scripts"
-  CUSTOM_COUNT=0
-  for f in "${CUSTOM_SCRIPTS}"/*.sh "${CUSTOM_SCRIPTS}"/*.py 2>/dev/null; do
-    [[ -f "$f" ]] || continue
-    BASENAME=$(basename "$f")
-    if [[ ! -f "${REPO_SCRIPTS}/${BASENAME}" ]]; then
-      ((CUSTOM_COUNT++))
-    fi
-  done
-  if [[ ${CUSTOM_COUNT} -gt 0 ]]; then
-    SNIPPETS+="=== ${AGENT_NAME} — Custom scripts (${CUSTOM_COUNT}) ===\n"
-    SNIPPETS+="Found ${CUSTOM_COUNT} scripts not in steadfaste-fleet repo.\n\n"
-  fi
-fi
-
-# ── Step 3: Exit if nothing to send ──
-if [[ -z "${SNIPPETS}" ]]; then
-  exit 0 # Silent — no new learnings
-fi
-
-# ── Step 4: Build message ──
-BODY="Agent: ${AGENT_NAME}
-Host: $(hostname)
-Time: $(date -u '+%Y-%m-%d %H:%M:%S UTC')
-
-${SNIPPETS}"
-
-# ── Step 5: Send to Moses via inbox ──
-RESPONSE=$(curl -sf -X POST "${INBOX_URL}" \
-  -d "from=${AGENT_NAME}" \
-  -d "topic=moses" \
-  -d "subject=📥 ${AGENT_NAME} learning summary" \
-  -d "body=${BODY}" \
-  -d "priority=normal" \
-  -d "status=read" 2>&1) || {
-  log "Failed to send to inbox: ${RESPONSE}"
-  exit 1
-}
-
-# ── Step 6: Update timestamp ──
-date +%s > "${LAST_SENT_FILE}"
-log "Sent learning summary to Moses (topic=moses)"
-SEND_LEARNING
- fi
-fi
-
-# ── memory-to-brain-sync.py ─────────────────────────────────────
-M2B_PATH="${SCRIPTS_DIR}/agent-memory-to-brain-sync.py"
-# Canonical script is agent-memory-to-brain-sync.py (register map + crons use
-# this name). Prefer the repo copy; the inline heredocs below are a
-# last-resort fallback only when the repo file is missing.
-if [[ -f "$(_scripts)/manage/agent-memory-to-brain-sync.py" ]]; then
- cp "$(_scripts)/manage/agent-memory-to-brain-sync.py" "$M2B_PATH"
- chmod +x "$M2B_PATH"
- ok
- info " Installed agent-memory-to-brain-sync.py (repo copy)"
-elif [[ -f "$M2B_PATH" ]]; then
- # Write inline to temp, compare—only update if different
- M2B_TMP=$(mktemp)
- cat > "$M2B_TMP" <<'M2BPY'
-#!/usr/bin/env python3
-"""memory-to-brain-sync.py — Sync Hermes agent memory → mycortex (long-term brain)
-
-Reads MEMORY.md and USER.md from the active Hermes profile,
-formats them as searchable mycortex pages under ~/brain/shared/hermes-memory/,
-then git-commits so the mycortex sync cron picks them up.
-
-Designed to run as a cron job alongside conversation export.
-"""
-
-import os
-import subprocess
-import sys
-from datetime import datetime
-from pathlib import Path
-
-HERMES_HOME = Path(os.environ.get("HERMES_HOME", Path.home() / ".steadfaste-fleet"))
-BRAIN_SHARED = Path.home() / "brain" / "shared"
-MEMORY_DIR = HERMES_HOME / "memories"
-OUT_DIR = BRAIN_SHARED / "hermes-memory"
-TIMESTAMP = datetime.now().strftime("%Y-%m-%d %H:%M:%S %Z")
-ENTRY_DELIMITER = "\n§\n"
-
-
-def read_entries(filepath: Path) -> list[str]:
-  """Read a §-delimited memory file and return non-empty entries."""
-  if not filepath.exists() or filepath.stat().st_size == 0:
-    return []
-  text = filepath.read_text(encoding="utf-8")
-  entries = [e.strip() for e in text.split(ENTRY_DELIMITER) if e.strip()]
-  return entries
-
-
-def build_current_md(memory_entries: list[str], user_entries: list[str]) -> str:
-  """Build the full markdown snapshot."""
-  lines = [
-    "---",
-    "type: note",
-    "tags: [hermes, memory, agent, automation]",
-    "---",
-    "",
-    "# Hermes Agent Memory Snapshot",
-    "",
-    f"_Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}_",
-    "",
-  ]
-
-  if memory_entries:
-    lines.append("## Agent Notes (MEMORY.md)")
-    lines.append("")
-    for entry in memory_entries:
-      lines.append(entry)
-      lines.append("")
-
-  if user_entries:
-    lines.append("---")
-    lines.append("")
-    lines.append("## User Profile (USER.md)")
-    lines.append("")
-    for entry in user_entries:
-      lines.append(entry)
-      lines.append("")
-
-  return "\n".join(lines)
-
-
-def write_snapshot(content: str):
-  """Write current snapshot and archived copy."""
-  OUT_DIR.mkdir(parents=True, exist_ok=True)
-
-  # Current authoritative copy
-  current_path = OUT_DIR / "current.md"
-  current_path.write_text(content, encoding="utf-8")
-  print(f"✓ Written: current.md ({len(content)} bytes)")
-
-  # Monthly archive for history
-  archive_dir = OUT_DIR / "archive" / datetime.now().strftime("%Y-%m")
-  archive_dir.mkdir(parents=True, exist_ok=True)
-  archive_path = archive_dir / f"{datetime.now().strftime('%Y-%m-%d')}.md"
-  archive_path.write_text(content, encoding="utf-8")
-  print(f"✓ Archived: {archive_path}")
-
-
-def git_commit():
-  """Git commit in the shared brain repo so sync daemon picks it up."""
-  if not (BRAIN_SHARED / ".git").exists():
-    print(f"⚠ {BRAIN_SHARED} is not a git repo — skipping commit")
-    return
-
-  os.chdir(str(BRAIN_SHARED))
-  subprocess.run(["git", "add", "hermes-memory/"], capture_output=True)
-
-  result = subprocess.run(
-    ["git", "diff", "--cached", "--quiet"],
-    capture_output=True,
-  )
-  if result.returncode == 0:
-    print("No changes to commit")
-    return
-
-  msg = f"hermes-memory: auto-sync {datetime.now().strftime('%Y-%m-%d %H:%M')}"
-  subprocess.run(["git", "commit", "-m", msg], capture_output=True)
-  print(f"✓ Git committed to shared brain")
-
-
-def main():
-  print(f"[{TIMESTAMP}] === memory-to-brain sync ===\n")
-
-  memory_file = MEMORY_DIR / "MEMORY.md"
-  user_file = MEMORY_DIR / "USER.md"
-
-  if not memory_file.exists() and not user_file.exists():
-    print("Neither MEMORY.md nor USER.md found — nothing to sync.")
-    return
-
-  memory_entries = read_entries(memory_file)
-  user_entries = read_entries(user_file)
-  print(f" Memory entries: {len(memory_entries)}")
-  print(f" User entries: {len(user_entries)}")
-  print()
-
-  content = build_current_md(memory_entries, user_entries)
-  write_snapshot(content)
-  git_commit()
-
-  print(f"\n[{datetime.now().strftime('%Y-%m-%d %H:%M:%S %Z')}] === memory-to-brain sync complete ===")
-
-
-if __name__ == "__main__":
-  main()
-M2BPY
- chmod +x "$M2B_TMP"
- if cmp -s "$M2B_PATH" "$M2B_TMP"; then
-  rm -f "$M2B_TMP"
-  skip "memory-to-brain-sync.py up to date"
- else
-  mv "$M2B_TMP" "$M2B_PATH"
-  chmod +x "$M2B_PATH"
-  info " Updated memory-to-brain-sync.py (inline version changed)"
- fi
-else
- M2B_TMP=$(mktemp)
- cat > "$M2B_TMP" <<'M2BPY2'
-#!/usr/bin/env python3
-"""memory-to-brain-sync.py — Sync Hermes agent memory → mycortex (long-term brain)
-
-Reads MEMORY.md and USER.md from the active Hermes profile,
-formats them as searchable mycortex pages under ~/brain/shared/hermes-memory/,
-then git-commits so the mycortex sync cron picks them up.
-
-Designed to run as a cron job alongside conversation export.
-"""
-
-import os
-import subprocess
-import sys
-from datetime import datetime
-from pathlib import Path
-
-HERMES_HOME = Path(os.environ.get("HERMES_HOME", Path.home() / ".steadfaste-fleet"))
-BRAIN_SHARED = Path.home() / "brain" / "shared"
-MEMORY_DIR = HERMES_HOME / "memories"
-OUT_DIR = BRAIN_SHARED / "hermes-memory"
-TIMESTAMP = datetime.now().strftime("%Y-%m-%d %H:%M:%S %Z")
-ENTRY_DELIMITER = "\n§\n"
-
-
-def read_entries(filepath: Path) -> list[str]:
-  """Read a §-delimited memory file and return non-empty entries."""
-  if not filepath.exists() or filepath.stat().st_size == 0:
-    return []
-  text = filepath.read_text(encoding="utf-8")
-  entries = [e.strip() for e in text.split(ENTRY_DELIMITER) if e.strip()]
-  return entries
-
-
-def build_current_md(memory_entries: list[str], user_entries: list[str]) -> str:
-  """Build the full markdown snapshot."""
-  lines = [
-    "---",
-    "type: note",
-    "tags: [hermes, memory, agent, automation]",
-    f"generated: {TIMESTAMP}",
-    "---",
-    "",
-    "# Current Agent Context",
-    "",
-    "> **Purpose:** This file is auto-generated by memory-to-brain-sync.py.",
-    "> It captures the agent's current MEMORY.md and USER.md so mycortex",
-    "> can search them alongside other brain sources.",
-    "",
-    "## Memory (agent's personal notes)",
-    "",
-  ]
-  if memory_entries:
-    for entry in memory_entries:
-      lines.append(entry)
-      lines.append("")
-  else:
-    lines.append("*No memory entries found.*")
-    lines.append("")
-
-  if user_entries:
-    lines.append("## User Profile (who the user is)")
-    lines.append("")
-    for entry in user_entries:
-      lines.append(entry)
-      lines.append("")
-  else:
-    lines.append("## User Profile")
-    lines.append("")
-    lines.append("*No user profile entries found.*")
-    lines.append("")
-
-  return "\n".join(lines)
-
-
-def write_current_md(content: str) -> Path:
-  """Write the full snapshot to OUT_DIR/current.md."""
-  OUT_DIR.mkdir(parents=True, exist_ok=True)
-  current = OUT_DIR / "current.md"
-  current.write_text(content, encoding="utf-8")
-  return current
-
-
-def write_archive(content: str) -> Path:
-  """Write a timestamped copy to OUT_DIR/archive/YYYY-MM-DD-HHMMSS.md."""
-  archive_dir = OUT_DIR / "archive"
-  archive_dir.mkdir(parents=True, exist_ok=True)
-  stamp = datetime.now().strftime("%Y-%m-%d-%H%M%S")
-  archive = archive_dir / f"{stamp}.md"
-  archive.write_text(content, encoding="utf-8")
-  return archive
-
-
-def write_snapshot(content: str) -> tuple[Path, Path]:
-  """Write both current.md and an archive copy. Returns (current, archive)."""
-  cur = write_current_md(content)
-  arch = write_archive(content)
-  return cur, arch
-
-
-def git_commit():
-  """Git-add and commit in OUT_DIR so mycortex picks up changes."""
-  if not (OUT_DIR / ".git").exists():
-    subprocess.run(["git", "init"], cwd=str(OUT_DIR), capture_output=True)
-  subprocess.run(["git", "add", "-A"], cwd=str(OUT_DIR), capture_output=True)
-  subprocess.run(
-    ["git", "commit", "--allow-empty", "-m", f"memory sync {TIMESTAMP}"],
-    cwd=str(OUT_DIR),
-    capture_output=True,
-  )
-
-
-def main():
-  print(f"[{TIMESTAMP}] === memory-to-brain sync ===\n")
-
-  memory_file = MEMORY_DIR / "MEMORY.md"
-  user_file = MEMORY_DIR / "USER.md"
-
-  memory_entries = read_entries(memory_file)
-  user_entries = read_entries(user_file)
-  print(f" Memory entries: {len(memory_entries)}")
-  print(f" User entries:  {len(user_entries)}")
-
-  content = build_current_md(memory_entries, user_entries)
-  write_snapshot(content)
-  git_commit()
-
-  print(f"\n[{datetime.now().strftime('%Y-%m-%d %H:%M:%S %Z')}] === memory-to-brain sync complete ===")
-
-
-if __name__ == "__main__":
-  main()
-M2BPY2
- chmod +x "$M2B_TMP"
- mv "$M2B_TMP" "$M2B_PATH"
- chmod +x "$M2B_PATH"
- ok
- info " Installed agent-memory-to-brain-sync.py"
-fi
-
-# ── bootstrap-brain.sh ─────────────────────────────────────
-BOOTSTRAP_PATH="${SCRIPTS_DIR}/bootstrap-brain.sh"
-if [[ -f "$BOOTSTRAP_PATH" ]]; then
- skip "bootstrap-brain.sh already exists"
-else
- cp "$(_scripts)/install/bootstrap-brain.sh" "$BOOTSTRAP_PATH" 2>/dev/null || {
-  cat > "$BOOTSTRAP_PATH" <<'BOOTSTRAP'
-#!/usr/bin/env bash
-# bootstrap-brain.sh — Post-install brain verification
-# Auto-generated by install.sh
-set -euo pipefail
-BRAIN_DIR="${HOME}/brain"
-MYFLEET_CLI="${HOME}/.steadfaste-fleet/scripts/mycortex"
-echo "━━━ Brain Bootstrap ━━━"
-for dir in "$BRAIN_DIR"/*/; do
- name=$(basename "$dir")
- if [[ ! -d "${dir}/.git" ]]; then
-  git -C "$dir" init 2>/dev/null && echo "✓ Git init: ${name}"
- fi
- if [[ ! -f "${dir}/.gitignore" ]]; then
-  echo "MEMORY.md\nUSER.md\n.env\n.env.*\n*.pem\n*.key\n.DS_Store" > "${dir}/.gitignore"
-  echo "✓ .gitignore: ${name}"
- fi
- # Register source with mycortex (legacy brain decommissioned 2026-08-02)
- if [[ "${name}" != "default" ]] && [[ -x "$MYFLEET_CLI" ]]; then
-  if ! "$MYFLEET_CLI" sources list 2>/dev/null | grep -q "\"name\": \"${name}\""; then
-   "$MYFLEET_CLI" sources add "$name" "$dir" 2>/dev/null && echo "✓ mycortex source: ${name}"
-  fi
- fi
- git -C "$dir" add -A 2>/dev/null || true
- git -C "$dir" commit --allow-empty -m "init: ${name}" 2>/dev/null || true
- if [[ -x "$MYFLEET_CLI" ]]; then
-  "$MYFLEET_CLI" sync --source "$name" 2>/dev/null && echo "✓ Synced: ${name}"
- fi
-done
-BOOTSTRAP
- }
- chmod +x "$BOOTSTRAP_PATH"
- info " Installed bootstrap-brain.sh"
-fi
-
-# ── check-memory-budget.sh ─────────────────────────────────
-BUDGET_PATH="${SCRIPTS_DIR}/check-memory-budget.sh"
-if [[ -f "$BUDGET_PATH" ]]; then
- skip "check-memory-budget.sh already exists"
-else
- cp "$(_scripts)/health/check-memory-budget.sh" "$BUDGET_PATH" 2>/dev/null || {
-  cat > "$BUDGET_PATH" <<'BUDGET'
-#!/usr/bin/env bash
-# check-memory-budget.sh — MEMORY.md usage monitor
-set -euo pipefail
-RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; BOLD='\033[1m'; RESET='\033[0m'
-FILE="${HOME}/.hermes/memories/MEMORY.md"
-LIMIT=2200
-[[ ! -f "$FILE" ]] && { echo "No MEMORY.md found"; exit 0; }
-CHARS=$(wc -m < "$FILE" | tr -d ' ')
-PCT=$(( CHARS * 100 / LIMIT ))
-[[ $PCT -ge 95 ]] && ICON="🔴" && STATUS="CRITICAL"
-[[ $PCT -ge 85 && $PCT -lt 95 ]] && ICON="🟡" && STATUS="WARNING"
-[[ $PCT -lt 85 ]] && ICON="🟢" && STATUS="OK"
-echo "${ICON} MEMORY.md: ${PCT}% (${CHARS}/${LIMIT}) — ${STATUS}"
-[[ $PCT -ge 85 ]] && echo "Run: bash ~/.steadfaste-fleet/scripts/bootstrap-brain.sh to compact"
-BUDGET
- }
- chmod +x "$BUDGET_PATH"
- info " Installed check-memory-budget.sh"
-fi
-
-# ── fleet-profile.sh ─────────────────────────────────────
-FLEET_PROFILE_PATH="${SCRIPTS_DIR}/fleet-profile.sh"
-if [[ -f "$FLEET_PROFILE_PATH" ]]; then
- skip "fleet-profile.sh already exists"
-else
- cp "$(_scripts)/install/fleet-profile.sh" "$FLEET_PROFILE_PATH" 2>/dev/null || \
-  warn "fleet-profile.sh not available (only from repo)"
- if [[ -f "$FLEET_PROFILE_PATH" ]]; then
-  chmod +x "$FLEET_PROFILE_PATH"
-  info " Installed fleet-profile.sh"
- fi
-fi
-
-# ── seed-project-brain.sh ──────────────────────────────────
-SEED_BRAIN_PATH="${SCRIPTS_DIR}/seed-project-brain.sh"
-if [[ -f "$SEED_BRAIN_PATH" ]]; then
- skip "seed-project-brain.sh already exists"
-else
- cp "$(_scripts)/install/seed-project-brain.sh" "$SEED_BRAIN_PATH" 2>/dev/null || \
-  warn "seed-project-brain.sh not available (only from repo)"
- if [[ -f "$SEED_BRAIN_PATH" ]]; then
-  chmod +x "$SEED_BRAIN_PATH"
-  info " Installed seed-project-brain.sh"
- fi
-fi
-
-# ── fleet-health.sh ───────────────────────────────────────
-FLEET_HEALTH_PATH="${SCRIPTS_DIR}/fleet-health.sh"
-if [[ -f "$FLEET_HEALTH_PATH" ]]; then
- skip "fleet-health.sh already exists"
-else
- cp "$(_scripts)/manage/fleet-health.sh" "$FLEET_HEALTH_PATH" 2>/dev/null || \
-  warn "fleet-health.sh not available (only from repo)"
- if [[ -f "$FLEET_HEALTH_PATH" ]]; then
-  chmod +x "$FLEET_HEALTH_PATH"
-  info " Installed fleet-health.sh"
- fi
-fi
-
-# ── fleet-setup-langfuse.sh ───────────────────────────────
-FLEET_LANGFUSE_PATH="${SCRIPTS_DIR}/fleet-setup-langfuse.sh"
-if [[ -f "$FLEET_LANGFUSE_PATH" ]]; then
- skip "fleet-setup-langfuse.sh already exists"
-else
- cp "$(_scripts)/install/fleet-setup-langfuse.sh" "$FLEET_LANGFUSE_PATH" 2>/dev/null || \
-  warn "fleet-setup-langfuse.sh not available (only from repo)"
- if [[ -f "$FLEET_LANGFUSE_PATH" ]]; then
-  chmod +x "$FLEET_LANGFUSE_PATH"
-  info " Installed fleet-setup-langfuse.sh"
- fi
-fi
-
-# ── fleet-update.sh ───────────────────────────────────────
-FLEET_UPDATE_PATH="${SCRIPTS_DIR}/fleet-update.sh"
-if [[ -f "$FLEET_UPDATE_PATH" ]]; then
- skip "fleet-update.sh already exists"
-else
- cp "$(_scripts)/fleet-update.sh" "$FLEET_UPDATE_PATH" 2>/dev/null || \
-  warn "fleet-update.sh not available (only from repo)"
- if [[ -f "$FLEET_UPDATE_PATH" ]]; then
-  chmod +x "$FLEET_UPDATE_PATH"
-  info " Installed fleet-update.sh"
- fi
-fi
-
-# ── prod-watchdog.sh ────────────────────────────────────────
-PROD_WATCHDOG_PATH="${SCRIPTS_DIR}/prod-watchdog.sh"
-if [[ -f "$PROD_WATCHDOG_PATH" ]]; then
- skip "prod-watchdog.sh already exists"
-else
- cp "$(_scripts)/health/prod-watchdog.sh" "$PROD_WATCHDOG_PATH" 2>/dev/null || \
-  warn "prod-watchdog.sh not available (only from repo)"
- if [[ -f "$PROD_WATCHDOG_PATH" ]]; then
-  chmod +x "$PROD_WATCHDOG_PATH"
-  info " Installed prod-watchdog.sh"
- fi
-fi
-
-# orch-fleet-watchdog replaces the old orch-team-health — now a general
-# cron managed by the Hermes cron system. Peer agents don't need it.
-
-# ── Auto-Save Active Sessions Script ──────────────────────────────
-AUTO_SAVE_PATH="${SCRIPTS_DIR}/agent-auto-save-sessions.py"
-if [[ -f "$(_scripts)/manage/agent-auto-save-sessions.py" ]]; then
- cp "$(_scripts)/manage/agent-auto-save-sessions.py" "$AUTO_SAVE_PATH" 2>/dev/null || \
-  warn "agent-auto-save-sessions.py copy failed"
- chmod +x "$AUTO_SAVE_PATH" 2>/dev/null || true
- info " Installed agent-auto-save-sessions.py"
-fi
-
-# ── Eval Harness Scripts ───────────────────────────────────────
-# Create evals directory structure
 EVALS_DIR="${FLEET_DEPLOY_HOME}/evals"
 mkdir -p "$EVALS_DIR/traces" "$EVALS_DIR/reports"
-info " Created evals directory structure"
-
-RUN_EVALS_PATH="${SCRIPTS_DIR}/run-evals.py"
-if [[ -f "$(_scripts)/manage/run-evals.py" ]]; then
- cp "$(_scripts)/manage/run-evals.py" "$RUN_EVALS_PATH" 2>/dev/null || \
-  warn "run-evals.py copy failed"
- chmod +x "$RUN_EVALS_PATH"
- info " Installed run-evals.py"
-fi
-
-ANALYZE_FAILURES_PATH="${SCRIPTS_DIR}/analyze-failures.py"
-if [[ -f "$(_scripts)/manage/analyze-failures.py" ]]; then
- cp "$(_scripts)/manage/analyze-failures.py" "$ANALYZE_FAILURES_PATH" 2>/dev/null || \
-  warn "analyze-failures.py copy failed"
- chmod +x "$ANALYZE_FAILURES_PATH"
- info " Installed analyze-failures.py"
-fi
-
-TZ_SHIM_PATH="${SCRIPTS_DIR}/hermes_tz.py"
-if [[ -f "$(_scripts)/hermes_tz.py" ]]; then
- cp "$(_scripts)/hermes_tz.py" "$TZ_SHIM_PATH" 2>/dev/null || \
-  warn "hermes_tz.py copy failed"
- chmod +x "$TZ_SHIM_PATH"
- info " Installed hermes_tz.py (timezone helper)"
-fi
-
-# ── Auto-Update Cron ───────────────────────────────────────────
-AUTO_UPDATE_SCRIPT="${SCRIPTS_DIR}/install-fleet-update-cron.sh"
-if [[ -f "$AUTO_UPDATE_SCRIPT" ]]; then
- _old_update=com.hermes.fleet-update  # old name
-if launchctl list com.fleet.update &>/dev/null 2>&1 || \
- launchctl list "$_old_update" &>/dev/null 2>&1 || \
-   systemctl --user list-timers 2>/dev/null | grep -q "fleet-update" || \
-   crontab -l 2>/dev/null | grep -q "fleet-update"; then
-  skip "auto-update cron already registered"
- else
-  bash "$AUTO_UPDATE_SCRIPT" 2>&1 | sed 's/^/ /'
-  info " Registered daily auto-update cron (3am)"
- fi
-else
- warn "install-fleet-update-cron.sh not found — skipping auto-update setup"
-fi
-
-# ── Agent Learning Sender Cron ────────────────────────────────────
-LEARNING_CRON_SCRIPT="${SCRIPTS_DIR}/install-send-agent-learning-cron.sh"
-if [[ -f "$LEARNING_CRON_SCRIPT" ]]; then
- if launchctl list com.hermes.agent-learning-sender &>/dev/null 2>&1 || \
-   systemctl --user list-timers 2>/dev/null | grep -q com.hermes.agent-learning-sender || \
-   crontab -l 2>/dev/null | grep -q com.hermes.agent-learning-sender; then
-  skip "agent-learning-sender cron already registered"
- else
-  bash "$LEARNING_CRON_SCRIPT" 2>&1 | sed 's/^/ /'
-  info " Registered agent-learning-sender cron (every 6h)"
- fi
-else
- warn "install-send-agent-learning-cron.sh not found — skipping agent-learning-sender cron setup"
-fi
-
-# ── Essential Hermes Crons ──────────────────────────────────────
-CRONS_SCRIPT="${SCRIPTS_DIR}/install-crons.sh"
-if [[ -f "$CRONS_SCRIPT" ]]; then
- step "Creating essential Hermes cron jobs (auto-remediation, health, memory sync…)"
- # Verify Hermes is installed first
- if ! command -v hermes &>/dev/null && [[ ! -x "${FLEET_DEPLOY_HOME}/hermes-agent/venv/bin/hermes" ]]; then
-  warn "Hermes Agent not found — cron jobs cannot be created"
-  warn " Install Hermes Agent first: https://hermes-agent.nousresearch.com/docs"
-  warn " Then run: bash ${CRONS_SCRIPT}"
-  skip "Hermes not installed"
- else
-  bash "$CRONS_SCRIPT" 2>&1 | sed 's/^/ /'
-  ok
- fi
-else
- warn "install-crons.sh not found — skipping cron job creation"
-fi
-
-# ── Orchestrator Crons (conditional on IS_ORCHESTRATOR) ──────────
-# Only installed on orchestrator machines (Moses / Esther).
-# Gate via IS_ORCHESTRATOR=true in ~/steadfaste-fleet/.env
-ORCH_CRONS_SCRIPT="${SCRIPTS_DIR}/install-orch-crons.sh"
-if [[ -f "$ORCH_CRONS_SCRIPT" ]]; then
- _ORCH=false
- if [[ "${IS_ORCHESTRATOR:-false}" == "true" ]]; then
-  _ORCH=true
- fi
- if ! $_ORCH; then
-  ORCH_HOST="$(hostname -s 2>/dev/null || echo 'unknown')"
-  if [[ "$ORCH_HOST" == "moses" || "$ORCH_HOST" == "esther" ]]; then
-   _ORCH=true
-  fi
- fi
- if $_ORCH; then
-  step "Creating orchestrator-only cron jobs (team health, team messages…)"
-  if command -v hermes &>/dev/null; then
-   bash "$ORCH_CRONS_SCRIPT" 2>&1 | sed 's/^/ /'
-   info "Orch crons installed"
-  else
-   warn "Hermes not installed — orch crons skipped"
-  fi
-  ok
- else
-  skip "not an orchestrator (IS_ORCHESTRATOR != true)"
- fi
-fi
-
-# ── Scripts list ────────────────────────────────────────────
 info "Scripts directory: ${SCRIPTS_DIR}"
+ok
 
 # ─────────────────────────────────────────────────────────────
 # 9. Hermes Memory — NOT seeded by Cortex (2026-08-05)
@@ -1616,7 +809,9 @@ info "  MEMORY.md/USER.md bootstrap left to Hermes (~/.hermes/memories/)"
 # Seed SOUL.md from template if it doesn't exist yet
 SEED_SOUL="${SCRIPT_DIR}/docs/templates/SOUL.md"
 HERMES_AGENT_DIR="${HOME}/.hermes"
-if [[ -f "$SEED_SOUL" ]] && [[ ! -f "${HERMES_AGENT_DIR}/SOUL.md" ]]; then
+if ! fleet_has_hermes; then
+ skip "Hermes not present on this host — no SOUL.md seed"
+elif [[ -f "$SEED_SOUL" ]] && [[ ! -f "${HERMES_AGENT_DIR}/SOUL.md" ]]; then
  mkdir -p "$HERMES_AGENT_DIR"
  cp "$SEED_SOUL" "${HERMES_AGENT_DIR}/SOUL.md"
  info " Created SOUL.md from seed template"
@@ -1675,87 +870,21 @@ fi
 ok
 
 # ─────────────────────────────────────────────────────────────
-# 12a. Score Pre-Commit Hooks — Install scoring hooks to all projects
+# 12c. Post-Merge Hook — Auto-deploy after git pull (this clone only)
 # ─────────────────────────────────────────────────────────────
-SCORE_HOOK_SCRIPT="${SCRIPTS_DIR}/install-score-hook.sh"
-if [[ -f "$SCORE_HOOK_SCRIPT" ]]; then
- step "Installing scoring pre-commit hooks to all projects…"
- if bash "$SCORE_HOOK_SCRIPT" --all 2>&1 | tail -3; then
-  ok
- else
-  warn "score hook installation completed with warnings — check above"
-  ok
- fi
-else
- skip "install-score-hook.sh not found — run later manually"
-fi
-
-# ─────────────────────────────────────────────────────────────
-# 12c. Post-Merge Hook — Auto-deploy after git pull
-# ─────────────────────────────────────────────────────────────
-POST_MERGE_SRC="${FLEET_REPO_DIR}/ops/install/hooks/post-merge"
-POST_MERGE_DST="${FLEET_REPO_DIR}/.git/hooks/post-merge"
-if [[ -f "$POST_MERGE_SRC" ]]; then
- step "Installing post-merge hook (auto fleet-update after git pull)…"
- cp "$POST_MERGE_SRC" "$POST_MERGE_DST"
- chmod +x "$POST_MERGE_DST"
- info " Installed: .git/hooks/post-merge → auto-runs fleet-update.sh after every pull"
-else
+# The git hooks for every repo (and the per-repo pins) come from `fleet install`.
+POST_MERGE_SRC="${REPO_ROOT}/ops/install/hooks/post-merge"
+if [[ ! -f "$POST_MERGE_SRC" ]]; then
  skip "post-merge hook not found at ${POST_MERGE_SRC}"
-fi
-
-# ─────────────────────────────────────────────────────────────
-# 12b. MCP Server Registration — Loop Governance Primary Enforcer
-# ─────────────────────────────────────────────────────────────
-step "Registering loop-governance MCP server (loop-gov-mcp.py)"
-MCP_SERVER_PATH="${SCRIPT_DIR}/mcp-servers/loop-gov-mcp.py"
-if [[ -f "$MCP_SERVER_PATH" ]]; then
- if command -v hermes &>/dev/null; then
-  if hermes mcp list 2>/dev/null | grep -q "loop-governance"; then
-   skip "loop-governance MCP server already registered"
-  else
-   if hermes mcp add loop-governance --command "$(find_best_python)" --args "$MCP_SERVER_PATH" 2>/dev/null; then
-    info " Registered: loop-governance MCP server"
-    info " → Primary write-tool enforcer. Blocks tools without governance lock."
-   else
-    warn " Could not register MCP server — check hermes version"
-   fi
-  fi
- else
-  skip "hermes CLI not found — MCP server not registered"
-  info " → After installing Hermes, run:"
-  info "   hermes mcp add loop-governance --command python3 --args ${MCP_SERVER_PATH}"
- fi
+elif ! POST_MERGE_DIR="$(fleet_repo_hooks_dir "$REPO_ROOT" 2>&1)" || [[ -z "$POST_MERGE_DIR" ]]; then
+ warn "post-merge hook NOT installed: cannot resolve the hooks dir of ${REPO_ROOT} through git (${POST_MERGE_DIR:-no output})"
 else
- skip "loop-gov-mcp.py not found at ${MCP_SERVER_PATH}"
+ step "Installing post-merge hook (auto fleet-update after git pull)…"
+ mkdir -p "$POST_MERGE_DIR"
+ cp "$POST_MERGE_SRC" "${POST_MERGE_DIR}/post-merge"
+ chmod +x "${POST_MERGE_DIR}/post-merge"
+ info " Installed: ${POST_MERGE_DIR}/post-merge → auto-runs fleet-update.sh after every pull"
 fi
-ok
-
-# ─────────────────────────────────────────────────────────────
-# 12c. MCP Server Registration — Task Workflow (ALL agents)
-# ─────────────────────────────────────────────────────────────
-step "Registering task workflow MCP server (task-mcp.py — tasks)"
-TASK_MCP_PATH="${SCRIPT_DIR}/mcp-servers/task-mcp.py"
-if [[ -f "$TASK_MCP_PATH" ]]; then
- if command -v hermes &>/dev/null; then
-  if hermes mcp list 2>/dev/null | grep -q "tasks"; then
-   skip "tasks MCP server already registered"
-  else
-   if hermes mcp add tasks --command "$(find_best_python)" --args "$TASK_MCP_PATH" 2>/dev/null; then
-    info " Registered: tasks MCP server (task_add/list/pending/update/save_end/prune)"
-   else
-    warn " Could not register tasks MCP server — check hermes version"
-   fi
-  fi
- else
-  skip "hermes CLI not found — tasks MCP server not registered"
-  info " → After installing Hermes, run:"
-  info "   hermes mcp add tasks --command python3 --args ${TASK_MCP_PATH}"
- fi
-else
- skip "task-mcp.py not found at ${TASK_MCP_PATH}"
-fi
-ok
 
 # ─────────────────────────────────────────────────────────────
 # 12. Web Cache — Local Semantic Web Cache
@@ -1810,12 +939,8 @@ else
  # Copy docker-compose from repo if not exists
  if [[ ! -f "$LANGFUSE_COMPOSE" ]]; then
   # Check if we're in the repo
-  if [[ -f "${SCRIPT_DIR}/docker-compose.langfuse.yml" ]]; then
-   cp "${SCRIPT_DIR}/docker-compose.langfuse.yml" "$LANGFUSE_COMPOSE"
-  else
-   # Download from GitHub
-   curl -fsSL "https://raw.githubusercontent.com/lukemcqueen/steadfaste-fleet/main/ops/install/deploy/docker-compose.langfuse.yml" -o "$LANGFUSE_COMPOSE"
-  fi
+  # From THIS clone (never a curl of main).
+  cp "$(_deploy)/docker-compose.langfuse.yml" "$LANGFUSE_COMPOSE"
  fi
 
  # Generate secrets if .env doesn't exist
@@ -1883,17 +1008,8 @@ if [[ -f "$DASHBOARD_DEST/server.py" ]]; then
 else
  mkdir -p "$DASHBOARD_DEST"
 
- # Copy from repo
- REPO_DASHBOARD="$(dirname "$SCRIPT_DIR")/services/dashboard"
- if [[ -d "$REPO_DASHBOARD" ]]; then
-  cp -r "$REPO_DASHBOARD/"* "$DASHBOARD_DEST/"
- else
-  # Download minimal version from GitHub
-  curl -fsSL "https://raw.githubusercontent.com/lukemcqueen/steadfaste-fleet/main/ops/services/dashboard/server.py" -o "$DASHBOARD_DEST/server.py"
-  curl -fsSL "https://raw.githubusercontent.com/lukemcqueen/steadfaste-fleet/main/ops/services/dashboard/com.fleet.dashboard.plist" -o "$DASHBOARD_PLIST"
-  # Download static assets
-  curl -fsSL "https://raw.githubusercontent.com/lukemcqueen/steadfaste-fleet/main/ops/services/dashboard/static/index.html" -o "$DASHBOARD_DEST/static/index.html"
- fi
+ # Copied from THIS clone (REPO_ROOT) — never a curl of main.
+ cp -r "$(_dashboard)/"* "$DASHBOARD_DEST/"
 
  # Create dedicated dashboard venv + install Flask
  if [[ ! -f "${DASHBOARD_DEST}/venv/bin/python3" ]]; then
@@ -2182,8 +1298,11 @@ fi
 # ─────────────────────────────────────────────────────────────
 step "Enabling mycortex-command plugin in Hermes config"
 
-HERMES_CONFIG="${FLEET_DEPLOY_HOME}/config.yaml"
-if [[ -f "$HERMES_CONFIG" ]]; then
+# The enable key lives in Hermes's own config (~/.hermes/config.yaml) — plan X7.
+HERMES_CONFIG="${HOME}/.hermes/config.yaml"
+if ! fleet_has_hermes; then
+ skip "Hermes not present on this host — nothing to enable"
+elif [[ -f "$HERMES_CONFIG" ]]; then
  # Check if plugin is already enabled (new name or legacy brain command)
  if grep -q "mycortex-command" "$HERMES_CONFIG" 2>/dev/null; then
   skip "plugin already enabled in config"
@@ -2204,6 +1323,7 @@ if [[ -f "$HERMES_CONFIG" ]]; then
 else
  warn "config.yaml not found at ${HERMES_CONFIG}. Plugin files are installed but not enabled."
 fi
+
 
 # ─────────────────────────────────────────────────────────────
 # 16. File Permission Hardening
@@ -2421,18 +1541,40 @@ printf " Every improvement that benefits other agents must go\n"
 printf " into the steadfaste-fleet repo — templates, skills, scripts,\n"
 printf " docs, configs. Not just your local profile.\n"
 printf "\n"
+}
+_install_usage() {
+ echo "Usage: bash install.sh [--check]"
+ echo "  --check   preflight + source-root check only; writes nothing"
+}
 
-printf "\n${GREEN}${BOLD}Steadfaste Fleet v${VERSION} installed. Enjoy! 🧠${RESET}\n"
+main() {
+ local check=false a
+ for a in "$@"; do
+  case "$a" in
+   --check) check=true ;;
+   -h|--help) _install_usage; return 0 ;;
+   *) echo "install.sh: unknown option: ${a}" >&2; _install_usage >&2; exit 2 ;;
+  esac
+ done
+ if [[ "$FLEET_INSTALL_MODE" == "remote" ]]; then
+  _fleet_remote_install "$@"
+  return $?
+ fi
+ # LOCAL path (I2/I3): this clone's own helpers.
+ # shellcheck source=../scripts/install/local-install.inc.sh
+ . "${REPO_ROOT}/ops/scripts/install/local-install.inc.sh"
+ if $check; then
+  # --check: preflight (report-only: never prompts, never runs brew) + root check.
+  local rc=0
+  printf "\n${BOLD}Steadfaste Fleet — Prerequisites Check${RESET}\n\n"
+  fleet_preflight --check || rc=1
+  fleet_install_root_check || rc=1
+  if [[ $rc -eq 0 ]]; then
+   info "prerequisites met; source dir ${REPO_ROOT} is a steadfaste-fleet clone (nothing was written)"
+  fi
+  return $rc
+ fi
+ fleet_local_install _host_stack
+}
 
-# Clear the EXIT trap and clean up remote temp dir
-
-# Auto-run cortex doctor after install
-DOCTOR_PATH="${FLEET_DEPLOY_HOME:-${HOME}/.steadfaste-fleet}/scripts/fleet-doctor.py"
-if command -v python3 &>/dev/null && [ -f "$DOCTOR_PATH" ]; then
- echo ""
- echo "━━━ Running post-install health check ━━━"
- python3 "$DOCTOR_PATH" --quiet 2>&1 || true
-fi
-
-rm -rf "${REMOTE_CLEANUP}"
-trap - EXIT
+main "$@"

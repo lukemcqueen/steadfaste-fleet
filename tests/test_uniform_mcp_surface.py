@@ -81,15 +81,21 @@ def test_codex_and_opencode_register_surface_and_governance_from_the_include(ins
     assert "--role loop-governance" not in src, "governance rows must come from the include"
 
 
-def test_hermes_gets_the_surface_and_the_governance_pair_and_removes_nothing():
+def test_hermes_gets_the_surface_and_the_governance_pair_and_removes_nothing(tmp_path):
     src = (INSTALL / "install-hermes-mcp.sh").read_text()
-    assert "$(mcp_surface_lines)" in src
-    assert "mcp remove" not in src, "the installer must not strip servers on any host"
+    assert "$(mcp_surface_rows)" in src, "the adapter registers exactly the shared rows"
+    # add mode never strips a server: `mcp remove` runs only under --remove and to repoint a
+    # stale working-tree `tasks` registration (which it then re-adds).
+    calls = [ln for ln in src.splitlines() if '" mcp remove ' in ln]
+    assert len(calls) == 2 and 'mcp remove tasks' in calls[1], calls
+    rows = subprocess.run(["bash", "-c", f'. "{SURFACE_INC}" && mcp_surface_rows'],
+                          capture_output=True, text=True, timeout=60,
+                          env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}).stdout
+    names = {ln.split("\t")[0] for ln in rows.splitlines() if ln}
+    assert GOVERNANCE <= names and SURFACE <= names, names
+    # fleet-update's core no longer carries a Hermes registration loop (addendum M3(ii))
     upd = (REPO / "ops" / "scripts" / "fleet-update.sh").read_text()
-    m = re.search(r'for _lg in ((?:"[^"]+"\s*)+); do', upd)
-    assert m, "fleet-update.sh's Hermes loop-gov block was not found — update this test"
-    names = {pair.split(":")[0] for pair in re.findall(r'"([^"]+)"', m.group(1))}
-    assert names == GOVERNANCE
+    assert not re.search(r'for _lg in ', upd), "core update must not register MCP servers"
 
 
 def _python_dict_keys(src: str, varname: str) -> set[str]:

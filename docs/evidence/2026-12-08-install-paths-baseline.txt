@@ -1,0 +1,183 @@
+# Install-paths baseline — evidence for plan rev 80 (cycle 11920), all at base 053c0ae10
+
+## pytest (8 files) — run at 53a3a1826, which differs from 053c0ae10 only in README.md
+tests/test_fleet_update_mutex.py .......                                 [100%]
+
+============================= 84 passed in 28.84s ==============================
+
+## ops/install/install.sh:24,24
+       1	# ─────────────────────────────────────────────────────────────
+
+## ops/install/install.sh:37,44
+       1	# SCRIPT_DIR may be ops/install/ (local clone) or the tarball root (remote)
+       2	if [[ -n "$SCRIPT_DIR" && ( "$SCRIPT_DIR" == */ops/install || "$SCRIPT_DIR" == */steadfaste-fleet-main/ops/install ) ]]; then
+       3	 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+       4	elif [[ -n "$SCRIPT_DIR" ]]; then
+       5	 REPO_ROOT="$SCRIPT_DIR"
+       6	else
+       7	 REPO_ROOT=""
+       8	fi
+
+## ops/install/install.sh:66,72
+       1	  for cmd in curl tar mktemp; do
+       2	   if ! command -v "$cmd" &>/dev/null; then
+       3	    printf "\033[0;31m✗\033[0m Required tool not found: %s\n" "$cmd" >&2
+       4	    printf " Install it first, then re-run the installer.\n" >&2
+       5	    exit 1
+       6	   fi
+       7	  done
+
+## ops/install/install.sh:75,75
+       1	  REPO_URL="https://github.com/lukemcqueen/steadfaste-fleet/archive/refs/heads/main.tar.gz"
+
+## ops/install/install.sh:84,84
+       1	  SCRIPT_DIR="${REMOTE_CLEANUP}/steadfaste-fleet-main"
+
+## ops/install/install.sh:98,98
+       1	if [[ "${1:-}" == "--check" ]]; then
+
+## ops/install/install.sh:649,649
+       1	PLUGIN_DIR="${FLEET_DEPLOY_HOME}/plugins/mycortex-command"
+
+## ops/install/install.sh:1694,1695
+       1	POST_MERGE_SRC="${FLEET_REPO_DIR}/ops/install/hooks/post-merge"
+       2	POST_MERGE_DST="${FLEET_REPO_DIR}/.git/hooks/post-merge"
+
+## ops/scripts/fleet-update.sh:111,111
+       1	REPO_DIR="${REPO_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
+
+## ops/scripts/fleet-update.sh:133,141
+       1	if [[ "$REPO_DIR" == "/" ]]; then
+       2	  # FLEET_REPO env var (set by agents) takes priority
+       3	  FLEET_REPO="${FLEET_REPO:-}"
+       4	  if [[ -n "${FLEET_REPO:-}" && -f "$FLEET_REPO/AGENTS.md" ]]; then
+       5	    REPO_DIR="$FLEET_REPO"
+       6	  else
+       7	    for candidate in \
+       8	      "$HOME/steadfaste-fleet" \
+       9	      "$HOME/steadfaste-fleet" \
+
+## ops/scripts/fleet-update.sh:159,159
+       1	if [[ -f "${REPO_DIR}/ops/scripts/manage/consolidate-env.sh" ]]; then
+
+## ops/scripts/fleet-update.sh:173,178
+       1	for stale in "${HOME}/.hermes/models.env" "${HOME}/.hermes/steadfaste-fleet.env" "${REPO_DIR}/ops/install/deploy/hermes-services.env" "${REPO_DIR}/ops/install/deploy/nginx/hermes-services.env"; do
+       2	  if [[ -f "$stale" ]]; then
+       3	    rm -f "$stale"
+       4	    echo "  → Removed stale env file: ${stale}"
+       5	  fi
+       6	done
+
+## ops/scripts/fleet-update.sh:248,249
+       1	
+       2	DRY_RUN=false
+
+## ops/scripts/fleet-update.sh:262,281
+       1	    --delta)     FORCE_ALL=false; DELTA=true ;;
+       2	    --dry-run)   DRY_RUN=true ;;
+       3	    --status)    STATUS_ONLY=true ;;
+       4	    --force-all) ;;  # default since 2026-07-27
+       5	    --clean-stale) CLEAN_STALE=true ;;
+       6	    --help|-h)
+       7	      echo "Usage: bash fleet-update.sh [--dry-run|--delta|--status]"
+       8	      echo ""
+       9	      echo "  --dry-run    Show what would change without touching anything"
+      10	      echo "  --delta      Skip files with matching commit hashes (legacy mode)"
+      11	      echo "  --status     Show current deployment status"
+      12	      echo "  --help       This message"
+      13	      echo ""
+      14	      echo "Default (no flags): Full deploy — checksums every file, deploys all changes."
+      15	      echo "  --force-all is no longer needed — it's the default."
+      16	      echo "  --status     Compare local repo vs installed files"
+      17	      exit 0
+      18	      ;;
+      19	  esac
+      20	done
+
+## ops/scripts/install/install-claude-mcp.sh:31,35
+       1	case "${1:-}" in
+       2	  --check)   MODE="check" ;;
+       3	  --verify)  MODE="verify" ;;
+       4	  --help|-h) sed -n '2,20p' "$0"; exit 0 ;;
+       5	esac
+
+## ops/scripts/install/install-opencode-mcp.sh:39,42
+       1	case "${1:-}" in
+       2	  --check)   MODE="check" ;;
+       3	  --help|-h) sed -n '2,20p' "$0"; exit 0 ;;
+       4	esac
+
+## ops/scripts/install/install-hermes-mcp.sh:31,35
+       1	case "${1:-}" in
+       2	  --check)   MODE="check" ;;
+       3	  --verify)  MODE="verify" ;;
+       4	  --help|-h) sed -n '2,20p' "$0"; exit 0 ;;
+       5	esac
+
+## ops/scripts/fleet/fleet.py:962,969
+       1	def cmd_doctor(cfg: dict, args: list):
+       2	    """Run fleet-doctor."""
+       3	    for path in [
+       4	        Path.home() / "steadfaste-fleet" / "ops" / "scripts" / "manage" / "fleet-doctor.py",
+       5	        Path.home() / ".steadfaste-fleet" / "scripts" / "fleet-doctor.py",
+       6	    ]:
+       7	        if path.exists():
+       8	            subprocess.run([sys.executable, str(path), "--quiet"])
+
+## ops/scripts/fleet/fleet.py:1519,1521
+       1	    else:
+       2	        print(f"Unknown command: {cmd}\n")
+       3	        cmd_help(cfg, [])
+
+## ops/scripts/install-crons.sh:40,40
+       1	CRON_JOBS_FILE="${HERMES_HOME}/cron/jobs.json"
+
+## ops/scripts/install-crons.sh:84,93
+       1	
+       2	# ── Pre-flight checks ──────────────────────────────────────
+       3	if $UNINSTALL; then
+       4	  if [[ -z "$HERMES_CMD" ]]; then
+       5	    warn "Hermes not found — nothing to uninstall"
+       6	    exit 0
+       7	  fi
+       8	  info "Uninstalling Hermes cron jobs…"
+       9	  # Allow uninstall even without hermes by removing from jobs.json
+      10	fi
+
+## docs/fleet-committers.txt:24,24
+       1	#   full              FULL committer (2026-12-03, Luke): may write ANY fleet
+
+## docs/fleet-committers.txt:31,31
+       1	/Users/luke full
+
+## grep: nothing writes state/source-dir at 053c0ae10
+  (no matches)
+
+## grep: os-config.sh has no interactive read
+  (no matches)
+
+## grep: bash-4-only constructs in install.sh / quick-start.sh
+  (no matches)
+
+## /bin/bash on this host
+GNU bash, version 3.2.57(1)-release (arm64-apple-darwin26)
+
+## loop-governance task_events #465, #466 (copy; worker-recorded, operator answer in this session; not independently confirmed)
+  #465 2026-12-08 05:35:04 task=install-paths-public agent=claude type=issue_recorded
+    (tech-debt) [medium] FOLLOW-UP FU-1 (hash-pinning): fleet-update.sh should verify enforcement files (reviewer template etc.) against a pinned hash instead of trusting the resolved source dir; must cover tarball SRCs. FU-2 (identity): consolidate moses/esther orchestrator rule (install.sh, fleet-update.sh, mcp-surface.inc.sh, os-config.sh) + quick-start.sh reserved-name rule; home-path committer identity not unique across public hosts. FU-3 (rename): hermes-plugin-lock and com.hermes.* labels need a per-host migration (sudoers + unit reload). Also: task-db unreachable from this host (role mycortex_reader_claude does not exist), so these could not be filed as tasks.
+  #466 2026-12-08 06:36:33 task=install-paths-public agent=claude type=issue_recorded
+    (decision) [low] OPERATOR DECISION 2026-12-08: accepted the interim widening — persisted ~/.steadfaste-fleet/state/source-dir redirects the fleet-update deploy source (incl. enforcement files such as the reviewer template) for same-uid principals, equivalent to editing the crontab FLEET_REPO; doctor drift WARN is advisory; hash-pinning tracked as FU-1 (task_events #465).
+
+## loop-governance task_event #467 (copy; worker-recorded, operator answer in this session; not independently confirmed)
+  #467 2026-12-08 12:04:15 task=install-paths-public agent=claude type=issue_recorded
+    (decision) [low] OPERATOR DIRECTIVE 2026-12-08 (AskUserQuestion answer, verbatim): "we should remove from hermes and ADD to fleet for all scenarios. for hermes agents, they might need an integration". Implemented as plan addendum M (cycle 11920): fleet-owned MCP manifest <deploy>/mcp/servers.json written on every deploy/fleet install, `fleet mcp list|verify`, Hermes keeps only an integration adapter (install-hermes-mcp.sh); live Hermes registrations are not removed; AGENTS.md RULE 1 + live docs point at `fleet mcp verify` / `fleet install <harness>`.
+
+## AGENT_NAME env per MCP adapter (addendum M5 / FU-4), at this commit
+  servers.json carries command + args only. The adapters that project env AGENT_NAME per server:
+  ops/scripts/install/install-pi-mcp.sh:463        "env": {"AGENT_NAME": agent_name},
+  ops/scripts/install/install-opencode-mcp.sh:284  entry["environment"] = {"AGENT_NAME": agent}
+  ops/scripts/install/install-codex-mcp.sh:252     command = ["mcp", "add", name, "--env", f"AGENT_NAME={agent}", "--", python, script, *extra]
+  The claude adapter (ops/scripts/install/install-claude-mcp.sh) and the hermes adapter
+  (ops/scripts/install/install-hermes-mcp.sh) set no AGENT_NAME env (grep: no AGENT_NAME in
+  either file). Separately, install-claude-governance.sh does set AGENT_NAME for the
+  governance servers it writes to ~/.claude.json.

@@ -20,23 +20,85 @@ set -euo pipefail
 # no SETENV/env_keep — so the token must be an argument, not an export.)
 # macOS runs the helper without sudo, where the arg token also works.
 
+# ── Options — parsed FIRST (plan U1) ─────────────────────────
+# Before the bash-4 re-exec and before any resolution or side effect: --help
+# answers on a stock bash 3.2 host, and an unknown option is refused (exit 2)
+# instead of being silently taken for a full deploy. Bash 3.2 code.
+DRY_RUN=false
+STATUS_ONLY=false
+FORCE_ALL=true
+CLEAN_STALE=false
+DELTA=false
+NO_WIRE=false
+
+_fu_usage() {
+  echo "Usage: bash fleet-update.sh [--dry-run|--delta|--status|--no-wire|--clean-stale]"
+  echo ""
+  echo "  --dry-run    Show what would change; writes nothing"
+  echo "  --delta      Skip files with matching commit hashes (legacy mode)"
+  echo "  --status     Compare local repo vs installed files; writes nothing"
+  echo "  --no-wire    Deploy files only: no harness wiring, hook pins or crons"
+  echo "  --clean-stale  Remove stale deploy files"
+  echo "  --help       This message"
+  echo ""
+  echo "Default (no flags): Full deploy — checksums every file, deploys all changes."
+  echo "  --force-all is accepted and is the default."
+}
+
+for arg in "$@"; do
+  case "$arg" in
+    --delta)       FORCE_ALL=false; DELTA=true ;;
+    --dry-run)     DRY_RUN=true ;;
+    --status)      STATUS_ONLY=true ;;
+    --force-all)   ;;  # default since 2026-07-27
+    --clean-stale) CLEAN_STALE=true ;;
+    --no-wire)     NO_WIRE=true ;;
+    --help|-h)     _fu_usage; exit 0 ;;
+    *)
+      echo "fleet-update.sh: unknown option: ${arg}" >&2
+      _fu_usage >&2
+      exit 2 ;;
+  esac
+done
+# Read-only runs (--dry-run / --status) resolve the source but write NOTHING:
+# no record, consolidate-env, stale-file rm, deploy marker, relock trap or
+# agent.env backfill.
+READ_ONLY=false
+if $DRY_RUN || $STATUS_ONLY; then READ_ONLY=true; fi
+
 # ── Bash version check — macOS ships bash 3.2 (no -A, no **) ──
-# Homebrew installs bash 4+ at /opt/homebrew/bin/bash (arm64) or
-# /usr/local/bin/bash (x86_64). If running under old bash on macOS,
-# re-exec with brew bash.
-if [[ -z "${BASH_VERSINFO[*]:-}" || "${BASH_VERSINFO[0]:-0}" -lt 4 ]]; then
-  if [[ "$(uname -s 2>/dev/null || true)" == "Darwin" ]]; then
-    for brew_bash in /opt/homebrew/bin/bash /usr/local/bin/bash; do
-      if [[ -x "$brew_bash" ]]; then
-        exec "$brew_bash" "$0" "$@"
-      fi
-    done
+# Re-exec under the first bash >= 4 of the candidate list (Homebrew arm64,
+# Homebrew x86_64, MacPorts). The block is an INLINED copy of prereqs.inc.sh's
+# fleet_bash4_candidates + its FLEET_TEST seam gating (this runs before any
+# helper can be sourced); tests/install_paths pins the two to the same verdicts.
+# >>> fleet-inline:bash4-reexec
+_fu_bash4_candidates() {
+  local _def="/opt/homebrew/bin/bash:/usr/local/bin/bash:/opt/local/bin/bash"
+  if [[ -n "${FLEET_BASH4_CANDIDATES:-}" ]]; then
+    if [[ "${FLEET_TEST:-}" == "1" ]]; then
+      printf '%s\n' "$FLEET_BASH4_CANDIDATES"
+      return 0
+    fi
+    echo "warning: ignoring FLEET_BASH4_CANDIDATES (FLEET_TEST is not 1)" >&2
   fi
+  printf '%s\n' "$_def"
+}
+if [[ -z "${BASH_VERSINFO[*]:-}" || "${BASH_VERSINFO[0]:-0}" -lt 4 ]]; then
+  _fu_rest="$(_fu_bash4_candidates)"
+  while [[ -n "$_fu_rest" ]]; do
+    _fu_b="${_fu_rest%%:*}"
+    if [[ "$_fu_rest" == *:* ]]; then _fu_rest="${_fu_rest#*:}"; else _fu_rest=""; fi
+    if [[ -n "$_fu_b" && -x "$_fu_b" && ! -d "$_fu_b" ]] \
+       && "$_fu_b" -c '[ "${BASH_VERSINFO[0]:-0}" -ge 4 ]' </dev/null >/dev/null 2>&1; then
+      exec "$_fu_b" "$0" "$@"
+    fi
+  done
   echo "ERROR: fleet-update.sh requires bash >= 4.0 (found bash ${BASH_VERSION:-unknown})."
   echo "       On macOS: brew install bash"
   echo "       On Linux: install bash via your package manager"
   exit 1
 fi
+# <<< fleet-inline:bash4-reexec
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
 BOLD='\033[1m'; CYAN='\033[0;36m'; RESET='\033[0m'
@@ -108,7 +170,19 @@ PY
   return 0
 }
 
-REPO_DIR="${REPO_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
+# ── Shared helpers, sourced relative to THIS copy ─────────────
+# The source copy finds them in ops/scripts/install/, the deployed copy in
+# <deploy>/scripts/install/ — no resolution is needed to find them.
+_FU_HERE="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+for _fu_inc in paths.inc.sh repo-scan.inc.sh; do
+  if [[ ! -f "${_FU_HERE}/install/${_fu_inc}" ]]; then
+    error "fleet-update.sh: helper missing: ${_FU_HERE}/install/${_fu_inc}"
+    error "  Run the copy in your clone: bash <clone>/ops/scripts/fleet-update.sh"
+    exit 1
+  fi
+  # shellcheck disable=SC1090
+  . "${_FU_HERE}/install/${_fu_inc}"
+done
 
 # ── Detect real user (works even under sudo) ─────────────────
 if [ -n "${SUDO_USER:-}" ]; then
@@ -125,28 +199,29 @@ else
   FLEET_USER_HOME="${FLEET_USER_HOME:-$HOME}"
 fi
 
-# Walk up to find repo root (signature file: AGENTS.md at the root)
-while [[ "$REPO_DIR" != "/" && ! -f "$REPO_DIR/AGENTS.md" ]]; do
-  REPO_DIR="$(dirname "$REPO_DIR")"
-done
-# If we hit / without finding AGENTS.md, try common repo locations
-if [[ "$REPO_DIR" == "/" ]]; then
-  # FLEET_REPO env var (set by agents) takes priority
-  FLEET_REPO="${FLEET_REPO:-}"
-  if [[ -n "${FLEET_REPO:-}" && -f "$FLEET_REPO/AGENTS.md" ]]; then
-    REPO_DIR="$FLEET_REPO"
-  else
-    for candidate in \
-      "$HOME/steadfaste-fleet" \
-      "$HOME/steadfaste-fleet" \
-      "$HOME/git/steadfaste-fleet"; do
-      if [[ -f "$candidate/AGENTS.md" ]]; then
-        REPO_DIR="$candidate"
-        break
-      fi
-    done
+# ── Source dir (plan H1/U1) ──────────────────────────────────
+# ONE resolution: $FLEET_REPO → $REPO_DIR (ignored with a warning if invalid) →
+# <deploy>/state/source-dir → walk-up from this copy → ~/steadfaste-fleet →
+# ~/git/steadfaste-fleet. An invalid RECORDED candidate is fatal, naming the fix.
+# Write runs also record it (state/source-dir + the .install baseline).
+if $READ_ONLY; then
+  REPO_DIR="$(fleet_resolve_source_dir update)" || exit 1
+else
+  REPO_DIR="$(fleet_resolve_source_dir update --write)" || exit 1
+fi
+
+# ── Deploy sentinel ──────────────────────────────────────────
+# Marks the deploy dir as ours: `uninstall --purge` refuses a dir without it.
+if ! $READ_ONLY; then
+  _FU_DEPLOY="$(fleet_deploy_dir)"
+  if [[ ! -f "${_FU_DEPLOY}/.steadfaste-deploy" ]]; then
+    mkdir -p "$_FU_DEPLOY"
+    printf '%s\n' "steadfaste-fleet deploy dir — written by fleet-update.sh; uninstall --purge requires it" \
+      >"${_FU_DEPLOY}/.steadfaste-deploy"
   fi
 fi
+fleet_fail_at fleet-update-early || exit 1
+
 # ── Cortex environment — single source of truth ──────────────
 # ~/steadfaste-fleet/.env is the gitignored per-machine config.
 # ⚠ ~/.hermes/.env is Hermes Agent's own config — never write to it.
@@ -156,7 +231,7 @@ fi
 # retiring the old fleet-bus.conf name. Every script reads ~/steadfaste-fleet/.env
 # since the 2026-10 refactor, so a legacy host must be consolidated before
 # anything reads the env. Uses $HOME + bash only — identical on Linux and macOS.
-if [[ -f "${REPO_DIR}/ops/scripts/manage/consolidate-env.sh" ]]; then
+if ! $READ_ONLY && [[ -f "${REPO_DIR}/ops/scripts/manage/consolidate-env.sh" ]]; then
   if ! _ce_out="$(bash "${REPO_DIR}/ops/scripts/manage/consolidate-env.sh" 2>&1)"; then
     # A failed consolidation must not silently pass — surface it. The deploy
     # still proceeds (fail-open) so the rest of the update is not blocked,
@@ -171,7 +246,7 @@ fi
 
 # ── Clean up stale files from old env architecture ───────────
 for stale in "${HOME}/.hermes/models.env" "${HOME}/.hermes/steadfaste-fleet.env" "${REPO_DIR}/ops/install/deploy/hermes-services.env" "${REPO_DIR}/ops/install/deploy/nginx/hermes-services.env"; do
-  if [[ -f "$stale" ]]; then
+  if ! $READ_ONLY && [[ -f "$stale" ]]; then
     rm -f "$stale"
     echo "  → Removed stale env file: ${stale}"
   fi
@@ -203,6 +278,8 @@ _clear_deploy_marker() {
 }
 
 _mark_deploy_in_progress() {
+  # Read-only modes (--dry-run/--status) write nothing, not even the marker.
+  $READ_ONLY && return 0
   mkdir -p "$(dirname "$_DEPLOY_MARKER")" 2>/dev/null || return 0
   date -u +%Y-%m-%dT%H:%M:%SZ > "$_DEPLOY_MARKER" 2>/dev/null || true
 }
@@ -239,46 +316,17 @@ _relock_enforcement() {
   # the false positive the marker exists to prevent.
   _clear_deploy_marker
 }
-trap _relock_enforcement EXIT
 STATE_DIR="${FLEET_DEPLOY_HOME}/state"
 _mark_deploy_in_progress
+$READ_ONLY || trap _relock_enforcement EXIT
 LAST_COMMIT_FILE="${STATE_DIR}/update-commit"
 BUN_PATH="${HOME}/.bun/bin"
 export PATH="${BUN_PATH}:$PATH"
 
-DRY_RUN=false
-STATUS_ONLY=false
-FORCE_ALL=true
-CLEAN_STALE=false
 CHANGED=()
 TO_RESTART=()
 COPIED=0
 SKIPPED=0
-DELTA=false
-
-# Parse options
-for arg in "$@"; do
-  case "$arg" in
-    --delta)     FORCE_ALL=false; DELTA=true ;;
-    --dry-run)   DRY_RUN=true ;;
-    --status)    STATUS_ONLY=true ;;
-    --force-all) ;;  # default since 2026-07-27
-    --clean-stale) CLEAN_STALE=true ;;
-    --help|-h)
-      echo "Usage: bash fleet-update.sh [--dry-run|--delta|--status]"
-      echo ""
-      echo "  --dry-run    Show what would change without touching anything"
-      echo "  --delta      Skip files with matching commit hashes (legacy mode)"
-      echo "  --status     Show current deployment status"
-      echo "  --help       This message"
-      echo ""
-      echo "Default (no flags): Full deploy — checksums every file, deploys all changes."
-      echo "  --force-all is no longer needed — it's the default."
-      echo "  --status     Compare local repo vs installed files"
-      exit 0
-      ;;
-  esac
-done
 
 # ── File-to-destination map ─────────────────────────────────
 # Each entry: source_path dest_path [service_label] [restart_cmd]
@@ -543,6 +591,16 @@ register "ops/scripts/codex-fleet" "${FLEET_DEPLOY_HOME}/scripts/codex-fleet"
 register "ops/scripts/kilo-fleet"  "${FLEET_DEPLOY_HOME}/scripts/kilo-fleet"
 register "ops/scripts/install/install-fleet-mcp.sh"        "${FLEET_DEPLOY_HOME}/scripts/install-fleet-mcp.sh"
 register "ops/scripts/install/mcp-surface.inc.sh"          "${FLEET_DEPLOY_HOME}/scripts/mcp-surface.inc.sh"
+# Shared install helpers (plan H1-H3). The flat copies serve the flat-deployed
+# installers (they source their siblings); the install/ copies serve the deployed
+# fleet-update.sh, which sources <deploy>/scripts/install/.
+register "ops/scripts/install/paths.inc.sh"                "${FLEET_DEPLOY_HOME}/scripts/paths.inc.sh"
+register "ops/scripts/install/prereqs.inc.sh"              "${FLEET_DEPLOY_HOME}/scripts/prereqs.inc.sh"
+register "ops/scripts/install/repo-scan.inc.sh"            "${FLEET_DEPLOY_HOME}/scripts/repo-scan.inc.sh"
+register "ops/scripts/install/paths.inc.sh"                "${FLEET_DEPLOY_HOME}/scripts/install/paths.inc.sh"
+register "ops/scripts/install/prereqs.inc.sh"              "${FLEET_DEPLOY_HOME}/scripts/install/prereqs.inc.sh"
+register "ops/scripts/install/repo-scan.inc.sh"            "${FLEET_DEPLOY_HOME}/scripts/install/repo-scan.inc.sh"
+register "ops/scripts/install/uninstall.sh"                "${FLEET_DEPLOY_HOME}/scripts/install/uninstall.sh"
 register "ops/scripts/fleet-dogfood.sh" "${FLEET_DEPLOY_HOME}/scripts/fleet-dogfood.sh"
 register "ops/scripts/pre-commit-score"            "${FLEET_DEPLOY_HOME}/scripts/pre-commit-score"
 # The reflexion gate's verifier — answers "did this session load skill X?" from
@@ -626,6 +684,7 @@ register "ops/scripts/manage/fleet-agent-manager.py"  "${FLEET_DEPLOY_HOME}/scri
 
 register "ops/scripts/fleet/fleet.py"                "${FLEET_DEPLOY_HOME}/scripts/fleet.py"
 register "ops/scripts/fleet/harness.py"              "${FLEET_DEPLOY_HOME}/scripts/fleet-harness.py"
+register "ops/scripts/fleet/mcp_manifest.py"         "${FLEET_DEPLOY_HOME}/scripts/mcp_manifest.py"
 register "ops/scripts/fleet/bin/fleet"               "${FLEET_DEPLOY_HOME}/scripts/fleet"
 register "ops/scripts/health/agent-stale-ref-watchdog.sh"            "${FLEET_DEPLOY_HOME}/scripts/manage/agent-stale-ref-watchdog.sh"
 register "ops/scripts/manage/autonomy-classifier.py"                  "${FLEET_DEPLOY_HOME}/scripts/manage/autonomy-classifier.py"
@@ -1405,10 +1464,10 @@ copy_file() {
     fi
   fi
 
-  mkdir -p "$(dirname "$dest")"
   if $DRY_RUN; then
     echo "    would copy: $(basename "$src") → ${dest/$HOME/~}"
   else
+    mkdir -p "$(dirname "$dest")"
     # ── Backup manually-edited deployed files ────────────────
     # If the deployed file differs from the last deployed checksum,
     # an agent manually edited it. Back it up before overwriting.
@@ -1554,7 +1613,9 @@ check_each_mapped_file() {
   # macOS: chflags uchg works without root — plain bash is fine.
   local _os; _os=$(uname -s)
   local _lock_helper="${FLEET_DEPLOY_HOME}/scripts/hermes-plugin-lock"
-  if [[ "$_os" == "Darwin" ]]; then
+  if $DRY_RUN; then
+    :   # a dry run unlocks nothing
+  elif [[ "$_os" == "Darwin" ]]; then
     if [[ -f "$_lock_helper" ]]; then
       bash "$_lock_helper" unlock --fleet-update 2>/dev/null || true
     elif command -v hermes-plugin-lock &>/dev/null; then
@@ -1607,7 +1668,7 @@ check_each_mapped_file() {
   fi
 
   # Record where every registered file actually landed, before syncing it.
-  if [[ ${#entries[@]} -gt 0 ]]; then
+  if ! $DRY_RUN && [[ ${#entries[@]} -gt 0 ]]; then
     _write_deploy_manifest "${entries[@]}"
   fi
 
@@ -1647,6 +1708,7 @@ check_each_mapped_file() {
   # when needs_update() skipped the copy (content identical). A stale mode on
   # an immutable file would otherwise stick forever (Titus 2026-08-03).
   local _mode_dest _mode_val
+  $DRY_RUN && return 0
   for _mode_dest in "${!MODE_OVERRIDES[@]}"; do
     _mode_val="${MODE_OVERRIDES[$_mode_dest]}"
     if [[ -f "$_mode_dest" ]]; then
@@ -3046,273 +3108,21 @@ verify_services() {
 
 # ── Main ────────────────────────────────────────────────────
 
-# Pin local hooks for repos with their own hook scripts
-# BEFORE setting global hooksPath. This preserves deploy bare repo
-# hooks (post-receive, update) that would otherwise be overridden.
-refresh_pinned_hook_files() {
-  # refresh_pinned_hook_files <hooks_dir>
-  #
-  # Refresh cortex-managed hook FILES in a repo's own hooks dir from the
-  # deployed sources. Pinning core.hooksPath preserves the repo's local
-  # hooks but never refreshes the files — stale copies lack the mandatory
-  # adversarial gate (Titus audit 2026-08-05). Only files carrying the
-  # cortex header are overwritten; foreign hooks (vllm pre-commit
-  # framework, bespoke post-receive on deploy bare repos) are preserved.
-  local hooks_dir="$1"
-  local refreshed=0
-  local hook_file hook_src
-
-  # hook name → deployed source script
-  local -a hook_names=(pre-commit pre-push post-commit post-push prepare-commit-msg)
-  local -a hook_srcs=(pre-commit-score pre-push-pull post-commit-audit post-push-audit prepare-commit-msg-session)
-  local i
-
-  for i in "${!hook_names[@]}"; do
-    hook_file="${hooks_dir}/${hook_names[$i]}"
-    hook_src="${FLEET_DEPLOY_HOME}/scripts/${hook_srcs[$i]}"
-    [[ -f "$hook_src" ]] || continue  # source not deployed yet — skip
-
-    if [[ -f "$hook_file" ]]; then
-      # Existing hook: only refresh if it carries the cortex banner
-      # ("#  <name> — Git <type> hook"). Foreign hooks (vllm pre-commit
-      # framework shim, bespoke deploy hooks) are NEVER clobbered.
-      # Match on "Git <type> hook" (ASCII) to stay locale-safe on macOS.
-      if ! grep -q "Git .* hook" "$hook_file" 2>/dev/null; then
-        continue  # foreign hook — preserve
-      fi
-      if cmp -s "$hook_file" "$hook_src" 2>/dev/null; then
-        continue  # already current
-      fi
-    fi
-    # Missing hook file → install the gate (a pinned repo with no
-    # pre-commit has no adversarial gate at all). Cortex-header file →
-    # refresh. Either way: copy + make executable.
-    cp "$hook_src" "$hook_file"
-    chmod +x "$hook_file"
-    refreshed=$((refreshed + 1))
-    info "  Refreshed ${hook_names[$i]} hook in $(dirname "$hooks_dir")"
-  done
-
-  if [[ "$refreshed" -gt 0 ]]; then
-    info "  → ${refreshed} stale hook file(s) refreshed in $(dirname "$hooks_dir")"
-  fi
-}
-
+# Pin local hooks for repos with their own hook scripts BEFORE setting the
+# global hooksPath — preserves e.g. deploy bare repos' post-receive/update hooks.
+# The scan, the own-hooks-dir resolution (worktrees + bare repos), the pin and the
+# fleet-header hook refresh are ONE implementation: repo-scan.inc.sh (plan H3),
+# shared with uninstall's unpin. Roots: /home /opt /srv /var/www /var/repo /Users,
+# maxdepth 8, Library/ and node_modules/ pruned (the Aug 4 incident wedged an
+# unpruned crawl 5h08m).
 pin_repos_with_own_hooks() {
-  local shared_hooks_dir="${FLEET_DEPLOY_HOME}/hooks"
-  local pinned=0
-  local tmp_gitlist
-  tmp_gitlist=$(mktemp) || return 1
-
-  # Strategy: find .git dirs in common repo locations, then check if each
-  # has repo-specific hooks. We scope the search to user-writable areas
-  # to avoid /proc, /sys, /dev noise.
-  #
-  # A single find invocation covers both working-tree .git dirs
-  # AND bare repos (e.g. myrepo.git/ which git treats as .git itself).
-  # --maxdepth 8 avoids crawling deep node_modules, venvs, and caches.
-  #
-  # Uses a temp file instead of process substitution <() for macOS
-  # bash 3.2 compatibility (bash 3.2 does not support <() syntax).
-  {
-    # Search home directories, /opt, /srv, /var, /Users for git repos
-    # Limited depth to avoid crawling deep dependency trees
-    # macOS: ~/Developer, ~/Sites, ~/git live under /Users
-    # EXCLUDE */Library/* and */node_modules/*: macOS Library/Containers
-    # is a massive crawl (~1m20s every deploy; Aug 4 incident wedged the
-    # pin crawl 5h08m), and node_modules holds thousands of vendored .git
-    # dirs that must never be pinned (Titus audit 2026-08-05).
-    for base in /home /opt /srv /var/www /var/repo /Users; do
-      if [[ -d "$base" ]]; then
-        # find may return non-zero on permissioned subdirectories (e.g.
-        # /var/www without read access). These are expected access errors
-        # for a non-root search — not a pipeline failure. || true signals
-        # that find's exit code is not meaningful for flow control here.
-        find "$base" \
-          \( -name ".git" -type d -o -name "*.git" -type d \) \
-          -maxdepth 8 \
-          -not -path "*/Library/*" \
-          -not -path "*/node_modules/*" \
-          -print0 2>/dev/null || true
-      fi
-    done
-  } > "$tmp_gitlist"
-
-  while IFS= read -r -d '' git_dir; do
-    local hooks_path="${git_dir}/hooks"
-
-    # Skip if hooks dir doesn't exist or is empty
-    [[ ! -d "$hooks_path" ]] && continue
-
-    # Skip if this isn't a valid git repo (e.g. orphaned .git backup copies)
-    git --git-dir="$git_dir" rev-parse --git-dir &>/dev/null || continue
-
-    # Count non-hidden, non-trivial hook files (not just sample files)
-    local hook_count
-    hook_count=$(find "$hooks_path" -maxdepth 1 -type f ! -name '.*' ! -name '*.sample' 2>/dev/null | wc -l)
-    [[ "$hook_count" -eq 0 ]] && continue
-
-    # Check if this repo already has a local hooksPath set
-    local current_local
-    current_local=$(git --git-dir="$git_dir" config --local core.hooksPath 2>/dev/null || echo "")
-
-    if [[ "$current_local" != "$hooks_path" ]]; then
-      git --git-dir="$git_dir" config --local core.hooksPath "$hooks_path"
-      pinned=$((pinned + 1))
-      info "Pinned local hooks for $(dirname "$git_dir")"
-    fi
-
-    # Refresh cortex-managed hook FILES in this repo's own hooks dir.
-    # Pinning sets core.hooksPath but does NOT update the hook files —
-    # stale copies (Jul 24 gen vs deployed 42,585B pre-commit-score) lack
-    # the mandatory adversarial gate (Titus audit 2026-08-05: 9 repos with
-    # grep -c adversarial = 0). Copy from deployed source, but ONLY files
-    # carrying the cortex header — foreign hooks (e.g. vllm's pre-commit
-    # framework) are never clobbered.
-    refresh_pinned_hook_files "$hooks_path"
-  done < "$tmp_gitlist"
-
-  rm -f "$tmp_gitlist"
-
-  if [[ "$pinned" -gt 0 ]]; then
-    info "  → ${pinned} repo(s) with local hooks preserved"
-  fi
+  fleet_pin_repos_with_own_hooks
 }
 
 install_precommit_hook() {
-  local hooks_dir="${FLEET_DEPLOY_HOME}/hooks"
-  local hook_src="${FLEET_DEPLOY_HOME}/scripts/pre-commit-score"
-  local push_src="${FLEET_DEPLOY_HOME}/scripts/pre-push-pull"
-
-  [[ ! -f "$hook_src" ]] && return 0  # script not deployed yet, skip
-
-  mkdir -p "$hooks_dir"
-
-  # Deploy pre-commit-score to shared hooks dir (symlink to prevent drift)
-  local hook_dest="${hooks_dir}/pre-commit"
-  if [[ -L "$hook_dest" ]] && [[ "$(readlink "$hook_dest")" == "$hook_src" ]]; then
-    : # symlink already correct — no update needed
-  else
-    rm -f "$hook_dest"
-    ln -sf "$hook_src" "$hook_dest"
-    chmod +x "$hook_src"  # ensure source is executable
-    info "Symlinked shared pre-commit hook → ${hook_src/$HOME/\\~}"
-  fi
-
-  # Deploy pre-push-pull to shared hooks dir (symlink to prevent drift)
-  if [[ -f "$push_src" ]]; then
-    local push_dest="${hooks_dir}/pre-push"
-    if [[ -L "$push_dest" ]] && [[ "$(readlink "$push_dest")" == "$push_src" ]]; then
-      : # symlink already correct
-    else
-      rm -f "$push_dest"
-      ln -sf "$push_src" "$push_dest"
-      chmod +x "$push_src"
-      info "Symlinked shared pre-push hook → ${push_src/$HOME/\\~}"
-    fi
-  fi
-
-  # Deploy post-commit-audit to shared hooks dir (symlink to prevent drift)
-  local postcommit_src="${FLEET_DEPLOY_HOME}/scripts/post-commit-audit"
-  if [[ -f "$postcommit_src" ]]; then
-    local postcommit_dest="${hooks_dir}/post-commit"
-    if [[ -L "$postcommit_dest" ]] && [[ "$(readlink "$postcommit_dest")" == "$postcommit_src" ]]; then
-      : # symlink already correct
-    else
-      rm -f "$postcommit_dest"
-      ln -sf "$postcommit_src" "$postcommit_dest"
-      chmod +x "$postcommit_src"
-      info "Symlinked shared post-commit hook → ${postcommit_src/$HOME/\\~}"
-    fi
-  fi
-
-  # Deploy post-push-audit to shared hooks dir (symlink to prevent drift)
-  local postpush_src="${FLEET_DEPLOY_HOME}/scripts/post-push-audit"
-  if [[ -f "$postpush_src" ]]; then
-    local postpush_dest="${hooks_dir}/post-push"
-    if [[ -L "$postpush_dest" ]] && [[ "$(readlink "$postpush_dest")" == "$postpush_src" ]]; then
-      : # symlink already correct
-    else
-      rm -f "$postpush_dest"
-      ln -sf "$postpush_src" "$postpush_dest"
-      chmod +x "$postpush_src"
-      info "Symlinked shared post-push hook → ${postpush_src/$HOME/\\~}"
-    fi
-  fi
-
-  # Deploy prepare-commit-msg-session to shared hooks dir (symlink to prevent drift).
-  # A1 of the session-scoped review window: it stamps each commit with the session that made
-  # it (read from the LIVE lock), which is the only discriminator between two sessions of one
-  # agent sharing a git identity. NEVER blocks a commit — the hook exits 0 on every path.
-  local prepmsg_src="${FLEET_DEPLOY_HOME}/scripts/prepare-commit-msg-session"
-  if [[ -f "$prepmsg_src" ]]; then
-    local prepmsg_dest="${hooks_dir}/prepare-commit-msg"
-    if [[ -L "$prepmsg_dest" ]] && [[ "$(readlink "$prepmsg_dest")" == "$prepmsg_src" ]]; then
-      : # symlink already correct
-    else
-      # hooks/ itself carries chattr +i (it is one of hermes-plugin-lock's targets), so creating
-      # a NEW symlink needs the sanctioned unlock window. The existing four need none — their
-      # symlinks are already correct — which is why this only shows up for a new hook.
-      # Resolve the helper the way the rest of the deploy does: the SYSTEM copy first (it is the
-      # only path in sudoers NOPASSWD — the deploy-home copy needs a password and would fail
-      # silently), then the deploy-home copy.
-      local _prepmsg_helper=""
-      _prepmsg_helper="$(command -v hermes-plugin-lock 2>/dev/null || true)"
-      if [[ -z "$_prepmsg_helper" ]]; then
-        _prepmsg_helper="${FLEET_DEPLOY_HOME}/scripts/hermes-plugin-lock"
-      fi
-      local _prepmsg_lp=""
-      if [[ "$(uname -s)" != "Darwin" ]] && [[ -n "$_prepmsg_helper" ]]; then
-        _prepmsg_lp="sudo -n"
-      fi
-      rm -f "$prepmsg_dest" 2>/dev/null || true
-      if ln -sf "$prepmsg_src" "$prepmsg_dest" 2>/dev/null; then
-        chmod +x "$prepmsg_src"
-        info "Symlinked shared prepare-commit-msg hook → ${prepmsg_src/$HOME/\\~}"
-      else
-        # hooks/ is immutable (hermes-plugin-lock target): unlock, link, relock — and REPORT every
-        # failure. Each one silently swallowed here leaves the host with either no trailer (every
-        # close stays whole-window) or a WRITABLE enforcement dir; both must be visible.
-        if ! ${_prepmsg_lp} "$_prepmsg_helper" unlock --fleet-update; then
-          warn "  prepare-commit-msg hook NOT deployed: '${_prepmsg_lp} ${_prepmsg_helper} unlock --fleet-update' failed —"
-          warn "    commits in this repo will carry NO FLEET-Session trailer (closes stay whole-window)"
-        else
-          rm -f "$prepmsg_dest" 2>/dev/null || true
-          ln -sf "$prepmsg_src" "$prepmsg_dest" 2>/dev/null || true
-          # Verify the LINK, not the command: a link that does not resolve is not a deployed hook.
-          if [[ -L "$prepmsg_dest" ]] && [[ "$(readlink "$prepmsg_dest")" == "$prepmsg_src" ]]; then
-            chmod +x "$prepmsg_src"
-            info "Symlinked shared prepare-commit-msg hook → ${prepmsg_src/$HOME/\\~}"
-          else
-            warn "  prepare-commit-msg hook NOT deployed: no symlink at ${prepmsg_dest} after unlock —"
-            warn "    commits in this repo will carry NO FLEET-Session trailer (closes stay whole-window)"
-          fi
-          # Relock and report failure: a left-open hooks dir weakens EVERY cortex hook on the host.
-          if ! ${_prepmsg_lp} "$_prepmsg_helper" lock; then
-            warn "  ⚠️  hooks/ could NOT be relocked — it is currently WRITABLE. Run:"
-            warn "      ${_prepmsg_lp} ${_prepmsg_helper} lock"
-          fi
-        fi
-      fi
-    fi
-  fi
-
-  # Pinned-repo hooks carry no prepare-commit-msg unless the refresh list includes it, and a
-  # pinned repo's commits then never receive a trailer (the window cannot be session-scoped).
-
-  # Set global hooksPath — this makes ALL git repos on this machine
-  # use the shared hooks dir. Per-repo .git/hooks/ is overridden.
-  #
-  # IMPORTANT: pin_repos_with_own_hooks() must run BEFORE this so any
-  # repo with its own hooks (e.g. bare deploy repos with post-receive)
-  # gets a local core.hooksPath override that preserves its behavior.
-  local current_hooks_path
-  current_hooks_path=$(git config --global core.hooksPath 2>/dev/null || echo "")
-  if [[ "$current_hooks_path" != "$hooks_dir" ]]; then
-    git config --global core.hooksPath "$hooks_dir"
-    info "Set git global hooksPath → ${hooks_dir/$HOME/\\~}"
-    info "  → All repos on this machine now use the scoring hook"
-  fi
+  # The ONE implementation lives in repo-scan.inc.sh (plan I5): `fleet install`
+  # sets the same global hooksPath through it.
+  fleet_install_global_hooks
 }
 
 main() {
@@ -3365,58 +3175,65 @@ main() {
   register
 
   # Source OS config for nginx path variables (NGINX_CONFIG_DIR, NGINX_LOG_DIR, NGINX_HTPASSWD)
+  # The deployed copy first; on a FRESH host nothing is deployed yet, so fall back to
+  # the copy beside this script (source: ops/scripts/install/) — without it the
+  # identity check below died with "ensure_agent_identity: command not found" and the
+  # first install's deploy could never succeed.
+  # (Observed during cycle 11920's fresh-HOME install tests: plan rev 80 §2 I2.)
   local os_config="${FLEET_DEPLOY_HOME}/scripts/install/os-config.sh"
-  # First deploy: nothing is deployed yet, so use the repo copy (it defines
-  # ensure_agent_identity below).
-  [[ -f "$os_config" ]] || os_config="${REPO_DIR}/ops/scripts/install/os-config.sh"
+  [[ -f "$os_config" ]] || os_config="${_FU_HERE}/install/os-config.sh"
   [[ -f "$os_config" ]] && source "$os_config" 2>/dev/null || true
-
-  # ── Agent identity (git authorship) ──
-  # Read/provision ~/.steadfaste-fleet/agent.env (per-host, gitignored) and set
-  # the repo's git identity so commits carry the agent's name, not the shared
-  # account's. Non-orch hosts must have agent.env provisioned (the hostname→
-  # agent mapping is infrastructure and stays out of the public repo).
-  # AGENT_NAME env var takes priority; failure to resolve identity fails the
-  # update with a clear message (never silently continues with unknown-agent).
-  if ! ensure_agent_identity; then
-    error "Agent identity not provisioned — cannot set git authorship."
-    error "Set AGENT_NAME=<your-agent> in the environment, or create:"
-    error "  ${HOME}/.steadfaste-fleet/agent.env  (AGENT_NAME=<your-agent>)"
+  if ! $READ_ONLY && ! declare -F ensure_agent_identity >/dev/null 2>&1; then
+    error "os-config.sh not found (looked at ${FLEET_DEPLOY_HOME}/scripts/install/ and ${_FU_HERE}/install/) — cannot check the agent identity"
     exit 1
   fi
-  # --status / --dry-run only report: an AGENT_NAME in the caller's environment
-  # must not re-author the checkout (config is shared by every worktree).
-  if ! $STATUS_ONLY && ! $DRY_RUN; then
+
+  if $READ_ONLY; then
+    info "Agent identity and agent.env: not checked (read-only run writes nothing)"
+  else
+    # ── Agent identity (git authorship) ──
+    # Read/provision ~/.steadfaste-fleet/agent.env (per-host, gitignored) and set
+    # the repo's git identity so commits carry the agent's name, not the shared
+    # account's. Non-orch hosts must have agent.env provisioned (the hostname→
+    # agent mapping is infrastructure and stays out of the public repo).
+    # AGENT_NAME env var takes priority; failure to resolve identity fails the
+    # update with a clear message (never silently continues with unknown-agent).
+    if ! ensure_agent_identity; then
+      error "Agent identity not provisioned — cannot set git authorship."
+      error "Set AGENT_NAME=<your-agent> in the environment, or create:"
+      error "  ${HOME}/.steadfaste-fleet/agent.env  (AGENT_NAME=<your-agent>)"
+      exit 1
+    fi
     git config user.name  "$(git_author_name)"  2>/dev/null || true
     git config user.email "$(git_author_email)" 2>/dev/null || true
-  fi
-  info "Agent identity: ${AGENT_NAME} (git author: $(git_author_name) <$(git_author_email)>)"
+    info "Agent identity: ${AGENT_NAME} (git author: $(git_author_name) <$(git_author_email)>)"
 
-  # ── The fleet interpreter, DECLARED once per host ──
-  # Callers should read ONE name instead of re-deriving a path: on 2026-10-13 seven scripts each
-  # carried their own clean-env probe because the agent session exported a foreign site-packages
-  # and put a 3.14 tools python ahead of /usr/bin. The declaration lives in the same per-host
-  # agent.env as the identity, and an operator's value is NEVER overwritten — a host may
-  # legitimately point elsewhere (a different venv, a Homebrew python on macOS).
-  _agent_env="${HOME}/.steadfaste-fleet/agent.env"
-  _declared_default="${HOME}/.steadfaste-fleet/venv/bin/python3"
-  # The env namespace migrated CORTEX_* -> FLEET_* (release 2, 2026-11-13). An agent.env
-  # written before that still holds the retired spelling and NOTHING else prunes it, so a
-  # legacy line survives every deploy and the host reads as half-migrated. Strip them here
-  # (idempotent) so the file converges to FLEET_-only on the next update.
-  if [[ -f "$_agent_env" ]] && grep -q '^CORTEX_' "$_agent_env"; then
-    _legacy_n="$(grep -c '^CORTEX_' "$_agent_env")"
-    _kept="$(grep -v '^CORTEX_' "$_agent_env" || true)"
-    printf '%s\n' "$_kept" > "$_agent_env"
-    warn "agent.env: removed ${_legacy_n} retired CORTEX_* line(s) — FLEET_* is the only spelling"
-  fi
-  if [[ -f "$_agent_env" ]] && grep -q '^FLEET_PYTHON=' "$_agent_env"; then
-    info "Fleet interpreter: $(grep -E '^FLEET_PYTHON=' "$_agent_env" | head -1 | cut -d= -f2-) (declared in agent.env)"
-  elif [[ -f "$_agent_env" ]]; then
-    printf 'FLEET_PYTHON=%s\n' "$_declared_default" >> "$_agent_env"
-    info "Fleet interpreter: declared FLEET_PYTHON=${_declared_default/$HOME/~} in agent.env"
-  else
-    info "Fleet interpreter: ${_declared_default/$HOME/~} (no agent.env; the built-in order applies)"
+    # ── The fleet interpreter, DECLARED once per host ──
+    # Callers should read ONE name instead of re-deriving a path: on 2026-10-13 seven scripts each
+    # carried their own clean-env probe because the agent session exported a foreign site-packages
+    # and put a 3.14 tools python ahead of /usr/bin. The declaration lives in the same per-host
+    # agent.env as the identity, and an operator's value is NEVER overwritten — a host may
+    # legitimately point elsewhere (a different venv, a Homebrew python on macOS).
+    _agent_env="${HOME}/.steadfaste-fleet/agent.env"
+    _declared_default="${HOME}/.steadfaste-fleet/venv/bin/python3"
+    # The env namespace migrated CORTEX_* -> FLEET_* (release 2, 2026-11-13). An agent.env
+    # written before that still holds the retired spelling and NOTHING else prunes it, so a
+    # legacy line survives every deploy and the host reads as half-migrated. Strip them here
+    # (idempotent) so the file converges to FLEET_-only on the next update.
+    if [[ -f "$_agent_env" ]] && grep -q '^CORTEX_' "$_agent_env"; then
+      _legacy_n="$(grep -c '^CORTEX_' "$_agent_env")"
+      _kept="$(grep -v '^CORTEX_' "$_agent_env" || true)"
+      printf '%s\n' "$_kept" > "$_agent_env"
+      warn "agent.env: removed ${_legacy_n} retired CORTEX_* line(s) — FLEET_* is the only spelling"
+    fi
+    if [[ -f "$_agent_env" ]] && grep -q '^FLEET_PYTHON=' "$_agent_env"; then
+      info "Fleet interpreter: $(grep -E '^FLEET_PYTHON=' "$_agent_env" | head -1 | cut -d= -f2-) (declared in agent.env)"
+    elif [[ -f "$_agent_env" ]]; then
+      printf 'FLEET_PYTHON=%s\n' "$_declared_default" >> "$_agent_env"
+      info "Fleet interpreter: declared FLEET_PYTHON=${_declared_default/$HOME/~} in agent.env"
+    else
+      info "Fleet interpreter: ${_declared_default/$HOME/~} (no agent.env; the built-in order applies)"
+    fi
   fi
 
   echo ""
@@ -3460,7 +3277,7 @@ main() {
     exit 0
   fi
 
-  if ! $FORCE_ALL; then
+  if ! $FORCE_ALL && ! $DRY_RUN; then
     info "Pulling latest from origin/main…"
     git -C "$REPO_DIR" pull --ff-only origin main 2>&1 | sed 's/^/  /' || {
       warn "Git pull --ff-only failed — trying --rebase fallback…"
@@ -3500,9 +3317,11 @@ main() {
     done < <(get_changed_files "$old_commit")
     if [[ ${#CHANGED[@]} -eq 0 ]]; then
       info "No file changes detected (commit metadata change?)"
-      info "  Saving commit ${new_commit:0:8} as current"
-      mkdir -p "$STATE_DIR"
-      echo "$new_commit" > "$LAST_COMMIT_FILE"
+      if ! $DRY_RUN; then
+        info "  Saving commit ${new_commit:0:8} as current"
+        mkdir -p "$STATE_DIR"
+        echo "$new_commit" > "$LAST_COMMIT_FILE"
+      fi
       exit 0
     fi
     echo -e "${BOLD}Changed files (${#CHANGED[@]}):${RESET}"
@@ -3513,6 +3332,18 @@ main() {
 
     info "Applying updates…"
     check_each_mapped_file "delta"
+  fi
+
+  # ── A dry run stops here: it has listed every file it would deploy. ──
+  # Every later stage (skills sync, migrations, services, hooks, crons, harness
+  # wiring) WRITES, so a dry run must not reach it (plan U1: write nothing).
+  if $DRY_RUN; then
+    echo ""
+    warn "DRY RUN — no files were actually modified."
+    warn "  Listed above: the mapped files a deploy would copy. Later stages (skills,"
+    warn "  migrations, services, hooks, crons, harness wiring) are not simulated."
+    warn "Run without --dry-run to apply changes."
+    exit 0
   fi
 
   # ── Clear stale __pycache__ for updated Python plugin files ──
@@ -3789,132 +3620,16 @@ main() {
     fi
   fi
 
-  # ── Ensure tasks MCP server registered (ALL agents, not orch-only) ──
-  # Idempotent hermes mcp add; the registration runs the DEPLOYED copy — the
-  # path the ONE surface artifact (mcp-surface.inc.sh) declares. NEVER the repo
-  # working tree: the tree is user-writable and a stale checkout then serves
-  # stale behaviour (measured 2026-11-23: a `tasks` registration at
-  # <repo>/mcp-servers/task-mcp.py served PRE-SCOPING task queries while the
-  # deployed copy was current — an agent saw every repo's tasks as its own).
-  # An existing registration pointing at the working tree is REPOINTED here,
-  # because "already registered" is not "registered at the right path" (the
-  # same P1-A rule loop-governance already follows below).
-  if command -v hermes >/dev/null 2>&1; then
-    local mcp_venv="${HOME}/.steadfaste-fleet/venv/bin/python3"
-    local mcp_server="${FLEET_DEPLOY_HOME}/scripts/task-mcp.py"
-    local _tasks_needs_add=0
-    if hermes mcp list 2>/dev/null | grep -q "tasks"; then
-      if grep -q "/steadfaste-fleet/mcp-servers/task-mcp.py" "${HOME}/.hermes/config.yaml" 2>/dev/null; then
-        info "tasks MCP runs the repo WORKING TREE — repointing it at the deployed copy"
-        if hermes mcp remove tasks >/dev/null 2>&1; then
-          _tasks_needs_add=1
-        else
-          warn "could not remove the stale tasks registration — run: hermes mcp remove tasks"
-        fi
-      fi
-    else
-      _tasks_needs_add=1
-    fi
-    if [[ "$_tasks_needs_add" -eq 1 ]]; then
-      if [[ -x "$mcp_venv" && -f "$mcp_server" ]]; then
-        info "Registering tasks MCP server…"
-        if hermes mcp add tasks --command "$mcp_venv" --args "$mcp_server" 2>/dev/null; then
-          info "  ✓ tasks MCP registered (restart the gateway to load tools)"
-        else
-          warn "hermes mcp add tasks failed — run: python3 ${FLEET_DEPLOY_HOME}/scripts/fleet-doctor.py --fix"
-        fi
-      fi
-    fi
-  fi
+  # ── Hermes MCP registrations: the Hermes ADAPTER's job (addendum M3(ii)) ──
+  # The tasks / loop-governance / review registrations every Hermes agent needs
+  # used to be made here through the hermes CLI. They moved into the Hermes
+  # adapter (install-hermes-mcp.sh — run by the harness loop below and by
+  # `fleet install hermes`) with the same contract: the DEPLOYED copies, a tasks
+  # registration on the repo working tree repointed. Core update never invokes
+  # the hermes CLI for MCP; a static test pins that.
 
-  # ── Ensure loop-governance + review MCP servers registered (ALL agents) ──
-  # Every agent must be able to open a governance lock (begin_change) on its
-  # own host. If only the tasks MCP is registered, a DIRECT update request
-  # ("pull latest fleet and update") is blocked with no way to satisfy the
-  # gate — the agent cannot begin_change. Register BOTH role-distinct servers
-  # from the IMMUTABLE deployed copy (P1-A hardening: the repo working tree is
-  # user-writable). Idempotent; mirrors the tasks block above and the doctor's
-  # --fix command (mcp_names.py). macOS-safe: hermes mcp + grep -q only, no
-  # GNU-only flags. Registration contract: hermes mcp add <name> --command
-  # <deploy-venv-python3> --args "<deployed loop-gov-mcp.py> --role <name>".
-  if command -v hermes >/dev/null 2>&1; then
-    local _lg_dep="${FLEET_DEPLOY_HOME:-${HOME}/.steadfaste-fleet}"
-    local lg_venv="${_lg_dep}/venv/bin/python3"
-    local lg_server="${_lg_dep}/tools/loop-governance/loop-gov-mcp.py"
-    if [[ -x "$lg_venv" && -f "$lg_server" ]]; then
-      for _lg in "loop-governance:loop-governance" "review:review"; do
-        local _lg_name="${_lg%%:*}" _lg_role="${_lg##*:}"
-        if hermes mcp list 2>/dev/null | grep -q "${_lg_name}"; then
-          : # already registered
-        else
-          info "Registering ${_lg_name} MCP server…"
-          if _lg_out=$(hermes mcp add "${_lg_name}" --command "$lg_venv" --args "$lg_server --role ${_lg_role}" 2>&1); then
-            if hermes mcp list 2>/dev/null | grep -q "${_lg_name}"; then
-              info "  ✓ ${_lg_name} MCP registered (restart the gateway to load tools)"
-            else
-              warn "  ${_lg_name} mcp add reported success but is not in 'hermes mcp list' — restart the gateway, then re-run this update"
-            fi
-          else
-            warn "  hermes mcp add ${_lg_name} failed (${_lg_out}) — run: python3 ${_lg_dep}/scripts/fleet-doctor.py --fix"
-          fi
-        fi
-      done
-      unset _lg _lg_name _lg_role _lg_out
-    else
-      warn "  loop-governance MCP deploy missing at ${_lg_dep} (need venv python3 + tools/loop-governance/loop-gov-mcp.py) — agents cannot open governance locks until fleet-update deploys it"
-    fi
-  fi
-
-  # ── Ensure time MCP server registered (ALL agents) ──
-  # Fleet-owned third-party utility (uvx mcp-server-time). The gateway daemon
-  # runs under launchd's minimal PATH (/usr/bin:/bin:/usr/sbin:/sbin), so a
-  # bare "uvx" command can never spawn (measured 2026-12-01: 106 consecutive
-  # watchdog fails, cycle #10682). Register with the ABSOLUTE uvx path —
-  # resolve it here rather than hardcoding a host path, and warn (not fail)
-  # when uvx is absent, because a missing time server is non-critical.
-  if command -v hermes >/dev/null 2>&1; then
-    local time_uvx=""
-    for cand in \
-        "$(command -v uvx 2>/dev/null || true)" \
-        "${HOME}/.hermes/bin/uvx" \
-        /usr/local/bin/uvx \
-        /opt/homebrew/bin/uvx; do
-      if [[ -n "$cand" && -x "$cand" ]]; then
-        time_uvx="$cand"
-        break
-      fi
-    done
-    if [[ -z "$time_uvx" ]]; then
-      warn "  uvx CLI not found — time MCP server cannot be registered (looked on PATH, ~/.hermes/bin, /usr/local/bin, /opt/homebrew/bin); a missing time server is non-critical"
-    else
-      if hermes mcp list 2>/dev/null | grep -q "time"; then
-        # Registered already — but a bare-name command (command: uvx) can never
-        # spawn under launchd's minimal PATH. Repoint in place via the
-        # harness's own config API (non-interactive, the sanctioned route).
-        if grep -A6 "^  time:" "${HOME}/.hermes/config.yaml" 2>/dev/null | grep -q "command: uvx$"; then
-          info "time MCP runs bare 'uvx' — repointing it at ${time_uvx}"
-          if hermes config set mcp_servers.time.command "$time_uvx" >/dev/null 2>&1; then
-            info "  ✓ time MCP command repointed to ${time_uvx}"
-          else
-            warn "  could not repoint time MCP command — run: hermes config set mcp_servers.time.command ${time_uvx}"
-          fi
-        fi
-      fi
-      if ! hermes mcp list 2>/dev/null | grep -q "time"; then
-        info "Registering time MCP server (uvx ${time_uvx})…"
-        if printf 'y\n' | hermes mcp add time --command "$time_uvx" --args "--with mcp<2 mcp-server-time" >/dev/null 2>&1; then
-          if hermes mcp list 2>/dev/null | grep -q "time"; then
-            info "  ✓ time MCP registered (restart the gateway to load tools)"
-          else
-            warn "  time mcp add reported success but is not in 'hermes mcp list' — restart the gateway, then re-run this update"
-          fi
-        else
-          warn "  hermes mcp add time failed — run: python3 ${FLEET_DEPLOY_HOME}/scripts/fleet-doctor.py --fix"
-        fi
-      fi
-      unset time_uvx cand
-    fi
-  fi
+  # The time MCP server (uvx mcp-server-time) is registered by the Hermes adapter too
+  # (install-hermes-mcp.sh, absolute uvx path): core update never invokes the hermes CLI.
 
   deploy_nginx_configs
 
@@ -4043,11 +3758,15 @@ main() {
     info "Created ~/.hermes/scripts/ symlink"
   fi
 
-  # Pin repos with their own hooks before setting global hooksPath
-  pin_repos_with_own_hooks
+  if $NO_WIRE; then
+    info "--no-wire: git hook pinning and the global hooks step skipped (fleet install does them)"
+  else
+    # Pin repos with their own hooks before setting global hooksPath
+    pin_repos_with_own_hooks
 
-  # Install pre-commit scoring hook in repo
-  install_precommit_hook
+    # Install pre-commit scoring hook in repo
+    install_precommit_hook
+  fi
 
   # Live gateway configs: add what the current contract expects (idempotent)
   repair_gateway_configs
@@ -4102,9 +3821,34 @@ main() {
   # failure or non-empty class falls through to the full reconcile, so fix and
   # new-cron propagation are never skipped on a false or failed reading.
   _CRON_NEEDS=""
+  # The Hermes crons: only iff harness_allowed(hermes) AND an invocable hermes
+  # CLI (the same gate `fleet install` uses); --no-wire skips every cron step.
+  _HERMES_CRONS=false
+  if $NO_WIRE; then
+    _CRON_NEEDS="no-wire"
+    info "--no-wire: cron steps skipped"
+  elif ! fleet_harness_allowed hermes; then
+    _CRON_NEEDS="not-allowed"
+    if [[ -e "$(fleet_harness_optout_marker hermes)" ]]; then
+      info "Hermes crons: skipped (opted out — \`fleet install hermes\` re-enables)"
+    else
+      info "Hermes crons: skipped (Hermes not present on this host)"
+    fi
+  elif ! declare -F fleet_cli >/dev/null 2>&1; then
+    # paths.inc.sh is sourced at the top; a missing fleet_cli is a broken deploy,
+    # never "no hermes CLI" (which would silently stop crons on every host).
+    _CRON_NEEDS="broken-helpers"
+    error "Hermes crons: fleet_cli is not defined (paths.inc.sh not loaded) — crons NOT installed"
+    _DEFERRED_FAILURES+=("cron gate: paths.inc.sh helpers missing")
+  elif ! fleet_cli hermes >/dev/null 2>&1; then
+    _CRON_NEEDS="no-cli"
+    info "Hermes crons: skipped (no invocable hermes CLI)"
+  else
+    _HERMES_CRONS=true
+  fi
   _cm="${FLEET_DEPLOY_HOME}/scripts/manage/cron_manifest.py"
   [[ -f "$_cm" ]] || _cm="${REPO_DIR:-$HOME/steadfaste-fleet}/ops/scripts/manage/cron_manifest.py"
-  if [[ -f "$_cm" && -f "${REPO_DIR:-$HOME/steadfaste-fleet}/ops/install/cron-manifest.yaml" ]]; then
+  if $_HERMES_CRONS && [[ -f "$_cm" && -f "${REPO_DIR:-$HOME/steadfaste-fleet}/ops/install/cron-manifest.yaml" ]]; then
     _CM_JSON="${TMPDIR:-/tmp}/cron-manifest-check.$$.json"
     _CM_ERR="${TMPDIR:-/tmp}/cron-manifest-check.$$.err"
     if python3 "$_cm" --check --json >"$_CM_JSON" 2>"$_CM_ERR"; then
@@ -4180,7 +3924,7 @@ print("in-sync" if (d.get("drifted") == [] and d.get("missing") == []
 
   # ── Hermes cron adapter (agent crons + rows Hermes still owns) ──
   # Install/update universal crons (idempotent — skips existing)
-  if [[ -z "$_CRON_NEEDS" ]] && command -v hermes &>/dev/null; then
+  if [[ -z "$_CRON_NEEDS" ]] && $_HERMES_CRONS; then
     FLEET_DEPLOY_HOME="${FLEET_DEPLOY_HOME}" bash "${FLEET_DEPLOY_HOME}/scripts/install-crons.sh" 2>/dev/null && \
       info "Crons up to date" || warn "Cron install skipped (no hermes CLI?)"
 
@@ -4253,6 +3997,8 @@ print("in-sync" if (d.get("drifted") == [] and d.get("missing") == []
   else
     info "Hermes not found — Hermes cron adapter skipped (fleet bridge crons were installed above; agent crons need Hermes)"
   fi
+  # (Every path that skips the cron install already said why: --no-wire, not
+  # allowed, no CLI, or "already in sync with manifest".)
 
   # ── Cron manifest auto-repair ──────────────────────────────
   # cron-manifest.yaml is the canonical source of truth for every fleet cron
@@ -4263,7 +4009,7 @@ print("in-sync" if (d.get("drifted") == [] and d.get("missing") == []
   # change in the manifest reaches live jobs automatically on every update.
   # (Output captured to a var first — piping python to grep -q under
   # set -euo pipefail can SIGPIPE-abort the deploy on large output.)
-  if [[ -z "$_CRON_NEEDS" ]] && command -v hermes &>/dev/null && [[ -f "${REPO_DIR:-$HOME/steadfaste-fleet}/ops/install/cron-manifest.yaml" ]]; then
+  if [[ -z "$_CRON_NEEDS" ]] && $_HERMES_CRONS && [[ -f "${REPO_DIR:-$HOME/steadfaste-fleet}/ops/install/cron-manifest.yaml" ]]; then
     local _manifest_out _manifest_script _manifest_resolver _manifest_py _manifest_rc
     _manifest_script="${FLEET_DEPLOY_HOME:-$HOME/.steadfaste-fleet}/scripts/manage/cron_manifest.py"
     if [[ ! -f "$_manifest_script" ]]; then
@@ -4451,12 +4197,45 @@ print("in-sync" if (d.get("drifted") == [] and d.get("missing") == []
   # green. Each adapter is idempotent and owns its own presence gate (a host
   # without that coding agent is a no-op, not a failure) and fails closed:
   # absent tokens stay absent and are reported by name. The adapters that are
-  # still declared gaps exit 0 with an explicit "NOT wired" line, so this loop
-  # is safe to run in full — the gap is VISIBLE, never silent.
-  for _harness_installer in install-hermes-mcp.sh install-pi-mcp.sh \
-                            install-claude-mcp.sh install-claude-governance.sh \
-                            install-codex-mcp.sh \
-                            install-opencode-mcp.sh install-fleet-mcp.sh; do
+  # still declared gaps exit 0 with an explicit "NOT wired" line, and a harness
+  # that is skipped prints why (opted out / not present), so every gap is VISIBLE.
+  # Each pair is harness:installer. Only harness_allowed(h) — registry presence
+  # AND no opt-out marker (`fleet uninstall <h>`) — is wired; "-" = not a harness
+  # (the fleet's own scaffold reporter, always run). --no-wire skips the loop.
+  # ── The fleet-owned MCP manifest (addendum M1) ─────────────
+  # <deploy>/mcp/servers.json describes the deployed surface on EVERY write run,
+  # --no-wire included (the deploy step of install.sh / quick-start.sh); read-only
+  # runs write nothing. Written from the deployed mcp-surface.inc.sh (falling back
+  # to this clone's copy), with the clone as the repo-source fallback.
+  if ! $READ_ONLY; then
+    _mf_inc="${FLEET_DEPLOY_HOME}/scripts/mcp-surface.inc.sh"
+    [[ -f "$_mf_inc" ]] || _mf_inc="${_FU_HERE}/install/mcp-surface.inc.sh"
+    if [[ -f "$_mf_inc" ]] && bash "$_mf_inc" manifest "${REPO_DIR}" </dev/null; then
+      :
+    else
+      warn "MCP manifest NOT written (${FLEET_DEPLOY_HOME}/mcp/servers.json) — \`fleet mcp verify\` and the doctor will report it"
+      _DEFERRED_FAILURES+=("mcp manifest not written")
+    fi
+  fi
+  fleet_fail_at fleet-update-late || exit 1
+  if $NO_WIRE; then
+    info "--no-wire: harness wiring skipped (fleet install wires each allowed harness)"
+  fi
+  for _harness_pair in hermes:install-hermes-mcp.sh pi:install-pi-mcp.sh \
+                       claude-code:install-claude-mcp.sh claude-code:install-claude-governance.sh \
+                       codex:install-codex-mcp.sh opencode:install-opencode-mcp.sh \
+                       -:install-fleet-mcp.sh; do
+    $NO_WIRE && break
+    _harness_name="${_harness_pair%%:*}"
+    _harness_installer="${_harness_pair#*:}"
+    if [[ "$_harness_name" != "-" ]] && ! fleet_harness_allowed "$_harness_name"; then
+      if [[ -e "$(fleet_harness_optout_marker "$_harness_name")" ]]; then
+        info "  ${_harness_name}: ${_harness_installer} skipped (opted out — \`fleet install ${_harness_name}\` re-enables)"
+      else
+        info "  ${_harness_name}: ${_harness_installer} skipped (not present on this host)"
+      fi
+      continue
+    fi
     if [[ -f "${FLEET_DEPLOY_HOME}/scripts/${_harness_installer}" ]]; then
       # Capture the installer's OWN exit code, then pipe the text. The obvious
       # `bash installer | sed ... || warn` attaches `||` to the PIPELINE, so sed's
@@ -4632,7 +4411,7 @@ except: print('error')
   # to find out was to read the registry and notice the gap. Pi's PRESENCE decides: no Pi
   # is not a fault, and a host that has Pi must come out of a deploy wired. Idempotent and
   # reported — the installers preserve every other key in the user's own Pi config.
-  if [[ -e "${HOME}/.pi/agent/bin/pi" || -d "${HOME}/.pi/agent" ]]; then
+  if ! $NO_WIRE && fleet_harness_allowed pi; then
     for _pi_installer in install-pi-mcp.sh install-pi-integration.sh; do
       _pi_script="${FLEET_DEPLOY_HOME}/scripts/${_pi_installer}"
       if [[ ! -f "$_pi_script" ]]; then

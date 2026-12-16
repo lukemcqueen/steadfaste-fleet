@@ -218,9 +218,15 @@ def audit(config_text, expected=None, exists=None, which=None):
         return gone, bare
 
     def _fix_add(name, script):
-        return (f"hermes mcp add {name} --command "
-                f"~/.steadfaste-fleet/venv/bin/python3 "
-                f"--args {deployed_for(name, script)}")
+        return (f"fleet install hermes — the hermes integration registers {name} from "
+                f"{deployed_for(name, script)} — then fleet mcp verify")
+
+    def _fix_readd(name, script):
+        # A wrong registration is re-made by the integration: uninstall removes the
+        # fleet entries (and opts out), install clears the opt-out and re-adds them
+        # from the deployed copy with the fleet venv.
+        return (f"fleet uninstall hermes && fleet install hermes — re-registers {name} from "
+                f"{deployed_for(name, script)}")
 
     for name, script in expected.items():
 
@@ -234,8 +240,8 @@ def audit(config_text, expected=None, exists=None, which=None):
             # Present but pointing at nothing: the false-pass the name-only check gave.
             results.append((name, "FAIL",
                             "configured, but these paths do NOT exist: " + ", ".join(gone),
-                            f"hermes mcp remove {name} && {_fix_add(name, script)}"
-                            "   (or run fleet-update.sh to deploy the missing pieces)"))
+                            f"{_fix_readd(name, script)}"
+                            "   (or run fleet update to deploy the missing pieces)"))
             continue
         cmd = re.search(r"^[ \t]*command:[ \t]*(.+?)[ \t]*$", block, re.MULTILINE)
         command = cmd.group(1).strip().strip("'\"") if cmd else ""
@@ -243,8 +249,7 @@ def audit(config_text, expected=None, exists=None, which=None):
             why = ("a bare command, not the fleet venv: " + ", ".join(bare)) if bare else \
                   f"the HERMES venv ({command}) — the tree the fleet is migrating off"
             results.append((name, "WARN", f"registered against {why}",
-                            f"hermes mcp remove {name} && {_fix_add(name, script)}"
-                            f"   (there is no 'hermes mcp update'; re-add it)"))
+                            f"{_fix_readd(name, script)}"))
             continue
         # The ACTIVE path, not merely an existing one: a registration that runs the
         # repo working tree serves whatever that checkout happens to hold, and a
@@ -258,15 +263,15 @@ def audit(config_text, expected=None, exists=None, which=None):
                     results.append((name, "WARN",
                                     f"registered at {reg} — not the deployed copy "
                                     f"({deployed})",
-                                    f"hermes mcp remove {name} && {_fix_add(name, script)}"))
+                                    f"{_fix_readd(name, script)}"))
                     continue
             elif REPO_TREE_MARK in reg:
                 results.append((name, "WARN",
                                 f"registered at {reg} — that is the repo WORKING TREE, "
                                 f"not the deployed copy; the server that runs is whatever "
                                 f"that checkout holds (a stale one serves stale behaviour)",
-                                f"hermes mcp remove {name} && {_fix_add(name, script)}"
-                                "   (run fleet-update.sh first if the deployed copy is absent)"))
+                                f"{_fix_readd(name, script)}"
+                                "   (run fleet update first if the deployed copy is absent)"))
                 continue
         results.append((name, "PASS", "configured and its paths exist", ""))
         continue

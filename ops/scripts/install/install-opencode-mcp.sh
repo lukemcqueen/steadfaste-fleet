@@ -28,6 +28,10 @@
 #  Usage:
 #     install-opencode-mcp.sh            # register anything missing (idempotent)
 #     install-opencode-mcp.sh --check    # report state, change nothing
+#     install-opencode-mcp.sh --remove   # remove the fleet servers (plan X2):
+#        the fleet entries (mcp_surface_all_names; v1 `mcp.<name>` and v2
+#        `mcp.servers.<name>`) leave opencode.json whenever it exists — backup
+#        first, the user's own servers stay. No CLI step. Absent → exit 0.
 # ─────────────────────────────────────────────────────────────────────────────
 set -euo pipefail
 
@@ -35,11 +39,23 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=mcp-surface.inc.sh
 . "${HERE}/mcp-surface.inc.sh"
 
+usage() { echo "Usage: $(basename "$0") [--check|--verify|--remove]"; }
 MODE="add"
 case "${1:-}" in
+  "")        ;;
   --check)   MODE="check" ;;
-  --help|-h) sed -n '2,20p' "$0"; exit 0 ;;
+  --verify)  MODE="verify" ;;   # = --check (read-only) but exit 1 when unwired; --check exits 0
+  --remove)  MODE="remove" ;;
+  --help|-h) sed -n '2,34p' "$0"; exit 0 ;;
+  *) echo "install-opencode-mcp: unknown option: $1" >&2; usage >&2; exit 2 ;;
 esac
+if [[ $# -gt 1 ]]; then
+  echo "install-opencode-mcp: unexpected argument: $2" >&2; usage >&2; exit 2
+fi
+if [[ "${MODE}" == "remove" ]]; then
+  mcp_remove_file_entries opencode "${OPENCODE_CONFIG:-${HOME}/.config/opencode/opencode.json}" || exit 1
+  exit 0
+fi
 
 OS="$(host_os)"
 OPENCODE_BIN="$(resolve_cli opencode || true)"
@@ -142,8 +158,9 @@ if [[ -z "${SURFACE_LINES}" ]]; then
   exit 0
 fi
 
-if [[ "$MODE" == "check" ]]; then
-  SURFACE_LINES="${SURFACE_LINES}" OPENCODE_CONFIG="${OPENCODE_CONFIG}" \
+if [[ "$MODE" == "check" || "$MODE" == "verify" ]]; then
+  _oc_rc=0
+  if SURFACE_LINES="${SURFACE_LINES}" OPENCODE_CONFIG="${OPENCODE_CONFIG}" \
     PY="${PY}" OPENCODE_MAJOR="${OPENCODE_MAJOR}" "$PY" - <<'PY'
 import json, os, sys
 path = os.path.expanduser(os.environ["OPENCODE_CONFIG"])
@@ -184,7 +201,13 @@ if major == "2" and ok:
 print("STATUS:", "wired" if ok else "unwired")
 sys.exit(0 if ok else 1)
 PY
-  exit 0
+  then :; else _oc_rc=$?; fi
+  # --check keeps its contract ("report state, change nothing", exit 0 — a caller
+  # running it under set -e must not abort); only --verify turns unwired into 1.
+  if [[ "$MODE" == "check" ]]; then
+    exit 0
+  fi
+  exit "$_oc_rc"
 fi
 
 # ── Write half: idempotent, byte-preserving JSON projection ─────────────────

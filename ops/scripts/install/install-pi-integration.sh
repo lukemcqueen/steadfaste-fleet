@@ -133,10 +133,20 @@ case "${1:-}" in
   --remove|--uninstall) MODE="remove" ;;
   -h|--help) sed -n '2,50p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   "") ;;
-  *) echo "install-pi-integration: unknown argument '$1' (try --check / --remove)" >&2; exit 2 ;;
+  *) echo "install-pi-integration: unknown argument '$1' (try --check / --remove)" >&2
+     echo "Usage: $(basename "$0") [--check|--remove]" >&2; exit 2 ;;
 esac
+if [[ $# -gt 1 ]]; then
+  echo "install-pi-integration: unexpected argument '$2'" >&2
+  echo "Usage: $(basename "$0") [--check|--remove]" >&2; exit 2
+fi
 
-if [[ ! -d "$PUBLISHED_SKILLS" ]]; then
+if [[ "$MODE" == "remove" && ! -f "$SETTINGS" && ! -d "$CURATED_DIR" ]]; then
+  echo "install-pi-integration: nothing to remove (no ${SETTINGS/${HOME}/~})"
+  exit 0
+fi
+
+if [[ "$MODE" != "remove" && ! -d "$PUBLISHED_SKILLS" ]]; then
   echo "install-pi-integration: the published skills tree is missing." >&2
   echo "  Looked for: ${PUBLISHED_SKILLS/${HOME}/~}" >&2
   echo "  Cortex OWNS the library; the published tree is what every harness reads." >&2
@@ -155,7 +165,7 @@ if [[ "$MODE" != "remove" && ( -z "$EXTENSION" || -z "$GOVERNANCE_EXTENSION" ) ]
 fi
 
 if [[ "$MODE" != "check" ]]; then
-  mkdir -p "$(dirname "$SETTINGS")"
+  [[ "$MODE" == "remove" ]] || mkdir -p "$(dirname "$SETTINGS")"
   [[ -f "$SETTINGS" ]] && cp -p "$SETTINGS" "${SETTINGS}.bak.cortex"
 fi
 

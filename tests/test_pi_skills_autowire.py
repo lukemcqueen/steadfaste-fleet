@@ -57,6 +57,8 @@ def test_the_deploy_runs_the_pi_adapters_and_guards_on_pi_being_present():
     # The RUNNER, not the register line: the guard block is what makes it happen.
     i = src.index("Pi harness integration")
     block = src[i:i + 1800]
-    assert ".pi/agent/bin/pi" in block, "presence of Pi must be what decides"
+    # Presence is the registry's (pi: ~/.pi/agent), judged with the opt-out marker by
+    # harness_allowed — the ONE gate the whole harness loop uses (plan U1/H4).
+    assert "fleet_harness_allowed pi" in block, "presence of Pi must be what decides"
     assert "bash \"$_pi_script\"" in block, "the deploy must RUN the installer, not just copy it"
     assert "install-pi-mcp.sh install-pi-integration.sh" in block, "both halves are run"

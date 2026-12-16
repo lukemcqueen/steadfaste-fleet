@@ -77,7 +77,7 @@ Work in the checkout you were started in. Create a git worktree only when anothe
 | Ollama connection refused | `ollama serve` or `brew services restart ollama` |
 | nomic-embed-text:v1.5 not found | `ollama pull nomic-embed-text:v1.5` |
 | score-cycle not found | Deprecated — use MCP tools (begin_change → cycle_query → feedback_accept → end_change) |
-| MCP tool returns error | `hermes mcp add --command python3 --args ~/steadfaste-fleet/mcp-servers/loop-gov-mcp.py loop-governance` |
+| MCP tool returns error | `fleet install <your-harness>`, then `fleet mcp verify` (Hermes: the hermes integration runs `hermes mcp add` for you) |
 
 **Fallback:** If scoring is genuinely blocked, re-score once the issue is
 resolved. Never skip permanently.
@@ -86,7 +86,8 @@ resolved. Never skip permanently.
 
 ```bash
 # One-time (requires steadfaste-fleet cloned)
-hermes mcp add --command python3 --args ~/steadfaste-fleet/mcp-servers/loop-gov-mcp.py loop-governance
+fleet install <your-harness>     # wires loop-governance + review (Hermes: the hermes integration runs `hermes mcp add` for you)
+fleet mcp verify
 ollama pull nomic-embed-text:v1.5
 bash ~/.hermes/scripts/install-score-hook.sh --path $(pwd)
 ```

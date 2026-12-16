@@ -1,168 +1,107 @@
 # Steadfaste Fleet
 
-> *Shared memory, governance and skills for your coding agents, whichever agent you use. Runs on your own hardware.*
+> *A metaharness for coding agents: one governance, context and skills layer that any agent harness plugs into.*
 
-**Version: 2.0.0** · [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE) · [![Docs](https://img.shields.io/badge/Docs-docs%2F-444444)](docs/)
+**Version 2.0.0** · [MIT License](LICENSE) · [Docs](docs/)
 
 <div align="center">
   <img src="docs/assets/steadfaste-logo.svg" alt="Steadfaste" width="320"/>
 </div>
 
-**Steadfaste Fleet** sits above your coding agents. Each one gets the same memory, the same rules and the same skills over MCP, so you can switch agents, or run several, without starting over. It also ships change governance, an agent-to-agent messaging bus and self-healing operations.
-
-| Agent | Status |
-|-------|--------|
-| Claude Code · Codex · Pi · Hermes | Shipped |
-| OpenCode | Documented |
-| Copilot · Cursor · Docker Agent · Kilo | Planned |
-
-Support is declared in one registry. See the [harness integration index](ops/install/harnesses/INDEX.md).
+Steadfaste Fleet sits **above** your coding agents (Claude Code, Codex, Pi, OpenCode, and more). Each one gets the same rules, the same memory and the same skills, through the integration that harness already supports. You don't replace your agent. You wire it in. Everything runs on your own hardware.
 
 ---
 
-## 🧠 Memory
+## What it gives every agent
 
-Memory lives in the fleet, not inside any one agent. What one agent learns, another can search.
-
-| Layer | Holds | How agents use it |
-|-------|-------|-------------------|
-| **Durable memory** | Peer profiles, message history and the facts distilled from it | `mem_context`, `mem_profile`, `mem_search`, `mem_conclude` |
-| **Session state** | What is done, pending, blocked and decided, keyed by `harness:repo:branch` | `session_checkpoint`, `session_restore`, `session_search` |
-| **Knowledge brain (mycortex)** | Markdown in git, indexed into Postgres | `mycortex search` (full-text) |
-
-- **One store, one tool surface.** Memory and session tools share a Postgres store, served over MCP by [`mcp-servers/fleet-context-mcp.py`](mcp-servers/fleet-context-mcp.py), with a [CLI](ops/scripts/fleet-context.py) for anything that shells out.
-- **Resume where you stopped.** `session_restore` returns the last checkpoint as structured facts (not a transcript), and `session_close` can promote its decisions into durable memory.
-- **The harness triggers checkpoints.** A killed session can't save itself, so checkpoints belong on harness hooks via [`session-autocheckpoint.py`](ops/scripts/session-autocheckpoint.py), not in a "remember to save" prompt.
-- **Git is the source of truth for knowledge.** The mycortex index can be rebuilt from your repos. Sources are isolated by default, enforced with row-level security.
-- **Fails open.** If the store is unreachable, the agent is told memory is unavailable and carries on.
-
-Design: [Memory and session](docs/design/fleet-memory-session-mcp.md) · [mycortex](docs/design/mycortex-DESIGN.md)
+| Capability | What it does | Where |
+|---|---|---|
+| 🔒 **Enforced governance** | Every change runs `begin_change → work → review → end_change`. Writes without a lock are blocked, and every commit is scored and logged. | [`core/governance/`](core/governance/), [`mcp-servers/loop-gov-mcp.py`](mcp-servers/loop-gov-mcp.py) |
+| 🔌 **Fleet MCP surface** | One set of MCP servers (context, tasks, governance, review, bus, executors) that the fleet owns and wires into each harness with `fleet install <harness>`. `fleet mcp list` and `fleet mcp verify` check the deployed surface. | [`ops/scripts/install/mcp-surface.inc.sh`](ops/scripts/install/mcp-surface.inc.sh), [`ops/scripts/fleet/mcp_manifest.py`](ops/scripts/fleet/mcp_manifest.py) |
+| 🧠 **Shared context** | Memory and session checkpoints live in one store. A session that is killed resumes where it stopped, in any harness. | [`mcp-servers/fleet-context-mcp.py`](mcp-servers/fleet-context-mcp.py), [`ops/services/mycortex-mem/`](ops/services/mycortex-mem/) |
+| 📋 **Task board** | A shared task lifecycle (add, claim, report, verify) that agents and humans both use. | [`mcp-servers/task-mcp.py`](mcp-servers/task-mcp.py) |
+| 🤝 **Agent bus** | Postgres (PGMQ) messaging and task hand-off between agents. | [`core/fleet_bus/`](core/fleet_bus/), [`mcp-servers/fleet-bus-mcp.py`](mcp-servers/fleet-bus-mcp.py) |
+| ⚙️ **Executors** | One MCP contract for sending work to another agent or runtime. | [`mcp-servers/executor-mcp.py`](mcp-servers/executor-mcp.py) |
+| 🕵️ **Adversarial review** | A recorded, independent model review of plans and diffs before they ship. | [`mcp-servers/deepseek-review-mcp.py`](mcp-servers/deepseek-review-mcp.py) |
+| 📚 **Skills** | About 400 skills, plus a curated always-loaded set defined in one manifest. | [`skills/`](skills/), [`skills.yaml`](skills.yaml) |
+| 💬 **Telegram gateway** | Each coding agent can run on its own Telegram bot. | [`ops/scripts/install/install-gateway-agent.sh`](ops/scripts/install/install-gateway-agent.sh) |
 
 ---
 
-## 🏗️ Architecture
+## Supported harnesses
 
-| Layer | Directory | Purpose |
-|-------|-----------|---------|
-| **Core** | `core/` | Governance engine and bus server, with no agent dependency |
-| **Adapters** | `mcp-servers/`, `plugins/`, `ops/install/harnesses/` | The MCP surface and per-agent wiring |
-| **Ops** | `ops/` | Installers, health checks, services, cron infrastructure |
+Harness support is declared in one registry: [`ops/install/harnesses/registry.yaml`](ops/install/harnesses/registry.yaml). Each harness's README is generated from that file, so the docs can't drift apart.
 
-Supporting another coding agent means adding an adapter, not changing the platform. Detailed breakdown: [`docs/architecture.md`](docs/architecture.md)
+| Harness | Status | Wire it in |
+|---|---|---|
+| **Claude Code** | shipped | `bash ops/scripts/install/install-claude-governance.sh` |
+| **Codex** | shipped | `bash ops/scripts/install/install-codex-mcp.sh` |
+| **Pi** | shipped | `bash ops/scripts/install/install-pi-mcp.sh && bash ops/scripts/install/install-pi-integration.sh` |
+| **OpenCode** | documented | `bash ops/scripts/install/install-opencode-mcp.sh` |
+| Copilot · Cursor · Docker Agent · Kilo | planned | Declared in the registry but not wired yet |
 
-Agents talk to each other over a **PGMQ-based agent bus**: Postgres-backed message queues with auth, health monitoring and failover.
+Full coverage, integration layers and verify steps: [`ops/install/harnesses/INDEX.md`](ops/install/harnesses/INDEX.md).
+
+Two rules shape every integration:
+
+1. **One implementation, many transports.** Each harness reaches the same tool code, over MCP where the harness supports it and through a small CLI shim where it doesn't.
+2. **The harness owns lifecycle, not the model.** Checkpoints and write gates hang off harness hooks such as Claude Code's `PreToolUse` and Pi's `turn_end` and `tool_call`. A "remember to save" line in a prompt is not a mechanism.
 
 ---
 
-## 🔒 Enforced Governance
-
-Every code change follows a mandatory workflow, **enforced at four levels**:
+## Governance
 
 ```
 begin_change() → work → cycle_query() → feedback_accept() → end_change() → push
 ```
 
-1. **🔴 Write gate** — the agent's write tools are blocked if no active governance lock exists
-2. **⚡ Pre-commit hook** — every `git commit` scores the diff, logs to the governance DB, and runs adversarial verification
-3. **🕵️ Cron auditor** — runs every 6h scanning for unscored changes and cleaning stale locks
-4. **🚀 Pre-push gates** — governance lock, review receipt, syntax, doc coverage, pull-before-push
+It's enforced at the boundaries a model can't argue with:
 
-See [Loop Governance Reference](docs/loop-governance-reference.md) · [Review Receipt Gate](docs/review-receipt-gate.md).
+- **Harness write gate.** Write tools are refused when no governance lock is held.
+- **Git hooks.** Pre-commit checks the diff for PII, secret leaks, identity and fence balance, then scores and logs it. Pre-push requires the lock, a review receipt, syntax and doc checks, and a pull before push.
+- **No bypass.** Git hook skips (`--no-verify` and similar) are detected and refused.
 
-### 🤖 Self-Healing Operations
-
-Issues fix themselves. The remediation pipeline runs every 5 minutes:
-
-```
-remediation-sensor → remediation markers → agent-remediate-apply → agent-fixer
-```
-
-Sensors detect problems (crashed services, broken configs, stale locks), write markers, and fixer agents apply the cure autonomously. ~70 cron jobs shipped across the installers keep the system healthy — all following a **silent-when-good** pattern: zero output when healthy, targeted alerts on state changes.
+Reference: [Loop Governance](docs/loop-governance-reference.md) · [Review Receipt Gate](docs/review-receipt-gate.md) · [Git Enforcement](docs/git-enforcement.md) · [AGENTS.md](AGENTS.md) (the agent execution contract)
 
 ---
 
-## 🚀 Quick start — Install
-
-> **🔒 Before installing:** Read the [Security Guide](docs/SECURITY.md).
-
-### 🐧 New Linux Server — Full Bootstrap
-
-Bare Ubuntu 24.04 VM? This single command installs Docker, Ollama and the agent runtime, clones the repo, configures secrets, sets up nginx + Let's Encrypt SSL, hardens UFW and fail2ban, and verifies the stack.
+## Quick start
 
 ```bash
-# One-liner — no clone needed
-curl -fsSL https://raw.githubusercontent.com/lukemcqueen/steadfaste-fleet/main/ops/deploy/bootstrap.sh | bash
+git clone https://github.com/lukemcqueen/steadfaste-fleet.git ~/steadfaste-fleet
+bash ~/steadfaste-fleet/ops/install/quick-start.sh   # deploy to ~/.steadfaste-fleet, set git hooks, wire detected harnesses, run the doctor
 ```
 
-Expects: **Fresh Ubuntu 24.04 LTS** with SSH access. Interactive prompts for API keys and domain.
-Takes: **8–15 minutes** (mostly model downloads).
+Or in one line: `curl -fsSL https://raw.githubusercontent.com/lukemcqueen/steadfaste-fleet/main/ops/install/install.sh | bash` clones into `~/steadfaste-fleet` (or reuses an existing clone) and also installs the full host stack (Ollama, knowledge brain, offline corpus, nginx). Install from a git clone; a ZIP download is not supported.
 
-### 🖥️ Existing Machine — install.sh (macOS, Linux, WSL)
+Day to day, use the `fleet` CLI (deployed at `~/.steadfaste-fleet/scripts/fleet`):
 
-```bash
-# One-liner — no clone needed
-curl -fsSL https://raw.githubusercontent.com/lukemcqueen/steadfaste-fleet/main/ops/install/install.sh | bash
+| Command | Does |
+|---|---|
+| `fleet install [harness…]` | Wire harnesses (default: every detected one), git hooks and the update job |
+| `fleet update` | Upgrade: `git pull --ff-only` the clone, then deploy it (`--delta` deploys only changed files) |
+| `fleet uninstall [harness…\|--all [--purge]]` | Unwire one harness, everything, or also remove services and the deploy dir; `--dry-run` shows what it would do |
+| `fleet doctor` | Verify the install; fix anything it reports |
 
-# Or clone for offline install / inspection:
-git clone --depth 1 https://github.com/lukemcqueen/steadfaste-fleet.git ~/steadfaste-fleet
-bash ~/steadfaste-fleet/ops/install/install.sh
+- **macOS:** the deploy needs bash 4 or newer; `--check` on either installer reports what is missing without changing anything.
+- **Reconnect after `fleet uninstall`:** run `fleet install` once; it restores the hooks, the update job and every harness you did not opt out of.
 
-# Check prerequisites only:
-bash ~/steadfaste-fleet/ops/install/install.sh --check
-
-# macOS — Laptop profile: lean, no Docker
-FLEET_PROFILE=laptop bash ~/steadfaste-fleet/ops/install/install.sh
-
-# Linux — auto-detects systemd, apt/dnf/pacman
-FLEET_OS=linux bash ~/steadfaste-fleet/ops/install/install.sh
-```
-
-`install.sh` installs: Ollama (localhost-bound), the mycortex knowledge brain, the web cache, shared skills, scoring hooks and MCP servers, and — server profile only — Langfuse + the dashboard behind nginx with hardening.
-
-**Configuration:**
-
-```bash
-export FLEET_OS="linux"                # Auto-detected: darwin, linux, windows
-export FLEET_PROFILE="laptop"          # 'server' (default) or 'laptop'
-export FLEET_SOURCES="me,shared,default"  # Brain source names
-export FLEET_USER_HOME="$HOME"              # User home directory
-```
-
-**OS support:** macOS (launchd, Homebrew) · Linux (systemd, apt/dnf/pacman) · Windows (winget/choco, limited)
-**Profiles:** `server` (full stack, Docker) · `laptop` (lean, no Docker)
+Read the [Security Guide](docs/SECURITY.md) before exposing any service. Details: [Setup Reference](docs/setup-reference.md).
 
 ---
 
-## 🔄 Upgrading
+## Repo layout
 
-```bash
-cd ~/steadfaste-fleet
-git pull --ff-only
-bash ops/scripts/fleet-update.sh     # delta update (changed files only)
-```
-
-`fleet-update.sh` auto-detects changed files and deploys only the deltas. After a major version upgrade, agents should `/reset` their sessions to pick up new skills and plugin configurations.
-
----
-
-## 🚚 Fleet Update Pipeline
-
-The fleet update pipeline orchestrates coordinated rollouts across all agents using the Agent Bus. Pre-flight checks verify bus health and git state; orchestrators dispatch `UPDATE_REQUEST` to each agent's inbox; agents poll, run `fleet-update.sh`, and post `UPDATE_RESULT` back; a rollback script re-dispatches `ROLLBACK_REQUEST` to failed agents. All fleet scripts use the shared `ops/scripts/lib/fleet_bus.py` library.
-
----
-
-## 🔧 Key Scripts
-
-| Script | Purpose |
-|--------|---------|
-| `ops/install/install.sh` | **Main installer** |
-| `ops/scripts/fleet-update.sh` | Deploy scripts from repo — run after every `git pull` |
-| `ops/scripts/manage/fleet-doctor.py` | System diagnostics, fix common issues |
-| `ops/scripts/install/install-score-hook.sh` | Install/remove pre-commit scoring hooks |
-| `ops/scripts/install-crons.sh` | Install/remove agent cron jobs |
-| `ops/scripts/manage/agent-nginx-threat-pipeline.sh` | Daily nginx log scan + auto-ban repeat attackers |
-| `ops/scripts/manage/deploy-blocked-ips.sh` | Deploy shared blocklist across fleet |
-| `ops/scripts/lib/fleet_bus.py` | Shared Agent Bus HTTP API wrapper |
+| Path | Contents |
+|---|---|
+| `core/` | Governance engine and bus server, with no harness dependency |
+| `mcp-servers/` | The MCP surface every harness connects to |
+| `ops/install/harnesses/` | Harness registry, generator and per-harness adapters |
+| `ops/scripts/` | Installers, git hooks, the `fleet` CLI, health checks and the gateway |
+| `ops/services/` | Long-running services (context store, dashboard, inbox) |
+| `skills/` | Skill library (manifest: `skills.yaml`) |
+| `docs/` | Reference docs, ADRs, runbooks and evidence |
+| `tests/` · `evals/` | Test suite and golden evals |
 
 ---
 
@@ -181,31 +120,10 @@ We have tried to credit everyone, but we may have missed some. If you believe we
 
 ---
 
-## 📚 Documentation
+## Docs
 
-| Document | What it covers |
-|----------|---------------|
-| [Enterprise Patterns](docs/PATTERNS.md) | Reusable patterns with file paths and reading order |
-| [Acknowledgements](docs/ACKNOWLEDGEMENTS.md) | Projects and ideas this is built on |
-| [Security Guide](docs/SECURITY.md) | 🔒 Port risks, file permissions, firewall setup, recovery |
-| [Architecture](docs/architecture.md) | System diagram, services, port map, design principles |
-| [Harness Index](ops/install/harnesses/INDEX.md) | Supported coding agents and how each is wired |
-| [Memory and Session Design](docs/design/fleet-memory-session-mcp.md) | Shared memory and checkpoint tools |
-| [Offline Tools](ops/offline/) | Optional local reference content |
-| [Loop Governance Reference](docs/loop-governance-reference.md) | Full governance workflow, scoring, enforcement layers |
-| [Review Receipt Gate](docs/review-receipt-gate.md) | 🚀 Why review must precede push, how to satisfy the gate |
-| [Fleet Reference](docs/fleet-reference.md) | Agent summary, cron table, auto-remediation pipeline |
-| [Setup Reference](docs/setup-reference.md) | Ollama config, env vars, cron tiers, model selection |
-| [Troubleshooting](docs/troubleshooting.md) | Common issues and fixes |
-| [AGENTS.md](AGENTS.md) | Agent execution contract, loop governance, inbox framework |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | How to contribute |
-
-> The public repo carries framework docs only; internal decision records and host-specific implementation docs live in a separate private repo.
+[Architecture](docs/architecture.md) · [Patterns](docs/PATTERNS.md) · [Context integration runbook](docs/runbooks/context-integration.md) · [Glossary](docs/GLOSSARY.md) · [Troubleshooting](docs/troubleshooting.md) · [Contributing](CONTRIBUTING.md) · [Third-party licenses](docs/THIRD_PARTY_LICENSES.md)
 
 ---
 
 > *"The more we get to know about our universe, the more the hypothesis that there is a Creator God, who designed the universe for a purpose, gains in credibility as the best explanation of why we are here."* — John Lennox
-
----
-
-See [Third-Party Licenses](docs/THIRD_PARTY_LICENSES.md) for component attributions.

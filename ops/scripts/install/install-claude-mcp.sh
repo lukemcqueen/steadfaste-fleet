@@ -20,6 +20,12 @@
 #    bash ops/scripts/install/install-claude-mcp.sh           # idempotent add
 #    bash ops/scripts/install/install-claude-mcp.sh --check   # would-be state
 #    bash ops/scripts/install/install-claude-mcp.sh --verify  # exit 1 if not wired
+#    bash ops/scripts/install/install-claude-mcp.sh --remove  # remove the fleet servers
+#
+#  --remove (plan X2): `claude mcp remove` per fleet name only when the claude CLI
+#  resolves; the fleet entries in ~/.claude.json are removed whenever they exist
+#  (backup first; only mcp_surface_all_names — the user's own servers stay).
+#  A host without Claude Code exits 0. Unknown option → usage, exit 2.
 # ─────────────────────────────────────────────────────────────────────────────
 set -euo pipefail
 
@@ -27,12 +33,34 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=mcp-surface.inc.sh
 . "${HERE}/mcp-surface.inc.sh"
 
+usage() { echo "Usage: $(basename "$0") [--check|--verify|--remove]"; }
 MODE="add"
 case "${1:-}" in
+  "")        ;;
   --check)   MODE="check" ;;
   --verify)  MODE="verify" ;;
-  --help|-h) sed -n '2,20p' "$0"; exit 0 ;;
+  --remove)  MODE="remove" ;;
+  --help|-h) sed -n '2,26p' "$0"; exit 0 ;;
+  *) echo "install-claude-mcp: unknown option: $1" >&2; usage >&2; exit 2 ;;
 esac
+if [[ $# -gt 1 ]]; then
+  echo "install-claude-mcp: unexpected argument: $2" >&2; usage >&2; exit 2
+fi
+
+if [[ "${MODE}" == "remove" ]]; then
+  CLAUDE_BIN="$(resolve_cli claude || true)"
+  if [[ -n "${CLAUDE_BIN}" ]]; then
+    for name in $(mcp_surface_all_names); do
+      if "${CLAUDE_BIN}" mcp remove --scope user "${name}" </dev/null >/dev/null 2>&1; then
+        echo "  - ${name}: removed (claude mcp remove)"
+      fi
+    done
+  else
+    echo "claude-code: CLI not found — removing file entries only"
+  fi
+  mcp_remove_file_entries mcpServers "${HOME}/.claude.json" || exit 1
+  exit 0
+fi
 
 OS="$(host_os)"
 

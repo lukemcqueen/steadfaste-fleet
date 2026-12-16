@@ -273,7 +273,12 @@ harnesses:
     process: [hermes, hermes_cli, hermes-agent, hermes-gateway]
     layer: mcp
     status: shipped
+    # The three fleet_has_hermes signals (ops/scripts/install/paths.inc.sh): the CLI
+    # on PATH, the deploy-dir venv binary, or Hermes's own config.
+    # The venv binary counts only when executable, in both probes (parity test).
     presence:
+      - cmd:hermes
+      - $FLEET_DEPLOY_HOME/hermes-agent/venv/bin/hermes
       - ~/.hermes/config.yaml
     surface: 'hermes mcp add'
     why: Hermes reads MCP servers from config, so it needs no shim at all.
@@ -303,11 +308,12 @@ harnesses:
           skills surface is a deploy fault, not a registration fault.
       governance:
         adapter: plugin+mcp
-        register: ops/scripts/fleet-update.sh
+        register: ops/scripts/install/install-hermes-mcp.sh
         why: |
-          The governance-enforcer plugin and the review/loop-governance MCP servers
-          are shipped by the deploy. Hooks are governed by the fleet's own hook
-          checks (check_governance, check_hook_drift) rather than a harness adapter.
+          The governance-enforcer plugin is shipped by the deploy; the tasks,
+          review and loop-governance MCP registrations are made by the Hermes
+          adapter (install-hermes-mcp.sh), never by core update. Hooks are governed
+          by the fleet's own hook checks (check_governance, check_hook_drift).
     triggers:
       note: 'Harness side: ops/scripts/session-autocheckpoint.py at a boundary, or a cron.'
 

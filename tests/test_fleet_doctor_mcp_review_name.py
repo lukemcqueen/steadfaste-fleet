@@ -128,9 +128,12 @@ def test_no_probe_at_all_fails(tmp_path):
     assert "unreachable" in detail
 
 
-def test_missing_config_file_fails_closed(tmp_path):
+def test_missing_config_file_skips_not_fails(tmp_path):
+    """No Hermes config and no pi mcp.json: there is no harness config to read here, so
+    the check SKIPs (addendum M3(iii): Hermes MCP checks run only where ~/.hermes/config.yaml
+    exists). An existing config with no probe still FAILs (test_no_probe_at_all_fails)."""
     checks = run(tmp_path, tmp_path / "no-such-config.yaml")
-    assert checks[0][1] == "FAIL"
+    assert checks[0][1] == "SKIP"
 
 
 def test_pi_mcp_json_dual_registration_is_seen(tmp_path):

@@ -16,6 +16,8 @@ from .stale_premigration_home import check_stale_premigration_home
 from .env_backup_sprawl import check_env_backup_sprawl
 from .lane_outcomes import check_lane_models
 from .checks import (
+    check_claude_automode_scope,
+    check_mcp_manifest,
     check_repo,
     check_deployed_gate_smoke,
     check_adversarial_review,
@@ -75,6 +77,7 @@ from .checks import (
     check_collector_health,
     check_harness_registry,
     check_harness_doc_conflicts,
+    check_source_dir,
 )
 from .fix import apply_fixes
 from .gateway_integrations import check_gateway_integrations
@@ -107,6 +110,40 @@ def _print_timings(timings):
         print(f"  {name:<40} {dt*1000:8.0f} {100*dt/total:6.1f}%")
 
 
+# The config names derived from the fleet repo (config.py). A check whose code reads
+# one of them needs the repo; when no fleet clone was found it SKIPs (fix `fleet
+# install`) instead of failing against a placeholder path.
+_REPO_NAMES = frozenset({"FLEET_REPO", "SCRIPTS_SRC", "INSTALL_CRONS", "FLEET_UPDATE",
+                         "INSTALL_ORCH_CRONS", "INSTALL_DREAM_CRONS", "INSTALL_SCRIPT",
+                         "INSTALL_OLLAMA", "INSTALL_SCORE_HOOK", "SYMLINK_AUDIT",
+                         "MCP_SERVERS_DIR", "REPO_OWNERS_TEMPLATE"})
+
+
+def _needs_repo(fn) -> bool:
+    code = getattr(fn, "__code__", None)
+    if code is None:
+        return False
+    names = set(code.co_names)
+    for const in code.co_consts:          # nested functions / comprehensions
+        if hasattr(const, "co_names"):
+            names |= set(const.co_names)
+    return bool(names & _REPO_NAMES)
+
+
+def _repo_guard(fn):
+    from . import config
+    if config.FLEET_REPO_FOUND or not _needs_repo(fn):
+        return fn
+
+    def skipped(res):
+        res.add(fn.__name__.replace("check_", "").replace("_", " ").capitalize(), "SKIP",
+                f"no steadfaste-fleet clone found ({config.FLEET_REPO_WHY})",
+                "fleet install (from your clone: ops/install/install.sh or quick-start.sh "
+                "records it)")
+    skipped.__name__ = fn.__name__
+    return skipped
+
+
 def main():
     args = set(sys.argv[1:])
     res = Results()
@@ -131,6 +168,7 @@ def main():
         check_dev_repo_agents,
         check_dev_repo_claude,
         check_claude_no_verify_hook,
+        check_claude_automode_scope,
         check_claude_usage_defaults,
         check_lane_models,
         check_restart_pending,
@@ -149,6 +187,8 @@ def main():
         check_governance,
         check_harness_registry,
         check_harness_doc_conflicts,
+        check_source_dir,
+        check_mcp_manifest,
         check_local_hooksPath_overrides,
         check_install,
         check_install_sh_refs,
@@ -214,6 +254,7 @@ def main():
             check_config,
             check_governance,
             check_harness_registry,
+            check_source_dir,
             check_hook_drift,
             check_local_hooksPath_overrides,
             check_pinned_hooks_fresh,
@@ -222,6 +263,8 @@ def main():
         ]
         if not res.json_mode:
             print("Steadfaste Fleet Doctor — Quick Check")
+
+    all_checks = [_repo_guard(fn) for fn in all_checks]
 
     if list_dispositions:
         store = dispositions.load()

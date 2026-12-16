@@ -214,7 +214,7 @@ services_lib() {
 }
 if [[ ! -f "$CONFIG" && -f "$DEPLOY/gateway.yaml" ]]; then  # old name
   if [[ "$mode" == "--check" ]]; then
-    echo "✗ no $CONFIG; $DEPLOY/gateway.yaml is the old name — run fleet-update.sh --force" >&2  # old name
+    echo "✗ no $CONFIG; $DEPLOY/gateway.yaml is the old name — run fleet-update.sh" >&2  # old name
     exit 1
   fi
   source "$(services_lib)"

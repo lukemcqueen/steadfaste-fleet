@@ -127,7 +127,7 @@ def test_the_block_reads_the_ADDED_filter_not_every_staged_file():
 def _venv_block() -> str:
     return STUBS + _extract(FLEET_UPDATE,
                             "─ The fleet venv must EXIST and be able to RUN what we point at it ─",
-                            "── Ensure tasks MCP server registered")
+                            "── Hermes MCP registrations: the Hermes ADAPTER's job")
 
 
 def test_a_venv_that_cannot_import_the_modules_is_reported():

@@ -155,14 +155,19 @@ down — you will chase a phantom.
 
 ### 3b. MCP harnesses (Hermes, Claude Code, Codex)
 
-Register the server once. For Hermes:
+Wire the server for your harness:
 
 ```bash
-hermes mcp add fleet-context \
-    --command ~/.steadfaste-fleet/venv/bin/python3 \
-    --args ~/steadfaste-fleet/mcp-servers/fleet-context-mcp.py
-hermes mcp list | grep fleet-context      # verify it registered
+fleet install <harness>     # hermes, claude, codex, … — registers fleet-context (and the rest of the surface)
+fleet mcp list              # the deployed surface: each server, its script, whether it resolves
+fleet mcp verify            # exit 1 if a script is missing or a server is unresolved
 ```
+
+Hermes: the hermes integration runs `hermes mcp add` for you.
+
+`~/.steadfaste-fleet/mcp/servers.json` describes the deployed surface; it is not a
+drop-in harness config: a harness reading it directly gets no AGENT_NAME until FU-4 —
+wire harnesses with `fleet install <harness>`.
 
 The tools then appear as `mcp__fleet_context__mem_context`, etc.
 

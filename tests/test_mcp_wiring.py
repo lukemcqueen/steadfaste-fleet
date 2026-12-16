@@ -67,7 +67,8 @@ def test_an_entry_pointing_at_a_dead_path_FAILS_and_says_which_path():
     name, status, detail, fix = res[0]
     assert status == "FAIL", res
     assert "/opt/tools/loop-gov-mcp.py" in detail, detail
-    assert "hermes mcp add" in fix and ".steadfaste-fleet" in fix, fix
+    # The fix names the fleet command (addendum M3(iii)), never the Hermes CLI.
+    assert "fleet install hermes" in fix and ".steadfaste-fleet" in fix, fix
 
 
 def test_a_dead_args_script_is_caught_too():
@@ -81,7 +82,7 @@ def test_a_missing_server_is_a_FAIL_with_the_exact_add_command():
                         exists=lambda p: True)
     name, status, detail, fix = res[0]
     assert status == "FAIL" and "not configured" in detail
-    assert "hermes mcp add fleet-context" in fix, fix
+    assert "fleet install hermes" in fix and "registers fleet-context from" in fix, fix
 
 
 def test_no_server_is_orchestrator_only():

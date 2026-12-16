@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Jev lane routing, phase P1 (docs/plans/jev-lane-routing-measure-first.md).
+"""Jev lane routing, phase P1 (docs/plans/lane-routing-measure-first.md).
 
 Two jobs, one stdlib-only leaf module (no relative imports, so a test or the
 `ops/scripts/manage/lane-outcomes.py` recorder can load it on its own):
@@ -248,7 +248,7 @@ def check_lane_models(res, projects: Optional[Path] = None, agents: Optional[Pat
                 f"{len(bad)} of {len(rows)} lane run(s) in {days}d ran on a model other than "
                 f"their agent file declares ({shown}) — lane routing is not doing what it says",
                 fix="Check CLAUDE_CODE_SUBAGENT_MODEL and ~/.claude/agents/jev-lane-*.md "
-                    "(docs/plans/jev-lane-routing-measure-first.md, P0).")
+                    "(docs/plans/lane-routing-measure-first.md, P0).")
         return
     lanes = sorted({r["lane"] for r in rows})
     judged = sum(1 for r in rows if r.get("model_not_named") and r.get("declared_model")

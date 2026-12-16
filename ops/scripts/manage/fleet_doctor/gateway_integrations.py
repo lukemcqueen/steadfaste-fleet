@@ -269,6 +269,6 @@ def check_gateway_integrations(res) -> None:
         if path.name == OLD_CONFIG:
             status = "FAIL"
             problems.insert(0, "every gateway is named for its agent; this is the old generic name")
-            fix = f"bash {deploy}/scripts/fleet-update.sh --force  # renames it and its job"
+            fix = f"bash {deploy}/scripts/fleet-update.sh  # renames it and its job"
         detail = "; ".join(problems + notes) or f"{agent}: config, token, CLI ok; {job} {state}"
         res.add(name, status, detail, fix)

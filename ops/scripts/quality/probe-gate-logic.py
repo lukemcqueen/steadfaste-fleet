@@ -219,7 +219,7 @@ def main() -> int:
     check("write blocked with skills but no lock", bool(lock_block) and lock_block.get("action") == "block")
     check("lock message states gate 2 of 2", "GATE 2 of 2" in lmsg)
     check("lock message gives the exact begin_change call", "mcp__loop_governance__begin_change" in lmsg)
-    check("lock message explains the missing-MCP case", "hermes mcp list" in lmsg)
+    check("lock message explains the missing-MCP case", "fleet mcp verify" in lmsg)
     check("lock message forbids hand-written locks", "hand-write" in lmsg.lower())
 
     # ── A refusal must carry the shape the CALLER reads ───────────────────

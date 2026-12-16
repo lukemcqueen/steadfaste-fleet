@@ -85,14 +85,32 @@ for f in "$LOOP_GOV" "$TASK_MCP" "$EXECUTOR_MCP" "$BUS_MCP" "$CONTEXT_MCP"; do
   fi
 done
 
+usage() { echo "Usage: $(basename "$0") [--check|--verify|--check-tools|--fix-tools|--self-test|--remove]"; }
 MODE="add"
 case "${1:-}" in
+  "") ;;
   --check|--list) MODE="check" ;;
+  --verify) MODE="verify" ;;
   --check-tools) MODE="check-tools" ;;
   --fix-tools) MODE="fix-tools" ;;
   --self-test) MODE="self-test" ;;
   --remove) MODE="remove" ;;
+  --help|-h) sed -n '2,60p' "$0"; exit 0 ;;
+  *) echo "install-pi-mcp: unknown option: $1" >&2; usage >&2; exit 2 ;;
 esac
+if [[ $# -gt 1 ]]; then
+  echo "install-pi-mcp: unexpected argument: $2" >&2; usage >&2; exit 2
+fi
+
+# --remove (plan X2): the fleet servers (mcp_surface_all_names) leave mcp.json
+# whenever it exists — backup first, the user's own servers stay. It needs no
+# MCP-capable interpreter (the add path does), and an absent file exits 0.
+if [[ "$MODE" == "remove" ]]; then
+  # shellcheck source=mcp-surface.inc.sh
+  . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/mcp-surface.inc.sh"
+  mcp_remove_file_entries mcpServers "$PI_MCP" || exit 1
+  exit 0
+fi
 
 if [[ "$MODE" == "check" ]]; then
   echo "$PI_MCP:"
@@ -109,6 +127,36 @@ if not d.get('mcpServers'):
     echo "  (no $PI_MCP)"
   fi
   exit 0
+fi
+
+# --verify (read-only; what `fleet harness verify pi` drives): exit 0 iff every
+# fleet server is registered in mcp.json with an executable interpreter. It used
+# to fall through to the WRITE path — an unknown flag meant "add".
+if [[ "$MODE" == "verify" ]]; then
+  "$PYTHON" - "$PI_MCP" <<'PY'
+import json, os, sys
+path = sys.argv[1]
+want = ["loop-governance", "review", "tasks", "executor", "agent-bus", "fleet-context"]
+try:
+    doc = json.load(open(path))
+except (OSError, ValueError) as exc:
+    print(f"pi mcp: NOT wired — cannot read {path} ({exc.__class__.__name__})")
+    sys.exit(1)
+servers = doc.get("mcpServers") if isinstance(doc, dict) else None
+if servers is None and isinstance(doc, dict):
+    servers = {}
+if not isinstance(servers, dict):
+    print(f"pi mcp: NOT wired — {path} has no mcpServers object")
+    sys.exit(1)
+missing = [n for n in want if not isinstance(servers.get(n), dict)]
+dead = [n for n in want if n not in missing
+        and not os.access(str(servers[n].get("command") or ""), os.X_OK)]
+if missing or dead:
+    print(f"pi mcp: NOT wired — missing {missing or '-'}, interpreter not executable {dead or '-'}")
+    sys.exit(1)
+print(f"pi mcp: {len(want)}/{len(want)} fleet servers registered in {path}")
+PY
+  exit $?
 fi
 
 if [[ "$MODE" == "check-tools" || "$MODE" == "fix-tools" ]]; then

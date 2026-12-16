@@ -20,6 +20,9 @@ changes what `fleet harness install pi` prints with no registry edit.
                                     do the file steps, print the run line
     fleet harness verify [<name>]      registry current? store reachable? artifact there?
     fleet harness add <name> --layer mcp|cli-extension|cli-hook|none --surface '...'
+    fleet harness allowed <name>       exit 0 iff present on this host AND not opted out
+    fleet harness wiring               JSON: per harness, allowed?, its CLI and register scripts
+                                    (what `fleet install` / `fleet uninstall` drive)
 
 Layers (same four the registry declares):
   mcp            harness reads an MCP server from its own config — we print the
@@ -366,6 +369,37 @@ def judge_artifacts(h: dict) -> tuple[bool, int, int]:
     return ok, present, len(files)
 
 
+def deploy_home() -> Path:
+    """The deploy dir — the same default paths.inc.sh's fleet_deploy_dir uses."""
+    return Path(os.environ.get("FLEET_DEPLOY_HOME") or (Path.home() / ".steadfaste-fleet"))
+
+
+def probe_presence(p) -> tuple[bool, str]:
+    """One `presence:` probe → (holds, label).
+
+    Forms: `cmd:<name>` (string) or `{cmd: <name>}` — the CLI resolves on PATH;
+    a path — a leading `~` is the home dir and a leading `$FLEET_DEPLOY_HOME` the
+    deploy dir (so a probe follows a relocated deploy dir instead of assuming
+    ~/.steadfaste-fleet).
+    """
+    from shutil import which
+    if isinstance(p, dict) and "cmd" in p:
+        return which(str(p["cmd"])) is not None, f"cmd:{p['cmd']}"
+    if not isinstance(p, str):
+        return False, repr(p)
+    if p.startswith("cmd:"):
+        return which(p[4:].strip()) is not None, p
+    if p.startswith("$FLEET_DEPLOY_HOME"):
+        path = Path(str(deploy_home()) + p[len("$FLEET_DEPLOY_HOME"):])
+    else:
+        path = Path(os.path.expanduser(p))
+    if path.parent.name == "bin" and path.is_file():
+        # A binary probe (…/bin/<cli>) counts only when it is executable — the same
+        # rule paths.inc.sh fleet_has_hermes applies (`-x`); a parity test pins it.
+        return os.access(path, os.X_OK), p
+    return path.is_dir() or path.is_file(), p
+
+
 def harness_presence_line(h: dict) -> tuple[str, str]:
     """('present'|'absent'|'undeclared', detail) from the registry's own `presence:`.
 
@@ -378,18 +412,87 @@ def harness_presence_line(h: dict) -> tuple[str, str]:
         return "undeclared", "the registry declares no `presence:` for it"
     if not probes:
         return "absent", "declares an empty presence list"
-    hits = []
-    for p in probes:
-        if isinstance(p, str):
-            path = Path(p.replace("~", str(Path.home()), 1))
-            hits.append((path.is_dir() or path.is_file(), p))
-        elif isinstance(p, dict) and "cmd" in p:
-            from shutil import which
-            hits.append((which(str(p["cmd"])) is not None, f"cmd:{p['cmd']}"))
+    hits = [probe_presence(p) for p in probes]
     for ok, label in hits:
         if ok:
             return "present", label
     return "absent", f"none of { [l for _, l in hits] }"
+
+
+def optout_marker(name: str) -> Path:
+    """`fleet uninstall <h>` writes this; `fleet install <h>` clears it."""
+    return deploy_home() / "state" / "harness-optout" / name
+
+
+def harness_allowed(reg: dict, name: str) -> tuple[bool | None, str]:
+    """harness_allowed(h) = registry presence matches AND no opt-out marker.
+
+    Returns (True|False, reason), or (None, reason) for a name the registry does
+    not declare. The ONE implementation: bash calls `fleet harness allowed <h>`,
+    fleet.py imports this.
+    """
+    h = find(reg, name)
+    if h is None:
+        return None, f"unknown harness '{name}'"
+    marker = optout_marker(name)
+    if marker.exists():
+        return False, f"opted out ({marker}; `fleet install {name}` clears it)"
+    kind, detail = harness_presence_line(h)
+    if kind == "present":
+        return True, f"present — {detail}"
+    return False, f"{kind} — {detail}"
+
+
+def cmd_allowed(reg: dict, name: str | None) -> int:
+    if not name:
+        return _unknown("<none>")
+    ok, reason = harness_allowed(reg, name)
+    if ok is None:
+        return _unknown(name)
+    print(f"{name}: {'allowed' if ok else 'not allowed'} — {reason}")
+    return 0 if ok else 1
+
+
+def harness_cli_name(h: dict) -> str:
+    """The CLI a harness is driven through: its first `cmd:` presence probe, else its name.
+
+    `fleet install` gates wiring on this CLI resolving (fleet_cli); pi declares only a
+    path probe, so its CLI is its name.
+    """
+    for p in h.get("presence") or []:
+        if isinstance(p, dict) and "cmd" in p:
+            return str(p["cmd"])
+        if isinstance(p, str) and p.startswith("cmd:"):
+            return p[4:].strip()
+    return str(h.get("name"))
+
+
+def register_scripts(h: dict) -> list:
+    """Distinct `register` scripts of a harness's capabilities, in declaration order,
+    excluding fleet-update.sh (the deploy is not a per-harness adapter)."""
+    out = []
+    for cap in (h.get("capabilities") or {}).values():
+        if not isinstance(cap, dict):
+            continue
+        s = cap.get("register")
+        if not isinstance(s, str) or not s.strip().startswith("ops/"):
+            continue
+        s = s.strip()
+        if Path(s).name == "fleet-update.sh" or s in out:
+            continue
+        out.append(s)
+    return out
+
+
+def cmd_wiring(reg: dict) -> int:
+    """Machine-readable wiring plan, one entry per declared harness."""
+    rows = []
+    for h in reg["harnesses"]:
+        ok, reason = harness_allowed(reg, h["name"])
+        rows.append({"name": h["name"], "allowed": bool(ok), "reason": reason,
+                     "cli": harness_cli_name(h), "register": register_scripts(h)})
+    print(json.dumps({"harnesses": rows}, indent=2))
+    return 0
 
 
 def adapter_verify(script: Path) -> tuple[str, bool]:
@@ -565,7 +668,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="fleet harness",
                                  description="Wire a coding agent to the fleet context store.")
     ap.add_argument("cmd", nargs="?", default="list",
-                    choices=["list", "show", "install", "verify", "add", "help"])
+                    choices=["list", "show", "install", "verify", "add", "allowed", "wiring",
+                             "help"])
     ap.add_argument("name", nargs="?")
     ap.add_argument("--dir", default=".", help="target project dir (install)")
     ap.add_argument("--layer", default="mcp")
@@ -587,6 +691,10 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_install(reg, a.name, Path(a.dir).expanduser().resolve()) if a.name else _unknown("<none>")
     if a.cmd == "verify":
         return cmd_verify(reg, a.name)
+    if a.cmd == "allowed":
+        return cmd_allowed(reg, a.name)
+    if a.cmd == "wiring":
+        return cmd_wiring(reg)
     if a.cmd == "add":
         return cmd_add(reg, a.name, a.layer, a.surface) if a.name else _unknown("<none>")
     return 0

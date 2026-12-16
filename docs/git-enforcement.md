@@ -385,8 +385,9 @@ loop-feedback override 122 --note "Complete change, should STOP" --correct-decis
 ```
 
 A single `core.hooksPath` setting in `~/.gitconfig` makes every repo use the
-same hooks directory. The MCP server is registered with `hermes mcp add` and
-applies to all agent sessions automatically.
+same hooks directory. The MCP servers are wired per harness by `fleet install <harness>`
+(check the deployed surface with `fleet mcp verify`) and apply to all agent sessions
+automatically. Hermes: the hermes integration runs `hermes mcp add` for you.
 
 > ⚠️ **The hooks run in EVERY repo — project repos included.** `core.hooksPath`
 > is global, so the pre-commit/pre-push hooks fire in client/project repos

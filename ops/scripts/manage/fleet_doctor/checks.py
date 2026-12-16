@@ -4685,54 +4685,12 @@ def check_governance(res):
           "no restart is needed: the gate re-reads the env file on EVERY call "
           "(`_env_value`), so the override is live as soon as the file is edited")
 
-  # ── MCP servers ──
-  # Presence is NOT wiring (2026-10-13, kustos: "No loop-governance MCP tools in catalog"
-  # while this check said PASS — it only looked for the NAME). The wiring audit verifies the
-  # registered command and argument paths exist, and warns when a command still points into
-  # the Hermes venv. Loaded by path, like the loop-gov probe above.
-  try:
-    import importlib.util as _ilu_mw
-    _mw_spec = _ilu_mw.spec_from_file_location(
-        "mcp_wiring_for_doctor", FLEET_REPO / "ops" / "scripts" / "manage" / "mcp_wiring.py")
-    _mw = _ilu_mw.module_from_spec(_mw_spec)
-    _mw_spec.loader.exec_module(_mw)
-  except Exception as _mw_err:        # a broken audit must not kill the doctor…
-    _mw = None
-    # …but it must NOT be silent either: skipping the check quietly is the same failure mode
-    # this whole audit exists to remove (a check that cannot run reads as "nothing wrong").
-    res.add("MCP wiring audit", "WARN",
-        f"unavailable: {type(_mw_err).__name__}: {str(_mw_err)[:120]}",
-        "COULD NOT VERIFY the MCP wiring — restore ops/scripts/manage/mcp_wiring.py "
-        "(fleet-update.sh deploys it to scripts/mcp_wiring.py)")
-  for name, server_script in EXPECTED_MCP_SERVERS.items():
-    # Every expected server is expected on every host (cycle 12357).
-    if name not in config_text:
-      # The fix names the DEPLOYED copy — the path a registration must run (the
-      # repo working tree is user-writable and serves whatever that checkout
-      # holds; mcp_wiring.audit judges exactly this).
-      _fix_args = (_mw.deployed_for(name, server_script) if _mw is not None
-                   else f"~/steadfaste-fleet/mcp-servers/{server_script}")
-      res.add(f"MCP server ({name})", "FAIL", "not configured",
-          f"Run: hermes mcp add {name} --command ~/.steadfaste-fleet/venv/bin/python3 "
-          f"--args {_fix_args}")
-      continue
-
-    res.add(f"MCP server ({name})", "PASS", "configured in config.yaml")
-
-    # …but is it WIRED? The paths must still exist or the tools never appear.
-    if _mw is not None:
-      for _n, _status, _detail, _fix in _mw.audit(config_text, {name: server_script}):
-        if _status == "FAIL":
-          res.add(f"MCP wiring ({name})", "FAIL", _detail, _fix)
-        elif _status == "WARN":
-          res.add(f"MCP wiring ({name})", "WARN", _detail, _fix)
-
-    # The interpreter verdict for every expected server now comes from the wiring audit above
-    # (fleet venv = PASS, bare command or the Hermes venv = WARN with the fix). The old check
-    # here passed ANY command containing "venv" plus "python3" — so it reported the HERMES venv
-    # as "uses venv" while the wiring audit warned about the same line: two lines per server that
-    # CONTRADICTED each other. The presence line stays (it is informational — "the entry exists");
-    # the wiring line is the one that judges the interpreter, so nothing disagrees now.
+  # ── MCP servers (Hermes) ── only where Hermes's config exists (addendum M3(iii))
+  if CONFIG_FILE.is_file():
+    _check_hermes_mcp(res, config_text)
+    check_hermes_mcp_integration(res)
+  else:
+    res.add("MCP servers (Hermes)", "SKIP", f"no {CONFIG_FILE} — Hermes is not on this host")
 
   # ── Pi harness (a coding agent this fleet runs) ──
   # Pi's PRESENCE decides, never a version in a doc: no Pi on this host is not a fault. A
@@ -5626,7 +5584,7 @@ def check_pinned_hooks_fresh(res):
     if stale:
         res.add("Pinned hooks fresh", "FAIL",
             f"{len(stale)} stale pinned hook(s): " + "; ".join(stale[:6]),
-            "Run: bash ops/scripts/fleet-update.sh --force (refreshes pinned "
+            "Run: bash ops/scripts/fleet-update.sh --force-all (refreshes pinned "
             "hook files from deployed source; foreign hooks preserved)")
     elif checked == 0:
         res.add("Pinned hooks fresh", "PASS",
@@ -7854,8 +7812,8 @@ def check_harness_registry(res) -> None:
               "the doctor cannot tell whether it is installed",
               f"Add `presence:` for {hname} to ops/install/harnesses/registry.yaml")
       continue
-    fix = (f"Run: bash $HOME/.steadfaste-fleet/scripts/fleet harness verify {hname}   "
-           "(then apply the install step the registry declares for it)")
+    fix = (f"Run: fleet install {hname}   (wires it, then runs "
+           f"`fleet harness verify {hname}`)")
     run_map[hname] = (label, detail, fix)
 
   if not run_map:
@@ -7946,3 +7904,300 @@ def check_harness_doc_conflicts(res):
         + "; ".join(f"{n} ({w})" for n, w in host_hits), fix)
   else:
     res.add(name, "PASS", "harness instruction files carry no retired canonical facts")
+
+
+# ── Source dir (plan §6) ────────────────────────────────────────────────────
+# Advisory: it detects DRIFT (a record that moved, a clone that is not the canonical
+# repo), not tampering — FU-1 owns hash-pinning. It writes nothing: the resolver runs
+# in its read-only `doctor` mode.
+
+# The repo-URL form the PII gate sanctions; compared after _normalise_remote.
+CANONICAL_REMOTE_URL = "https://github.com/lukemcqueen/steadfaste-fleet.git"
+SOURCE_DIR_BASELINE_FIX = ("verify this path is your steadfaste-fleet clone; the next update "
+                           "records the baseline")
+
+
+def _normalise_remote(url: str) -> str:
+  """lowercase, strip scheme and user, git@h:p → h/p, strip .git and trailing /."""
+  u = (url or "").strip().lower()
+  u = re.sub(r"^[a-z][a-z0-9+.-]*://", "", u)
+  u = re.sub(r"^[^@/]+@", "", u)
+  if "://" not in url and re.match(r"^[^/:]+:(?!\d)", u):
+    u = u.replace(":", "/", 1)
+  u = u.rstrip("/")
+  if u.endswith(".git"):
+    u = u[:-4]
+  return u.rstrip("/")
+
+
+def _paths_inc():
+  from .config import paths_inc
+  return paths_inc()
+
+
+def check_source_dir(res):
+  """The recorded source dir: valid, the canonical repo, and matching its baseline."""
+  name = "Source dir"
+  inc = _paths_inc()
+  if inc is None:
+    res.add(name, "WARN", "COULD NOT VERIFY — paths.inc.sh not found",
+            "Run: fleet update (deploys scripts/install/paths.inc.sh)")
+    return
+  deploy = Path(os.environ.get("FLEET_DEPLOY_HOME") or FLEET_DEPLOY_HOME)
+  rec = deploy / "state" / "source-dir"
+  base = deploy / "state" / "source-dir.install"
+  fix_rec = ("rerun ops/install/install.sh (or quick-start.sh) from your clone, or fix or "
+             f"remove {rec}")
+  try:
+    p = subprocess.run(["bash", str(inc), "resolve", "doctor"], capture_output=True,
+                       text=True, timeout=30, stdin=subprocess.DEVNULL)
+  except (OSError, subprocess.TimeoutExpired) as e:
+    res.add(name, "WARN", f"COULD NOT VERIFY — {e}", fix_rec)
+    return
+  out = (p.stdout or "").strip()
+  if p.returncode == 3:
+    parts = out.split("\t")
+    kind, val = (parts[1], parts[2]) if len(parts) >= 3 else ("record", out)
+    fix = "unset FLEET_REPO" if kind == "FLEET_REPO" else fix_rec
+    res.add(name, "WARN", f"{kind} {val} is not a steadfaste-fleet clone", fix)
+    return
+  if p.returncode != 0 or not out:
+    res.add(name, "WARN", "no steadfaste-fleet clone found (no record, no default clone)",
+            fix_rec)
+    return
+  src = out.splitlines()[-1]
+  warns = []
+  # Advisory: an unreadable record or a missing git binary is COULD NOT VERIFY (WARN),
+  # never an exception out of the doctor.
+  try:
+    if not rec.is_file():
+      warns.append((f"no record at {rec} (resolved {src})",
+                    "the next update records it; " + fix_rec))
+    elif not base.is_file():
+      warns.append((f"{base.name} is missing (record: {rec.read_text().strip()})",
+                    SOURCE_DIR_BASELINE_FIX))
+    else:
+      r, b = rec.read_text().strip(), base.read_text().strip()
+      if r != b:
+        warns.append((f"the record ({r}) differs from the install baseline ({b})",
+                      "if you moved the clone on purpose, rerun install.sh/quick-start.sh "
+                      "from it; otherwise " + fix_rec))
+  except (OSError, UnicodeDecodeError) as e:
+    res.add(name, "WARN", f"COULD NOT VERIFY — cannot read the source-dir record ({e})", fix_rec)
+    return
+  try:
+    g = subprocess.run(["git", "-C", src, "remote", "get-url", "origin"],
+                       capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30)
+  except (OSError, subprocess.TimeoutExpired) as e:
+    res.add(name, "WARN", f"COULD NOT VERIFY — git could not read {src}'s origin ({e})",
+            "install git, then rerun the doctor")
+    return
+  origin = (g.stdout or "").strip()
+  allowed = {_normalise_remote(CANONICAL_REMOTE_URL)} | {_normalise_remote(x) for x in
+                                  re.split(r"[\s,]+", os.environ.get("FLEET_CANONICAL_REMOTES", ""))
+                                  if x}
+  if g.returncode != 0 or not origin:
+    warns.append((f"{src} has no origin remote — not a clone of the canonical repo",
+                  "verify this path is your steadfaste-fleet clone, or list its remote in "
+                  "FLEET_CANONICAL_REMOTES"))
+  elif _normalise_remote(origin) not in allowed:
+    warns.append((f"{src}'s origin {origin} is not the canonical repo ({CANONICAL_REMOTE_URL})",
+                  "verify this path is your steadfaste-fleet clone, or list its remote in "
+                  "FLEET_CANONICAL_REMOTES"))
+  if not warns:
+    res.add(name, "PASS", f"{src} (recorded, baseline matches, origin canonical)")
+    return
+  for detail, fix in warns:
+    res.add(name, "WARN", detail, fix)
+
+
+# ── Claude Code auto-mode rules: user scope stays repo-neutral ──────────────────
+# The auto-mode checker reads `autoMode.environment` from ~/.claude/settings.json
+# (user scope: EVERY repo on the host). An entry naming one repo's path or remote
+# there describes that repo to the checker in every other repo too. Repo specifics
+# belong in that repo's .claude/settings.local.json (project scope, kept out of
+# commits by the global gitignore). READ-ONLY and never auto-fixed: these are the
+# auto-mode checker's own rules, which the operator edits by hand on each host.
+# Runbook: docs/runbooks/agent-fleet-update.md, "Claude Code auto-mode rules: keep
+# repo specifics in project scope".
+_AUTOMODE_REPO_PATTERNS = (
+  re.compile(r"(?<![\w.-])/(?:Users|home)/[^/\s`'\"()]+/[^\s`'\"(),;]+"),            # a path in a home
+  re.compile(r"(?<![\w-])[\w-]+(?:\.[\w-]+)+[:/][\w.-]+/[\w.-]+?(?:\.git)?(?![\w/.-])"),  # host:owner/repo
+)
+AUTOMODE_SCOPE_FIX = (
+  "Move repo-specific autoMode.environment entries into that repo's "
+  ".claude/settings.local.json (project scope; the global gitignore keeps it out of "
+  "commits) and keep ~/.claude/settings.json repo-neutral — see "
+  "docs/runbooks/agent-fleet-update.md, \"Claude Code auto-mode rules: keep repo "
+  "specifics in project scope\". Edit by hand; the doctor never changes these rules.")
+
+
+def automode_repo_specific_entries(entries) -> list:
+  """The autoMode.environment entries that name a specific repo path or remote."""
+  hits = []
+  for e in entries if isinstance(entries, list) else []:
+    if not isinstance(e, str):
+      continue
+    for pat in _AUTOMODE_REPO_PATTERNS:
+      m = pat.search(e)
+      if m:
+        hits.append(m.group(0))
+        break
+  return hits
+
+
+def check_claude_automode_scope(res):
+  """User-scope Claude Code auto-mode rules name no specific repo (read-only)."""
+  name = "Claude auto-mode scope"
+  settings = Path(os.path.expanduser("~")) / ".claude" / "settings.json"
+  if not settings.is_file():
+    res.add(name, "SKIP", f"no {settings}")
+    return
+  try:
+    data = json.loads(settings.read_text())
+  except (OSError, ValueError) as e:
+    res.add(name, "SKIP", f"cannot read {settings} ({type(e).__name__})")
+    return
+  auto = data.get("autoMode") if isinstance(data, dict) else None
+  if not isinstance(auto, dict) or "environment" not in auto:
+    res.add(name, "SKIP", "no autoMode.environment in user scope")
+    return
+  hits = automode_repo_specific_entries(auto.get("environment"))
+  if hits:
+    shown = ", ".join(sorted(set(hits))[:4])
+    res.add(name, "WARN",
+            f"{len(hits)} user-scope autoMode.environment entr{'y names' if len(hits) == 1 else 'ies name'} "
+            f"a specific repo path or remote ({shown})", AUTOMODE_SCOPE_FIX)
+    return
+  res.add(name, "PASS", "user-scope autoMode.environment entries are repo-neutral")
+
+
+# ── The fleet-owned MCP manifest (plan addendum M2) ─────────────────────────────
+def _mcp_manifest_module():
+  """The ONE manifest reader (ops/scripts/fleet/mcp_manifest.py — deployed
+  scripts/mcp_manifest.py), the same module `fleet mcp verify` uses."""
+  import importlib.util
+  here = Path(__file__).resolve().parent                     # …/manage/fleet_doctor
+  for c in (here.parents[1] / "fleet" / "mcp_manifest.py",    # repo: ops/scripts/fleet
+            here.parents[1] / "mcp_manifest.py",              # deployed: scripts/
+            FLEET_DEPLOY_HOME / "scripts" / "mcp_manifest.py"):
+    if c.is_file():
+      spec = importlib.util.spec_from_file_location("fleet_mcp_manifest", c)
+      mod = importlib.util.module_from_spec(spec)
+      spec.loader.exec_module(mod)
+      return mod
+  return None
+
+
+def check_mcp_manifest(res):
+  """<deploy>/mcp/servers.json: present, every server resolved (FAIL → `fleet update`)."""
+  name = "MCP manifest (servers.json)"
+  mm = _mcp_manifest_module()
+  if mm is None:
+    res.add(name, "WARN", "COULD NOT VERIFY — mcp_manifest.py not found", "fleet update")
+    return
+  if not mm.deployed():
+    res.add(name, "SKIP", "not deployed yet (no .steadfaste-deploy sentinel)")
+    return
+  ok, problems = mm.verify()
+  if ok:
+    res.add(name, "PASS", f"{mm.manifest_path()} — every surface server resolves")
+    return
+  res.add(name, "FAIL", "; ".join(problems[:4]) + (" …" if len(problems) > 4 else ""),
+          "fleet update (rewrites the manifest; hosts deployed before it existed show this "
+          "until their next update)")
+
+
+def _check_hermes_mcp(res, config_text):
+  """The Hermes MCP registrations in ~/.hermes/config.yaml (read from the file, never
+  the CLI). Fix text names the fleet commands; the hermes integration
+  (install-hermes-mcp.sh) is what registers them."""
+  # ── MCP servers ──
+  # Presence is NOT wiring (2026-10-13, kustos: "No loop-governance MCP tools in catalog"
+  # while this check said PASS — it only looked for the NAME). The wiring audit verifies the
+  # registered command and argument paths exist, and warns when a command still points into
+  # the Hermes venv. Loaded by path, like the loop-gov probe above.
+  try:
+    import importlib.util as _ilu_mw
+    _mw_spec = _ilu_mw.spec_from_file_location(
+        "mcp_wiring_for_doctor", FLEET_REPO / "ops" / "scripts" / "manage" / "mcp_wiring.py")
+    _mw = _ilu_mw.module_from_spec(_mw_spec)
+    _mw_spec.loader.exec_module(_mw)
+  except Exception as _mw_err:        # a broken audit must not kill the doctor…
+    _mw = None
+    # …but it must NOT be silent either: skipping the check quietly is the same failure mode
+    # this whole audit exists to remove (a check that cannot run reads as "nothing wrong").
+    res.add("MCP wiring audit", "WARN",
+        f"unavailable: {type(_mw_err).__name__}: {str(_mw_err)[:120]}",
+        "COULD NOT VERIFY the MCP wiring — restore ops/scripts/manage/mcp_wiring.py "
+        "(fleet-update.sh deploys it to scripts/mcp_wiring.py)")
+  for name, server_script in EXPECTED_MCP_SERVERS.items():
+    # Every expected server is expected on every host (cycle 12357).
+    if name not in config_text:
+      # The fix names the DEPLOYED copy — the path a registration must run (the
+      # repo working tree is user-writable and serves whatever that checkout
+      # holds; mcp_wiring.audit judges exactly this).
+      _fix_args = (_mw.deployed_for(name, server_script) if _mw is not None
+                   else f"~/steadfaste-fleet/mcp-servers/{server_script}")
+      res.add(f"MCP server ({name})", "FAIL", f"not configured (expected {_fix_args})",
+          "Run: fleet install hermes (the hermes integration registers it), then "
+          "fleet mcp verify")
+      continue
+
+    res.add(f"MCP server ({name})", "PASS", "configured in config.yaml")
+
+    # …but is it WIRED? The paths must still exist or the tools never appear.
+    if _mw is not None:
+      for _n, _status, _detail, _fix in _mw.audit(config_text, {name: server_script}):
+        if _status == "FAIL":
+          res.add(f"MCP wiring ({name})", "FAIL", _detail, _fix)
+        elif _status == "WARN":
+          res.add(f"MCP wiring ({name})", "WARN", _detail, _fix)
+
+    # The interpreter verdict for every expected server now comes from the wiring audit above
+    # (fleet venv = PASS, bare command or the Hermes venv = WARN with the fix). The old check
+    # here passed ANY command containing "venv" plus "python3" — so it reported the HERMES venv
+    # as "uses venv" while the wiring audit warned about the same line: two lines per server that
+    # CONTRADICTED each other. The presence line stays (it is informational — "the entry exists");
+    # the wiring line is the one that judges the interpreter, so nothing disagrees now.
+
+
+# The two pinned texts (addendum M3(iii)): Hermes's config names fleet MCP servers but
+# the hermes adapter is gated off, so nothing refreshes them.
+HERMES_MCP_NO_CLI = ("Hermes MCP registrations present but the hermes CLI is missing: "
+                     "run `fleet uninstall hermes`")
+HERMES_MCP_OPTED_OUT = ("Hermes MCP registrations present but the hermes integration is "
+                        "opted out: run `fleet install hermes` or `fleet uninstall hermes`")
+
+
+def check_hermes_mcp_integration(res):
+  """WARN when ~/.hermes/config.yaml names fleet surface servers while the hermes adapter
+  cannot run: no hermes CLI (decided by fleet_cli, the resolver the adapter gate uses — it
+  looks beyond PATH), or harness_allowed(hermes) false. The first text wins when both hold."""
+  name = "Hermes MCP integration"
+  if not CONFIG_FILE.is_file():
+    return
+  from .mcp_names import _parse_yaml_servers
+  from .config import paths_inc
+  surface = {"fleet-context", "agent-bus", "tasks", "executor", "loop-governance", "review"}
+  present = sorted(set(_parse_yaml_servers(CONFIG_FILE)) & surface)
+  if not present:
+    return
+  inc = paths_inc()
+  if inc is None:
+    res.add(name, "WARN", "COULD NOT VERIFY — paths.inc.sh not found", "fleet update")
+    return
+  try:
+    cli = subprocess.run(["bash", str(inc), "cli", "hermes"], capture_output=True, text=True,
+                         timeout=30, stdin=subprocess.DEVNULL).returncode == 0
+    allowed = subprocess.run(["bash", str(inc), "allowed", "hermes"], capture_output=True,
+                             text=True, timeout=60, stdin=subprocess.DEVNULL).returncode == 0
+  except (OSError, subprocess.TimeoutExpired) as e:
+    res.add(name, "WARN", f"COULD NOT VERIFY — {e}", "fleet update")
+    return
+  if not cli:
+    res.add(name, "WARN", HERMES_MCP_NO_CLI, "fleet uninstall hermes")
+  elif not allowed:
+    res.add(name, "WARN", HERMES_MCP_OPTED_OUT, "fleet install hermes  |  fleet uninstall hermes")
+  else:
+    res.add(name, "PASS", f"{', '.join(present)} kept current by the hermes integration")

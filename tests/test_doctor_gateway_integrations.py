@@ -124,7 +124,7 @@ def test_the_old_generic_config_name_fails_with_the_rename_command(host):
     _load(host, "com.fleet." + "fleet-gateway")
     _, status, detail, fix = _check(host)
     assert status == "FAIL" and "named for its agent" in detail, detail
-    assert "fleet-update.sh --force" in fix
+    assert "fleet-update.sh  # renames it" in fix
 
 
 def test_not_loaded_warns_with_the_command_and_starts_nothing(host):

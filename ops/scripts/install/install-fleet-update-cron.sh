@@ -12,6 +12,10 @@
 #  reaches the operator, they see what changed and whether any
 #  services were restarted.
 #
+#  The job runs with FLEET_REPO = the CURRENT source-dir record (resolved with
+#  fleet_resolve_source_dir cli), and every install REWRITES the job, so a
+#  re-install from another clone re-points the update at it (plan I5).
+#
 #  Usage:
 #    bash install-fleet-update-cron.sh
 #    bash install-fleet-update-cron.sh --uninstall
@@ -19,21 +23,51 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-source "${SCRIPT_DIR}/os-config.sh"
+usage() { echo "Usage: $(basename "$0") [--uninstall]"; }
+case "${1:-}" in
+  ""|--uninstall) ;;
+  --help|-h) usage; exit 0 ;;
+  *) echo "install-fleet-update-cron: unknown option: $1" >&2; usage >&2; exit 2 ;;
+esac
+if [[ $# -gt 1 ]]; then
+  echo "install-fleet-update-cron: unexpected argument: $2" >&2; usage >&2; exit 2
+fi
+# Repo layout: os-config.sh is a sibling. Deployed layout (<deploy>/scripts/):
+# it lives in scripts/install/.
+for _inc_dir in "${SCRIPT_DIR}" "${SCRIPT_DIR}/install"; do
+  if [[ -f "${_inc_dir}/os-config.sh" && -f "${_inc_dir}/paths.inc.sh" ]]; then break; fi
+done
+# shellcheck source=os-config.sh
+source "${_inc_dir}/os-config.sh"
+# shellcheck source=paths.inc.sh
+source "${_inc_dir}/paths.inc.sh"
 
 source "${SCRIPT_DIR}/../lib/fleet-services.sh" 2>/dev/null || source "${SCRIPT_DIR}/lib/fleet-services.sh"
 # launchd labels are reverse-DNS; systemd units and the other runners are not.
 SERVICE_NAME="com.fleet.update"
 [[ "$FLEET_OS" == "macos" ]] || SERVICE_NAME="fleet-update"
 OLD_SERVICE_NAME="com.hermes.fleet-update"  # old name
-UPDATE_SCRIPT="${FLEET_DEPLOY_HOME:-${HOME}/.steadfaste-fleet}/scripts/fleet-update.sh"
-STATE_DIR="${FLEET_DEPLOY_HOME:-${HOME}/.steadfaste-fleet}/state"
-mkdir -p "$STATE_DIR"
+UPDATE_SCRIPT="$(fleet_deploy_dir)/scripts/fleet-update.sh"
+STATE_DIR="$(fleet_deploy_dir)/state"
+FLEET_REPO_LINE=""
 
 GREEN='\033[0;32m'; YELLOW='\033[1;33m'; RED='\033[0;31m'; RESET='\033[0m'
 info()  { printf "${GREEN}✓${RESET} %s\n" "$*"; }
 warn()  { printf "${YELLOW}⚠${RESET} %s\n" "$*"; }
 error() { printf "${RED}✗${RESET} %s\n" "$*"; }
+
+# _cron_safe_path <label> <path> — refuse a path holding & < > % " ' \ $ ` or a
+# control character (newline, tab, …): each breaks one of the three job formats.
+_cron_safe_path() {
+  local label="$1" p="$2"
+  case "$p" in
+    *[\&\<\>%\"\'\\\$\`]*|*[[:cntrl:]]*)
+      error "the ${label} '${p}' contains a character the update job cannot carry (& < > % \" ' \\ \$ \` or a control character)"
+      error "  move it to a plain path (letters, digits, spaces, / . _ - + @ , ~) and rerun"
+      return 1 ;;
+  esac
+  return 0
+}
 
 install_cron() {
   if [[ ! -f "$UPDATE_SCRIPT" ]]; then
@@ -41,6 +75,18 @@ install_cron() {
     error "Install Steadfaste Fleet first, then run this script."
     return 1
   fi
+  # The source dir the job deploys from — the current record (or what the
+  # resolution order finds). An invalid record is fatal here as everywhere.
+  FLEET_REPO_LINE="$(fleet_resolve_source_dir cli)" || {
+    error "cannot resolve the source dir for the update job (see above)"
+    return 1
+  }
+  # The paths go into a plist (XML), a systemd unit (specifiers, quoting) and a
+  # crontab line (/bin/sh; `%` is a newline there). Rather than three escapers, a
+  # path carrying a character any of them treats specially is refused by name.
+  _cron_safe_path "source dir" "$FLEET_REPO_LINE" || return 1
+  _cron_safe_path "deploy dir" "$(fleet_deploy_dir)" || return 1
+  mkdir -p "$STATE_DIR"
 
   case "$FLEET_OS" in
     macos)   fleet_move_launchd update || return 1 ;;
@@ -81,6 +127,9 @@ uninstall_cron() {
 # ── macOS (launchd) ──────────────────────────────────────────
 _install_launchd() {
   local plist_dest="${HOME}/Library/LaunchAgents/${SERVICE_NAME}.plist"
+  mkdir -p "$(dirname "$plist_dest")"
+  # Rewrite = unload the old job first (load would refuse a loaded label).
+  [[ -f "$plist_dest" ]] && launchctl unload "$plist_dest" 2>/dev/null || true
   # Daily 3am = StartCalendarInterval with Hour=3, Minute=0 (no Weekday = every day)
   cat > "$plist_dest" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -99,6 +148,8 @@ _install_launchd() {
     <dict>
         <key>PATH</key>
         <string>/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+        <key>FLEET_REPO</key>
+        <string>${FLEET_REPO_LINE}</string>
     </dict>
     <key>StartCalendarInterval</key>
     <dict>
@@ -143,7 +194,8 @@ After=network.target
 
 [Service]
 Type=oneshot
-ExecStart=${UPDATE_SCRIPT}
+Environment="FLEET_REPO=${FLEET_REPO_LINE}"
+ExecStart="${UPDATE_SCRIPT}"
 StandardOutput=append:${STATE_DIR}/cron-output.log
 StandardError=append:${STATE_DIR}/cron-error.log
 UNIT
@@ -202,20 +254,23 @@ _uninstall_windows() {
 }
 
 # ── Crontab fallback ─────────────────────────────────────────
+# The line carries a trailing "# <SERVICE_NAME>" tag so a rewrite replaces it (and
+# a legacy untagged line naming the same fleet-update.sh) instead of appending.
 _install_crontab() {
-  local cron_line="0 3 * * * ${UPDATE_SCRIPT} >> ${STATE_DIR}/cron-output.log 2>> ${STATE_DIR}/cron-error.log"
-  (crontab -l 2>/dev/null | grep -vF "${UPDATE_SCRIPT}" || true; echo "${cron_line}") | crontab -
-  info "crontab entry installed: ${SERVICE_NAME} (daily 3am)"
+  # POSIX single quotes (cron runs /bin/sh, which does not parse bash's $'…'); the
+  # paths hold no quote or % (_cron_safe_path), so this quoting is complete.
+  local cron_line="0 3 * * * FLEET_REPO='${FLEET_REPO_LINE}' '${UPDATE_SCRIPT}' >> '${STATE_DIR}/cron-output.log' 2>> '${STATE_DIR}/cron-error.log' # ${SERVICE_NAME}"
+  (crontab -l 2>/dev/null | grep -v -F -e "${SERVICE_NAME}" -e "${UPDATE_SCRIPT}" || true; echo "${cron_line}") | crontab -
+  info "crontab entry installed: ${SERVICE_NAME} (daily 3am, FLEET_REPO=${FLEET_REPO_LINE})"
 }
 
 _uninstall_crontab() {
-  crontab -l 2>/dev/null | grep -vF "${UPDATE_SCRIPT}" | crontab - 2>/dev/null || true
+  (crontab -l 2>/dev/null | grep -v -F -e "${SERVICE_NAME}" -e "${UPDATE_SCRIPT}" || true) | crontab - 2>/dev/null || true
   info "crontab entry removed: ${SERVICE_NAME}"
 }
 
 # ── Main ────────────────────────────────────────────────────
 case "${1:-}" in
   --uninstall) uninstall_cron ;;
-  --help|-h)   echo "Usage: $(basename "$0") [--uninstall]"; exit 0 ;;
   *)           install_cron ;;
 esac

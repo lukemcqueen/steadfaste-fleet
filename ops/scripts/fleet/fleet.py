@@ -17,7 +17,11 @@ moses and esther hosts. No docker exec, no local-Postgres assumption.
   fleet watch             watch ALL inbox queues (default)
   fleet watch moses       watch only moses' inbox (non-destructive)
   fleet kill <agent>    send KILL signal to a fleet agent (emergency stop)
-  fleet doctor            run fleet-doctor
+  fleet doctor [args]     run fleet-doctor (deployed copy first); its exit code is ours
+  fleet install [<h>…]    wire harnesses, git hooks and the update job (no arg: every one present)
+  fleet update            git pull --ff-only the recorded clone, then deploy it
+  fleet uninstall [...]   remove the fleet's wiring (see: fleet uninstall --help)
+  fleet mcp list|verify   the deployed MCP surface (files only; takes no lock)
   fleet harness <cmd>     wire a coding agent (Pi, Claude Code, Codex) to the cortex
                        context store — list | show | install | verify | add
   fleet model <cmd>       provider per coding agent — status | explain | use | reset
@@ -963,15 +967,19 @@ def cmd_bus(cfg: dict, args: list):
 
 
 def cmd_doctor(cfg: dict, args: list):
-    """Run fleet-doctor."""
+    """Run fleet-doctor: the DEPLOYED doctor first (judge what runs), the repo copy as the
+    fallback. Arguments pass through; its exit code is ours (0 pass, 1 warn, 2 fail)."""
+    here = Path(__file__).resolve().parent
     for path in [
+        _deploy_dir() / "scripts" / "fleet-doctor.py",
+        here.parent / "manage" / "fleet-doctor.py",                       # repo layout
         Path.home() / "steadfaste-fleet" / "ops" / "scripts" / "manage" / "fleet-doctor.py",
-        Path.home() / ".steadfaste-fleet" / "scripts" / "fleet-doctor.py",
     ]:
         if path.exists():
-            subprocess.run([sys.executable, str(path), "--quiet"])
-            return
-    print("❌ fleet-doctor.py not found")
+            sys.stdout.flush()
+            sys.exit(subprocess.run([sys.executable, str(path), *args]).returncode)
+    print("❌ fleet-doctor.py not found", file=sys.stderr)
+    sys.exit(1)
 
 
 def cmd_dashboard(cfg: dict, args: list):
@@ -1459,6 +1467,385 @@ def cmd_pi(cfg: dict, args: list):
     sys.exit(_run_script(path, ["--check"]))
 
 
+# ── install / update / uninstall (plan I5, U2, X1) ─────────────────────────────
+# Thin drivers. The path rules live in ops/scripts/install/paths.inc.sh (ONE
+# implementation, bash): this module calls its direct-exec verbs for the source
+# dir, CLI lookups and the opt-out marker path. _deploy_dir below only LOCATES
+# deployed helper scripts before paths.inc.sh is found; it mirrors
+# fleet_deploy_dir's default, and a test pins the two to the same answer.
+
+def _deploy_dir() -> Path:
+    """The deploy dir — the same default paths.inc.sh's fleet_deploy_dir uses."""
+    return Path(os.environ.get("FLEET_DEPLOY_HOME") or (Path.home() / ".steadfaste-fleet"))
+
+
+def _install_helper(name: str):
+    """A helper script beside this module: repo layout (ops/scripts/install/<name>,
+    ops/scripts/<name>) first, then the deployed layout (scripts/install/<name>,
+    scripts/<name>)."""
+    here = Path(__file__).resolve().parent          # repo: ops/scripts/fleet — deployed: scripts
+    for c in (here.parent / "install" / name, here.parent / name,
+              here / "install" / name, here / name,
+              _deploy_dir() / "scripts" / "install" / name, _deploy_dir() / "scripts" / name):
+        if c.is_file():
+            return c
+    return None
+
+
+def _paths_verb(*args):
+    """Run `bash paths.inc.sh <args>` → (rc, stdout, stderr)."""
+    inc = _install_helper("paths.inc.sh")
+    if inc is None:
+        return 127, "", "paths.inc.sh not found (looked beside fleet.py and in the deploy dir)"
+    r = subprocess.run(["bash", str(inc), *args], capture_output=True, text=True,
+                       stdin=subprocess.DEVNULL)
+    return r.returncode, (r.stdout or "").strip(), (r.stderr or "").strip()
+
+
+def _resolve_source(write: str = ""):
+    """fleet_resolve_source_dir cli [--write] → (path | None, error text)."""
+    args = ["resolve", "cli"] + ([write] if write else [])
+    rc, out, err = _paths_verb(*args)
+    if rc != 0 or not out:
+        return None, err or f"source dir resolution failed (rc={rc})"
+    return Path(out.splitlines()[-1]), err
+
+
+def _harness_py():
+    here = Path(__file__).resolve().parent
+    for c in (here / "harness.py", here / "fleet-harness.py",
+              _deploy_dir() / "scripts" / "fleet-harness.py"):
+        if c.is_file():
+            return c
+    return None
+
+
+def _harness_child(*args, capture=False):
+    """Run harness.py under an interpreter that can import PyYAML (the fleet resolver)."""
+    mod = _harness_py()
+    if mod is None:
+        return subprocess.CompletedProcess(args, 1, "", "harness.py not found")
+    resolver = _harness_resolver()
+    argv = (["bash", str(resolver), "yaml", str(mod), *args] if resolver is not None
+            else [sys.executable, str(mod), *args])
+    sys.stdout.flush()
+    return subprocess.run(argv, capture_output=capture, text=True)
+
+
+def _wiring() -> list:
+    r = _harness_child("wiring", capture=True)
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr or r.stdout or f"exit {r.returncode}").strip())
+    out = r.stdout
+    data, _ = json.JSONDecoder().raw_decode(out[out.index("{"):])
+    return data["harnesses"]
+
+
+def _run_bash(path, *args) -> int:
+    sys.stdout.flush()
+    return subprocess.run(["bash", str(path), *args]).returncode
+
+
+def cmd_install(cfg: dict, args: list):
+    """`fleet install [<h>…]` — wire harnesses, git hooks and the update cron (plan I5).
+
+    No argument: every harness harness_allowed() accepts; opt-outs are never cleared.
+    Named harnesses: each one's opt-out is cleared and it is wired whatever its presence.
+    """
+    if any(a in ("-h", "--help") for a in args):
+        print("Usage: fleet install [<harness>…]\n"
+              "  no argument  wire every harness present on this host and not opted out\n"
+              "  <harness>    clear its opt-out (`fleet uninstall <h>`) and wire it\n"
+              "Every form also installs the git hooks (+ per-repo pins), the daily update\n"
+              "job and — when Hermes is allowed and invocable — the Hermes crons.")
+        sys.exit(0)
+    bad = [a for a in args if a.startswith("-")]
+    if bad:
+        print(f"fleet install: unknown option: {bad[0]}", file=sys.stderr)
+        sys.exit(2)
+    # --write: record the source dir (state/source-dir, and its baseline) when it is
+    # not recorded yet — the value the doctor and the update job read first, so an
+    # existing host repairs its own discovery on its next install or update.
+    src, err = _resolve_source("--write")
+    if src is None:
+        print(f"fleet install: {err}", file=sys.stderr)
+        sys.exit(1)
+    try:
+        rows = _wiring()
+    except Exception as e:  # noqa: BLE001 — reported, never a traceback
+        print(f"fleet install: cannot read the harness registry — {e}", file=sys.stderr)
+        sys.exit(1)
+    by_name = {r["name"]: r for r in rows}
+    unknown = [a for a in args if a not in by_name]
+    if unknown:
+        print(f"fleet install: unknown harness '{unknown[0]}' — try: fleet harness list",
+              file=sys.stderr)
+        sys.exit(2)
+    explicit = list(dict.fromkeys(args))
+    for name in explicit:
+        rc, out, err = _paths_verb("optout-marker", name)
+        if rc != 0 or not out:
+            print(f"fleet install: cannot locate {name}'s opt-out marker — {err}", file=sys.stderr)
+            sys.exit(1)
+        marker = Path(out.splitlines()[-1])
+        if marker.exists():
+            marker.unlink()
+            print(f"cleared opt-out for {name}")
+    targets = explicit or [r["name"] for r in rows if r["allowed"]]
+    failures = []
+    print(f"fleet install — source {src}")
+    if not _write_mcp_manifest(src):
+        failures.append("MCP manifest")
+    for name in targets:
+        row = by_name[name]
+        rc, cli, _ = _paths_verb("cli", row["cli"])
+        if rc != 0 or not cli:
+            print(f"── {name}: NOT wired — {name} CLI not found ({row['cli']})")
+            if name in explicit:
+                failures.append(f"{name} (CLI not found)")
+            continue
+        print(f"── {name} ({cli})")
+        ok = True
+        for rel in row["register"]:
+            script = src / rel
+            print(f"  register: {rel}")
+            if not script.is_file():
+                print(f"  ✗ missing: {script}", file=sys.stderr)
+                ok = False
+                continue
+            r = _run_bash(script)
+            if r != 0:
+                print(f"  ✗ {rel} failed (rc={r})", file=sys.stderr)
+                ok = False
+        if not row["register"]:
+            print("  (the registry declares no register script for it)")
+        v = _harness_child("verify", name).returncode
+        if v != 0:
+            ok = False
+            print(f"  ✗ fleet harness verify {name} failed (rc={v})", file=sys.stderr)
+        if not ok:
+            failures.append(name)
+    failures += _install_host_wiring(src)
+    if failures:
+        print(f"\nfleet install: FAILED — {', '.join(failures)}")
+        sys.exit(1)
+    print("\nfleet install: done")
+    sys.exit(0)
+
+
+def _install_host_wiring(src: Path) -> list:
+    """Git hooks + per-repo pins, the update job, and the Hermes crons (when allowed)."""
+    failures = []
+    scan = _install_helper("repo-scan.inc.sh")
+    print("── git hooks")
+    if scan is None:
+        print("  ✗ repo-scan.inc.sh not found", file=sys.stderr)
+        failures.append("git hooks")
+    else:
+        # Pins FIRST: a repo with its own hooks keeps them once the global path is set.
+        if _run_bash(scan, "pin") != 0 or _run_bash(scan, "global-hooks") != 0:
+            failures.append("git hooks")
+    hook = next((p for p in (_deploy_dir() / "scripts" / "install-score-hook.sh",
+                             src / "ops" / "scripts" / "install" / "install-score-hook.sh")
+                 if p.is_file()), None)
+    if hook is not None and _run_bash(hook, "--all") != 0:
+        failures.append("install-score-hook.sh")
+    print("── update job")
+    cron = next((p for p in (_deploy_dir() / "scripts" / "install-fleet-update-cron.sh",
+                             src / "ops" / "scripts" / "install" / "install-fleet-update-cron.sh")
+                 if p.is_file()), None)
+    if cron is None or _run_bash(cron) != 0:
+        failures.append("update job")
+    print("── Hermes crons")
+    allowed = _harness_child("allowed", "hermes", capture=True).returncode == 0
+    rc, hermes, _ = _paths_verb("cli", "hermes")
+    if not allowed:
+        print("  skipped — hermes is not allowed on this host (absent or opted out)")
+    elif rc != 0:
+        print("  skipped — hermes CLI not found")
+    else:
+        # install-crons.sh also creates agent-learning-collector, the agent-learning
+        # job (the older send-agent-learning cron and its installer were retired in
+        # cec52ee83), so no separate learning-cron step exists.
+        crons = next((p for p in (_deploy_dir() / "scripts" / "install-crons.sh",
+                                  src / "ops" / "scripts" / "install-crons.sh")
+                      if p.is_file()), None)
+        if crons is None or _run_bash(crons) != 0:
+            failures.append("Hermes crons")
+    failures += _install_orch_crons(src, allowed and rc == 0)
+    return failures
+
+
+def _install_orch_crons(src: Path, hermes_ok: bool) -> list:
+    """Orchestrator-only crons (Hermes crons) on orchestrator hosts — the same gate
+    fleet-update.sh uses: Hermes allowed and invocable, and is_orchestrator
+    (mcp-surface.inc.sh: hostname moses|esther AND home /home/<host>). The script is
+    idempotent (it skips crons that exist), so a second `fleet install` creates nothing."""
+    print("── orchestrator crons")
+    surf = _install_helper("mcp-surface.inc.sh")
+    if surf is None:
+        print("  ✗ mcp-surface.inc.sh not found — cannot tell whether this is an orchestrator",
+              file=sys.stderr)
+        return ["orchestrator crons"]
+    is_orch = subprocess.run(["bash", str(surf), "is-orchestrator"], stdin=subprocess.DEVNULL,
+                             capture_output=True).returncode == 0
+    if not is_orch:
+        print("  skipped — not an orchestrator host")
+        return []
+    if not hermes_ok:
+        print("  skipped — orchestrator crons are Hermes crons, and hermes is not allowed or "
+              "not invocable here")
+        return []
+    script = next((p for p in (_deploy_dir() / "scripts" / "install-orch-crons.sh",
+                               src / "ops" / "scripts" / "install" / "install-orch-crons.sh")
+                   if p.is_file()), None)
+    if script is None or _run_bash(script) != 0:
+        return ["orchestrator crons"]
+    return []
+
+
+def _update_usage():
+    print("Usage: fleet update [--no-pull] [--allow-dirty] [fleet-update.sh options]\n"
+          "  pulls the recorded clone (git pull --ff-only) and deploys it\n"
+          "  --no-pull      deploy what the clone has now\n"
+          "  --allow-dirty  deploy despite uncommitted changes in the clone")
+
+
+def cmd_update(cfg: dict, args: list):
+    """`fleet update` — pull the recorded clone, then run ITS fleet-update.sh (plan U2)."""
+    no_pull = "--no-pull" in args
+    allow_dirty = "--allow-dirty" in args
+    fwd = [a for a in args if a not in ("--no-pull", "--allow-dirty")]
+    env = dict(os.environ)
+    env.pop("REPO_DIR", None)
+    if any(a in ("-h", "--help") for a in fwd):
+        env.pop("FLEET_REPO", None)
+        # Forwarded WITHOUT resolving a source dir: --help must work on a broken record.
+        deployed = _deploy_dir() / "scripts" / "fleet-update.sh"
+        if deployed.is_file():
+            sys.stdout.flush()
+            subprocess.run(["bash", str(deployed), "--help"], env=env)
+        else:
+            _update_usage()
+        sys.exit(0)
+    src, err = _resolve_source()
+    if src is None:
+        print(f"fleet update: {err}", file=sys.stderr)
+        sys.exit(1)
+    read_only = any(a in ("--dry-run", "--status") for a in fwd)
+    if not read_only:
+        st = subprocess.run(["git", "-C", str(src), "status", "--porcelain"],
+                            capture_output=True, text=True)
+        if st.returncode != 0:
+            print(f"fleet update: {src} is not a usable git clone: {st.stderr.strip()}",
+                  file=sys.stderr)
+            sys.exit(1)
+        if st.stdout.strip() and not allow_dirty:
+            print(f"fleet update: {src} has uncommitted changes — commit or stash them, or "
+                  "pass --allow-dirty", file=sys.stderr)
+            sys.exit(1)
+        if not no_pull:
+            sys.stdout.flush()
+            pull = subprocess.run(["git", "-C", str(src), "pull", "--ff-only"],
+                                  stdin=subprocess.DEVNULL)
+            if pull.returncode != 0:
+                print(f"fleet update: git pull --ff-only failed in {src} — resolve it (or pass "
+                      "--no-pull) and rerun; nothing was deployed", file=sys.stderr)
+                sys.exit(1)
+        src, err = _resolve_source("--write")
+        if src is None:
+            print(f"fleet update: {err}", file=sys.stderr)
+            sys.exit(1)
+    env["FLEET_REPO"] = str(src)
+    script = src / "ops" / "scripts" / "fleet-update.sh"
+    sys.stdout.flush()
+    sys.exit(subprocess.run(["bash", str(script), *fwd], env=env).returncode)
+
+
+def _mcp_manifest_module():
+    """The ONE manifest reader, beside this file (repo: ops/scripts/fleet/; deployed: scripts/)."""
+    import importlib.util
+    here = Path(__file__).resolve().parent
+    for c in (here / "mcp_manifest.py", _deploy_dir() / "scripts" / "mcp_manifest.py"):
+        if c.is_file():
+            spec = importlib.util.spec_from_file_location("fleet_mcp_manifest", c)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+    return None
+
+
+def _write_mcp_manifest(src: Path) -> bool:
+    """mcp_surface_manifest through mcp-surface.inc.sh (addendum M1)."""
+    surf = _install_helper("mcp-surface.inc.sh")
+    print("── MCP manifest")
+    if surf is None:
+        print("  ✗ mcp-surface.inc.sh not found — manifest not written", file=sys.stderr)
+        return False
+    sys.stdout.flush()
+    return subprocess.run(["bash", str(surf), "manifest", str(src)],
+                          stdin=subprocess.DEVNULL).returncode == 0
+
+
+def cmd_mcp(cfg: dict, args: list):
+    """`fleet mcp list|verify` — the fleet-owned MCP surface (addendum M2).
+
+    Reads <deploy>/mcp/servers.json only: no lock (works while an update holds the
+    deploy mutex), no network, no MCP handshake. verify checks the DEPLOYED surface,
+    not a harness's registration — use the harness's own list (e.g. `claude mcp list`).
+    """
+    sub = args[0] if args else "list"
+    if sub in ("-h", "--help", "help"):
+        print("Usage: fleet mcp list | verify\n"
+              "  list    each server of the deployed surface, its script, and whether it resolves\n"
+              "  verify  exit 1 when the manifest, a script or the interpreter is missing, or a\n"
+              "          surface server is unresolved (files only; takes no lock)")
+        sys.exit(0)
+    if sub not in ("list", "verify") or len(args) > 1:
+        print(f"fleet mcp: unknown argument: {' '.join(args)} — try: fleet mcp list | verify",
+              file=sys.stderr)
+        sys.exit(2)
+    mm = _mcp_manifest_module()
+    if mm is None:
+        print("fleet mcp: mcp_manifest.py not found (looked beside fleet.py and in the deploy "
+              "dir) — run: fleet update", file=sys.stderr)
+        sys.exit(1)
+    if sub == "verify":
+        ok, problems = mm.verify()
+        for p in problems:
+            print(f"  ✗ {p}")
+        if ok:
+            print(f"fleet mcp verify: OK — {mm.manifest_path()}")
+            sys.exit(0)
+        print(f"fleet mcp verify: FAILED ({len(problems)} problem(s)) — fix: fleet update")
+        sys.exit(1)
+    try:
+        doc = mm.read()
+    except mm.ManifestError as e:
+        print(f"fleet mcp: {e} — run: fleet update", file=sys.stderr)
+        sys.exit(1)
+    print(f"Fleet MCP surface ({mm.manifest_path()}):")
+    for name, command, script, extra, resolves in mm.rows(doc):
+        if not command:
+            print(f"  ✗ {name:<16} unresolved")
+            continue
+        mark = "✓" if resolves else "✗"
+        tail = f" {' '.join(extra)}" if extra else ""
+        print(f"  {mark} {name:<16} {script}{tail}{'' if resolves else '  (missing)'}")
+    sys.exit(0)
+
+
+def cmd_uninstall(cfg: dict, args: list):
+    """`fleet uninstall …` — delegates to uninstall.sh as-is, without resolving anything."""
+    script = _install_helper("uninstall.sh")
+    if script is None:
+        print("fleet uninstall: uninstall.sh not found (looked beside fleet.py and in the "
+              "deploy dir)", file=sys.stderr)
+        sys.exit(1)
+    sys.stdout.flush()
+    sys.exit(subprocess.run(["bash", str(script), *args]).returncode)
+
+
 def cmd_model(cfg: dict, args: list):
     """`fleet model` — which provider each coding agent uses (fleet_lib.model_cli)."""
     here = Path(__file__).resolve().parent
@@ -1488,7 +1875,11 @@ def cmd_help(cfg: dict, args: list):
     print("  fleet bus --all          — include archived activity")
     print("  fleet watch              — watch ALL inbox queues (default)")
     print("  fleet watch moses        — watch only moses' inbox")
-    print("  fleet doctor             — run fleet-doctor")
+    print("  fleet doctor [args]      — run fleet-doctor (rc: 0 pass, 1 warn, 2 fail)")
+    print("  fleet install [<h>…]     — wire harnesses + git hooks + update job")
+    print("  fleet update             — pull the recorded clone and deploy it")
+    print("  fleet uninstall [<h>…|--all [--purge]] [--dry-run]  — remove the fleet's wiring")
+    print("  fleet mcp list|verify    — the deployed MCP surface (files only, no lock)")
     print("  fleet harness <cmd>      — wire a coding agent to the fleet context store")
     print("                          (list | show | install | verify | add)")
     print("  fleet pi <cmd>           — Pi's cortex wiring on THIS host, user scope")
@@ -1511,6 +1902,10 @@ COMMANDS = {
     "bus": cmd_bus,
     "watch": cmd_watch,
     "doctor": cmd_doctor,
+    "install": cmd_install,
+    "update": cmd_update,
+    "uninstall": cmd_uninstall,
+    "mcp": cmd_mcp,
     "harness": cmd_harness,
     "pi": cmd_pi,
     "model": cmd_model,
@@ -1535,8 +1930,9 @@ def main():
     if cmd in COMMANDS:
         COMMANDS[cmd](cfg, cmd_args)
     else:
-        print(f"Unknown command: {cmd}\n")
+        print(f"Unknown command: {cmd}\n", file=sys.stderr)
         cmd_help(cfg, [])
+        sys.exit(2)
 
 
 if __name__ == "__main__":

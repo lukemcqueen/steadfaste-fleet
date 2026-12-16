@@ -5,7 +5,7 @@
     python3 lane-outcomes.py --days 90       # wider window
     python3 lane-outcomes.py --summary       # per-lane counts and tokens, no write
 
-See docs/plans/jev-lane-routing-measure-first.md (P1). Idempotent: a run already in the
+See docs/plans/lane-routing-measure-first.md (P1). Idempotent: a run already in the
 store is skipped, so it is safe to run from cron or by hand, even twice at once.
 It reads only Claude Code's own project files and writes only the store; on a host
 without Claude Code it says so and exits 0.

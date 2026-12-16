@@ -147,16 +147,14 @@ print('ADDED')
           else:
             failed += 1
 
-  # Fix: MCP server uses bare python3 instead of venv
+  # MCP server on a bare python3 instead of the fleet venv: there is no in-place update in
+  # the Hermes CLI (the old auto-fix called a subcommand that does not exist, so it always
+  # failed). The hermes integration re-registers from the fleet venv; that is an
+  # operator-visible uninstall+install, so it is printed, never run silently here.
   for name in EXPECTED_MCP_SERVERS:
     if f"MCP Python ({name})" in fix_map and fix_map[f"MCP Python ({name})"] == "WARN":
-      venv_python = FLEET_DEPLOY_HOME / "venv" / "bin" / "python3"
-      if venv_python.exists():
-        if _run_fix(f"Updating MCP {name} to use venv Python",
-              ["hermes", "mcp", "update", name, "--command", str(venv_python)]):
-          fixed += 1
-        else:
-          failed += 1
+      print(f"   ⏭   MCP Python ({name}): run `fleet uninstall hermes && fleet install hermes` "
+            "(re-registers it with the fleet venv)")
 
   # Fix: a host-local DeepSeek review MCP server still exposing the OLD tool name.
   # The rename is performed by the Pi MCP manager itself (ops/scripts/install/install-pi-mcp.sh),

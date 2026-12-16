@@ -68,7 +68,7 @@ def test_the_promotion_lock_records_the_repo(monkeypatch):
     # 2026-10-18: a promotion that failed between the two left a live lock whose task had no
     # scorable cycle — unclosable by end_change). This fixture has a dead DB, so the create is
     # stubbed here; the refusal itself is pinned by the next test.
-    m._create_pending_cycle = lambda task_id, session_id, note: 4242
+    m._create_pending_cycle = lambda task_id, session_id, note, **_kw: 4242
     saved = os.environ.get("FLEET_SESSION_REPO")
     os.environ["FLEET_SESSION_REPO"] = str(_REPO)
     try:

@@ -41,14 +41,21 @@ SKIPPED=0
 REMOVED=0
 MODE="install"
 
+usage() {
+  echo "Usage: $(basename "$0") [--list|--check|--remove|--all|--path <repo>]"
+}
+
 parse_args() {
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --list|--check) MODE="list"; shift ;;
       --remove) MODE="remove"; shift ;;
-      --path) MODE="install-path"; TARGET_PATH="$2"; shift 2 ;;
+      --path)
+        [[ $# -ge 2 ]] || { error "--path needs a directory"; usage >&2; exit 2; }
+        MODE="install-path"; TARGET_PATH="$2"; shift 2 ;;
       --all) MODE="install-all"; shift ;;
-      *) error "Unknown option: $1"; exit 1 ;;
+      -h|--help) usage; exit 0 ;;
+      *) error "Unknown option: $1"; usage >&2; exit 2 ;;
     esac
   done
 }
@@ -56,10 +63,15 @@ parse_args "$@"
 
 # Verify hook source exists
 if [[ ! -f "$HOOK_SOURCE" ]]; then
+  # Source layout: this script is ops/scripts/install/, the template ops/scripts/.
+  HOOK_SOURCE="${SCRIPT_DIR}/../pre-commit-score"
+  PUSH_HOOK_SOURCE="${SCRIPT_DIR}/../pre-push-pull"
+fi
+if [[ ! -f "$HOOK_SOURCE" ]]; then
   # Try relative to repo root
   HOOK_SOURCE="${HOME}/steadfaste-fleet/ops/scripts/pre-commit-score"
 fi
-if [[ ! -f "$HOOK_SOURCE" ]]; then
+if [[ ! -f "$HOOK_SOURCE" && "$MODE" != "remove" && "$MODE" != "list" ]]; then
   error "Hook template not found at pre-commit-score"
   error "Expected at: ${HOOK_SOURCE}"
   exit 1

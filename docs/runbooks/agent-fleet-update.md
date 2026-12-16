@@ -35,11 +35,13 @@ out the exact calls). The `GOVERNANCE LOCK REQUIRED` message includes this seque
 
 Only two situations justify escalating to an orchestrator instead of doing the update:
 
-- **`begin_change` is not in your tool list at all.** That means the `review` MCP server is
-  not registered on this host (host setup problem, not governance). Check lock-free:
-  `hermes mcp list`. Fix yourself when possible: `python3 <deploy>/scripts/fleet-doctor.py --fix`
-  converges the `loop-governance` + `review` registrations; otherwise report to the
-  orchestrator to register them.
+- **`begin_change` is not in your tool list at all.** The MCP server isn't wired for your
+  harness (host setup problem, not governance). Run `fleet install <your-harness>` (re-wires
+  it), then `fleet mcp verify` (lock-free; it checks the deployed surface, NOT your harness's
+  registration — use your harness's own list, e.g. `claude mcp list`, for that). If that does
+  not fix it, report to your orchestrator; never hand-write a lock file. steadfaste-tui is not
+  wireable yet: report to your orchestrator. (Hermes: the hermes integration runs
+  `hermes mcp add` for you.)
 - **No session id reaches the enforcer** — the block message says so explicitly ("Report
   this exact message to your orchestrator").
 
@@ -58,18 +60,26 @@ agent-tool path, so **no governance lock is needed** for it. It reports back via
 
 ---
 
-## What fleet-update.sh does for MCP (lock capability)
+## What the fleet does for MCP (lock capability)
 
-Since 2026-11-16, `fleet-update.sh` idempotently registers **both** role-distinct
-loop-gov servers on **every** host, from the immutable deployed copy
-(`$FLEET_DEPLOY_HOME/tools/loop-governance/loop-gov-mcp.py`):
+The MCP surface belongs to the fleet; each harness is one integration. Every
+`fleet-update.sh` write run and every `fleet install` writes the deployed surface to
+`~/.steadfaste-fleet/mcp/servers.json`; `fleet mcp list` shows each server, its script and
+whether it resolves, and `fleet mcp verify` exits non-zero when the manifest, a script or
+the interpreter is missing (it reads files only and takes no lock). Each harness adapter
+(`fleet install <harness>`, also run by the update's harness loop) registers the surface
+through that harness's own API, including **both** role-distinct loop-gov servers from the
+immutable deployed copy (`$FLEET_DEPLOY_HOME/tools/loop-governance/loop-gov-mcp.py`):
 
 - `loop-governance` (`--role loop-governance`) — lock lifecycle: `begin_change`,
   `end_change`, `check_lock`
 - `review` (`--role review`) — scoring/re-review only, no lock authority
 
-If a host shows neither (or only one) in `hermes mcp list`, run fleet-update once (path A
-steps 2–4) or `fleet-doctor.py --fix`. The doctor enforces both present on every host.
+If your harness shows neither (or only one), run `fleet install <your-harness>` and then
+`fleet mcp verify`. Hermes: the hermes integration runs `hermes mcp add` for you.
+
+Hosts deployed before the manifest existed show the doctor's `servers.json` FAIL until
+their next `fleet update` writes it. That is expected; the next scheduled update clears it.
 
 ---
 
@@ -78,5 +88,20 @@ steps 2–4) or `fleet-doctor.py --fix`. The doctor enforces both present on eve
 - NEVER hand-write a lock file under `~/.steadfaste-fleet/state/` — a fabricated lock is a
   governance violation and is audited.
 - NEVER weaken the gate to make the path easier — the ceremony is the point.
-- macOS hosts (titus): the same flow applies; no GNU-only commands are required by
-  fleet-update's MCP block (`hermes mcp` + `grep -q` only).
+- macOS hosts (titus): the same flow applies; no GNU-only commands are required.
+
+---
+
+## Claude Code auto-mode rules: keep repo specifics in project scope
+
+Claude Code's auto-mode checker reads `autoMode.environment` from `~/.claude/settings.json`.
+That file is **user scope**: its entries describe every repo on the host. Keep them
+repo-neutral (organization, secrets handling, network posture, tooling). Entries that name
+one repo, such as its path (`/Users/<user>/<repo>`, `/home/<user>/<repo>`) or its remote
+(`github.com:<owner>/<repo>`), belong in **that repo's** `.claude/settings.local.json`
+(project scope; the global gitignore keeps it out of commits).
+
+The doctor's `Claude auto-mode scope` check WARNs when user scope names a repo path or
+remote, and SKIPs when there is no `~/.claude/settings.json` or no `autoMode` key. It is
+read-only and never auto-fixed: these are the checker's own rules, and the operator moves
+entries by hand on each host.

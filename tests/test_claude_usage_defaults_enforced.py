@@ -62,10 +62,12 @@ def test_fleet_update_deploys_both_and_runs_governance_every_update():
                  "mcp-surface.inc.sh"):
         assert (f'register "ops/scripts/install/{name}"'
                 f' "${{FLEET_DEPLOY_HOME}}/scripts/{name}"') in text, name
-    loop = text[text.index("for _harness_installer in"):]
+    loop = text[text.index("for _harness_pair in"):]
     loop = loop[:loop.index("; do")]
-    assert "install-claude-governance.sh" in loop.split()
-    assert "install-claude-usage-defaults.sh" not in loop.split()  # run once, via governance
+    # each token is <harness>:<installer>
+    installers = [t.split(":")[-1] for t in loop.split()]
+    assert "install-claude-governance.sh" in installers
+    assert "install-claude-usage-defaults.sh" not in installers  # run once, via governance
     assert ('register "ops/scripts/lib/claude_settings.py"'
             ' "${FLEET_DEPLOY_HOME}/scripts/lib/claude_settings.py"') in text
 

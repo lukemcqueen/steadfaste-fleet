@@ -30,18 +30,70 @@ LEGACY_MODELS_ENV = HERMES_HOME / "models.env"
 CONFIG_FILE = HERMES_HOME / "config.yaml"
 
 # ── fleet repo discovery ───────────────────────────────────────
-FLEET_REPO = Path(fleet_env_get("REPO") or "")
-if not FLEET_REPO.is_dir() or not (FLEET_REPO / "AGENTS.md").exists():
-    for candidate in [HOME / "steadfaste-fleet", HOME / "src" / "steadfaste-fleet"]:
-        if candidate.is_dir() and (candidate / "AGENTS.md").exists():
-            FLEET_REPO = candidate
-            break
-# Normalize to an absolute path. When the env var is unset and the doctor
-# runs from the repo cwd, Path("") stays relative "." — then the
-# repo_dir == FLEET_REPO exclusion in check_dev_repo_agents compares an
-# absolute path against a relative one, never matches, and the fleet repo
-# itself gets flagged as a stale dev repo (2026-08-10).
-FLEET_REPO = FLEET_REPO.resolve()
+# NEVER the current directory: Path("") is ".", so the old discovery adopted ANY
+# repo with an AGENTS.md the doctor happened to run in, and then failed checks
+# for fleet files that do not exist there. The source dir comes from the ONE
+# resolver (paths.inc.sh fleet_resolve_source_dir, `doctor` mode: $FLEET_REPO →
+# the persisted state/source-dir that `fleet install` and every fleet-update.sh
+# write run record → the script-relative walk-up (skipped inside the deploy dir)
+# → ~/steadfaste-fleet → ~/git/steadfaste-fleet), then the doctor's legacy
+# default ~/src/steadfaste-fleet. A candidate counts only when it IS a fleet
+# repo (AGENTS.md, ops/scripts/fleet-update.sh and mcp-servers/). When none
+# does, FLEET_REPO_FOUND is False and the checks that need the repo SKIP with the
+# fix `fleet install` (cli.py) instead of failing against an unrelated directory.
+
+def paths_inc():
+  """paths.inc.sh — repo layout (ops/scripts/install), deployed (scripts/install)."""
+  here = Path(__file__).resolve().parent
+  for c in (here.parents[1] / "install" / "paths.inc.sh",
+            here.parent / "install" / "paths.inc.sh",
+            FLEET_DEPLOY_HOME / "scripts" / "install" / "paths.inc.sh"):
+    if c.is_file():
+      return c
+  return None
+
+
+def is_fleet_repo(p) -> bool:
+  p = Path(p)
+  return (p.is_absolute() and (p / "AGENTS.md").is_file()
+          and (p / "ops" / "scripts" / "fleet-update.sh").is_file()
+          and (p / "mcp-servers").is_dir())
+
+
+def resolve_fleet_repo():
+  """→ (Path | None, why). Never the current directory."""
+  import subprocess
+  notes = []
+  inc = paths_inc()
+  if inc is not None:
+    try:
+      r = subprocess.run(["bash", str(inc), "resolve", "doctor"], capture_output=True,
+                         text=True, timeout=30, stdin=subprocess.DEVNULL)
+      out = (r.stdout or "").strip()
+      if r.returncode == 0 and out:
+        cand = Path(out.splitlines()[-1])
+        if is_fleet_repo(cand):
+          return cand.resolve(), f"resolved {cand}"
+        notes.append(f"{cand} is not a fleet repo")
+      elif r.returncode == 3:
+        parts = out.split("\t")
+        notes.append(f"{parts[1] if len(parts) > 2 else 'record'} "
+                     f"{parts[2] if len(parts) > 2 else out} is not a steadfaste-fleet clone")
+    except (OSError, subprocess.TimeoutExpired) as e:
+      notes.append(f"resolver failed: {e}")
+  else:
+    notes.append("paths.inc.sh not found")
+  for cand in (HOME / "steadfaste-fleet", HOME / "src" / "steadfaste-fleet"):
+    if is_fleet_repo(cand):
+      return cand.resolve(), f"default clone {cand}"
+  return None, "; ".join(notes) or "no steadfaste-fleet clone found"
+
+
+_repo, FLEET_REPO_WHY = resolve_fleet_repo()
+FLEET_REPO_FOUND = _repo is not None
+# Not found: a path that cannot exist, so a repo-bound check that still ran would
+# never read an unrelated tree. cli.py SKIPs those checks before they run.
+FLEET_REPO = _repo if _repo is not None else FLEET_DEPLOY_HOME / "state" / "no-source-clone"
 
 SCRIPTS_SRC = FLEET_REPO / "ops" / "scripts"
 INSTALL_CRONS = SCRIPTS_SRC / "install-crons.sh"

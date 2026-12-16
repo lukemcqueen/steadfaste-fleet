@@ -15,7 +15,13 @@
 #  Usage:
 #    bash install-claude-governance.sh            # add/update (idempotent)
 #    bash install-claude-governance.sh --check    # show current registration
-#    bash install-claude-governance.sh --remove   # remove our servers only
+#    bash install-claude-governance.sh --remove   # remove our servers + hooks only
+#
+#  --remove (plan X2): the fleet servers in ~/.claude.json (mcp_surface_all_names)
+#  AND the fleet entries in ~/.claude/settings.json — our hooks (matched by
+#  basename under the fleet hook dirs) and our MCP approvals — backup first, the
+#  user's own entries untouched. Absent files → exit 0. Unknown option → exit 2.
+#  Idempotent: a second add run leaves both files byte-identical.
 #
 #  Supports macOS + Linux. Writes ~/.claude.json, preserving every
 #  existing key (it backs up the file first). AGENT_NAME attributes cycles
@@ -25,12 +31,33 @@
 # ─────────────────────────────────────────────────────────────
 set -euo pipefail
 
-CLAUDE_JSON="${HOME}/.claude.json"
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# Shared helper, beside this script in the repo (ops/scripts/install) and when deployed
-# (~/.steadfaste-fleet/scripts): resolve_python, claude_code_present.
+_GOV_HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=mcp-surface.inc.sh
-. "${HERE}/mcp-surface.inc.sh"
+. "${_GOV_HERE}/mcp-surface.inc.sh"
+
+usage() { echo "Usage: $(basename "$0") [--check|--remove]"; }
+MODE="add"
+case "${1:-}" in
+  "") ;;
+  --check|--list) MODE="check" ;;
+  --remove) MODE="remove" ;;
+  --help|-h) sed -n '2,30p' "$0"; exit 0 ;;
+  *) echo "install-claude-governance: unknown option: $1" >&2; usage >&2; exit 2 ;;
+esac
+if [[ $# -gt 1 ]]; then
+  echo "install-claude-governance: unexpected argument: $2" >&2; usage >&2; exit 2
+fi
+
+CLAUDE_JSON="${HOME}/.claude.json"
+CLAUDE_SETTINGS="${HOME}/.claude/settings.json"
+if [[ "$MODE" == "remove" ]]; then
+  # File entries only (no CLI step: this installer writes the files itself).
+  mcp_remove_file_entries mcpServers "$CLAUDE_JSON" || exit 1
+  mcp_remove_file_entries claude-settings "$CLAUDE_SETTINGS" || exit 1
+  echo "Done. Restart the Claude Code session to drop the removed servers and hooks."
+  exit 0
+fi
+# resolve_python comes from mcp-surface.inc.sh, sourced at the top of this script.
 PYTHON="$(resolve_python || true)"
 if [[ -z "$PYTHON" ]]; then
   echo "claude governance: COULD NOT APPLY — no python3 found (PATH, /opt/homebrew/bin, /usr/local/bin, /usr/bin)" >&2
@@ -99,10 +126,18 @@ if not d.get('mcpServers'):
   exit 0
 fi
 
-# Back up existing config before touching it.
-if [[ -f "$CLAUDE_JSON" ]]; then
-  cp -p "$CLAUDE_JSON" "${CLAUDE_JSON}.bak.governance"
-fi
+# Back up existing config before touching it — kept only when the run CHANGES the
+# file, so a re-run that changes nothing writes nothing (plan I5: `fleet install`
+# twice is a no-op).
+_gov_snap() { [[ -f "$1" ]] && cp -p "$1" "$1.gov-snap.$$" || true; }
+_gov_keep_bak() {
+  local f="$1" bak="$2" snap="$1.gov-snap.$$"
+  [[ -f "$snap" ]] || return 0
+  if [[ -f "$f" ]] && cmp -s "$snap" "$f"; then rm -f "$snap"; else mv -f "$snap" "$bak"; fi
+}
+# A run that dies mid-way leaves no snapshot behind.
+trap 'rm -f "${CLAUDE_JSON}.gov-snap.$$" "${CLAUDE_SETTINGS}.gov-snap.$$"' EXIT
+_gov_snap "$CLAUDE_JSON"
 
 # The committed project-scope .mcp.json is the CANONICAL server text (portable
 # wrapper: runtime AGENT_NAME from agent.env, $HOME paths). User scope reuses it
@@ -245,13 +280,14 @@ with open(claude_json, "w") as f:
     f.write("\n")
 print(f"Wrote {claude_json}")
 PYEOF
-CLAUDE_SETTINGS="${HOME}/.claude/settings.json"
+_gov_keep_bak "$CLAUDE_JSON" "${CLAUDE_JSON}.bak.governance"
 # Headless approvals (2026-12-04): the committed project-scope .mcp.json is NOT
 # approved automatically — without these two settings every governance tool sits
 # at "Pending approval" and an unattended Claude Code run (gateway, cron, -p)
 # cannot call begin_change/end_change at all. Merge, never overwrite: other keys
 # and other servers are preserved.
 if [[ "$MODE" == "add" ]]; then
+  _gov_snap "$CLAUDE_SETTINGS"
   # Through ops/scripts/lib/claude_settings.py: an unusable settings.json is left untouched
   # and reported (it used to be treated as {} and overwritten), writes are atomic, and
   # settings.json.bak.mcp-approvals is taken only when something changes (cycle 12108).
@@ -282,6 +318,7 @@ except cs.SettingsError as exc:
     sys.exit(3)
 print("Approved MCP servers for unattended use:", ", ".join(names))
 PYEOF
+  _gov_keep_bak "$CLAUDE_SETTINGS" "${CLAUDE_SETTINGS}.bak.mcp-approvals"
 fi
 
 # ─────────────────────────────────────────────────────────────
@@ -393,11 +430,12 @@ fi
 # Skill-load hook (2026-12-03): Claude Code has no skill_view, so the reflexion
 # gate saw no skill load until the harness recorded its SKILL.md reads. Merge
 # the PostToolUse/Read hook into ~/.claude/settings.json (idempotent, other
-# hooks kept). Removal is a manual settings edit: --remove leaves it alone.
+# hooks kept). --remove takes it out again (mcp_remove_file_entries).
 SKILL_HOOK="${HOME}/.steadfaste-fleet/harnesses/claude-code/skill-load-hook.py"
 if [[ "$MODE" == "add" && -f "$SKILL_HOOK" ]]; then
-  [[ -f "$CLAUDE_SETTINGS" ]] && cp -p "$CLAUDE_SETTINGS" "${CLAUDE_SETTINGS}.bak.governance"
+  _gov_snap "$CLAUDE_SETTINGS"
   "$PY_CMD" "$SKILL_HOOK" --install "$CLAUDE_SETTINGS" "$PY_CMD $SKILL_HOOK"
+  _gov_keep_bak "$CLAUDE_SETTINGS" "${CLAUDE_SETTINGS}.bak.governance"
 elif [[ "$MODE" == "add" ]]; then
   echo "Warning: $SKILL_HOOK not deployed — run fleet-update.sh, then this script."
 fi
@@ -407,13 +445,14 @@ fi
 # this hook both fail closed when missing or broken.
 NO_VERIFY_HOOK="${HOME}/.steadfaste-fleet/harnesses/claude-code/no-verify-hook.py"
 if [[ "$MODE" == "add" && -f "$NO_VERIFY_HOOK" ]]; then
-  [[ -f "$CLAUDE_SETTINGS" ]] && cp -p "$CLAUDE_SETTINGS" "${CLAUDE_SETTINGS}.bak.governance"
+  _gov_snap "$CLAUDE_SETTINGS"
   # `|| exit 2`: Claude Code treats exit 2 as a block and any other non-zero exit as a
   # NON-blocking error, so a syntax error, an import failure or a missing interpreter in the
   # hook would let the command run. The shim maps every failure to 2 (ADV-11598-62).
   # Paths are shell-quoted: Claude Code runs the command through a shell (ADV-11598-70).
   NV_CMD="$(printf '%q %q' "$PY_CMD" "$NO_VERIFY_HOOK") || exit 2"
   "$PY_CMD" "$NO_VERIFY_HOOK" --install "$CLAUDE_SETTINGS" "$NV_CMD"
+  _gov_keep_bak "$CLAUDE_SETTINGS" "${CLAUDE_SETTINGS}.bak.governance"
 elif [[ "$MODE" == "add" ]]; then
   echo "Warning: $NO_VERIFY_HOOK not deployed — run fleet-update.sh, then this script."
 fi
@@ -424,10 +463,10 @@ fi
 # silent success. --remove leaves the defaults alone.
 _usage_rc=0
 if [[ "$MODE" == "add" ]]; then
-  if [[ -f "${HERE}/install-claude-usage-defaults.sh" ]]; then
-    PYTHON="$PYTHON" bash "${HERE}/install-claude-usage-defaults.sh" || _usage_rc=$?
+  if [[ -f "${_GOV_HERE}/install-claude-usage-defaults.sh" ]]; then
+    PYTHON="$PYTHON" bash "${_GOV_HERE}/install-claude-usage-defaults.sh" || _usage_rc=$?
   else
-    echo "claude governance: COULD NOT APPLY usage defaults — ${HERE}/install-claude-usage-defaults.sh is missing (run fleet update)" >&2
+    echo "claude governance: COULD NOT APPLY usage defaults — ${_GOV_HERE}/install-claude-usage-defaults.sh is missing (run fleet update)" >&2
     _usage_rc=3
   fi
 fi

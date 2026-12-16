@@ -27,7 +27,12 @@
 # docs/evidence/codex-live-verify-2026-12-01.txt. Do not read this adapter's
 # exit 0 as "verified".
 #
-# Usage: install-codex-mcp.sh [--check|--verify]
+#   --remove  — `codex mcp remove` for each registered fleet name
+#               (mcp_surface_all_names) when the Codex CLI resolves; Codex's own
+#               config file is never edited, so without the CLI it is a no-op, exit 0.
+#               A failed/unparseable `mcp list` or any failed removal → exit 1.
+#
+# Usage: install-codex-mcp.sh [--check|--verify|--remove]
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -36,12 +41,62 @@ MODE="add"
 case "${1:-}" in
   --check) MODE="check" ;;
   --verify) MODE="verify" ;;
-  --help|-h) echo "Usage: $0 [--check|--verify]"; exit 0 ;;
+  --remove) MODE="remove" ;;
+  --help|-h) echo "Usage: $0 [--check|--verify|--remove]"; exit 0 ;;
   "") ;;
-  *) echo "ERROR: unknown option: $1" >&2; exit 2 ;;
+  *) echo "ERROR: unknown option: $1" >&2; echo "Usage: $0 [--check|--verify|--remove]" >&2; exit 2 ;;
 esac
+if [[ $# -gt 1 ]]; then
+  echo "ERROR: unexpected argument: $2" >&2; echo "Usage: $0 [--check|--verify|--remove]" >&2; exit 2
+fi
 OS="$(host_os)"
 CODEX_BIN="$(resolve_cli codex || true)"
+if [[ "${MODE}" == "remove" ]]; then
+  if [[ -z "${CODEX_BIN}" ]]; then
+    echo "codex: CLI not found — nothing to remove (Codex's config is only edited through its CLI)."
+    exit 0
+  fi
+  # A list that fails or cannot be parsed is an ERROR, never "nothing registered":
+  # reporting 0 removed with exit 0 would read as a clean uninstall while the
+  # registrations remain. Every failed `mcp remove` is counted → exit 1.
+  if ! _codex_listed="$("${CODEX_BIN}" mcp list --json </dev/null 2>/dev/null)"; then
+    echo "ERROR: codex mcp list --json failed — cannot tell which fleet servers are registered; nothing removed" >&2
+    exit 1
+  fi
+  if ! _codex_names="$(printf '%s' "${_codex_listed}" | "$(resolve_python)" -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except ValueError:
+    sys.exit(3)
+if isinstance(d, dict):
+    d = d.get("servers")
+if not isinstance(d, list):
+    sys.exit(3)
+for e in d:
+    if isinstance(e, dict) and isinstance(e.get("name"), str):
+        print(e["name"])
+')"; then
+    echo "ERROR: codex mcp list --json returned output this adapter cannot parse — nothing removed" >&2
+    exit 1
+  fi
+  _removed=0
+  _remove_failed=0
+  for name in $(mcp_surface_all_names); do
+    if printf '%s\n' "${_codex_names}" | grep -qx -- "${name}"; then
+      if "${CODEX_BIN}" mcp remove "${name}" </dev/null >/dev/null 2>&1; then
+        echo "  - ${name}: removed (codex mcp remove)"
+        _removed=$((_removed + 1))
+      else
+        echo "  ✗ ${name}: codex mcp remove FAILED" >&2
+        _remove_failed=$((_remove_failed + 1))
+      fi
+    fi
+  done
+  echo "codex mcp surface: ${_removed} fleet server(s) removed, ${_remove_failed} failed"
+  [[ "${_remove_failed}" -eq 0 ]] || exit 1
+  exit 0
+fi
 if [[ -z "${CODEX_BIN}" ]]; then
   # Deliberate no-op. Say plainly that NOTHING was verified — an exit 0 here must
   # never be read as "the wiring is fine" (review finding, loop-governance cycle 15372). Absence is surfaced by the

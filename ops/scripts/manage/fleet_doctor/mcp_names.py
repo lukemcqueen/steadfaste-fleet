@@ -54,7 +54,7 @@ def _parse_yaml_servers(config_path: Path) -> dict:
 
     YAML-lite by design - the agent runtime has shipped without a YAML library before,
     and a doctor check must never be the thing that needs one. Handles exactly the shape
-    `hermes mcp add` writes:
+    the Hermes CLI's MCP registration writes:
         mcp_servers:
           <name>:
             command: ...
@@ -107,6 +107,10 @@ def check_mcp_role_names(res) -> None:
     (--role review: re-review/feedback/cycle-read) — both running the probe, each
     with the matching --role in its args, and no third registration of the probe
     (a third process would create a second view of the lock store)."""
+    if not DEFAULT_CONFIG.exists() and not PI_MCP.exists():
+        res.add("MCP loop-gov role servers", "SKIP",
+                f"no {DEFAULT_CONFIG} or {PI_MCP} — no harness config here to read")
+        return
     registered = _registrations()
     role_by_name = {n: _registered_role(args) for n, args in registered.items()
                     if PROBE_BINARY in args}
@@ -115,10 +119,9 @@ def check_mcp_role_names(res) -> None:
             "MCP loop-gov role servers",
             "FAIL",
             f"no MCP server runs {PROBE_BINARY} — governance is unreachable",
-            fix="hermes mcp add loop-governance --command $(command -v python3) --args "
-                f"$HOME/.steadfaste-fleet/tools/loop-governance/{PROBE_BINARY} --role loop-governance "
-                "&& hermes mcp add review --command $(command -v python3) --args "
-                f"$HOME/.steadfaste-fleet/tools/loop-governance/{PROBE_BINARY} --role review")
+            fix="fleet install <your-harness> (re-wires loop-governance + review from "
+                f"$HOME/.steadfaste-fleet/tools/loop-governance/{PROBE_BINARY}), then "
+                "fleet mcp verify")
         return
     bad = []
     for n in sorted(role_by_name):

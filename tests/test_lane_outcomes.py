@@ -1,4 +1,4 @@
-"""Jev lane routing P1 (docs/plans/jev-lane-routing-measure-first.md): the recorder and
+"""Jev lane routing P1 (docs/plans/lane-routing-measure-first.md): the recorder and
 the doctor check that every lane subagent ran on the model its agent file declares."""
 from __future__ import annotations
 

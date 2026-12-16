@@ -152,7 +152,7 @@ def test_fleet_update_deploys_and_runs_the_repair():
     src = FLEET_UPDATE.read_text()
     assert ('register "ops/scripts/fleet_gateway/config_repair.py" '
             '"${FLEET_DEPLOY_HOME}/scripts/fleet_gateway/config_repair.py"') in src
-    main = src[src.index("\n  install_precommit_hook\n"):]
+    main = src[src.index("\n    install_precommit_hook\n"):]
     assert "\n  repair_gateway_configs\n" in main[:400]
     body = src[src.index("repair_gateway_configs() {"):]
     body = body[:body.index("\n}\n")]
