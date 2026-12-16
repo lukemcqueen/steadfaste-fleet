@@ -62,12 +62,13 @@ def test_the_live_scan_finds_a_real_server_name_and_does_not_raise():
 
 
 def test_real_process_environment_is_read():
-    """No injection: spawn a real child with a known AGENT_NAME and read it back, on this OS."""
-    child = subprocess.Popen(["sleep", "30"], env={**os.environ, "AGENT_NAME": "probe-agent"})
+    """No injection: spawn a real child with a known AGENT_NAME and read it back, on this OS.
+    (Not /bin/sleep: macOS hides the environment of SIP-protected system binaries.)"""
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], env={**os.environ, "AGENT_NAME": "probe-agent"})
     try:
         time.sleep(0.3)
         assert mod._process_agent_name(child.pid) == "probe-agent"
-        other = subprocess.Popen(["sleep", "30"], env={**os.environ, "AGENT_NAME": "someone-else"})
+        other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], env={**os.environ, "AGENT_NAME": "someone-else"})
         try:
             time.sleep(0.3)
             assert mod._process_agent_name(other.pid) != "probe-agent"  # negative control
