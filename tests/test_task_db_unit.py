@@ -919,6 +919,27 @@ def test_resolve_profile_strips_quotes_from_env():
             assert task_db.resolve_profile() == "moses", raw
 
 
+def test_resolve_profile_replaces_a_launcher_placeholder_with_the_hosts_agent():
+    """AGENT_NAME=claude (the launcher default) must not become role mycortex_reader_claude:
+    every agent on the host uses the identity agent.env names."""
+    for placeholder in ("claude", "Claude", "unknown"):
+        with patch.dict(os.environ, {"AGENT_NAME": placeholder}, clear=False), \
+             patch.object(task_db, "_env_agent_name", return_value="titus"):
+            os.environ.pop("HERMES_PROFILE", None)
+            assert task_db.resolve_profile() == "titus", placeholder
+
+
+def test_resolve_profile_keeps_a_real_name_and_a_placeholder_without_a_host_name():
+    with patch.dict(os.environ, {"AGENT_NAME": "moses"}, clear=False), \
+         patch.object(task_db, "_env_agent_name", return_value="titus"):
+        os.environ.pop("HERMES_PROFILE", None)
+        assert task_db.resolve_profile() == "moses"          # negative control: not overridden
+    with patch.dict(os.environ, {"AGENT_NAME": "claude"}, clear=False), \
+         patch.object(task_db, "_env_agent_name", return_value=""):
+        os.environ.pop("HERMES_PROFILE", None)
+        assert task_db.resolve_profile() == "claude"         # nothing better: unchanged
+
+
 # ── MCP tool registry (task-mcp.py) ───────────────────────────
 
 def test_mcp_tool_registry_and_confirm_gate():

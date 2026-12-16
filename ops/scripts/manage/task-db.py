@@ -298,6 +298,10 @@ def _env_agent_name() -> str:
     return ""
 
 
+# Names a launcher supplies when it has no real identity; never a provisioned DB role.
+GENERIC_IDENTITIES = frozenset({"claude", "claude-code", "unknown", "default"})
+
+
 def resolve_profile() -> str:
     """HERMES_PROFILE → AGENT_NAME env → .env agent var. ERROR if none.
 
@@ -315,6 +319,12 @@ def resolve_profile() -> str:
     profile = (_clean(os.environ.get("HERMES_PROFILE"))
                or _clean(os.environ.get("AGENT_NAME"))
                or _env_agent_name())
+    # A launcher's placeholder name ("claude" is the .mcp.json default when AGENT_NAME is
+    # unset) is not an agent: the DB has no mycortex_reader_claude, so every call died.
+    # Every agent on this host shares the host's identity, so use the one agent.env names
+    # (2026-12-16: a session's tasks server ran as "claude" for six days).
+    if profile.lower() in GENERIC_IDENTITIES:
+        profile = _env_agent_name() or profile
     if not profile:
         print("ERROR: cannot resolve agent identity — set AGENT_NAME in "
               "~/.steadfaste-fleet/agent.env or export HERMES_PROFILE/AGENT_NAME",
