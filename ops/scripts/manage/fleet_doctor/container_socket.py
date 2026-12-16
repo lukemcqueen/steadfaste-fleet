@@ -59,7 +59,18 @@ def _run(argv, timeout):
         return None, "", f"{e.__class__.__name__}: {e}"
 
 
+def _is_linux():
+    return sys.platform.startswith("linux")
+
+
 def check_container_socket(res, runner=_run, probe=None):
+    # The probe measures a Linux threat (root docker.sock reached from an agent
+    # unit via systemd-run). Elsewhere (macOS dev hosts) it can never run, so
+    # failing closed there is a permanent, unfixable FAIL; report not-applicable.
+    if not _is_linux():
+        res.add(SOCKET_CHECK, "INFO",
+                f"not applicable on {sys.platform}: the probe needs Linux + systemd-run")
+        return
     probe = Path(probe) if probe is not None else PROBE
     fix = (f"Agents can reach a root-equivalent Docker socket. See {PLAN}: B1 "
            "(remove the agent user from `docker`) needs the operator's B4 account "

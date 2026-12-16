@@ -20,6 +20,24 @@ class Res:
         self.checks.append((name, status, detail, fix))
 
 
+@pytest.fixture(autouse=True)
+def _linux_host(monkeypatch):
+    monkeypatch.setattr(cs, "_is_linux", lambda: True)
+
+
+def test_non_linux_host_is_info_not_a_permanent_fail(monkeypatch, probe):
+    monkeypatch.setattr(cs, "_is_linux", lambda: False)
+    res = Res()
+    cs.check_container_socket(res, runner=lambda a, t: pytest.fail("must not run"), probe=probe)
+    assert [(c[0], c[1]) for c in res.checks] == [(cs.SOCKET_CHECK, "INFO")]
+
+
+def test_linux_host_still_fails_closed_without_probe(tmp_path):
+    res = Res()
+    cs.check_container_socket(res, probe=tmp_path / "missing.py")
+    assert res.checks[0][1] == "FAIL"
+
+
 @pytest.fixture
 def probe(tmp_path):
     p = tmp_path / "probe.py"
