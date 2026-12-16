@@ -58,3 +58,24 @@ def test_agent_name_is_host_derived_never_a_host_literal():
         assert "AGENT_NAME" in joined, f"{name}: AGENT_NAME is not set at all"
         assert "agent.env" in joined, (
             f"{name}: AGENT_NAME must be read from the host's canonical agent.env")
+
+
+def test_no_brace_expansion_for_claude_code_to_mangle():
+    """Claude Code expands `${VAR}` / `${VAR:-default}` in .mcp.json BEFORE bash runs.
+
+    A `${AGENT_NAME:-$(sed ...)}` launcher was rewritten to an empty
+    AGENT_NAME, so every server fell back to the `claude` placeholder and the
+    tasks DB rejected the role. Use plain `$VAR` / `$(...)`, which it leaves alone.
+    """
+    assert "${" not in MCP_JSON.read_text()
+
+
+def test_launcher_resolves_titus_not_placeholder(tmp_path):
+    import json, subprocess
+    (tmp_path / ".steadfaste-fleet").mkdir()
+    (tmp_path / ".steadfaste-fleet" / "agent.env").write_text("AGENT_NAME=titus\n")
+    for name, spec in _servers().items():
+        prefix = spec["args"][1].split("; exec")[0] + '; printf %s "$AGENT_NAME"'
+        out = subprocess.run(["/bin/bash", "-c", prefix], capture_output=True, text=True,
+                             env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}).stdout
+        assert out == "titus", f"{name}: resolved {out!r}"
