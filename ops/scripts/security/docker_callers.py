@@ -120,7 +120,9 @@ def scan(repo: Path = REPO) -> dict:
     submodule (git mode 160000, a commit pointer) is skipped deliberately.
 
     A tracked SYMLINK (mode 120000) is skipped only when it resolves to another
-    tracked regular file inside the repo, which is scanned under its own path.
+    tracked in-scope regular file inside the repo, which is scanned under its
+    own path; a link to an OUT-of-scope tracked file is scanned under the
+    link's path (its content would otherwise never be inventoried).
     A dangling symlink, or one pointing outside the repo or at an untracked
     file, raises: its content cannot be inventoried."""
     found = {}
@@ -137,11 +139,14 @@ def scan(repo: Path = REPO) -> dict:
                 rel = target.relative_to(root).as_posix()
             except ValueError:
                 rel = None
-            if rel in regular and target.is_file():
-                continue
-            raise InventoryError(f"tracked symlink cannot be inventoried "
-                                 f"(dangling, outside the repo, or untracked target): {path}")
-        if not f.is_file():
+            if not (rel in regular and target.is_file()):
+                raise InventoryError(f"tracked symlink cannot be inventoried "
+                                     f"(dangling, outside the repo, or untracked target): {path}")
+            if in_scope(rel):
+                continue   # the target is scanned under its own path
+            # The target is out of scope (docs/, tests/, *.md), so it is never
+            # scanned itself: scan its content here, under the link's path.
+        elif not f.is_file():
             raise InventoryError(f"tracked file missing from the worktree: {path}")
         try:
             data = f.read_bytes()

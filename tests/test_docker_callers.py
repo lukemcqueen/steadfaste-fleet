@@ -258,6 +258,21 @@ def test_chained_symlink_to_tracked_caller_is_scanned_via_target(tmp_path):
     assert set(dc.scan(r)) == {"ops/real.py"}
 
 
+@pytest.mark.parametrize("target", ["../docs/run.py", "../tests/helper.sh", "../notes.md"])
+def test_in_scope_symlink_to_out_of_scope_caller_is_inventoried(tmp_path, target):
+    """A link in scope must not launder docker use hidden in an out-of-scope file."""
+    name = target[3:]
+    r = _repo_with_link(tmp_path, {name: "docker exec x\n", "ops/a.py": "x\n"},
+                        "ops/link.py", target)
+    assert set(dc.scan(r)) == {"ops/link.py"}
+
+
+def test_in_scope_symlink_to_clean_out_of_scope_file_is_not_flagged(tmp_path):
+    r = _repo_with_link(tmp_path, {"docs/run.py": "print(1)\n", "ops/a.py": "x\n"},
+                        "ops/link.py", "../docs/run.py")
+    assert dc.scan(r) == {}
+
+
 def test_chained_symlink_ending_dangling_fails_closed(tmp_path):
     r = _repo_with_link(tmp_path, {"ops/a.py": "x\n"}, "ops/link1.py", "missing.py",
                         extra_links=[("ops/link2.py", "link1.py")])
