@@ -289,6 +289,9 @@ def test_remote_preflight_failure_writes_nothing(fleet_env):
 
 def test_remote_predating_clone_aborts_unmodified(fleet_env):
     """A clone built from 053c0ae10 (before this contract): abort, nothing exec'd."""
+    if subprocess.run(["git", "-C", str(REPO), "cat-file", "-e", "053c0ae10^{commit}"],
+                      capture_output=True).returncode:
+        pytest.skip("history lacks 053c0ae10 (shallow or exported checkout)")
     src = fleet_env.home / "steadfaste-fleet"
     src.mkdir()
     arch = subprocess.run(["git", "-C", str(REPO), "archive", "053c0ae10", "AGENTS.md",

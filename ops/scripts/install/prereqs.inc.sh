@@ -74,8 +74,10 @@ fleet_find_bash4() {
       return 0
     fi
   done
-  # Linux: the bash on PATH usually IS bash >= 4.
-  if [[ "$(uname -s 2>/dev/null)" == "Linux" ]]; then
+  # Linux: the bash on PATH usually IS bash >= 4. Not under a test seam: an explicit
+  # candidate list is then the whole answer, so "no bash 4" is testable on Linux too.
+  if [[ "$(uname -s 2>/dev/null)" == "Linux" ]] \
+     && [[ "$list" == "$(_fleet_seam_default FLEET_BASH4_CANDIDATES)" ]]; then
     cand="$(command -v bash 2>/dev/null || true)"
     if _fleet_is_bash4 "$cand"; then
       printf '%s\n' "$cand"

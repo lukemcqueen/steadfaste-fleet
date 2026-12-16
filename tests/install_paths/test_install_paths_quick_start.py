@@ -7,7 +7,7 @@ import plistlib
 
 import pytest
 
-from fleet_fixture import BASH32, BASH4, REPO, needs_bash32
+from fleet_fixture import BASH32, BASH4, REPO, macos_launchd, needs_bash32
 
 QS_REL = "ops/install/quick-start.sh"
 
@@ -58,6 +58,7 @@ def test_inherited_invalid_fleet_repo_is_overridden(fleet_env):
     assert (st / "source-dir.install").read_text().strip() == str(y)
 
 
+@macos_launchd
 def test_reinstall_from_y_repoints_record_baseline_and_update_job(fleet_env):
     x = _clone(fleet_env, "x")
     y = _clone(fleet_env, "y")

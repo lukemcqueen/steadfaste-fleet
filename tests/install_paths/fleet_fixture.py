@@ -51,6 +51,8 @@ FLEET_HOOK_TEXT = ("#!/usr/bin/env bash\n"
 
 BASH32 = _bash3()
 needs_bash32 = pytest.mark.skipif(BASH32 is None, reason="no bash 3.2 here")
+macos_launchd = pytest.mark.skipif(sys.platform != "darwin",
+                                   reason="asserts the launchd plist; the Linux update job is a cron/systemd entry")
 
 
 def _bash4() -> str | None:

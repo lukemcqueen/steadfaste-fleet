@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from fleet_fixture import FLEET_HOOK_TEXT, REPO
+from fleet_fixture import FLEET_HOOK_TEXT, REPO, macos_launchd
 
 ENV_LOGGER = r'''#!/bin/bash
 echo "fleet-update-src args=[$*] FLEET_REPO=${FLEET_REPO:-} REPO_DIR=${REPO_DIR:-unset}" >> "$FLEET_STUB_LOG"
@@ -87,6 +87,7 @@ def test_install_is_idempotent(fleet_env):
     assert changed == [], f"a second `fleet install` changed: {changed[:20]}"
 
 
+@macos_launchd
 def test_install_sets_global_hookspath_and_update_job_names_the_record(fleet_env):
     clone = installed(fleet_env)
     (fleet_env.deploy / "scripts" / "pre-commit-score").write_text(FLEET_HOOK_TEXT)

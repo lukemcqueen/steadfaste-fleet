@@ -8,10 +8,11 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 
 import pytest
 
-from fleet_fixture import FLEET_HOOK_TEXT, BASH32, REPO, needs_bash32
+from fleet_fixture import FLEET_HOOK_TEXT, BASH32, REPO, macos_launchd, needs_bash32
 
 UN_REL = "ops/scripts/install/uninstall.sh"
 UNINSTALL = REPO / UN_REL
@@ -79,6 +80,7 @@ def test_unknown_harness_exit_2_nothing_changed(fleet_env):
 
 # ── X1 rows ─────────────────────────────────────────────────────────────────
 
+@macos_launchd
 def test_row_named_harness(fleet_env):
     clone = install(fleet_env)
     assert "loop-governance" in claude_servers(fleet_env)
@@ -97,6 +99,7 @@ def test_row_named_harness(fleet_env):
 def test_row_no_flag(fleet_env):
     clone = install(fleet_env)
     gw = fleet_env.home / "Library/LaunchAgents/com.hermes.fleet-gateway.plist"
+    gw.parent.mkdir(parents=True, exist_ok=True)
     gw.write_text("<plist/>\n")
     r = un(fleet_env, clone)
     assert r.returncode == 0, (r.stdout[-2000:], r.stderr[-2000:])
@@ -113,8 +116,9 @@ def test_row_no_flag(fleet_env):
 def test_row_all_removes_exact_units_only(fleet_env):
     clone = install(fleet_env)
     la = fleet_env.home / "Library/LaunchAgents"
+    la.mkdir(parents=True, exist_ok=True)
     ud = fleet_env.home / ".config/systemd/user"
-    ud.mkdir(parents=True)
+    ud.mkdir(parents=True, exist_ok=True)
     ours = [la / "com.hermes.fleet-gateway.plist", la / "com.hermes.fleet-gateway-testagent.plist",
             la / "com.hermes.fleet-dashboard.plist", ud / "fleet-dashboard.service",
             ud / "hermes-cortex-dashboard.service", ud / "fleet-gateway-testagent.service",
@@ -130,7 +134,8 @@ def test_row_all_removes_exact_units_only(fleet_env):
     assert [f for f in ours if f.exists()] == []
     assert all(f.exists() for f in other)
     assert "kept (not one of this host's exact fleet unit names)" in r.stdout
-    assert any("unload" in c for c in fleet_env.calls_of("launchctl"))
+    if sys.platform == "darwin":   # launchd is the macOS unit manager
+        assert any("unload" in c for c in fleet_env.calls_of("launchctl"))
     assert fleet_env.calls_of("sudo") == []
     assert fleet_env.deploy.is_dir()
 
@@ -381,6 +386,7 @@ def _cron_stand_in(env, clone):
     return fleet(env, clone, "install")
 
 
+@macos_launchd
 def test_reconnect_restores_host_and_every_allowed_harness(fleet_env):
     # codex's adapter needs a real `codex mcp` JSON surface, so its wiring may fail
     # here; what is asserted is WHICH harnesses the allowed-gate sends to wiring.
@@ -443,7 +449,7 @@ def test_purge_keeps_the_deploy_dir_when_a_step_failed(fleet_env):
 def test_unit_file_kept_when_the_service_is_still_active(fleet_env):
     clone = install(fleet_env)
     ud = fleet_env.home / ".config/systemd/user"
-    ud.mkdir(parents=True)
+    ud.mkdir(parents=True, exist_ok=True)
     unit = ud / "fleet-dashboard.service"
     unit.write_text("x\n")
     fleet_env.stub("systemctl", "exit 0")             # is-active → 0: still running
@@ -456,7 +462,7 @@ def test_unit_file_kept_when_the_service_is_still_active(fleet_env):
 def test_invalid_agent_name_skips_per_agent_units(fleet_env):
     clone = install(fleet_env)
     ud = fleet_env.home / ".config/systemd/user"
-    ud.mkdir(parents=True)
+    ud.mkdir(parents=True, exist_ok=True)
     victim = ud / "fleet-gateway-x.service"
     victim.write_text("x\n")
     r = un(fleet_env, clone, "--all", extra_env={"AGENT_NAME": "x fleet-gateway-x"})
