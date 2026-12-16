@@ -58,7 +58,9 @@ def _process_agent_name(pid: int):
         return None  # not set in its environment: the server resolves it itself — unknown
     except OSError:
         pass
-    try:  # macOS: environment is appended to the command by `ps eww`
+    # macOS: BSD `ps eww` (no dash) appends the environment to the command — verified against
+    # a real child process by test_real_process_environment_is_read (not injected).
+    try:
         out = subprocess.run(["ps", "eww", "-p", str(pid), "-o", "command="],
                              capture_output=True, text=True, timeout=20).stdout
     except (OSError, subprocess.SubprocessError):

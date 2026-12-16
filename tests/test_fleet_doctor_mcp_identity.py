@@ -1,6 +1,9 @@
 """A running fleet MCP server must carry the host's agent identity (the stale-`claude` incident)."""
 import importlib.util
+import os
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 BASE = Path(__file__).resolve().parents[1] / "ops/scripts/manage/fleet_doctor"
@@ -56,3 +59,21 @@ def test_agent_env_parsing(tmp_path):
 def test_the_live_scan_finds_a_real_server_name_and_does_not_raise():
     # reads the real process table; must never raise whatever is running
     assert isinstance(mod._running_servers(), list)
+
+
+def test_real_process_environment_is_read():
+    """No injection: spawn a real child with a known AGENT_NAME and read it back, on this OS."""
+    child = subprocess.Popen(["sleep", "30"], env={**os.environ, "AGENT_NAME": "probe-agent"})
+    try:
+        time.sleep(0.3)
+        assert mod._process_agent_name(child.pid) == "probe-agent"
+        other = subprocess.Popen(["sleep", "30"], env={**os.environ, "AGENT_NAME": "someone-else"})
+        try:
+            time.sleep(0.3)
+            assert mod._process_agent_name(other.pid) != "probe-agent"  # negative control
+        finally:
+            other.kill()
+            other.wait()
+    finally:
+        child.kill()
+        child.wait()
