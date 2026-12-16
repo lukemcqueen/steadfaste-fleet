@@ -210,8 +210,12 @@ Observed (record sections in brackets):
     (groups 3 and 4) and sudo, with the agents' user losing `docker`; or
   - (b) a separate **agent** unix user for the gateways and Hermes agents,
     leaving the current account as the operator.
-  Either option also gives a real NoNewPrivileges boundary: the agent cannot
-  start an unrestricted unit from a user manager it does not own (measurement 4).
+  Only option (b) gives a NoNewPrivileges boundary, and only if the agent user
+  has no user manager of its own (gateways run as system units with `User=`;
+  lingering and `user@` disabled for that user). Under (a) the agents keep the
+  current account, so a user manager they own still lets them start an
+  unrestricted unit (measurement 4, `NoNewPrivs: 0`): (a) removes Docker
+  access but not that boundary. Re-measure with the probe after B4.
 
 ### Phase C: docs
 - A security skill section (threat, probe, doctor check, the ratchet lint, and

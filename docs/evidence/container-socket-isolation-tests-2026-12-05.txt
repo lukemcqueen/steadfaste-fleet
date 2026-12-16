@@ -24,11 +24,13 @@ tests/test_doctor_container_socket.py ................................   [100%]
 ============================== 32 passed in 2.00s ==============================
 
 $ python -m pytest tests/test_docker_callers.py -q -rs -p no:cacheprovider
+# NOT VERBATIM: the progress line below is abbreviated (18 marks for 61 tests); the verbatim re-run is in the appendix.
 ..................                                                       [100%]
 
 ============================== 61 passed in 1.41s ==============================
 
 $ python -m pytest tests/test_pg_role_access.py -q -rs -p no:cacheprovider
+# NOT VERBATIM: only 3 of the 5 skips are listed and the progress line is absent; the verbatim re-run is in the appendix.
 SKIPPED [2] tests/test_pg_role_access.py:377: set FLEET_PG_LIVE=1 to check the live DB over TCP
 SKIPPED [1] tests/test_pg_role_access.py:389: set FLEET_PG_LIVE=1 to check the live DB over TCP
 ======================== 35 passed, 5 skipped in 0.25s =========================
@@ -54,3 +56,42 @@ $ python3 ops/scripts/security/docker_callers.py --check
 OK: 72 allowlisted docker callers, none new
 $ bash ops/scripts/manage/gen-skills-manifest.sh --check
 ✓ SKILLS-MANIFEST.md fresh (409 skills)
+
+# APPENDIX: unedited re-run on macOS (non-UTF8 filename test skips on APFS), tree at 5960a0c7f
+$ python -m pytest tests/test_docker_callers.py -q -rs -p no:cacheprovider
+============================= test session starts ==============================
+platform darwin -- Python 3.12.13, pytest-9.1.1, pluggy-1.6.0
+rootdir: /Users/luke/steadfaste-fleet
+configfile: pytest.ini
+plugins: timeout-2.4.0, anyio-4.15.1
+timeout: 120.0s
+timeout method: signal
+timeout func_only: False
+collected 61 items
+
+tests/test_docker_callers.py ........................................... [ 70%]
+..............s...                                                       [100%]
+
+=========================== short test summary info ============================
+SKIPPED [1] tests/test_docker_callers.py:296: filesystem cannot hold a non-UTF8 filename
+======================== 60 passed, 1 skipped in 1.75s =========================
+
+$ python -m pytest tests/test_pg_role_access.py -q -rs -p no:cacheprovider
+============================= test session starts ==============================
+platform darwin -- Python 3.12.13, pytest-9.1.1, pluggy-1.6.0
+rootdir: /Users/luke/steadfaste-fleet
+configfile: pytest.ini
+plugins: timeout-2.4.0, anyio-4.15.1
+timeout: 120.0s
+timeout method: signal
+timeout func_only: False
+collected 40 items
+
+tests/test_pg_role_access.py ...................................sssss    [100%]
+
+=========================== short test summary info ============================
+SKIPPED [1] tests/test_pg_role_access.py:337: set FLEET_PG_LIVE=1 to check the live DB over TCP
+SKIPPED [1] tests/test_pg_role_access.py:365: set FLEET_PG_LIVE=1 to check the live DB over TCP
+SKIPPED [2] tests/test_pg_role_access.py:377: set FLEET_PG_LIVE=1 to check the live DB over TCP
+SKIPPED [1] tests/test_pg_role_access.py:389: set FLEET_PG_LIVE=1 to check the live DB over TCP
+======================== 35 passed, 5 skipped in 0.13s =========================
