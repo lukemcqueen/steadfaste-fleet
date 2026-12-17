@@ -90,8 +90,15 @@ def prune_content(args):
         print(f"Backup: {backup}")
         try:
             conn.execute("BEGIN IMMEDIATE")
+            # Re-select under the write lock: the list above and the backup ran
+            # unlocked, so a concurrent writer may have changed or removed rows.
+            ids = [r[0] for r in conn.execute(
+                "SELECT rowid FROM content_assets WHERE length(content) > ?", (cap,))]
             for rid in ids:
-                (text,) = conn.execute("SELECT content FROM content_assets WHERE rowid=?", (rid,)).fetchone()
+                row = conn.execute("SELECT content FROM content_assets WHERE rowid=?", (rid,)).fetchone()
+                if row is None:
+                    continue
+                text = row[0]
                 conn.execute("UPDATE content_assets SET content=? WHERE rowid=?",
                              (cap_content(text, len(text), cap), rid))
             left = conn.execute("SELECT COUNT(*) FROM content_assets WHERE length(content) > ?", (cap,)).fetchone()[0]
