@@ -6589,18 +6589,22 @@ PLAN_FINDING_FORMS = ("Fixed: <finding_id> — <what changed, commit>",
 
 def _stored_plan_review(cycle_id) -> Optional[dict]:
     """The cycle's stored review IF it is not a close-time self-review, else None."""
-    conn = _db()
+    conn = None
     try:
+        conn = _db()
         row = conn.execute(
             "SELECT reviewer_id, verdict, findings_json FROM adversarial_reviews"
             " WHERE cycle_id=?", (cycle_id,)).fetchone()
         if not row or str(row["reviewer_id"] or "").startswith("adv-review-"):
             return None
         return dict(row)
-    except sqlite3.Error:
+    except sqlite3.Error as e:
+        log.warning("plan-review gate: cannot read the stored review of cycle %s (%s) — the "
+                    "gate is SKIPPED for this close", cycle_id, e)
         return None
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
 
 
 def _plan_review_gate(cycle: dict) -> Optional[CallToolResult]:

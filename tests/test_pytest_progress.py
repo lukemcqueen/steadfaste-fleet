@@ -155,3 +155,16 @@ def test_skill_template_matches_the_live_plugin():
     """skills/software-development/change-test-loop ships this plugin to other repos; they must not drift."""
     tpl = ROOT / "skills/software-development/change-test-loop/templates/fleet_pytest_progress.py"
     assert tpl.read_text() == (PLUGINS / "fleet_pytest_progress.py").read_text()
+
+
+def test_malformed_env_values_fall_back_to_defaults(monkeypatch):
+    """A bad STEADFASTE_PROGRESS_INTERVAL must not break the whole suite at import."""
+    import importlib.util
+    plugin = Path(__file__).resolve().parent / "plugins" / "fleet_pytest_progress.py"
+    for bad in ("60s", "", "-5", "0"):
+        monkeypatch.setenv("STEADFASTE_PROGRESS_INTERVAL", bad)
+        monkeypatch.setenv("STEADFASTE_MAX_LOAD_FRACTION", "x")
+        spec = importlib.util.spec_from_file_location("fpp_env_probe", plugin)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        assert mod.INTERVAL == 60.0 and mod.MAX_LOAD_FRACTION == 0.9, bad

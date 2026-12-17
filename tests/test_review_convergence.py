@@ -475,3 +475,11 @@ def test_plan_review_gate_runs_before_the_close_time_review():
     src = _SERVER.read_text()
     end = src[src.index("def _end_change("):src.index("def _receipt_close_note(")]
     assert end.index("_plan_review_gate(") < end.index("_adversarial_review_gate(")
+
+
+def test_plan_gate_logs_when_it_cannot_read_the_review(gov, caplog):
+    """The gate stays non-raising, but a skipped gate is no longer silent (ADV-15369-2)."""
+    gov.LOOP_DB.write_text("not a database")
+    with caplog.at_level("WARNING"):
+        assert gov._plan_review_gate({"id": 7, "outcome_note": "", "close_note": ""}) is None
+    assert "plan-review gate: cannot read" in caplog.text

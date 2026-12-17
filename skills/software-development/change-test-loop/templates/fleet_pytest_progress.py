@@ -34,7 +34,16 @@ try:
     _OUT = os.fdopen(os.dup(2), "w", buffering=1)
 except OSError:  # pragma: no cover - no usable fd 2
     _OUT = sys.__stderr__
-INTERVAL = float(os.environ.get("STEADFASTE_PROGRESS_INTERVAL", "60"))
+def _env_float(name, default):
+    """A malformed value falls back to the default: a progress heartbeat must never break the run."""
+    try:
+        value = float(os.environ.get(name, default))
+    except ValueError:
+        return float(default)
+    return value if value > 0 else float(default)
+
+
+INTERVAL = _env_float("STEADFASTE_PROGRESS_INTERVAL", 60)
 
 
 def fmt_duration(seconds: float) -> str:
@@ -44,7 +53,7 @@ def fmt_duration(seconds: float) -> str:
     return f"{h}h{m:02d}m" if h else (f"{m}m{s:02d}s" if m else f"{s}s")
 
 
-MAX_LOAD_FRACTION = float(os.environ.get("STEADFASTE_MAX_LOAD_FRACTION", "0.9"))
+MAX_LOAD_FRACTION = _env_float("STEADFASTE_MAX_LOAD_FRACTION", 0.9)
 
 
 def resource_note(load1: float, cpus: int, rss_mb: float):

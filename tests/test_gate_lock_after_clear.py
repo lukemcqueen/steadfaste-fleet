@@ -27,19 +27,26 @@ def load():
     return module
 
 
+HARNESS = 424242
+
+
 @pytest.fixture
 def gate(tmp_path, monkeypatch):
     for name in ("HERMES_SESSION_ID", "FLEET_SESSION_KEY", "PI_SESSION_ID", "CODEX_SESSION_ID"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "after")
-    monkeypatch.setenv("CLAUDE_PID", str(os.getppid()))
+    # A fixed fake harness pid, with the process tree faked to match: the real parent is
+    # pid 1 when pytest runs backgrounded/orphaned, which harness_pid() rightly refuses.
+    monkeypatch.setenv("CLAUDE_PID", str(HARNESS))
     module = load()
+    monkeypatch.setattr(module, "_parent_pid",
+                        lambda pid: HARNESS if pid == os.getpid() else 1)
     module.GOV_DIR = tmp_path
     root = tmp_path / "proj"
     root.mkdir()
     module.repo_root = lambda: root
 
-    def lock(session=OLD, owner=os.getppid(), task="mine"):
+    def lock(session=OLD, owner=HARNESS, task="mine"):
         (tmp_path / f".governance-{session}.json").write_text(json.dumps(
             {"session_id": session, "repo_slug": "proj", "repo_path": str(root),
              "harness_pid": owner, "task_id": task}))
