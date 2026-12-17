@@ -1147,6 +1147,55 @@ def check_claude_no_verify_hook(res: "Results") -> None:
             "not registered in ~/.claude/settings.json — Claude Code can skip git hooks", fix)
 
 
+_SESSION_STORE_ENFORCED = {"claude-code", "hermes"}
+
+
+def check_session_store_guard(res: "Results") -> None:
+  """The cross-project session-store guard (operator 2026-12-17): policy deployed, Claude hook
+  registered with the `|| exit 2` shim, Hermes enforcer wired to the same policy — and every
+  harness WITHOUT a pre-tool hook named as uncovered, never silent (residual r2)."""
+  name = "Session-store guard"
+  lib = HOME / ".steadfaste-fleet" / "scripts" / "lib" / "session-store-guard.py"
+  hook = HOME / ".steadfaste-fleet" / "harnesses" / "claude-code" / "session-store-hook.py"
+  fix = "Run: bash ~/steadfaste-fleet/ops/scripts/fleet-update.sh, then " \
+        "bash ~/steadfaste-fleet/ops/scripts/install/install-claude-governance.sh"
+  if not lib.exists():
+    res.add(name, "FAIL", f"policy not deployed ({lib})", fix)
+    return
+  plugin = HOME / ".hermes" / "plugins" / "governance-enforcer" / "__init__.py"
+  if plugin.exists() and "session-store-guard.py" not in plugin.read_text(errors="replace"):
+    res.add(name, "FAIL", "deployed Hermes enforcer does not load the session-store policy", fix)
+    return
+  if claude_code_present():
+    settings = HOME / ".claude" / "settings.json"
+    try:
+      data = json.loads(settings.read_text()) if settings.exists() else {}
+    except (OSError, ValueError) as exc:
+      res.add(name, "FAIL", f"cannot read {settings}: {exc}", fix)
+      return
+    commands = [
+      str(h.get("command", ""))
+      for e in (data.get("hooks") or {}).get("PreToolUse", [])
+      for h in e.get("hooks", []) if "session-store-hook.py" in str(h.get("command", ""))]
+    if not hook.exists() or not commands:
+      res.add(name, "FAIL", "Claude hook not deployed or not registered in ~/.claude/settings.json", fix)
+      return
+    if not any(c.rstrip().endswith("|| exit 2") for c in commands):
+      res.add(name, "FAIL", "Claude hook registered without the `|| exit 2` shim", fix)
+      return
+  res.add(name, "PASS", "policy deployed; Claude hook and Hermes enforcer use it")
+  try:
+    reg = (FLEET_REPO / "ops" / "install" / "harnesses" / "registry.yaml").read_text()
+    head = reg.split("\n  - name: steadfaste-tui", 1)[0]
+    names = re.findall(r"^  - name: (\S+)", head, re.M)
+  except OSError:
+    return
+  gaps = sorted(set(names) - _SESSION_STORE_ENFORCED)
+  if gaps:
+    res.add("Session-store guard coverage", "INFO",
+            "no pre-tool hook, instruction-only: " + ", ".join(gaps))
+
+
 _USAGE_DENY_RULES = (
   "Read(node_modules/**)", "Read(.venv/**)", "Read(__pycache__/**)", "Read(dist/**)",
   "Read(*.min.js)", "Read(package-lock.json)", "Read(yarn.lock)", "Read(pnpm-lock.yaml)",

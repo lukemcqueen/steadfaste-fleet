@@ -279,6 +279,29 @@ that fails tomorrow.
   hack with extra steps: it fixes one host and hides the defect from the
   fleet.
 
+## Stay In Your Own Project's Memory and Transcripts (Luke 2026-12-17)
+
+Harnesses keep per-project memory and full session transcripts on the host
+(`~/.claude/projects/<slug>/`, `~/.codex/sessions`, `~/.hermes/sessions` and
+`memories`, `~/.pi/agent/sessions`, `~/.local/share/opencode`). All agents run
+as one OS user, so nothing but this rule keeps one project's agent out of
+another's prompts. Read and write only your OWN project's store. Another
+project's store needs an operator grant: ask the operator, naming the project
+and why; they run `python3 ~/.steadfaste-fleet/scripts/manage/fleet-session-access.py grant
+--target=<project> --requester=<you> --for 1h --reason "<why>"` (time-boxed,
+logged, writes never granted). Do not try another route: a refusal is the
+answer, and listing the store root is allowed but recursive scans from an
+ancestor (`grep -r ~`) are not — narrow the path to your repo.
+
+Enforced by `ops/scripts/lib/session-store-guard.py` (one policy; loads only
+from the deployed copy) through the Claude Code hook
+(`session-store-hook.py`) and the Hermes enforcer; the doctor's
+"Session-store guard" check names every harness with no pre-tool hook (codex,
+pi, opencode, copilot, cursor, kilo, docker-agent), where this paragraph is the
+only control. It is a lane guard, not a security boundary: a script that
+builds the path at run time is not seen, and fleet-context `session_search`
+reads across sessions server-side (residuals r1–r5 in the module docstring).
+
 ## Slice Discipline — Small, Pro-Reviewed, Verified (Luke 2026-11-04)
 
 For ANY non-trivial task (a feature, a pipeline, a harness wiring, or a change the plan-review gate counts as a slice — more than 3 source files or more than 200 changed lines):

@@ -730,6 +730,10 @@ register "ops/scripts/lib/git-stalled-rebase.sh"           "${FLEET_DEPLOY_HOME}
 # Typed git hook-skip detector (cycle 11598). Loaded ONLY from this deployed path by the
 # governance enforcer and the Claude Code no-verify hook — never from a checkout an agent edits.
 register "ops/scripts/lib/git-hook-bypass.py"              "${FLEET_DEPLOY_HOME}/scripts/lib/git-hook-bypass.py"
+# Session-store policy (2026-12-17): loaded ONLY from this deployed path by the Hermes enforcer,
+# the Claude hook and the operator grant CLI.
+register "ops/scripts/lib/session-store-guard.py"          "${FLEET_DEPLOY_HOME}/scripts/lib/session-store-guard.py"
+register "ops/scripts/manage/fleet-session-access.py"      "${FLEET_DEPLOY_HOME}/scripts/manage/fleet-session-access.py"
 register "ops/scripts/manage/verify-stamp-repo-tuple.py"   "${FLEET_DEPLOY_HOME}/scripts/manage/verify-stamp-repo-tuple.py"
 register "ops/scripts/manage/orch-task-board-digest.py"  "${FLEET_DEPLOY_HOME}/scripts/orch-task-board-digest.py"
 register "ops/scripts/manage/apply-repo-efficiency.py"   "${FLEET_DEPLOY_HOME}/scripts/apply-repo-efficiency.py"
@@ -1128,6 +1132,8 @@ register "ops/install/harnesses/claude-code/skill-load-hook.py" "${FLEET_DEPLOY_
 # Claude Code PreToolUse/Bash hook (cycle 11598): refuses typed git hook skips with the same
 # detector the Hermes enforcer loads; install-claude-governance.sh merges it into settings.json.
 register "ops/install/harnesses/claude-code/no-verify-hook.py" "${FLEET_DEPLOY_HOME}/harnesses/claude-code/no-verify-hook.py"
+# Session-store guard hook (2026-12-17): keeps agents out of other projects' memory/transcripts.
+register "ops/install/harnesses/claude-code/session-store-hook.py" "${FLEET_DEPLOY_HOME}/harnesses/claude-code/session-store-hook.py"
 register "ops/scripts/manage/mycortex-parity.py"      "${FLEET_DEPLOY_HOME}/scripts/mycortex-parity.py"
 register "ops/scripts/manage/mycortex"                "${FLEET_DEPLOY_HOME}/scripts/mycortex"
 # mycortex-postgres compose (dedicated steadfaste-fleet-owned Postgres, NOT langfuse)

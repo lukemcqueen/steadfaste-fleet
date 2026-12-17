@@ -456,6 +456,18 @@ if [[ "$MODE" == "add" && -f "$NO_VERIFY_HOOK" ]]; then
 elif [[ "$MODE" == "add" ]]; then
   echo "Warning: $NO_VERIFY_HOOK not deployed — run fleet-update.sh, then this script."
 fi
+# Session-store hook (operator 2026-12-17): keeps an agent in its own project's memory and
+# transcripts; another project's store needs an operator grant. Same `|| exit 2` shim and
+# quoting as the no-verify hook above; the shared policy is scripts/lib/session-store-guard.py.
+SESSION_STORE_HOOK="${HOME}/.steadfaste-fleet/harnesses/claude-code/session-store-hook.py"
+if [[ "$MODE" == "add" && -f "$SESSION_STORE_HOOK" ]]; then
+  _gov_snap "$CLAUDE_SETTINGS"
+  SS_CMD="$(printf '%q %q' "$PY_CMD" "$SESSION_STORE_HOOK") || exit 2"
+  "$PY_CMD" "$SESSION_STORE_HOOK" --install "$CLAUDE_SETTINGS" "$SS_CMD"
+  _gov_keep_bak "$CLAUDE_SETTINGS" "${CLAUDE_SETTINGS}.bak.governance"
+elif [[ "$MODE" == "add" ]]; then
+  echo "Warning: $SESSION_STORE_HOOK not deployed — run fleet-update.sh, then this script."
+fi
 # Usage defaults (operator 2026-12-09, task_event #472) live in their own installer,
 # which sits beside this one in the repo and when deployed; fleet-update runs THIS script
 # on every update, so this call is how every Claude host gets them. A failure is this

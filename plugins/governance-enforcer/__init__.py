@@ -1381,6 +1381,49 @@ def _load_git_bypass_module() -> Any:
         return None
 
 
+# ── Session-store guard (operator directive 2026-12-17) ──────────────────────────────────────
+# One policy, shared with the Claude Code hook: ops/scripts/lib/session-store-guard.py, loaded
+# ONLY from the deployed copy. Refuses reads of, and writes into, another project's memory or
+# transcripts unless the operator granted access. FAIL CLOSED but scoped: a load/raise failure
+# refuses only calls that name a store (coarse pattern), never ordinary work, and never reaches
+# the global crash handler. Residual r4: Hermes session_search is not judged here.
+_SESSION_GUARD_DEPLOYED = Path.home() / ".steadfaste-fleet" / "scripts" / "lib" / "session-store-guard.py"
+_SESSION_GUARD_MOD: Any = None
+_SESSION_GUARD_TOOLS = {"read_file", "search_files", "write_file", "patch", "terminal"}
+_SESSION_STORE_FALLBACK = re.compile(
+    r"\.claude/projects|\.codex/sessions|\.hermes/(?:sessions|memories)|\.pi/agent/sessions"
+    r"|\.local/share/opencode|session-grants\.json|fleet-session-access",
+    re.IGNORECASE,
+)
+
+
+def _load_session_guard() -> Any:
+    global _SESSION_GUARD_MOD
+    if _SESSION_GUARD_MOD is not None:
+        return _SESSION_GUARD_MOD
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("session_store_guard", _SESSION_GUARD_DEPLOYED)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"no loader for {_SESSION_GUARD_DEPLOYED}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    _SESSION_GUARD_MOD = mod
+    return mod
+
+
+def _session_store_reason(tool_name: str, args: dict, cwd: str) -> Optional[str]:
+    """Why this call crosses into another project's session store, or None. Never raises."""
+    if tool_name not in _SESSION_GUARD_TOOLS:
+        return None
+    try:
+        return _load_session_guard().find_cross_access(tool_name, args, cwd, "hermes", "")
+    except Exception as exc:  # noqa: BLE001 — a broken guard must not open the gate
+        if _SESSION_STORE_FALLBACK.search(json.dumps(args, default=str)):
+            return (f"call names a session store and the precise check failed "
+                    f"({type(exc).__name__}: {exc}) — operator: run fleet-update.sh")
+        return None
+
+
 def _terminal_cwd(args: dict) -> str:
     """The call's working directory if the args name one, else this process's cwd. The terminal
     tool's persistent shell cwd is not in args; see residual r3 in git-hook-bypass.py."""
@@ -3019,6 +3062,18 @@ def register(ctx):
                     # reflexion gate now asks. Best-effort and off the hot path;
                     # a failure is logged, never silent (see _record_tool_event).
                     _record_tool_event(hermes_session_id, skill_name)
+
+            # ── Session-store guard: BEFORE every read-only early return ──
+            # READ_TOOLS and the read-only terminal fast path both `return None` below, so the
+            # check must sit above them or `cat`/`read_file` of another project's transcripts
+            # would exit before any other gate runs.
+            _store_reason = _session_store_reason(
+                tool_name, args, _terminal_cwd(args) if tool_name == "terminal" else os.getcwd())
+            if _store_reason:
+                return {"action": "block", "message": (
+                    "🚫 SESSION STORE ACCESS REFUSED — " + _store_reason + "\n\n"
+                    "Agents stay in their own project's memory and transcripts. Ask the operator "
+                    "for a time-boxed grant; do not try another route.")}
 
             # ── Read-only tools exempt from skills gate ─────────────
             # Read-only tools (read_file, search_files, web_search, skill_view, etc.)
