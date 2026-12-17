@@ -84,6 +84,9 @@ RECURSIVE_CMDS = {"rg", "ag", "ack", "grep", "egrep", "fgrep", "find", "fd", "ls
 _PATH_KEYS = ("file_path", "path", "notebook_path", "paths", "directory", "dir")
 _PATTERN_KEYS = ("pattern", "glob", "include")
 MAX_GLOB = 200
+SINGLE_PATH_CMDS = {"cat", "head", "tail", "less", "more", "wc", "file", "stat", "echo", "printf",
+                    "ls", "pwd", "test", "[", "cd", "mkdir", "touch", "source", "open", "realpath",
+                    "dirname", "basename", "readlink", "export", "true", "false", ":"}
 
 
 def slug(path: str) -> str:
@@ -237,8 +240,11 @@ def shell_paths(command: str, cwd: str):
             continue
         if recursive and not paths:
             paths = [_fold(_real(cur))]  # `rg foo` scans the cwd
+        # Default-deny for ancestors: any command not known to touch one path at a time is treated
+        # as descending (tar, cp -r, rsync, zip, scp, cpio ... — a list of bad commands never ends).
+        descends = recursive or cmd not in SINGLE_PATH_CMDS
         for p in paths:
-            yield p, recursive
+            yield p, descends
 
 
 # ── decision ────────────────────────────────────────────────────────────────────────────────────
