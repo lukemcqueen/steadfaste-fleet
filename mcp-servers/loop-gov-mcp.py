@@ -8432,7 +8432,7 @@ def _run_cleanup(repo: Optional[Path]) -> str:
             continue
         try:
             r = subprocess.run([sys.executable, str(script), *argv], capture_output=True,
-                               text=True, timeout=CLEANUP_TIMEOUT_S)
+                               text=True, errors="replace", timeout=CLEANUP_TIMEOUT_S)
         except (OSError, subprocess.SubprocessError) as e:
             lines.append(f"  ! {name} failed: {e}")
             continue
@@ -8696,7 +8696,11 @@ def _end_change(args: dict) -> CallToolResult:
     # released, and the agent only learned the receipt was missing when `git push`
     # refused — by which point the lock that could re-mint it was gone.
     receipt_note = _receipt_close_note(receipt_fail)
-    cleanup_note = _run_cleanup(_lock_repo(lock))
+    try:
+        cleanup_note = _run_cleanup(_lock_repo(lock))
+    except Exception as e:  # noqa: BLE001 — the lock is already released; cleanup never fails a close
+        log.warning("end_change cleanup failed: %s", e)
+        cleanup_note = ""
 
     return CallToolResult(content=[TextContent(
         type="text",

@@ -105,7 +105,9 @@ class ProgressPlugin:
     def pytest_collection_finish(self, session):
         self.all_ids = [i.nodeid for i in session.items]
         try:
-            self.history = json.loads(self.history_file.read_text())
+            loaded = json.loads(self.history_file.read_text())
+            # Only a {test id: seconds} mapping is history; null, a list or non-numbers are not.
+            self.history = ({k: float(v) for k, v in loaded.items()} if isinstance(loaded, dict) else {})
         except Exception:
             self.history = {}
         self.started = time.time()
