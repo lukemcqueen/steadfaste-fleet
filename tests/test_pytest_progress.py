@@ -175,14 +175,15 @@ def test_odd_history_files_are_ignored_not_fatal(tmp_path, monkeypatch, payload)
     """Well-formed JSON that is not {test id: seconds} must not crash the collection hook."""
     import importlib.util, types
     plugin = Path(__file__).resolve().parent / "plugins" / "fleet_pytest_progress.py"
-    spec = importlib.util.spec_from_file_location("fpp_hist_probe", plugin)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
     hist = tmp_path / "h.json"
     hist.write_text(payload)
     monkeypatch.setenv("STEADFASTE_PROGRESS_HISTORY", str(hist))
     monkeypatch.setenv("STEADFASTE_PROGRESS_FILE", str(tmp_path / "s.json"))
+    spec = importlib.util.spec_from_file_location("fpp_hist_probe", plugin)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
     p = mod.ProgressPlugin(tmp_path)
+    assert p.history_file == hist, "the test must read the payload it wrote"
     p._emit = lambda **k: None
     monkeypatch.setattr(mod.threading, "Thread", lambda **k: types.SimpleNamespace(start=lambda: None))
     p.pytest_collection_finish(types.SimpleNamespace(items=[types.SimpleNamespace(nodeid="t::a")]))

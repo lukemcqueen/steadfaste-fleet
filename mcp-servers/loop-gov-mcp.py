@@ -8700,7 +8700,7 @@ def _end_change(args: dict) -> CallToolResult:
         cleanup_note = _run_cleanup(_lock_repo(lock))
     except Exception as e:  # noqa: BLE001 — the lock is already released; cleanup never fails a close
         log.warning("end_change cleanup failed: %s", e)
-        cleanup_note = ""
+        cleanup_note = f"\n\n🧹 Cleanup (automatic):\n  ! cleanup failed: {e}"
 
     return CallToolResult(content=[TextContent(
         type="text",

@@ -86,3 +86,19 @@ def test_wiring_end_after_release_and_begin_before_the_lock():
 
 def test_conftest_keeps_every_other_test_off_the_host():
     assert "FLEET_NO_HARNESS_CLEANUP" in (REPO / "tests" / "conftest.py").read_text()
+
+
+def test_cleanup_tolerates_undecodable_output(gov, tmp_path):
+    """Non-UTF-8 bytes from a janitor must not raise (decoded with errors=replace)."""
+    _stub(gov, "agent-janitor.py",
+          "import sys\nsys.stdout.buffer.write(b'removed finished worktree: /x/\\xff\\xfe\\n')\n")
+    _stub(gov, "disk-cleanup.py", "")
+    assert "removed finished worktree: /x/" in gov._run_cleanup(tmp_path)
+
+
+def test_end_change_survives_a_raising_cleanup_and_says_so():
+    """The close path must report, not propagate, a cleanup failure (lock is already released)."""
+    src = SERVER.read_text()
+    end = src[src.index("def _end_change("):src.index("def _receipt_close_note(")]
+    block = end[end.index("try:\n        cleanup_note"):end.index("{receipt_note}{cleanup_note}")]
+    assert "except Exception" in block and "! cleanup failed: {e}" in block
