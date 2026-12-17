@@ -79,6 +79,19 @@ def test_a_tick_carries_the_resource_numbers(tmp_path):
     assert "host_saturated" in state and "load " in state["resources"]
 
 
+def test_status_file_is_written_even_when_the_tick_cannot_print(tmp_path, monkeypatch):
+    class Dead:
+        def write(self, *_):
+            raise OSError("closed")
+        flush = write
+    monkeypatch.setattr(pp, "_OUT", Dead())
+    plugin = pp.ProgressPlugin(tmp_path)
+    plugin.status_file = tmp_path / "status.json"
+    plugin.all_ids = ["a"]
+    plugin._emit(note="x")
+    assert json.loads((tmp_path / "status.json").read_text())["total"] == 1
+
+
 def test_formatting():
     assert pp.fmt_duration(59) == "59s" and pp.fmt_duration(125) == "2m05s" and pp.fmt_duration(3700) == "1h01m"
 

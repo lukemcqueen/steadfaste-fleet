@@ -161,8 +161,12 @@ class ProgressPlugin:
             parts.append(res_text)
         if note:
             parts.append(note)
+        # Independent guards: a dead stderr dup must not leave the status file stale (a monitor would read old numbers as live).
         try:
             print(" | ".join(parts), file=_OUT, flush=True)
+        except Exception:
+            pass
+        try:
             self.status_file.write_text(json.dumps(state, indent=1))
         except Exception:
             pass
