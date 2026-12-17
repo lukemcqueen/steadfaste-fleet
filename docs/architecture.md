@@ -182,7 +182,7 @@ journalctl --user -u legacy-autopilot.service -f
 
 With Postgres, `mycortex query` and other CLI commands work **while the sync daemon is running** — no lock contention. Unlike PGLite, the Postgres engine supports concurrent connections.
 
-See [`docs/legacy Postgres-migration.md`](legacy Postgres-migration.md) for setup and [`docs/mycortex-pglite-recovery.md`](mycortex-pglite-recovery.md) for legacy rollback.
+The Postgres migration and PGLite rollback guides are no longer maintained in this repo; see `skills/devops/postgres-docker/SKILL.md` for the current Postgres setup.
 
 ### Initial Setup (fresh install)
 

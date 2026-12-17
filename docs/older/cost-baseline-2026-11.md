@@ -1,3 +1,5 @@
+> **Archived 2026-12-17 — historical dated record, not current instruction.** Current docs: [`docs/DOCS-INDEX.md`](../DOCS-INDEX.md) · archive rules: [`docs/older/README.md`](README.md).
+
 # Fleet Cost Baseline — 2026-11-01..2026-11-07
 
 **Story:** c579ef95 *Fleet cost under $10/day avg + halve review queue*

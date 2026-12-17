@@ -200,7 +200,7 @@ Update any MEMORY.md pointers that referenced the old location.
 
 ## See Also
 
-- [Deprecated Profile Model](./deprecated-profile-model.md) — The old per-project profile approach (archived)
+- [Deprecated Profile Model](./older/deprecated-profile-model.md) — The old per-project profile approach (archived)
 - [Memory Architecture (Pointer Pattern)](./agent-memory-pointer-pattern.md) — How MEMORY.md compact pointers work
 - [Architecture Overview](./architecture.md) — System architecture
 - [Troubleshooting](./troubleshooting.md)

@@ -243,7 +243,7 @@ without it a broken host was told `ok: … imports all 6 declared requirements` 
 nothing. Evidence: `docs/evidence/verify-mcp-sdk-guard.sh` beside its captured run (the pinned
 baseline reproduces the reported `TypeError`; this tree imports, warns, and keeps the CLI
 working). Tests: `tests/test_loop_gov_cli.py` (both SDK generations fabricated in-test),
-`tests/test_fix_cortex_venv.py`.
+`tests/test_fix_fleet_venv.py`.
 
 ---
 

@@ -1,3 +1,5 @@
+> **Archived 2026-12-17 — historical plan, not current instruction.** Current docs: [`docs/DOCS-INDEX.md`](../../DOCS-INDEX.md) · archive rules: [`docs/older/README.md`](../README.md).
+
 # DRY the Reviewer Model — Single Consistent Source
 
 > For Hermes: TDD, one slice per commit, no `--no-verify`. Pro-reviewed before implementation.

@@ -1,3 +1,5 @@
+> **Archived 2026-12-17 — historical plan, not current instruction.** Current docs: [`docs/DOCS-INDEX.md`](../../DOCS-INDEX.md) · archive rules: [`docs/older/README.md`](../README.md).
+
 # Plan — Decouple mycortex from the Hermes plugin, wire every host on update
 
 Cycle 14947 · task `mycortex-decouple` · operator directives: *"decouple safely to

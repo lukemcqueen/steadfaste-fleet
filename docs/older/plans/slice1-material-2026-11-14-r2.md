@@ -1,3 +1,5 @@
+> **Archived 2026-12-17 — historical plan, not current instruction.** Current docs: [`docs/DOCS-INDEX.md`](../../DOCS-INDEX.md) · archive rules: [`docs/older/README.md`](../README.md).
+
 # Slice 1 Material — docs/skill clarity for public product (REVISED after pro review)
 
 > Findings ADV-0-1..4 from the pro review (cycle 14738) are folded below; each

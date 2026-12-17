@@ -1162,7 +1162,7 @@ ls -la ~/.hermes/plugins/governance-enforcer/  # should show plugin.yaml, __init
 
 **Root cause:** The `get_scored_tasks()` function in the old `score-auditor.py` searched for DB tables named `cycles` or `cycle_scores`, but the actual table created by `loop_db.py` is named `loop_cycles`. This caused `get_scored_tasks()` to return an empty set every time, making every modified file appear "unscored."
 
-**Status:** `score-auditor` was renamed to `governance-auditor` and fully rewritten. The new implementation (`ops/scripts/manage/governance-auditor.py`) uses a file-system scan approach, not `get_scored_tasks()`, so this bug no longer applies.
+**Status:** `score-auditor` was renamed to `governance-auditor` and fully rewritten. The new implementation (`ops/scripts/manage/agent-governance-auditor.py`) uses a file-system scan approach, not `get_scored_tasks()`, so this bug no longer applies.
 
 ### 22. Session cache / cache_search not working
 
@@ -1193,7 +1193,7 @@ scoring-activity-watchdog: DB not found at ~/.steadfaste-fleet/state/loop-govern
 
 **Fix applied 2026-07-13:** All references corrected from `state/` to `data/` in:
 - `core/governance/score_cycle.py`, `loop_evaluator.py`, `loop_db.py`, `loop_feedback.py`, `loop_config.py`, `auto_apply.py`, `verify.sh`
-- `ops/scripts/health/scoring-activity-watchdog.py`, `ops/scripts/manage/governance-auditor.py`
+- `ops/scripts/health/agent-scoring-activity-watchdog.py`, `ops/scripts/manage/agent-governance-auditor.py`
 - `~/.steadfaste-fleet/hooks/pre-commit`
 - `docs/git-enforcement.md`, `docs/loop-governance-reference.md`
 - `skills/devops/loop-governance/SKILL.md`

@@ -8,7 +8,7 @@
 > cleanup** procedure, not a migration procedure.
 > **Companion:** `docs/runbooks/fleet-env-migration.md` (the ONE canonical
 > `.env` — where values live) · `docs/rename-followups-steadfaste-fleet.md`
-> (what is deliberately kept) · `docs/plans/cortex-to-fleet-rename-plan.md`
+> (what is deliberately kept) · `docs/older/plans/cortex-to-fleet-rename-plan.md`
 > (the plan, now historical).
 
 ## 1. What "converged" means (check these, in this order)

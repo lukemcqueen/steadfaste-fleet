@@ -1,5 +1,7 @@
 # Bus Scale — Enterprise-Grade Hermes Agent Fleet Bus
 
+> **Status (audited 2026-12-17): design set, mostly unbuilt.** Of the gaps below only the per-queue circuit breaker (`core/fleet_bus/circuit_breaker.py`) and rate limiting (`core/fleet_bus/ratelimit.py`) exist in `core/fleet_bus/`; the files the sub-docs name that are absent from the tree (sharding, audit log, metrics, long-poll, the `tests/integration/bus/` harness) are proposals, not shipped code.
+>
 > **Scaling the Steadfaste Fleet Agent Bus (PGMQ + FastAPI) from ~6 agents to 1000+ agents.**
 > Design documents, user stories, and implementation plans for all identified gaps.
 
@@ -53,7 +55,7 @@ All designs in this directory follow these principles:
 | Document | Covers |
 |----------|--------|
 | [User Stories](stories.md) | Full story decomposition — all stories sliced vertically by user value |
-| [Credential Provisioning API](credential-provisioning-api.md) | `hermes cortex agent add` — automated agent onboarding |
+| Credential Provisioning API (design doc not written) | `hermes cortex agent add` — automated agent onboarding |
 | [Inner Body JSON Fix](inner-body-json-fix.md) | Auto-parse inner body in `bus_send`/`bus_read` |
 | [Agent Labels + Targeted Updates](agent-labels.md) | Canary deployments via agent metadata |
 | [Queue Sharding](queue-sharding.md) | Horizontal scale via Postgres hash sharding |

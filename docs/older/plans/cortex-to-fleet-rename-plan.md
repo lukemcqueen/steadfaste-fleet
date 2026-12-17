@@ -1,3 +1,5 @@
+> **Archived 2026-12-17 — historical plan, not current instruction.** Current docs: [`docs/DOCS-INDEX.md`](../../DOCS-INDEX.md) · archive rules: [`docs/older/README.md`](../README.md).
+
 # Plan — `cortex-` short-name rename (`cortex-*` / `cortex_*` / `CORTEX_*` → `fleet-*`)
 
 > **Status: LANDED (2026-11-12/13).** P0–P7 were executed. The env family (P4) shipped as

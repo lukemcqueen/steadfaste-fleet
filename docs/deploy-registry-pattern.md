@@ -34,15 +34,7 @@ no `brain-*` branches, no `legacy-brain/` directory, and no `private-data/`.
 `register "<repo path>" "<deployed path>"` calls — **449** matching the
 `${FLEET_DEPLOY_HOME}/` deployed shape (the count the doc test parses). There are
 also registrations to `${HOME}/…` paths; they are outside this calculation. Reconcile on
-**449** when editing: the test derives the exact total and mapping classes. One-release shims each add an entry beside the renamed file they
-re-export (registered: `lib/cortex_bus.py` beside `lib/fleet_bus.py`;
-`manage/cortex_doctor/__init__.py` beside `manage/fleet_doctor/`;
-`ops/scripts/cortex_gateway/__init__.py` beside `ops/scripts/fleet_gateway/` — the
-live gateway unit still ExecStarts the old daemon path until the P5 unit rename; the
-`core/cortex_bus` package shim is NOT registered — nothing deployed imports the
-package, the live gateway runs the repo tree; `ops/scripts/fleet-update.sh` is the
-forwarding shim for the renamed `fleet-update.sh` deploy script) — the shims' lines
-are deleted when the old name is retired. (Count re-measured 2026-12-03;
+**449** when editing: the test derives the exact total and mapping classes. The one-release `cortex_*` rename shims (`lib/cortex_bus.py`, `manage/cortex_doctor/`, `cortex_gateway/`) have been retired and are no longer registered. (Count re-measured 2026-12-03;
 `tests/test_repo_resource_paths.py` computes the map numbers, so change the doc in the same commit as any `register()` edit.)
 
 **The deployed path cannot be derived from the repo path.** Only 166 of the 449
@@ -174,7 +166,7 @@ to `${FLEET_DEPLOY_HOME}` (normally `~/.steadfaste-fleet`) and the mapping is
 | `ops/scripts/manage/task-db.py` | `scripts/task-db.py` |
 | `ops/scripts/manage/agent-no-verify-audit.py` | `scripts/manage/agent-no-verify-audit.py` |
 | `ops/scripts/judgment.py` | `scripts/judgment.py` |
-| `ops/offline/hermes_paths.py` | `offline/hermes_paths.py` |
+| `ops/scripts/hermes_paths.py` | `offline/hermes_paths.py` |
 
 Of the same 449 `${FLEET_DEPLOY_HOME}/` `register()` calls, **283 follow no rule at all** — the first two rows
 above both live under `ops/scripts/manage/` and deploy to different depths.

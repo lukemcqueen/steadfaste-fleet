@@ -280,7 +280,7 @@ matches, not path loads — they do not require the symlink.)
 > **Status (titus host, 2026-11-09):** completed in governance cycle #9218; doctor 489 pass / 12
 > warn / 1 fail / 7 info, `fleet-context` MCP server + extension live, `cortex-context` gone from
 > both config files. The authoritative matrix (all surfaces) lives in
-> `docs/plans/cortex-to-fleet-rename-plan.md` §"Pi harness".
+> `docs/older/plans/cortex-to-fleet-rename-plan.md` §"Pi harness".
 
 ### Symptom (if you skip this)
 

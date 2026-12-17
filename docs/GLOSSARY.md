@@ -226,7 +226,7 @@ tracked):** these were wording, not renames, and are **FIXED as of 2026-11-24**
 
 What remains is genuinely gated, not stale: the **unit rename itself** (below), and the
 `cortex-dashboard` mentions inside `docs/rename-followups-*.md`, `docs/rename-cortex-to-fleet.md`
-and `docs/plans/cortex-to-fleet-rename-plan.md`, which are the migration's own mapping
+and `docs/older/plans/cortex-to-fleet-rename-plan.md`, which are the migration's own mapping
 records — they NAME the old spelling as the thing being renamed.
 
 **Agent identity env var.** Code reads **`AGENT_NAME`** (`loop-gov-mcp.py`,

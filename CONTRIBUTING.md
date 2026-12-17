@@ -134,7 +134,6 @@ All Steadfaste Fleet agent services MUST run at user level:
 - Linux: `WantedBy=default.target` (NOT `multi-user.target`)
 - macOS: `KeepAlive` + `RunAtLoad` in LaunchAgent (NOT LaunchDaemon)
 
-Full reasoning: [`docs/service-layer-decision.md`](docs/service-layer-decision.md)
 Platform guides: [`docs/linux-service-layer.md`](docs/linux-service-layer.md), [`docs/macos-service-layer.md`](docs/macos-service-layer.md)
 
 #### Naming Conventions

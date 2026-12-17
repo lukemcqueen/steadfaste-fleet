@@ -68,6 +68,14 @@ you at a predecessor, or when you need the provenance of a decision.
 - `reports/` — the three dated 2026-10-06 reports + their raw captures
 - `design/client-av-alembic-hook-handoff.md` — a completed task handoff (delivered 2026-08-24)
 
+**Archived 2026-12-17** (docs audit — landed plans and dated measurements; each carries the archive banner)
+- `plans/cortex-to-fleet-rename-plan.md` — the `cortex`→`fleet` rename spec; LANDED 2026-11-12/13 (the live boundary doc stays `docs/rename-cortex-to-fleet.md`)
+- `plans/2026-11-13-dry-reviewer-model.md`, `plans/2026-11-13-review-cost-optimization.md` — dated plans
+- `plans/slice1-material-2026-11-14.md`, `plans/slice1-material-2026-11-14-r2.md` — dated review material
+- `plans/2026-11-17-mycortex-decouple.md` — closed out (commit `3c9d29e45`)
+- `plans/perblob-close-deadlock-plan.md` — shipped (commit `42b795286`)
+- `cost-baseline-2026-11.md`, `cost-reduction-2026-12.md` — dated cost measurements
+
 **Merged away 2026-10-20** (content preserved in the surviving doc, listed here for provenance)
 - `repo-vs-deployed-paths.md` → `docs/deploy-registry-pattern.md`
 - `agent-learning-submissions.md` → `docs/pipeline-reference.md`

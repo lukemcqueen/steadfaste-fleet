@@ -1,3 +1,5 @@
+> **Archived 2026-12-17 — historical plan, not current instruction.** Current docs: [`docs/DOCS-INDEX.md`](../../DOCS-INDEX.md) · archive rules: [`docs/older/README.md`](../README.md).
+
 # Reviewer & Worker Cost Optimization — Implementation Plan
 
 > For Hermes: execute with TDD, one behavior per slice, commit after each task, no `--no-verify`.

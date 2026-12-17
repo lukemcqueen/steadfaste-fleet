@@ -1,3 +1,5 @@
+> **Archived 2026-12-17 — historical plan, not current instruction.** Current docs: [`docs/DOCS-INDEX.md`](../../DOCS-INDEX.md) · archive rules: [`docs/older/README.md`](../README.md).
+
 # Per-blob close pass: five defects and the fix plan
 
 **Status:** plan, submitted to the governed reviewer before any code is written.

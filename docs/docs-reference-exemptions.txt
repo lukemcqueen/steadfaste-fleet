@@ -1,0 +1,16 @@
+# <doc>|<reference>  # reason.  Read by tests/test_docs_references.py
+AGENTS.md|docs/bus-architecture.md  # private repo (steadfaste-fleet-private)
+docs/operations-reference.md|docs/bus-architecture.md  # private repo
+docs/design/bus-scale/README.md|../../orch-bus-setup.md  # private repo
+docs/design/bus-scale/README.md|../../reference/fleet-bus-config.md  # private repo
+docs/deploy-registry-pattern.md|docs/repo-vs-deployed-paths.md  # merged-from provenance note
+docs/git-enforcement.md|docs/pinned-repo-hooks.md  # merged-from provenance note
+docs/git-enforcement.md|docs/pre-commit-scoring.md  # merged-from provenance note
+docs/pipeline-reference.md|docs/agent-learning-submissions.md  # merged-from provenance note
+docs/rename-cortex-to-fleet.md|docs/templates/com.hermes.fleet-dashboard.plist  # retired name quoted as the rename record
+docs/rename-cortex-to-fleet.md|ops/install/deploy/hermes-cortex.env.example  # retired name quoted as the rename record
+docs/rename-cortex-to-fleet.md|ops/services/dashboard/com.hermes.fleet-dashboard.plist  # retired name quoted as the rename record
+docs/runbooks/cortex-to-fleet-env-sweep.md|ops/scripts/lib/fleet-env-compat.sh  # transition layer removed in release 2; documented as history
+docs/runbooks/orch-bus-worker-rename.md|skills/devops/orch-backlog-driver/SKILL.md  # old name in a rename record
+docs/skills-manifest-reference.md|docs/evidence/steadfaste-fleet-path-anchor-2026-10-30.txt  # machine-managed file (agents-doc-audit)
+docs/troubleshooting.md|ops/scripts/hc/hc.py  # historical move noted in a dated entry

@@ -7,7 +7,7 @@
 > **What this is.** The implementer quick-reference for the second naming sweep (2026-11-06): the
 > `cortex` short-name family (`cortex-`, `cortex_`, `Cortex`, `\bcortex\b`) renames to `fleet`,
 > staged in P0–P7. The full specification is
-> [`docs/plans/cortex-to-fleet-rename-plan.md`](plans/cortex-to-fleet-rename-plan.md) — including
+> [`docs/older/plans/cortex-to-fleet-rename-plan.md`](older/plans/cortex-to-fleet-rename-plan.md) — including
 > measured scope, the risk register, phases, verification and rollback. Read that plan before
 > executing; this file is the boundary you must not cross while you do.
 

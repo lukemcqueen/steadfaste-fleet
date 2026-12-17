@@ -1,3 +1,5 @@
+> **Archived 2026-12-17 — historical dated record, not current instruction.** Current docs: [`docs/DOCS-INDEX.md`](../DOCS-INDEX.md) · archive rules: [`docs/older/README.md`](README.md).
+
 # Fleet Cost Reduction — Before/After Delta (2026-11-01..07 → 2026-12-01..07)
 
 **Story:** c579ef95 *Fleet cost under $10/day avg + halve review queue*
@@ -14,7 +16,7 @@ AFTER window is committed in `docs/evidence/cost2-delta-2026-12-08.txt`.
 
 > **Naming note:** the slice text names its output `docs/cost-reduction-2026-09.md`;
 > that name is stale — the fleet's cost window naming moved to the 11 baseline
-> (`docs/cost-baseline-2026-11.md`) and cost/3's acceptance names
+> (`docs/older/cost-baseline-2026-11.md`) and cost/3's acceptance names
 > `docs/cost-reduction-2026-11.md`. This file is the before/after table for the
 > 11→12 windows under the current naming; the 09 path was never created.
 

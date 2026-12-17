@@ -37,8 +37,10 @@ Harness support is declared in one registry: [`ops/install/harnesses/registry.ya
 | **Claude Code** | shipped | `bash ops/scripts/install/install-claude-governance.sh` |
 | **Codex** | shipped | `bash ops/scripts/install/install-codex-mcp.sh` |
 | **Pi** | shipped | `bash ops/scripts/install/install-pi-mcp.sh && bash ops/scripts/install/install-pi-integration.sh` |
+| **Hermes** | shipped | `bash ops/scripts/install/install-hermes-mcp.sh` |
 | **OpenCode** | documented | `bash ops/scripts/install/install-opencode-mcp.sh` |
 | Copilot · Cursor · Docker Agent · Kilo | planned | Declared in the registry but not wired yet |
+| Steadfaste TUI | blocked | Declared, with no integration layer available |
 
 Full coverage, integration layers and verify steps: [`ops/install/harnesses/INDEX.md`](ops/install/harnesses/INDEX.md).
 
@@ -100,7 +102,7 @@ Read the [Security Guide](docs/SECURITY.md) before exposing any service. Details
 | `ops/scripts/` | Installers, git hooks, the `fleet` CLI, health checks and the gateway |
 | `ops/services/` | Long-running services (context store, dashboard, inbox) |
 | `skills/` | Skill library (manifest: `skills.yaml`) |
-| `docs/` | Reference docs, ADRs, runbooks and evidence |
+| `docs/` | Current reference docs, ADRs, runbooks and evidence; superseded material lives in `docs/older/` |
 | `tests/` · `evals/` | Test suite and golden evals |
 
 ---
@@ -122,7 +124,7 @@ We have tried to credit everyone, but we may have missed some. If you believe we
 
 ## Docs
 
-[Architecture](docs/architecture.md) · [Patterns](docs/PATTERNS.md) · [Context integration runbook](docs/runbooks/context-integration.md) · [Glossary](docs/GLOSSARY.md) · [Troubleshooting](docs/troubleshooting.md) · [Contributing](CONTRIBUTING.md) · [Third-party licenses](docs/THIRD_PARTY_LICENSES.md)
+[Docs index](docs/DOCS-INDEX.md) · [Architecture](docs/architecture.md) · [Patterns](docs/PATTERNS.md) · [Context integration runbook](docs/runbooks/context-integration.md) · [Glossary](docs/GLOSSARY.md) · [Troubleshooting](docs/troubleshooting.md) · [Contributing](CONTRIBUTING.md) · [Third-party licenses](docs/THIRD_PARTY_LICENSES.md)
 
 ---
 
