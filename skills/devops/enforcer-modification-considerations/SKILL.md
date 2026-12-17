@@ -112,7 +112,7 @@ allowed, with no restart) while the banner still read restart-required.
   `GOVERNANCE LOCK REQUIRED`, or a new block-message string never shows.
 - **Fix when it is needed:** `hermes gateway restart` — agents cannot run it
   (lifecycle guard); the host operator must. Verify with the positive control
-  (`--status` passes lock-free) and a negative control (`... && echo hi` blocked).
+  (`--status` passes lock-free) and a known-bad case (`... && echo hi` blocked).
 - **Don't** re-run fleet-update.sh repeatedly or hand-edit the deployed copy to
   force activation, and never write "a restart is required" into a doc, note or issue
   without the observation behind it: a doc that makes the next agent wait for a restart

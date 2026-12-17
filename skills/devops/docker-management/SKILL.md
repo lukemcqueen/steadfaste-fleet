@@ -326,7 +326,7 @@ one is PROVEN.
      a few seconds after start is NOT proof a data store opened — a container can report
      Running and exit on a store it could not open. Take the markers from the image's own
      logs (measure them once, keep them as overridable defaults) and fail loudly if they never
-     appear. Confirm the gate disCRIMINATES: positive AND negative control.
+     appear. Confirm the gate disCRIMINATES: a known-good AND a known-bad case.
    - **Re-check health immediately before removing the rollback artefact.** The earlier gates
      ran seconds ago; do not delete the escape hatch on a stale observation.
 6. **Clean up ordered and logged, data last** — so an interruption can never leave the data

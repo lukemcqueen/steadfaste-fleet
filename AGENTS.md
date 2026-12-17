@@ -261,6 +261,13 @@ that fails tomorrow.
   CLI entrypoint, or a `register()` line costs a tenth of the debt. This is
   `prove-before-create` in action: survey for the existing tool before
   creating anything new.
+- **Mechanize, never one-off.** A probe that finds a defect becomes a check in
+  the repo in the same change, with a **known-bad case** showing it can fail
+  (an input the check must reject, run in the test), and it runs where nobody
+  has to remember it (validation pipeline, hook, CI). Extend the existing check
+  before writing a new one. Say in the report which fixes are enforced and which
+  are not. (Operator 2026-12-17; use the term "known-bad case", not "negative
+  control".)
 - **Use the repo functions.** The shared repo is the single source of truth —
   `fleet_lib` helpers, the deployed scripts, the canonical CLIs. Prefer them
   over re-implementing, and never patch the deployed copy (the next
