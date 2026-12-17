@@ -176,3 +176,58 @@ def test_per_pid_stamp_map_verifies_every_stamped_sibling(tmp_path, monkeypatch)
         restore()
     assert hit, "check produced no loop-gov-daemon row"
     assert hit[0]["status"] == "PASS", hit
+
+def _stale_pair(tmp_path, monkeypatch, owner_by_pid):
+    """Two daemons whose stamp sha differs from the module on disk (both stale), with
+    `_owned_by_gateway` answered per pid: True (gateway child), False (session child), None."""
+    now = time.time()
+    mod = tmp_path / "loop-gov-mcp.py"
+    mod.write_text("x = 1\n")
+    monkeypatch.setattr(chk, "_read_daemon_stamp", lambda: ({
+        "1111": {"started": now - 60, "module": str(mod), "sha256": "0" * 64},
+        "2222": {"started": now - 60, "module": str(mod), "sha256": "0" * 64},
+    }, None), raising=False)
+    monkeypatch.setattr(chk, "_owned_by_gateway", lambda pid: owner_by_pid[str(pid)])
+    restore = _patch_ps_multi([(1111, mod), (2222, mod)], now - 60)
+    try:
+        return _run_check()
+    finally:
+        restore()
+
+
+def test_stale_session_daemons_alone_do_not_ask_for_a_gateway_restart(tmp_path, monkeypatch):
+    """Stale daemons owned by sessions (not the gateway) reload at session start: PASS with a
+    note, NO restart warning. Negative control: the same pair owned by the gateway warns."""
+    hit = _stale_pair(tmp_path, monkeypatch, {"1111": False, "2222": False})
+    assert hit[0]["status"] == "PASS", hit
+    assert "session-owned" in hit[0]["detail"] and "no gateway restart needed" in hit[0]["detail"]
+    ctrl = _stale_pair(tmp_path, monkeypatch, {"1111": True, "2222": True})
+    assert ctrl[0]["status"] == "WARN" and "gateway restart" in ctrl[0]["fix"], ctrl
+
+
+def test_a_gateway_owned_stale_daemon_warns_and_names_only_that_pid(tmp_path, monkeypatch):
+    hit = _stale_pair(tmp_path, monkeypatch, {"1111": True, "2222": False})
+    assert hit[0]["status"] == "WARN", hit
+    assert "pid 1111" in hit[0]["detail"] and "pid 2222" not in hit[0]["detail"], hit[0]["detail"]
+
+
+def test_unknown_ownership_is_treated_as_gateway_owned(tmp_path, monkeypatch):
+    """A parent chain that cannot be read must never silently downgrade a stale daemon."""
+    hit = _stale_pair(tmp_path, monkeypatch, {"1111": None, "2222": False})
+    assert hit[0]["status"] == "WARN" and "pid 1111" in hit[0]["detail"], hit
+
+
+def test_owned_by_gateway_walks_the_parent_chain(monkeypatch):
+    """Drives the real helper over a faked ps: 30 -> 20 -> 10(gateway); 40 -> 1 (init)."""
+    ppid = {"30": "20", "20": "10", "10": "1", "40": "1"}
+    args = {"20": "python wrapper", "10": "python -m hermes_cli.main gateway run"}
+
+    def fake_run(cmd, **kw):
+        pid = cmd[-1]
+        out = ppid.get(pid, "") if "ppid=" in cmd else args.get(pid, "")
+        return type("R", (), {"stdout": out + "\n", "returncode": 0})()
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert chk._owned_by_gateway("30") is True
+    assert chk._owned_by_gateway("40") is False
+    assert chk._owned_by_gateway("99") is None

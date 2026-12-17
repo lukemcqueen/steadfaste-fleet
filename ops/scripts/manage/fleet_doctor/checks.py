@@ -537,6 +537,34 @@ def _read_daemon_stamp() -> tuple:
     return data, None
 
 
+def _owned_by_gateway(pid: str) -> bool | None:
+    """True if a gateway process is an ancestor of `pid`; False if the chain ends without one;
+    None if it cannot be read. Walks at most 6 parents via `ps -o ppid=,args=`."""
+    cur = str(pid)
+    for _ in range(6):
+        try:
+            out = subprocess.run(["ps", "-o", "ppid=", "-p", cur], capture_output=True,
+                                 text=True, timeout=5).stdout.strip()
+        except (subprocess.TimeoutExpired, OSError):
+            return None
+        if not out.isdigit():
+            return None
+        ppid = out
+        if ppid in ("0", "1"):
+            return False
+        try:
+            args = subprocess.run(["ps", "-o", "args=", "-p", ppid], capture_output=True,
+                                  text=True, timeout=5).stdout
+        except (subprocess.TimeoutExpired, OSError):
+            return None
+        if not args.strip():
+            return None
+        if any(m in args for m in _GATEWAY_ARGV_MARKERS):
+            return True
+        cur = ppid
+    return False
+
+
 def check_stale_loop_gov_daemon(res: "Results") -> None:
     """Warn when the running loop-governance MCP daemon serves a STALE module.
 
@@ -621,20 +649,26 @@ def check_stale_loop_gov_daemon(res: "Results") -> None:
         rec_sha = rec.get("sha256") if isinstance(rec, dict) else None
         if rec_sha and mod_sha:
             if rec_sha != mod_sha:
-                stale.append(f"pid {pid} loaded {rec_sha[:12]}, the file is now {mod_sha[:12]}")
+                stale.append((pid, f"pid {pid} loaded {rec_sha[:12]}, the file is now {mod_sha[:12]}"))
             continue
         if mod_mtime > start + 1e-6:
             # No stamp to compare against — say so instead of asserting staleness from a timestamp.
             unverified.append(f"pid {pid} ({mod_path.name} is newer than the daemon start, and "
                               f"this daemon wrote no startup stamp)")
-    if stale:
+    # A stale daemon needs a GATEWAY restart only if the gateway owns it (Hermes agents' MCP
+    # children). A daemon spawned by a Claude Code (or other CLI) session is not touched by a
+    # gateway restart: it reloads when that session next starts, so it is reported, not warned.
+    # Ownership that cannot be established counts as gateway-owned — never a silent downgrade.
+    gateway_stale = [t for pid, t in stale if _owned_by_gateway(pid) is not False]
+    session_stale = [pid for pid, _ in stale if _owned_by_gateway(pid) is False]
+    if gateway_stale:
         res.add("loop-gov daemon", "WARN",
-                "running stale code — the module LOADED differs from the file on disk: "
-                + "; ".join(stale),
-                "Restart the gateway to load the new loop-governance module: "
-                "hermes gateway restart. Until then end_change may read a cycle as "
-                "PENDING right after it was scored — a retry after a cycle_query is "
-                "the workaround, not the fix.")
+                "gateway-hosted daemon running stale code — the module LOADED differs from the "
+                "file on disk: " + "; ".join(gateway_stale),
+                "Restart the gateway (only the gateway's own MCP children are stale): "
+                "hermes gateway restart. Until then those Hermes agents may read a cycle as "
+                "PENDING right after it was scored — a retry after a cycle_query is the "
+                "workaround, not the fix.")
     elif unverified:
         res.add("loop-gov daemon", "WARN",
                 "COULD NOT VERIFY by content — " + "; ".join(unverified),
@@ -642,8 +676,13 @@ def check_stale_loop_gov_daemon(res: "Results") -> None:
                 "timestamp. After the next gateway restart the check compares CONTENT, and a deploy "
                 "that changed nothing will no longer read as stale.")
     else:
+        note = ""
+        if session_stale:
+            note = (f"; {len(session_stale)} session-owned daemon(s) are on an older module and "
+                    "reload when their session restarts (no gateway restart needed)")
         res.add("loop-gov daemon", "PASS",
-                f"running module is current ({len(daemons)} daemon(s) verified by content hash)")
+                f"no gateway-hosted daemon is stale ({len(daemons)} daemon(s) verified by "
+                f"content hash){note}")
 
 
 # The gateway process that LOADS the enforcer plugin, as `ps -eo pid,args` renders
@@ -746,11 +785,14 @@ def check_stale_enforcer_plugin(res: "Results") -> None:
             f"pid {pid} started {datetime.fromtimestamp(start).strftime('%Y-%m-%d %H:%M:%S')}"
             for pid, start in stale)
         res.add(name, "WARN",
-                f"deployed, not loaded — the enforcer content changed {when_changed} but "
-                f"{detail}, so this host is still enforced by the PREVIOUS revision",
+                f"deployed, not loaded — the gateway-loaded set (enforcer plugin + loop-governance "
+                f"module) changed {when_changed} but {detail}, so the gateway still runs the "
+                f"PREVIOUS revision",
                 "Run from a separate shell: hermes gateway restart  — the gateway loads the "
-                "enforcer plugin at start, so the current revision is not in play until that "
-                "process cycles. (Nothing is broken: the previous revision is enforcing.)")
+                "enforcer plugin and spawns its own loop-governance MCP children at start, so "
+                "the current revision is not in play for Hermes agents until it cycles. Claude "
+                "Code sessions are unaffected: they load the current code at session start. "
+                "(Nothing is broken: the previous revision is enforcing.)")
         return
     if unreadable:
         res.add(name, "WARN",

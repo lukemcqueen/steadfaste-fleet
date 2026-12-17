@@ -1099,6 +1099,14 @@ the host operator (Luke) must. Then re-verify: the sanctioned `--status`
 command passes lock-free, and `... && echo hi` is still blocked. This is a
 pending restart, not a code bug — do not loop re-running the deploy.
 
+**What a gateway restart does and does not reload:** it reloads the enforcer
+plugin and the loop-governance MCP children *the gateway itself spawns* (Hermes
+agents). It does NOT touch loop-governance daemons started by Claude Code (or
+other CLI) sessions — each session loads `loop-gov-mcp.py` at its own start, so
+a stale one is fixed by starting a new session. The doctor's `loop-gov daemon`
+check only warns about gateway-owned stale daemons and reports session-owned
+ones as a note; if it does not warn, no restart is needed.
+
 ## 🧠 Scoring / Loop Governance Issues
 
 ### 19. Loop-gov MCP server fails: `ModuleNotFoundError: No module named 'hermes_models'`
