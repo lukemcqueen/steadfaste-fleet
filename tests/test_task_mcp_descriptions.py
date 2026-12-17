@@ -43,6 +43,8 @@ REQUIRED = {
         "NON-OWN review slices DIRECTLY",
     "task_report says review is not completion": "does NOT reach completed",
     "task_report tells the agent to follow up, not wait": "rather than wait",
+    "verification is the agents' job, not the operator's": "NOT THE OPERATOR'S",
+    "names the independent model/sub-agent route": "separate model/sub-agent",
 }
 FORBIDDEN = {
     "the passive claim that an orchestrator will verify": "awaiting orchestrator verify",
@@ -96,6 +98,35 @@ def test_the_guard_notices_a_regression_and_passes_on_a_healthy_text():
 
     regressed = healthy + " awaiting orchestrator verify"
     assert check(regressed), "the forbidden passive phrasing must be reported"
+
+
+AGENT_OWNED = {
+    "ops/scripts/manage/task-db.py": "Verification is the AGENTS' job",
+    "skills/devops/task-queue-workflow/SKILL.md": "Verification is the AGENTS' job",
+    "AGENTS.md": "verification is YOUR job, not the operator's",
+}
+STALE = {"AGENTS.md": "ONLY the orchestrator `verify`s"}
+
+
+def check_agent_owned(files: dict) -> list[str]:
+    """`files` maps repo path -> text. Every source must say verification is agent work,
+    and the old 'only the orchestrator verifies' claim must not come back."""
+    fails = [f"{p}: missing {n!r}" for p, n in AGENT_OWNED.items() if n not in files.get(p, "")]
+    fails += [f"{p}: stale {n!r}" for p, n in STALE.items() if n in files.get(p, "")]
+    return fails
+
+
+def test_agent_owned_verification_is_stated_everywhere_agents_read():
+    root = SRC.parents[1]
+    files = {p: (root / p).read_text(encoding="utf-8") for p in AGENT_OWNED}
+    assert check_agent_owned(files) == []
+
+
+def test_agent_owned_guard_can_fail():
+    healthy = {p: n for p, n in AGENT_OWNED.items()}
+    assert check_agent_owned(healthy) == []
+    assert check_agent_owned({**healthy, "AGENTS.md": healthy["AGENTS.md"] + STALE["AGENTS.md"]})
+    assert check_agent_owned({**healthy, "ops/scripts/manage/task-db.py": ""})
 
 
 def _main() -> int:

@@ -55,6 +55,21 @@ pending → (claim) → in_progress → (report) → review → (verify) → com
   holds) — or have the operator record a verify grant (`task-db.py verify-grant`) so a verifier's
   session can close it. Never stop at `report` and wait. A slice stuck >24h in review gets
   auto-re-queued by the handler's stale sweep (Arm 3) — never auto-completed.
+- **Verification is the AGENTS' job — never hand it to the operator.** "I can't verify my own work, so
+  it needs a verifier you designate" is the wrong ending. Two different things are needed and both are
+  agent work: (1) the **independent judgement** — a separate model or sub-agent that did NOT do the work
+  (the Agent tool on another lane, or `adversarial-review.py --cycle-id <N> --reviewer-id <label>
+  --material-file <evidence> --review`, the governance reviewer, which RECORDS the verdict in
+  `adversarial_reviews`) gets the acceptance criteria and your evidence and re-runs the checks; and
+  (2) the **authority** — `task_verify` run by an identity the DB admits: a designated verifier of a
+  slice it did not create, or an orchestrator agent you message over the bus with the slice id and the
+  review verdict. Cite the review id in the verify note. The judgement lives in the governance
+  process (that is where the independent reviewer and its record already are); the authority stays
+  in the task DB (identity-based, no self-grading). A sub-agent that shares your profile supplies the
+  judgement but NOT the authority for a slice you created — do not switch `TASK_DB_ROLE`/`AGENT_NAME`
+  to borrow someone else's. The operator's only part is the one-time `TASKS_VERIFIER_ROLES`
+  designation (configuration, not per-slice work); if no verifier identity exists on the host, say that
+  once, name the setting, and keep the slice in `review` with the verdict attached.
 - **A description that names WHO may run a tool, without naming WHAT refused the caller or what to
   do next, invites the reader to assume a passive actor will do it.** Agent-facing text (tool
   descriptions, check messages, warnings) must state the enforcement and the next ACTION: "an

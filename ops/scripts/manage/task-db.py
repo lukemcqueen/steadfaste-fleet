@@ -1150,6 +1150,16 @@ def cmd_unclaim(task_id: str, reason: str | None = None, no_notify: bool = False
         sys.exit(1)
 
 
+VERIFY_IS_AGENT_WORK = (
+    "Verification is the AGENTS' job, not the operator's. Next: (1) get an INDEPENDENT "
+    "judgement from a separate model/sub-agent that did not do the work (Agent tool on another "
+    "lane, or adversarial-review.py --review, which records the verdict); (2) have an identity "
+    "with authority run task_verify citing that verdict — a designated verifier for a slice it "
+    "did not create, or an orchestrator agent you message over the bus with the slice id + "
+    "verdict. Do not ask the operator to verify, and do not borrow another role's identity."
+)
+
+
 def cmd_report(task_id: str, evidence: str | None = None, no_notify: bool = False):
     """v4: worker submits completion evidence; slice → review."""
     _require_v4("report")
@@ -1157,7 +1167,8 @@ def cmd_report(task_id: str, evidence: str | None = None, no_notify: bool = Fals
     ok = psql("SELECT tasks.report_done(?::uuid, ?);", [task_id, evidence])
     if ok.strip() == "t":
         print(f"✅ Reported {task_id[:8]}... → review (awaiting verification; "
-              f"a designated verifier can close non-own slices directly)")
+              f"a designated verifier can close non-own slices directly)\n"
+              f"   {VERIFY_IS_AGENT_WORK}")
     else:
         print(f"❌ Could not report {task_id[:8]}... — not in_progress "
               f"or not your work", file=sys.stderr)
@@ -1179,7 +1190,8 @@ def cmd_verify(task_id: str, approve: bool, note: str | None = None,
     else:
         print(f"❌ Verify refused — no verification authority for this slice "
               f"(core orchestrator, designated verifier of work you did not "
-              f"create, or a recorded per-slice grant), or it is not in review",
+              f"create, or a recorded per-slice grant), or it is not in review.\n"
+              f"   {VERIFY_IS_AGENT_WORK}",
               file=sys.stderr)
         sys.exit(1)
 
