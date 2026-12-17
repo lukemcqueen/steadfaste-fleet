@@ -266,6 +266,7 @@ delivering) / ZERO (cannot verify core claims — investigate, do not deliver).
   misrepresents the diff, and silently ignoring it hands the next reader a red
   suite they will attribute to you. The recorded issue is what makes "not mine"
   a governed decision instead of a shrug.
+- **Finish the job (operator 2026-12-17).** Work you were asked for is not done at the commit or at `end_change`: run the dogfood (`bash ~/.steadfaste-fleet/scripts/fleet-dogfood.sh --force`), the doctor, and the lone `git push` yourself and fix every issue they show; never ask the operator for permission to dogfood or push. Then, with no task left, STOP and report to the operator; do not invent more work. Still ask first for irreversible or sensitive writes nobody requested (schema migrations, credential changes, unattended destructive jobs).
 - A test run that can take over a minute must report progress at least once a minute (KST line with done/total, ETA, running test); if the repo lacks it, install it per `change-test-loop` ("Silent runs are defects") and run long suites in the background with a log you point the operator at.
 - Run the FULL suite WITHOUT `-x`/`--maxfail` when triage is the goal: a
   first-failure stop hides the other reds you need to separate pre-existing
