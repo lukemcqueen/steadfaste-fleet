@@ -40,6 +40,8 @@ Residuals (a lane guard, NOT a security boundary — same uid can always run a p
       (substring match, defeated by indirection).
   r4  fleet-context MCP session_search/session_list/session_restore and Hermes session_search read
       across sessions server-side and are NOT judged here (follow-up task).
+  r6  metadata-only commands (du, df, ls, tree, stat, find/fd without -exec) are not judged: they
+      show names and sizes of another project's files, never their content.
   r5  Hermes terminal cwd is not in the call; relative paths after an earlier cd are covered only
       by the store fingerprint (_FINGERPRINT), not by cwd resolution.
 """
@@ -84,6 +86,7 @@ RECURSIVE_CMDS = {"rg", "ag", "ack", "grep", "egrep", "fgrep", "find", "fd", "ls
 _PATH_KEYS = ("file_path", "path", "notebook_path", "paths", "directory", "dir")
 _PATTERN_KEYS = ("pattern", "glob", "include")
 MAX_GLOB = 200
+METADATA_CMDS = {"du", "df", "ls", "tree", "stat", "locate", "mdfind", "find", "fd", "wc"}
 SINGLE_PATH_CMDS = {"cat", "head", "tail", "less", "more", "wc", "file", "stat", "echo", "printf",
                     "ls", "pwd", "test", "[", "cd", "mkdir", "touch", "source", "open", "realpath",
                     "dirname", "basename", "readlink", "export", "true", "false", ":"}
@@ -201,6 +204,24 @@ def _words(command: str):
         return command.split()
 
 
+def metadata_only(command: str) -> bool:
+    """True when every segment is a metadata command (du, ls, find -name ...) with no content hook:
+    such a command shows names and sizes, so the store-name fingerprint need not refuse it."""
+    segs, cur = [], []
+    for w in _words(command):
+        if w and set(w) <= set(";&|"):
+            segs.append(cur)
+            cur = []
+        else:
+            cur.append(w)
+    segs.append(cur)
+    segs = [x for x in segs if x]
+    return bool(segs) and all(
+        os.path.basename(x[0]) in METADATA_CMDS and not any(
+            re.match(r"-(exec|execdir|ok|okdir|fprint\w*|fls|x|X)$|--exec", w) for w in x)
+        for x in segs)
+
+
 def shell_paths(command: str, cwd: str):
     """Yield (path, recursive_scan) for each path-like word, following simple `cd` and pipelines."""
     cur = cwd
@@ -237,6 +258,12 @@ def shell_paths(command: str, cwd: str):
             nxt = _expand(seg[1], cur)
             if nxt:
                 cur = nxt[0]
+            continue
+        # Metadata-only commands (disk usage, listings, name search) read no file content, so
+        # they cannot leak a transcript or memory; operators and ops agents need them over big
+        # trees (du ~, ls -R, find ~ -name x). A content hook (find -exec, fd -x) puts it back.
+        if cmd in METADATA_CMDS and not (cmd in ("find", "fd") and any(
+                re.match(r"-(exec|execdir|ok|okdir|fprint\w*|fls|x|X)$|--exec", w) for w in seg)):
             continue
         if recursive and not paths:
             paths = [_fold(_real(cur))]  # `rg foo` scans the cwd
@@ -322,7 +349,7 @@ def find_cross_access(tool_name: str, tool_input: dict, cwd: str = "", harness: 
                     resolved_roots.add(name)
                     if per:
                         resolved_comps.add(p[len(rr):].lstrip("/").split("/", 1)[0])
-        for m in _FINGERPRINT.finditer(command):  # cwd-independent backstop (r5)
+        for m in ([] if metadata_only(command) else _FINGERPRINT.finditer(command)):  # backstop (r5)
             seg = m.group(1)
             if seg is not None:
                 ok = _fold(seg) in own or _fold(seg) in resolved_comps or granted(seg, requester, now)
