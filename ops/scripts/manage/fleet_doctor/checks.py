@@ -538,31 +538,32 @@ def _read_daemon_stamp() -> tuple:
 
 
 def _owned_by_gateway(pid: str) -> bool | None:
-    """True if a gateway process is an ancestor of `pid`; False if the chain ends without one;
-    None if it cannot be read. Walks at most 6 parents via `ps -o ppid=,args=`."""
+    """True if a gateway process is an ancestor of `pid`; False if a Claude Code session is the
+    nearest owner (it reloads the module at its next start); None if neither can be shown —
+    including a process reparented to init/launchd, an orphan that no restart event reloads.
+    Walks at most 8 parents via `ps -o ppid=` / `ps -o args=`."""
     cur = str(pid)
-    for _ in range(6):
+    for _ in range(8):
         try:
             out = subprocess.run(["ps", "-o", "ppid=", "-p", cur], capture_output=True,
                                  text=True, timeout=5).stdout.strip()
         except (subprocess.TimeoutExpired, OSError):
             return None
-        if not out.isdigit():
+        if not out.isdigit() or out in ("0", "1"):
             return None
-        ppid = out
-        if ppid in ("0", "1"):
-            return False
         try:
-            args = subprocess.run(["ps", "-o", "args=", "-p", ppid], capture_output=True,
-                                  text=True, timeout=5).stdout
+            args = subprocess.run(["ps", "-o", "args=", "-p", out], capture_output=True,
+                                  text=True, timeout=5).stdout.strip()
         except (subprocess.TimeoutExpired, OSError):
             return None
-        if not args.strip():
+        if not args:
             return None
         if any(m in args for m in _GATEWAY_ARGV_MARKERS):
             return True
-        cur = ppid
-    return False
+        if os.path.basename(args.split()[0]) == "claude":
+            return False
+        cur = out
+    return None
 
 
 def check_stale_loop_gov_daemon(res: "Results") -> None:

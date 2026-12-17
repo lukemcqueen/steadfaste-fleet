@@ -218,9 +218,11 @@ def test_unknown_ownership_is_treated_as_gateway_owned(tmp_path, monkeypatch):
 
 
 def test_owned_by_gateway_walks_the_parent_chain(monkeypatch):
-    """Drives the real helper over a faked ps: 30 -> 20 -> 10(gateway); 40 -> 1 (init)."""
-    ppid = {"30": "20", "20": "10", "10": "1", "40": "1"}
-    args = {"20": "python wrapper", "10": "python -m hermes_cli.main gateway run"}
+    """Real helper over a faked ps: 30 -> 20 -> 10(gateway) is True; 50 -> 45(claude) is False;
+    an orphan reparented to init (40 -> 1) and an unreadable pid are None (never downgraded)."""
+    ppid = {"30": "20", "20": "10", "10": "1", "40": "1", "50": "45", "45": "1"}
+    args = {"20": "python wrapper", "10": "python -m hermes_cli.main gateway run",
+            "45": "/Users/x/.local/bin/claude --flag"}
 
     def fake_run(cmd, **kw):
         pid = cmd[-1]
@@ -229,5 +231,6 @@ def test_owned_by_gateway_walks_the_parent_chain(monkeypatch):
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     assert chk._owned_by_gateway("30") is True
-    assert chk._owned_by_gateway("40") is False
+    assert chk._owned_by_gateway("50") is False
+    assert chk._owned_by_gateway("40") is None
     assert chk._owned_by_gateway("99") is None
