@@ -89,6 +89,18 @@ def test_shell_spellings_refused(g, cmd):
     assert call(g, "Bash", {"command": cmd.format(o=other(g), h=g.home)}), cmd
 
 
+@pytest.mark.parametrize("cmd", [
+    "cd {h}/repoA; rg secret {h}/.claude/projects",                  # attached ; after cd (ADV-15489-1)
+    "echo hi; rg -l token {h}",                                      # attached ; before a scan
+    "true|rg x {h}",
+    "cd d; grep -r x {h}/.claude/projects",
+    "ls {h}/.claude/projects && cat \"$D\"/.claude/projects/%s/memory/MEMORY.md" % OTHER,  # ADV-15489-2
+    "cat {h}/.claude/projects/%s/x && cat $X/.claude/projects/%s/y" % (OWN, OTHER),
+])
+def test_mixed_and_attached_separator_shapes_refused(g, cmd):
+    assert call(g, "Bash", {"command": cmd.format(h=g.home)}), cmd
+
+
 def test_symlink_into_store_refused(g, tmp_path):
     link = g.home / "repoA" / "peek"
     link.symlink_to(g.home / ".claude/projects" / OTHER)

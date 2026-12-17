@@ -189,8 +189,11 @@ def _expand(tok: str, cwd: str) -> list:
 
 
 def _words(command: str):
+    """Shell words with ; | & && || split off even when written attached (`a; rg x ~`)."""
     try:
-        return shlex.split(command, comments=False, posix=True)
+        lex = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lex.whitespace_split = True
+        return list(lex)
     except ValueError:
         return command.split()
 
@@ -203,7 +206,7 @@ def shell_paths(command: str, cwd: str):
     segment_words: list = []
     segments = []
     for w in words:
-        if w in ("&&", "||", ";", "|", "&"):
+        if w and set(w) <= set(";&|"):
             segments.append(segment_words)
             segment_words = []
             continue
@@ -300,21 +303,29 @@ def find_cross_access(tool_name: str, tool_input: dict, cwd: str = "", harness: 
             return "the grants file and the grant CLI are operator-only"
         for p, rec in shell_paths(command, cwd):
             cands.append((p, rec))
-        resolved = any(_under(p, _fold(_real(str(r)))) for p, _ in cands
-                       for r, _, _ in STORES.values())
-        if not resolved:
-            for m in _FINGERPRINT.finditer(command):  # cwd-independent backstop (r5)
-                seg = m.group(1)
-                if seg is not None:
-                    ok = _fold(seg) in own or granted(seg, requester, now)
-                else:
-                    hit = m.group(0).lower()
-                    ok = any(h == harness and _fold(str(r)).endswith(hit.lstrip("/"))
-                             for r, h, _ in STORES.values())
-                if not ok:
-                    return (f"command names a session store ({m.group(0)}) that is not the "
-                            "caller's own — use the exact path of your own project, or the "
-                            f"operator grants access: {_grant_cmd(seg or 'STORE', requester)}")
+        # Always run the fingerprint (a mixed command with one resolvable token must not skip
+        # it); a match is accounted for when it is own/granted or a resolved path already judged it.
+        resolved_comps, resolved_roots = set(), set()
+        for p, _ in cands:
+            for name, (r, _, per) in STORES.items():
+                rr = _fold(_real(str(r)))
+                if _under(p, rr):
+                    resolved_roots.add(name)
+                    if per:
+                        resolved_comps.add(p[len(rr):].lstrip("/").split("/", 1)[0])
+        for m in _FINGERPRINT.finditer(command):  # cwd-independent backstop (r5)
+            seg = m.group(1)
+            if seg is not None:
+                ok = _fold(seg) in own or _fold(seg) in resolved_comps or granted(seg, requester, now)
+            else:
+                hit = m.group(0).lower()
+                ok = any(h == harness and _fold(str(r)).endswith(hit.lstrip("/"))
+                         for r, h, _ in STORES.values()) or any(
+                    _fold(str(STORES[n][0])).endswith(hit.lstrip("/")) for n in resolved_roots)
+            if not ok:
+                return (f"command names a session store ({m.group(0)}) that is not the "
+                        "caller's own — use the exact path of your own project, or the "
+                        f"operator grants access: {_grant_cmd(seg or 'STORE', requester)}")
         write = False
     else:
         for k in _PATH_KEYS:
