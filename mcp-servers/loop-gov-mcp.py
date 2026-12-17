@@ -4559,6 +4559,23 @@ def _create_pending_cycle(task_id: str, session_id: str, outcome: str,
 
 
 def _begin_change(args: dict) -> CallToolResult:
+    """begin_change, preceded by the cleanup sweep: the previous task's leftovers go
+    before the next task starts (2026-12-17). The sweep never blocks the call."""
+    note = ""
+    try:
+        note = _run_cleanup(_session_repo_path(args))
+    except Exception as e:  # noqa: BLE001 — cleanup is best-effort
+        log.warning("begin_change cleanup failed: %s", e)
+    res = _begin_change_inner(args)
+    if note and res.content and not getattr(res, "isError", False):
+        first = res.content[0]
+        if hasattr(first, "text") and first.text.startswith("🔒"):
+            res = CallToolResult(content=[TextContent(type="text", text=first.text + note),
+                                          *res.content[1:]])
+    return res
+
+
+def _begin_change_inner(args: dict) -> CallToolResult:
     """Create a governance lock file AND a pending cycle in the loop-governance DB."""
     task_id = args.get("task_id", "").strip()
     description = args.get("description", "").strip()
@@ -6557,6 +6574,74 @@ def _medium_gate(mediums: list, cycle: dict) -> Optional[CallToolResult]:
     return None
 
 
+# ── Plan-review CRITICAL/HIGH: fix it or document it (2026-12-17) ──────────────
+# A sanctioned plan review (adversarial-review.py --review, reviewer_id not
+# "adv-review-*") stores its verdict in the same per-cycle row the close-time review
+# uses, but NO gate read its findings: a HIGH from a plan review could be ignored and
+# the cycle closed. Now a stored non-close-time review with critical/high findings
+# blocks the close until each finding_id appears in the note — as `Fixed: <id> — <what>`
+# or `Known limits: <id> — <reason>`. A --re-review that no longer reports the finding
+# replaces the row, so a fixed finding needs no note once re-reviewed. A close-time
+# (adv-review-*) row is judged by _adversarial_review_gate itself and is skipped here.
+PLAN_FINDING_FORMS = ("Fixed: <finding_id> — <what changed, commit>",
+                      "Known limits: <finding_id> — <why not fixed>")
+
+
+def _stored_plan_review(cycle_id) -> Optional[dict]:
+    """The cycle's stored review IF it is not a close-time self-review, else None."""
+    conn = _db()
+    try:
+        row = conn.execute(
+            "SELECT reviewer_id, verdict, findings_json FROM adversarial_reviews"
+            " WHERE cycle_id=?", (cycle_id,)).fetchone()
+        if not row or str(row["reviewer_id"] or "").startswith("adv-review-"):
+            return None
+        return dict(row)
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+
+
+def _plan_review_gate(cycle: dict) -> Optional[CallToolResult]:
+    """Refuse the close while a plan review's critical/high finding is not named in the
+    note. The lock is HELD; nothing is re-reviewed."""
+    stored = _stored_plan_review(cycle.get("id"))
+    if stored is None:
+        return None
+    block, _annot = _blocking_findings(stored.get("findings_json") or "[]")
+    if not block:
+        return None
+    note = "\n".join(str(x) for x in (cycle.get("outcome_note"), cycle.get("close_note")) if x)
+    missing = []
+    for n, it in enumerate(block, 1):
+        it = it if isinstance(it, dict) else {}
+        fid = str(it.get("finding_id") or "").strip() or f"ADV-{cycle.get('id')}-p{n}"
+        if not any(fid in ln for ln in note.splitlines()):
+            missing.append((fid, it))
+    if not missing:
+        return None
+    log.warning("plan-review gate: cycle %s has %d undispositioned critical/high finding(s): %s",
+                cycle.get("id"), len(missing), ", ".join(f for f, _ in missing))
+    listing = "".join(
+        f"  - {fid} [{str(it.get('severity') or '?')}]: {str(it.get('target') or '')[:160]} — "
+        f"{str(it.get('recommendation') or '')[:240]}\n" for fid, it in missing)
+    return CallToolResult(content=[TextContent(type="text", text=(
+        f"❌ Cannot close: the recorded review of cycle #{cycle.get('id')} "
+        f"(reviewer {stored.get('reviewer_id')}) has CRITICAL/HIGH finding(s) the note does not "
+        f"address ({len(missing)}):\n{listing}\n"
+        "Fix them, then end_change with a note carrying one line per finding, in one of these "
+        "forms:\n"
+        + "".join(f"  {form}\n".replace("<finding_id>", fid) for fid, _ in missing
+                  for form in PLAN_FINDING_FORMS[:1])
+        + "or, when it is not fixed:\n"
+        + "".join(f"  Known limits: {fid} — <why not fixed>\n" for fid, _ in missing)
+        + "\nShow the full findings: python3 ops/scripts/orch-bus/adversarial-review.py "
+        f"--show {cycle.get('id')}. The lock is HELD and nothing is re-reviewed. At most one "
+        "delta --re-review, and only after a critical/high was fixed."
+    ))])
+
+
 def _collect_mediums(annotating: list, cycle: dict) -> None:
     """Stash the cycle-level MEDIUM findings for _end_change, which applies _medium_gate
     AFTER the per-blob pass, merged with the range's blob-level mediums. Returns None so
@@ -8306,6 +8391,71 @@ def _adversarial_review_gate(lock: dict, cycle: dict,
     ))])
 
 
+# ── Cleanup is part of the harness, not a rule to remember (2026-12-17) ────────
+# Agents were not cleaning up after themselves (worktrees, temp trees). The janitors
+# already exist and are safe by construction (agent-janitor.py removes only landed/pushed,
+# clean, idle worktrees and landed branches; disk-cleanup.py removes only age-gated
+# disposable temp trees). They ran hourly for the fleet repo only. They now also run at
+# every end_change (after the lock is released) and every begin_change (before the next
+# task), for the repo the session governs. Best-effort: a failure is reported, never a
+# refusal. What is still left after a sweep is NAMED so the agent decides it.
+CLEANUP_TIMEOUT_S = 90
+
+
+def _cleanup_script(name: str) -> Optional[Path]:
+    deploy = Path(os.environ.get("FLEET_DEPLOY_HOME") or (Path.home() / ".steadfaste-fleet"))
+    for cand in (deploy / "scripts" / name,
+                 Path(__file__).resolve().parents[1] / "ops" / "scripts" / "manage" / name):
+        if cand.is_file():
+            return cand
+    return None
+
+
+def _run_cleanup(repo: Optional[Path]) -> str:
+    """Run both janitors; return a short text block ('' when there is nothing to say)."""
+    if os.environ.get("FLEET_NO_HARNESS_CLEANUP") == "1":      # test isolation only
+        return ""
+    lines = []
+    jobs = [("agent-janitor.py", ["--apply", "--no-tasks", "--quiet"]
+             + (["--repo", str(repo)] if repo else [])),
+            ("disk-cleanup.py", ["--apply"])]
+    for name, argv in jobs:
+        script = _cleanup_script(name)
+        if script is None:
+            lines.append(f"  ! {name} not found — cleanup skipped")
+            continue
+        try:
+            r = subprocess.run([sys.executable, str(script), *argv], capture_output=True,
+                               text=True, timeout=CLEANUP_TIMEOUT_S)
+        except (OSError, subprocess.SubprocessError) as e:
+            lines.append(f"  ! {name} failed: {e}")
+            continue
+        out = [ln for ln in (r.stdout + r.stderr).splitlines()
+               if ln.strip() and not ln.startswith(("agent-janitor: applied", "disk-cleanup: "))]
+        lines += [f"  {ln[:300]}" for ln in out[:20]]
+        if r.returncode != 0:
+            lines.append(f"  ! {name} exited {r.returncode}")
+    left = _leftover_worktrees(repo) if repo else []
+    if left:
+        lines.append("  Still present (not provably finished — decide each: commit+push then remove, "
+                     "or keep on purpose):")
+        lines += [f"    worktree {w}" for w in left[:10]]
+    if not lines:
+        return ""
+    return "\n\n🧹 Cleanup (automatic):\n" + "\n".join(lines)
+
+
+def _leftover_worktrees(repo: Path) -> list:
+    """Linked worktrees of ``repo`` still registered after the sweep (main checkout excluded)."""
+    try:
+        r = subprocess.run(["git", "-C", str(repo), "worktree", "list", "--porcelain"],
+                           capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    paths = [ln[9:] for ln in r.stdout.splitlines() if ln.startswith("worktree ")]
+    return paths[1:]
+
+
 def _end_change(args: dict) -> CallToolResult:
     """Release governance lock — requires a scored cycle in the loop-governance DB."""
     task_id = args.get("task_id", "").strip()
@@ -8474,6 +8624,9 @@ def _end_change(args: dict) -> CallToolResult:
     # could spend its whole range budget AND a full blob budget, which is what produced six
     # 300s stalls with no verdict (cycles 12777/12779/12782/12792/12795/12797).
     close_started = time.monotonic()
+    plan_block = _plan_review_gate(cycle_data or {})
+    if plan_block is not None:
+        return plan_block
     review_block = _adversarial_review_gate(lock, cycle_data or {},
                                             session_repo=_session_repo_path(args))
     if review_block is not None:
@@ -8537,6 +8690,7 @@ def _end_change(args: dict) -> CallToolResult:
     # released, and the agent only learned the receipt was missing when `git push`
     # refused — by which point the lock that could re-mint it was gone.
     receipt_note = _receipt_close_note(receipt_fail)
+    cleanup_note = _run_cleanup(_lock_repo(lock))
 
     return CallToolResult(content=[TextContent(
         type="text",
@@ -8544,7 +8698,7 @@ def _end_change(args: dict) -> CallToolResult:
             f"🔓 Governance session '{task_id}' closed.\n"
             f"{cycle_info}\n"
             f"Lock released. You can start a new change with begin_change()."
-            f"{receipt_note}"
+            f"{receipt_note}{cleanup_note}"
         )
     )])
 

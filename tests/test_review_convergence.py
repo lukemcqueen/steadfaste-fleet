@@ -404,3 +404,74 @@ def test_findings_verdict_with_only_a_medium_is_not_re_reviewed(ranged):
     calls = len(rev.calls)
     assert _close(gov, rev, {"id": 7, "outcome_note": "ADV-B-1 — known", "close_note": ""}) is None
     assert len(rev.calls) == calls
+
+
+# ── --show: print a cycle's findings (2026-12-17 tooling gap) ─────────────────
+
+def _seed_review(db, cycle, reviewer, findings, verdict="FINDINGS", ts="2026-12-17T04:46:08+00:00"):
+    conn = sqlite3.connect(str(db))
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS adversarial_reviews (review_id TEXT PRIMARY KEY,"
+        " cycle_id INTEGER NOT NULL UNIQUE, reviewer_id TEXT NOT NULL, reviewer_model TEXT NOT NULL,"
+        " verdict TEXT NOT NULL, findings_json TEXT NOT NULL, summary TEXT, ts TEXT NOT NULL,"
+        " fingerprint TEXT)")
+    conn.execute("INSERT INTO adversarial_reviews VALUES (?,?,?,?,?,?,?,?,NULL)",
+                 (f"r{cycle}", cycle, reviewer, "m", verdict, json.dumps(findings), "sum", ts))
+    conn.commit()
+    conn.close()
+
+
+def test_show_prints_findings_with_kst_time_and_blocking_mark(tmp_path):
+    db = tmp_path / "l.db"
+    _seed_review(db, 41, "plan-x", [dict(HIGH, evidence="the quoted evidence"), MED])
+    text, rc = adv.show_review(db, 41)
+    assert rc == 0
+    assert "2026-12-17 13:46:08 KST" in text and "Z" not in text.split("\n")[0]
+    assert "ADV-7-1] HIGH (BLOCKING)" in text and "evidence: the quoted evidence" in text
+    assert "ADV-7-2] MEDIUM" in text and "MEDIUM (BLOCKING)" not in text
+
+
+def test_show_unreviewed_cycle_exits_nonzero(tmp_path):
+    db = tmp_path / "l.db"
+    _seed_review(db, 41, "plan-x", [])
+    text, rc = adv.show_review(db, 99)
+    assert rc == 1 and "no review recorded" in text
+
+
+def test_show_is_wired_to_the_cli(tmp_path):
+    import subprocess
+    db = tmp_path / "l.db"
+    _seed_review(db, 41, "plan-x", [HIGH])
+    out = subprocess.run([sys.executable, str(_SCRIPT), "--show", "41", "--db", str(db)],
+                         capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0 and "ADV-7-1" in out.stdout
+
+
+# ── close gate: plan-review critical/high must be dispositioned ──────────────
+
+def _plan_cycle(gov, reviewer, findings, note=""):
+    _seed_review(gov.LOOP_DB, 7, reviewer, findings)
+    return {"id": 7, "outcome_note": "", "close_note": note}
+
+
+def test_plan_review_high_undocumented_refuses_the_close(gov):
+    res = gov._plan_review_gate(_plan_cycle(gov, "plan-x", [HIGH]))
+    assert res is not None and "ADV-7-1" in _text(res) and "--show 7" in _text(res)
+
+
+@pytest.mark.parametrize("line", ["Known limits: ADV-7-1 — accepted, see plan Risks",
+                                  "Fixed: ADV-7-1 — allowlist added in abc123"])
+def test_plan_review_high_documented_passes(gov, line):
+    assert gov._plan_review_gate(_plan_cycle(gov, "plan-x", [HIGH], note=line)) is None
+
+
+def test_plan_review_medium_only_and_close_time_rows_are_not_gated(gov):
+    assert gov._plan_review_gate(_plan_cycle(gov, "plan-x", [MED, LOW])) is None
+    gov.LOOP_DB.unlink()
+    assert gov._plan_review_gate(_plan_cycle(gov, "adv-review-abc123", [HIGH])) is None
+
+
+def test_plan_review_gate_runs_before_the_close_time_review():
+    src = _SERVER.read_text()
+    end = src[src.index("def _end_change("):src.index("def _receipt_close_note(")]
+    assert end.index("_plan_review_gate(") < end.index("_adversarial_review_gate(")

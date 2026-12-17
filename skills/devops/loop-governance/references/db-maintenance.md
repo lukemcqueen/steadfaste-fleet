@@ -110,3 +110,9 @@ print(f"Range: {min_ts} → {max_ts}")
 print(f"DB size: {os.path.getsize(db)} bytes")
 conn.close()
 ```
+
+## Reading the DB safely (2026-12-17)
+
+- **A cycle's review findings:** `python3 ops/scripts/orch-bus/adversarial-review.py --show <cycle>` prints reviewer, verdict, KST time and every finding with evidence. Do not hand-write SQL for this.
+- **Anything else:** open read-only from Python — `sqlite3.connect("file:<db>?mode=ro", uri=True, timeout=30)`. The `sqlite3` CLI can fail with "unable to open database file" while the DB runs in WAL mode and a writer holds it; the read-only URI works because it needs no write to the `-shm` file. (Cause on the one reported case was not reproduced; this is the path that works.)
+- **Plan-review gate:** a recorded review of the cycle with critical/high findings blocks `end_change` until the note names each `finding_id` as `Fixed:` or `Known limits:`.

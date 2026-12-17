@@ -214,6 +214,65 @@ def _decision_line(findings_json: str, verdict: str) -> str:
             "(fold only if trivial; never re-review for them)")
 
 
+def _to_kst(ts: str) -> str:
+    """A stored UTC timestamp as KST (UTC+9) wall-clock; the raw string if unparseable."""
+    from datetime import datetime, timedelta, timezone
+    try:
+        t = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+    except ValueError:
+        return str(ts)
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=timezone.utc)
+    return t.astimezone(timezone(timedelta(hours=9))).strftime("%Y-%m-%d %H:%M:%S KST")
+
+
+def show_review(db_path: Path, cycle_id: int) -> tuple[str, int]:
+    """Human-readable review of one cycle: reviewer, verdict, KST time and every finding
+    (id, severity, target, evidence, recommendation). Read-only (mode=ro), so it works
+    while a writer holds the DB. Returns ``(text, rc)``; rc 1 when no review is recorded."""
+    db_path = Path(db_path)
+    if not db_path.exists():
+        return f"no loop-governance DB at {db_path}", 1
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=30)
+    try:
+        row = conn.execute(
+            "SELECT reviewer_id, reviewer_model, verdict, findings_json, summary, ts"
+            " FROM adversarial_reviews WHERE cycle_id=?", (cycle_id,)).fetchone()
+    except sqlite3.OperationalError:
+        row = None
+    finally:
+        conn.close()
+    if row is None:
+        return f"cycle #{cycle_id}: no review recorded", 1
+    reviewer, model, verdict, fj, summary, ts = row
+    lines = [f"cycle #{cycle_id}: {verdict} — reviewer {reviewer} ({model}) at {_to_kst(ts)}"]
+    try:
+        items = json.loads(fj or "[]")
+    except (TypeError, ValueError):
+        items = None
+    if not isinstance(items, list):
+        lines.append(f"  unparseable findings payload: {str(fj)[:300]}")
+        items = []
+    blocking = {json.dumps(i, sort_keys=True) for i in _blocking_of(fj, verdict)
+                if isinstance(i, dict)}
+    for n, it in enumerate(items, 1):
+        if not isinstance(it, dict):
+            lines.append(f"  [{n}] {str(it)[:300]}")
+            continue
+        mark = " (BLOCKING)" if json.dumps(it, sort_keys=True) in blocking else ""
+        lines.append(f"  [{it.get('finding_id') or f'#{n}'}] {str(it.get('severity', '?')).upper()}"
+                     f"{mark} — {it.get('target', '')}")
+        for k in ("claim", "evidence", "recommendation"):
+            if it.get(k):
+                lines.append(f"      {k}: {str(it[k])[:600]}")
+    if not items:
+        lines.append("  no findings")
+    lines.append("  " + _decision_line(fj, verdict))
+    if summary:
+        lines.append(f"  summary: {str(summary)[:600]}")
+    return "\n".join(lines), 0
+
+
 def _caller_repo_slug(start: Path | None = None) -> str:
     """Slug of the repo this process runs in: the MAIN checkout's directory name, so a linked
     worktree and its main checkout are one repo (the same rule the loop-gov server uses)."""
@@ -863,11 +922,18 @@ def main() -> int:
                    help="re-judge an already-reviewed cycle: supersede the current "
                         "verdict into the append-only history and record a fresh one "
                         "(never DELETE — the old verdict stays recoverable)")
+    p.add_argument("--show", type=int, default=None, metavar="CYCLE",
+                   help="print the recorded review of CYCLE (verdict, reviewer, KST time, "
+                        "every finding with evidence) and exit; read-only, no model call")
     p.add_argument("--sweep", action="store_true",
                    help="review every completed cycle that has no review yet")
     p.add_argument("--dry-run", action="store_true",
                    help="assemble and print the prompt; do not call a model")
     args = p.parse_args()
+    if args.show is not None:
+        text, rc = show_review(Path(args.db).expanduser(), args.show)
+        print(text)
+        return rc
 
     if not args.sweep and args.cycle_id is None and args.material is None \
             and args.material_file is None:

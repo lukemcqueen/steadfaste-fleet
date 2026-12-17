@@ -1,0 +1,88 @@
+"""Cleanup is mechanical: end_change and begin_change run the janitors (2026-12-17).
+
+Agents were not cleaning up after themselves (worktrees, temp trees). The harness now
+runs agent-janitor.py and disk-cleanup.py after every close and before every start,
+and names what is still left. Hermetic: stub janitor scripts in a scratch deploy home.
+
+Run: python3 -m pytest tests/test_harness_cleanup.py -q
+"""
+from __future__ import annotations
+
+import importlib.util
+import subprocess
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("mcp")
+REPO = Path(__file__).resolve().parents[1]
+SERVER = REPO / "mcp-servers" / "loop-gov-mcp.py"
+
+
+@pytest.fixture
+def gov(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location("loop_gov_cleanup_under_test", SERVER)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    monkeypatch.delenv("FLEET_NO_HARNESS_CLEANUP", raising=False)
+    deploy = tmp_path / "deploy"
+    (deploy / "scripts").mkdir(parents=True)
+    monkeypatch.setenv("FLEET_DEPLOY_HOME", str(deploy))
+    return mod
+
+
+def _stub(gov, name, body):
+    deploy = Path(__import__("os").environ["FLEET_DEPLOY_HOME"])
+    (deploy / "scripts" / name).write_text(body)
+
+
+def test_cleanup_runs_both_janitors_and_reports_their_actions(gov, tmp_path):
+    log = tmp_path / "ran.txt"
+    _stub(gov, "agent-janitor.py",
+          f"import sys\nopen({str(log)!r},'a').write('J '+' '.join(sys.argv[1:])+'\\n')\n"
+          "print('removed finished worktree: /x/wt1')\n")
+    _stub(gov, "disk-cleanup.py",
+          f"import sys\nopen({str(log)!r},'a').write('D '+' '.join(sys.argv[1:])+'\\n')\n")
+    out = gov._run_cleanup(tmp_path)
+    ran = log.read_text()
+    assert "J --apply --no-tasks --quiet --repo " in ran and "D --apply" in ran
+    assert "removed finished worktree: /x/wt1" in out and "Cleanup (automatic)" in out
+
+
+def test_leftover_worktrees_are_named(gov, tmp_path):
+    repo = tmp_path / "r"
+    repo.mkdir()
+    for args in (["init", "-q"], ["-c", "user.email=a@b", "-c", "user.name=a", "commit",
+                                  "-q", "--allow-empty", "-m", "x"],
+                 ["worktree", "add", "-q", str(tmp_path / "wt"), "-b", "side"]):
+        subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+    _stub(gov, "agent-janitor.py", "")
+    _stub(gov, "disk-cleanup.py", "")
+    out = gov._run_cleanup(repo)
+    assert "Still present" in out and str(tmp_path / "wt") in out
+
+
+def test_a_failing_janitor_is_reported_not_raised(gov, tmp_path):
+    _stub(gov, "agent-janitor.py", "raise SystemExit(3)\n")
+    _stub(gov, "disk-cleanup.py", "")
+    assert "agent-janitor.py exited 3" in gov._run_cleanup(tmp_path)
+
+
+def test_opt_out_env_is_the_only_off_switch_and_is_test_only(gov, monkeypatch, tmp_path):
+    _stub(gov, "agent-janitor.py", "print('removed finished worktree: /x')\n")
+    monkeypatch.setenv("FLEET_NO_HARNESS_CLEANUP", "1")
+    assert gov._run_cleanup(tmp_path) == ""          # negative control: the switch works
+
+
+def test_wiring_end_after_release_and_begin_before_the_lock():
+    src = SERVER.read_text()
+    end = src[src.index("def _end_change("):src.index("def _receipt_close_note(")]
+    assert end.index("_release_lock(args)") < end.index("_run_cleanup(_lock_repo(lock))")
+    assert "{receipt_note}{cleanup_note}" in end
+    begin = src[src.index("def _begin_change("):src.index("def _begin_change_inner(")]
+    assert begin.index("_run_cleanup(") < begin.index("_begin_change_inner(args)")
+    assert '"begin_change": _begin_change,' in src
+
+
+def test_conftest_keeps_every_other_test_off_the_host():
+    assert "FLEET_NO_HARNESS_CLEANUP" in (REPO / "tests" / "conftest.py").read_text()

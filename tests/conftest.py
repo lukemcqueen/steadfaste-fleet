@@ -151,3 +151,12 @@ def _harness_neutral_env(monkeypatch):
 @pytest.fixture(autouse=True)
 def _no_real_reviewer(monkeypatch):
     monkeypatch.setenv("ADVERSARIAL_REVIEW_BACKEND", "llm")
+
+
+# ── No test runs the REAL janitors (2026-12-17) ──────────────────────────────
+# begin_change/end_change now sweep worktrees and temp trees (loop-gov-mcp
+# _run_cleanup). A test that drives them must not touch the host; the cleanup
+# tests unset this themselves.
+@pytest.fixture(autouse=True)
+def _no_harness_cleanup(monkeypatch):
+    monkeypatch.setenv("FLEET_NO_HARNESS_CLEANUP", "1")

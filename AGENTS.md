@@ -100,6 +100,8 @@ including `2>/dev/null`, `2>&1`, `$(git rev-parse HEAD)` inside an `echo`/`ls`/`
 argument, and metacharacters inside quotes (`grep -E 'a|b'`). Unsure? Ask the classifier (itself
 lock-free): `python3 ~/.steadfaste-fleet/scripts/loop-gov-classify.py '<command>'`.
 
+**Cleanup is automatic.** `end_change` (after the lock is released) and `begin_change` (before the next task) run `agent-janitor.py` and `disk-cleanup.py` for your repo and print what they removed and which worktrees are still present; decide each one named (commit + push, then remove; or keep on purpose). Do not start the next task with leftovers you created. **Plan-review findings gate the close:** a recorded review of the cycle with critical/high findings (`adversarial-review.py --show <cycle>` prints them) refuses `end_change` until the note carries `Fixed: <id> — <what>` or `Known limits: <id> — <why>` per finding.
+
 **Worktrees.** Work in the checkout you were started in. Create a git worktree only when another session holds a governance lock on that checkout (`check_repo_lock`) or it holds uncommitted changes that are not yours; then pass the worktree as `repo_path` to `begin_change`. Remove a worktree you created as soon as its work is committed, pushed and the tree is clean; the branch stays, so do not wait for it to land. First keep or move any ignored file that exists only there (data, logs, results). Never remove another session's worktree without asking. An uncommitted instruction-file update left by fleet-update counts as yours: commit it.
 
 **Cleanup of this repo has a backstop; other repos do not.** `agent-janitor.py` (hourly and on
