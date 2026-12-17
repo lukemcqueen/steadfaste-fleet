@@ -148,3 +148,7 @@ user_msgs.json
 
 # Per-machine Claude Code settings and their backups
 .claude/settings.local.json*
+
+# pytest progress plugin (tests/plugins/fleet_pytest_progress.py): live status + last-run durations
+.pytest_progress.json
+.pytest_durations.json

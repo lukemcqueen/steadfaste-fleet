@@ -5,7 +5,7 @@ description: |
   One change at a time. Never batch. Never skip verification.
 
   Triggers: 'fix tests', 'make tests pass', 'refactor', 'change-test loop', 'debug failing test'
-version: 1.1.0
+version: 1.2.0
 author: Titus (Steadfaste)
 ---
 
@@ -154,6 +154,23 @@ Record the pass/fail count. **Pre-existing failures are your responsibility** on
 ### 7. If narrow passes: expand → related tests → full suite → lint/typecheck
 ### 8. Compare result to baseline — if any new failures appeared, diagnose and fix before declaring done
 ### 9. Report
+
+## Silent runs are defects: progress by default
+
+Any test run longer than a minute must print a progress line at least every 60 s (KST clock, done/total, %, pass/fail/skip, elapsed, ETA from the previous run, the running test, the slowest so far) and write `.pytest_progress.json`. Wire it in every repo you touch by default, not by flag:
+
+- Copy `templates/fleet_pytest_progress.py` to `tests/plugins/` and `templates/test_pytest_progress.py` to `tests/`; set `addopts = ... -p fleet_pytest_progress` and `pythonpath = tests/plugins` in the pytest config; git-ignore `.pytest_progress.json` and `.pytest_durations.json`. (The fleet repo already has it.)
+- Run long suites in the background with output to a log (`> run.log 2>&1 &`), tell the operator `tail -f run.log`, and report the `[progress` lines yourself every few minutes. A wrapper that uses `capture_output=True` is a silent run: stream with Popen instead.
+- ETA uses history only when it covers at least 80% of the run; a test over ~60 s is marked slow with a recorded reason.
+
+A test run must also leave the machine usable. The tick shows `load N/Mcpu rss XMB` and says `HOST SATURATED` when the 1-minute load passes 90% of the CPUs (`STEADFASTE_MAX_LOAD_FRACTION`); when you see it, stop adding parallelism and fix the cause instead of waiting it out:
+
+- Parallel workers (`pytest -n`, xdist) at most half the cores, never `-n auto` on a shared host; start long runs with `nice -n 10`; cap library thread pools with `OMP_NUM_THREADS`/`MKL_NUM_THREADS`/`OPENBLAS_NUM_THREADS` (torch: `torch.set_num_threads`).
+- One long suite at a time per host. Never start a second copy while one runs, and never leave a background run unwatched.
+- Memory: tests load fixtures, not real datasets or models; a test that needs gigabytes is marked slow. Watch the tick's `rss` (pytest's own peak); on Linux add `ulimit -v` or a cgroup limit for runaway tests.
+- Tests that spawn processes must reap them (`terminate()` then `wait()`); an orphaned child from a failed test keeps burning CPU after the run ends. Check with `pgrep -f pytest` afterwards and stop only what you started, by pid.
+
+Contract, pitfalls (fd-capture swallowing ticks, nested runs, stale "~N min" claims) and verification: `references/test-progress-heartbeat.md`.
 
 ## Test Order
 

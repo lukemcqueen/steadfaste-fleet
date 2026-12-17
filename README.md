@@ -23,6 +23,7 @@ Steadfaste Fleet sits **above** your coding agents (Claude Code, Codex, Pi, Open
 | 🤝 **Agent bus** | Postgres (PGMQ) messaging and task hand-off between agents. | [`core/fleet_bus/`](core/fleet_bus/), [`mcp-servers/fleet-bus-mcp.py`](mcp-servers/fleet-bus-mcp.py) |
 | ⚙️ **Executors** | One MCP contract for sending work to another agent or runtime. | [`mcp-servers/executor-mcp.py`](mcp-servers/executor-mcp.py) |
 | 🕵️ **Adversarial review** | A recorded, independent model review of plans and diffs before they ship. | [`mcp-servers/deepseek-review-mcp.py`](mcp-servers/deepseek-review-mcp.py) |
+| 🧭 **Decision-model routing** | A small decision model (TypeSafe Jev) picks the model and reasoning effort each turn needs, which skills to load, and which search results or passages to read. It answers typed questions and never writes text. Routing is on by default and refuses to arm on a host where the decision model is unreachable. | [`docs/design/router-layer.md`](docs/design/router-layer.md), [`ops/scripts/manage/install-router-layer.sh`](ops/scripts/manage/install-router-layer.sh) |
 | 📚 **Skills** | About 400 skills, plus a curated always-loaded set defined in one manifest. | [`skills/`](skills/), [`skills.yaml`](skills.yaml) |
 | 💬 **Telegram gateway** | Each coding agent can run on its own Telegram bot. | [`ops/scripts/install/install-gateway-agent.sh`](ops/scripts/install/install-gateway-agent.sh) |
 
@@ -64,6 +65,19 @@ It's enforced at the boundaries a model can't argue with:
 - **No bypass.** Git hook skips (`--no-verify` and similar) are detected and refused.
 
 Reference: [Loop Governance](docs/loop-governance-reference.md) · [Review Receipt Gate](docs/review-receipt-gate.md) · [Git Enforcement](docs/git-enforcement.md) · [AGENTS.md](AGENTS.md) (the agent execution contract)
+
+---
+
+## Model routing
+
+Most of what an agent spends frontier tokens on is a decision, not thinking: which model a turn needs, which of about 400 skills to load, which passages matter. A decision model (TypeSafe Jev, via [hermes-jev-skills](https://github.com/kerpopule/hermes-jev-skills)) answers those from typed questions (yes/no, choice, score), so hard work gets a strong model and routine work stays cheap.
+
+- **Model lanes.** `jev lane classify --task "<work>"` names the lowest sufficient lane: `small` (Haiku, low effort), `medium` (Sonnet), `high` (Opus, medium effort) or `escalate` (Opus, high effort). Agents delegate to the matching `jev-lane-*` subagent.
+- **Check, then escalate.** After each cycle the toolchain answers first (tests, compiler, linter, `git diff`). `jev lane step` runs them and returns continue, retry, verify, escalate or complete. A lane escalates one step at a time, only on evidence: two failures in the same lane, security-sensitive code, or real design doubt.
+- **Per-turn effort.** The same difficulty answer sets the turn's reasoning effort, with no second call.
+- **Safe by default.** Routing is on after install, fails closed when the decision model is missing, and falls back to the current model if Jev is unavailable. The key comes from `TYPESAFE_API_KEY` or `jev setup-key` and is never printed.
+
+Install with `ops/scripts/manage/install-router-layer.sh` (run it with `--check` first, which changes nothing; the rollout runbook has the steps). Reference: [Router layer design](docs/design/router-layer.md) · [Rollout runbook](docs/runbooks/router-layer-rollout.md) · [Environment variables](docs/env-vars.md)
 
 ---
 
