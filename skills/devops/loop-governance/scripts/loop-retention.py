@@ -7,6 +7,8 @@ references/db-maintenance.md. A script that lives in a document cannot be run,
 tested or deployed, so it lives here and the reference points at it.
 
 Usage:
+    python3 loop-retention.py --content          # dry-run: oversize content_assets rows
+    python3 loop-retention.py --content --apply  # backup, truncate to the cap, VACUUM
     python3 loop-retention.py                    # dry-run (default)
     python3 loop-retention.py --apply            # archive + delete + vacuum
     python3 loop-retention.py --days 180         # custom retention window
@@ -24,6 +26,99 @@ from datetime import datetime
 
 DEFAULT_DB = "~/.steadfaste-fleet/data/loop-governance.db"
 TABLE = "loop_cycles"
+
+
+def _load_cap_content():
+    """Import cap_content/CONTENT_CAP from loop_db (repo checkout or deployed tools dir).
+
+    One definition of the truncation rule, so the writer and this job produce
+    identical bodies and a re-run is a no-op.
+    """
+    here = os.path.dirname(os.path.abspath(__file__))
+    for d in (os.path.join(here, "..", "..", "..", "..", "core", "governance"),
+              os.path.expanduser("~/.steadfaste-fleet/tools/loop-governance")):
+        if os.path.exists(os.path.join(d, "loop_db.py")):
+            sys.path.insert(0, os.path.abspath(d))
+            from loop_db import CONTENT_CAP, cap_content  # noqa: E402
+            return CONTENT_CAP, cap_content
+    raise SystemExit("COULD NOT VERIFY: loop_db.py not found (repo core/governance or deployed tools)")
+
+
+BACKUP_GLOB = ".pre-content-prune-"
+VACUUM_MIN_FREE_RATIO = 0.20
+
+
+def prune_content(args):
+    """Truncate content_assets rows over the cap. Never deletes rows."""
+    import glob
+    import shutil
+    default_cap, cap_content = _load_cap_content()
+    cap = args.cap or default_cap
+    if not os.path.exists(args.db):
+        print(f"COULD NOT VERIFY: DB not found: {args.db}", file=sys.stderr)
+        return 3
+    conn = sqlite3.connect(args.db, timeout=30)
+    conn.execute("PRAGMA busy_timeout=30000")
+    try:
+        ids = [r[0] for r in conn.execute(
+            "SELECT rowid FROM content_assets WHERE length(content) > ?", (cap,))]
+    except sqlite3.OperationalError as e:
+        print(f"COULD NOT VERIFY: {e}", file=sys.stderr)
+        return 3
+    size = os.path.getsize(args.db)
+    print(f"content_assets: {len(ids)} row(s) over {cap} chars; DB {size} bytes")
+    if not args.apply:
+        print("[DRY RUN] Pass --content --apply to back up, truncate and VACUUM.")
+        conn.close()
+        return 0
+
+    if ids:
+        free = shutil.disk_usage(os.path.dirname(os.path.abspath(args.db))).free
+        if free < size * 1.2:
+            print(f"REFUSING: need {int(size * 1.2)} bytes free for the backup, have {free}.",
+                  file=sys.stderr)
+            return 1
+        stamp = datetime.now().strftime("%Y%m%dT%H%M%S")
+        backup = f"{args.db}{BACKUP_GLOB}{stamp}"
+        dst = sqlite3.connect(backup)
+        conn.backup(dst)
+        dst.close()
+        # Keep only the newest backup, or this job becomes its own disk leak.
+        for old in sorted(glob.glob(f"{args.db}{BACKUP_GLOB}*"))[:-1]:
+            os.remove(old)
+            print(f"Removed older backup {old}")
+        print(f"Backup: {backup}")
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            for rid in ids:
+                (text,) = conn.execute("SELECT content FROM content_assets WHERE rowid=?", (rid,)).fetchone()
+                conn.execute("UPDATE content_assets SET content=? WHERE rowid=?",
+                             (cap_content(text, len(text), cap), rid))
+            left = conn.execute("SELECT COUNT(*) FROM content_assets WHERE length(content) > ?", (cap,)).fetchone()[0]
+            if left:
+                conn.rollback()
+                print(f"REFUSING: {left} row(s) still over cap after truncation. Rolled back.", file=sys.stderr)
+                return 1
+            conn.commit()
+        except sqlite3.OperationalError as e:
+            conn.rollback()
+            print(f"ABORTED (database busy or locked): {e}. Nothing changed; retry later.", file=sys.stderr)
+            return 4
+
+    pages = conn.execute("PRAGMA page_count").fetchone()[0]
+    freelist = conn.execute("PRAGMA freelist_count").fetchone()[0]
+    if pages and freelist / pages >= VACUUM_MIN_FREE_RATIO:
+        try:
+            conn.execute("VACUUM")
+        except sqlite3.OperationalError as e:
+            print(f"ABORTED VACUUM (database busy or locked): {e}. Rows are truncated; retry later.",
+                  file=sys.stderr)
+            return 4
+    else:
+        print(f"Skipping VACUUM: freelist {freelist}/{pages} pages is under {VACUUM_MIN_FREE_RATIO:.0%}.")
+    conn.close()
+    print(f"Truncated {len(ids)} row(s). DB: {size} -> {os.path.getsize(args.db)} bytes")
+    return 0
 
 
 def timestamp_index(cols):
@@ -47,7 +142,12 @@ def main(argv=None):
     ap.add_argument("--apply", action="store_true", help="Actually archive and delete")
     ap.add_argument("--days", type=int, default=90, help="Retention window in days")
     ap.add_argument("--db", default=os.path.expanduser(DEFAULT_DB), help="Path to the DB")
+    ap.add_argument("--content", action="store_true",
+                    help="Truncate oversize content_assets rows instead of archiving cycles")
+    ap.add_argument("--cap", type=int, default=0, help="Override the content cap (chars)")
     args = ap.parse_args(argv)
+    if args.content:
+        return prune_content(args)
 
     if not os.path.exists(args.db):
         print(f"COULD NOT VERIFY: DB not found: {args.db}", file=sys.stderr)

@@ -54,9 +54,24 @@ unscored_reason
 ```
 
 Sibling tables in the same DB: `adversarial_reviews`, `blob_reviews`,
-`config_history`, `content_assets`, `task_events`. Only `loop_cycles` carries
-time-based data today; if `config_history` or `content_assets` grow large they
-need separate handling — nothing here cascades to them.
+`config_history`, `content_assets`, `task_events`. The cycle archive above only
+touches `loop_cycles`; nothing cascades.
+
+## content_assets size cap
+
+`content_assets` reached ~9 GB (2026-12-17): the scorer stores the full text of
+every changed file, readers use only a 1-1.5 KB prefix. Two guards:
+
+- **Writer:** `core/governance/loop_db.py` `store_content` caps bodies at
+  `CONTENT_CAP` (64 KiB, marker included, after secret redaction). The key stays
+  the hash of the full text.
+- **Existing rows:** `loop-retention.py --content` (dry-run by default;
+  `--apply` backs up to `<db>.pre-content-prune-<ts>`, keeps only the newest such
+  backup, truncates in one transaction, VACUUMs when the freelist is >= 20%).
+  It never deletes rows, is idempotent, and exits 4 without changing anything if
+  the DB is locked. Delete the backup once you are satisfied.
+
+Tests: `tests/test_content_cap.py`.
 
 ## Safety Checks
 

@@ -46,6 +46,26 @@ DEFAULT_DB_PATH = os.path.expanduser("~/.steadfaste-fleet/data/loop-governance.d
 EVENTS_DIR = os.path.expanduser("~/.steadfaste-fleet/data/loop-events")
 
 
+# content_assets held ~9 GB by 2026-12-17: scorer input is every changed file's
+# full text (data dumps up to 33 MB) while every reader uses only a 1-1.5 KB prefix.
+CONTENT_CAP = 65536
+
+
+def cap_content(content: str, original_len: Optional[int] = None,
+                cap: int = CONTENT_CAP) -> str:
+    """Return content unchanged if len <= cap, else a prefix plus a marker.
+
+    The marker is INSIDE the cap (result is at most `cap` chars), so applying this
+    to already-capped text is a no-op — the retention job relies on that to be
+    idempotent. Call after sanitize_code, never before: cutting first could leave
+    the head of a secret the redaction regex no longer matches.
+    """
+    if len(content) <= cap:
+        return content
+    marker = f"\n[... truncated from {original_len or len(content)} chars; hash is of the full text ...]"
+    return content[: cap - len(marker)] + marker
+
+
 class LoopDB:
     """Persistent store for loop governance data."""
 
@@ -194,7 +214,12 @@ class LoopDB:
         )
 
     def store_content(self, hash_key: str, content: str, type_: str):
-        """Store content in the content-addressable store (idempotent)."""
+        """Store content in the content-addressable store (idempotent).
+
+        Content over CONTENT_CAP chars is stored truncated (see cap_content); the
+        key stays the hash of the FULL text, so dedupe and lookup are unchanged.
+        """
+        content = cap_content(content)
         self.conn.execute("""
             INSERT OR IGNORE INTO content_assets (hash, content, type)
             VALUES (?, ?, ?)
