@@ -6621,7 +6621,9 @@ def _plan_review_gate(cycle: dict) -> Optional[CallToolResult]:
     for n, it in enumerate(block, 1):
         it = it if isinstance(it, dict) else {}
         fid = str(it.get("finding_id") or "").strip() or f"ADV-{cycle.get('id')}-p{n}"
-        if not any(fid in ln for ln in note.splitlines()):
+        pat = re.compile(r"^\s*(?:[-*]\s*)?(?:Fixed|Known limits)\s*:\s*" + re.escape(fid)
+                         + r"(?![\w-])", re.IGNORECASE)
+        if not any(pat.match(ln) for ln in note.splitlines()):
             missing.append((fid, it))
     if not missing:
         return None
@@ -8403,7 +8405,7 @@ def _adversarial_review_gate(lock: dict, cycle: dict,
 # every end_change (after the lock is released) and every begin_change (before the next
 # task), for the repo the session governs. Best-effort: a failure is reported, never a
 # refusal. What is still left after a sweep is NAMED so the agent decides it.
-CLEANUP_TIMEOUT_S = 90
+CLEANUP_TIMEOUT_S = 20   # per janitor; both together stay under ~45 s
 
 
 def _cleanup_script(name: str) -> Optional[Path]:

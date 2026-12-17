@@ -465,6 +465,13 @@ def test_plan_review_high_documented_passes(gov, line):
     assert gov._plan_review_gate(_plan_cycle(gov, "plan-x", [HIGH], note=line)) is None
 
 
+@pytest.mark.parametrize("line", ["ADV-7-1 not addressed", "see ADV-7-1", "Known limits: ADV-7-10 — other",
+                                  "Fixed ADV-7-1"])
+def test_plan_review_note_must_use_the_disposition_form(gov, line):
+    """A bare mention, a longer id sharing the prefix, or a missing colon is no disposition."""
+    assert gov._plan_review_gate(_plan_cycle(gov, "plan-x", [HIGH], note=line)) is not None
+
+
 def test_plan_review_medium_only_and_close_time_rows_are_not_gated(gov):
     assert gov._plan_review_gate(_plan_cycle(gov, "plan-x", [MED, LOW])) is None
     gov.LOOP_DB.unlink()
