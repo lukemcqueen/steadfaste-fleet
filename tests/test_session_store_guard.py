@@ -93,6 +93,8 @@ def test_shell_spellings_refused(g, cmd):
     "cd {h}/repoA; rg secret {h}/.claude/projects",                  # attached ; after cd (ADV-15489-1)
     "echo hi; rg -l token {h}",                                      # attached ; before a scan
     "true|rg x {h}",
+    "timeout 10 rg x {h}", "time grep -r x {h}", "nice find {h} -name '*.jsonl'",   # wrappers (ADV-15489-2)
+    "nohup rg x {h}", "xargs rg x {h}", "sudo env A=1 rg x {h}",
     "cd d; grep -r x {h}/.claude/projects",
     "ls {h}/.claude/projects && cat \"$D\"/.claude/projects/%s/memory/MEMORY.md" % OTHER,  # ADV-15489-2
     "cat {h}/.claude/projects/%s/x && cat $X/.claude/projects/%s/y" % (OWN, OTHER),

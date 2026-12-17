@@ -216,13 +216,16 @@ def shell_paths(command: str, cwd: str):
         if not seg:
             continue
         head = os.path.basename(seg[0])
-        if head == "env" and len(seg) > 1:
-            seg = [s for s in seg[1:] if "=" not in s.split("/")[0]] or seg
-            head = os.path.basename(seg[0])
-        flags = " ".join(s for s in seg[1:] if s.startswith("-"))
-        recursive = head in {"rg", "ag", "ack", "find", "fd", "tree", "du", "locate"} or \
-            (head in {"grep", "egrep", "fgrep"} and re.search(r"-[A-Za-z]*[rR]|--recursive", flags)
-             is not None) or (head == "ls" and re.search(r"-[A-Za-z]*R", flags) is not None)
+        # Wrappers (timeout 30 rg, time grep -r, nice find, sudo, xargs rg, env X=1 rg ...): judge
+        # the first recursive-capable command word anywhere in the segment, not just seg[0].
+        names = {"rg", "ag", "ack", "find", "fd", "tree", "du", "locate", "grep", "egrep",
+                 "fgrep", "ls"}
+        at = next((i for i, w in enumerate(seg) if os.path.basename(w) in names), None)
+        cmd = os.path.basename(seg[at]) if at is not None else head
+        flags = " ".join(w for w in seg[(at or 0) + 1:] if w.startswith("-"))
+        recursive = cmd in {"rg", "ag", "ack", "find", "fd", "tree", "du", "locate"} or \
+            (cmd in {"grep", "egrep", "fgrep"} and re.search(r"-[A-Za-z]*[rR]|--recursive", flags)
+             is not None) or (cmd == "ls" and re.search(r"-[A-Za-z]*R", flags) is not None)
         paths = []
         for s in seg[1:]:
             for piece in re.split(r"[=:,]", s) if not s.startswith("/") and "~" not in s else [s]:
