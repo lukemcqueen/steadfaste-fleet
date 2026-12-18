@@ -47,6 +47,7 @@ def test_check_nginx_skips_with_info_when_declared(monkeypatch):
     monkeypatch.setenv("FLEET_SERVES_HTTP", "0")
     res = Results()
     checks.check_nginx(res)
+    assert "FLEET_SERVES_HTTP=0" in res.checks[0]["detail"]
     assert [(c["name"], c["status"]) for c in res.checks] == [("Nginx config", "INFO")]
 
 
@@ -54,4 +55,5 @@ def test_check_nginx_still_runs_without_declaration(monkeypatch):
     monkeypatch.setattr(checks, "host_serves_http", lambda env_file=None: True)
     res = Results()
     checks.check_nginx(res)
-    assert not any("skipped" in c["detail"] for c in res.checks)
+    assert res.checks, "check_nginx recorded nothing"
+    assert not any("FLEET_SERVES_HTTP" in c["detail"] for c in res.checks)
