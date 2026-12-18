@@ -28,9 +28,9 @@ Contract
 Usage
   heavy-slot.py run [--label L] -- cmd ...    take a slot, run cmd, release; rc 75 when the host stays busy
   heavy-slot.py status                        slots, holders, load
-  Library: HeavySlot(label).acquire() / .release(); held_by_parent(); clamp_workers(n, cpus, slots).
+  Library: HeavySlot(label).acquire() / .release(); held_by_parent().
 
-Residual limits: heavy commands that bypass pytest and fleet-dogfood (a bare `make -j`, docker builds) are
+Residual limits: pytest-xdist workers are not charged individually (xdist is not used here); heavy commands that bypass pytest and fleet-dogfood (a bare `make -j`, docker builds) are
 not slotted; slots count our jobs per host, not total load; waiters are not served in order.
 """
 from __future__ import annotations
@@ -64,13 +64,6 @@ def slot_dir() -> Path:
 
 def n_slots() -> int:
     return max(1, int(_env_num("STEADFASTE_HEAVY_SLOTS", max(1, (os.cpu_count() or 2) // 4))))
-
-
-def clamp_workers(requested, cpus: int, slots: int) -> int:
-    """Worker count a held slot may use: never more than its share of the CPUs (xdist `-n auto` = cpus)."""
-    share = max(1, cpus // max(1, slots))
-    n = cpus if str(requested) in ("auto", "logical") else int(requested)
-    return max(1, min(n, share))
 
 
 def _info(path: Path):

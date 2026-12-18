@@ -161,14 +161,6 @@ def test_child_exit_code_is_returned(tmp_path):
     assert _run(tmp_path, "run", "--", "sh", "-c", "exit 3").returncode == 3
 
 
-def test_clamp_workers():
-    hs = _load()
-    assert hs.clamp_workers("auto", 8, 2) == 4
-    assert hs.clamp_workers(2, 8, 2) == 2
-    assert hs.clamp_workers(64, 8, 2) == 4
-    assert hs.clamp_workers(1, 1, 4) == 1
-
-
 # ── the pytest plugin enforces it, with no one asked ─────────────────────────────────────────────────────────────────
 
 def _mini_repo(tmp_path, with_lib=True):

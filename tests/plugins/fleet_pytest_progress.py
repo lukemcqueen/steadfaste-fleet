@@ -228,11 +228,8 @@ def _heavy_slot_guard(config) -> None:
         os.nice(10)  # be a good neighbour on a shared host
     except OSError:
         pass
-    n = getattr(config.option, "numprocesses", None)  # pytest-xdist, when installed: a slot is not a licence for -n auto
-    if n:
-        cap = hs.clamp_workers(n, os.cpu_count() or 1, hs.n_slots())
-        if str(n) in ("auto", "logical") or int(n) > cap:
-            config.option.numprocesses = cap
+    # Not handled: pytest-xdist workers. It is not installed or used here; if it is adopted, a slot must be charged
+    # per worker (xdist fixes its worker count before pytest_configure, so clamping here would be dead code).
 
 
 def pytest_configure(config):
