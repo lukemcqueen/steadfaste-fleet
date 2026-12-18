@@ -242,6 +242,8 @@ ls ~/.legacy-brain/
 
 ## 🔐 nginx / TLS Issues
 
+> **Dev box with no server?** Put `FLEET_SERVES_HTTP=0` in `~/.steadfaste-fleet/agent.env`. The doctor then skips every nginx check with one INFO line. Leave it unset on a host that really serves HTTP: absent means the checks run. It gates only these checks and grants no role.
+
 ### 13. TLS certificate warnings
 
 **Symptom:** Browser shows "Your connection is not private" warning.

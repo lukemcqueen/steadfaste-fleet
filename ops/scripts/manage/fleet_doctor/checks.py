@@ -3909,8 +3909,33 @@ def _nginx_path_info(p):
         return "missing"
 
 
+def host_serves_http(env_file=None):
+  """False when this host declares it serves no HTTP (a dev box with no server).
+
+  Declared as FLEET_SERVES_HTTP=0 (also false/no/off) in ~/.steadfaste-fleet/agent.env or the
+  environment (operator 2026-12-18: titus has no server, so the nginx checks are not meaningful
+  there). Absent means "yes": a real server host keeps every nginx check. It gates ONLY the nginx
+  checks; it grants no role or authority (see fleet_lib.identity.agent_role).
+  """
+  raw = os.environ.get("FLEET_SERVES_HTTP")
+  if raw is None:
+    path = env_file or (FLEET_DEPLOY_HOME / "agent.env")
+    try:
+      for line in Path(path).read_text(errors="replace").splitlines():
+        line = line.strip()
+        if line.startswith("FLEET_SERVES_HTTP="):
+          raw = line.split("=", 1)[1].strip().strip('"').strip("'")
+    except OSError:
+      pass
+  return str(raw if raw is not None else "1").strip().lower() not in ("0", "false", "no", "off")
+
+
 def check_nginx(res):
   """7. Nginx config: file exists, htpasswd, agent-card, SSL certs, syntax."""
+  if not host_serves_http():
+    res.add("Nginx config", "INFO",
+            "host declares FLEET_SERVES_HTTP=0 (no server on this host) — nginx checks skipped")
+    return
 
   def _path_ok(p):
     return _nginx_path_resolves(p)
