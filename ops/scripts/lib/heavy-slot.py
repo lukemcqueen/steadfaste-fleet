@@ -17,7 +17,7 @@ Contract
   * Load back-off is advisory: once a slot is held and load1/cpus is above STEADFASTE_MAX_LOAD_FRACTION
     (0.9), wait up to STEADFASTE_HEAVY_LOAD_WAIT seconds (60), then run anyway. Foreign load (a VM, the window
     server) keeps the host busy permanently, so total load cannot be the hard gate; the slot count is.
-  * A holder exports STEADFASTE_HEAVY_SLOT_HELD="<slot path>|<pid>". A child honours it only when that slot is
+  * A holder exports STEADFASTE_HEAVY_SLOT_HELD="<slot path>|<pid>". A child honours it only when that pid is its ancestor, that slot is
     still locked AND the slot file still names that pid AND the pid is alive; a stale or forged value is
     ignored and the child takes its own slot. So dogfood -> pytest is charged once, a leftover env var
     bypasses nothing.
@@ -105,13 +105,22 @@ def held_by_parent() -> bool:
     info = _info(path) if inside else None
     if not info or info[0] != int(pid_s):
         return False
-    try:
-        os.kill(int(pid_s), 0)
-    except PermissionError:
-        pass
-    except OSError:
+    if int(pid_s) not in _ancestors():  # a copied path+pid from `status` must not work for an unrelated process
         return False
     return _locked(path)
+
+
+def _ancestors(limit: int = 64) -> set:
+    """This process and its parents, via `ps -o ppid=` (the same on macOS and Linux)."""
+    pids, pid = {os.getpid()}, os.getppid()
+    while pid > 1 and pid not in pids and len(pids) < limit:
+        pids.add(pid)
+        try:
+            out = subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True, timeout=5)
+            pid = int(out.stdout.strip() or 0)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            break
+    return pids
 
 
 class HeavySlot:

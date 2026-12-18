@@ -139,6 +139,20 @@ def test_held_is_true_only_under_a_real_slot(tmp_path):
     assert _run(tmp_path, "run", "--", PY, str(LIB), "held").returncode == 0                 # real
 
 
+def test_marker_copied_from_an_unrelated_holder_bypasses_nothing(tmp_path):
+    """Known-bad case (ADV-15639-1): `status` prints a live holder's pid; copying it with the slot path into the
+    marker must not let an unrelated process skip the limit."""
+    h = _holder(tmp_path)
+    try:
+        forged = {"STEADFASTE_HEAVY_SLOT_HELD": f"{tmp_path / 'slots' / 'slot-0.lock'}|{h.pid}"}
+        assert _run(tmp_path, "held", env=forged).returncode == 1
+        r = _run(tmp_path, "run", "--", "true", env=forged)
+        assert r.returncode == 75, r
+    finally:
+        h.kill()
+        h.wait()
+
+
 def test_dogfood_cannot_be_unslotted_by_a_forged_variable(tmp_path):
     """Known-bad case (ADV-15639-1): a forged marker, or the old private variable, must not skip the slot."""
     home = tmp_path / "home"
