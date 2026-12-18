@@ -5,7 +5,10 @@
 **Version 2.0.0** · [MIT License](LICENSE) · [Docs](docs/)
 
 <div align="center">
-  <img src="docs/assets/steadfaste-logo.svg" alt="Steadfaste" width="320"/>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/steadfaste-logo-light.svg">
+    <img src="docs/assets/steadfaste-logo.svg" alt="Steadfaste" width="320"/>
+  </picture>
 </div>
 
 Steadfaste Fleet sits **above** your coding agents (Claude Code, Codex, Pi, OpenCode, and more). Each one gets the same rules, the same memory and the same skills, through the integration that harness already supports. You don't replace your agent. You wire it in. Everything runs on your own hardware.
