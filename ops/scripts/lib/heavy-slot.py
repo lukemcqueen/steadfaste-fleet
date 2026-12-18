@@ -249,7 +249,10 @@ def main(argv=None) -> int:
     r.add_argument("--label", default="job")
     r.add_argument("argv", nargs=argparse.REMAINDER)
     sub.add_parser("status", help="show slots and holders")
+    sub.add_parser("held", help="exit 0 only when an ancestor really holds a slot (validated marker)")
     a = ap.parse_args(argv)
+    if a.cmd == "held":
+        return 0 if held_by_parent() else 1
     if a.cmd == "status":
         return cmd_status()
     cmd = a.argv[1:] if a.argv and a.argv[0] == "--" else a.argv

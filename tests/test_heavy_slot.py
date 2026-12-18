@@ -133,6 +133,30 @@ def test_slot_held_while_child_runs_and_a_daemon_child_does_not_keep_it(hs, tmp_
         subprocess.run(["pkill", "-f", "sleep 30"], check=False)
 
 
+def test_held_is_true_only_under_a_real_slot(tmp_path):
+    assert _run(tmp_path, "held").returncode == 1
+    assert _run(tmp_path, "held", env={"STEADFASTE_HEAVY_SLOT_HELD": "1"}).returncode == 1   # forged
+    assert _run(tmp_path, "run", "--", PY, str(LIB), "held").returncode == 0                 # real
+
+
+def test_dogfood_cannot_be_unslotted_by_a_forged_variable(tmp_path):
+    """Known-bad case (ADV-15639-1): a forged marker, or the old private variable, must not skip the slot."""
+    home = tmp_path / "home"
+    (home / "steadfaste-fleet/ops/scripts/lib").mkdir(parents=True)
+    (home / "steadfaste-fleet/ops/scripts/lib/heavy-slot.py").symlink_to(LIB)
+    h = _holder(tmp_path)
+    try:
+        r = subprocess.run(["bash", str(REPO / "ops/scripts/fleet-dogfood.sh"), "--doctor-only"],
+                           env=_env(tmp_path, HOME=str(home), STEADFASTE_DOGFOOD_SLOTTED="1",
+                                    STEADFASTE_HEAVY_SLOT_HELD="/forged|1"),
+                           capture_output=True, text=True, timeout=60)
+        assert r.returncode == 75, r.stdout + r.stderr
+        assert "host busy" in r.stderr
+    finally:
+        h.kill()
+        h.wait()
+
+
 def test_child_exit_code_is_returned(tmp_path):
     assert _run(tmp_path, "run", "--", "sh", "-c", "exit 3").returncode == 3
 
