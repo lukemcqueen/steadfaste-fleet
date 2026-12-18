@@ -302,6 +302,19 @@ only control. It is a lane guard, not a security boundary: a script that
 builds the path at run time is not seen, and fleet-context `session_search`
 reads across sessions server-side (residuals r1–r5 in the module docstring).
 
+## Heavy Jobs Share the Host (Luke 2026-12-18)
+
+The dev host is shared by many agents and repos, so heavy work is metered, not left to
+good manners. `ops/scripts/lib/heavy-slot.py` keeps a host-wide set of slots (default
+`max(1, cpus/4)`); a pytest run (through the heartbeat plugin) and `fleet-dogfood.sh`
+each take one automatically, run at low priority, and wait their turn. Exit **75** means
+"host busy, not a test failure": wait and retry, never loop on it or work around it.
+Wrap any other heavy command yourself: `python3 ~/.steadfaste-fleet/scripts/lib/heavy-slot.py run --label <what> -- <cmd>`;
+`heavy-slot.py status` shows who holds the slots. Never raise `STEADFASTE_HEAVY_SLOTS` or
+set `STEADFASTE_HEAVY_SLOT_OFF` to get past a busy host. A leftover marker variable
+bypasses nothing (it is honoured only while its slot is held by its live pid). Not covered:
+commands that avoid pytest and dogfood (a bare `make -j`, docker builds) — wrap them.
+
 ## Slice Discipline — Small, Pro-Reviewed, Verified (Luke 2026-11-04)
 
 For ANY non-trivial task (a feature, a pipeline, a harness wiring, or a change the plan-review gate counts as a slice — more than 3 source files or more than 200 changed lines):

@@ -1150,6 +1150,30 @@ def check_claude_no_verify_hook(res: "Results") -> None:
 _SESSION_STORE_ENFORCED = {"claude-code", "hermes"}
 
 
+def check_heavy_slot_guard(res: "Results") -> None:
+  """Host-wide heavy-job slots (operator 2026-12-18): the module is deployed, the pytest plugin loads it, and
+  fleet-dogfood.sh takes a slot. Without them agents pile heavy work onto the shared dev host."""
+  name = "Heavy-job slot guard"
+  lib = HOME / ".steadfaste-fleet" / "scripts" / "lib" / "heavy-slot.py"
+  fix = "Run: bash ~/steadfaste-fleet/ops/scripts/fleet-update.sh"
+  if not lib.exists():
+    res.add(name, "FAIL", f"slot module not deployed ({lib})", fix)
+    return
+  plugin = FLEET_REPO / "tests" / "plugins" / "fleet_pytest_progress.py"
+  dogfood = FLEET_REPO / "ops" / "scripts" / "fleet-dogfood.sh"
+  try:
+    if "heavy-slot.py" not in plugin.read_text(errors="replace"):
+      res.add(name, "FAIL", "the pytest plugin does not take a heavy-job slot", fix)
+      return
+    if "heavy-slot.py" not in dogfood.read_text(errors="replace"):
+      res.add(name, "FAIL", "fleet-dogfood.sh does not take a heavy-job slot", fix)
+      return
+  except OSError as exc:
+    res.add(name, "FAIL", f"cannot read the guard's consumers: {exc}", fix)
+    return
+  res.add(name, "PASS", "slot module deployed; pytest plugin and dogfood take a slot")
+
+
 def check_session_store_guard(res: "Results") -> None:
   """The cross-project session-store guard (operator 2026-12-17): policy deployed, Claude hook
   registered with the `|| exit 2` shim, Hermes enforcer wired to the same policy — and every

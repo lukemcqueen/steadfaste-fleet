@@ -20,6 +20,19 @@
 set -uo pipefail
 
 REPO="${HOME}/steadfaste-fleet"
+
+# Heavy-job slot (operator 2026-12-18): a dogfood run is minutes of deploy + doctor + tests on a dev host shared by
+# many agents, so take one of the few host-wide slots first (lib/heavy-slot.py: queues, runs at low priority, exits
+# 75 "host busy" instead of piling on). Re-exec once under the slot; the marker keeps nested pytest from taking a second.
+if [[ -z "${STEADFASTE_DOGFOOD_SLOTTED:-}" ]]; then
+  _HS="${REPO}/ops/scripts/lib/heavy-slot.py"
+  [[ -f "$_HS" ]] || _HS="${HOME}/.steadfaste-fleet/scripts/lib/heavy-slot.py"
+  if [[ -f "$_HS" ]] && command -v python3 >/dev/null 2>&1; then
+    export STEADFASTE_DOGFOOD_SLOTTED=1
+    exec python3 "$_HS" run --label dogfood -- bash "$0" "$@"
+  fi
+  echo "⚠️  heavy-slot.py not found: running dogfood without the host-wide slot limit" >&2
+fi
 UPDATE="${REPO}/ops/scripts/fleet-update.sh"
 DOCTOR="${REPO}/ops/scripts/manage/fleet-doctor.py"
 QUIET=""

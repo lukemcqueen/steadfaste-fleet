@@ -732,7 +732,8 @@ register "ops/scripts/lib/git-stalled-rebase.sh"           "${FLEET_DEPLOY_HOME}
 register "ops/scripts/lib/git-hook-bypass.py"              "${FLEET_DEPLOY_HOME}/scripts/lib/git-hook-bypass.py"
 # Session-store policy (2026-12-17): loaded ONLY from this deployed path by the Hermes enforcer,
 # the Claude hook and the operator grant CLI.
-register "ops/scripts/lib/session-store-guard.py"          "${FLEET_DEPLOY_HOME}/scripts/lib/session-store-guard.py"
+register "ops/scripts/lib/heavy-slot.py"                 "${FLEET_DEPLOY_HOME}/scripts/lib/heavy-slot.py"
+register "ops/scripts/lib/session-store-guard.py"        "${FLEET_DEPLOY_HOME}/scripts/lib/session-store-guard.py"
 register "ops/scripts/manage/fleet-session-access.py"      "${FLEET_DEPLOY_HOME}/scripts/manage/fleet-session-access.py"
 register "ops/scripts/manage/verify-stamp-repo-tuple.py"   "${FLEET_DEPLOY_HOME}/scripts/manage/verify-stamp-repo-tuple.py"
 register "ops/scripts/manage/orch-task-board-digest.py"  "${FLEET_DEPLOY_HOME}/scripts/orch-task-board-digest.py"
