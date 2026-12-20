@@ -44,6 +44,29 @@
 # ─────────────────────────────────────────────────────────────
 set -euo pipefail
 
+# Staged files may be binary. Under a UTF-8 locale BSD sed/awk/tr die on the first invalid byte
+# ("illegal byte sequence") and set -e turned that into a blocked commit, so work on bytes. Every
+# pattern here is ASCII. `grep -a` for the same reason: without it grep prints "Binary file ...
+# matches" instead of the match, which the email and IP steps would parse as one.
+export LC_ALL=C
+grep() { command grep -a "$@"; }
+
+# True only for a gzip/bzip2/xz/zstd stream that passes its own integrity test: its bytes cannot be
+# text-scanned (a random match could block a commit). Truncated, padded or look-alike files fail the
+# test and are scanned like any other. zip is NOT listed: its members may be stored uncompressed.
+_compressed_tool() {
+  local magic tool
+  magic=$(git cat-file blob ":$1" 2>/dev/null | head -c 6 | od -An -tx1 | tr -d ' \n') || true
+  case "$magic" in
+    1f8b08*)        tool=gzip ;;
+    425a68*)        tool=bzip2 ;;
+    fd377a585a00)   tool=xz ;;
+    28b52ffd*)      tool=zstd ;;
+    *)              return 1 ;;
+  esac
+  git cat-file blob ":$1" 2>/dev/null | "$tool" -t >/dev/null 2>&1
+}
+
 RED='\033[0;31m'; YELLOW='\033[1;33m'; RESET='\033[0m'
 warn()  { echo -e "${YELLOW}⚠${RESET} $*"; }
 error() { echo -e "${RED}✗${RESET} $*"; }
@@ -89,6 +112,11 @@ STAGED_FILES=$(git -c core.quotePath=false diff --cached --name-only --no-rename
 while IFS= read -r FILE; do
   # Skip non-text files
   if [[ "$FILE" == *.pyc ]] || [[ "$FILE" == *.pyo ]]; then
+    continue
+  fi
+
+  if _compressed_tool "$FILE"; then
+    warn "compressed file, content not scanned: ${FILE}"
     continue
   fi
 
