@@ -1,8 +1,8 @@
 """secret-leak-detector.sh must survive binary and compressed staged files.
 
 Known-bad case: under a UTF-8 locale the detector died with "sed: illegal byte sequence" on compressed
-files and blocked the commit. Skipping them must not become a way past the scan, so text inside an
-ordinary binary file, or behind a fake compression header, is still scanned.
+files and blocked the commit. They are decompressed and scanned, so compression, a binary wrapper or a fake compression header is
+not a way past the scan.
 """
 import bz2
 import gzip
@@ -38,10 +38,9 @@ def _scan(tmp_path, name, data, public=True):
     ("bible.bz2", bz2.compress(_noise())),
     ("bible.xz", lzma.compress(_noise())),
 ], ids=["gzip", "bzip2", "xz"])
-def test_compressed_files_are_skipped_and_reported(tmp_path, name, data):
+def test_compressed_files_do_not_crash(tmp_path, name, data):
     r = _scan(tmp_path, name, data)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert b"not scanned" in r.stdout
     assert b"illegal byte sequence" not in r.stderr
 
 
@@ -58,5 +57,17 @@ def test_other_binary_files_do_not_crash(tmp_path):
 ], ids=["plain-binary", "fake-gzip-header", "gzip-with-trailing-text"])
 def test_text_in_binary_or_fake_compressed_files_is_still_blocked(tmp_path, data):
     r = _scan(tmp_path, "blob.bin", data)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert b"BLOCKED" in r.stdout and b"real-corp.io" in r.stdout
+
+
+@pytest.mark.parametrize("data", [
+    gzip.compress(EMAIL.encode() + b"\n"),
+    gzip.compress(EMAIL.encode() + b"\n", compresslevel=0),
+    bz2.compress(EMAIL.encode() + b"\n"),
+    lzma.compress(EMAIL.encode() + b"\n"),
+], ids=["gzip", "gzip-stored", "bzip2", "xz"])
+def test_text_inside_a_compressed_file_is_blocked(tmp_path, data):
+    r = _scan(tmp_path, "packed.bin", data)
     assert r.returncode == 1, r.stdout + r.stderr
     assert b"BLOCKED" in r.stdout and b"real-corp.io" in r.stdout

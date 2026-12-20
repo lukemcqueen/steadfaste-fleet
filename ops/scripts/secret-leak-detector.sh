@@ -51,9 +51,8 @@ set -euo pipefail
 export LC_ALL=C
 grep() { command grep -a "$@"; }
 
-# True only for a gzip/bzip2/xz/zstd stream that passes its own integrity test: its bytes cannot be
-# text-scanned (a random match could block a commit). Truncated, padded or look-alike files fail the
-# test and are scanned like any other. zip is NOT listed: its members may be stored uncompressed.
+# Prints the tool for a gzip/bzip2/xz/zstd stream that passes its own integrity test, so the scan can read
+# the DECOMPRESSED text. Anything else (truncated, padded, look-alike, tool not installed) is scanned raw.
 _compressed_tool() {
   local magic tool
   magic=$(git cat-file blob ":$1" 2>/dev/null | head -c 6 | od -An -tx1 | tr -d ' \n') || true
@@ -64,7 +63,7 @@ _compressed_tool() {
     28b52ffd*)      tool=zstd ;;
     *)              return 1 ;;
   esac
-  git cat-file blob ":$1" 2>/dev/null | "$tool" -t >/dev/null 2>&1
+  git cat-file blob ":$1" 2>/dev/null | "$tool" -t >/dev/null 2>&1 && echo "$tool"
 }
 
 RED='\033[0;31m'; YELLOW='\033[1;33m'; RESET='\033[0m'
@@ -115,13 +114,13 @@ while IFS= read -r FILE; do
     continue
   fi
 
-  if _compressed_tool "$FILE"; then
-    warn "compressed file, content not scanned: ${FILE}"
-    continue
-  fi
-
-  # Get the staged content (what would be committed)
-  if ! STAGED_CONTENT=$(git show ":${FILE}" 2>/dev/null); then
+  # Get the staged content (what would be committed), decompressed when it is a compressed stream
+  if TOOL=$(_compressed_tool "$FILE"); then
+    if ! STAGED_CONTENT=$(git cat-file blob ":${FILE}" | "$TOOL" -dc 2>/dev/null); then
+      error "BLOCKED — cannot decompress the staged content of ${FILE}"
+      exit 1
+    fi
+  elif ! STAGED_CONTENT=$(git show ":${FILE}" 2>/dev/null); then
     [[ "$(git ls-files -s -- "$FILE" 2>/dev/null)" == 160000\ * ]] && continue  # submodule
     error "BLOCKED — cannot read the staged content of ${FILE}"
     exit 1
