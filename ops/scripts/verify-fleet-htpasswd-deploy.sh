@@ -163,10 +163,23 @@ else
 fi
 stage_good
 before=$(dest_sum)
-if sudo -n env FLEET_HTPASSWD_GROUP=nosuchgroup_verify "$HELPER" >/dev/null 2>&1; then
-  skip "missing group: sudo env_reset ignored the override (expected, safe)"
+# The helper honours FLEET_HTPASSWD_GROUP, so with a nonexistent group it must
+# refuse with "cannot chown" and leave dest alone. Success is a failure. Tell
+# "sudo refused to run env" (cannot test, SKIP) from "the helper refused" (PASS).
+if ! sudo -n env true >/dev/null 2>&1; then
+  skip "missing group: sudo does not allow 'env', so the override cannot be passed"
 else
-  if [ "$before" = "$(dest_sum)" ]; then pass "missing group is fatal and leaves dest untouched"; else fail "missing group changed dest"; fi
+  out=$(sudo -n env FLEET_HTPASSWD_GROUP=nosuchgroup_verify "$HELPER" 2>&1)
+  rc=$?
+  if [ "$rc" -eq 0 ]; then
+    fail "missing group: helper succeeded with a nonexistent group"
+  elif ! printf '%s' "$out" | grep -q 'cannot chown'; then
+    fail "missing group: helper refused but not for the group (output: $out)"
+  elif [ "$before" != "$(dest_sum)" ]; then
+    fail "missing group: dest changed"
+  else
+    pass "missing group is fatal ('cannot chown') and leaves dest untouched"
+  fi
 fi
 
 echo
