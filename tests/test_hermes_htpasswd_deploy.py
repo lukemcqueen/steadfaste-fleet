@@ -27,7 +27,19 @@ def env(tmp_path):
     bindir = tmp_path / "bin"
     bindir.mkdir()
     (bindir / "id").write_text('#!/bin/sh\n[ "$1" = "-u" ] && echo 0 || exec /usr/bin/id "$@"\n')
-    (bindir / "chown").write_text("#!/bin/sh\nexit 0\n")
+    # chown shim records its target so tests can assert the group chosen
+    (bindir / "chown").write_text(
+        f'#!/bin/sh\necho "$1" > "{tmp_path}/chown.log"\nexit 0\n'
+    )
+    # stat shim: report a fake group for DEST when asked for a group name
+    real_stat = subprocess.run(
+        ["which", "stat"], capture_output=True, text=True
+    ).stdout.strip()
+    (bindir / "stat").write_text(
+        '#!/bin/sh\ncase "$*" in *%G*|*%Sg*)\n'
+        '  if [ -n "$FAKE_DEST_GROUP" ]; then echo "$FAKE_DEST_GROUP"; exit 0; fi;;\n'
+        f'esac\nexec {real_stat} "$@"\n'
+    )
     for f in bindir.iterdir():
         f.chmod(0o755)
     stage = tmp_path / "stage"
@@ -130,6 +142,33 @@ def test_refuses_arguments(env):
         ["bash", str(HELPER), "/etc/shadow"], env=env["env"], capture_output=True, text=True
     )
     assert r.returncode != 0 and "no arguments" in r.stderr
+
+
+def chown_target(env):
+    return (env["stage"].parent / "chown.log").read_text().strip()
+
+
+def test_new_dest_gets_default_web_group(env):
+    stage_file(env)
+    assert run(env).returncode == 0
+    assert chown_target(env) == "root:www-data"
+
+
+def test_existing_root_group_is_not_inherited(env):
+    # The old cp rule left DEST root:root; 0640 root:root would lock nginx out.
+    env["dest"].write_text("old:x\n")
+    env["env"]["FAKE_DEST_GROUP"] = "root"
+    stage_file(env)
+    assert run(env).returncode == 0
+    assert chown_target(env) == "root:www-data"
+
+
+def test_existing_non_root_group_is_kept(env):  # anti-vacuity for the test above
+    env["dest"].write_text("old:x\n")
+    env["env"]["FAKE_DEST_GROUP"] = "nginxgrp"
+    stage_file(env)
+    assert run(env).returncode == 0
+    assert chown_target(env) == "root:nginxgrp"
 
 
 def test_existing_dest_replaced_atomically_without_leftovers(env):
