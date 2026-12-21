@@ -95,8 +95,8 @@ apr1 hashes with openssl (salt truncates to 8 chars — use exactly 8):
 
 ```bash
 HASH=$(openssl passwd -apr1 -salt <8-char> '<password>')
-echo "user:$HASH" > /var/lib/hermes-htpasswd/htpasswd   # fixed staging dir (root/fleet-user writable only)
-sudo /usr/local/sbin/hermes-htpasswd-deploy             # root helper: refuses symlinks, installs 0640
+echo "user:$HASH" > /var/lib/fleet-htpasswd/htpasswd   # fixed staging dir (root/fleet-user writable only)
+sudo /usr/local/sbin/fleet-htpasswd-deploy             # root helper: refuses symlinks, installs 0640
 ```
 
 Verify round-trip by regenerating the hash and diffing against the stored one

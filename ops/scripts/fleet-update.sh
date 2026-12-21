@@ -2513,7 +2513,7 @@ deploy_system_scripts() {
   local deploy_dir="/usr/local/sbin"
   [[ "$_os" == "Darwin" ]] && deploy_dir="/usr/local/bin"
   local src_dir="${REPO_DIR}/ops/install/deploy/nginx"
-  local scripts=("install-nginx-full.sh" "hermes-nginx-clean-restart" "hermes-plugin-lock" "hermes-htpasswd-deploy")
+  local scripts=("install-nginx-full.sh" "hermes-nginx-clean-restart" "hermes-plugin-lock" "fleet-htpasswd-deploy")
   local files_copied=0
 
   [[ -d "$src_dir" ]] || return 0

@@ -1,4 +1,4 @@
-"""Behavioural tests for ops/install/deploy/nginx/hermes-htpasswd-deploy.
+"""Behavioural tests for ops/install/deploy/nginx/fleet-htpasswd-deploy.
 
 The helper insists on root. The tests shadow `id` and `chown` on PATH (sudo
 pins PATH to secure_path in production, so this is not an attack surface) and
@@ -15,7 +15,7 @@ import pytest
 
 HELPER = (
     Path(__file__).resolve().parent.parent
-    / "ops/install/deploy/nginx/hermes-htpasswd-deploy"
+    / "ops/install/deploy/nginx/fleet-htpasswd-deploy"
 )
 GOOD = "agent1:$apr1$abcdefgh$0123456789abcdefghijkl\n"
 
@@ -54,8 +54,8 @@ def env(tmp_path):
             **os.environ,
             "PATH": f"{bindir}:{os.environ['PATH']}",
             "SUDO_UID": str(os.getuid()),
-            "HERMES_HTPASSWD_STAGE_DIR": str(stage),
-            "HERMES_HTPASSWD_DEST": str(dest_dir / ".hermes-htpasswd"),
+            "FLEET_HTPASSWD_STAGE_DIR": str(stage),
+            "FLEET_HTPASSWD_DEST": str(dest_dir / ".hermes-htpasswd"),
         },
     }
 

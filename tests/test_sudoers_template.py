@@ -13,7 +13,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parent.parent
 TEMPLATE = REPO / "ops/install/deploy/nginx/hermes-security"
-HELPER = REPO / "ops/install/deploy/nginx/hermes-htpasswd-deploy"
+HELPER = REPO / "ops/install/deploy/nginx/fleet-htpasswd-deploy"
 FLEET_UPDATE = REPO / "ops/scripts/fleet-update.sh"
 
 
@@ -58,9 +58,9 @@ def test_journalctl_vsftpd_is_bounded():
 
 
 def test_htpasswd_rule_uses_helper_and_helper_is_deployed():
-    assert "NOPASSWD: /usr/local/sbin/hermes-htpasswd-deploy\n" in TEMPLATE.read_text()
+    assert "NOPASSWD: /usr/local/sbin/fleet-htpasswd-deploy\n" in TEMPLATE.read_text()
     assert HELPER.stat().st_mode & 0o111, "helper must be executable"
-    assert '"hermes-htpasswd-deploy"' in FLEET_UPDATE.read_text()
+    assert '"fleet-htpasswd-deploy"' in FLEET_UPDATE.read_text()
 
 
 def test_helper_syntax_and_guards():
