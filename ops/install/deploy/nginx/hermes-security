@@ -38,7 +38,7 @@ __SUDO_USERS__ ALL=(root) NOPASSWD: /usr/local/sbin/fix-blocked-ips.py
 __SUDO_USERS__ ALL=(root) NOPASSWD: /usr/local/bin/fix-blocked-ips.py
 
 # Fleet agents — htpasswd deploy
-__SUDO_USERS__ ALL=(root) NOPASSWD: /usr/bin/cp /tmp/hermes-htpasswd /etc/nginx/.hermes-htpasswd
+__SUDO_USERS__ ALL=(root) NOPASSWD: /usr/local/sbin/hermes-htpasswd-deploy
 
 # Fleet agents — apt cleanup (called by system-alert-watchdog)
 __SUDO_USERS__ ALL=(root) NOPASSWD: /usr/bin/apt autoremove --purge -y
@@ -56,7 +56,7 @@ __SUDO_USERS__ ALL=(root) NOPASSWD: /bin/cat /var/log/nginx/access.log
 __SUDO_USERS__ ALL=(root) NOPASSWD: /bin/cat /var/log/nginx/error.log
 
 # Fleet agents — vsftpd (FTP scanner forensics)
-__SUDO_USERS__ ALL=(root) NOPASSWD: /bin/journalctl -u vsftpd *
+__SUDO_USERS__ ALL=(root) NOPASSWD: /bin/journalctl -u vsftpd --no-pager -n 500
 __SUDO_USERS__ ALL=(root) NOPASSWD: /bin/cat /var/log/vsftpd.log
 __SUDO_USERS__ ALL=(root) NOPASSWD: /bin/cat /etc/vsftpd.conf
 

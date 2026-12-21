@@ -10,7 +10,7 @@ Audited sudoers NOPASSWD rules on Luke's Linux Mint 22 server (`moses` user).
 (ALL) NOPASSWD: /usr/bin/systemctl reload|start|stop|restart nginx    # nginx service management
 (ALL) NOPASSWD: /usr/bin/systemctl start|stop|restart docker          # docker service management
 (ALL) NOPASSWD: /usr/bin/apt autoremove, /usr/bin/apt clean           # apt cleanup (appears DUPLICATED)
-(ALL) NOPASSWD: /usr/bin/cp /tmp/hermes-htpasswd /etc/nginx/.hermes-htpasswd   # htpasswd deploy
+(ALL) NOPASSWD: /usr/bin/cp /tmp/hermes-htpasswd /etc/nginx/.hermes-htpasswd   # htpasswd deploy (as audited; superseded: repo template now grants /usr/local/sbin/hermes-htpasswd-deploy)
 (root) NOPASSWD: /usr/bin/mintdrivers*                                 # Mint driver helpers
 (root) NOPASSWD: /usr/lib/linuxmint/mintUpdate/dpkg_lock_check.sh     # Mint update helper
 ```
