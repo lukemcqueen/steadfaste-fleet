@@ -29,7 +29,8 @@ def env(tmp_path):
     (bindir / "id").write_text('#!/bin/sh\n[ "$1" = "-u" ] && echo 0 || exec /usr/bin/id "$@"\n')
     # chown shim records its target so tests can assert the group chosen
     (bindir / "chown").write_text(
-        f'#!/bin/sh\necho "$1" > "{tmp_path}/chown.log"\nexit 0\n'
+        f'#!/bin/sh\necho "$1" > "{tmp_path}/chown.log"\n'
+        '[ -n "$FAKE_CHOWN_FAIL" ] && exit 1\nexit 0\n'
     )
     # stat shim: report a fake group for DEST when asked for a group name
     real_stat = subprocess.run(
@@ -169,6 +170,18 @@ def test_existing_non_root_group_is_kept(env):  # anti-vacuity for the test abov
     stage_file(env)
     assert run(env).returncode == 0
     assert chown_target(env) == "root:nginxgrp"
+
+
+def test_failed_chown_is_fatal_and_leaves_dest_untouched(env):
+    # A missing web group must not silently yield root:root 0640 + success.
+    env["dest"].write_text("old:x\n")
+    env["env"]["FAKE_CHOWN_FAIL"] = "1"
+    stage_file(env)
+    r = run(env)
+    assert r.returncode != 0 and "cannot chown" in r.stderr
+    assert "installed" not in r.stdout
+    assert env["dest"].read_text() == "old:x\n"
+    assert [p.name for p in env["dest"].parent.iterdir()] == [env["dest"].name]
 
 
 def test_existing_dest_replaced_atomically_without_leftovers(env):
