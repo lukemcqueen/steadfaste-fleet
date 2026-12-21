@@ -34,15 +34,23 @@ BACKUP=$(mktemp)
 HAD_DEST=0
 if sudo -n test -e "$DEST"; then
   HAD_DEST=1
-  sudo -n cat "$DEST" | tee "$BACKUP" >/dev/null
+  # shellcheck disable=SC2024  # the redirect is meant to be written as the invoking user
+  sudo -n cat "$DEST" >"$BACKUP.tmp" || cannot "cannot back up $DEST; refusing to touch it"
+  mv "$BACKUP.tmp" "$BACKUP"
 fi
 # shellcheck disable=SC2329  # invoked via trap
 restore() {
-  rm -f "$STAGED"
+  local rc=0
+  rm -f "$STAGED" "$STAGE_DIR/htpasswd.hardlink" "$BACKUP.tmp"
   if [ "$HAD_DEST" -eq 1 ]; then
-    sudo -n cp "$BACKUP" "$DEST" 2>/dev/null
+    sudo -n cp "$BACKUP" "$DEST" || rc=1
+    [ "$rc" -eq 0 ] && [ "$(dest_sum)" = "$(sha256sum "$BACKUP" | cut -d' ' -f1)" ] || rc=1
   else
-    sudo -n rm -f "$DEST" 2>/dev/null
+    sudo -n rm -f "$DEST" || rc=1
+  fi
+  if [ "$rc" -ne 0 ]; then
+    echo "!!! RESTORE FAILED: $DEST may still hold the test user 'verifyuser'. Original is in $BACKUP; restore it by hand." >&2
+    exit 3
   fi
   rm -f "$BACKUP"
 }
