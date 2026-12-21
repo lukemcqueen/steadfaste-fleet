@@ -78,3 +78,26 @@ def test_template_renders_to_valid_sudoers(tmp_path):
         ["visudo", "-c", "-f", str(rendered)], capture_output=True, text=True
     )
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+VERIFY = REPO / "ops/scripts/verify-fleet-htpasswd-deploy.sh"
+
+
+def test_linux_verify_script_is_valid_executable_and_covers_the_guards():
+    import os
+    assert os.access(VERIFY, os.X_OK)
+    assert subprocess.run(["bash", "-n", str(VERIFY)]).returncode == 0
+    text = VERIFY.read_text()
+    for guard in ("symlink", "hard link", "shadow-style line", "plaintext password",
+                  "oversized file", "group-writable file", "extra argument",
+                  "root group is not inherited", "missing group is fatal",
+                  "old cp htpasswd sudoers rule", "visudo -c", "nginx -t"):
+        assert guard in text, f"verify script no longer checks: {guard}"
+
+
+def test_linux_verify_script_refuses_to_run_off_linux():
+    import platform
+    if platform.system() == "Linux":
+        pytest.skip("off-Linux refusal only testable on non-Linux")
+    r = subprocess.run(["bash", str(VERIFY)], capture_output=True, text=True)
+    assert r.returncode == 2 and "Linux only" in r.stderr
