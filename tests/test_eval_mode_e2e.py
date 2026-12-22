@@ -7,6 +7,7 @@ import http.server
 import json
 import os
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -210,3 +211,23 @@ def test_fleet_commit_reports_unknown_dirty_state_as_null(monkeypatch):
     monkeypatch.setattr(em, "_git", fake)
     commit, dirty = em._fleet_commit()
     assert len(commit) == 40 and dirty is None
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux /proc and prctl only")
+def test_linux_server_is_not_dumpable_and_proc_environ_has_no_key(world):
+    """PR_SET_DUMPABLE=0 (eval_mode.set_not_dumpable): a same-uid process cannot read the llm server's
+    /proc/<pid>/mem, and the key is in neither its environment nor its cmdline."""
+    s = Srv(base_env(world, "llm"), key=FAKE_KEY)
+    try:
+        s.start()
+        wait_ready(world["root"])
+        pid = s.p.pid
+        assert "\nTracerPid:\t0" in Path("/proc/%d/status" % pid).read_text()
+        if os.geteuid() != 0:                      # root reads /proc regardless of dumpable
+            with pytest.raises(PermissionError):
+                Path("/proc/%d/mem" % pid).open("rb")
+            with pytest.raises(PermissionError):
+                Path("/proc/%d/environ" % pid).read_bytes()
+        assert FAKE_KEY.encode() not in Path("/proc/%d/cmdline" % pid).read_bytes()
+    finally:
+        s.close()
