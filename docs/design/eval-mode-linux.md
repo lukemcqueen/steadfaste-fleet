@@ -27,12 +27,17 @@ so a container whose passwd home differs from `$HOME` is the case to watch).
 >    venv. Record every failure with its exact error. The Linux-only test must run, not skip.
 > 2. For each failure decide: a Linux portability bug in the code (fix it in `eval_mode.py` / `loop-gov-mcp.py`, with a test that
 >    fails before and passes after), or a test assumption (fix the test, keep its strength).
-> 3. Verify the Linux-specific claims directly and add checks for any that lack one: (a) after start the llm-mode server has
->    `TracerPid: 0`, `/proc/<pid>/mem` and `/proc/<pid>/environ` unreadable by a same-uid sibling, and no key in `/proc/<pid>/cmdline`
->    or `environ`; (b) the key pipe fd is closed in the server after reading and not inherited by children (`ls /proc/<pid>/fd`);
->    (c) `ps eww`/`/proc` of the server show no key; (d) `HOME`≠passwd-home (container) still passes the HOME/root check and
->    a root under the real passwd `~/.steadfaste-fleet` is still refused; (e) a root on a different filesystem/tmpfs works with
->    the atomic ready-marker write (`os.replace`) and `O_APPEND` telemetry; (f) running as root and as a non-root user.
+> 3. Verify the Linux-specific claims directly and add checks for any that lack one. Expected results differ by uid, so assert
+>    each case separately: (a) NON-ROOT same-uid sibling: with `PR_SET_DUMPABLE=0` the llm-mode server's `/proc/<pid>/mem`,
+>    `/proc/<pid>/environ` and `/proc/<pid>/fd` are NOT readable (PermissionError) and `TracerPid` is 0; `cmdline` (world
+>    readable) holds no key. ROOT (or CAP_SYS_PTRACE): `/proc` is readable regardless, so assert only what still holds: the key is
+>    in no file under the root, not in `cmdline`, and not in `environ` content (read it and search). Do NOT expect unreadability
+>    for root; record that as the known limit. (b) the key pipe fd is closed in the server after reading and not inherited by
+>    children: check it from inside the server process (a test hook or the server's own `os.listdir("/proc/self/fd")`), not via
+>    `/proc/<pid>/fd` from a sibling, which dumpable=0 blocks. (c) `ps eww` of the server shows `FLEET_EVAL_KEY_FD=<n>` but no key.
+>    (d) `HOME`≠passwd-home (container) still passes the HOME/root check and a root under the real passwd
+>    `~/.steadfaste-fleet` is still refused. (e) a root on a different filesystem/tmpfs works with the atomic ready-marker
+>    write (`os.replace`) and `O_APPEND` telemetry. (f) run the whole suite as root and as a non-root user.
 > 4. Run the arena's side: `cd <steadfaste checkout> && ARENA_FLEET_REPO=<this repo> python3 -m pytest -q arena/tests/test_governance.py`
 >    and confirm the `needs_fleet` tests pass, not skip.
 > 5. Check that the server shuts down cleanly on stdin close and on SIGTERM (`eval-shutdown: ok` in `logs/loop-governance.log`),
