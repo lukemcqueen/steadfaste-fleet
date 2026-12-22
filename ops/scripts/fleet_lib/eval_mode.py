@@ -26,6 +26,7 @@ Contract (docs/design/eval-mode.md, sections 1, 2, 5), restated here so this fil
 import argparse
 import hashlib
 import json
+import logging
 import os
 import pwd
 import re
@@ -93,7 +94,7 @@ def _fleet_commit():
     if rc != 0 or not re.fullmatch(r"[0-9a-f]{40}", out):
         raise Refusal("the fleet tree under test has no readable commit (not a git checkout?)")
     rc, dirty = _git(TREE, "status", "--porcelain", "--untracked-files=no")
-    return out, bool(dirty)
+    return out, (bool(dirty) if rc == 0 else None)     # None: state unknown, not "clean"
 
 
 def init(root, governed_repo, deploy_home=None, env=None):
@@ -155,8 +156,10 @@ def _read_calls(path):
                     recs.append(obj)
                 else:
                     bad += 1
-    except OSError:
+    except FileNotFoundError:               # no call has been logged yet: empty is true
         pass
+    except OSError as e:                    # unreadable is NOT empty: refuse, never undercount
+        raise Refusal("calls log unreadable: %s" % type(e).__name__)
     return recs, bad
 
 
@@ -168,8 +171,10 @@ def _mean(rows, col):
 def _query(conn, sql, params=()):
     try:
         return conn.execute(sql, params).fetchall()
-    except sqlite3.OperationalError:       # table not created yet: reads as empty
-        return []
+    except sqlite3.OperationalError as e:
+        if "no such table" in str(e):       # table not created yet: reads as empty
+            return []
+        raise Refusal("database unreadable: %s" % e)   # locked/corrupt is NOT empty
 
 
 def summarize(root):
@@ -194,7 +199,8 @@ def summarize(root):
     out = {
         "eval_root": meta, "cycles": {}, "calls": {"by_tool": by_tool, "refused_by_tool": refused_by_tool},
         "close_refusals": close_refusals,
-        "reviews": {"count": 0, "verdicts": {}, "skipped": 0}, "closed_without_verdict": 0,
+        "reviews": {"count": 0, "verdicts": {}, "skipped": 0, "cycle_level": 0, "blob_level": 0},
+        "closed_without_verdict": 0,
         "review_simple_skips": sum(1 for r in recs if r.get("event") == "review_skip"),
         "review_calls": {"count": 0, "tokens": 0, "wall_s": round(sum(
             float(r.get("dur_s") or 0) for r in recs if r.get("event") == "review_call"), 3),
@@ -228,9 +234,22 @@ def summarize(root):
         verdicts = {}
         for r in real:
             verdicts[r["verdict"]] = verdicts.get(r["verdict"], 0) + 1
-        out["reviews"] = {"count": len(real), "verdicts": verdicts, "skipped": len(reviews) - len(real)}
+        # A wide change (> CLOSE_SPLIT_OWN_LINES) is judged per BLOB, not per cycle: its verdicts live in
+        # blob_reviews, which carries no cycle id. The DB is private to one cell, so every row there is
+        # this cell's. They are counted as real reviews, split out so a reader can tell the two apart.
+        blobs = _query(conn, "SELECT verdict FROM blob_reviews")
+        blob_verdicts = {}
+        for b in blobs:
+            blob_verdicts[b["verdict"]] = blob_verdicts.get(b["verdict"], 0) + 1
+        for k, n in blob_verdicts.items():
+            verdicts[k] = verdicts.get(k, 0) + n
+        out["reviews"] = {"count": len(real) + len(blobs), "verdicts": verdicts,
+                          "skipped": len(reviews) - len(real),
+                          "cycle_level": len(real), "blob_level": len(blobs)}
         judged = {r["cycle_id"] for r in real}
-        out["closed_without_verdict"] = len(closed_ids - judged) if cycles else 0
+        # With blob verdicts present a closed cycle without a cycle row was judged per blob, not unjudged
+        # (the table has no cycle id, so this is exact only for one change per cell: design doc section 7).
+        out["closed_without_verdict"] = (0 if blobs else len(closed_ids - judged)) if cycles else 0
         calls = _query(conn, "SELECT prompt_tokens, completion_tokens, estimated_cost_usd FROM review_calls")
         out["review_calls"].update(
             count=len(calls),
@@ -388,6 +407,15 @@ class Redactor(object):
                 msg = str(record.msg)
             if self.key in msg or self.key in str(record.args):
                 record.msg, record.args = msg.replace(self.key, "[redacted]"), ()
+            if record.exc_info and not record.exc_text:
+                try:
+                    record.exc_text = logging.Formatter().formatException(record.exc_info)
+                except Exception:
+                    record.exc_text = "[unformattable exception]"
+            if record.exc_text:
+                record.exc_text = record.exc_text.replace(self.key, "[redacted]")
+            if getattr(record, "stack_info", None):
+                record.stack_info = record.stack_info.replace(self.key, "[redacted]")
         return True
 
 
@@ -410,6 +438,20 @@ def write_ready(root, role):
     tmp = Path(root) / (".ready-%s.%d.tmp" % (role, os.getpid()))
     tmp.write_text(json.dumps({"role": role, "pid": os.getpid(), "nonce": os.urandom(8).hex()}))
     os.replace(str(tmp), str(ready_path(root, role)))
+
+
+def append_call(root, obj):
+    """Append one telemetry record to logs/calls.jsonl. Never raises (telemetry must not
+    break a call); one O_APPEND write per line so concurrent writers cannot interleave."""
+    try:
+        data = (json.dumps(obj, separators=(",", ":")) + "\n").encode("utf-8")
+        fd = os.open(str(Path(root) / CALLS_REL), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        try:
+            os.write(fd, data)
+        finally:
+            os.close(fd)
+    except Exception:
+        pass
 
 
 def append_log_line(root, line):

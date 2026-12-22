@@ -133,6 +133,16 @@ subscription only).
 - Refusal detection for tools other than `begin_change`/`end_change` is a text heuristic.
 - `begin_change(force=True)` is not blocked by the server; the contract forbids it and the arena sees it via `overrides`/transcript.
 - A governed repo that is a linked worktree is always refused (it shares git state with another repo); the arena's workspaces are standalone clones.
+- **The review gate judges the PUSH range (`origin/main..HEAD`).** A workspace with no `origin`, or whose `origin/main` is
+  the root commit, has no push range: a change over 50 lines then closes with no review at all under `llm` (measured in
+  `tests/test_eval_mode_e2e.py` while building the harness). The twin `off` arm records a SKIPPED row, so the arms
+  differ in the record but not in what was judged. **The arena must give each governed workspace an `origin` with a
+  base commit past the root**, or `llm` and `off` are the same cell.
+- A change over 50 lines is judged per blob (`blob_reviews`, no cycle id). `summarize` counts those rows as real reviews
+  (`reviews.blob_level`) and treats a closed cycle as judged when any exist; this is exact only for one change per cell.
+- A commit made in the same second as `begin_change` counts as predating the cycle (second-resolution
+  `rev-list --before`), so its diff is not measured. Real work is never that fast; the e2e test sleeps past it.
+- `summarize` refuses (exit 2) on an unreadable calls log or a database that is locked or corrupt, instead of reading it as empty.
 
 ## 8. Slices
 

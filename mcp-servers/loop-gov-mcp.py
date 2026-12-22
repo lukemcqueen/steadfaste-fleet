@@ -1304,6 +1304,7 @@ def _mark_close_refused(cycle_id: int, verdict: str, findings_json: str,
             "finding_ids": [str((f or {}).get("finding_id", "?")) for f in (found or [])][:12],
         }
         _write_lock(lock_state, None)
+        _eval_log({"event": "close_refusal", "reason": str(verdict or "FINDINGS").upper()})
         log.warning("close refused for cycle %s (%s) — marker written to the lock; "
                     "new work under this lock will be flagged as a stacked change",
                     cycle_id, verdict or "FINDINGS")
@@ -3050,7 +3051,7 @@ def _write_review_receipt(cycle_id=None, args: dict | None = None,
                     no_op=True)
             return _receipt_bail(f"range {base[:12]}..{head[:12]} lists no files")
         receipt = {
-            "verdict": "CLEAN",
+            "verdict": "SKIPPED" if (_EVAL is not None and _EVAL.backend == "off") else "CLEAN",
             "repo_slug": slug,
             "repo_path": repo,
             "tip_sha": head,
@@ -4463,7 +4464,70 @@ def _stale_begin_change_refusal(loaded, source: Path):
 _LOADED_BEGIN_PARAMS = _begin_change_params(Path(__file__))
 
 
+_REFUSAL_PREFIXES = ("Error", "❌", "⏳", "⛔", "Cannot", "No governance", "Unknown tool", "Tool '")
+
+
+def _eval_log(rec: dict) -> None:
+    """Eval telemetry (docs/design/eval-mode.md §4): one append-only line, never arguments.
+    A no-op outside eval mode; never raises."""
+    if _EVAL is None:
+        return
+    try:
+        _eval_mode.append_call(_EVAL.root, dict(rec, role=_EVAL.role or "loop-governance"))
+    except Exception:
+        pass
+
+
+def _result_text(res) -> str:
+    try:
+        return "".join(getattr(c, "text", "") or "" for c in (res.content or []))
+    except Exception:
+        return ""
+
+
 async def call_tool(ctx, params=None) -> CallToolResult:
+    if _EVAL is None:
+        return await _call_tool_inner(ctx, params)
+    name = params.name if params else ""
+    t0 = time.monotonic()
+    refused = True                          # an exception that escapes counts as refused
+    res = None
+    try:
+        res = await _call_tool_inner(ctx, params)
+        text = _result_text(res).lstrip()
+        refused = text.startswith(_REFUSAL_PREFIXES)
+        return res
+    finally:
+        try:
+            _eval_log({"tool": name, "refused": refused, "dur_s": round(time.monotonic() - t0, 3)})
+            text = _result_text(res).lstrip() if res is not None else ""
+            if name == "end_change" and text.startswith("🔓 Governance session"):
+                cid = None
+                try:
+                    cid = int(((params.arguments or {}).get("cycle_id")) or 0) or None
+                except Exception:
+                    cid = None
+                _eval_log({"event": "close", "cycle_id": cid if cid is not None else _last_cycle_id(name)})
+            elif name == "begin_change" and text.startswith("🔓⚠️ Governance session started"):
+                _eval_log({"event": "forced_begin"})
+        except Exception:
+            pass
+
+
+def _last_cycle_id(_name: str):
+    """The cycle the session just closed: the newest cycle row (never raises)."""
+    try:
+        conn = _db()
+        try:
+            row = conn.execute("SELECT id FROM loop_cycles ORDER BY id DESC LIMIT 1").fetchone()
+            return int(row[0]) if row else None
+        finally:
+            conn.close()
+    except Exception:
+        return None
+
+
+async def _call_tool_inner(ctx, params=None) -> CallToolResult:
     name = params.name if params else ""
     args = (params.arguments or {}) if params else {}
     if name and not _role_allows(name):
@@ -5975,6 +6039,8 @@ def _reviewer_label(cx: Optional[dict] = None) -> str:
     `agent`-backend host), record THAT model so the stored row is truthful.
     The claude backend runs every tier on Claude, so it is checked first.
     """
+    if _EVAL is not None and _EVAL.backend == "off":
+        return "eval-off"
     if _reviewer_backend() == "claude":
         return _claude_reviewer_label()
     if cx is not None and _tier(cx) == "light":
@@ -6251,6 +6317,7 @@ def _call_reviewer_llm(prompt: str, *, model: Optional[str] = None,
     # longer withholds the lock on a reviewer outcome: a timeout still REFUSES the close
     # (fail-closed, unchanged), but it no longer strands the session that owns the cycle.
     timeout = timeout if timeout is not None else _reviewer_env_timeout("ADVERSARIAL_REVIEW_TIMEOUT", 120)
+    _t_call = time.monotonic()
     with _hard_deadline(timeout, "reviewer"):
         if _EVAL is not None:
             # A redirect would re-send the Authorization header to another host: refuse it.
@@ -6268,6 +6335,7 @@ def _call_reviewer_llm(prompt: str, *, model: Optional[str] = None,
     # also measured — it is the expensive no-verdict spend the ledger exists to
     # capture. Telemetry: a write failure never fails the review.
     _record_review_call("close", model, data.get("usage"))
+    _eval_log({"event": "review_call", "dur_s": round(time.monotonic() - _t_call, 3)})
     choices = data.get("choices") or []
     content = ((choices[0].get("message") or {}) if choices else {}).get("content")
     if not isinstance(content, str) or not content.strip():
@@ -7388,6 +7456,10 @@ def _rereview_change(args: dict) -> CallToolResult:
                 f"❌ Cycle #{cycle_id} has no recorded review — nothing to re-review. "
                 "Run end_change to get it reviewed."))])
         old_verdict = str(rev["verdict"] or "").upper()
+        if old_verdict == "SKIPPED":
+            return CallToolResult(content=[TextContent(type="text", text=(
+                f"✅ Cycle #{cycle_id}: the review is skipped in this cell (eval backend off) — "
+                "nothing to re-judge; call end_change to release."))])
         if old_verdict == "CLEAN":
             return CallToolResult(content=[TextContent(type="text", text=(
                 f"✅ Cycle #{cycle_id} already CLEAN — call end_change to release."))])
@@ -8168,6 +8240,7 @@ def _adversarial_review_gate(lock: dict, cycle: dict,
                  "class %s) — no model judge", cycle.get("id"),
                  "A0 docs-only" if _cls == "A0" else "simple",
                  cx["lines"], cx["files"], _cls)
+        _eval_log({"event": "review_skip", "class": _cls})
         return None
 
     task_id = lock.get("task_id", "")
@@ -8327,6 +8400,16 @@ def _adversarial_review_gate(lock: dict, cycle: dict,
                 "RELEASED and this cycle is closed unscored; nothing sufficiently complex "
                 "ships unreviewed."
             ))])
+
+    if _EVAL is not None and _EVAL.backend == "off":
+        # EVAL `off` backend (docs/design/eval-mode.md §4): exactly where `llm` would call the model,
+        # record a SKIPPED row instead. Risk/size classification, the template check and the stored-
+        # verdict replay above ran identically, so the twin arms differ ONLY in the review itself.
+        _record_review(int(cycle.get("id") or 0), "eval-off", "eval-off", "SKIPPED", "[]",
+                       "review skipped: eval backend off", replace=True, fingerprint=fingerprint)
+        _clear_close_refused(cycle.get("id"), lock)
+        log.info("self-adversarial review: cycle %s SKIPPED (eval backend off)", cycle.get("id"))
+        return None
 
     # SPLIT BEFORE THE FIRST CALL (2026-10-18, reviewer finding ADV-12799-1: name the
     # clock/hand-off rule and whether to split before the call). Above CLOSE_SPLIT_OWN_LINES
@@ -8708,7 +8791,8 @@ def _end_change(args: dict) -> CallToolResult:
     # could spend its whole range budget AND a full blob budget, which is what produced six
     # 300s stalls with no verdict (cycles 12777/12779/12782/12792/12795/12797).
     close_started = time.monotonic()
-    plan_block = _plan_review_gate(cycle_data or {})
+    _eval_off = _EVAL is not None and _EVAL.backend == "off"   # no reviewer: no plan/blob review
+    plan_block = None if _eval_off else _plan_review_gate(cycle_data or {})
     if plan_block is not None:
         return plan_block
     review_block = _adversarial_review_gate(lock, cycle_data or {},
@@ -8724,7 +8808,7 @@ def _end_change(args: dict) -> CallToolResult:
     # a series of small calls instead of one a reasoning model cannot finish. Wiring it
     # into the review gate's own exits was the bug: the exit that writes no receipt
     # skipped it entirely (measured — a receipt with an EMPTY reviewed_blobs).
-    blob_block = _complete_push_range_blobs(
+    blob_block = None if _eval_off else _complete_push_range_blobs(
         lock, cycle_data or {},
         # REVIEW_WINDOW_SPENT is INCLUDED: a starved pass judged nothing, so there is still no
         # evidence standing behind any blob and the next close must keep demanding full coverage.

@@ -169,7 +169,8 @@ def test_summarize_exact_counts_on_a_hand_built_db(world):
     assert s["calls"] == {"by_tool": {"begin_change": 2, "end_change": 2},
                           "refused_by_tool": {"begin_change": 1, "end_change": 1}}
     assert s["close_refusals"] == {"FINDINGS": 2, "REVIEW_INCOMPLETE": 1}
-    assert s["reviews"] == {"count": 2, "verdicts": {"CLEAN": 1, "FINDINGS": 1}, "skipped": 1}
+    assert s["reviews"] == {"count": 2, "verdicts": {"CLEAN": 1, "FINDINGS": 1}, "skipped": 1,
+                            "cycle_level": 2, "blob_level": 0}
     assert s["closed_without_verdict"] == 2            # cycles 2 (SKIPPED) and 3 (no row)
     assert s["review_simple_skips"] == 1 and s["overrides"] == 1
     assert s["review_calls"] == {"count": 2, "tokens": 180, "wall_s": 6.0, "estimated_cost_usd": 0.01,

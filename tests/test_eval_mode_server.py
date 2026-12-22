@@ -26,13 +26,32 @@ FAKE_KEY = "sk-eval-test-0123456789abcdef"
 
 def _git_repo(path):
     path.mkdir(parents=True)
-    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
-           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
-    subprocess.run(["git", "init", "-q", str(path)], check=True)
+    subprocess.run(["git", "init", "-q", str(path)], check=True, env=throwaway_git_env(path))
     (path / "a.txt").write_text("x\n")
-    subprocess.run(["git", "-C", str(path), "add", "a.txt"], check=True)
-    subprocess.run(["git", "-C", str(path), "commit", "-qm", "init", "--no-verify"], check=True, env=env)
+    git(path, "add", "a.txt")
+    git(path, "commit", "-qm", "init")
     return path
+
+
+def throwaway_git_env(path):
+    """Environment for a THROWAWAY repo: no fleet hooks and no write to the real fleet state.
+
+    The machine's global core.hooksPath points at the fleet hooks, which log to
+    ~/.steadfaste-fleet/state. A scratch repo must not touch that, so hooks point at an empty
+    directory and HOME at a scratch one. (No --no-verify: that flag is a bypass and the hook records it.)
+    """
+    home = Path(path).parent / "git-home"
+    (home / "nohooks").mkdir(parents=True, exist_ok=True)
+    return {"PATH": "/usr/bin:/bin", "HOME": str(home),
+            "GIT_CONFIG_GLOBAL": str(home / "gitconfig"), "GIT_CONFIG_SYSTEM": "/dev/null",
+            "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
+
+
+def git(path, *args):
+    home = Path(path).parent / "git-home"
+    subprocess.run(["git", "-C", str(path), "-c", "core.hooksPath=" + str(home / "nohooks"), *args],
+                   check=True, env=throwaway_git_env(path))
 
 
 @pytest.fixture
