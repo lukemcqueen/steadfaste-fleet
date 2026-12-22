@@ -17,8 +17,11 @@ Contract (docs/design/eval-mode.md, sections 1, 2, 5), restated here so this fil
 * `summarize` is READ-ONLY (the DB is opened ?mode=ro; nothing is created or touched) and prints one JSON
   object. A "closed" cycle is one with a `close` event in logs/calls.jsonl (positive evidence that
   end_change released the lock); a cycle scored but never closed is `refused_unclosed`.
-* Concurrency: init is run once per root before any server exists; summarize may run while servers write
-  (SQLite WAL gives it a consistent snapshot; a torn last line of calls.jsonl is skipped and counted).
+* Concurrency: init is run once per root before any server exists. summarize is EXACT once the servers have
+  stopped (the arena's use). While servers still write, the DB tables are read inside ONE explicit read
+  transaction (one consistent snapshot) and calls.jsonl is read BEFORE the DB, so every `close` event it
+  counts is already scored in the snapshot; a close that lands between the two reads can only show as
+  `refused_unclosed` (never as a phantom close). A torn last line of calls.jsonl is skipped and counted.
 """
 import argparse
 import hashlib
@@ -202,9 +205,10 @@ def summarize(root):
     db = os.path.join(root, DB_REL)
     if not os.path.isfile(db):
         return out
-    conn = sqlite3.connect("file:" + db + "?mode=ro", uri=True, timeout=10)
+    conn = sqlite3.connect("file:" + db + "?mode=ro", uri=True, timeout=10, isolation_level=None)
     conn.row_factory = sqlite3.Row
     try:
+        conn.execute("BEGIN")             # one read transaction: all three tables from one snapshot
         cycles = _query(conn, "SELECT id, decision, completeness, quality, progress, composite, "
                               "user_overrode FROM loop_cycles")
         if cycles:

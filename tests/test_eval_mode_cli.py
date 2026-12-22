@@ -187,6 +187,36 @@ def test_summarize_is_read_only(world):
     assert sorted(str(p) for p in root.rglob("*")) == listing          # no -wal/-shm/journal left behind
 
 
+def test_summarize_reads_one_snapshot_while_a_server_writes(world, monkeypatch):
+    """Known-bad control: without the single read transaction the review inserted between the first and
+    second SELECT is counted, and closed_without_verdict disagrees with reviews in the same report."""
+    root = _build(world)
+    db = root / "data" / "loop-governance.db"
+    w = sqlite3.connect(db)
+    w.execute("PRAGMA journal_mode=WAL")
+    w.commit()
+    w.close()
+    real_query, calls = em._query, []
+
+    def interleaved(conn, sql, params=()):
+        rows = real_query(conn, sql, params)
+        if not calls:                                   # right after the cycles read, a "server" writes
+            calls.append(1)
+            x = sqlite3.connect(db)
+            x.execute("INSERT INTO loop_cycles VALUES (9,'z',7,7,7,7,'MOVE_ON',0)")
+            x.execute("INSERT INTO adversarial_reviews VALUES ('r9',9,'CLEAN')")
+            x.commit()
+            x.close()
+        return rows
+
+    monkeypatch.setattr(em, "_query", interleaved)
+    s = em.summarize(str(root))
+    assert calls and s["cycles"]["count"] == 5
+    assert s["reviews"]["count"] == 2 and s["reviews"]["verdicts"] == {"CLEAN": 1, "FINDINGS": 1}
+    monkeypatch.setattr(em, "_query", real_query)
+    assert em.summarize(str(root))["cycles"]["count"] == 6      # the write really landed afterwards
+
+
 def test_summarize_fresh_root_has_no_cycles_and_a_missing_root_is_refused(world):
     run_init(world)
     s = em.summarize(str(world["root"]))
