@@ -173,3 +173,76 @@ def test_completed_lock_is_leak(seeded_home):
     assert entry["status"] == "FAIL", (
         f"terminal-state lock must be a leak, got {entry['status']}: {entry}"
     )
+
+
+# ── Repo scoping (operator 2026-12-22): a push is blocked only by unscored
+# cycles WITHIN THE REPO being pushed, never by another repo's. ──────────────
+
+@pytest.fixture()
+def repo_scoped_home(monkeypatch):
+    """Fresh DB with the repo_slug column, no locks, current repo = 'this-repo'."""
+    state_dir = Path(_TMP) / "state"
+    data_dir = Path(_TMP) / "data"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    data_dir.mkdir(parents=True, exist_ok=True)
+    for lf in state_dir.glob(".governance-*.json"):
+        lf.unlink()
+    conn = sqlite3.connect(str(data_dir / "loop-governance.db"))
+    conn.execute("DROP TABLE IF EXISTS loop_cycles")
+    conn.execute(
+        """CREATE TABLE loop_cycles (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            timestamp TEXT, task_id TEXT, cycle_num INTEGER,
+            decision TEXT, user_overrode INTEGER, outcome_note TEXT,
+            session_id TEXT, repo_slug TEXT)"""
+    )
+    conn.commit()
+    conn.close()
+    monkeypatch.setenv("FLEET_DOCTOR_REPO_SLUG", "this-repo")
+
+    def add(task_id, repo_slug):
+        c = sqlite3.connect(str(data_dir / "loop-governance.db"))
+        c.execute(
+            "INSERT INTO loop_cycles (task_id, cycle_num, decision, timestamp, session_id, repo_slug) "
+            "VALUES (?, 1, 'PENDING', ?, 'sess_x', ?)",
+            (task_id, datetime.now().isoformat(), repo_slug),
+        )
+        c.commit()
+        c.close()
+
+    return add
+
+
+def test_other_repos_leaked_cycle_does_not_block(repo_scoped_home):
+    repo_scoped_home("e14-recipes", "other-repo")
+    res = Results()
+    checks.check_governance(res)
+    assert _find_result(res, "PENDING cycles")["status"] == "PASS"
+    other = _find_result(res, "PENDING cycles (other repos)")
+    assert other is not None and other["status"] == "WARN"
+    assert "other-repo" in other["detail"]
+    assert not [c for c in res.checks if c["status"] == "FAIL" and c["name"].startswith("PENDING")]
+
+
+def test_this_repos_leaked_cycle_still_blocks(repo_scoped_home):
+    repo_scoped_home("mine-unscored", "this-repo")
+    res = Results()
+    checks.check_governance(res)
+    assert _find_result(res, "PENDING cycles")["status"] == "FAIL"
+
+
+def test_unattributed_cycle_fails_closed(repo_scoped_home):
+    repo_scoped_home("legacy-row", None)
+    res = Results()
+    checks.check_governance(res)
+    assert _find_result(res, "PENDING cycles")["status"] == "FAIL"
+
+
+def test_both_repos_leaks_block_only_on_this_repos(repo_scoped_home):
+    repo_scoped_home("e14-recipes", "other-repo")
+    repo_scoped_home("mine-unscored", "this-repo")
+    res = Results()
+    checks.check_governance(res)
+    fail = _find_result(res, "PENDING cycles")
+    assert fail["status"] == "FAIL" and "mine-unscored" in fail["detail"]
+    assert "e14-recipes" not in fail["detail"]

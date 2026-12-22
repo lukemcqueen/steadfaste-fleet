@@ -4569,6 +4569,24 @@ def classify_governance_locks(state_dir: Path) -> list:
     return out
 
 
+def _current_repo_slug():
+  """Slug (directory name) of the repo being checked, or None when unknown.
+
+  The same value begin_change stamps into loop_cycles.repo_slug. FLEET_DOCTOR_REPO_SLUG
+  overrides it (tests, and callers running outside the repo). The git push gate runs the
+  doctor from the repo being pushed, so its toplevel is the right answer there.
+  """
+  forced = os.environ.get("FLEET_DOCTOR_REPO_SLUG", "").strip()
+  if forced:
+    return forced
+  try:
+    top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True,
+                         text=True, timeout=10, check=True).stdout.strip()
+    return Path(top).name or None
+  except (OSError, subprocess.SubprocessError):
+    return None
+
+
 def check_governance(res):
   """7. Governance system: plugin, pre-commit hook, MCP servers, lock files, score-cycle."""
   config_text = read_file(CONFIG_FILE)
@@ -5307,8 +5325,13 @@ def check_governance(res):
             "Remove or repair the corrupt lock file(s) in " + str(_state_dir))
       _conn = sqlite3.connect(str(_loop_db))
       _conn.row_factory = sqlite3.Row
+      # repo_slug (2026-12-14) says which repo's session opened the cycle. Older DBs
+      # (and old tests) lack the column: select NULL so every row counts as unattributed.
+      _has_slug = "repo_slug" in {c[1] for c in _conn.execute("PRAGMA table_info(loop_cycles)")}
       _pending = _conn.execute(
-        "SELECT id, task_id, cycle_num, session_id, timestamp FROM loop_cycles WHERE decision='PENDING' LIMIT 5000"
+        "SELECT id, task_id, cycle_num, session_id, timestamp, "
+        + ("repo_slug" if _has_slug else "NULL AS repo_slug")
+        + " FROM loop_cycles WHERE decision='PENDING' LIMIT 5000"
       ).fetchall()
       _pending_count = len(_pending)
       if _pending_count:
@@ -5336,7 +5359,21 @@ def check_governance(res):
         # Split: cycles with a live lock (current task — expected) vs
         # cycles whose task has no lock (moved on — leak).
         _current = [r for r in _fresh if r['task_id'] in _active_tasks]
-        _leaked = [r for r in _fresh if r['task_id'] not in _active_tasks]
+        _leaked_all = [r for r in _fresh if r['task_id'] not in _active_tasks]
+        # A push is blocked only by unscored cycles WITHIN THIS REPO (operator 2026-12-22):
+        # another repo's leak is reported but must not stop this repo shipping. A row with
+        # no repo_slug is unattributed, so it stays blocking (fail closed), and when the
+        # current repo cannot be determined nothing is excused.
+        _this_repo = _current_repo_slug()
+        _leaked = [r for r in _leaked_all
+                   if not _this_repo or not r['repo_slug'] or r['repo_slug'] == _this_repo]
+        _other_repo = [r for r in _leaked_all if r not in _leaked]
+        if _other_repo:
+          _olines = [f"{r['task_id']}#{r['cycle_num']} [{r['repo_slug']}]" for r in _other_repo]
+          res.add("PENDING cycles (other repos)", "WARN",
+              f"{len(_other_repo)} unscored cycle(s) belong to other repo(s), not blocking {_this_repo}: "
+              f"{', '.join(_olines[:5])}",
+              "Their own sessions should score them via feedback_accept or feedback_override")
         if _leaked:
           def _fmt(r):
             sid = r['session_id'] or 'unknown'
