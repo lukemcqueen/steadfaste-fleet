@@ -124,7 +124,8 @@ subscription only).
   a reviewer proxy outside the cell would remove the exposure entirely and is an arena-side decision. (Opus review, high 1)
 - The root is the HOME of an agent-spawned process: if the agent's own sandbox can write the cell directory it can edit the DB,
   `calls.jsonl` and the markers. `init` records the reviewer-template sha256 in `eval-root.json` and the server checks it before
-  each review; protecting the rest is the arena's job (keep the root outside the agent's writable area).
+  each review; that detects accidental drift only, NOT a writer of the root (who can edit `eval-root.json` as well as the
+  template). Protecting the root is the arena's job (keep it outside the agent's writable area).
 
 - Reviewer key redaction: the key value is replaced by `[redacted]` in log records and in handler-exception replies,
   but the reviewer base URL is the arena's responsibility (it sets `ADVERSARIAL_REVIEW_BASE_URL`); the server does not

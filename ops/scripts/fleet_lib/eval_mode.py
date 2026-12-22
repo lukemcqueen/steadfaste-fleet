@@ -171,9 +171,9 @@ def _mean(rows, col):
 def _query(conn, sql, params=()):
     try:
         return conn.execute(sql, params).fetchall()
-    except sqlite3.OperationalError as e:
-        if "no such table" in str(e):       # table not created yet: reads as empty
-            return []
+    except sqlite3.DatabaseError as e:      # parent of OperationalError: also "not a database", malformed image
+        if isinstance(e, sqlite3.OperationalError) and "no such table" in str(e):
+            return []                       # table not created yet: reads as empty
         raise Refusal("database unreadable: %s" % e)   # locked/corrupt is NOT empty
 
 

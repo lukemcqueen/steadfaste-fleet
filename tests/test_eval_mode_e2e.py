@@ -185,8 +185,9 @@ def test_summarize_refuses_an_unreadable_database_instead_of_reading_empty(world
     out = subprocess.run([os.sys.executable, "-I", str(REPO / "ops/scripts/fleet_lib/eval_mode.py"),
                           "summarize", str(world["root"])], capture_output=True, text=True,
                          env={"PATH": "/usr/bin:/bin", "HOME": str(world["root"])})
-    assert out.returncode != 0 and "unreadable" in out.stderr or "not a database" in out.stderr, \
-        out.stdout + out.stderr
+    # exit 2 with the one-line refusal, never a traceback (sqlite3.DatabaseError is the parent class)
+    assert out.returncode == 2 and "database unreadable" in out.stderr, out.stdout + out.stderr
+    assert "Traceback" not in out.stderr and out.stdout == ""
 
 
 def test_redactor_scrubs_the_key_from_exception_text():
