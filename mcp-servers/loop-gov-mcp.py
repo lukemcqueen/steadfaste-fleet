@@ -83,7 +83,10 @@ _HERMES_SCRIPTS = _HERMES_HOME / "scripts"
 _FLEET_DEPLOY_SCRIPTS = Path.home() / ".steadfaste-fleet" / "scripts"
 _SCRIPT_DIR = Path(__file__).resolve().parent
 _REPO_SCRIPTS = _SCRIPT_DIR.parent / "scripts"
-for _candidate in (_HERMES_SCRIPTS, _FLEET_DEPLOY_SCRIPTS, _REPO_SCRIPTS):
+# EVAL MODE (FLEET_EVAL_ROOT set, docs/design/eval-mode.md): never put the deployed or Hermes
+# scripts dirs on sys.path — the tree under test must be the code that runs.
+for _candidate in (() if os.environ.get("FLEET_EVAL_ROOT")
+                   else (_HERMES_SCRIPTS, _FLEET_DEPLOY_SCRIPTS, _REPO_SCRIPTS)):
     if _candidate.exists():
         sys.path.insert(0, str(_candidate))
 
@@ -109,6 +112,27 @@ try:
         repo_resource_candidates, resolve_repo_resource)
 except ImportError:
     pass
+
+# ── EVAL MODE bootstrap (docs/design/eval-mode.md) ───────────────────────────
+# Only when FLEET_EVAL_ROOT is set, and BEFORE any state path, log file or key is touched. Every
+# start check is a refusal: exit 3 + ONE stderr line, no ready marker. `_EVAL` is None otherwise,
+# and every eval branch below is keyed on it, so a normal host's behaviour is unchanged.
+_EVAL = None
+if os.environ.get("FLEET_EVAL_ROOT"):
+    try:
+        from fleet_lib import eval_mode as _eval_mode
+        _EVAL = _eval_mode.server_bootstrap(
+            os.environ, sys.argv, Path(__file__).resolve().parents[1])
+        _eval_mode.clear_ready(_EVAL.root, _EVAL.role or "loop-governance")
+        import fleet_lib.models as _fl_models
+        _fl_models._FLEET_ROUTER_MODELS = str(
+            Path(__file__).resolve().parents[1] / "config" / "router-models.json")
+    except BaseException as _eval_err:  # noqa: BLE001 — any failure to PROVE isolation is a refusal
+        _why = str(_eval_err) if _eval_err.__class__.__name__ == "Refusal" else \
+            f"bootstrap failed ({_eval_err.__class__.__name__})"
+        sys.stderr.write(f"eval-start-refused: {_why}\n")
+        sys.stderr.flush()
+        os._exit(3)
 
 # Fail-soft: fleet_lib.models is a model-name LOOKUP with a documented default —
 # NOT an enforcement gate. If it cannot be imported (e.g. macOS host without
@@ -158,7 +182,25 @@ logging.basicConfig(level=logging.DEBUG, format=_LOG_FORMAT, stream=sys.stderr, 
 # Non-fatal by design — if the directory or file cannot be opened, the gate runs
 # exactly as before with stderr only. A logging failure must never break
 # governance.
+if _EVAL is not None:
+    # Eval mode: a plain append file inside the root (rotation would lose the shutdown line), the
+    # key redacted from every record. A failure to open it is a refusal, not a silent fallback.
+    try:
+        _file_handler = logging.FileHandler(str(_EVAL.logs / "loop-governance.log"), encoding="utf-8")
+        _file_handler.setFormatter(logging.Formatter(_LOG_FORMAT))
+        log.addHandler(_file_handler)
+        _redactor = _eval_mode.Redactor(_EVAL.key)
+        log.addFilter(_redactor)
+        logging.getLogger().addFilter(_redactor)
+        for _h in logging.getLogger().handlers:
+            _h.addFilter(_redactor)
+        _file_handler.addFilter(_redactor)
+    except Exception as _log_err:  # noqa: BLE001
+        sys.stderr.write(f"eval-start-refused: cannot open the eval log ({_log_err.__class__.__name__})\n")
+        os._exit(3)
 try:
+    if _EVAL is not None:
+        raise RuntimeError("eval mode logs inside the root only")
     from logging.handlers import RotatingFileHandler
 
     _log_dir = Path(os.environ.get("FLEET_DEPLOY_HOME") or (Path.home() / ".steadfaste-fleet")) / "logs"
@@ -290,6 +332,11 @@ LOOP_DB = HOME / ".steadfaste-fleet" / "data" / "loop-governance.db"
 CONFIG_PATH = HOME / ".steadfaste-fleet" / "data" / "loop-governance-config.json"
 CACHE_DB = HOME / ".steadfaste-fleet" / "data" / "session-embeddings.db"
 GOVERNANCE_STATE_DIR = HOME / ".steadfaste-fleet" / "state"
+if _EVAL is not None:                      # eval mode: every state path lives in the root
+    LOOP_DB = _EVAL.data / "loop-governance.db"
+    CONFIG_PATH = _EVAL.data / "loop-governance-config.json"
+    CACHE_DB = _EVAL.data / "session-embeddings.db"
+    GOVERNANCE_STATE_DIR = _EVAL.state
 DEFAULT_TTL = 3600  # 1 hour
 # Provenance tag written by the orphan-cycle reaper's unscored_reason. The
 # doctor's "Orphan-cycle resolution" check matches this exact string and a test
@@ -3709,6 +3756,8 @@ OLLAMA_URL = "http://localhost:11434/api/embeddings"
 
 
 def _embed(text: str) -> list[float] | None:
+    if _EVAL is not None:                  # eval mode: no localhost embedding service
+        return None
     try:
         payload = json.dumps({"model": NOMIC_MODEL, "prompt": text[:2000]}).encode()
         req = urllib.request.Request(OLLAMA_URL, payload, {"Content-Type": "application/json"})
@@ -4422,6 +4471,10 @@ async def call_tool(ctx, params=None) -> CallToolResult:
         # gate): report it as unavailable, never dispatch it.
         return CallToolResult(content=[TextContent(type="text",
             text=f"Tool '{name}' is not exposed by the '{_current_role() or 'full'}' server role.")])
+    if _EVAL is not None and name:
+        _out_of_repo = _eval_outside_repo(args)
+        if _out_of_repo:
+            return CallToolResult(content=[TextContent(type="text", text=_out_of_repo)])
     if name == "begin_change":
         stale = _stale_begin_change_refusal(_LOADED_BEGIN_PARAMS, Path(__file__))
         if stale:
@@ -4464,7 +4517,21 @@ async def call_tool(ctx, params=None) -> CallToolResult:
             return await asyncio.to_thread(handler, args)
         return CallToolResult(content=[TextContent(type="text", text="Unknown tool: " + name)])
     except Exception as e:
-        return CallToolResult(content=[TextContent(type="text", text="Error: " + str(e))])
+        _msg = str(e)
+        if _EVAL is not None:             # a reviewer error must never echo the key to the agent
+            _msg = _eval_mode.redact(_msg, _EVAL.key)
+        return CallToolResult(content=[TextContent(type="text", text="Error: " + _msg)])
+
+
+def _eval_outside_repo(args: dict) -> str:
+    """Eval mode: a repo_path/repo/workdir argument must be the governed repo or inside it."""
+    base = os.path.realpath(_EVAL.governed_repo)
+    for k in ("repo_path", "repo", "workdir"):
+        raw = str((args or {}).get(k) or "").strip()
+        if raw and not _eval_mode._under(os.path.expanduser(raw), base):
+            return (f"Cannot use {k}={raw!r}: in eval mode governance covers only the governed repo "
+                    f"({base}).")
+    return ""
 
 
 # ── Tool Implementations ─────────────────────────────────────
@@ -5813,10 +5880,10 @@ def _material_scope(repo: Path, base: str, author: str, authored: bool, cx: dict
 
 def _review_template_text(repo: Path) -> str:
     """The fixed reviewer prompt, from the repo (or the deployed copy)."""
-    for cand in (
+    for cand in ((_EVAL.templates / "adversarial-reviewer-prompt.md",) if _EVAL is not None else (
         repo / REVIEW_TEMPLATE_REL,
         HOME / ".steadfaste-fleet" / "templates" / "adversarial-reviewer-prompt.md",
-    ):
+    )):
         if cand.is_file():
             return cand.read_text()
     return ""
@@ -5854,8 +5921,8 @@ def _env_value(name: str, default: str = "") -> str:
       process restarted — the exact failure that made triage look unavailable.
     """
     value = (os.environ.get(name, "") or "").strip()
-    if value:
-        return value
+    if value or _EVAL is not None:         # eval mode: the process environment ONLY, never a file
+        return value or default
     from fleet_lib.envfile import env_file_value
     return env_file_value(name) or default
 
@@ -5868,6 +5935,8 @@ def _reviewer_api_key() -> str:
     strictly — if it is absent the result is empty and the caller refuses, rather
     than silently reviewing with a different key.
     """
+    if _EVAL is not None:                  # the key arrived on a pipe and lives only in this module
+        return _EVAL.key
     key_env = _env_value("ADVERSARIAL_REVIEW_API_KEY_ENV")
     if key_env:
         return _env_value(key_env)
@@ -6183,8 +6252,17 @@ def _call_reviewer_llm(prompt: str, *, model: Optional[str] = None,
     # (fail-closed, unchanged), but it no longer strands the session that owns the cycle.
     timeout = timeout if timeout is not None else _reviewer_env_timeout("ADVERSARIAL_REVIEW_TIMEOUT", 120)
     with _hard_deadline(timeout, "reviewer"):
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read())
+        if _EVAL is not None:
+            # A redirect would re-send the Authorization header to another host: refuse it.
+            class _NoRedirect(urllib.request.HTTPRedirectHandler):
+                def redirect_request(self, *a, **k):
+                    return None
+            _opener = urllib.request.build_opener(_NoRedirect)
+            with _opener.open(req, timeout=timeout) as resp:
+                data = json.loads(resp.read())
+        else:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read())
     # Ledger-accurate review cost (2026-11-10): record the provider's OWN usage for
     # this call BEFORE the content check, so the refused (empty-content) path is
     # also measured — it is the expensive no-verdict spend the ledger exists to
@@ -8345,7 +8423,7 @@ def _adversarial_review_gate(lock: dict, cycle: dict,
                             "evidence is absent from the material: %s",
                             cycle.get("id"), len(_refuted),
                             "; ".join(str(f.get("finding_id", "?")) for f in _refuted))
-            _tri = _triage_findings(_findings, material)
+            _tri = [] if _EVAL is not None else _triage_findings(_findings, material)  # no 2nd model call
             _findings, _tdec = _apply_triage(_findings, _tri)
             if _tdec:
                 log.info("self-adversarial review: cycle %s triage lowered %d administrative "
@@ -8419,8 +8497,8 @@ def _cleanup_script(name: str) -> Optional[Path]:
 
 def _run_cleanup(repo: Optional[Path]) -> str:
     """Run both janitors; return a short text block ('' when there is nothing to say)."""
-    if os.environ.get("FLEET_NO_HARNESS_CLEANUP") == "1":      # test isolation only
-        return ""
+    if os.environ.get("FLEET_NO_HARNESS_CLEANUP") == "1" or _EVAL is not None:
+        return ""                           # test isolation / eval mode: never run janitors
     lines = []
     jobs = [("agent-janitor.py", ["--apply", "--no-tasks", "--quiet"]
              + (["--repo", str(repo)] if repo else [])),
@@ -9302,6 +9380,9 @@ def _config_show(args: dict | None = None) -> CallToolResult:
 
 
 def _config_set(args: dict) -> CallToolResult:
+    if _EVAL is not None:
+        return CallToolResult(content=[TextContent(type="text",
+            text="Cannot change governance config in eval mode: it is fixed for the whole cell.")])
     key = args.get("key", "")
     value = args.get("value")
     if not key or value is None:
@@ -10211,7 +10292,7 @@ server = Server("loop-governance", on_list_tools=list_tools, on_call_tool=call_t
 
 # ── Main ─────────────────────────────────────────────────────
 
-DAEMON_STAMP = Path.home() / ".steadfaste-fleet" / "state" / "loop-gov-daemon.json"
+DAEMON_STAMP = (_EVAL.state if _EVAL is not None else Path.home() / ".steadfaste-fleet" / "state") / "loop-gov-daemon.json"
 
 
 def _write_daemon_stamp() -> None:
@@ -10276,13 +10357,26 @@ async def main():
               file=sys.stderr)
         sys.exit(1)
     _write_daemon_stamp()
+    if _EVAL is not None:
+        # Start checks passed and the stores are in the root: only now announce readiness.
+        _eval_mode.write_ready(_EVAL.root, _EVAL.role or "loop-governance")
     async with stdio_server() as (read_stream, write_stream):
         await server.run(read_stream, write_stream, server.create_initialization_options())
 
 
 if __name__ == "__main__":
+    if _EVAL is not None:
+        def _eval_term(_sig, _frm):
+            _eval_mode.append_log_line(_EVAL.root, "eval-shutdown: ok")
+            os._exit(0)
+        signal.signal(signal.SIGTERM, _eval_term)
     try:
         asyncio.run(main())
-    except Exception:
+    except Exception as _main_err:
         traceback.print_exc(file=sys.stderr)
+        if _EVAL is not None:
+            _eval_mode.append_log_line(_EVAL.root, f"eval-shutdown: error {type(_main_err).__name__}")
         sys.exit(1)
+    else:
+        if _EVAL is not None:             # stdin closed: the clean end of a cell
+            _eval_mode.append_log_line(_EVAL.root, "eval-shutdown: ok")

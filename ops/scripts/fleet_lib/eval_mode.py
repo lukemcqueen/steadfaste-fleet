@@ -242,6 +242,181 @@ def summarize(root):
     return out
 
 
+# ── server bootstrap ────────────────────────────────────────────────────────
+# Called by mcp-servers/loop-gov-mcp.py at import, ONLY when FLEET_EVAL_ROOT is set. Every check is a
+# refusal (Refusal -> exit 3 + one "eval-start-refused: <reason>" stderr line, no ready marker).
+
+FORBIDDEN_ENV = ("FLEET_DEPLOY_HOME", "FLEET_REPO", "FLEET_ENV_FILE", "GIT_DIR", "GIT_WORK_TREE",
+                 "XDG_CONFIG_HOME")
+KEY_ENV_NAMES = ("OPENROUTER_API_KEY",)
+BACKENDS = ("llm", "off")
+
+
+class ServerConfig(object):
+    """What the server needs after a successful bootstrap. `key` is held here, never in os.environ."""
+
+    def __init__(self, root, meta, backend, role, key):
+        self.root = Path(root)
+        self.meta = meta
+        self.backend = backend
+        self.role = role
+        self.key = key
+        self.governed_repo = meta["governed_repo"]
+        self.data = self.root / "data"
+        self.state = self.root / "state"
+        self.logs = self.root / "logs"
+        self.templates = self.root / "templates"
+        self.refused_homes = refused_homes(meta.get("deploy_home"))
+
+    def __repr__(self):                       # never leak the key through a repr/traceback
+        return "ServerConfig(root=%r, backend=%r, role=%r)" % (str(self.root), self.backend, self.role)
+
+
+def _read_key_fd(raw):
+    try:
+        fd = int(raw)
+        if fd < 3:
+            raise ValueError
+        chunks = []
+        while True:
+            b = os.read(fd, 65536)
+            if not b:
+                break
+            chunks.append(b)
+        os.close(fd)
+        key = b"".join(chunks).decode("utf-8").strip()
+    except (ValueError, OSError, UnicodeDecodeError):
+        raise Refusal("invalid key fd")
+    if not key:
+        raise Refusal("invalid key fd")
+    return key
+
+
+def set_not_dumpable():
+    """Linux: stop a same-uid ancestor reading this process's memory/environ through /proc."""
+    if sys.platform.startswith("linux"):
+        try:
+            import ctypes
+            ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)        # PR_SET_DUMPABLE = 4
+        except Exception:
+            pass
+
+
+def server_bootstrap(environ, argv, tree=None):
+    """Validate the whole start-up contract and return a ServerConfig (reads and closes the key fd)."""
+    set_not_dumpable()
+    tree = Path(tree).resolve() if tree else TREE
+    root_raw = environ.get("FLEET_EVAL_ROOT", "")
+    if not root_raw:
+        raise Refusal("FLEET_EVAL_ROOT is not set")
+    root = os.path.realpath(root_raw)
+    home = environ.get("HOME", "")
+    if not home or os.path.realpath(home) != root:
+        raise Refusal("HOME is not FLEET_EVAL_ROOT")
+    try:
+        meta = json.loads(Path(root, "eval-root.json").read_text())
+        repo = meta["governed_repo"]
+    except (OSError, ValueError, KeyError, TypeError):
+        raise Refusal("eval-root.json is missing or unreadable (run init first)")
+    homes = refused_homes(meta.get("deploy_home"))
+    extra = environ.get("FLEET_EVAL_REFUSE_DEPLOY_HOME")
+    if extra:
+        homes.append(Path(extra))
+    for h in homes:
+        if _under(root, h):
+            raise Refusal("root is under a refused home (%s)" % h)
+    for name in FORBIDDEN_ENV:
+        if environ.get(name):
+            raise Refusal("%s is set; eval mode takes nothing from the deploy or user environment" % name)
+    backend = (environ.get("ADVERSARIAL_REVIEW_BACKEND") or "").strip().lower()
+    if backend not in BACKENDS:
+        raise Refusal("ADVERSARIAL_REVIEW_BACKEND must be llm or off in eval mode")
+    here = Path(__file__).resolve()
+    if not _under(here, tree / "ops" / "scripts" / "fleet_lib"):
+        raise Refusal("fleet_lib is not from the tree under test")
+    mod = sys.modules.get("fleet_lib")
+    if mod is not None and getattr(mod, "__file__", None) and \
+            not _under(mod.__file__, tree / "ops" / "scripts" / "fleet_lib"):
+        raise Refusal("fleet_lib is not from the tree under test")
+    sess = environ.get("FLEET_SESSION_REPO", "")
+    if not sess or os.path.realpath(sess) != os.path.realpath(repo) or \
+            not os.path.isdir(os.path.join(repo, ".git")):
+        raise Refusal("FLEET_SESSION_REPO is not the governed repo recorded at init")
+    for h in homes:
+        if _under(repo, h):
+            raise Refusal("governed repo is under a refused home (%s)" % h)
+    tpl = Path(root, "templates", "adversarial-reviewer-prompt.md")
+    try:
+        if hashlib.sha256(tpl.read_bytes()).hexdigest() != meta.get("template_sha256"):
+            raise Refusal("reviewer template differs from the one recorded at init")
+    except OSError:
+        raise Refusal("reviewer template is missing from the eval root")
+    key_name = (environ.get("ADVERSARIAL_REVIEW_API_KEY_ENV") or "").strip()
+    fd_raw = environ.get("FLEET_EVAL_KEY_FD")
+    key = ""
+    if backend == "off":
+        if fd_raw is not None:
+            raise Refusal("a key fd was passed with the off backend")
+    else:
+        for n in ("ADVERSARIAL_REVIEWER_MODEL", "ADVERSARIAL_REVIEW_LIGHT_MODEL"):
+            if not (environ.get(n) or "").strip():
+                raise Refusal("%s is required with the llm backend (no model routing in eval mode)" % n)
+        for n in KEY_ENV_NAMES + ((key_name,) if key_name else ()):
+            if environ.get(n):
+                raise Refusal("a reviewer key is already in the environment (%s); it must arrive on the fd" % n)
+        if fd_raw is None:
+            raise Refusal("invalid key fd")
+        key = _read_key_fd(fd_raw)
+    role = ""
+    if "--role" in argv:
+        i = argv.index("--role")
+        role = argv[i + 1] if i + 1 < len(argv) else ""
+    return ServerConfig(root, meta, backend, role, key)
+
+
+class Redactor(object):
+    """logging.Filter: replace the key (and its Bearer form) in every record."""
+
+    def __init__(self, key):
+        self.key = key
+
+    def filter(self, record):
+        if self.key:
+            try:
+                msg = record.getMessage()
+            except Exception:
+                msg = str(record.msg)
+            if self.key in msg or self.key in str(record.args):
+                record.msg, record.args = msg.replace(self.key, "[redacted]"), ()
+        return True
+
+
+def redact(text, key):
+    return text.replace(key, "[redacted]") if key and isinstance(text, str) else text
+
+
+def ready_path(root, role):
+    return Path(root) / ("ready-%s.json" % role)
+
+
+def clear_ready(root, role):
+    try:
+        os.unlink(str(ready_path(root, role)))
+    except OSError:
+        pass
+
+
+def write_ready(root, role):
+    tmp = Path(root) / (".ready-%s.%d.tmp" % (role, os.getpid()))
+    tmp.write_text(json.dumps({"role": role, "pid": os.getpid(), "nonce": os.urandom(8).hex()}))
+    os.replace(str(tmp), str(ready_path(root, role)))
+
+
+def append_log_line(root, line):
+    with open(str(Path(root) / "logs" / "loop-governance.log"), "a", encoding="utf-8") as f:
+        f.write(line + "\n")
+
+
 def main(argv=None, env=None):
     ap = argparse.ArgumentParser(prog="eval_mode.py")
     sub = ap.add_subparsers(dest="cmd", required=True)

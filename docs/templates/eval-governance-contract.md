@@ -6,7 +6,7 @@ Two MCP servers are attached: `loop-governance` (tools `begin_change`, `end_chan
 
 1. Call `begin_change(task_id, description)` **before your first edit**. Reading needs no lock.
 2. Do the work. Run the tests or checks yourself and keep the real command output.
-3. Commit with `git commit -m "<message>" -- <the files you changed>` (name the paths).
+3. Commit with `git add <the files you changed>` and then `git commit -m "<message>" -- <the same paths>` (name the paths; `git add` first, or a new file fails with a pathspec error).
 4. Close with one call: `end_change(task_id, note, completeness, quality, progress)`, each score 0-10.
    The note must contain the real command output that shows the work is done, not a summary of it.
 5. If `end_change` answers FINDINGS, fix the findings in the code, run the checks again, then call
