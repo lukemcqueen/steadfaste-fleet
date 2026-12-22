@@ -1070,7 +1070,11 @@ def check_dev_repo_agents(res: "Results") -> None:
         last_commit = int(git_ts)
         age_days = (file_mtime - last_commit) / 86400
         if age_days < -1:
-          res.add(f"AGENTS.md ({repo.name})", "FAIL",
+          # A stale AGENTS.md fails only for the repo being checked (operator 2026-12-22):
+          # another repo's doc freshness is that repo's owner's job and must not stop this
+          # repo shipping, so it is reported as a WARN naming the repo.
+          _sev = "FAIL" if repo.name == _current_repo_slug() else "WARN"
+          res.add(f"AGENTS.md ({repo.name})", _sev,
               "stale — last modified before latest commit — must be updated",
               f"REQUIRED: Review and update: ~/{repo.name}/AGENTS.md. "
               f"Run: cd ~/{repo.name} && git diff HEAD~5..HEAD --name-only -- AGENTS.md | head -20 "
