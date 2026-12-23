@@ -4194,6 +4194,7 @@ async def _list_all_tools(ctx, params=None) -> ListToolsResult:
                     "quality": {"type": "number", "description": "Self-reported 0-10: was it verified (tests, real output, docs)?"},
                     "progress": {"type": "number", "description": "Self-reported 0-10: how much of the goal advanced?"},
                     "unscored_reason": {"type": "string", "description": "Instead of scores: why nothing could be measured (e.g. 'read-only audit — no diff')."},
+                    "known_limits": {"type": "object", "additionalProperties": {"type": "string"}, "description": "MEDIUM findings you chose not to fix: {finding_id: reason}. Same as `Known limits: <id> — <reason>` note lines; each reason (8+ chars) is mandatory."},
                 },
                 "required": ["task_id"],
             },
@@ -6644,6 +6645,36 @@ def _medium_findings(annotating: list, cycle_id, sha: str = "") -> list:
     return out
 
 
+KNOWN_LIMIT_MIN_REASON = 8
+
+
+def _known_limits_note(known_limits, note: str) -> tuple[str, Optional[str]]:
+    """Fold ``end_change(known_limits={finding_id: reason})`` into the note as the
+    ``Known limits: <id> — <reason>`` lines the medium gate parses. Returns ``(note, error)``:
+    on error the note is unchanged. None/{} is a no-op. Every reason is mandatory (a string of
+    at least KNOWN_LIMIT_MIN_REASON chars once stripped); one bad entry refuses all of them. A
+    reason's own newlines are collapsed so it can never smuggle a second line/id."""
+    if known_limits in (None, {}):
+        return note, None
+    if not isinstance(known_limits, dict):
+        return note, "known_limits must be an object {finding_id: reason}."
+    lines = []
+    for fid, reason in known_limits.items():
+        fid_s = str(fid).strip()
+        if not fid_s:
+            return note, "known_limits has an empty finding id."
+        if not isinstance(reason, str) or len(reason.strip()) < KNOWN_LIMIT_MIN_REASON:
+            return note, (f"known_limits[{fid_s}] needs a reason of at least "
+                          f"{KNOWN_LIMIT_MIN_REASON} characters (what the limit is and why it is "
+                          "not fixed).")
+        if "known limits" in reason.lower():
+            return note, (f"known_limits[{fid_s}]: the reason must not contain 'Known limits' "
+                          "(one finding per entry).")
+        lines.append(f"Known limits: {fid_s} — {' '.join(reason.split())}")
+    base = (note or "").rstrip()
+    return (base + "\n" if base else "") + "\n".join(lines), None
+
+
 def _known_limit_dispositions(mediums: list, note: str) -> tuple[list, list]:
     """``(documented, missing_ids)``. documented = [(finding, disposition_line)]: the
     first note line containing the finding_id. missing_ids = ids the note never names."""
@@ -6725,6 +6756,8 @@ def _medium_gate(mediums: list, cycle: dict) -> Optional[CallToolResult]:
             "end_change with a note carrying one line per finding, in exactly this form:\n"
             + "".join(f"  Known limits: {fid} — <what the limit is and why not fixed>\n"
                       for fid in missing)
+            + "or pass them structurally on the retry:\n  end_change(task_id=..., known_limits={"
+            + ", ".join(f'"{fid}": "<why not fixed>"' for fid in missing) + "})\n"
             + "\nThe lock is HELD and nothing is re-reviewed: the verdict is stored for this "
             "material, so the next end_change only checks the note. Each documented medium is "
             "recorded as a 'known-limit' task_event when the close is accepted. LOW/INFO "
@@ -8642,6 +8675,13 @@ def _end_change(args: dict) -> CallToolResult:
     task_id = args.get("task_id", "").strip()
     if not task_id:
         return CallToolResult(content=[TextContent(type="text", text="Error: task_id is required")])
+
+    # S2 (F2): structured Known-limits become note lines the existing gates already parse.
+    if args.get("known_limits") not in (None, {}):
+        _kl_note, _kl_err = _known_limits_note(args.get("known_limits"), str(args.get("note") or ""))
+        if _kl_err:
+            return CallToolResult(content=[TextContent(type="text", text=f"❌ {_kl_err}")])
+        args = {**args, "note": _kl_note}
 
     # Step 1: Read this session's lock
     session_id = get_session_id(args)
