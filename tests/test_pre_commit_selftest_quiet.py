@@ -15,7 +15,9 @@ BREAK = "_detect_orch() { [[ \"${AGENT_ID:-}\" == moses ]]; }  # test: env-influ
 def _commit(tmp_path, hook_text, verbose=False):
     repo = tmp_path / "repo"
     repo.mkdir()
-    env = {k: v for k, v in os.environ.items() if k != "FLEET_HOOK_VERBOSE"}
+    # Scrub FLEET_HOOK_VERBOSE and every inherited GIT_* variable: run from inside a git hook
+    # (GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE) the throwaway repo's git calls would hit the real one.
+    env = {k: v for k, v in os.environ.items() if k != "FLEET_HOOK_VERBOSE" and not k.startswith("GIT_")}
     if verbose:
         env["FLEET_HOOK_VERBOSE"] = "1"
     run = lambda *a: subprocess.run(["git", *a], cwd=repo, capture_output=True, text=True, env=env, timeout=300)
@@ -35,6 +37,17 @@ def _broken_hook(redef=BREAK):
     marker = "# ── Self-test: orchestrator guard must work on EVERY commit"
     assert marker in text
     return text.replace(marker, redef + marker, 1)
+
+
+def test_the_helper_ignores_an_inherited_git_environment(tmp_path, monkeypatch):
+    """ADV-17047-1: a GIT_DIR from the caller must not redirect the throwaway repo's commits."""
+    decoy = tmp_path.joinpath("decoy")
+    decoy.mkdir()
+    monkeypatch.setenv("GIT_DIR", str(decoy.joinpath(".git")))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(decoy.joinpath("index")))
+    rc, out = _commit(tmp_path, HOOK.read_text())
+    assert rc == 0, out
+    assert not decoy.joinpath(".git").exists() and not decoy.joinpath("index").exists()
 
 
 def test_default_run_prints_no_self_test_lines(tmp_path):
