@@ -7813,6 +7813,9 @@ def _notepad_paused_reasons(job_ids: set[str]) -> set[str] | None:
   return out
 
 
+_REAP_SAME_CALL_S = 5  # a reap and the lock written by the same begin_change call
+
+
 def _reopened_after_reap(cycle_ts, reason, lock_started, newer_cycle_ts=()) -> bool:
   """True when the lock began after the reap, so the old close stays true.
 
@@ -7830,7 +7833,14 @@ def _reopened_after_reap(cycle_ts, reason, lock_started, newer_cycle_ts=()) -> b
     created, started = parse(cycle_ts), parse(lock_started)
     age = re.search(r"cycle age (\d+)s", str(reason or ""))
     if age:
-      return started > created + timedelta(seconds=int(age.group(1)))
+      reaped = created + timedelta(seconds=int(age.group(1)))
+      if started > reaped:
+        return True
+      # begin_change reaps the stale cycle and writes the new lock in one call, and both
+      # times are whole seconds, so a reopen can show the lock in the same second as the
+      # reap. Only there does a cycle of the new run count as the evidence.
+      if reaped - started > timedelta(seconds=_REAP_SAME_CALL_S):
+        return False
     # A cycle of the restarted run is written with the lock (seconds either side).
     return any(parse(t) > created and parse(t) >= started - timedelta(seconds=120)
                for t in newer_cycle_ts)

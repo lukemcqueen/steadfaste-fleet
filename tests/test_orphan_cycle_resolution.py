@@ -234,6 +234,29 @@ def test_orphan_cycle_resolution() -> None:
                           cycle_age_s=7200, lock_age_s=60, newer_cycle_age_s=3600)
         check("no-age close, later cycle predates the lock: FAILS", st == "FAIL", f"status={st}")
 
+    # Seen on 2026-12-23 (cycle #16951): begin_change reaped the stale cycle and wrote the
+    # new lock in the same second, so the lock was not strictly after the reap.
+    print("B7. a reap and a reopen in the same second, with a cycle of the new run, is a reopen")
+    with tempfile.TemporaryDirectory() as td:
+        st = _doctor_case(Path(td), "same-second-task", "same-session", hold_lock=True,
+                          reason_tail=" and cycle age 7199s > TTL 3600s",
+                          cycle_age_s=7200, lock_age_s=2, newer_cycle_age_s=2)
+        check("same-second reap and reopen does not FAIL", st != "FAIL", f"status={st}")
+
+    print("B8. a lock from the second of the reap with no cycle of a new run still FAILS")
+    with tempfile.TemporaryDirectory() as td:
+        st = _doctor_case(Path(td), "same-second-no-cycle", "same-session", hold_lock=True,
+                          reason_tail=" and cycle age 7199s > TTL 3600s",
+                          cycle_age_s=7200, lock_age_s=2)
+        check("same-second lock without a new cycle FAILS", st == "FAIL", f"status={st}")
+
+    print("B9. a lock held well before the reap still FAILS even with a later cycle")
+    with tempfile.TemporaryDirectory() as td:
+        st = _doctor_case(Path(td), "held-with-cycle", "same-session", hold_lock=True,
+                          reason_tail=" and cycle age 7200s > TTL 3600s",
+                          cycle_age_s=7200, lock_age_s=600, newer_cycle_age_s=600)
+        check("lock held before the reap FAILS despite a later cycle", st == "FAIL", f"status={st}")
+
     print("C. no drift — writer tag == checker tag")
     check("tags agree", mcp.ORPHAN_REAPER_TAG == doc.ORPHAN_REAPER_TAG,
           f"{mcp.ORPHAN_REAPER_TAG!r} vs {doc.ORPHAN_REAPER_TAG!r}")
