@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Install the fleet write gate as an OpenCode plugin, or as a Kilo plugin with the argument `kilo`
 # (one plugin file serves both). One harness per call, so removing one never ungates the other.
+# OpenCode 1.x and 2.x read the same directory, so one install gates both, and --remove ungates both.
 #
 # Surface: <config>/{opencode,kilo}/plugin/fleet-write-gate.js, the directory both harnesses load
 # plugins from at start. <config> is ${XDG_CONFIG_HOME:-~/.config}. No config file is edited and
@@ -12,8 +13,8 @@
 #   --check   - changes nothing. exit 0 = the current plugin is installed, or the harness is absent
 #   --remove  - remove only our file (backed up first if it differs from the deployed one)
 #
-# A harness that is absent is not a fault. A version outside the verified line is refused, because
-# there the plugin may silently not load: opencode 2.x has a different plugin API
+# A harness that is absent is not a fault. A version outside the verified lines is refused, because
+# there the plugin may silently not load: each major version has had its own plugin API
 # (docs/evidence/write-gate-opencode-kilo-probe-2026-12-23.txt).
 set -euo pipefail
 
@@ -47,13 +48,17 @@ version_of() {
   "$1" --version 2>/dev/null </dev/null | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true
 }
 
-# version_ok FOUND: the same major version as the verified one, and not older.
+# version_ok FOUND: the same major version as a verified one, and not older than it.
 version_ok() {
-  local a b c x y z
+  local a b c x y z verified
   IFS=. read -r a b c <<<"$1"
-  IFS=. read -r x y z <<<"${VERIFIED}"
-  [[ -n "$a" && "$a" -eq "$x" ]] || return 1
-  [[ "$b" -gt "$y" ]] || [[ "$b" -eq "$y" && "$c" -ge "$z" ]]
+  [[ -n "$a" ]] || return 1
+  for verified in "${VERIFIED[@]}"; do
+    IFS=. read -r x y z <<<"${verified}"
+    [[ "$a" -eq "$x" ]] || continue
+    if [[ "$b" -gt "$y" ]] || [[ "$b" -eq "$y" && "$c" -ge "$z" ]]; then return 0; fi
+  done
+  return 1
 }
 
 backup() {
@@ -76,9 +81,9 @@ fi
 
 BIN=""
 if [[ "${HARNESS}" == "kilo" ]]; then
-  VERIFIED="7.8.32"
+  VERIFIED=(7.8.32)
 else
-  VERIFIED="1.15.10"
+  VERIFIED=(1.15.10 2.5.1)
   # The binary the fleet launcher runs first (ops/scripts/opencode-fleet).
   if [[ -x "${HOME}/.opencode/bin/opencode" ]]; then BIN="${HOME}/.opencode/bin/opencode"; fi
 fi
@@ -88,7 +93,7 @@ if [[ -z "${BIN}" ]]; then
   exit 0
 fi
 
-# Another copy on PATH may be a version that skips the plugin.
+# Another copy on PATH reads the same directory, but may be a version that skips the plugin.
 while IFS= read -r other; do
   if [[ -z "${other}" || "${other}" == "${BIN}" ]]; then continue; fi
   other_version="$(version_of "${other}")"
@@ -100,7 +105,7 @@ done <<<"$(type -aP "${HARNESS}" 2>/dev/null || true)"
 FOUND="$(version_of "${BIN}")"
 if ! version_ok "${FOUND}"; then
   echo "ERROR: ${LABEL}: NOT GATED: ${BIN} is version ${FOUND:-unknown}; the plugin is verified" \
-       "for ${VERIFIED} and later ${VERIFIED%%.*}.x only" >&2
+       "only for these versions and later ones of the same major: ${VERIFIED[*]}" >&2
   exit 1
 fi
 if [[ ! -f "${SRC}" || ! -f "${CORE}" ]]; then

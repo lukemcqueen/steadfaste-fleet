@@ -245,7 +245,7 @@ def test_pi_integration_audit() -> None:
     # Layer 1.5 used to read only gateway-pi.yaml / gateway.yaml (the primary), so a
     # second bot on its own config (gateway-esther0001.yaml, @Esther0001Bot) shipped
     # without the pin while the audit reported NA — measured on esther 2026-12-10
-    # (cycle 15592): every write-class call failed closed and the audit said PASS.
+    # (cycle 15592). Without it the bot's shell writes are checked against no repo.
     with tempfile.TemporaryDirectory() as td:
         home = Path(td)
         dep = _host(home)
@@ -262,6 +262,8 @@ def test_pi_integration_audit() -> None:
         _check("exit 1", r.returncode == 1, r.stdout[-300:])
         _check("names the second-bot file", "gateway-esther0001.yaml" in r.stdout, r.stdout[-300:])
         _check("names the missing pin", "FLEET_SESSION_REPO" in r.stdout, r.stdout[-300:])
+        _check("states what the gate really does without it",
+               "run without a governance lock" in r.stdout, r.stdout[-300:])
 
     print("H. the same second-bot config WITH the pin passes")
     with tempfile.TemporaryDirectory() as td:

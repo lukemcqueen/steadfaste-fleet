@@ -9,7 +9,6 @@ ops/install/deploy/docker-compose.langfuse.yml
 ops/install/deploy/docker-compose.mycortex.yml
 ops/install/deploy/docker-compose.victoria-metrics.yml
 ops/install/deploy/extract_langfuse_env.py
-ops/install/harnesses/pi/extensions/fleet-governance.ts
 ops/install/harnesses/pi/verify-classify-parity.mjs
 ops/install/harnesses/pi/verify-governance-extension.mjs
 ops/install/install.sh

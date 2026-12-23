@@ -308,17 +308,45 @@ def test_plugin_missing_or_stale_fails(host, line):
 
 
 def test_plugin_unverified_version_warns_never_passes(host):
-    host.plugin("opencode", "ERROR: opencode write gate: NOT GATED: /o is version 2.5.1; the plugin "
-                            "is verified for 1.15.10 and later 1.x only", 1)
+    host.plugin("opencode", "ERROR: opencode write gate: NOT GATED: /o is version 3.0.0; the plugin "
+                            "is verified only for these versions and later ones of the same major: 1.15.10 2.5.1", 1)
     got = host.run()
     _only(got, "Write gate (opencode)", "WARN")
     assert "Write gate" not in got
 
 
 def test_plugin_second_ungated_binary_warns(host):
-    host.plugin("opencode", "WARNING: opencode write gate: /b/opencode (version 2.5.1) is NOT gated\n"
+    host.plugin("opencode", "WARNING: opencode write gate: /b/opencode (version 3.0.0) is NOT gated\n"
                             "opencode write gate: installed and current: /x (opencode 1.15.10)", 0)
     assert "/b/opencode" in _only(host.run(), "Write gate (opencode)", "WARN")["detail"]
+
+
+@pytest.mark.parametrize("first,second,status", [
+    ("1.15.10", "2.5.1", "PASS"), ("2.5.1", None, "PASS"),
+    ("1.15.10", "3.0.0", "WARN"), ("3.0.0", None, "WARN"), ("2.5.0", None, "WARN")])
+def test_the_real_installer_decides_which_opencode_versions_are_gated(host, first, second, status):
+    host.plugin("opencode", "", 0)
+    for name in ("install-opencode-governance.sh", "mcp-surface.inc.sh"):
+        host.put(f"scripts/{name}", (REPO / "ops/scripts/install" / name).read_text())
+    for place, version in ((".opencode/bin", first), ("brew", second)):
+        if version:
+            cli = host.home / place / "opencode"
+            cli.parent.mkdir(parents=True)
+            cli.write_text(f"#!/bin/sh\necho {version}\n")
+            cli.chmod(0o755)
+    host.mp.setenv("HOME", str(host.home))
+    host.mp.setenv("PATH", f"{host.home}/brew:/usr/bin:/bin")
+    host.mp.setenv("MCP_CLI_FALLBACK_DIRS", "")
+    host.mp.delenv("XDG_CONFIG_HOME", raising=False)
+    plugin_dir = host.home / ".config/opencode/plugin"
+    plugin_dir.mkdir(parents=True)
+    (plugin_dir / "fleet-write-gate.js").write_bytes(
+        (host.root / "harnesses/opencode/fleet-write-gate.js").read_bytes())
+    got = host.run()
+    if status == "PASS":
+        assert got["Write gate"]["status"] == "PASS"
+    else:
+        assert (second or first) in _only(got, "Write gate (opencode)", "WARN")["detail"]
 
 
 @pytest.mark.parametrize("output,code", [("something new", 0), ("installed and current", 1), ("", 3)])

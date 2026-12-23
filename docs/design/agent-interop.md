@@ -168,9 +168,10 @@ What each gate covers, and what it does not, is stated per host in
 `registry.yaml` (`capabilities.governance-gate` and `governance_gate_gaps`).
 Limits common to all of them: a shell command is attributed to the repo
 containing its cwd, so a shell write into a different repo is caught at commit
-time only, and MCP tools never reach a pre-tool hook. Pi's extension predates
-the core and still carries its own copy of the decision order; moving it onto
-the core is owed.
+time only, and MCP tools never reach a pre-tool hook. Pi's extension also
+recognises two exact literals itself, the explicit-repo `begin_change` and the
+sanctioned `fleet-update.sh`, and only when the core or its classifier cannot
+answer: without them a host with a broken core could not be repaired from Pi.
 
 ---
 

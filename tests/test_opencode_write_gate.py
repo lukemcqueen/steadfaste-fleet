@@ -3,9 +3,10 @@
 
 The plugin must hand each native call to the shared gate unchanged in meaning, block when the gate
 gives no answer, and hold no policy. The installer must touch only its own file. Everything runs
-in a temp HOME. The plugin runs under node, through the one hook the harness itself calls.
+in a temp HOME. The plugin runs under node, through the one hook the harness itself calls: the 1.x
+one (`server`, also Kilo's) or the 2.x one (`setup`).
 
-FLEET_E2E_HARNESS=1 adds the end-to-end cases: the REAL opencode and kilo binaries, driven by a
+FLEET_E2E_HARNESS=1 adds the end-to-end cases: the REAL opencode 1.x, 2.x and kilo binaries, driven by a
 scripted local model, load the installed plugin and the real gate. Run them after a harness
 upgrade: the plugin API is theirs, and only execution proves it still blocks.
 """
@@ -31,7 +32,7 @@ INSTALLER = REPO / "ops/scripts/install/install-opencode-governance.sh"
 NODE = shutil.which("node") or shutil.which("bun")
 needs_js = pytest.mark.skipif(NODE is None, reason="neither node nor bun is installed")
 
-# The arguments below are as recorded from opencode 1.15.10 and kilo 7.8.32
+# The arguments below are as recorded from opencode 1.15.10 and 2.5.1 and kilo 7.8.32
 # (docs/evidence/write-gate-opencode-kilo-probe-2026-12-23.txt), with the paths shortened.
 WORK = "/work/repo"
 PATCH = ("*** Begin Patch\n*** Add File: PATCH_RAN\n+x\n*** Update File: base.txt\n"
@@ -41,17 +42,24 @@ SHELL = ("bash", {"command": "touch /work/repo/SHELL_RAN", "description": "touch
 DRIVER = """
 import fs from "node:fs"
 import { pathToFileURL } from "node:url"
-const { plugin, ctx, calls } = JSON.parse(fs.readFileSync(0, "utf8"))
+const { plugin, ctx, calls, api } = JSON.parse(fs.readFileSync(0, "utf8"))
 const mod = await import(pathToFileURL(plugin))
-const hooks = await Object.values(mod)[0](ctx)
+let hooks = {}
+if (api === 2) {
+  const tool = { hook: async (name, run) => { hooks[name] = run } }
+  await mod.default.setup({ ...ctx, tool })
+} else hooks = await mod.default.server(ctx)
+const run = Object.values(hooks)[0]
 const results = []
 for (const [tool, args] of calls) {
+  const id = { sessionID: "s", callID: "c" }
   try {
-    await hooks["tool.execute.before"]({ tool, sessionID: "s", callID: "c" }, { args })
+    await (api === 2 ? run({ tool, input: args, ...id }) : run({ tool, ...id }, { args }))
     results.push(null)
   } catch (error) { results.push(error.message) }
 }
-console.log(JSON.stringify({ exports: Object.keys(mod), hooks: Object.keys(hooks), results }))
+console.log(JSON.stringify({ exports: Object.keys(mod), shape: Object.keys(mod.default),
+                             hooks: Object.keys(hooks), results }))
 """
 
 
@@ -72,22 +80,24 @@ def _answer(decision: str, message: str = "") -> str:
     return f"print(json.dumps({{'decision': {decision!r}, 'message': {message!r}}}))\n"
 
 
-def _call(home: Path, *calls, harness="opencode", ctx=None, source=None, **env) -> list:
+def _call(home: Path, *calls, harness="opencode", ctx=None, source=None, api=1, **env) -> list:
     """What each call's hook did: None = the tool may run, else the text it was blocked with."""
     dest = home / ".config" / harness / "plugin" / PLUGIN.name
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text(source or PLUGIN.read_text())
     (home / ".config/package.json").write_text('{"type": "module"}')
     (home / "driver.mjs").write_text(DRIVER)
-    ctx = {"directory": WORK} if ctx is None else ctx
+    if ctx is None:
+        ctx = {"location": {"directory": WORK}} if api == 2 else {"directory": WORK}
     r = subprocess.run(
         [NODE, str(home / "driver.mjs")], text=True, capture_output=True, timeout=90,
-        input=json.dumps({"plugin": str(dest), "ctx": ctx, "calls": calls}),
+        input=json.dumps({"plugin": str(dest), "ctx": ctx, "calls": calls, "api": api}),
         env={**os.environ, "HOME": str(home), "FLEET_GOVERNANCE_PYTHON": sys.executable, **env})
     assert r.returncode == 0 and r.stderr == "", r.stderr
     answer = json.loads(r.stdout)
-    # The harness calls EVERY export as a plugin, and a non-function export fails the load.
-    assert answer["exports"] == ["FleetWriteGate"] and answer["hooks"] == ["tool.execute.before"]
+    # What the hosts load: the default export alone, with an id and one function per plugin API.
+    assert answer["exports"] == ["default"] and answer["shape"] == ["id", "server", "setup"]
+    assert answer["hooks"] == ["execute.before" if api == 2 else "tool.execute.before"]
     return answer["results"]
 
 
@@ -127,6 +137,57 @@ def test_recorded_call_is_translated_and_blocked(tmp_path, tool, args, event):
     assert _events(tmp_path) == [{"harness": "opencode", **event}]
 
 
+PATCH_2X = ("*** Begin Patch\n*** Add File: ~/new.md\n+x\n  *** Update File:  a b.md \r\n"
+            "*** Move to: /other/moved.md\n@@\n-x\n+y\n*** End Patch")
+AUTOMATION = {"name": "a", "trigger": {"type": "at", "at": "in 1 days"}}
+
+
+@needs_js
+@pytest.mark.parametrize("tool,args,event", [
+    ("shell", {"command": "touch A"}, {"kind": "shell", "command": "touch A", "cwd": WORK}),
+    ("shell", {"command": "touch A", "workdir": "sub"},
+     {"kind": "shell", "command": "touch A", "cwd": f"{WORK}/sub"}),
+    ("shell", {"command": "ls", "workdir": "~"}, {"kind": "shell", "command": "ls", "cwd": "HOME"}),
+    ("write", {"path": "rel/x.txt", "content": "x"},
+     {"kind": "write", "paths": [f"{WORK}/rel/x.txt"], "cwd": WORK}),
+    # 2.x writes `~/x` in the home directory, and `~x` as a literal name.
+    ("write", {"path": "~/x.txt", "content": "x"}, {"kind": "write", "paths": ["HOME/x.txt"], "cwd": WORK}),
+    ("write", {"path": "~x", "content": "x"}, {"kind": "write", "paths": [f"{WORK}/~x"], "cwd": WORK}),
+    # Only the argument the host uses counts: a 1.x name beside it must not divert the check.
+    ("edit", {"path": "/work/repo/base.txt", "filePath": "/tmp/x", "oldString": "a", "newString": "b"},
+     {"kind": "write", "paths": ["/work/repo/base.txt"], "cwd": WORK}),
+    ("patch", {"patchText": PATCH_2X},
+     {"kind": "write", "paths": ["HOME/new.md", f"{WORK}/a b.md", "/other/moved.md"], "cwd": WORK}),
+    ("automation_create", {**AUTOMATION, "action": {"type": "shell", "command": "touch A"}},
+     {"kind": "shell", "command": "touch A", "cwd": WORK}),
+    ("automation.create", {**AUTOMATION, "action": {"type": "shell", "command": "touch A"}},
+     {"kind": "shell", "command": "touch A", "cwd": WORK}),
+    ("opencode_worktree_create", {"name": "w"},
+     {"kind": "shell", "command": "git worktree add", "cwd": WORK}),
+    ("opencode_worktree_remove", {"directory": "/work/tree"},
+     {"kind": "write", "paths": ["/work/tree"], "cwd": WORK}),
+    ("generate_image", {"prompt": "p", "path": "i.png"},
+     {"kind": "write", "paths": [f"{WORK}/i.png"], "cwd": WORK}),
+])
+def test_recorded_2x_call_is_translated_and_blocked(tmp_path, tool, args, event):
+    home = _home(tmp_path, _answer("deny", "no lock"))
+    assert _call(home, [tool, args], api=2) == ["no lock"]
+    expected = json.loads(json.dumps(event).replace("HOME", str(home)))
+    assert _events(tmp_path) == [{"harness": "opencode", **expected}]
+
+
+@needs_js
+def test_other_2x_tools_never_reach_the_gate(tmp_path):
+    calls = [[t, {}] for t in ("read", "glob", "grep", "subagent", "execute", "webfetch", "skill",
+                               "automation_list", "loop-governance_begin_change")]
+    # The tool calls of these two pass the hook themselves when the automation fires.
+    calls += [["automation_create", {**AUTOMATION, "action": {"type": "prompt", "prompt": "p"}}],
+              ["automation_create", {**AUTOMATION, "action": {"type": "code", "code": "return"}}],
+              ["generate_image", {"prompt": "p"}]]
+    assert _call(_home(tmp_path, "sys.exit(1)\n"), *calls, api=2) == [None] * len(calls)
+    assert _events(tmp_path) == []
+
+
 @needs_js
 def test_allow_lets_the_call_through_and_kilo_is_named(tmp_path):
     assert _call(_home(tmp_path, _answer("allow")), SHELL, harness="kilo") == [None]
@@ -161,6 +222,27 @@ def test_other_tools_never_reach_the_gate(tmp_path):
 def test_no_usable_answer_blocks(tmp_path, body):
     [blocked] = _call(_home(tmp_path, body + "\n"), SHELL)
     assert blocked and "failed closed" in blocked
+
+
+@needs_js
+@pytest.mark.parametrize("body,passes", [
+    (_answer("allow"), True), ("sys.exit(2)", False), ("print('not json')", False), ("", False)])
+def test_the_2x_hook_blocks_without_a_usable_answer(tmp_path, body, passes):
+    [blocked] = _call(_home(tmp_path, body + "\n"), ["shell", {"command": "ls"}], api=2)
+    assert blocked is None if passes else "failed closed" in blocked
+
+
+@needs_js
+@pytest.mark.parametrize("tool,args,ctx", [
+    ("shell", {}, None), ("shell", None, None), ("write", {}, None), ("write", {"filePath": "/tmp/x"}, None),
+    ("patch", {"patchText": "nothing here"}, None), ("opencode_worktree_remove", {}, None),
+    ("automation_create", {"action": {"type": "shell"}}, None),
+    ("shell", {"command": "touch x"}, {}), ("shell", {"command": "touch x"}, {"location": {}})])
+def test_a_2x_call_it_cannot_read_is_refused_by_the_real_gate(tmp_path, tool, args, ctx):
+    home = _home(tmp_path)
+    shutil.copy(CORE_PY, home / ".steadfaste-fleet/scripts/lib/write-gate.py")
+    [blocked] = _call(home, [tool, args], ctx=ctx, api=2)
+    assert blocked and ("failed closed" in blocked or "CANNOT DETERMINE" in blocked)
 
 
 @needs_js
@@ -287,7 +369,7 @@ def test_removing_one_harness_keeps_the_other(host):
     assert host("--check", target=other).returncode == 0
 
 
-@pytest.mark.parametrize("version", ["2.5.1", "8.0.0", "1.15.9", "7.8.31", "garbage"])
+@pytest.mark.parametrize("version", ["2.5.0", "3.0.0", "8.0.0", "1.15.9", "7.8.31", "garbage"])
 def test_an_unverified_version_is_refused_loudly(host, version):
     host.cli(version)
     for args in ((), ("--check",)):
@@ -300,6 +382,21 @@ def test_a_second_binary_that_skips_the_plugin_is_named(host, tmp_path):
     host.cli("99.0.0", second)
     r = host(PATH=f"{host.bin.parent}:{second.parent}:/usr/bin:/bin")
     assert r.returncode == 0 and f"{second} (version 99.0.0) is NOT gated" in r.stdout
+
+
+@pytest.mark.parametrize("first,second", [("1.15.10", "2.5.1"), ("2.6.0", "1.16.0")])
+def test_both_opencode_lines_are_gated_by_one_install(tmp_path, first, second):
+    home = _home(tmp_path, _answer("allow"))
+    for place, version in ((".opencode/bin", first), ("brew", second)):
+        cli = home / place / "opencode"
+        cli.parent.mkdir(parents=True)
+        cli.write_text(f"#!/bin/sh\necho {version}\n")
+        cli.chmod(0o755)
+    env = {"PATH": f"{home}/brew:/usr/bin:/bin", "HOME": str(home), "MCP_CLI_FALLBACK_DIRS": ""}
+    for args in ((), ("--check",)):
+        r = subprocess.run(["bash", str(INSTALLER), *args], env=env, text=True, capture_output=True, timeout=60)
+        assert r.returncode == 0 and "NOT gated" not in r.stdout + r.stderr, r.stdout + r.stderr
+    assert (home / ".config/opencode/plugin" / PLUGIN.name).read_bytes() == PLUGIN.read_bytes()
 
 
 def test_undeployed_files_absent_cli_and_bad_options(host):
@@ -376,13 +473,27 @@ def _scripted_model(steps: list, results: list):
     return server
 
 
+def _real_binary(name: str, major: str):
+    """The installed binary of that major version: a host can have several opencode copies."""
+    places = [Path.home() / ".opencode/bin", *map(Path, os.environ["PATH"].split(os.pathsep)),
+              Path("/opt/homebrew/bin"), Path("/usr/local/bin")]
+    for cli in (place / name for place in places):
+        if cli.is_file():
+            said = subprocess.run([str(cli), "--version"], text=True, capture_output=True, timeout=60)
+            if re.search(rf"(?<![\d.]){major}\.\d+\.\d+", said.stdout):
+                return cli
+    return None
+
+
 @e2e
 @pytest.mark.parametrize("locked", [False, True], ids=["no-lock", "locked"])
-@pytest.mark.parametrize("name", ["opencode", "kilo"])
-def test_real_harness_is_gated(tmp_path, name, locked):
-    real = Path.home() / ".opencode/bin/opencode" if name == "opencode" else shutil.which("kilo")
-    if not real or not Path(real).exists():
-        pytest.skip(f"{name} is not installed")
+@pytest.mark.parametrize("name,major", [("opencode", "1"), ("opencode", "2"), ("kilo", "7")],
+                         ids=["opencode1", "opencode2", "kilo"])
+def test_real_harness_is_gated(tmp_path, name, major, locked):
+    real = _real_binary(name, major)
+    if not real:
+        pytest.skip(f"{name} {major}.x is not installed")
+    v2 = major == "2"
     home = _home(tmp_path)
     fleet = home / ".steadfaste-fleet"
     shutil.copy(CORE_PY, fleet / "scripts/lib/write-gate.py")
@@ -427,7 +538,8 @@ def test_real_harness_is_gated(tmp_path, name, locked):
                 "models": {model: {"name": model, "tool_call": True,
                                    "limit": {"context": 200000, "output": 8000}}}}}}))
         # Its own process group: kilo's launcher leaves its child running when it is killed.
-        proc = subprocess.Popen([str(real), "run", "-m", f"stub/{model}", "go"], cwd=repo,
+        # --standalone: 2.x would otherwise leave a background service running.
+        proc = subprocess.Popen([str(real), *(["--standalone"] if v2 else []), "run", "-m", f"stub/{model}", "go"], cwd=repo,
                                 env={**env, f"{name.upper()}_CONFIG": str(config)},
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True, start_new_session=True)
@@ -442,16 +554,23 @@ def test_real_harness_is_gated(tmp_path, name, locked):
         assert len(results) == len(steps), out
         return results
 
+    shell, patch, file = ("shell", "patch", "path") if v2 else ("bash", "apply_patch", "filePath")
+    note = {} if v2 else {"description": "a command"}
     # First of all a read: a harness that works anywhere else must fail before it can write there.
-    assert "base" in drive("claude-stub", [("bash", {"command": "cat base.txt", "description": "read"})])[0]
-    calls = [("bash", {"command": "cat base.txt", "description": "read"}),
-             ("bash", {"command": f"touch {repo}/SHELL_RAN", "description": "touch"}),
-             ("write", {"filePath": f"{repo}/WRITE_RAN", "content": "x"}),
-             ("read", {"filePath": f"{repo}/base.txt"}),
-             ("edit", {"filePath": f"{repo}/base.txt", "oldString": "base", "newString": "EDITED"})]
+    assert "base" in drive("claude-stub", [(shell, {"command": "cat base.txt", **note})])[0]
+    calls = [(shell, {"command": "cat base.txt", **note}),
+             (shell, {"command": f"touch {repo}/SHELL_RAN", **note}),
+             ("write", {file: f"{repo}/WRITE_RAN", "content": "x"}),
+             ("read", {file: f"{repo}/base.txt"}),
+             ("edit", {file: f"{repo}/base.txt", "oldString": "base", "newString": "EDITED"})]
     answers = drive("claude-stub", calls)
-    answers += drive("gpt-5-stub", [("apply_patch", {"patchText": (
+    answers += drive("gpt-5-stub", [(patch, {"patchText": (
         "*** Begin Patch\n*** Add File: PATCH_RAN\n+x\n*** End Patch")})])
+    if v2:  # a shell automation runs outside any tool call, so its creation is what is gated
+        action = {"type": "shell", "command": "touch AUTO_RAN"}
+        create = json.dumps({**AUTOMATION, "action": action})
+        answers += drive("claude-stub", [("execute", {"code": f"return await tools.automation.create({create})"})])
+        assert ("aut_" in answers[6]) == locked, answers[6]
     assert "base" in answers[0] and "base" in answers[3]
     wrote = {p.name for p in repo.iterdir()} & {"SHELL_RAN", "WRITE_RAN", "PATCH_RAN"}
     if locked:
@@ -459,5 +578,5 @@ def test_real_harness_is_gated(tmp_path, name, locked):
         assert (repo / "base.txt").read_text() == "EDITED\n"
     else:
         assert wrote == set() and (repo / "base.txt").read_text() == "base\n"
-        for i in (1, 2, 4, 5):
+        for i in (1, 2, 4, 5, 6)[:5 if v2 else 4]:
             assert f"GOVERNANCE LOCK REQUIRED — this {name} tool call" in answers[i]

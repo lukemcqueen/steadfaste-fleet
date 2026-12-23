@@ -168,7 +168,7 @@ harnesses:
           verify:
           - git config --get core.hooksPath prints ~/.steadfaste-fleet/hooks — so a commit made from a Pi session is gated.
           - python3 ~/.steadfaste-fleet/scripts/loop-gov.py --list lists begin_change and end_change.
-          - "The CLI works under EVERY interpreter shape, and the skew that broke gisu (2026-10-20) is now a WARNING, not a failure — with no `mcp` at all the handlers run through their own stand-ins, with mcp>=2.0 the SDK is used, and an mcp in between (importable but too old for the 2.0 constructor API this server registers handlers with) used to kill the module at import and make the CLI exit 3 on every write gate, which read as governance being unavailable. It now prints on stderr `[mcp-server] WARNING: the installed MCP SDK cannot serve this module (<error>) — stdio serving is DISABLED; the CLI adapter still works` and the CLI exits 0/1 as usual. Seeing that warning means THE INTERPRETER's mcp is behind — the extension spawns FLEET_GOVERNANCE_PYTHON, defaulting to `python3` from pi's PATH — not that governance is down. Fix it by running the CLI with ~/.steadfaste-fleet/venv/bin/python3, or repair that venv with `python3 ops/scripts/manage/fix-fleet-venv.py` (its --check probes this capability, not just the import)."
+          - "The CLI works under EVERY interpreter shape, and the skew that broke gisu (2026-10-20) is now a WARNING, not a failure — with no `mcp` at all the handlers run through their own stand-ins, with mcp>=2.0 the SDK is used, and an mcp in between (importable but too old for the 2.0 constructor API this server registers handlers with) used to kill the module at import and make the CLI exit 3 on every write gate, which read as governance being unavailable. It now prints on stderr `[mcp-server] WARNING: the installed MCP SDK cannot serve this module (<error>) — stdio serving is DISABLED; the CLI adapter still works` and the CLI exits 0/1 as usual. Seeing that warning means THE INTERPRETER's mcp is behind — the write gate runs FLEET_GOVERNANCE_PYTHON, by default the fleet venv's python3 — not that governance is down. Fix it by running the CLI with ~/.steadfaste-fleet/venv/bin/python3, or repair that venv with `python3 ops/scripts/manage/fix-fleet-venv.py` (its --check probes this capability, not just the import)."
           - python3 ~/.steadfaste-fleet/scripts/loop-gov.py check_lock returns a JSON status object (the CLI reaches the governance store). Note: its 'active' field is NOT the test the push gate uses — a lock FILE can exist (and permit a push) while check_lock reports inactive, so an inactive reading must not be taken as permission to push.
           - python3 ~/.steadfaste-fleet/scripts/loop-gov.py begin_change '{"task_id":"pi-smoke","description":"probe"}' returns a cycle id and end_change releases it — run this only when you hold no other lock.
         why: |
@@ -201,30 +201,22 @@ harnesses:
         from: pi/extensions/fleet-governance.ts
         requires: 'pi whose tool_call hook can block — verified by loading the extension through pi''s own loader, never assumed from a version in a doc'
         why: |
-          The extension registers ONLY a tool_call handler and adds NO governance
-          semantics of its own: it asks the SHARED implementation for BOTH
-          decisions — `check_repo_lock` for lock coverage, and
-          `loop-gov-classify.py` (over `write_class.py`) for what a command IS.
-          Re-implementing either per harness is how the rule stops binding: the
-          git hook already carries one copy, and this extension used to carry a
-          SECOND classification table that disagreed with the contract in BOTH
-          directions — it refused `git -C <repo> status` and `git --no-pager log`,
-          and it ALLOWED `git reflog delete` / `git reflog expire`, which rewrite
-          the reflog and can orphan commits. CR4 (2026-11-30, commit d30f1066)
-          deleted the table — the deletion is verified in that range by the
-          parity driver below and by the verifier's own "the adapter holds NO
-          local classifier table" check — and the executable parity driver is
-          what keeps it deleted; its executed run is committed at
-          docs/evidence/cr4-classify-parity-2026-11-30.txt. Only two
-          exact literals remain, both recovery lanes that must work when the
-          contract cannot be reached: the explicit-repo `begin_change` and the
-          sanctioned `fleet-update.sh`. Every cannot-verify path (CLI missing,
-          governance unreachable, no repo resolvable, classification unavailable)
-          fails CLOSED, with the cost stated in the message and no agent-side
-          override.
+          The extension registers ONLY a tool_call handler. It translates pi's
+          bash, powershell, write and edit calls for the ONE shared gate
+          (ops/scripts/lib/write-gate.py) and blocks with its message. A gate
+          failure or a gate that gives no verdict in 30 s also blocks. Two
+          exact literals remain in the extension, used only when the gate or
+          its classifier cannot answer: the explicit-repo `begin_change` and
+          the sanctioned `fleet-update.sh`, which repair such a host.
+          NOT COVERED (declared, cycle 16930): a write-class shell command is
+          attributed to the repo containing its cwd, so one that writes into a
+          DIFFERENT repo by path, or runs from a cwd under no repo with no
+          FLEET_SESSION_REPO, is caught at commit time only (ADV-16930-2);
+          MCP and custom tools pass the gate, so an MCP server that itself
+          writes files is not gated here (ADV-16930-4).
         verify:
-          - 'node ops/install/harnesses/pi/verify-governance-extension.mjs exits 0 — it EXECUTES the gate, asserts both directions, includes the no-metacharacter write commands, and asserts the adapter holds NO local classifier table.'
-          - 'node ops/install/harnesses/pi/verify-classify-parity.mjs exits 0 — it drives 62 cases through BOTH this gate and the real contract and fails on any divergence. The pre-CR4a adapter FAILS it (2 cases), which is what proves the corpus discriminates. Its executed run (rc 0, 62/62 cases) and the failing baseline run are committed at docs/evidence/cr4-classify-parity-2026-11-30.txt and docs/evidence/cr4-classify-parity-baseline-2026-11-30.txt.'
+          - 'node ops/install/harnesses/pi/verify-governance-extension.mjs exits 0 — it EXECUTES the gate, asserts both directions, and proves that a gate with no verdict (exit 2, garbage, hang, missing) blocks.'
+          - 'node ops/install/harnesses/pi/verify-classify-parity.mjs exits 0 — it drives one command corpus through BOTH this gate and the real contract and fails on any divergence; tests/test_pi_governance_gate.py proves that an adapter with its own table FAILS it.'
           - 'loop-gov.py check_repo_lock against the session repo exits 0 while a lock covers it and 1 when none does.'
           - 'In a Pi session with no lock a write is refused with GOVERNANCE LOCK REQUIRED; after begin_change the same write succeeds.'
       gateway:
@@ -833,22 +825,26 @@ harnesses:
         adapter: pre-tool-hook
         register: ops/scripts/install/install-opencode-governance.sh
         from: opencode/fleet-write-gate.js
-        requires: 'opencode 1.15.10 or a later release of the same major version (the only one verified by execution: docs/evidence/write-gate-opencode-kilo-probe-2026-12-23.txt)'
+        requires: 'opencode 1.15.10 or 2.5.1, or a later release of the same major version (the two verified by execution: docs/evidence/write-gate-opencode-kilo-probe-2026-12-23.txt)'
         why: |
-          PARTIAL. A plugin copied into <config>/opencode/plugin/ translates
-          bash, write, edit and apply_patch calls, a subagent's included, for the ONE shared gate
-          (ops/scripts/lib/write-gate.py) from the `tool.execute.before` hook
-          and throws its refusal, which blocks the call and reaches the model.
+          PARTIAL. A plugin copied into <config>/opencode/plugin/, which 1.x
+          and 2.x both read, translates bash/shell, write, edit and
+          apply_patch/patch calls, a subagent's included, for the ONE shared gate
+          (ops/scripts/lib/write-gate.py) from the `tool.execute.before` (1.x)
+          or `execute.before` (2.x) hook and throws its refusal, which blocks the call and reaches the model.
           A gate failure or a gate that gives no verdict in 30 s also blocks.
           One plugin source serves OpenCode and Kilo.
           FAILS OPEN WHEN THE PLUGIN DOES NOT LOAD: the host skips a plugin
-          file it cannot load and runs the tools ungated (measured), and
-          `--pure` starts without plugins (read from the binary, not run).
-          opencode 2.x IS NOT GATED: it has a different plugin API and rejects
-          this file; the installer refuses it and warns about a second binary
-          on PATH (this host has 2.5.1 in /opt/homebrew/bin).
+          file it cannot load and runs the tools ungated (measured on both
+          lines). 1.x `--pure` starts without plugins (read from the binary,
+          not run). 2.x runs ungated when a user or PROJECT config disables
+          the plugin (`plugins: ["-fleet-write-gate"]`) or OPENCODE_CONFIG_DIR
+          names another config directory (both measured).
+          In 2.x a shell automation is judged when it is created; its later
+          runs are not, even after the lock is released.
           Another plugin that rewrites the arguments after this one is not
-          seen. Running sessions keep running ungated until restarted.
+          seen. Running 1.x sessions stay ungated until restarted; a running
+          2.x service loads the plugin when it is installed (measured).
           NOT COVERED (declared, cycle 16930): a write-class shell command is
           attributed to the repo containing its cwd, so one that writes into a
           DIFFERENT repo by path, or runs from a cwd under no repo with no
@@ -857,7 +853,7 @@ harnesses:
           writes files is not gated here (ADV-16930-4).
         verify:
           - 'bash ~/.steadfaste-fleet/scripts/install-opencode-governance.sh --check exits 0 (the current plugin is installed).'
-          - 'In a repo with no lock, a bash write, write, edit and apply_patch are refused and the model gets the reason; `cat` runs. [RAN 2026-12-23, opencode 1.15.10, scripted model stub: evidence file above; repeatable with FLEET_E2E_HARNESS=1 pytest tests/test_opencode_write_gate.py -k real_harness]'
+          - 'In a repo with no lock, a bash write, write, edit and apply_patch are refused and the model gets the reason; `cat` runs. [RAN 2026-12-23, opencode 1.15.10 and 2.5.1, scripted model stub: evidence file above; repeatable with FLEET_E2E_HARNESS=1 pytest tests/test_opencode_write_gate.py -k real_harness]'
     run: |
       bash ~/steadfaste-fleet/ops/scripts/opencode-fleet || { echo "opencode-fleet exited non-zero" >&2; exit 1; }
       # The fleet entrypoint: injects the fleet OpenRouter key from .env when unset and
@@ -1054,12 +1050,12 @@ governance_gate_gaps:
     status: partial
     reason: >-
       A gate IS wired (capabilities.governance-gate above, verified by execution
-      on opencode 1.15.10): bash, write, edit and apply_patch, a subagent's
-      included, are refused without a live lock, and a gate failure or timeout
-      blocks. Not covered: opencode 2.x (different plugin API, does not load the
-      plugin; the installer refuses it and warns about a second binary); a
-      plugin that fails to load, or `--pure` (tools run ungated); MCP and custom
-      tools; another plugin that rewrites arguments afterwards. Not tested:
+      on opencode 1.15.10 and 2.5.1): bash/shell, write, edit and
+      apply_patch/patch, a subagent's included, are refused without a live lock,
+      and a gate failure or timeout blocks. Not covered: a plugin that fails to
+      load, `--pure` (1.x), a config that disables the plugin or
+      OPENCODE_CONFIG_DIR (2.x), where tools run ungated; later runs of a 2.x
+      shell automation; MCP and custom tools; another plugin that rewrites arguments afterwards. Not tested:
       Linux, commands the user types with `!`.
     probe: docs/evidence/write-gate-opencode-kilo-probe-2026-12-23.txt
   - name: docker-agent

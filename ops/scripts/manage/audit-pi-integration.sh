@@ -201,13 +201,12 @@ fi
 
 # ── Layer 1.5: gateway-served pi pins the governed repo ──────────────────
 # A gateway-spawned pi runs with the daemon's cwd (a deploy dir outside any
-# git repo), so WITHOUT `FLEET_SESSION_REPO` in the backend env the
-# fleet-governance write-gate fails CLOSED on every write-class tool call
-# ("Pi is not in a git repo and FLEET_SESSION_REPO is unset") and the agent
-# reads as broken/dumb (measured on the Titus pi bot, 2026-12-01, cycle
-# #10587). Gateway configs are host-local (~/.steadfaste-fleet/gateway*.yaml)
-# and NOT covered by any earlier layer, so a host can pass every server/skill
-# check and still serve a bot that cannot write. This layer fails such a host.
+# git repo), so WITHOUT `FLEET_SESSION_REPO` in the backend env the write gate
+# has no repo to check a SHELL command against and lets every write-class one
+# run without a lock (write/edit are still checked by their path). Gateway
+# configs are host-local (~/.steadfaste-fleet/gateway*.yaml) and NOT covered by
+# any earlier layer, so a host can pass every server/skill check and still
+# serve a bot whose shell is ungoverned. This layer fails such a host.
 # EVERY fleet-gateway config is scanned, not just the primary: a second bot
 # ships on its own config (gateway-esther0001.yaml), and a layer that read
 # only gateway-pi.yaml/gateway.yaml let @Esther0001Bot run without the pin
@@ -279,7 +278,7 @@ PY
         _failed 1 "${gateway_verdict#invalid:} is not valid JSON — the gateway cannot parse its own config"
         ;;
       missing:*)
-        _failed 1 "gateway pi backend(s) ${gateway_verdict#missing:} have NO FLEET_SESSION_REPO in env — every write fails closed ('Pi is not in a git repo and FLEET_SESSION_REPO is unset'). Fix: add FLEET_SESSION_REPO=<abs path to the governed checkout> to the backend env block (see ops/scripts/gateway-pi.example.yaml)"
+        _failed 1 "gateway pi backend(s) ${gateway_verdict#missing:} have NO FLEET_SESSION_REPO in env — its shell writes are checked against no repo, so they run without a governance lock. Fix: add FLEET_SESSION_REPO=<abs path to the governed checkout> to the backend env block (see ops/scripts/gateway-pi.example.yaml)"
         ;;
       *)
         _failed 1 "the gateway env check returned an unknown verdict ($gateway_verdict)"

@@ -1,28 +1,22 @@
 #!/usr/bin/env node
 /**
- * verify-classify-parity.mjs — THE DRIFT GUARD (plan slice CR4b).
+ * verify-classify-parity.mjs — pi's write gate must follow the shared command contract.
  *
- * There used to be TWO classifiers: the contract (`write_class.py`, reached by
- * `loop-gov-classify.py`) and the pi adapter's own read-only allowlist. They
- * disagreed in both directions — the adapter refused `git -C <repo> status` and
- * allowed `git reflog delete`, which rewrites the reflog. This driver makes that
- * class of divergence impossible to ship: it drives EVERY corpus case through
- * BOTH the adapter's real gate and the real contract, and requires the SAME
- * verdict. One divergent case fails the run.
+ * Drives every corpus command through BOTH the real extension (over the repo's
+ * ops/scripts/lib/write-gate.py) and the real contract CLI (`loop-gov-classify.py`), and requires
+ * the SAME verdict. One divergent case fails the run.
  *
  *   node ops/install/harnesses/pi/verify-classify-parity.mjs
  *
- *   rc 0 = every case agrees (the adapter follows the contract)
+ *   rc 0 = every case agrees (pi follows the contract)
  *   rc 1 = a case diverged, printed with both verdicts
  *   rc 3 = COULD NOT VERIFY (no jiti loader / no contract CLI) — not a pass
  *
- * The LOCK predicate is a stub that always refuses, so "allowed" can only come
- * from the classification (a read or a sanctioned lane): a write-class command
- * is blocked, exactly as it would be in an uncovered repo.
+ * The LOCK predicate is a stub that always refuses, so "allowed" can only come from the
+ * classification (a read or a sanctioned lane).
  *
- * PI_GOV_EXT points the driver at another copy of the adapter. That is the
- * discrimination seam for the baseline: the PRE-CR4a adapter (its own table)
- * MUST fail this driver, which is what makes the corpus non-vacuous.
+ * PI_GOV_EXT points the driver at another copy of the extension: tests/test_pi_governance_gate.py
+ * uses a revision with its own command table to prove that a divergence FAILS here.
  */
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
@@ -62,6 +56,9 @@ const CORPUS = [
   "cat f > out", "echo hi > f", "ls && rm x", "ls | sh",
   // sanctioned lanes the Hermes side already honours (the adapter must follow)
   "rm -f /tmp/x /tmp/y && echo cleaned",
+  "bash ~/steadfaste-fleet/ops/scripts/fleet-update.sh",
+  "~/steadfaste-fleet/ops/scripts/fleet-update.sh --status",
+  "bash ~/steadfaste-fleet/ops/scripts/fleet-update.sh && rm x",
 ];
 
 // ── resolve the REAL contract CLI ───────────────────────────────────────────
@@ -97,7 +94,9 @@ if (!jitiPath) {
 }
 
 // ── a LOCK stub that always refuses, so "allowed" can only come from classify ─
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-parity-"));
+const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "cortex-parity-")));
+const fixtureRepo = path.join(tmp, "fixture-repo");
+fs.mkdirSync(path.join(fixtureRepo, ".git"), { recursive: true });
 const callsLog = path.join(tmp, "calls.log");
 const lockStub = path.join(tmp, "stub-lock.py");
 fs.writeFileSync(lockStub, `import json, os, sys
@@ -108,12 +107,14 @@ print(json.dumps({"covered": False, "repo_path": "/tmp/fake-repo", "lock": None,
                   "note": "Not locked."}, indent=2))
 sys.exit(1)
 `);
+process.env.FLEET_WRITE_GATE_CLI = path.join(REPO, "ops", "scripts", "lib", "write-gate.py");
 process.env.FLEET_GOVERNANCE_CLI = lockStub;
 process.env.FLEET_CLASSIFY_CLI = classifyCli;   // the REAL contract
 process.env.FLEET_GOVERNANCE_PYTHON = PY;
 process.env.FLEET_GOVERNANCE_LOG = path.join(tmp, "gov.log");
 process.env.GOV_STUB_LOG = callsLog;
-process.env.FLEET_SESSION_REPO = "/tmp/fake-repo";
+process.env.FLEET_SESSION_REPO = fixtureRepo;
+process.env.FLEET_GOVERNANCE_STATE_DIR = path.join(tmp, "no-state");
 delete process.env.FLEET_GOVERNANCE_DEBUG;
 
 const createJiti = require(jitiPath).createJiti || require(jitiPath);
@@ -159,7 +160,7 @@ for (const cmd of CORPUS) {
   const before = lockCalls();
   const res = await hooks["tool_call"]({
     type: "tool_call", toolCallId: "p1", toolName: "bash", input: { command: cmd },
-  });
+  }, { cwd: fixtureRepo });
   const blocked = !!(res && res.block === true);
   const lockConsulted = lockCalls() > before;
   const agrees = blocked === !contractAllows;

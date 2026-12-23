@@ -36,8 +36,8 @@ ATTRIBUTION
 
 BUDGET   classifier 5 s; the receipt question and all lock checks together 15 s, so 20 s is the
          worst case an adapter's own timeout must exceed.
-ENV      FLEET_GOVERNANCE_CLI, FLEET_CLASSIFY_CLI, FLEET_GOVERNANCE_PYTHON (the same seams as the
-         Pi extension), FLEET_RECEIPT_CLI, FLEET_GOVERNANCE_STATE_DIR, FLEET_SESSION_REPO.
+ENV      FLEET_GOVERNANCE_CLI, FLEET_CLASSIFY_CLI, FLEET_GOVERNANCE_PYTHON, FLEET_RECEIPT_CLI,
+         FLEET_GOVERNANCE_STATE_DIR, FLEET_SESSION_REPO.
 Design: docs/design/agent-interop.md. Tests: tests/test_write_gate_core.py.
 """
 from __future__ import annotations
@@ -277,7 +277,7 @@ def push_covered_by_receipt(command: str, repo: str, tools: Tools, deadline: flo
     return rc == 0 and out.startswith("1 ")
 
 
-# ── messages (wording follows the Pi extension) ──────────────────────────────
+# ── messages ─────────────────────────────────────────────────────────────────
 
 def _bounded(detail: str) -> str:
     """Cut a long answer and say so: a silent cut reads as the whole answer."""

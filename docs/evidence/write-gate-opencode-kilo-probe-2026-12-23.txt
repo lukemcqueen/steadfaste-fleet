@@ -21,7 +21,9 @@ RESULT (the same for both harnesses unless noted)
       plugin file cannot be LOADED                  THE TOOL RUNS (fails open)
   (e) subagent calls reach the hook                 yes: `task`, and the subagent's bash and write
   MCP tools reach the hook                          yes, as <server>_<tool>
-  opencode 2.5.1                                    this plugin is NOT loaded (section 5)
+  opencode 2.5.1                                    the 1.x plugin shape is NOT loaded (section 5);
+                                                    the shipped plugin has both shapes and gates
+                                                    it too (section 7)
 
 FAILED OR INCOMPLETE ATTEMPTS
   - The first runs of both harnesses (host load about 26) hung while they installed their plugin
@@ -619,3 +621,69 @@ Earlier attempts of the same cases that failed, all in the test's own set-up:
   - The harness works in $PWD, not in the directory it is started in. With PWD inherited, the
     relative test patch landed in the caller's checkout (one 2-byte file, removed). The test now
     sets PWD and checks the directory with a read before anything can write.
+
+
+7. OPENCODE 2.5.1 IS GATED BY THE SAME PLUGIN FILE
+===================================================
+2026-12-23, about 14:05-14:25 KST. /opt/homebrew/bin/opencode 2.5.1, same scripted model stub,
+its own XDG config/data/state/cache directories, `--standalone` unless noted. The probe plugin
+logged every hook event and threw "PROBE BLOCKED <tool>" when the arguments contained BLOCKME.
+
+LOADING
+  - Read from <config>/opencode/plugin/*.js (where 1.x reads too) and <config>/opencode/plugins/*.js.
+  - Shape: export default { id, setup: async (ctx) => { await ctx.tool.hook("execute.before", fn) } }.
+    An extra `server` function in that object is ignored by 2.5.1, and is what 1.15.10 and Kilo
+    7.8.32 load. So one file serves all three (end of this section).
+  - ctx.location.directory is the session directory; a moved session gets a new setup call.
+  - A setup that took 4 s was waited for: the first tool call was still blocked. One that never
+    returned stopped the session before any model request (killed at 40 s).
+  - File with a syntax error: WARN "failed to load plugin", and THE TOOL RAN (fails open).
+  - `plugins: ["-<id>"]` in the user's config or in the PROJECT's opencode.json: THE TOOL RAN.
+  - OPENCODE_CONFIG_DIR set to another directory: THE TOOL RAN.
+  - A project plugin with the same id did not displace the one in the user's config directory.
+  - Background service (`opencode service start`, then `opencode run` without --standalone):
+      plugin absent                                   the tool ran
+      plugin file added while the service runs        blocked, no restart needed
+      file then replaced by one that cannot load      still blocked (the loaded one stays)
+      file and directory removed                      the tool ran
+      directory and file created again                blocked
+
+THE HOOK
+  - Event keys: tool, info, codemode, sessionID, agent, messageID, id, input.
+  - Awaited. A throw blocks the call and the model gets
+      {"error":{"type":"unknown","message":"PROBE BLOCKED shell"},"content":[]}
+  - A hook that never returns: the tool had not run when the harness was killed at 75 s.
+  - A subagent's calls reach it, under the subagent's own sessionID.
+  - Tools: shell {command, workdir?}, write {path, content}, edit {path, oldString, newString},
+    patch {patchText} (gpt-5 models, instead of write and edit). `bash` is renamed to shell and
+    `cwd` to workdir before the hook; the 1.x argument `filePath` is rejected by the schema.
+  - Relative paths and workdir resolve against the session directory. A leading `~` or `~/` IS
+    the home directory (in 1.x it is a literal name); `~x`, `@x` and `file://x` are literal.
+  - Patch headers: indentation, CRLF, extra spaces, a heredoc wrapper and `*** Move to:` are accepted.
+
+CODE MODE (`execute`) AND AUTOMATIONS
+  - Its nested calls reach the hook with codemode true: automation_create, opencode_worktree_create,
+    opencode_worktree_remove, generate_image, generate_video. Called directly by the model,
+    automation.create arrives with the dot. shell and write are not callable from it.
+  - An automation with a SHELL action runs its command with NO hook event when it fires, so the
+    plugin judges the command when the automation is created. Its later runs are not judged.
+  - A prompt action's shell call and a code action's tool call both reached the hook when fired.
+
+SLIPS IN THE PROBES
+  - `*** Add File: ~/...` and a write to ~/N13 took effect in the real home directory (two 2-byte
+    files, removed). That is how the `~` rule was found.
+  - A run killed on its time limit left its detached server process; those were stopped by pid.
+
+THE SHIPPED PLUGIN, END TO END (14:20-14:22 KST; method as in section 6)
+Without a lock the 2.5.1 shell read and `read` worked; shell touch, write, edit, patch and the
+creation of a shell automation were refused with "GOVERNANCE LOCK REQUIRED" and left no file.
+With a lock they all took effect.
+
+$ FLEET_E2E_HARNESS=1 python -m pytest tests/test_opencode_write_gate.py -v -k real_harness
+test_real_harness_is_gated[opencode1-no-lock] PASSED
+test_real_harness_is_gated[opencode1-locked] PASSED
+test_real_harness_is_gated[opencode2-no-lock] PASSED
+test_real_harness_is_gated[opencode2-locked] PASSED
+test_real_harness_is_gated[kilo-no-lock] PASSED
+test_real_harness_is_gated[kilo-locked] PASSED
+6 passed, 92 deselected in 111.80s

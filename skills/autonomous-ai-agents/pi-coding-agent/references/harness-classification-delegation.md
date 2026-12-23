@@ -1,47 +1,27 @@
 # Making a harness gate delegate its classification (and proving it)
 
-The pattern for `ops/install/harnesses/<h>/extensions/*governance*` after CR4: a
-harness-owned write gate must hold **no classification rules of its own** and ask the
-fleet's ONE contract for every verdict. Written from the Pi adapter's CR4a/CR4b work so
-the next harness (claude-code, codex, …) is a wiring job, not a re-derivation.
-
-## The contract surface you delegate to
-
-```bash
-python3 ops/scripts/loop-gov-classify.py '<the whole command string>'
-# → JSON: {read_only: bool, sanctioned: <lane>|null, db_mutation: bool, write_reason/…}
-```
-
-- It is stdlib-only and spawned per call; it reads
-  `ops/services/fleet-governance/write_class.py`.
-- The Hermes enforcer spawns the SAME CLI per call, so a harness that delegates is by
-  construction consistent with Hermes. Treat the contract as the authority, never
-  "the other implementation".
-- rc semantics matter: rc 0 with parsable JSON = a verdict; anything else (rc≠0,
-  unparsable, CLI absent) = **could not verify → REFUSE**. Do not fall back to a local
-  table on the error path — that is how the second implementation survives.
-- Cost, measured: **74 ms** per classify call, against the **1276 ms** the lock
-  predicate already costs on a write-class call. Quote these when someone objects that
-  the delegation is expensive.
+A harness-owned write gate holds **no rules of its own**. The whole decision (what a
+command is, which repo it writes in, whether a lock or a review receipt covers it, the
+refusal text) is `ops/scripts/lib/write-gate.py`; an adapter translates the harness's
+event for it and blocks with its message. See "The interactive write gate" in
+`docs/design/agent-interop.md` for the event contract.
 
 ## The adapter shape
 
-1. One spawn helper returning a small verdict object (or a typed error), so the mapping
-   lives in exactly one place.
-2. One mapping function, fail-closed, with a distinct block message per branch:
-   - `read_only` or `sanctioned` → allow **without consulting the lock predicate**;
-   - `db_mutation` → refuse outright (its own message: the DB, not the lock);
-   - otherwise → write-class: consult the lock predicate, which is the gate;
-   - classify failure → refuse, and put the reason in the block message.
-3. **Delete the local tables** (`READ_ONLY_*`, docker/systemctl sets, compound/curl/env/
-   git predicates, `toolNeedsLock`). Leave the deletion visible in the change so a reader
-   can see no allowlist remains, and make the guard grep for those symbols.
-4. **Keep exactly the RECOVERY recognisers locally, as literals — never as a table:**
-   the invocation that CREATES coverage (an explicit-repo `begin_change`) and the repair
-   lane (the sanctioned self-update script). A wedged contract fails closed, so these two
-   must work with the contract unreachable. Assert both directions: fires under a wedged
-   contract; does NOT fire for a relative target, a non-repo absolute path, a shell
-   compound, or a copy of the CLI at a different path.
+1. One mapping from the native event to the normalized one. Resolve a path exactly as the
+   host's own tool does (`~`, `file://`, relative to the session's cwd), or the gate
+   checks a different file from the one that is written.
+2. One spawn of the gate, in its own process group, with a limit above the gate's worst
+   case. rc 0 with a parsable `allow`/`deny` = a verdict; anything else = **REFUSE**.
+3. **Keep exactly the RECOVERY recognisers locally, as literals — never as a table:**
+   the explicit-repo `begin_change` and the sanctioned self-update script, used only when
+   the gate or its classifier cannot answer. Assert both directions: fires under a broken
+   gate; does NOT fire for a relative target, a shell compound, or a copy of the CLI at a
+   different path, nor against a refusal the gate decided.
+
+The shared gate asks `loop-gov-classify.py '<the whole command string>'` for
+`{read_only, sanctioned, db_mutation}`. Treat that contract as the authority, never "the
+other implementation".
 
 ## Rewriting a 400+ line adapter from scratch
 
@@ -55,7 +35,7 @@ python3 ops/scripts/loop-gov-classify.py '<the whole command string>'
 
 ## The verifier stub — one stub, BOTH CLIs, tagged calls
 
-The adapter now spawns two things (classify, lock predicate), so an untagged stub makes
+The gate spawns two things (classify, lock predicate), so an untagged stub makes
 "the predicate was never consulted" UNPROVABLE.
 
 - Serve both paths from one stub and append a tagged line per invocation
@@ -68,8 +48,9 @@ The adapter now spawns two things (classify, lock predicate), so an untagged stu
 - Snapshot the LOCK call count before an exempt/allowed case and require it UNCHANGED —
   "not blocked" also passes for a gate that consulted governance and got rc 0, which is
   the opposite of the property being claimed.
-- Assert the ABSENCE of the local tables by name, so a later "helpful" re-introduction
-  fails the guard instead of shipping.
+- Replace the gate itself with a fake for what only the adapter can get wrong: the exact
+  event it sends, and exit 2, garbage, no output, a hang. Let the failing fake print an
+  `allow`, so an adapter that ignores the failure is caught.
 
 ## The parity driver — one corpus, both implementations
 

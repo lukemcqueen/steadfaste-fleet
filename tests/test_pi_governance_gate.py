@@ -1,17 +1,10 @@
 #!/usr/bin/env python3
 """The pi write gate must be EXECUTED, not grepped.
 
-Companion to `ops/install/harnesses/pi/verify-governance-extension.mjs`. That
-script drives the real extension; this file makes the driving re-runnable by
-anyone, and — the part that matters — asserts the driver DISCRIMINATES: pointed
-at a broken gate it must FAIL.
-
-Why a separate test rather than trusting the verifier's own green run: a guard
-that has never failed on the broken artifact is a happy path, not a guard. The
-second test writes the broken gate (the pre-fix shape: a `tool_call` handler
-that never blocks) and requires a non-zero exit whose reason is a failed
-ASSERTION — not a load error, which would "fail" for the wrong reason and prove
-nothing.
+Runs `ops/install/harnesses/pi/verify-governance-extension.mjs`, which drives the real extension
+over the repo's `ops/scripts/lib/write-gate.py`, and then asserts that the driver DISCRIMINATES:
+pointed at a broken extension or a broken gate it must FAIL, on a failed assertion and not on a
+load error. The gate's own decisions are tested in tests/test_write_gate_core.py.
 
 Run:  python3 tests/test_pi_governance_gate.py
    or: pytest tests/test_pi_governance_gate.py
@@ -24,9 +17,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[1]
 VERIFIER = REPO / "ops" / "install" / "harnesses" / "pi" / "verify-governance-extension.mjs"
 EXTENSION = REPO / "ops" / "install" / "harnesses" / "pi" / "extensions" / "fleet-governance.ts"
+CORE = REPO / "ops" / "scripts" / "lib" / "write-gate.py"
 PARITY = REPO / "ops" / "install" / "harnesses" / "pi" / "verify-classify-parity.mjs"
 
 # The IMMUTABLE baseline for the before/after comparison in
@@ -115,28 +111,82 @@ def test_the_gate_is_executed_and_correct(tmp_path):
     # The block must name the live lock that does NOT cover this repo — the
     # check exists in the verifier and must keep running.
     assert "the refusal names the locks that do NOT cover this repo" in out, out
+    # What only the adapter can get wrong: a gate with no verdict, and a lone reviewed push.
+    for claim in ("the gate exits 2 => write BLOCKED, with the cause and the operator's remedy",
+                  "the gate prints garbage => write BLOCKED, with the cause and the operator's remedy",
+                  "the gate hangs => write BLOCKED at the extension's own limit",
+                  "NO lock, no review receipt => a lone git push is BLOCKED",
+                  "NO lock, a CLEAN receipt covers the range => a lone git push is ALLOWED"):
+        assert f"✅ {claim}" in out, f"the verifier no longer asserts: {claim}\n{out}"
+
+
+# One fault each in the REAL extension -> the check that must catch it.
+ADAPTER_FAULTS = {
+    "a non-zero exit is ignored": (
+        "if (code !== 0) {", "if (false) {",
+        "the gate exits 2 => write BLOCKED"),
+    "no verdict lets the call through": (
+        "    return { block: true, reason: refusal };\n  });", "    return;\n  });",
+        "the gate prints garbage => write BLOCKED"),
+    "an unknown decision is accepted": (
+        'if (verdict?.decision !== "allow" && verdict?.decision !== "deny") {', "if (false) {",
+        "the gate returns an unknown decision => write BLOCKED"),
+    "the gate's message is dropped": (
+        'String(verdict.message || verdict.reason || "write refused")', '"write refused"',
+        "the block is the gate's message"),
+    "a recovery literal overrides a decided refusal": (
+        'if (verdict.reason !== "classify-unavailable") return', "if (false) return",
+        "a refusal the gate DID decide is final"),
+    "only the direct child is killed": (
+        "process.kill(-child.pid!, ", "process.kill(child.pid!, ",
+        "the hung gate's own children are killed with it"),
+    "the begin_change recovery literal accepts a shell expansion": (
+        "(?:--repo\\s+[^\\s;&|<>$`()]+\\s+)?", "(?:--repo\\s+[^\\s;&|<>]+\\s+)?",
+        "the gate exits 2 => nothing near those literals runs"),
+    "edit is not gated": (
+        ' && toolName !== "edit"', "",
+        "NO lock => edit BLOCKED"),
+}
+
+
+@pytest.mark.parametrize("fault", ADAPTER_FAULTS)
+def test_the_verifier_catches_a_faulty_adapter(tmp_path, fault):
+    node = _node()
+    if node is None:
+        pytest.skip("node is not installed")
+    old, new, check = ADAPTER_FAULTS[fault]
+    source = EXTENSION.read_text()
+    assert source.count(old) == 1, f"the mutation target is gone, update this test: {old}"
+    mutant = tmp_path / "mutant.ts"
+    mutant.write_text(source.replace(old, new))
+    proc = _run(node, {"PI_GOV_EXT": str(mutant)})
+    out = proc.stdout + proc.stderr
+    if "EXTENSION SKIPPED" in out:
+        pytest.skip("this host's pi ships no jiti loader")
+    assert "failed to LOAD" not in out, out
+    assert proc.returncode != 0 and f"❌ {check}" in out, out
 
 
 def test_the_verifier_discriminates_on_the_named_lock_section(tmp_path):
     """A gate that blocks but names nothing must FAIL the verifier.
 
-    The discrimination seam is the REAL extension with exactly the rendering
-    line removed — the mutation the report is about (a refusal that says "no
-    lock covers this repo" while a live lock sits beside it, unnamed).
+    The mutant is the REAL gate with exactly the rendering line removed: a
+    refusal that says "no lock covers this repo" while a live lock sits beside
+    it, unnamed.
     """
     node = _node()
     if node is None:
         print("SKIP: node is not installed")
         return
-    source = EXTENSION.read_text()
-    spread = "    ...foreignLockSection(detail),\n"
+    source = CORE.read_text()
+    spread = "        *_other_locks(detail),\n"
     assert spread in source, (
         "the mutation target is gone — update this test rather than letting it "
         "mutate nothing and pass"
     )
-    mutant = tmp_path / "no-named-locks.ts"
+    mutant = tmp_path / "no-named-locks.py"
     mutant.write_text(source.replace(spread, ""))
-    proc = _run(node, {"PI_GOV_EXT": str(mutant)})
+    proc = _run(node, {"PI_GOV_CORE": str(mutant)})
     out = proc.stdout + proc.stderr
     if "EXTENSION SKIPPED" in out:
         print("SKIP: this host's pi ships no jiti loader")
@@ -145,8 +195,7 @@ def test_the_verifier_discriminates_on_the_named_lock_section(tmp_path):
         "the verifier PASSED a gate whose refusal names no lock — the named-lock "
         f"check is a happy path:\n{out}"
     )
-    assert "failed to LOAD" not in out, f"the mutant did not even load:\n{out}"
-    assert "the refusal names the locks that do NOT cover this repo" in out, out
+    assert "❌ the refusal names the locks that do NOT cover this repo" in out, out
 
 
 def test_the_verifier_discriminates(tmp_path):
@@ -275,21 +324,4 @@ def test_the_adapter_follows_the_contract_and_the_baseline_did_not(tmp_path):
 
 
 if __name__ == "__main__":
-    import tempfile
-
-    failures = 0
-    for fn in (
-        test_the_gate_is_executed_and_correct,
-        test_the_verifier_discriminates,
-        test_the_verifier_discriminates_on_the_named_lock_section,
-        test_the_new_readonly_git_cases_were_real_defects,
-        test_the_adapter_follows_the_contract_and_the_baseline_did_not,
-    ):
-        with tempfile.TemporaryDirectory() as td:
-            try:
-                fn(Path(td))
-                print(f"✅ {fn.__name__}")
-            except AssertionError as exc:
-                failures += 1
-                print(f"❌ {fn.__name__}: {exc}")
-    sys.exit(1 if failures else 0)
+    sys.exit(pytest.main([__file__, "-q"]))

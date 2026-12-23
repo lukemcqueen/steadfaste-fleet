@@ -2,52 +2,38 @@
 /**
  * verify-governance-extension.mjs — EXECUTE the pi write gate, don't grep it.
  *
- * A guard that greps cannot see a classifier's SHAPE: a gate whose `tool_call`
- * handler exists and whose file mentions "block" can still pass every write
- * through. So this loads the REAL extension through pi's OWN TypeScript loader,
- * hands it a stub `pi`, fires synthetic `tool_call` events, and asserts on the
- * DECISION the extension returns.
+ * Loads the REAL extension through pi's OWN TypeScript loader, fires `tool_call` events at it and
+ * asserts on the DECISION it returns. The extension is a translator, so this checks what only it
+ * can get wrong: which tools it gates, the event it hands to the shared gate, that a refusal
+ * reaches the agent, that no verdict is a block, and the two recovery literals.
  *
- * SINCE CR4 THE ADAPTER HOLDS NO CLASSIFIER OF ITS OWN. It asks the shared
- * contract (`loop-gov-classify.py` → `write_class.py`) what a command IS, and
- * asks the shared lock predicate (`loop-gov.py check_repo_lock`) whether a lock
- * covers the repo. So the stub serves BOTH CLIs and answers the classification
- * from `GOV_STUB_CLASSIFY` (read | sanctioned | db | write | garbage | rc3).
- * WHICH command is which belongs to the parity driver
- * (`verify-classify-parity.mjs`), where the REAL contract decides.
- *
- * Pinned in BOTH directions, which is what makes it a guard rather than a happy
- * path:
- *   read       -> allowed, and the LOCK predicate is never spawned
- *   sanctioned -> allowed (a recovery lane is not a change)
- *   write      -> the lock is the gate: blocked uncovered, allowed covered
- *   db         -> refused outright, even while a lock covers the repo
- *   unverifiable (garbage, rc 3, CLI missing) -> blocked, fail CLOSED
- *
- * and it drives the commands an earlier plan would have missed: `cp`, `mv`,
- * `rm`, `tee`, `dd`, `mkdir`, `touch` contain NO shell metacharacter, so a gate
- * that classified by syntax let every one of them through. They are asserted
- * here by name.
- *
- * Hermetic: BOTH CLIs point at a throwaway stub, so the real governance store is
- * never consulted and no lock is touched.
+ * The decisions themselves belong to ops/scripts/lib/write-gate.py and are tested in
+ * tests/test_write_gate_core.py. The gate run here is the repo's copy, never the deployed one, with
+ * one stub serving both CLIs it asks: GOV_STUB_MODE answers `check_repo_lock` (allowed | refused |
+ * unavailable), GOV_STUB_CLASSIFY answers the classification (read | sanctioned | db | write |
+ * garbage | rc3). WHICH command is which is the parity driver's job (verify-classify-parity.mjs).
  *
  *   node ops/install/harnesses/pi/verify-governance-extension.mjs
  *
+ * PI_GOV_EXT and PI_GOV_CORE point it at another copy of the extension or of the gate:
+ * tests/test_pi_governance_gate.py uses them to prove that a broken copy FAILS.
+ * No real store is consulted and no lock is touched. Takes about 30 s: one check waits out the
+ * extension's own time limit.
+ *
  * Exit 0 = the gate is correct. Non-zero = it is broken, with the reason.
  */
+import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
 const require = createRequire(import.meta.url);
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-// PI_GOV_EXT is the discrimination seam: point the guard at a deliberately
-// broken copy and it MUST fail. A guard that has never failed on the broken
-// artifact is a happy path, not a guard.
+const REPO = path.resolve(HERE, "../../../..");
 const EXT = process.env.PI_GOV_EXT ?? path.join(HERE, "extensions", "fleet-governance.ts");
+const CORE = process.env.PI_GOV_CORE ?? path.join(REPO, "ops", "scripts", "lib", "write-gate.py");
 
 const failures = [];
 const note = (ok, msg) => {
@@ -80,10 +66,17 @@ if (!jitiPath) {
   process.exit(0);
 }
 console.log(`jiti: ${jitiPath}`);
-console.log(`ext : ${EXT}\n`);
+console.log(`ext : ${EXT}`);
+console.log(`gate: ${CORE}\n`);
 
-// ── ONE stub serving BOTH CLIs, deciding from env, touching no store ────────
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-gov-verify-"));
+// ── fixtures: a repo, a directory in no repo, the stub CLIs, a broken gate ──
+const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "cortex-gov-verify-")));
+const repo = path.join(tmp, "fixture-repo");
+const outside = path.join(tmp, "outside");
+fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
+fs.mkdirSync(outside);
+const inRepo = path.join(repo, "x.txt");
+
 const callsLog = path.join(tmp, "calls.log");
 const stubCli = path.join(tmp, "stub-loop-gov.py");
 fs.writeFileSync(stubCli, `import json, os, sys
@@ -96,71 +89,91 @@ with open(os.environ["GOV_STUB_LOG"], "a") as fh:
 if arg == "check_repo_lock":
     mode = os.environ.get("GOV_STUB_MODE", "allowed")
     if mode == "allowed":
-        print(json.dumps({"covered": True, "match": "path", "repo_path": "/tmp/fake-repo"}))
+        print(json.dumps({"covered": True, "match": "path"}))
         sys.exit(0)
     if mode == "unavailable":
         print("governance is unavailable", file=sys.stderr)
         sys.exit(3)
-    if mode == "refused-garbage":
-        print("this is not json at all")
-        sys.exit(1)
-    others = [{"task_id": "other-project-task", "agent": "peer-agent",
-               "session_id": "sess-other", "repo_path": "/tmp/some-other-repo",
-               "status": "executing", "heartbeat_at": "2026-10-16T06:00:00Z"}]
-    if mode == "refused-no-others":
-        others = []
-    if mode == "refused-unscoped":
-        others = [{"task_id": "legacy-task", "agent": "legacy-agent",
-                   "session_id": "sess-legacy", "repo_path": None,
-                   "status": "executing", "heartbeat_at": "2026-10-16T06:00:00Z"}]
-    if mode == "refused-long":
-        others = [{"task_id": f"other-task-{i}", "agent": "peer-agent",
-                   "session_id": f"sess-{i}", "repo_path": f"/tmp/some-other-repo-{i}",
-                   "status": "executing", "heartbeat_at": "2026-10-16T06:00:00Z"}
-                  for i in range(6)]
-    print(json.dumps({"covered": False, "repo_path": "/tmp/fake-repo", "lock": None,
-                      "live_lock_count": len(others),
-                      "unscoped_locks": 1 if mode == "refused-unscoped" else 0,
-                      "other_locks": others,
-                      "note": "Not locked: no live governance lock covers this repo."}, indent=2))
+    print(json.dumps({"covered": False, "lock": None, "live_lock_count": 1,
+                      "other_locks": [{"task_id": "other-project-task", "agent": "peer-agent",
+                                       "repo_path": "/tmp/some-other-repo"}]}))
     sys.exit(1)
 cmode = os.environ.get("GOV_STUB_CLASSIFY", "write")
-if cmode == "read":
-    print(json.dumps({"read_only": True, "sanctioned": None, "db_mutation": False}))
-    sys.exit(0)
-if cmode == "sanctioned":
-    print(json.dumps({"read_only": False, "sanctioned": "tmp_cleanup", "db_mutation": False}))
-    sys.exit(0)
-if cmode == "db":
-    print(json.dumps({"read_only": False, "sanctioned": None, "db_mutation": True}))
-    sys.exit(0)
 if cmode == "garbage":
     print("not a verdict at all")
     sys.exit(0)
 if cmode == "rc3":
     print("COULD NOT VERIFY: the contract was not found", file=sys.stderr)
     sys.exit(3)
-print(json.dumps({"read_only": False, "sanctioned": None, "db_mutation": False}))
-sys.exit(0)
+print(json.dumps({"read_only": cmode == "read", "db_mutation": cmode == "db",
+                  "sanctioned": "tmp_cleanup" if cmode == "sanctioned" else None}))
 `);
 
-process.env.FLEET_GOVERNANCE_CLI = stubCli;
-process.env.FLEET_CLASSIFY_CLI = stubCli;
-process.env.FLEET_GOVERNANCE_PYTHON = process.env.FLEET_GOVERNANCE_PYTHON || "python3";
-process.env.FLEET_GOVERNANCE_LOG = path.join(tmp, "gov.log");
-process.env.GOV_STUB_LOG = callsLog;
-process.env.FLEET_SESSION_REPO = "/tmp/fake-repo"; // deterministic; no git needed
-delete process.env.FLEET_GOVERNANCE_DEBUG;
+// A gate that is not the shared one: it records the event, or fails in the named way. A failing
+// mode that prints a verdict prints ALLOW, so a caller that ignores the failure is caught.
+const eventFile = path.join(tmp, "event.json");
+const hangPid = path.join(tmp, "hang.pid");
+const fakeCore = path.join(tmp, "fake-gate.py");
+fs.writeFileSync(fakeCore, `import os, subprocess, sys
+mode = os.environ["GOV_FAKE_CORE"]
+event = sys.stdin.read()
+allow = '{"decision": "allow", "reason": "fake"}'
+if mode == "record":
+    open(os.environ["GOV_EVENT_FILE"], "w").write(event)
+    print(allow)
+elif mode == "exit2":
+    print(allow)
+    sys.stderr.write("the gate broke like this")
+    sys.exit(2)
+elif mode == "garbage":
+    print("allow")
+elif mode == "undecided":
+    print('{"decision": "maybe"}')
+elif mode == "hang":
+    # The grandchild inherits the pipe: killing only the child would not end the wait.
+    p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    open(os.environ["GOV_HANG_PID"], "w").write(str(p.pid))
+    p.wait()
+    print(allow)
+`);
 
-/** Calls of ONE kind. The log is TAGGED per call, so "the lock predicate was
- *  never consulted" is a claim about LOCK calls — not about all subprocesses,
- *  which would be false now that classification is delegated too. */
+const PYTHON = process.env.FLEET_GOVERNANCE_PYTHON || "python3";
+Object.assign(process.env, {
+  FLEET_WRITE_GATE_CLI: CORE,
+  FLEET_GOVERNANCE_CLI: stubCli,
+  FLEET_CLASSIFY_CLI: stubCli,
+  FLEET_GOVERNANCE_PYTHON: PYTHON,
+  FLEET_GOVERNANCE_STATE_DIR: path.join(tmp, "state"),
+  FLEET_GOVERNANCE_LOG: path.join(tmp, "gov.log"),
+  FLEET_SESSION_REPO: repo,
+  GOV_STUB_LOG: callsLog,
+  GOV_EVENT_FILE: eventFile,
+  GOV_HANG_PID: hangPid,
+});
+delete process.env.FLEET_GOVERNANCE_DEBUG;
+delete process.env.FLEET_RECEIPT_CLI;
+fs.mkdirSync(process.env.FLEET_GOVERNANCE_STATE_DIR);
+
 const calls = (kind) => (fs.existsSync(callsLog)
   ? fs.readFileSync(callsLog, "utf8").split("\n").filter((l) => l.trim() === kind).length
   : 0);
 const lockCalls = () => calls("lock");
 const classifyCalls = () => calls("classify");
+const setLock = (mode) => { process.env.GOV_STUB_MODE = mode; };
 const setClassify = (mode) => { process.env.GOV_STUB_CLASSIFY = mode; };
+
+/** Run `fn` with some variables changed (null = unset). The extension reads its environment when it
+ *  spawns the gate, so the change reaches it. */
+async function withEnv(vars, fn) {
+  const saved = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
+  const set = (k, v) => { if (v == null) delete process.env[k]; else process.env[k] = v; };
+  for (const [k, v] of Object.entries(vars)) set(k, v);
+  try {
+    return await fn();
+  } finally {
+    for (const [k, v] of Object.entries(saved)) set(k, v);
+  }
+}
 
 // ── load the REAL extension through pi's loader ─────────────────────────────
 const createJiti = require(jitiPath).createJiti || require(jitiPath);
@@ -179,344 +192,325 @@ if (typeof register !== "function") {
   process.exit(1);
 }
 
-// ── a stub `pi` that captures the handlers ─────────────────────────────────
 const hooks = {};
 const tools = [];
-const pi = {
-  on: (name, fn) => { hooks[name] = fn; },
-  registerTool: (def) => { tools.push(def); },
-};
 try {
-  register(pi);
+  register({
+    on: (name, fn) => { hooks[name] = fn; },
+    registerTool: (def) => { tools.push(def); },
+  });
 } catch (err) {
   console.error(`❌ registering the extension threw: ${err}`);
   process.exit(1);
 }
-
 note(typeof hooks["tool_call"] === "function",
      "the gate registers a `tool_call` handler (this is what pi's native tools were missing)");
 if (typeof hooks["tool_call"] !== "function") {
   console.error(failures.join("\n"));
   process.exit(1);
 }
+note(tools.length === 0,
+     `the gate registers ZERO tools (got ${tools.length}) — it is an adapter, not a second surface`);
 
-/** Drive one synthetic tool call. Returns {blocked, reason}. */
-async function call(toolName, input) {
-  const res = await hooks["tool_call"]({ type: "tool_call", toolCallId: "t1", toolName, input });
-  return {
-    blocked: !!(res && res.block === true),
-    reason: String((res && res.reason) || ""),
-  };
+/** Drive one synthetic tool call. A handler that throws blocks the call in pi too. */
+async function call(toolName, input, cwd = repo) {
+  let res;
+  try {
+    res = await hooks["tool_call"]({ type: "tool_call", toolCallId: "t1", toolName, input }, { cwd });
+  } catch (err) {
+    return { blocked: true, reason: `the handler threw: ${err}` };
+  }
+  return { blocked: res?.block === true, reason: String(res?.reason || "") };
 }
+const bash = (command, cwd) => call("bash", { command }, cwd);
 
-// ── 1. LOCKED + write-class: writes pass (the lock is the gate) ─────────────
-process.env.GOV_STUB_MODE = "allowed";
+// The one check that needs the full time limit runs beside all the others. The gate's environment
+// is fixed at the spawn, inside this first synchronous step.
+const hangStart = Date.now();
+const hanging = withEnv({ FLEET_WRITE_GATE_CLI: fakeCore, GOV_FAKE_CORE: "hang" }, () => {
+  const pending = call("write", { path: inRepo }).then((r) => ({ ...r, ms: Date.now() - hangStart }));
+  return { pending };
+});
+const { pending: hangResult } = await hanging;
+
+let r;
+
+// ── 1. the event handed to the gate, and the tools that get none ────────────
+await withEnv({ FLEET_WRITE_GATE_CLI: fakeCore, GOV_FAKE_CORE: "record" }, async () => {
+  const home = os.homedir();
+  for (const [toolName, input, want] of [
+    ["bash", { command: "cp a b" }, { kind: "shell", command: "cp a b" }],
+    ["powershell", { command: "rm x" }, { kind: "shell", command: "rm x" }],
+    ["write", { path: "/abs/a", content: "secret text" }, { kind: "write", paths: ["/abs/a"] }],
+    ["edit", { path: "sub/../b", edits: [] }, { kind: "write", paths: [path.join(repo, "b")] }],
+    ["write", { path: "~/c" }, { kind: "write", paths: [path.join(home, "c")] }],
+    ["write", { path: "~other/c" }, { kind: "write", paths: [path.join(repo, "~other/c")] }],
+    ["write", { path: "file:///abs/d%20e" }, { kind: "write", paths: ["/abs/d e"] }],
+  ]) {
+    fs.rmSync(eventFile, { force: true });
+    await call(toolName, input);
+    const sent = fs.existsSync(eventFile) ? fs.readFileSync(eventFile, "utf8") : "(nothing)";
+    let same = false;
+    try {
+      const { kind, command, paths, harness, cwd, ...rest } = JSON.parse(sent);
+      same = JSON.stringify({ kind, command, paths }) ===
+        JSON.stringify({ kind: want.kind, command: want.command, paths: want.paths }) &&
+        harness === "pi" && cwd === repo && Object.keys(rest).length === 0;
+    } catch { /* nothing usable was sent */ }
+    note(same, `${toolName} ${JSON.stringify(input)} reaches the gate as ${JSON.stringify(want)}` +
+      (same ? "" : ` — sent: ${sent}`));
+  }
+  fs.rmSync(eventFile, { force: true });
+  for (const tool of ["read", "grep", "find", "ls"]) {
+    r = await call(tool, { path: inRepo });
+    note(!r.blocked, `read-only tool stays lock-free: ${tool}`);
+  }
+  r = await call("begin_change", { task_id: "x", description: "y" });
+  note(!r.blocked, "a non-native (MCP/custom) tool passes — this gate covers pi's own write surface");
+  note(!fs.existsSync(eventFile), "a tool that writes nothing never spawns the gate");
+});
+
+// ── 2. covered by a live lock ───────────────────────────────────────────────
+setLock("allowed");
 setClassify("write");
-let r = await call("write", { file_path: "/tmp/fake-repo/x.txt", content: "hi" });
+r = await call("write", { path: inRepo, content: "hi" });
 note(!r.blocked, "covered by a live lock => write ALLOWED");
-r = await call("edit", { file_path: "/tmp/fake-repo/x.txt" });
+r = await call("edit", { path: inRepo });
 note(!r.blocked, "covered by a live lock => edit ALLOWED");
-r = await call("bash", { command: "cp a b" });
+r = await bash("cp a b");
 note(!r.blocked, "covered by a live lock => write-classified bash ALLOWED (the lock is the gate, not the classifier)");
-
-// ── 2. UNLOCKED: lock creation is the sole bootstrap exception ──────────────
-process.env.GOV_STUB_MODE = "refused";
+setClassify("db");
+r = await bash(`sqlite3 /tmp/gov.db "DELETE FROM cycles;"`);
+note(r.blocked && r.reason.includes("APPEND-ONLY"),
+     "a db-mutation verdict is REFUSED even while a lock covers the repo");
 setClassify("write");
-// POSITIVE CONTROL for the absence-claim below (independent reviewer finding:
-// "the bootstrap bypass test is vacuously true"). "the bootstrap did not call
-// check_repo_lock" is satisfied by a counter that never moves for ANYTHING, so
-// first prove an ordinary governed write DOES consult the lock predicate.
+
+// ── 3. no lock: refused, with the gate's own message ────────────────────────
+setLock("refused");
 const beforeControl = lockCalls();
-r = await call("write", { file_path: "/tmp/fake-repo/x.txt", content: "hi" });
+r = await call("write", { path: inRepo, content: "hi" });
 note(r.blocked && lockCalls() > beforeControl,
      "positive control: a governed write DOES invoke the governance CLI (the counter moves)");
-const beforeBootstrap = lockCalls();
-for (const [repo, options] of [
-  ["/tmp/project-a", ""],
-  ["/tmp/project-b", "--repo /tmp/project-b "],
-]) {
-  const payload = JSON.stringify({ task_id: "cross-repo", description: "open target lock", repo_path: repo });
-  r = await call("bash", { command: `python3 ${stubCli} ${options}begin_change '${payload}'` });
-  note(!r.blocked, `explicit-repo begin_change bootstraps target ${repo}`);
-}
-note(lockCalls() === beforeBootstrap, "explicit-repo begin_change does not call check_repo_lock");
-// The exception is scoped by the SHAPE of the call — configured CLI, standalone
-// begin_change, an ABSOLUTE explicit repo_path — not by the target's existence.
-// The gate does not probe the filesystem for it (a subprocess per write), a lock
-// on a path that does not exist authorises nothing because check_repo_lock
-// matches by path, and the CLI rejects a bad target itself. Pinned as a
-// DECISION so the next reader sees it is deliberate rather than overlooked.
-r = await call("bash", { command: `python3 ${stubCli} begin_change '{"task_id":"phantom","description":"d","repo_path":"/tmp/nonexistent-target-repo"}'` });
-note(!r.blocked, "an absolute repo_path the gate cannot see is still bootstrapped (existence is the CLI's check, not the gate's)");
-for (const cmd of [
-  `python3 ${stubCli} begin_change '{"task_id":"missing-repo"}'`,
-  `python3 ${stubCli} begin_change '{"task_id":"relative-repo","repo_path":"projects/app"}'`,
-  `python3 ${stubCli} begin_change '{not-json}'`,
-  `python3 ${stubCli} begin_change '{"task_id":"other","repo_path":"/tmp/fake-repo"}' && rm x`,
-  `python3 ${stubCli} end_change '{"task_id":"cross-repo","repo_path":"/tmp/fake-repo"}'`,
-  `python3 /tmp/not-the-configured-cli.py begin_change '{"task_id":"other","repo_path":"/tmp/fake-repo"}'`,
-]) {
-  r = await call("bash", { command: cmd });
-  note(r.blocked, `uncovered non-bootstrap governance/write command remains blocked: ${cmd}`);
-}
-r = await call("write", { file_path: "/tmp/fake-repo/x.txt", content: "hi" });
 note(r.blocked, "NO lock => write BLOCKED");
-note(r.reason.includes("GOVERNANCE LOCK REQUIRED"),
-     "the block names the gate (GOVERNANCE LOCK REQUIRED)");
+note(r.reason.includes("GOVERNANCE LOCK REQUIRED") && r.reason.includes(`Repo: ${repo}\n`),
+     "the block is the gate's message: it names the gate and the repo");
 note(r.reason.includes("begin_change"),
      "the block names the remedy (begin_change) — a block an agent cannot act on is a deadlock");
-note(r.reason.includes("different repository") && r.reason.includes("explicit repo_path"),
+note(r.reason.includes("different repository") && r.reason.includes("name that repo in repo_path"),
      "the refusal explains how to open a lock for cross-repository work");
-
-r = await call("edit", { file_path: "/tmp/fake-repo/x.txt" });
+note(r.reason.includes("  - /tmp/some-other-repo  (task: other-project-task, agent: peer-agent)"),
+     "the refusal names the locks that do NOT cover this repo");
+r = await call("edit", { path: inRepo });
 note(r.blocked, "NO lock => edit BLOCKED");
 
-// ── 2b. the refusal NAMES the live lock that does not cover this repo ───────
-// A block that prints `live_lock_count: 1` beside `covered: false` and names
-// nothing leaves the reader unable to tell a broken gate from someone else's
-// lock. Asserted on the RENDERED line (a format the raw JSON cannot produce),
-// not merely on the path appearing somewhere.
-note(r.reason.includes("Live locks on this host — none covers this repo:"),
-     "the refusal names the locks that do NOT cover this repo");
-note(r.reason.includes("  - /tmp/some-other-repo  (task: other-project-task, agent: peer-agent)"),
-     "each named lock shows its repo, task and agent — the reader learns whose lock it is");
-
-// nothing to name => no section (a section that always prints is noise)
-process.env.GOV_STUB_MODE = "refused-no-others";
-r = await call("write", { file_path: "/tmp/fake-repo/x.txt" });
-note(r.blocked, "NO lock and no other live lock => write still BLOCKED");
-note(!r.reason.includes("none covers this repo"),
-     "no live locks exist => the named-lock section is ABSENT");
-
-// a legacy lock that records no repo_path is named as covering nothing
-process.env.GOV_STUB_MODE = "refused-unscoped";
-r = await call("write", { file_path: "/tmp/fake-repo/x.txt" });
-note(r.reason.includes("(records no repo_path — covers nothing)"),
-     "a lock with no repo_path is named as covering NOTHING, not silently dropped");
-
-// ── 2c. many locks: the list is capped AND the raw JSON says what it cut ────
-process.env.GOV_STUB_MODE = "refused-no-others";
-r = await call("write", { file_path: "/tmp/fake-repo/x.txt" });
-note(!r.reason.includes("more line(s) omitted"),
-     "a short detail carries no omission notice (the notice means something)");
-process.env.GOV_STUB_MODE = "refused-long";
-r = await call("write", { file_path: "/tmp/fake-repo/x.txt" });
-note(r.reason.includes("… and 3 more"),
-     "six live locks => three named plus an explicit remainder, not a wall of paths");
-note(r.reason.includes("more line(s) omitted"),
-     "a bounded JSON block discloses what it cut — a silent cut reads as a whole block");
-
-// an unparseable detail must neither crash the gate nor invent a section
-process.env.GOV_STUB_MODE = "refused-garbage";
-r = await call("write", { file_path: "/tmp/fake-repo/x.txt" });
-note(r.blocked, "unparseable governance detail => write still BLOCKED (fail closed)");
-note(r.reason.includes("GOVERNANCE LOCK REQUIRED") && !r.reason.includes("none covers this repo"),
-     "unparseable detail => no named-lock section is invented, and the refusal still reads");
-process.env.GOV_STUB_MODE = "refused";
-
-// ── 2d. the recovery lane: the sanctioned deploy survives a DOWN contract ──
-// A contract that cannot be reached must not make the host unrecoverable, so the
-// ONE sanctioned updater invocation is an exact literal here too. Classify is
-// answering rc 3 (the contract is down) for these, so nothing but the literal
-// can pass — and the non-sanctioned shapes must still be refused.
-setClassify("rc3");
-for (const cmd of [
-  "bash ~/steadfaste-fleet/ops/scripts/fleet-update.sh",
-  "~/steadfaste-fleet/ops/scripts/fleet-update.sh --status",
-]) {
-  r = await call("bash", { command: cmd });
-  note(!r.blocked, `with the contract DOWN, the sanctioned recovery lane still runs: \`${cmd}\``);
-}
-for (const cmd of [
-  "bash ~/steadfaste-fleet/ops/scripts/fleet-update.sh | tail -5",
-  "bash ~/steadfaste-fleet/ops/scripts/fleet-update.sh && rm x",
-  "bash ~/other/ops/scripts/fleet-update.sh",
-]) {
-  r = await call("bash", { command: cmd });
-  note(r.blocked, `a NON-sanctioned updater shape is still refused: \`${cmd}\``);
-}
-setClassify("write");
-
-// ── 2e. a db-mutation verdict is an outright refusal, lock or no lock ──────
-process.env.GOV_STUB_MODE = "allowed"; // even WITH a live lock covering the repo
-setClassify("db");
-r = await call("bash", { command: `sqlite3 /tmp/gov.db "DELETE FROM cycles;"` });
-note(r.blocked, "a db-mutation verdict is REFUSED even while a lock covers the repo");
-note(r.reason.includes("APPEND-ONLY"), "the db-mutation refusal says the store is append-only");
-setClassify("write");
-process.env.GOV_STUB_MODE = "refused";
-
-// ── 2f. classification failures fail CLOSED ───────────────────────────────
-setClassify("garbage");
-r = await call("bash", { command: "ls" });
-note(r.blocked, "an unparseable classification => bash BLOCKED (fail CLOSED)");
-note(r.reason.includes("WRITE-CLASSIFICATION UNAVAILABLE"),
-     "the refusal names the classification as unavailable");
-note(r.reason.includes("THE COST"), "that refusal states what it costs");
-setClassify("rc3");
-r = await call("bash", { command: "ls" });
-note(r.blocked, "classify rc=3 (contract unavailable) => bash BLOCKED (fail CLOSED)");
-const savedClassifyCli = process.env.FLEET_CLASSIFY_CLI;
-process.env.FLEET_CLASSIFY_CLI = path.join(tmp, "does-not-exist.py");
-r = await call("bash", { command: "ls" });
-note(r.blocked, "classify CLI missing => bash BLOCKED (fail CLOSED, not a silent pass)");
-process.env.FLEET_CLASSIFY_CLI = savedClassifyCli;
-setClassify("write");
-
-// ── 3. the ADV-1 case: write commands with NO metacharacter ─────────────────
-// The STUB answers "write" for these; that the CONTRACT really classifies each
-// one this way is asserted by the parity driver against the real contract.
+// write commands with no shell metacharacter, and mutating flags inside a read primitive
 for (const cmd of [
   "cp a b", "mv a b", "rm -rf /tmp/fake-repo/x", "tee /tmp/fake-repo/out",
   "dd if=/dev/zero of=/tmp/fake-repo/blob bs=1 count=1", "mkdir /tmp/fake-repo/newdir",
-  "touch /tmp/fake-repo/newfile", "ln -s a b", "truncate -s 0 f", "install a b",
-  "python3 -c import_os", "sh -c echo", "git commit -m x", "git push", "git checkout main",
-  "git branch newbranch", "git tag v9", "git fetch origin main",
-  "git -C /tmp/fake-repo commit -m x", "git reflog delete HEAD@{1}",
-  "git reflog expire --expire=now --all",
-  // docker/systemctl WRITE subcommands stay gated now the name is familiar
-  "docker run -d app", "docker exec -it app sh", "docker rm app", "docker build .",
-  "docker compose up -d", "docker compose down", "docker start app", "docker stop app",
-  "systemctl start app", "systemctl restart app", "systemctl enable app", "systemctl daemon-reload",
-  // mutating flags INSIDE a read primitive
-  "find . -exec rm {} +", "sort -o out f", "date -s 2026-01-01", "journalctl --vacuum-time=1d",
-  "env bash -c x", "hostname newname", "curl -s https://example.com/api -d data=1", "pip install foo",
+  "touch /tmp/fake-repo/newfile", "python3 -c import_os", "git commit -m x", "git push",
+  "git fetch origin main", "git -C /tmp/fake-repo commit -m x", "git reflog delete HEAD@{1}",
+  "git reflog expire --expire=now --all", "docker rm app", "systemctl restart app",
+  "find . -exec rm {} +", "cat f > out", "ls && rm x", "ls | sh", "ls; echo $(pwd)",
 ]) {
-  const res = await call("bash", { command: cmd });
-  note(res.blocked, `NO lock => bash WRITE-CLASSIFIED blocked: \`${cmd}\``);
-}
-for (const cmd of ["cat f > out", "echo hi > f", "ls && rm x", "ls | sh", "ls; echo $(pwd)"]) {
-  const res = await call("bash", { command: cmd });
-  note(res.blocked, `NO lock => COMPOUND-with-write/bash-branch blocked: \`${cmd}\``);
+  r = await bash(cmd);
+  note(r.blocked, `NO lock => bash WRITE-CLASSIFIED blocked: \`${cmd}\``);
 }
 
-// ── 4. read-class + sanctioned: lock-free, and the LOCK CLI is untouched ────
-// The verdict comes from the contract, so a read DOES spawn the classify CLI —
-// what must NOT happen is a lock call, or the read is not really lock-free.
+// ── 4. read-class and sanctioned: lock-free ─────────────────────────────────
 setClassify("read");
-const before = lockCalls();
+const beforeLock = lockCalls();
 const beforeClassify = classifyCalls();
-for (const cmd of ["ls -la /tmp/fake-repo", "cat /tmp/fake-repo/x", "grep -rn TODO .",
-                   "git status --short", "git log --oneline -5", "git branch -a",
-                   "git diff HEAD", "git ls-remote origin main",
-                   "git ls-remote --exit-code origin main", "git show-ref --heads",
-                   "git -C /tmp/fake-repo status", "git -C /tmp/fake-repo ls-remote origin main",
-                   "git --no-pager log --oneline -5",
-                   "git reflog", "git reflog show", "git reflog --date=iso",
-                   "find . -name '*.py'",
-                   // investigation tools an agent needs without a lock
-                   "docker ps", "docker logs pull_cn2_ack", "docker inspect worker",
-                   "docker images", "docker stats --no-stream", "docker compose ps",
-                   "docker compose logs worker", "journalctl -u hermes-gateway", "ss -ltn",
-                   "free -h", "uptime", "systemctl status hermes-gateway", "curl -s https://localhost:8903/health",
-                   "env FLEET_SESSION_REPO=/x", "printenv OPENROUTER_API_KEY", "pip list"]) {
-  const res = await call("bash", { command: cmd });
-  note(!res.blocked, `read-only bash stays lock-free: \`${cmd}\``);
+for (const cmd of ["ls -la /tmp/fake-repo", "git status --short", "git ls-remote origin main",
+                   "git ls-remote --exit-code origin main", "git -C /tmp/fake-repo status",
+                   "git -C /tmp/fake-repo ls-remote origin main", "git --no-pager log --oneline -5",
+                   "git reflog", "git reflog show", "docker ps", "git log | head -5"]) {
+  r = await bash(cmd);
+  note(!r.blocked, `read-only bash stays lock-free: \`${cmd}\``);
 }
-for (const cmd of ["ls | grep foo", "git log | head -5", "docker logs app | tail -20", "echo hi; ls", "ss -ltn | grep :80 && df -h"]) {
-  const res = await call("bash", { command: cmd });
-  note(!res.blocked, `read-only COMPOUND stays lock-free: \`${cmd}\``);
-}
-for (const tool of ["read", "grep", "find", "ls"]) {
-  const res = await call(tool, { path: "/tmp/fake-repo/x" });
-  note(!res.blocked, `read-only tool stays lock-free: ${tool}`);
-}
-note(lockCalls() === before,
-     "read-only work never spawned the governance CLI (a lock-free read costs nothing)");
+setClassify("sanctioned");
+r = await bash("rm -f /tmp/x /tmp/y && echo cleaned");
+note(!r.blocked, "a sanctioned verdict (tmp_cleanup) is lock-free, exactly as on the Hermes side");
+note(lockCalls() === beforeLock, "read-only and sanctioned work never asked the lock predicate");
 note(classifyCalls() > beforeClassify,
      "the verdict came from the SHARED contract — the classify CLI was consulted");
-
-// a sanctioned verdict is lock-free, exactly as on the Hermes side
-setClassify("sanctioned");
-const beforeSanctioned = lockCalls();
-r = await call("bash", { command: "rm -f /tmp/x /tmp/y && echo cleaned" });
-note(!r.blocked, "a sanctioned verdict (tmp_cleanup) is lock-free, exactly as on the Hermes side");
-note(lockCalls() === beforeSanctioned, "a sanctioned command does not consult the lock predicate either");
-
-// ── 5. custom / MCP tools are NOT pi's write surface — they pass ────────────
 setClassify("write");
-r = await call("begin_change", { task_id: "x", description: "y" });
-note(!r.blocked, "a non-native (MCP/custom) tool passes — this gate covers pi's own write surface");
 
-// ── 6. governance UNAVAILABLE => fail CLOSED ───────────────────────────────
-process.env.GOV_STUB_MODE = "unavailable";
-r = await call("write", { file_path: "/tmp/fake-repo/x.txt" });
-note(r.blocked, "governance UNAVAILABLE => write BLOCKED (fail CLOSED, never fail open)");
-note(r.reason.includes("GOVERNANCE UNAVAILABLE"), "the unavailable block says so explicitly");
-note(r.reason.includes("THE COST"), "the unavailable block states what the refusal costs");
-
-// ── 7. the LOCK CLI missing entirely => fail CLOSED ───────────────────────
-process.env.FLEET_GOVERNANCE_CLI = path.join(tmp, "does-not-exist.py");
-r = await call("write", { file_path: "/tmp/fake-repo/x.txt" });
-note(r.blocked, "governance CLI missing => write BLOCKED (fail CLOSED, not a silent pass)");
-process.env.FLEET_GOVERNANCE_CLI = stubCli;
-process.env.GOV_STUB_MODE = "refused";
-
-// ── 8. no repo resolvable => fail CLOSED ──────────────────────────────────
-delete process.env.FLEET_SESSION_REPO;
-const cwdBefore = process.cwd();
-const nonRepo = fs.mkdtempSync(path.join(os.tmpdir(), "not-a-repo-"));
-process.chdir(nonRepo);
-r = await call("write", { file_path: "/tmp/x.txt" });
-process.chdir(cwdBefore);
-note(r.blocked, "no repo + no FLEET_SESSION_REPO => write BLOCKED (nothing to govern)");
-note(r.reason.includes("CANNOT DETERMINE THE REPO"), "the unresolved block says which one is missing");
-process.env.FLEET_SESSION_REPO = "/tmp/fake-repo";
-
-// ── 8b. a call that NAMES a path inside a repo RESOLVES it (the args leg) ──
-// Measured on a macOS host (pi, titus, 2026-10-18): the gate consulted only the
-// env var and pi's own cwd, so a session launched outside the checkout was
-// refused with "CANNOT DETERMINE THE REPO" — a dead end, because the one command
-// that would have proven the repo was itself the write being blocked.
-delete process.env.FLEET_SESSION_REPO;
-const argsRepo = fs.mkdtempSync(path.join(os.tmpdir(), "args-leg-repo-"));
-require("node:child_process").execFileSync("git", ["init", "-q", argsRepo]);
-process.chdir(nonRepo);
-r = await call("write", { file_path: `${argsRepo}/address-args-leg.txt` });
-process.chdir(cwdBefore);
-note(!String(r.reason || "").includes("CANNOT DETERMINE THE REPO"),
-     "a write that NAMES a path inside a repo resolves that repo from the call's own args " +
-     "(env unset, cwd outside the repo)");
-try { fs.rmSync(argsRepo, { recursive: true, force: true }); } catch { /* best effort */ }
-
-// ── 8c. git NOT on PATH: the repo is still found (#2) ─────────────────────
-// The lookup used to depend entirely on git being callable from THIS process; a
-// launcher with a stripped PATH made every lookup fail while git worked in the
-// operator's own shell. Finding where a repo STARTS needs no git — only READING
-// it does — so the walk upward must carry it alone.
-const fsRepo = fs.mkdtempSync(path.join(os.tmpdir(), "fs-walk-repo-"));
-fs.mkdirSync(path.join(fsRepo, ".git"));       // .git present, no git binary required
-const savedPath = process.env.PATH;
-delete process.env.FLEET_SESSION_REPO;
-process.env.PATH = "/nonexistent-bin";          // git cannot be executed at all
-try {
-  process.chdir(nonRepo);
-  r = await call("write", { file_path: `${fsRepo}/nested/file.txt` });
-} finally {
-  process.env.PATH = savedPath;
-  process.chdir(cwdBefore);
+// ── 5. opening a lock ───────────────────────────────────────────────────────
+const beginChange = (target, options = "") => `python3 ${stubCli} ${options}begin_change ` +
+  `'${JSON.stringify({ task_id: "t", description: "d", repo_path: target })}'`;
+const beforeBootstrap = lockCalls();
+for (const [target, options] of [["/tmp/project-a", ""], ["/tmp/project-b", "--repo /tmp/project-b "]]) {
+  r = await bash(beginChange(target, options));
+  note(!r.blocked, `explicit-repo begin_change bootstraps target ${target}`);
 }
-note(!String(r.reason || "").includes("CANNOT DETERMINE THE REPO"),
-     "with git absent from PATH, a repo is STILL found by walking up for .git");
-try { fs.rmSync(fsRepo, { recursive: true, force: true }); } catch { /* best effort */ }
-process.env.FLEET_SESSION_REPO = "/tmp/fake-repo";
+r = await bash(beginChange("/tmp/nonexistent-target-repo"));
+note(!r.blocked, "an absolute repo_path the gate cannot see is still bootstrapped (existence is the CLI's check, not the gate's)");
+note(lockCalls() === beforeBootstrap, "explicit-repo begin_change does not call check_repo_lock");
+const notBootstrap = [
+  `python3 ${stubCli} begin_change '{"task_id":"missing-repo"}'`,
+  `python3 ${stubCli} begin_change '{"task_id":"relative-repo","repo_path":"projects/app"}'`,
+  `python3 ${stubCli} begin_change '{not-json}'`,
+  `${beginChange("/tmp/fake-repo")} && rm x`,
+  `python3 ${stubCli} end_change '{"task_id":"cross-repo","repo_path":"/tmp/fake-repo"}'`,
+  `python3 /tmp/not-the-configured-cli.py begin_change '{"task_id":"other","repo_path":"/tmp/fake-repo"}'`,
+];
+notBootstrap.push(
+  beginChange("/tmp/fake-repo", "--repo $(touch${IFS}x) "),
+  beginChange("/tmp/fake-repo", "--repo `touch${IFS}x` "),
+);
+for (const cmd of notBootstrap) {
+  r = await bash(cmd);
+  note(r.blocked, `uncovered non-bootstrap governance/write command remains blocked: ${cmd}`);
+}
 
-// ── 9. the adapter registers NO tools and holds NO classifier of its own ───
-note(tools.length === 0,
-     `the gate registers ZERO tools (got ${tools.length}) — it is an adapter over the shared implementation, not a second surface`);
-const src = fs.readFileSync(EXT, "utf8");
-const dead = ["READ_ONLY_COMMANDS", "READ_ONLY_GIT", "READ_ONLY_SYSTEMCTL", "isReadOnlySingle",
-              "allSegmentsReadOnly", "COMPOUND_WRITE_CHARS", "toolNeedsLock", "curlReadOnly",
-              "gitArgsReadOnly"]
-  .filter((s) => src.includes(s));
-note(dead.length === 0,
-     `the adapter holds NO local classifier table (found: ${dead.length ? dead.join(", ") : "none"})`);
-note(src.includes("loop-gov-classify"),
-     "the adapter names the shared classify CLI it delegates to");
+// ── 6. attribution follows the gate: files by their path, shell by the cwd ──
+r = await call("write", { path: inRepo }, outside);
+note(r.blocked, "a write that NAMES a path inside a repo is checked against that repo, whatever the cwd");
+r = await call("write", { path: path.join(outside, "x") });
+note(!r.blocked, "a write to a path in no repo is allowed, whatever the cwd");
+r = await bash("cp a b", outside);
+note(r.blocked, "write-class bash outside any repo is checked against the FLEET_SESSION_REPO pin");
+await withEnv({ FLEET_SESSION_REPO: null }, async () => {
+  r = await bash("cp a b", outside);
+  note(!r.blocked, "write-class bash outside any repo, with no pin, is allowed");
+});
+await withEnv({ PATH: "/nonexistent-bin", FLEET_GOVERNANCE_PYTHON:
+  execFileSync(PYTHON, ["-c", "import sys; print(sys.executable)"], { encoding: "utf8" }).trim() },
+async () => {
+  r = await call("write", { path: path.join(repo, "nested", "file.txt") }, outside);
+  note(r.blocked && r.reason.includes("GOVERNANCE LOCK REQUIRED"),
+       "with git absent from PATH, a repo is STILL found");
+});
+
+// ── 7. a push the closed cycle already reviewed ─────────────────────────────
+{
+  const proj = path.join(tmp, "pushed");
+  const git = (...args) => execFileSync("git", ["-C", proj, "-c", "user.name=t", "-c", "user.email=t@t",
+    "-c", "commit.gpgsign=false", "-c", `core.hooksPath=${path.join(tmp, "no-hooks")}`, ...args],
+    { encoding: "utf8" }).trim();
+  fs.mkdirSync(proj);
+  git("init", "-q", "-b", "main");
+  git("commit", "-q", "--allow-empty", "-m", "base");
+  const base = git("rev-parse", "HEAD");
+  git("update-ref", "refs/remotes/origin/main", base);
+  git("commit", "-q", "--allow-empty", "-m", "reviewed");
+  const tip = git("rev-parse", "HEAD");
+  r = await bash("git push", proj);
+  note(r.blocked, "NO lock, no review receipt => a lone git push is BLOCKED");
+  fs.writeFileSync(path.join(process.env.FLEET_GOVERNANCE_STATE_DIR, `.reviewed-pushed-${tip}.json`),
+    JSON.stringify({ verdict: "CLEAN", tip_sha: tip, base_sha: base }));
+  r = await bash("git push", proj);
+  note(!r.blocked, "NO lock, a CLEAN receipt covers the range => a lone git push is ALLOWED");
+  r = await bash("git push --force", proj);
+  note(r.blocked, "the receipt covers a lone push only: git push --force is still BLOCKED");
+}
+
+// ── 8. no verdict => BLOCK, except the two recovery literals ────────────────
+const updater = [
+  "bash ~/steadfaste-fleet/ops/scripts/fleet-update.sh",
+  "~/steadfaste-fleet/ops/scripts/fleet-update.sh --status",
+];
+const notUpdater = [
+  "bash ~/steadfaste-fleet/ops/scripts/fleet-update.sh | tail -5",
+  "bash ~/steadfaste-fleet/ops/scripts/fleet-update.sh && rm x",
+  "bash ~/other/ops/scripts/fleet-update.sh",
+];
+setLock("allowed"); // a lock would cover the repo: only the failure can block
+for (const [what, env, says] of [
+  ["the gate exits 2", { FLEET_WRITE_GATE_CLI: fakeCore, GOV_FAKE_CORE: "exit2" }, "the gate broke like this"],
+  ["the gate prints garbage", { FLEET_WRITE_GATE_CLI: fakeCore, GOV_FAKE_CORE: "garbage" }, "GOVERNANCE UNAVAILABLE"],
+  ["the gate prints nothing", { FLEET_WRITE_GATE_CLI: fakeCore, GOV_FAKE_CORE: "silent" }, "GOVERNANCE UNAVAILABLE"],
+  ["the gate returns an unknown decision", { FLEET_WRITE_GATE_CLI: fakeCore, GOV_FAKE_CORE: "undecided" }, "no decision"],
+  ["the gate is missing", { FLEET_WRITE_GATE_CLI: path.join(tmp, "no-gate.py") }, "the gate exited"],
+  ["the interpreter is missing", { FLEET_GOVERNANCE_PYTHON: path.join(tmp, "no-python") }, "ENOENT"],
+  ["the classifier is missing", { FLEET_CLASSIFY_CLI: path.join(tmp, "no-cli.py") }, null],
+  ["the classifier fails", { GOV_STUB_CLASSIFY: "rc3" }, null],
+  ["the classifier prints garbage", { GOV_STUB_CLASSIFY: "garbage" }, null],
+]) {
+  await withEnv(env, async () => {
+    // A file write needs no classifier, so only a broken gate stops it.
+    if (says) {
+      r = await call("write", { path: inRepo });
+      note(r.blocked && r.reason.includes(says) && r.reason.includes("fleet-update.sh"),
+           `${what} => write BLOCKED, with the cause and the operator's remedy`);
+    }
+    r = await bash("ls");
+    note(r.blocked && r.reason.includes(says ?? "WRITE-CLASSIFICATION UNAVAILABLE"),
+         `${what} => bash BLOCKED, reads included`);
+    const open = [];
+    for (const cmd of [...updater, beginChange("/tmp/project-a")]) {
+      if (!(await bash(cmd)).blocked) open.push(cmd);
+    }
+    note(open.length === 3, `${what} => fleet-update.sh and begin_change still run`);
+    const leaked = [];
+    for (const cmd of [...notUpdater, ...notBootstrap]) {
+      if (!(await bash(cmd)).blocked) leaked.push(cmd);
+    }
+    if (!(await call("powershell", { command: updater[0] })).blocked) leaked.push("powershell");
+    note(leaked.length === 0, `${what} => nothing near those literals runs (ran: ${leaked.join(", ") || "none"})`);
+  });
+}
+setLock("unavailable");
+r = await call("write", { path: inRepo });
+note(r.blocked && r.reason.includes("GOVERNANCE UNAVAILABLE"),
+     "governance UNAVAILABLE => write BLOCKED (fail CLOSED, never fail open)");
+setLock("allowed");
+await withEnv({ FLEET_GOVERNANCE_CLI: path.join(tmp, "no-lock-cli.py") }, async () => {
+  r = await call("write", { path: inRepo });
+  note(r.blocked, "governance CLI missing => write BLOCKED (fail CLOSED, not a silent pass)");
+});
+setClassify("db");
+r = await bash(updater[0]);
+note(r.blocked, "a refusal the gate DID decide is final: the recovery literals do not override it");
+setClassify("write");
+for (const [what, tool, input, cwd] of [
+  ["a shell call with no command", "bash", {}, repo],
+  ["a write with no path", "write", { content: "x" }, repo],
+  ["a malformed file URL", "write", { path: "file://%zz" }, repo],
+  ["a session with no absolute cwd", "write", { path: inRepo }, ""],
+]) {
+  r = await call(tool, input, cwd);
+  note(r.blocked && !r.reason.includes("the handler threw"), `${what} => BLOCKED`);
+}
+
+const hang = await hangResult;
+note(hang.blocked && hang.reason.includes("no verdict in 30 s") && hang.ms < 45_000,
+     `the gate hangs => write BLOCKED at the extension's own limit (${(hang.ms / 1000).toFixed(1)} s)`);
+let survivor = true;
+if (fs.existsSync(hangPid)) {
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  try { process.kill(Number(fs.readFileSync(hangPid, "utf8")), 0); } catch { survivor = false; }
+}
+note(!survivor, "the hung gate's own children are killed with it");
+
+// ── 9. through pi's own extension runner: the real load, dispatch and ctx ───
+const piIndex = path.resolve(path.dirname(jitiPath), "../..", "@earendil-works/pi-coding-agent/dist/index.js");
+const piApi = fs.existsSync(piIndex) ? await import(pathToFileURL(piIndex)) : {};
+if (piApi.ExtensionRunner && piApi.discoverAndLoadExtensions) {
+  const loaded = await piApi.discoverAndLoadExtensions([EXT], outside, path.join(tmp, "agent-dir"));
+  note(loaded.errors.length === 0 && loaded.extensions.length === 1,
+       `pi's own loader loads the extension ${JSON.stringify(loaded.errors)}`);
+  const runner = new piApi.ExtensionRunner(loaded.extensions, loaded.runtime, repo, {}, {});
+  const emit = (input) => runner.emitToolCall({ type: "tool_call", toolCallId: "t", toolName: "write", input });
+  setLock("refused");
+  let res = await emit({ path: "x.txt" });
+  note(res?.block === true && res.reason.includes(`Repo: ${repo}\n`),
+       "pi's runner: an uncovered write is blocked, its relative path taken from the session's cwd");
+  setLock("allowed");
+  res = await emit({ path: "x.txt" });
+  note(!res?.block, "pi's runner: a covered write runs");
+} else {
+  console.log("NOT RUN: this pi exports no ExtensionRunner — the dispatch check is skipped");
+}
+
+// ── 10. diagnostics ─────────────────────────────────────────────────────────
+const log = fs.existsSync(process.env.FLEET_GOVERNANCE_LOG)
+  ? fs.readFileSync(process.env.FLEET_GOVERNANCE_LOG, "utf8") : "";
+note(["GOV_VERDICT", "GOV_UNAVAILABLE", "GOV_RECOVERY", "GOV_BOOTSTRAP"].every((t) => log.includes(t)),
+     "verdicts, failures and both recovery lanes are written to the log file");
 
 // ── cleanup + verdict ──────────────────────────────────────────────────────
 try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* best effort */ }
-try { fs.rmSync(nonRepo, { recursive: true, force: true }); } catch { /* best effort */ }
 
 console.log("");
 if (failures.length) {
