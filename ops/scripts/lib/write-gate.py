@@ -233,6 +233,15 @@ _BRANCH = r"[A-Za-z0-9][A-Za-z0-9._/-]*"
 _LONE_PUSH = re.compile(r"git[ \t]+push(?:[ \t]+" + _REMOTE + r"(?:[ \t]+(" + _BRANCH + r"))?)?")
 
 
+def _dogfood_pattern() -> "re.Pattern[str]":
+    """The mandatory pre-push step, as ONE command: `bash <deployed fleet-dogfood.sh> [--force]`.
+    Only the deployed script's exact path (absolute or `~`) is accepted: a looser path would let
+    any file named fleet-dogfood.sh run lock-free. No other flag, no compound, no interpreter flag."""
+    script = re.escape(str(Path.home() / ".steadfaste-fleet" / "scripts" / "fleet-dogfood.sh"))
+    tilde = re.escape("~/.steadfaste-fleet/scripts/fleet-dogfood.sh")
+    return re.compile(r"bash[ \t]+(?:" + script + "|" + tilde + r")(?:[ \t]+--force)?")
+
+
 def _git(repo: str, timeout: float, *args: str) -> str:
     """stdout of a git command, or "" when it fails. "" is never a pass."""
     rc, out, _ = _run(["git", "-C", repo, *args], timeout)
@@ -244,13 +253,14 @@ def push_covered_by_receipt(command: str, repo: str, tools: Tools, deadline: flo
     receipt covers origin/main..HEAD. Every doubt, failure and timeout is False: the caller then
     asks for a lock exactly as before."""
     match = _LONE_PUSH.fullmatch(command.strip())
-    if not match:
+    dogfood = match is None and _dogfood_pattern().fullmatch(command.strip()) is not None
+    if not match and not dogfood:
         return False
 
     def left() -> float:
         return deadline - time.monotonic()
 
-    named = match.group(1)
+    named = match.group(1) if match else None
     if named and named != "HEAD" and \
             named != _git(repo, left(), "symbolic-ref", "--quiet", "--short", "HEAD"):
         return False
@@ -326,7 +336,8 @@ def refused_message(harness: str, repo: str, detail: str, tools: Tools) -> str:
         "exempt from this check. For work in a different repository, name that repo in repo_path.",
         "A plain `git push` (no flags) needs no lock once the cycle that reviewed those commits",
         "is closed: its CLEAN review receipt covers the push. A commit made after that close does",
-        "not count.",
+        "not count. So does the lone pre-push step `bash ~/.steadfaste-fleet/scripts/fleet-dogfood.sh",
+        "--force`, run by itself (no pipe, no `&&`): do NOT pipe a push or dogfood through tail.",
         "",
         "Read-only work needs no lock: read/search tools, or read-only commands (ls, cat, grep,",
         "git status, ...) and compounds of them. A redirect, a substitution, or any mutating",

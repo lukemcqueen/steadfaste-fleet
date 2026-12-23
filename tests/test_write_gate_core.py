@@ -334,6 +334,48 @@ def test_anything_but_the_lone_push_still_needs_a_lock(w, pushable, command):
     assert outcome(w.shell(command, repo)) == ("deny", "lock-required")
 
 
+# S4 (F5): the mandatory pre-push dogfood is the other half of "ship what a closed cycle reviewed";
+# without this carve-out every ship needed a push-only cycle just to hold a lock for it.
+_DOGFOOD = f"bash {Path.home()}/.steadfaste-fleet/scripts/fleet-dogfood.sh"
+
+
+@pytest.mark.parametrize("command", [f"{_DOGFOOD} --force", _DOGFOOD,
+                                     "bash ~/.steadfaste-fleet/scripts/fleet-dogfood.sh --force"])
+def test_lone_dogfood_of_a_reviewed_range_needs_no_lock(w, pushable, command):
+    repo, _ = pushable
+    assert outcome(w.shell(command, repo)) == ("allow", "review-receipt")
+
+
+@pytest.mark.parametrize("command", [
+    f"{_DOGFOOD} --force && touch x", f"{_DOGFOOD}; touch x", f"{_DOGFOOD} | cat",
+    f"{_DOGFOOD} > log", f"{_DOGFOOD} $(touch x)", f"{_DOGFOOD} --force --other",
+    f"{_DOGFOOD} extra", "bash /tmp/evil/fleet-dogfood.sh --force.sh",
+    "bash /tmp/evil/fleet-dogfood.sh --force", f"bash {Path.home()}/.steadfaste-fleet/scripts/x/fleet-dogfood.sh",
+    "bash scripts/fleet-dogfood.sh --force",
+    "bash /Users/other/.steadfaste-fleet/scripts/fleet-dogfood.sh --force",
+    "bash $HOME/.steadfaste-fleet/scripts/fleet-dogfood.sh --force",
+    f"bash -x {Path.home()}/.steadfaste-fleet/scripts/fleet-dogfood.sh --force",
+    f"bash {Path.home()}/.steadfaste-fleet/scripts/not-dogfood.sh --force", "sh -c 'fleet-dogfood.sh'",
+    "bash ../fleet-dogfood.sh --force", "bash /a/../b/fleet-dogfood.sh --force",
+    "rm -rf x/fleet-dogfood.sh", f"{_DOGFOOD}\ntouch x", f"sudo {_DOGFOOD}",
+])
+def test_anything_but_the_lone_dogfood_still_needs_a_lock(w, pushable, command):
+    repo, _ = pushable
+    assert outcome(w.shell(command, repo)) == ("deny", "lock-required")
+
+
+def test_dogfood_without_a_covering_receipt_needs_a_lock(w, pushable):
+    repo, receipt = pushable
+    receipt.unlink()  # known-bad: nothing was reviewed, so dogfood is not free
+    assert outcome(w.shell(f"{_DOGFOOD} --force", repo)) == ("deny", "lock-required")
+
+
+def test_dogfood_after_an_unreviewed_commit_needs_a_lock(w, pushable):
+    repo, _ = pushable
+    _commit(repo, "c")
+    assert outcome(w.shell(f"{_DOGFOOD} --force", repo)) == ("deny", "lock-required")
+
+
 def test_push_without_a_covering_receipt_needs_a_lock(w, pushable):
     repo, receipt = pushable
     saved = json.loads(receipt.read_text())
