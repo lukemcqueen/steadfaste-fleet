@@ -476,6 +476,37 @@ def test_another_sessions_trailer_does_not_vouch_for_this_session():
     assert FAILURE_TEXT in text, f"a peer's commit was taken as this session's work: {text!r}"
 
 
+def _empty_lock_repo_while_another_repo_gains(trailer: str) -> str:
+    """Refusal text ("" when none): nothing committed in the lock's repo, one commit elsewhere
+    under the shared agent identity, carrying `trailer`."""
+    home = _sandbox("loop-gov-elsewhere-")
+    lock_repo = _mkrepo(home / "steadfaste-fleet", with_commit=False)
+    started_at = _iso(time.time())
+    time.sleep(1.1)
+    other = _mkrepo(home / "steadfaste-s1-model", with_commit=True)
+    if trailer:
+        _git(other, "commit", "-q", "--amend", "-m", f"work\n\nFLEET-Session: {trailer}")
+    lock = {"task_id": "t", "description": "d", "repo_slug": "steadfaste-fleet",
+            "repo_path": str(lock_repo), "started_at": started_at, "session_id": "S1",
+            "ttl_seconds": 3600}
+    with _EnvVar("FLEET_SESSION_REPO", str(other)):
+        block = mcp._adversarial_review_gate(lock, {"id": 5004})
+    return block.content[0].text if block is not None else ""
+
+
+def test_another_sessions_commit_elsewhere_is_not_this_sessions_work():
+    """Cycle 17088 (2026-12-23): a push-only cycle was refused for a peer session's commit."""
+    text = _empty_lock_repo_while_another_repo_gains("S2")
+    assert FAILURE_TEXT not in text, f"a peer session's commit was blamed on this one: {text!r}"
+
+
+def test_this_sessions_own_commit_elsewhere_is_still_refused():
+    """Controls: its own trailer, and a commit with no trailer at all, both still refuse."""
+    for trailer in ("S1", ""):
+        text = _empty_lock_repo_while_another_repo_gains(trailer)
+        assert FAILURE_TEXT in text, f"mis-tagged lock accepted (trailer={trailer!r}): {text!r}"
+
+
 def test_the_mis_tag_refusal_names_the_session_repo_when_it_is_known():
     """The refusal's job is to say WHICH repo the session is actually in — the enforcer
     injects that path, so the message must use it rather than leaving the reader to guess."""

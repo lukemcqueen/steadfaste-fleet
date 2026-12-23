@@ -150,3 +150,34 @@ def test_unwritable_hooks_dir_warns_and_does_not_abort(fleet_env):
     assert "AFTER" in r.stdout, "set -e caller kept running"
     assert "could not refresh pre-commit hook" in r.stderr
     assert (hooks / "pre-commit").read_text() == stale
+
+
+# ── push keepalive ───────────────────────────────────────────────────────────
+def _ssh_command(env, repo):
+    return env.run(["git", "-C", str(repo), "config", "--get", "core.sshCommand"]).stdout.strip()
+
+
+def test_push_keepalive_is_set_once_and_reaches_worktrees(fleet_env):
+    clone, wt, _bare = _repos(fleet_env)
+    r = scan(fleet_env, f'fleet_ensure_push_keepalive "{clone}"')
+    assert "set core.sshCommand" in r.stdout, r.stderr
+    for repo in (clone, wt):
+        assert "ServerAliveInterval=30" in _ssh_command(fleet_env, repo)
+    r = scan(fleet_env, f'fleet_ensure_push_keepalive "{clone}"')
+    assert r.returncode == 0 and r.stdout == "", "a second run changes nothing"
+
+
+def test_push_keepalive_keeps_the_persons_own_ssh_command(fleet_env):
+    clone, _wt, _bare = _repos(fleet_env)
+    fleet_env.git("config", "--global", "core.sshCommand", "ssh -i /k")
+    scan(fleet_env, f'fleet_ensure_push_keepalive "{clone}"')
+    assert _ssh_command(fleet_env, clone) == "ssh -i /k"
+
+
+def test_push_keepalive_skips_a_path_that_is_no_repo(fleet_env):
+    r = scan(fleet_env, f'fleet_ensure_push_keepalive "{fleet_env.home}/none"; echo END')
+    assert r.stdout.strip() == "END", r.stderr
+
+
+def test_the_deploy_sets_the_push_keepalive():
+    assert 'fleet_ensure_push_keepalive "$REPO_DIR"' in FLEET_UPDATE.read_text(encoding="utf-8")

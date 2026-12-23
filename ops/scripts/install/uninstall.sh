@@ -227,6 +227,9 @@ _un_repo_hooks() {
       _un_do "${repo}: remove fleet hook ${f}" rm -f "${hooks}/${f}"
     fi
   done
+  if [[ "$(git -C "$repo" config --local core.sshCommand 2>/dev/null || true)" == "$FLEET_PUSH_SSH_COMMAND" ]]; then
+    _un_do "${repo}: unset local core.sshCommand" git -C "$repo" config --local --unset core.sshCommand
+  fi
   local_hp="$(git -C "$repo" config --local core.hooksPath 2>/dev/null || true)"
   if [[ -n "$local_hp" && "$local_hp" == "$hooks" ]]; then
     global_hp="$(git config --global core.hooksPath 2>/dev/null || true)"

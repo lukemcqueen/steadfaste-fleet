@@ -1360,6 +1360,27 @@ restart_dashboard() {
   fi
 }
 
+# Stale governance locks: run the repo's ONE sweep instead of a second copy of its rule.
+# The copy that lived here removed every lock with a heartbeat older than a fixed 3600 s, so a
+# deploy deleted the valid lock of any session that had asked for a longer ttl_seconds. The
+# sweep honours each lock's own TTL, keeps a lock whose agent has committed since its heartbeat,
+# never deletes a lock it cannot parse, and resolves the PENDING cycle before it removes a lock.
+# Known gap (unchanged): a heartbeat refreshed between the sweep's read and its unlink is lost.
+# Never aborts the update; a sweep that is missing or fails removes nothing and says so.
+clean_stale_governance_locks() {
+  local tool="${FLEET_DEPLOY_HOME}/scripts/purge-stale-governance-locks.py" out rc=0
+  if [[ ! -f "$tool" ]]; then
+    warn "stale-lock sweep not found (${tool}) — no lock was removed"
+    return 0
+  fi
+  out="$(FLEET_DEPLOY_HOME="${FLEET_DEPLOY_HOME}" python3 "$tool" 2>&1)" || rc=$?
+  if [[ -n "$out" ]]; then printf '%s\n' "$out" | sed 's/^/  /'; fi
+  if (( rc != 0 )); then
+    warn "stale-lock sweep needs attention (rc=${rc}) — see the lines above"
+  fi
+  return 0
+}
+
 # Live gateway configs (gateway-<agent>.yaml) are host-owned, so
 # deploying a new example never updates them. config_repair.py adds what the
 # current contract expects and a config predates (today: the adapters'
@@ -3793,6 +3814,9 @@ main() {
 
     # Install pre-commit scoring hook in repo
     install_precommit_hook
+
+    # Its pre-push gate runs for minutes while the SSH connection sits idle
+    fleet_ensure_push_keepalive "$REPO_DIR"
   fi
 
   # Live gateway configs: add what the current contract expects (idempotent)
@@ -4283,36 +4307,8 @@ print("in-sync" if (d.get("drifted") == [] and d.get("missing") == []
   done
 
   # ── Clean stale governance locks ─────────────────────────
-  # First pass: clean locks whose heartbeat has exceeded TTL
-  # ⚠️ TZ BUG (2026-08-05): slicing [:19] STRIPPED the ISO-8601 'Z', so
-  # `date -d` parsed UTC as LOCAL — a FRESH lock on a UTC+9 host (KST)
-  # looked 9h old and was purged on every deploy. Fixed by keeping the 'Z'.
-  # ⚠️ macOS PORTABILITY BUG (2026-08-10, Titus): `date -d` is GNU-only —
-  # macOS BSD date fails, and the old `|| echo 0` fallback FAILED OPEN:
-  # epoch=0 → age = now - 0 ≈ 1.78e9s > 3600 → EVERY lock (including fresh
-  # v2 session locks) deleted on every macOS deploy. Epoch is now computed
-  # via python3 (handles 'Z' on both platforms) and failures SKIP the lock.
-  for _lock in "$STATE_DIR"/.governance-*.json; do
-    [ -f "$_lock" ] || continue
-    local _lock_heartbeat
-    _lock_heartbeat=$(python3 -c "import json; print(json.load(open('$_lock')).get('heartbeat_at',''))" 2>/dev/null || echo "")
-    if [[ -n "$_lock_heartbeat" ]]; then
-      local _heartbeat_epoch _now
-      # Portable epoch — macOS BSD date has no -d; python3 parses ISO-8601
-      # with 'Z' on both Linux and macOS.
-      _heartbeat_epoch=$(python3 -c "
-from datetime import datetime
-print(int(datetime.fromisoformat('$_lock_heartbeat'.replace('Z','+00:00')).timestamp()))
-" 2>/dev/null || echo "")
-      _now=$(date +%s)
-      # FAIL-SAFE (P1-A rule): unparseable/empty heartbeat → SKIP, never
-      # delete. A lock we cannot age-verify must be treated as LIVE.
-      if [[ -n "$_heartbeat_epoch" ]] && [[ $(( _now - _heartbeat_epoch )) -gt 3600 ]]; then
-        rm -f "$_lock"
-        info "Cleaned stale governance lock: $_lock"
-      fi
-    fi
-  done
+  # First pass: locks past their OWN ttl_seconds (see the function).
+  clean_stale_governance_locks
 
   # Second pass: clean legacy slug-based lock files (upgrade from v1→v2)
   # These use the old naming scheme .governance-{slug}.json or .governance-generic.json

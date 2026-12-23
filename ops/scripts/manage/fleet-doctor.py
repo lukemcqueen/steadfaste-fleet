@@ -97,6 +97,10 @@ def candidate_interpreters():
     somewhere else must not be overruled. The fleet venv is the fallback, and a
     `PYTHON=`-style override is deliberately NOT invented here: one declaration
     per host is the rule.
+
+    "The current one" is compared by PATH, never by realpath: a venv's python3 is a symlink to
+    the base interpreter it was made from, so resolving it made the fleet venv look identical to
+    the bare python3 that lacks its packages, and the doctor stayed degraded (2026-12-23, macOS).
     """
     declared = os.environ.get("FLEET_PYTHON", "")
     if not declared:
@@ -110,12 +114,12 @@ def candidate_interpreters():
         except OSError:
             pass
     fleet = os.path.join(os.path.expanduser("~"), ".steadfaste-fleet", "venv", "bin", "python3")
-    current = os.path.realpath(sys.executable)
+    current = os.path.abspath(sys.executable)
     out = []
     for cand in (declared, fleet):
         if not cand or not os.path.isfile(cand):
             continue
-        if os.path.realpath(cand) == current:
+        if os.path.abspath(cand) == current:
             continue
         if cand not in out:
             out.append(cand)

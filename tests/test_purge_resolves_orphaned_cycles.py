@@ -186,6 +186,53 @@ def test_the_sweep_removes_a_lock_whose_agent_committed_only_before_the_heartbea
         assert _rows(home, "idle-task")[0]["decision"] == "MOVE_ON"
 
 
+def _run_deploy_cleanup(home: Path) -> subprocess.CompletedProcess:
+    """Run fleet-update.sh's own clean_stale_governance_locks (extracted, under its set -e)."""
+    src = (SCRIPT.parents[1] / "fleet-update.sh").read_text(encoding="utf-8")
+    body = src[src.index("clean_stale_governance_locks() {"):]
+    body = body[:body.index("\n}\n") + 3]
+    prog = ('set -euo pipefail; warn() { echo "WARN $*"; }; info() { echo "$*"; }\n'
+            + body + "\nclean_stale_governance_locks; echo REACHED_END\n")
+    return subprocess.run(["bash", "-c", prog], capture_output=True, text=True, timeout=60,
+                          env={**os.environ, "FLEET_DEPLOY_HOME": str(home)})
+
+
+def test_a_deploy_keeps_a_lock_that_is_inside_its_own_ttl():
+    """A deploy used a fixed 3600 s cutoff and deleted valid locks of longer-TTL sessions."""
+    with tempfile.TemporaryDirectory() as tmp:
+        home = _cortex_home(Path(tmp))
+        (home / "scripts").mkdir()
+        (home / "scripts" / SCRIPT.name).write_bytes(SCRIPT.read_bytes())
+        valid = _lock(home, "long-ttl", minutes_ago=90)
+        state = json.loads(valid.read_text())
+        state["ttl_seconds"] = 14400
+        valid.write_text(json.dumps(state))
+        dead = _lock(home, "dead", minutes_ago=90)            # control: ttl 3600, really stale
+        r = _run_deploy_cleanup(home)
+        assert "REACHED_END" in r.stdout, r.stdout + r.stderr
+        assert valid.exists(), "the deploy deleted a lock that was inside its own TTL"
+        assert not dead.exists(), "a lock past its own TTL must still be removed"
+
+
+def test_a_deploy_goes_on_when_the_sweep_is_missing_or_fails():
+    with tempfile.TemporaryDirectory() as tmp:
+        home = _cortex_home(Path(tmp), with_db=False)         # no store: the sweep exits 2
+        lock = _lock(home)
+        r = _run_deploy_cleanup(home)
+        assert "sweep not found" in r.stdout and "REACHED_END" in r.stdout, r.stdout + r.stderr
+        (home / "scripts").mkdir()
+        (home / "scripts" / SCRIPT.name).write_bytes(SCRIPT.read_bytes())
+        r = _run_deploy_cleanup(home)
+        assert "rc=2" in r.stdout and "REACHED_END" in r.stdout, r.stdout + r.stderr
+        assert lock.exists()
+
+
+def test_the_deploy_calls_the_sweep_and_has_no_cutoff_of_its_own():
+    src = (SCRIPT.parents[1] / "fleet-update.sh").read_text(encoding="utf-8")
+    assert "\n  clean_stale_governance_locks\n" in src
+    assert "-gt 3600" not in src
+
+
 def test_the_rescue_and_the_closer_match_the_fleet_implementations():
     """DRIFT SMOKE TEST — tokens only, and deliberately not the real parity check.
 

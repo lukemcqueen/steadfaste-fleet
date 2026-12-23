@@ -144,3 +144,21 @@ def test_candidates_exclude_an_interpreter_that_is_the_current_one(doctor, monke
     # instead of picking up this host's real venv.
     monkeypatch.setattr(doctor.os.path, "expanduser", lambda p: str(tmp_path))
     assert doctor.candidate_interpreters() == []
+
+
+def test_a_venv_symlinked_to_the_current_python_is_still_a_candidate(doctor, monkeypatch, tmp_path):
+    """A venv's python3 is a symlink to its base interpreter. Comparing realpaths dropped the
+    fleet venv exactly when the doctor ran under that base, so it never re-executed."""
+    import os
+    base = os.path.realpath(sys.executable)
+    venv_py = tmp_path / ".steadfaste-fleet" / "venv" / "bin" / "python3"
+    venv_py.parent.mkdir(parents=True)
+    venv_py.symlink_to(base)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("FLEET_PYTHON", raising=False)
+
+    monkeypatch.setattr(doctor.sys, "executable", base)
+    assert doctor.candidate_interpreters() == [str(venv_py)]
+
+    monkeypatch.setattr(doctor.sys, "executable", str(venv_py))   # control: already in the venv
+    assert doctor.candidate_interpreters() == []

@@ -256,6 +256,17 @@ def test_fleet_hooks_and_local_pin_removed_foreign_kept(fleet_env, where):
     assert r2.stdout.strip() == "", "local hooksPath unset once no global remains"
 
 
+@pytest.mark.parametrize("value,kept", [
+    ("ssh -o ServerAliveInterval=30 -o ServerAliveCountMax=40", False), ("ssh -i /k", True)])
+def test_push_keepalive_removed_but_a_persons_ssh_command_kept(fleet_env, value, kept):
+    clone = install(fleet_env)
+    fleet_env.git("-C", str(clone), "config", "--local", "core.sshCommand", value)
+    r = un(fleet_env, clone)
+    assert r.returncode == 0, (r.stdout[-2000:], r.stderr[-2000:])
+    left = fleet_env.run(["git", "-C", str(clone), "config", "--local", "core.sshCommand"])
+    assert left.stdout.strip() == (value if kept else "")
+
+
 def test_foreign_global_hookspath_and_its_local_pins_are_kept(fleet_env):
     repo = fleet_env.scan_root / "proj"
     hooks = _repo_with_pin(fleet_env, repo)

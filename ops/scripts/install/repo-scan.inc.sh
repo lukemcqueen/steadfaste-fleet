@@ -320,3 +320,25 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     *) echo "Usage: bash repo-scan.inc.sh scan | hooks-dir <repo> | pin | global-hooks" >&2; exit 2 ;;
   esac
 fi
+
+# ── Keep a push alive while its pre-push gate runs ──────────────────────────
+# git opens the SSH connection BEFORE it runs the pre-push hook, and the fleet repo's hook then
+# deploys and verifies for minutes. With no keepalive the server drops the idle connection, and
+# the push dies (exit 141) after every gate has passed. 30 s x 40 outlasts a slow gate.
+# Set in the repo's own config (worktrees share it). A core.sshCommand the person already has,
+# at any scope, is kept. uninstall.sh removes exactly this value.
+FLEET_PUSH_SSH_COMMAND="ssh -o ServerAliveInterval=30 -o ServerAliveCountMax=40"
+
+fleet_ensure_push_keepalive() {
+  local repo="$1"
+  git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || return 0
+  if [[ -n "$(git -C "$repo" config --get core.sshCommand 2>/dev/null || true)" ]]; then
+    return 0
+  fi
+  if git -C "$repo" config --local core.sshCommand "$FLEET_PUSH_SSH_COMMAND" 2>/dev/null; then
+    echo "  push keepalive: set core.sshCommand in ${repo}"
+  else
+    echo "  push keepalive: could NOT set core.sshCommand in ${repo} — a long pre-push gate may drop the push" >&2
+  fi
+  return 0
+}

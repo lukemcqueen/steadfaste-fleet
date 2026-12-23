@@ -5675,10 +5675,21 @@ def _repos_with_own_window_work(lock: dict, exclude: Path) -> list:
     one repo that is not evidence about this session at all; the lock-side test in the same
     guard already refuses to conclude anything without positive authorship
     (`_authored_commits`), so the elsewhere side has to meet the same bar.
+
+    A commit whose ``FLEET-Session:`` trailer names a DIFFERENT session is not evidence either:
+    every session on a host shares one git identity, so the author alone took a peer's commit for
+    this session's work (2026-12-23, cycle 17088). A commit with no trailer, or an ambiguous one,
+    still counts, as does every commit when this session's own id is unknown.
     """
     started_at = lock.get("started_at", "")
+    mine = lock.get("session_id", "")
+
+    def _may_be_mine(repo: Path, sha: str) -> bool:
+        return not mine or _commit_session(repo, sha) in ("", mine)
+
     return [r for r in _candidate_repos()
-            if r != exclude and _own_window_commits(r, started_at)]
+            if r != exclude
+            and any(_may_be_mine(r, sha) for sha in _own_window_commits(r, started_at))]
 
 
 def _session_repo_agrees(repo: Path, session_repo: Optional[Path]) -> bool:
