@@ -53,7 +53,9 @@ class World:
             cli.write_text(STUB)
         self.env = {"FLEET_GOVERNANCE_CLI": str(self.lock_cli),
                     "FLEET_CLASSIFY_CLI": str(self.classify_cli),
-                    "FLEET_GOVERNANCE_PYTHON": sys.executable}
+                    "FLEET_GOVERNANCE_PYTHON": sys.executable,
+                    "FLEET_GOVERNANCE_STATE_DIR": str(tmp / "state")}
+        (tmp / "state").mkdir()
         self.verdict(WRITE)
         self.lock(rc=1, out='{"covered": false}')
         self.outside = tmp / "outside"
@@ -277,6 +279,127 @@ def test_default_timeouts_are_the_reviewed_ones():
     assert (GATE.CLASSIFY_TIMEOUT, GATE.LOCK_TIMEOUT) == (5, 15)
 
 
+# ── a push the closed cycle already reviewed ─────────────────────────────────
+
+def _git(repo: Path, *args: str) -> str:
+    r = subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t",
+                        "-c", "commit.gpgsign=false", *args],
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    return r.stdout.strip()
+
+
+def _commit(repo: Path, name: str) -> str:
+    (repo / name).write_text(name)
+    _git(repo, "add", name)
+    _git(repo, "commit", "-q", "--no-verify", "-m", name)
+    return _git(repo, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def pushable(w):
+    """A real repo one reviewed commit ahead of origin/main, with the receipt the close writes."""
+    repo = w.tmp / "proj"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "config", "core.hooksPath", str(w.tmp / "no-hooks"))
+    base = _commit(repo, "a")
+    _git(repo, "update-ref", "refs/remotes/origin/main", base)
+    tip = _commit(repo, "b")
+    receipt = w.tmp / "state" / f".reviewed-proj-{tip}.json"
+    receipt.write_text(json.dumps({"verdict": "CLEAN", "tip_sha": tip, "base_sha": base}))
+    return repo, receipt
+
+
+@pytest.mark.parametrize("command", ["git push", "git push origin", "git push origin main",
+                                     "git push origin HEAD", "  git  push\torigin  "])
+def test_lone_push_of_a_reviewed_range_needs_no_lock(w, pushable, command):
+    repo, _ = pushable
+    v = w.shell(command, repo)
+    assert outcome(v) == ("allow", "review-receipt") and v["repo"] == str(repo)
+    assert w.lock_calls() == [str(repo)]  # governance was asked first and said "no lock"
+
+
+@pytest.mark.parametrize("command", [
+    "git push --force", "git push -f origin main", "git push --no-verify", "git push -u origin main",
+    "git push origin other", "git push origin main:prod", "git push origin +main",
+    "git push https://example.invalid/x.git", "git push ../elsewhere main",
+    "git -C . push", "git -c core.hooksPath=/dev/null push",
+    "git push && touch x", "git push; touch x", "git push | cat", "git push > log",
+    "git push origin main extra", "git push\ntouch x", "git push $(touch x)", "git push `touch x`",
+    "git push &", "cd . && git push", "sudo git push", "git pushx", "git commit -m x",
+])
+def test_anything_but_the_lone_push_still_needs_a_lock(w, pushable, command):
+    repo, _ = pushable
+    assert outcome(w.shell(command, repo)) == ("deny", "lock-required")
+
+
+def test_push_without_a_covering_receipt_needs_a_lock(w, pushable):
+    repo, receipt = pushable
+    saved = json.loads(receipt.read_text())
+    receipt.write_text(json.dumps({**saved, "verdict": "FINDINGS"}))
+    assert outcome(w.shell("git push", repo)) == ("deny", "lock-required")
+    receipt.write_text("{not json")
+    assert outcome(w.shell("git push", repo)) == ("deny", "lock-required")
+    receipt.unlink()
+    assert outcome(w.shell("git push", repo)) == ("deny", "lock-required")
+
+
+def test_a_commit_after_the_close_is_not_covered(w, pushable):
+    repo, _ = pushable
+    _commit(repo, "c")
+    v = w.shell("git push", repo)
+    assert outcome(v) == ("deny", "lock-required") and "plain `git push`" in v["message"]
+
+
+def test_a_receipt_for_another_repo_does_not_cover_this_one(w, pushable):
+    repo, receipt = pushable
+    receipt.rename(receipt.with_name(receipt.name.replace("-proj-", "-other-")))
+    assert outcome(w.shell("git push", repo)) == ("deny", "lock-required")
+
+
+def test_nothing_to_push_is_not_authorised(w, pushable):
+    repo, receipt = pushable
+    tip = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "update-ref", "refs/remotes/origin/main", tip)
+    receipt.write_text(json.dumps({"verdict": "CLEAN", "tip_sha": tip, "base_sha": tip}))
+    assert outcome(w.shell("git push", repo)) == ("deny", "lock-required")
+
+
+def test_receipt_never_overrides_unreachable_governance(w, pushable):
+    repo, _ = pushable
+    w.lock(rc=3, err="no server")
+    assert outcome(w.shell("git push", repo)) == ("deny", "governance-unavailable")
+
+
+def test_receipt_is_not_asked_when_a_lock_covers(w, pushable):
+    repo, _ = pushable
+    w.lock(rc=0, out="{}")
+    v = w.shell("git push", repo, FLEET_RECEIPT_CLI=str(w.tmp / "absent.py"))
+    assert outcome(v) == ("allow", "covered")
+
+
+def test_unusable_receipt_checker_means_a_lock_is_needed(w, pushable):
+    repo, _ = pushable
+    assert outcome(w.shell("git push", repo, FLEET_RECEIPT_CLI=str(w.tmp / "absent.py"))) == \
+        ("deny", "lock-required")
+    slow = w.tmp / "slow.py"
+    slow.write_text("import time\ntime.sleep(30)\nprint('1 x')\n")
+    start = time.monotonic()
+    v = w.decide({"kind": "shell", "command": "git push", "cwd": str(repo)}, timeouts=(5, 2),
+                 FLEET_RECEIPT_CLI=str(slow))
+    assert outcome(v) == ("deny", "lock-required") and time.monotonic() - start < 10
+    liar = w.tmp / "liar.py"
+    liar.write_text("import sys\nprint('1 x')\nsys.exit(1)\n")
+    assert outcome(w.shell("git push", repo, FLEET_RECEIPT_CLI=str(liar))) == ("deny", "lock-required")
+
+
+def test_receipt_rule_is_the_shared_one():
+    tools = GATE.Tools({})
+    assert Path(tools.receipt_cli) == REPO / "ops/scripts/lib/review-receipt-check.py"
+    assert Path(tools.state_dir) == Path.home() / ".steadfaste-fleet" / "state"
+
+
 # ── the bootstrap literal (parity with pi/verify-governance-extension.mjs) ───
 
 def _begin(cli, payload='{"task_id":"t","description":"d","repo_path":"/tmp/project-a"}',
@@ -380,6 +503,7 @@ def test_garbage_input_exits_2_with_a_refusal_and_no_verdict(w, stdin):
 @pytest.mark.parametrize("command,expected", [
     ("git status --short", ("allow", "read-only")),
     ("touch new-file", ("deny", "lock-required")),
+    ("git push", ("deny", "lock-required")),
     ("sqlite3 ~/.hermes/loop-governance.db 'DELETE FROM adversarial_reviews'",
      ("deny", "db-mutation")),
 ])

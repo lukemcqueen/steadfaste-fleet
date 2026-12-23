@@ -134,6 +134,14 @@ repo. There is ONE decision, `ops/scripts/lib/write-gate.py`, and it holds no
 table of its own: it asks `loop-gov-classify.py` what a shell command is and
 `loop-gov.py check_repo_lock` whether the repo is covered.
 
+Closing a cycle releases its lock, so the push that follows has none. The core
+therefore allows one lock-free write besides the `begin_change` bootstrap: a
+plain `git push` (no flags, no compound, optionally `<remote>` and the current
+branch) when `review-receipt-check.py --scan` says a CLEAN review receipt
+covers `origin/main..HEAD`. That is the rule the pre-push hook and the Hermes
+enforcer already apply, called and not copied. It is asked only after
+governance answered "no lock"; unreachable governance stays a refusal.
+
 An adapter is a translator. It maps the host's pre-tool payload to the
 normalized event, runs the core, and emits the host's native block:
 

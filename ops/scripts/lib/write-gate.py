@@ -12,16 +12,20 @@ EVENT   {"harness": str, "kind": "shell"|"write", "command": str (shell), "paths
 EXIT    0 = a verdict is on stdout. 2 = internal failure, a refusal on stderr. An adapter maps
         every non-zero exit, timeout and unparsable output to a BLOCK.
 
-This file holds no classification table and reads no lock state. It composes two shared answers:
+This file holds no classification table, reads no lock state and judges no receipt. It composes
+three shared answers:
   loop-gov-classify.py '<command>'                     is this command a write?
   loop-gov.py check_repo_lock '{"repo_path": ...}'     rc 0 covered, rc 1 refused, else unavailable
+  lib/review-receipt-check.py --scan ...               does a CLEAN review receipt cover this range?
 
 DECISION ORDER
   1. shell, classification unavailable       -> deny
   2. shell, mutates the governance store     -> deny, whatever else is true
   3. shell, read-only or sanctioned          -> allow, no lock
   4. shell, the begin_change bootstrap       -> allow (it is what creates coverage)
-  5. anything else is write-class: every repo it is attributed to needs a live lock
+  5. shell, a lone `git push` of a range a    -> allow (closing a cycle releases the lock; the
+     CLEAN review receipt covers                 receipt it wrote is the same accountability)
+  6. anything else is write-class: every repo it is attributed to needs a live lock
 
 ATTRIBUTION
   write  each path, symlinks resolved, to the repo above it. A path under no repo is allowed and
@@ -30,10 +34,10 @@ ATTRIBUTION
          Neither -> allow. The command text is not searched for targets (that would be a second
          classifier), so a shell write into another repo is caught at commit time only.
 
-BUDGET   classifier 5 s; all lock checks together 15 s, so 20 s is the worst case an adapter's
-         own timeout must exceed.
+BUDGET   classifier 5 s; the receipt question and all lock checks together 15 s, so 20 s is the
+         worst case an adapter's own timeout must exceed.
 ENV      FLEET_GOVERNANCE_CLI, FLEET_CLASSIFY_CLI, FLEET_GOVERNANCE_PYTHON (the same seams as the
-         Pi extension), FLEET_SESSION_REPO.
+         Pi extension), FLEET_RECEIPT_CLI, FLEET_GOVERNANCE_STATE_DIR, FLEET_SESSION_REPO.
 Design: docs/design/agent-interop.md. Tests: tests/test_write_gate_core.py.
 """
 from __future__ import annotations
@@ -64,6 +68,9 @@ class Tools:
         self.python = env.get("FLEET_GOVERNANCE_PYTHON") or sys.executable or "python3"
         self.lock_cli = env.get("FLEET_GOVERNANCE_CLI") or _find_cli("loop-gov.py")
         self.classify_cli = env.get("FLEET_CLASSIFY_CLI") or _find_cli("loop-gov-classify.py")
+        self.receipt_cli = env.get("FLEET_RECEIPT_CLI") or _find_receipt_cli()
+        self.state_dir = env.get("FLEET_GOVERNANCE_STATE_DIR") or \
+            str(Path.home() / ".steadfaste-fleet" / "state")
         self.classify_timeout = classify_timeout
         self.lock_timeout = lock_timeout
 
@@ -73,6 +80,16 @@ def _find_cli(name: str) -> str:
     if beside.is_file():
         return str(beside)
     return str(Path.home() / ".steadfaste-fleet" / "scripts" / name)
+
+
+def _find_receipt_cli() -> str:
+    """The receipt rule is not deployed: like the pre-push hook and the Hermes enforcer, the
+    deployed gate reads it from the fleet checkout."""
+    beside = Path(__file__).resolve().parent / "review-receipt-check.py"
+    if beside.is_file():
+        return str(beside)
+    return str(Path.home() / "steadfaste-fleet" / "ops" / "scripts" / "lib"
+               / "review-receipt-check.py")
 
 
 def _run(argv: list, timeout: float) -> tuple:
@@ -207,6 +224,49 @@ def is_begin_change_bootstrap(command: str, cwd: str, lock_cli: str) -> bool:
     return isinstance(repo, str) and os.path.isabs(repo.strip())
 
 
+# ── a push the closed cycle already reviewed ─────────────────────────────────
+
+# Exactly one push and nothing else: no flag (so no --force, --no-verify, -C or -c), no URL, no
+# compound. Narrower than the enforcer's recogniser; anything it cannot prove takes the lock path.
+_REMOTE = r"[A-Za-z0-9][A-Za-z0-9._-]*"
+_BRANCH = r"[A-Za-z0-9][A-Za-z0-9._/-]*"
+_LONE_PUSH = re.compile(r"git[ \t]+push(?:[ \t]+" + _REMOTE + r"(?:[ \t]+(" + _BRANCH + r"))?)?")
+
+
+def _git(repo: str, timeout: float, *args: str) -> str:
+    """stdout of a git command, or "" when it fails. "" is never a pass."""
+    rc, out, _ = _run(["git", "-C", repo, *args], timeout)
+    return out.strip() if rc == 0 else ""
+
+
+def push_covered_by_receipt(command: str, repo: str, tools: Tools, deadline: float) -> bool:
+    """True only when `command` is a lone push of HEAD and the shared receipt rule says a CLEAN
+    receipt covers origin/main..HEAD. Every doubt, failure and timeout is False: the caller then
+    asks for a lock exactly as before."""
+    match = _LONE_PUSH.fullmatch(command.strip())
+    if not match:
+        return False
+
+    def left() -> float:
+        return deadline - time.monotonic()
+
+    named = match.group(1)
+    if named and named != "HEAD" and \
+            named != _git(repo, left(), "symbolic-ref", "--quiet", "--short", "HEAD"):
+        return False
+    tip = _git(repo, left(), "rev-parse", "--verify", "--quiet", "HEAD")
+    # The same range the pre-push hook and the enforcer ask about.
+    base = _git(repo, left(), "merge-base", "origin/main", "HEAD")
+    if not base:
+        roots = _git(repo, left(), "rev-list", "--max-parents=0", "HEAD").splitlines()
+        base = roots[-1].strip() if roots else ""
+    if not tip or not base:
+        return False
+    rc, out, _ = _run([tools.python, tools.receipt_cli, "--scan", tools.state_dir,
+                       os.path.basename(repo), tip, base, "--repo", repo], left())
+    return rc == 0 and out.startswith("1 ")
+
+
 # ── messages (wording follows the Pi extension) ──────────────────────────────
 
 def _bounded(detail: str) -> str:
@@ -264,6 +324,9 @@ def refused_message(harness: str, repo: str, detail: str, tools: Tools) -> str:
         "",
         "The CLI form, alone on its line and with an absolute repo_path, is the only shell write",
         "exempt from this check. For work in a different repository, name that repo in repo_path.",
+        "A plain `git push` (no flags) needs no lock once the cycle that reviewed those commits",
+        "is closed: its CLEAN review receipt covers the push. A commit made after that close does",
+        "not count.",
         "",
         "Read-only work needs no lock: read/search tools, or read-only commands (ls, cat, grep,",
         "git status, ...) and compounds of them. A redirect, a substitution, or any mutating",
@@ -384,6 +447,10 @@ def decide(event: Any, env: Optional[Mapping[str, str]] = None,
     for repo in repos:
         answer, detail = ask_lock(repo, tools, deadline - time.monotonic())
         if answer == "refused":
+            # Asked only after governance answered "no lock": an unreachable governance stays
+            # a refusal, and a held lock never pays for the receipt question.
+            if kind == "shell" and push_covered_by_receipt(command, repo, tools, deadline):
+                return _verdict("allow", "review-receipt", repo)
             return _verdict("deny", "lock-required", repo,
                             refused_message(harness, repo, detail, tools))
         if answer != "covered":
