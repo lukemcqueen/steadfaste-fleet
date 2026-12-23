@@ -1351,6 +1351,20 @@ BLOB_REVIEW_BUDGET_S = CLOSE_TOTAL_BUDGET_S   # a pass may use the whole window 
 # closing a 15-file range (cycle 13287) took 15 end_change round trips, one blob judged each.
 BLOB_REVIEW_CONCURRENCY = 4                   # reviewer calls issued together in one window
 CLOSE_BLOBS_PER_WINDOW = BLOB_REVIEW_CONCURRENCY   # one wave per close pass
+
+
+def _blob_budget_sentence(uncovered: int) -> str:
+    """The refusal's budget clause, stating what ONE pass really does.
+
+    A pass judges at most CLOSE_BLOBS_PER_WINDOW blobs (BLOB_REVIEW_CAP_PER_CLOSE is only an
+    upper bound the wall-clock window never lets it reach), so the honest forecast is
+    ceil(uncovered / CLOSE_BLOBS_PER_WINDOW) more closes. Pinned by tests/test_blob_cap_message.py.
+    """
+    cap = CLOSE_BLOBS_PER_WINDOW
+    left = ""
+    if uncovered > 0:
+        left = f"; about {max(1, -(-uncovered // cap))} more close(s) to finish"
+    return f"(each close reviews up to {cap} blobs in {int(BLOB_REVIEW_BUDGET_S)}s{left})."
 # THE FLOOR FOR STARTING A CALL AT ALL (2026-10-27). The close hands this pass what is LEFT of one
 # window after the whole-range review has run, and a range call measures 180-220s — so the pass can
 # receive a remainder that NO single blob call can fit inside. Issuing the wave anyway is worse than
@@ -2862,8 +2876,8 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
             f"{paths_line}"
             f"{judged_paths_line}\n"
             "Verdicts are keyed by blob CONTENT, so closing again continues from here "
-            "instead of redoing what is already judged (the per-close budget is "
-            f"{BLOB_REVIEW_CAP_PER_CLOSE} blobs / {int(BLOB_REVIEW_BUDGET_S)}s)."
+            "instead of redoing what is already judged "
+            f"{_blob_budget_sentence(len(remaining))}"
         ))])
     return None
 
