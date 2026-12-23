@@ -234,3 +234,21 @@ def test_owned_by_gateway_walks_the_parent_chain(monkeypatch):
     assert chk._owned_by_gateway("50") is False
     assert chk._owned_by_gateway("40") is None
     assert chk._owned_by_gateway("99") is None
+
+
+def test_owned_by_gateway_recognises_the_desktop_app_whose_path_has_a_space(monkeypatch):
+    """2026-12-23: five app sessions' daemons were reported as gateway-hosted right after a
+    gateway restart, because the app's program path is cut at the space in "Application Support".
+    A program that merely MENTIONS claude in its path or arguments stays unowned."""
+    app = "/Users/x/Library/Application Support/Claude/claude.app/Contents/MacOS/claude"
+    ppid = {"60": "55", "55": "1", "70": "65", "65": "1"}
+    args = {"55": app + " --args-from-env", "65": "/opt/my claude/runner --name claude"}
+    comm = {"55": app, "65": "/opt/my claude/runner"}
+
+    def fake_run(cmd, **kw):
+        table = ppid if "ppid=" in cmd else comm if "comm=" in cmd else args
+        return type("R", (), {"stdout": table.get(cmd[-1], "") + "\n", "returncode": 0})()
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert chk._owned_by_gateway("60") is False
+    assert chk._owned_by_gateway("70") is None

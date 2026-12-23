@@ -487,6 +487,6 @@ def test_plan_review_gate_runs_before_the_close_time_review():
 def test_plan_gate_logs_when_it_cannot_read_the_review(gov, caplog):
     """The gate stays non-raising, but a skipped gate is no longer silent (ADV-15369-2)."""
     gov.LOOP_DB.write_text("not a database")
-    with caplog.at_level("WARNING"):
+    with caplog.at_level("WARNING", logger=gov.log.name):
         assert gov._plan_review_gate({"id": 7, "outcome_note": "", "close_note": ""}) is None
     assert "plan-review gate: cannot read" in caplog.text

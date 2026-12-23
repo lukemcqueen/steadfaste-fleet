@@ -5464,6 +5464,20 @@ def _excluded_session_commits(repo: Path, base: str, my_session_id: str) -> list
     return excluded
 
 
+def _session_commits(repo: Path, base: str, my_session_id: str) -> list:
+    """SHAs in ``base..HEAD`` whose ``FLEET-Session:`` trailer names THIS session.
+
+    Positive attribution that does not depend on the repo's git config. In a repo with no local
+    identity, `_agent_author` reads the PERSON's global one, while the pre-commit hook makes the
+    agent commit as ``<agent>-agent`` — so the author filter finds none of the agent's own work.
+    [] when the session is unknown or on any git error.
+    """
+    if not base or base == "HEAD" or not my_session_id:
+        return []
+    shas = _git_capture(repo, "log", "--format=%H", base + "..HEAD").split()
+    return [s for s in shas if _commit_session(repo, s) == my_session_id]
+
+
 def _own_commit_shas(repo: Path, base: str, author: str,
                      my_session_id: str = "") -> list:
     """This cycle's own commits: the agent's, minus a peer SESSION's.
@@ -8209,8 +8223,13 @@ def _adversarial_review_gate(lock: dict, cycle: dict,
     _lock_base = (
         _git_capture(repo, "rev-list", "-1", "--before=" + _started, "HEAD").strip() or "HEAD"
     )
-    _lock_holds_own_work = bool(_lock_author) and bool(
-        _authored_commits(repo, _lock_base, _lock_author)
+    # The trailer counts as well as the author (2026-12-23, cycle 17070: the commit hook's own
+    # `git -c user.name=<agent>-agent` form was refused here as "NONE authored by this
+    # session"). It only lifts this refusal: the author still does not resolve, so the
+    # review below keeps the WHOLE window and nothing is narrowed on the trailer's word.
+    _lock_holds_own_work = bool(
+        (_lock_author and _authored_commits(repo, _lock_base, _lock_author))
+        or _session_commits(repo, _lock_base, lock.get("session_id", ""))
     )
     if (not cx["lines"] and not cx["files"]) or (_lock_author and not _lock_holds_own_work):
         # ATTRIBUTED candidates only (2026-10-23): the list must hold commits THIS AGENT

@@ -442,6 +442,40 @@ def test_a_lock_tagged_with_the_session_repo_is_not_refused_by_a_commit_elsewher
     )
 
 
+def _agent_commit_in_a_person_configured_repo(trailer_session: str) -> str:
+    """Refusal text ("" when none) for a lock whose repo is configured with the PERSON's identity,
+    holds a commit made as the agent (the form the pre-commit hook prescribes), while another
+    repo gained this agent's commit in the same window."""
+    home = _sandbox("loop-gov-agent-identity-")
+    mine = _mkrepo(home / "projects" / "proj", with_commit=True)
+    _git(mine, "config", "user.email", "person@fleet.local")
+    time.sleep(1.1)                                      # the setup commit predates the window
+    started_at = _iso(time.time())
+    time.sleep(1.1)
+    (mine / "work.txt").write_text("y\n")
+    _git(mine, "-c", "user.name=a-agent", "-c", "user.email=a@fleet.local", "commit", "-q",
+         "-am", f"docs: work\n\nFLEET-Session: {trailer_session}")
+    other = _mkrepo(home / "steadfaste-fleet", with_commit=True)
+    lock = {"task_id": "t", "description": "d", "repo_slug": "proj", "repo_path": str(mine),
+            "started_at": started_at, "session_id": "S1", "ttl_seconds": 3600}
+    with _EnvVar("FLEET_SESSION_REPO", str(other)):
+        block = mcp._adversarial_review_gate(lock, {"id": 5003})
+    return block.content[0].text if block is not None else ""
+
+
+def test_a_commit_carrying_this_sessions_trailer_is_this_sessions_work():
+    """Cycle 17070 (2026-12-23): the commit hook demands the agent identity, then the close
+    refused that very commit as "NONE authored by this session"."""
+    text = _agent_commit_in_a_person_configured_repo("S1")
+    assert FAILURE_TEXT not in text, f"the session's own trailed commit was disowned: {text!r}"
+
+
+def test_another_sessions_trailer_does_not_vouch_for_this_session():
+    """Control: the guard still refuses when the only commit belongs to a different session."""
+    text = _agent_commit_in_a_person_configured_repo("S2")
+    assert FAILURE_TEXT in text, f"a peer's commit was taken as this session's work: {text!r}"
+
+
 def test_the_mis_tag_refusal_names_the_session_repo_when_it_is_known():
     """The refusal's job is to say WHICH repo the session is actually in — the enforcer
     injects that path, so the message must use it rather than leaving the reader to guess."""

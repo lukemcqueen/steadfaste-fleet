@@ -542,7 +542,9 @@ def _owned_by_gateway(pid: str) -> bool | None:
     """True if a gateway process is an ancestor of `pid`; False if a Claude Code session is the
     nearest owner (it reloads the module at its next start); None if neither can be shown —
     including a process reparented to init/launchd, an orphan that no restart event reloads.
-    Walks at most 8 parents via `ps -o ppid=` / `ps -o args=`."""
+    Walks at most 8 parents via `ps -o` ppid=, args= and comm=. `comm` is needed because the
+    Claude desktop app's program path contains a space ("Application Support"), so the first
+    whitespace-separated word of `args` is only part of it."""
     cur = str(pid)
     for _ in range(8):
         try:
@@ -555,13 +557,15 @@ def _owned_by_gateway(pid: str) -> bool | None:
         try:
             args = subprocess.run(["ps", "-o", "args=", "-p", out], capture_output=True,
                                   text=True, timeout=5).stdout.strip()
+            comm = subprocess.run(["ps", "-o", "comm=", "-p", out], capture_output=True,
+                                  text=True, timeout=5).stdout.strip()
         except (subprocess.TimeoutExpired, OSError):
             return None
         if not args:
             return None
         if any(m in args for m in _GATEWAY_ARGV_MARKERS):
             return True
-        if os.path.basename(args.split()[0]) == "claude":
+        if "claude" in (os.path.basename(args.split()[0]), os.path.basename(comm)):
             return False
         cur = out
     return None
