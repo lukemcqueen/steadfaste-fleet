@@ -53,7 +53,7 @@ def fmt_duration(seconds: float) -> str:
     return f"{h}h{m:02d}m" if h else (f"{m}m{s:02d}s" if m else f"{s}s")
 
 
-MAX_LOAD_FRACTION = _env_float("STEADFASTE_MAX_LOAD_FRACTION", 0.9)
+MAX_LOAD_FRACTION = _env_float("STEADFASTE_MAX_LOAD_FRACTION", 1.6)
 
 
 def resource_note(load1: float, cpus: int, rss_mb: float):

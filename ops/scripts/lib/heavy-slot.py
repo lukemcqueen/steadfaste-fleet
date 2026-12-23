@@ -15,7 +15,7 @@ Contract
     queue: a waiter can be overtaken (known limit). On timeout the caller gets exit 75 (EX_TEMPFAIL, "host
     busy, NOT a test failure, retry later"). It never proceeds unguarded.
   * Load back-off is advisory: once a slot is held and load1/cpus is above STEADFASTE_MAX_LOAD_FRACTION
-    (0.9), wait up to STEADFASTE_HEAVY_LOAD_WAIT seconds (60), then run anyway. Foreign load (a VM, the window
+    (1.6, so load 16 on 10 CPUs), wait up to STEADFASTE_HEAVY_LOAD_WAIT seconds (60), then run anyway. Foreign load (a VM, the window
     server) keeps the host busy permanently, so total load cannot be the hard gate; the slot count is.
   * A holder exports STEADFASTE_HEAVY_SLOT_HELD="<slot path>|<pid>". A child honours it only when that pid is its ancestor, that slot is
     still locked AND the slot file still names that pid AND the pid is alive; a stale or forged value is
@@ -172,7 +172,7 @@ class HeavySlot:
             time.sleep(min(3.0, max(0.05, deadline - time.monotonic())) * (0.7 + 0.6 * random.random()))
 
     def _load_backoff(self, say) -> None:
-        frac = _env_num("STEADFASTE_MAX_LOAD_FRACTION", 0.9)
+        frac = _env_num("STEADFASTE_MAX_LOAD_FRACTION", 1.6)
         end = time.monotonic() + _env_num("STEADFASTE_HEAVY_LOAD_WAIT", 60)
         cpus = os.cpu_count() or 1
         told = False

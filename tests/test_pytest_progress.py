@@ -64,9 +64,10 @@ def test_history_covering_under_80_percent_is_ignored():
 
 
 def test_resource_note_flags_a_saturated_host():
+    assert pp.resource_note(15.9, 10, 200)[1] is False  # busy, but under the limit of 16 on 10 CPUs
     text, sat = pp.resource_note(3.0, 10, 200)
     assert not sat and "HOST SATURATED" not in text and "load 3.0/10cpu" in text
-    text, sat = pp.resource_note(9.5, 10, 200)
+    text, sat = pp.resource_note(16.5, 10, 200)
     assert sat and "HOST SATURATED" in text
     assert pp.resource_note(0.0, 0, 0)[1] is False  # zero cpus must not divide by zero
 
@@ -167,7 +168,7 @@ def test_malformed_env_values_fall_back_to_defaults(monkeypatch):
         spec = importlib.util.spec_from_file_location("fpp_env_probe", plugin)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
-        assert mod.INTERVAL == 60.0 and mod.MAX_LOAD_FRACTION == 0.9, bad
+        assert mod.INTERVAL == 60.0 and mod.MAX_LOAD_FRACTION == 1.6, bad
 
 
 @pytest.mark.parametrize("payload", ["null", "[1, 2]", '{"a": "x"}', '"str"', "{not json"])
