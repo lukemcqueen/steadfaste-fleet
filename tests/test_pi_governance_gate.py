@@ -143,6 +143,9 @@ ADAPTER_FAULTS = {
     "the begin_change recovery literal accepts a shell expansion": (
         "(?:--repo\\s+[^\\s;&|<>$`()]+\\s+)?", "(?:--repo\\s+[^\\s;&|<>]+\\s+)?",
         "the gate exits 2 => nothing near those literals runs"),
+    "a leading @ hides the real path": (
+        'given.replace(/^@/, "")', "given",
+        "a path with a leading @ is also checked without it"),
     "edit is not gated": (
         ' && toolName !== "edit"', "",
         "NO lock => edit BLOCKED"),

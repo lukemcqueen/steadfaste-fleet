@@ -77,6 +77,19 @@ function targetPath(given: unknown, cwd: string): unknown {
   return path.resolve(cwd, given.startsWith("file://") ? fileURLToPath(given) : given);
 }
 
+const UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
+
+/** Every file the given path may open. pi may drop a leading `@` and read a Unicode space as a
+ *  plain one, so those spellings are checked too: an extra path can only add a repo to check. */
+function targetPaths(given: unknown, cwd: string): unknown[] {
+  if (typeof given !== "string" || !given) return [given];
+  const spellings = new Set<string>();
+  for (const one of [given, given.replace(/^@/, "")]) {
+    if (one) spellings.add(one).add(one.replace(UNICODE_SPACES, " "));
+  }
+  return [...new Set([...spellings].map((one) => targetPath(one, cwd)))];
+}
+
 /** The normalized event, or null for a tool that runs no command and writes no file. */
 function toGateEvent(toolName: string, input: any, cwd: unknown): object | null {
   const isShell = toolName === "bash" || toolName === "powershell";
@@ -86,7 +99,7 @@ function toGateEvent(toolName: string, input: any, cwd: unknown): object | null 
   }
   return isShell
     ? { harness: "pi", kind: "shell", command: input?.command, cwd }
-    : { harness: "pi", kind: "write", paths: [targetPath(input?.path, cwd)], cwd };
+    : { harness: "pi", kind: "write", paths: targetPaths(input?.path, cwd), cwd };
 }
 
 type Verdict = { decision: "allow" | "deny"; reason?: string; repo?: string | null; message?: string };

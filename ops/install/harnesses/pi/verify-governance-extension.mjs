@@ -366,6 +366,14 @@ for (const cmd of notBootstrap) {
 // ── 6. attribution follows the gate: files by their path, shell by the cwd ──
 r = await call("write", { path: inRepo }, outside);
 note(r.blocked, "a write that NAMES a path inside a repo is checked against that repo, whatever the cwd");
+r = await call("write", { path: `@${inRepo}` }, outside);
+note(r.blocked, "a path with a leading @ is also checked without it, in case pi drops it");
+{
+  const spaced = path.join(tmp, "spaced repo");
+  execFileSync("git", ["init", "-q", spaced]);
+  r = await call("edit", { path: path.join(tmp, "spaced\u00A0repo", "x") }, outside);
+  note(r.blocked, "a path with a Unicode space is also checked with a plain one, in case pi reads it so");
+}
 r = await call("write", { path: path.join(outside, "x") });
 note(!r.blocked, "a write to a path in no repo is allowed, whatever the cwd");
 r = await bash("cp a b", outside);
