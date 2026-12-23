@@ -188,6 +188,18 @@ _HARMLESS_REDIRECT = re.compile(
     r"|(?:(?<=\s))(?:-o|--output)\s+/dev/null(?=$|[\s;|&)])"
 )
 
+# A plain input redirect — `cmd < file` — only READS `file` (2026-12-23 governance
+# review S5: `wc -l < f` needed a lock). Qualifies ONLY as `<`, optional space, then
+# a path of plain characters, bounded by whitespace / a separator / end. Anything
+# else keeps the `<` and so still refuses: `<<` heredoc, `<<<` here-string, `<>`
+# (opens read-write and creates the file), `<&` fd dup, `<(...)` process
+# substitution, a `$`/backtick/quote-built path, an fd-numbered `3<`, and
+# `< f<g`. The segment must still start with an allowlisted command, so
+# `bash < script.sh` / `xargs rm < list` stay write-class.
+_HARMLESS_INPUT_REDIRECT = re.compile(
+    r"(?:(?<=\s)|^)<\s*(?![-<>&(])[\w./~+@%:,=-]+(?=$|[\s;|&)])"
+)
+
 # A `$(...)` whose inner text is itself a read-only command (no nesting, no
 # backtick, no redirect) is replaced by a placeholder; the segment holding it
 # must then start with a command whose ARGUMENTS cannot turn it into a write
@@ -335,6 +347,7 @@ def is_readonly_command(command: str) -> bool:
     if neutral is None:
         return False
     command = _HARMLESS_REDIRECT.sub(" ", neutral)
+    command = _HARMLESS_INPUT_REDIRECT.sub(" ", command)
     stripped = _strip_readonly_substitutions(command)
     if stripped is None:
         return False

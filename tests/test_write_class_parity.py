@@ -119,6 +119,16 @@ READ_ONLY = [
     "curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://127.0.0.1:8903/health",
     "curl -s --max-time 5 https://example.com/health",
     "curl -fsSL https://example.com/x.json | jq .",
+    # 2026-12-23 governance review (S5): a plain input redirect only READS a file.
+    # It was refused with every other `<`; `wc -l < f` needed a lock. Only a plain
+    # path qualifies (see _INPUT_REDIRECT_WRITES below for what must stay refused).
+    "wc -l < README.md",
+    "wc -l <README.md",
+    "cat < file",
+    "jq .name < f.json",
+    "grep foo < f | head",
+    "cut -c1-3 < f 2>/dev/null",
+    "git status; wc -l < f",
     "hermes cron list",
     "hermes cron show 186ba0d5c35d 2>&1 | head -50",
     "launchctl list | grep fleet",
@@ -227,6 +237,26 @@ EVASIONS = [
     "ls \"$(rm x)\"",
     "cat <(rm x)",
     "ls $(<file)",
+    # 2026-12-23 (S5): the input-redirect relaxation must not open any of these.
+    "cat <<EOF",
+    "cat <<< hello",
+    "cat <>out",
+    "cat <&3",
+    "cat < <(rm x)",
+    "cat < $(echo f)",
+    "cat < f > out",
+    "cat < f >out",
+    "wc -l < f 2>/tmp/err",
+    "cat < f; rm x",
+    "cat < f | sh",
+    "cat < f &",
+    "wc -l 3< f",
+    "cat < f<g",
+    "bash < script.sh",
+    "sh < script.sh",
+    "xargs rm < list.txt",
+    "awk '{system(\"rm x\")}' < f",
+    "sed -i p < f",
     "grep() { rm -rf x; }; grep",
     "curl -s https://x -o/tmp/x",
     "curl -s --output=/tmp/x https://x",
@@ -547,6 +577,54 @@ def test_the_new_read_only_cases_were_refused_before_the_change(tmp_path):
             "defect this corpus can catch")
         assert _CONTRACT.is_readonly_command(cmd) is True, f"`{cmd}` is still refused"
     for cmd in _STILL_WRITES:
+        assert before.is_readonly_command(cmd) is False, f"pre-change allowed `{cmd}`"
+        assert _CONTRACT.is_readonly_command(cmd) is False, f"`{cmd}` must stay write-class"
+
+
+_INPUT_REDIRECT_BASE_REV = "50d664fbc"  # last commit before the S5 input-redirect change
+_INPUT_REDIRECT_READS = [
+    "wc -l < README.md",
+    "wc -l <README.md",
+    "cat < file",
+    "jq .name < f.json",
+    "grep foo < f | head",
+    "cut -c1-3 < f 2>/dev/null",
+    "git status; wc -l < f",
+]
+_INPUT_REDIRECT_WRITES = [
+    "cat <<EOF", "cat <<< hello", "cat <>out", "cat <&3", "cat < <(rm x)",
+    "cat < $(echo f)", "cat < f > out", "cat < f >out", "wc -l < f 2>/tmp/err",
+    "cat < f; rm x", "cat < f | sh", "cat < f &", "wc -l 3< f", "cat < f<g",
+    "bash < script.sh", "sh < script.sh", "xargs rm < list.txt",
+    "awk '{system(\"rm x\")}' < f", "sed -i p < f",
+]
+
+
+def test_input_redirect_reads_were_refused_before_the_change(tmp_path):
+    """Replayable before/after for the S5 input-redirect relaxation: the OLD
+    contract refused every plain `< file` read (so the fix is not decoration),
+    the current one accepts them, and every look-alike write stays refused in
+    BOTH trees."""
+    if shutil.which("git") is None:
+        print("SKIP: git is not installed")
+        return
+    blob = subprocess.run(
+        ["git", "-C", str(_REPO), "show",
+         f"{_INPUT_REDIRECT_BASE_REV}:ops/services/fleet-governance/write_class.py"],
+        capture_output=True, text=True, timeout=120,
+    )
+    assert blob.returncode == 0, (
+        f"COULD NOT VERIFY: {_INPUT_REDIRECT_BASE_REV} is not in this repository "
+        f"({blob.stderr.strip()[:160]}); the baseline is unproven")
+    assert "_HARMLESS_INPUT_REDIRECT" not in blob.stdout, "baseline is not the pre-change copy"
+    pre = tmp_path / "pre-s5-write_class.py"
+    pre.write_text(blob.stdout)
+    before = _load(pre, "write_class_pre_s5_t")
+    for cmd in _INPUT_REDIRECT_READS:
+        assert before.is_readonly_command(cmd) is False, (
+            f"`{cmd}` was ALREADY read-only before the change — not a defect this catches")
+        assert _CONTRACT.is_readonly_command(cmd) is True, f"`{cmd}` is still refused"
+    for cmd in _INPUT_REDIRECT_WRITES:
         assert before.is_readonly_command(cmd) is False, f"pre-change allowed `{cmd}`"
         assert _CONTRACT.is_readonly_command(cmd) is False, f"`{cmd}` must stay write-class"
 
