@@ -41,6 +41,10 @@ jobs:
       GIT_AUTHOR_EMAIL: ci@example.com
       GIT_COMMITTER_NAME: ci
       GIT_COMMITTER_EMAIL: ci@example.com
+      # The runner's user is not a fleet agent (no agent.env). Code that resolves the
+      # agent identity when it is imported exits without one, and an exit during
+      # collection aborts the whole pytest session. A name only: no credential, no role.
+      AGENT_NAME: ci
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
@@ -60,7 +64,11 @@ jobs:
       - name: Run tests
         run: |
           set -o pipefail
-          .venv/bin/python -m pytest tests/ core/governance/tests/ -q -rf --tb=short 2>&1 | tee pytest.log
+          # A test file that cannot be imported here (it needs a fleet host's bus or agent
+          # package) is listed as an ERROR and the rest still runs; without the flag
+          # pytest stops before running anything.
+          .venv/bin/python -m pytest tests/ core/governance/tests/ -q -rfE --tb=short \
+            --continue-on-collection-errors 2>&1 | tee pytest.log
 
       - name: Failure summary
         if: always()

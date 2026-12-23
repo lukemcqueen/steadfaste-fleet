@@ -427,3 +427,148 @@ def test_pinned_runner_release_is_a_version_and_two_full_hashes():
 
 def test_installer_is_in_the_deploy_map():
     assert re.search(r'^register "ops/scripts/install/install-ci-runner\.sh"\s', UPDATE_SH.read_text(), re.M)
+
+
+# ── The suite must survive collection on a host that is not a fleet agent ──────────
+# First real run on the CI box (2026-12-23): pytest died while collecting, rc 3, zero
+# tests run. Two causes, each with its own check below: a test file that calls
+# sys.exit when imported, and code that exits when no agent identity is set.
+
+import ast
+import sys
+import warnings
+
+TEST_DIRS = (REPO / "tests", REPO / "core" / "governance" / "tests")
+
+
+def _is_main_guard(node: ast.stmt) -> bool:
+    return (isinstance(node, ast.If) and isinstance(node.test, ast.Compare)
+            and isinstance(node.test.left, ast.Name) and node.test.left.id == "__name__")
+
+
+def _is_exit(node: ast.AST) -> bool:
+    if isinstance(node, ast.Raise) and node.exc is not None:
+        target = node.exc.func if isinstance(node.exc, ast.Call) else node.exc
+        return isinstance(target, ast.Name) and target.id == "SystemExit"
+    if not isinstance(node, ast.Call):
+        return False
+    f = node.func
+    if isinstance(f, ast.Attribute):
+        return (f.attr in ("exit", "_exit") and isinstance(f.value, ast.Name)
+                and f.value.id in ("sys", "os"))
+    return isinstance(f, ast.Name) and f.id in ("exit", "quit")
+
+
+def import_time_exits(source: str) -> list[int]:
+    """Lines where a module exits when it is imported: outside any function or class,
+    and outside `if __name__ == "__main__":`."""
+    lines: list[int] = []
+
+    def walk(stmts: list[ast.stmt]) -> None:
+        for node in stmts:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
+            if _is_main_guard(node):
+                walk(node.orelse)
+                continue
+            blocks = [getattr(node, name, []) for name in ("body", "orelse", "finalbody")]
+            blocks += [h.body for h in getattr(node, "handlers", [])]
+            blocks += [c.body for c in getattr(node, "cases", [])]
+            if any(blocks):
+                for block in blocks:
+                    walk(block)
+                # the header of the block (`if sys.exit(): ...`) is not searched: no real case
+                continue
+            lines.extend(n.lineno for n in ast.walk(node)
+                         if _is_exit(n) and not _inside_lambda(node, n))
+
+    with warnings.catch_warnings():  # another file's string escapes are not this check's business
+        warnings.simplefilter("ignore", SyntaxWarning)
+        tree = ast.parse(source)
+    walk(tree.body)
+    return sorted(set(lines))
+
+
+def _inside_lambda(root: ast.AST, target: ast.AST) -> bool:
+    return any(target is not lam and target in ast.walk(lam)
+               for lam in ast.walk(root) if isinstance(lam, ast.Lambda))
+
+
+@pytest.mark.parametrize("source", [
+    "import sys\nsys.exit(0)\n",
+    "import sys\nFAILS = []\nsys.exit(1 if FAILS else 0)\n",
+    "import sys\nif not callable(len):\n    sys.exit(1)\n",
+    "try:\n    import nothing\nexcept ImportError:\n    raise SystemExit(1)\n",
+    "import os\nfor _ in range(1):\n    os._exit(0)\n",
+    "if __name__ == '__main__':\n    pass\nelse:\n    exit(1)\n",
+])
+def test_known_bad_an_exit_at_import_is_found(source):
+    assert import_time_exits(source)
+
+
+@pytest.mark.parametrize("source", [
+    "import sys\nif __name__ == '__main__':\n    sys.exit(0)\n",
+    "import sys\ndef main():\n    sys.exit(1)\n",
+    "import sys\nclass T:\n    def test_x(self):\n        raise SystemExit(2)\n",
+    "import sys\nBODY = 'sys.exit(1)'\nstop = lambda: sys.exit(1)\n",
+])
+def test_an_exit_that_does_not_run_at_import_is_not_flagged(source):
+    assert import_time_exits(source) == []
+
+
+def test_no_test_file_exits_when_imported():
+    found = {}
+    for directory in TEST_DIRS:
+        for path in sorted(directory.rglob("*.py")):
+            if path.name.startswith("test_") or path.name == "conftest.py":
+                lines = import_time_exits(path.read_text())
+                if lines:
+                    found[str(path.relative_to(REPO))] = lines
+    assert not found, (
+        "these files exit while pytest imports them, which aborts the whole session; "
+        "put the exit under `if __name__ == \"__main__\":` and report through a test: "
+        f"{found}")
+
+
+def _collect(target: Path, home: Path, **env: str) -> subprocess.CompletedProcess:
+    """Collect `target` as a host with nothing of the fleet's would: empty HOME, bare env."""
+    clean = {"HOME": str(home), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "C.UTF-8", **env}
+    return subprocess.run(
+        [sys.executable, "-m", "pytest", str(target), "--collect-only", "-q",
+         "-p", "no:cacheprovider", "--continue-on-collection-errors"],
+        cwd=REPO, env=clean, capture_output=True, text=True, timeout=300)
+
+
+def _workflow_job_env() -> dict[str, str]:
+    doc = yaml.safe_load(SELF_HOSTED_WORKFLOW.read_text())
+    (job,) = doc["jobs"].values()
+    return {k: str(v) for k, v in job.get("env", {}).items()}
+
+
+def test_known_bad_collection_check_sees_an_aborted_session(tmp_path):
+    bad = tmp_path / "suite"
+    bad.mkdir()
+    (bad / "test_exits.py").write_text("import sys\nsys.exit(0)\n")
+    done = _collect(bad, tmp_path)
+    assert done.returncode == 3 and "INTERNALERROR" in done.stdout + done.stderr
+
+
+def test_the_suite_collects_on_a_host_that_is_not_a_fleet_agent(tmp_path):
+    """With only what the workflow sets, collection must not abort. Single files that
+    cannot be imported there are reported as errors (rc 2) and the rest still runs."""
+    home = tmp_path / "home"
+    home.mkdir()
+    done = _collect(REPO / "tests", home, **_workflow_job_env())
+    out = done.stdout + done.stderr
+    assert "INTERNALERROR" not in out, out[-3000:]
+    # 1 or 2: some files could not be imported and are listed; 3 is the aborted session.
+    assert done.returncode in (0, 1, 2), out[-3000:]
+    assert re.search(r"\b[1-9][0-9]{2,} tests collected", out), out[-3000:]
+
+
+def test_the_workflow_keeps_running_past_a_file_that_cannot_be_imported():
+    doc = yaml.safe_load(SELF_HOSTED_WORKFLOW.read_text())
+    (job,) = doc["jobs"].values()
+    runs = [s.get("run", "") for s in job["steps"] if "pytest" in s.get("run", "")]
+    assert runs and all("--continue-on-collection-errors" in r for r in runs if "-m pytest" in r)
+    assert job["env"].get("AGENT_NAME"), "no agent identity: task-db exits at import without one"

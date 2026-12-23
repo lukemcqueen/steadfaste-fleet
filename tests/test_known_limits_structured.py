@@ -41,9 +41,8 @@ def _mod():
 m = _mod()
 fn = getattr(m, "_known_limits_note", None)
 check("helper _known_limits_note exists", callable(fn))
-if not callable(fn):
-    print("RED: helper missing")
-    sys.exit(1)
+# An assert, not sys.exit: an exit while pytest imports this file aborts the whole session.
+assert callable(fn), "RED: helper _known_limits_note missing"
 
 GOOD = "not fixed because the reviewer's case needs a schema migration"
 
@@ -95,5 +94,15 @@ src = SERVER.read_text()
 check("medium refusal shows known_limits= form", "known_limits={" in src)
 check("end_change schema declares known_limits", '"known_limits": {"type": "object"' in src)
 
-print(f"\n{len(FAILS)} failure(s)" if FAILS else "\nALL PASS")
-sys.exit(1 if FAILS else 0)
+
+
+def test_every_check_passed():
+    """pytest entry: the checks above ran at import; this reports them."""
+    assert not FAILS, FAILS
+
+
+# Exit only when run as a script. An exit at import aborts a whole pytest session at
+# collection (rc 3, nothing runs): it did on every host from 2026-12-23 13:08 KST.
+if __name__ == "__main__":
+    print(f"\n{len(FAILS)} failure(s)" if FAILS else "\nALL PASS")
+    sys.exit(1 if FAILS else 0)

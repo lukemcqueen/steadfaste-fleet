@@ -45,7 +45,8 @@ MODULE = REPO / "mcp-servers" / "loop-gov-mcp.py"
 # an explicit PRECONDITION FAILED instead.
 _spec = importlib.util.spec_from_file_location("loop_gov_mcp_judged", MODULE)
 if _spec is None or _spec.loader is None:                        # pragma: no cover - defensive
-    raise SystemExit(f"PRECONDITION FAILED: cannot load the module under test at {MODULE}")
+    # ImportError, not SystemExit: an exit at import aborts the whole pytest session.
+    raise ImportError(f"PRECONDITION FAILED: cannot load the module under test at {MODULE}")
 mcp = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(mcp)
 
