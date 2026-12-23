@@ -189,7 +189,11 @@ def test_a_real_non_repo_cwd_run_warns_on_stderr(tmp_path):
     """The point of the fix: the operator LEARNS it. Real process, real stderr."""
     d = tmp_path / "not-a-repo"
     d.mkdir()
-    r = _run_cli(["cycle_query", '{"task_id": "no-such-task-zzz"}'], cwd=d)
+    # The fallback is the host-canonical repo, so give this host one.
+    home = tmp_path / "home"
+    (home / "steadfaste-fleet" / ".git").mkdir(parents=True)
+    r = _run_cli(["cycle_query", '{"task_id": "no-such-task-zzz"}'], cwd=d,
+                 env_overrides={"HOME": str(home)})
 
     assert r.returncode == 0, (r.returncode, r.stdout, r.stderr)
     assert "is not a git repo" in r.stderr, r.stderr

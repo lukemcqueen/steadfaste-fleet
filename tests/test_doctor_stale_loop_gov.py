@@ -37,7 +37,19 @@ def temp_module(tmp_path):
     return mod
 
 
+@pytest.fixture()
+def empty_stamp_home(tmp_path, monkeypatch):
+    """A HOME whose daemon stamp file reads clean and names no daemon.
 
+    A MISSING stamp file is a different verdict (COULD NOT VERIFY), so a host with no
+    fleet deploy would otherwise never reach the mtime branch these tests measure.
+    """
+    home = tmp_path / "home"
+    state = home / ".steadfaste-fleet" / "state"
+    state.mkdir(parents=True)
+    (state / "loop-gov-daemon.json").write_text("{}")
+    monkeypatch.setenv("HOME", str(home))
+    return home
 
 
 def _run_check():
@@ -94,7 +106,7 @@ def _patch_ps_path(pid: int, argv_mod: Path, daemon_start_epoch: float,
     return lambda: setattr(subprocess, "run", real_run)
 
 
-def test_reports_pass_when_module_is_older_than_daemon(temp_module):
+def test_reports_pass_when_module_is_older_than_daemon(temp_module, empty_stamp_home):
     """Current daemon: module written before the daemon started ⟶ PASS."""
     now = time.time()
     os.utime(temp_module, (now - 300, now - 300))   # module 300s old
@@ -107,13 +119,13 @@ def test_reports_pass_when_module_is_older_than_daemon(temp_module):
     assert hit[0]["status"] == "PASS"
 
 
-def test_reports_warn_when_module_is_newer_than_daemon(temp_module):
+def test_reports_warn_when_module_is_newer_than_daemon(temp_module, empty_stamp_home):
     """Stale daemon (no startup stamp): module newer than the daemon start must
     STILL warn — COULD-NOT-VERIFY-by-content fires the warning per the
     content-first contract (2026-10-18 refactor: the daemon's sha256 stamp is
     the authority; without one, the mtime-only signal is reported as
-    unverified, never as PASS). Fake pid 39999 can never collide with a real
-    loop-gov daemon, so the real stamp file never enters this case.
+    unverified, never as PASS). The stamp file is a fixture that names no
+    daemon, so the host's real one never enters this case.
     """
     now = time.time()
     os.utime(temp_module, (now, now))                 # module written NOW

@@ -572,3 +572,45 @@ def test_the_workflow_keeps_running_past_a_file_that_cannot_be_imported():
     runs = [s.get("run", "") for s in job["steps"] if "pytest" in s.get("run", "")]
     assert runs and all("--continue-on-collection-errors" in r for r in runs if "-m pytest" in r)
     assert job["env"].get("AGENT_NAME"), "no agent identity: task-db exits at import without one"
+
+
+# ── The job's environment must not change what the tests see (2026-12-23) ────────────────
+# The first full run on the CI box had 88 failures that the dev box did not. Three came from
+# the job itself, and each is pinned here so the workflow cannot drift back.
+
+_GIT_IDENTITY = ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL")
+
+
+def exported_git_identity(env) -> list:
+    """The identity variables in `env` that would override a test repo's own author."""
+    return sorted(k for k in _GIT_IDENTITY if k in env)
+
+
+def test_known_bad_an_exported_git_identity_is_found():
+    assert exported_git_identity({"GIT_AUTHOR_NAME": "ci", "PATH": "/usr/bin"}) == ["GIT_AUTHOR_NAME"]
+    assert exported_git_identity({"AGENT_NAME": "ci"}) == []
+
+
+def test_the_workflow_exports_no_git_identity():
+    """An exported identity beats `git -c user.name=…` and repo config, so tests that tell two
+    authors apart saw one (11 failures)."""
+    assert exported_git_identity(_workflow_job_env()) == []
+
+
+def test_the_test_session_itself_carries_no_exported_git_identity():
+    """tests/conftest.py removes them, so a developer shell that exports one sees the same suite."""
+    import os
+    assert exported_git_identity(os.environ) == []
+
+
+def test_the_workflow_gives_bus_code_an_address_nothing_listens_on():
+    from urllib.parse import urlparse
+    url = urlparse(_workflow_job_env().get("FLEET_BUS_URL", ""))
+    assert url.hostname in ("127.0.0.1", "localhost", "::1"), (
+        "FLEET_BUS_URL in the job must be a loopback address: no test may reach a real bus")
+
+
+def test_the_job_puts_its_own_venv_first_on_path():
+    """Scripts under test start `python3` from PATH; with the system one they cannot import
+    yaml or pytest and report COULD NOT VERIFY."""
+    assert '.venv/bin" >> "$GITHUB_PATH"' in (WORKFLOWS / "ci-self-hosted.yml").read_text()

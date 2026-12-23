@@ -123,6 +123,10 @@ def test_the_committed_evidence_is_actual_script_output():
     made_on = _re.search(r"^platform (\w+) --", committed.read_text(), _re.M)
     if made_on and made_on.group(1) != sys.platform:
         pytest.skip(f"report was generated on {made_on.group(1)}, not {sys.platform}")
+    # It also compares the deployed tree and the live tasks DB, which only a host that
+    # fleet-update has deployed to has. There, a missing piece still fails.
+    if not (ev.DEPLOY / "scripts").is_dir():
+        pytest.skip(f"no deployed fleet tree on this host ({ev.DEPLOY / 'scripts'} is absent)")
 
     fresh = _sp.run(["python3", str(SCRIPT)], capture_output=True, text=True,
                     timeout=900)

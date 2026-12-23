@@ -40,8 +40,8 @@ ARTIFACT = REPO / "docs" / "evidence" / "pii-gate-redaction-evidence.txt"
 
 # The redaction commit and the one immediately before it (which still carried
 # the identifiers, hand-typed and merely split across concatenation).
-FIX_COMMIT = "87b6991e"
-PRE_FIX_COMMIT = "fd190e42"
+FIX_COMMIT = "cc14cfe9f"
+PRE_FIX_COMMIT = "9214e4c55"
 
 # Components of the deny-listed identifiers, assembled at RUNTIME so this file
 # does not match its own scan.
@@ -86,7 +86,7 @@ def build() -> tuple[str, bool]:
     pre_src = _git("show", f"{PRE_FIX_COMMIT}:{TARGET}")
     # The redaction claim scans the FIXED BLOB from git, not the working tree:
     # the tree gains tests over time (RS1 added three), so attributing a
-    # working-tree scan to 87b6991e would be a false label.
+    # working-tree scan to cc14cfe9f would be a false label.
     fixed_src = _git("show", f"{FIX_COMMIT}:{TARGET}")
 
     pre_hits = _scan(pre_src)

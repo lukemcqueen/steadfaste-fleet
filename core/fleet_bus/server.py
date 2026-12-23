@@ -33,7 +33,8 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 
 # ── Add src to path for fleet_bus imports ──
-SRC_DIR = Path.home() / "steadfaste-fleet" / "core"
+# This file's own core/, not ~/steadfaste-fleet: a checkout elsewhere must load itself.
+SRC_DIR = Path(__file__).resolve().parents[1]
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 

@@ -93,6 +93,18 @@ def gate(text: str) -> bool:
     return enf._check_pii_content_gate("write_file", args) is not None
 
 
+@pytest.fixture(autouse=True)
+def _this_checkout_is_the_fleet_repo(monkeypatch):
+    """Point the contract's shared surface at the checkout under test.
+
+    The contract scopes the email/phone/host scan to ~/steadfaste-fleet, so in a
+    checkout anywhere else (a CI workspace) gate() would write to a path the scan
+    skips and nothing here would exercise it.
+    """
+    for contract in (wc, enf._load_contract()):
+        monkeypatch.setattr(contract, "_FLEET_REPO_ROOT", _REPO)
+
+
 @pytest.fixture
 def synthetic_denylist(monkeypatch):
     """Replace the real deny-list with a synthetic one for the test's duration.
@@ -210,11 +222,11 @@ def test_pii_digest_set_matches_the_pre_hoist_enforcer():
     comparing against the contract's.
     """
     import subprocess
-    if subprocess.run(["git", "cat-file", "-e", "7cdb7108^{commit}"],
+    if subprocess.run(["git", "cat-file", "-e", "d6957cd61^{commit}"],
                       cwd=str(_REPO), capture_output=True).returncode != 0:
-        pytest.skip("base commit 7cdb7108 is not in this clone (no history)")
+        pytest.skip("base commit d6957cd61 is not in this clone (no history)")
     base_src = subprocess.run(
-        ["git", "show", "7cdb7108:plugins/governance-enforcer/__init__.py"],
+        ["git", "show", "d6957cd61:plugins/governance-enforcer/__init__.py"],
         cwd=str(_REPO), capture_output=True, text=True, check=True,
     ).stdout
     base_strs = set(re.findall(r'"([A-Za-z0-9+/=]{40,})"', base_src))
@@ -350,7 +362,7 @@ def test_non_pii_allowed(text):
 # The enforcer revision BEFORE the phone narrowing, pinned by SHA — never 'HEAD':
 # the fix is committed in the same change as this test, so HEAD would resolve to
 # the FIXED module and the before/after comparison would be a tautology.
-_PRE_NARROWING_REV = "31699baa"
+_PRE_NARROWING_REV = "c8aa74adb"
 
 
 def _load_enforcer_at(rev):
@@ -424,9 +436,9 @@ def test_neither_this_file_nor_the_enforcer_restates_an_identifier():
     """ADV-10571-1: no identifier, or piece of one, may be restated.
 
     Proven to discriminate, one revision per file:
-      * the enforcer at 8c0212ec (before the digest deny-list) fails with 2
+      * the enforcer at 119f71e43 (before the digest deny-list) fails with 2
         components, and passes now with 0;
-      * this test file at fd190e42 (before the fixture redaction) fails, and
+      * this test file at 9214e4c55 (before the fixture redaction) fails, and
         passes now with 0.
     """
     for path in (Path(__file__), _ENFORCER):
@@ -627,10 +639,10 @@ def test_the_committed_transcript_records_the_numbers_this_file_claims():
 
 # The revision BEFORE this change, pinned by SHA — never 'HEAD': the fix lands
 # in the same change as this test, so HEAD would resolve to the FIXED module and
-# the comparison would be a tautology. bd719004 "stop the PII gate refusing
-# canonical UUIDs as phone numbers" is the fix; cb984616 is its parent, whose
+# the comparison would be a tautology. 8e7286607 "stop the PII gate refusing
+# canonical UUIDs as phone numbers" is the fix; e7c39eeb5 is its parent, whose
 # regex reproduces 5/5 of the UUID false positives (measured 2026-11-13).
-_PRE_UUID_FIX_REV = "cb984616"
+_PRE_UUID_FIX_REV = "e7c39eeb5"
 
 
 def test_the_uuid_false_positive_existed_before_this_change():

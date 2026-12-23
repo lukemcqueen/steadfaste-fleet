@@ -15,6 +15,7 @@ import importlib.util
 import os
 import subprocess
 import sys
+import unittest
 from pathlib import Path
 
 _REPO = Path(__file__).resolve().parent.parent
@@ -29,6 +30,10 @@ def _load_plugin():
 
 
 def test_plugin_installs_lean_without_toolset_collapse():
+    if not (Path.home() / ".hermes" / "hermes-agent" / "agent" / "coding_context.py").exists():
+        raise unittest.SkipTest(
+            "the Hermes agent's agent.coding_context, which the plugin patches, is not installed "
+            "(no ~/.hermes/hermes-agent/agent/coding_context.py)")
     _load_plugin()  # import performs the install in this process
     code = """
 import os, sys
@@ -66,14 +71,17 @@ def test_agent_tree_not_patched():
 if __name__ == "__main__":
     import traceback
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
-    failed = 0
+    failed = skipped = 0
     for fn in fns:
         try:
             fn()
             print(f"PASS {fn.__name__}")
+        except unittest.SkipTest as exc:
+            skipped += 1
+            print(f"SKIP {fn.__name__}: {exc}")
         except Exception:
             failed += 1
             print(f"FAIL {fn.__name__}")
             traceback.print_exc()
-    print(f"\n{len(fns)-failed}/{len(fns)} passed")
+    print(f"\n{len(fns)-failed-skipped}/{len(fns)} passed, {skipped} skipped")
     sys.exit(1 if failed else 0)

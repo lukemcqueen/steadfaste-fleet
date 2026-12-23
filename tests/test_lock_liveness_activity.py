@@ -68,12 +68,28 @@ def test_another_repo_or_another_author_is_not_this_locks_activity(tmp_path):
     assert mod._session_worked_since({"repo_path": str(REPO)}, "") is False
 
 
-def test_the_agent_unknown_field_does_not_disable_the_check():
+def test_the_agent_unknown_field_does_not_disable_the_check(tmp_path):
     """Live locks have carried agent='unknown'. It must fall back to the repo's real author, or the
     check silently stops working — the failure mode this whole exercise is about."""
     mod = _load()
-    state = {"repo_path": str(REPO), "agent": "unknown"}
+    # A repo of its own, with its own configured author: the real checkout only proves this on a
+    # host whose configured author has commits in it, which a CI runner's is not.
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args):
+        r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+    git("init", "-q")
+    git("config", "user.name", "lock-holder")
+    git("config", "user.email", "lock-holder@example.com")
+    git("commit", "-q", "--allow-empty", "-m", "work")
+    state = {"repo_path": str(repo), "agent": "unknown"}
     assert mod._session_worked_since(state, "2020-01-01T00:00:00Z") is True
+    # Known-bad: with no configured author to fall back to there is nothing to match.
+    git("config", "user.name", "someone-else")
+    git("config", "user.email", "someone-else@example.com")
+    assert mod._session_worked_since(state, "2020-01-01T00:00:00Z") is False
 
 
 def test_a_busy_lock_is_not_stale_and_says_so_on_the_file(tmp_path, monkeypatch):

@@ -1319,8 +1319,12 @@ class TestGitHookBypassGate:
 
 
 class TestSkillsDirResolution:
-    def test_hermes_home_set_resolves_to_skills_dir(self, monkeypatch):
+    def test_hermes_home_set_resolves_to_skills_dir(self, monkeypatch, tmp_path):
         """HERMES_HOME set to ~/.hermes → _skills_dir() = ~/.hermes/skills."""
+        # _skills_dir() tells the two HERMES_HOME forms apart by looking for skills/, so the
+        # deployed tree must exist: build it instead of relying on the host's ~/.hermes.
+        (tmp_path / ".hermes" / "skills").mkdir(parents=True)
+        monkeypatch.setenv("HOME", str(tmp_path))
         monkeypatch.setenv("HERMES_HOME", str(Path.home() / ".hermes"))
         assert enforcer._skills_dir() == Path.home() / ".hermes" / "skills"
 

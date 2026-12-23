@@ -25,12 +25,17 @@ MINIMAL_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"  # launchd's default for cron
 
 
 def _probe_cli(home: str) -> str:
-    """Return cmd[0] of _psql_base() as computed under a launchd-minimal PATH."""
+    """Return the docker binary _psql_base() invokes under a launchd-minimal PATH.
+
+    That is cmd[0] on macOS; on Linux the call is wrapped as `sg docker -c "<docker> exec …"`,
+    so it is the first word of the wrapped command.
+    """
     code = (
         "import runpy, json; "
         "ns = runpy.run_path(%r, run_name='mycortex_probe'); "
         "cmd = ns['_psql_base']('mycortex_reader', 'mycortex'); "
-        "print(json.dumps(cmd[0]))" % str(CLI)
+        "print(json.dumps(cmd[3].split()[0] if cmd[:3] == ['sg', 'docker', '-c'] else cmd[0]))"
+        % str(CLI)
     )
     env = {"HOME": home, "PATH": MINIMAL_PATH, "TMPDIR": "/tmp"}
     proc = subprocess.run(
@@ -49,7 +54,7 @@ def test_psql_base_resolves_docker_under_minimal_path() -> None:
         assert resolved != "docker", f"bare 'docker' still used: {resolved}"
         assert resolved.startswith("/"), f"not absolute: {resolved}"
         assert os.path.exists(resolved), f"resolved path missing: {resolved}"
-        print(f"  PASS  _psql_base()[0] = {resolved} (exists, absolute)")
+        print(f"  PASS  _psql_base() docker = {resolved} (exists, absolute)")
 
 
 def test_docker_bin_prefers_path_then_known_locations() -> None:

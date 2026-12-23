@@ -4214,7 +4214,13 @@ def check_nginx(res):
     return
   res.add("Nginx config", "PASS", f"found at {conf_available}")
 
-  text = conf_available.read_text()
+  try:
+    text = conf_available.read_text()
+  except OSError as e:
+    res.add("Nginx config content", "WARN",
+        f"cannot read {conf_available}: {type(e).__name__} — its content was not checked",
+        "Run the doctor as a user that can read the nginx config")
+    return
 
   placeholders = [
     "__HTPASSWD_FILE__", "__NGINX_CONFIG_DIR__", "__NGINX_LOG_DIR__",

@@ -40,12 +40,27 @@ class NotRun(Exception):
     """
 
 
+def _declarable_python() -> str:
+    """An interpreter to DECLARE as FLEET_PYTHON: the fleet venv's, else one built here.
+
+    The built one is a wrapper at a path no resolver candidate has, so it can only be printed
+    because the declaration was read — never by falling through to another interpreter.
+    """
+    py = VENV / "bin" / "python3"
+    if py.exists():
+        return str(py)
+    if not _can_import(sys.executable, "yaml"):
+        raise NotRun(f"no fleet venv, and {sys.executable} cannot import yaml — nothing to declare")
+    wrapper = Path(tempfile.mkdtemp(prefix="pwm-python-")) / "python3"
+    wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    wrapper.chmod(0o755)
+    return str(wrapper)
+
+
 def test_the_declared_fleet_interpreter_is_preferred():
     """FLEET_PYTHON is ONE name for "the fleet interpreter". Seven scripts each carried their
     own clean-env probe before it existed; a caller should read this instead."""
-    py = str(VENV / "bin" / "python3")
-    if not Path(py).exists():
-        raise NotRun("no fleet venv on this host — nothing to resolve against")
+    py = _declarable_python()
     r = _run("--print", "yaml", env={"FLEET_PYTHON": py})
     assert r.returncode == 0, (r.returncode, r.stdout, r.stderr)
     assert r.stdout.strip() == py, r.stdout
@@ -60,9 +75,7 @@ def test_the_declaration_is_read_from_agent_env():
     NameError and read as a defect in the resolver. Build the file here with `tempfile` so it runs
     under the standalone runner AND under pytest.
     """
-    py = str(VENV / "bin" / "python3")
-    if not Path(py).exists():
-        raise NotRun("no fleet venv on this host — no declaration to read")
+    py = _declarable_python()
     d = Path(tempfile.mkdtemp(prefix="pwm-declaration-"))
     f = d / "agent.env"
     f.write_text(f"AGENT_NAME=test-host\nFLEET_PYTHON={py}\n")

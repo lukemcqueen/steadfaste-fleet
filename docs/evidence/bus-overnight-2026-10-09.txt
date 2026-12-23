@@ -1,6 +1,6 @@
 # Bus overnight inspection — GENERATED artifact (not hand-written)
 # generated_at: 2026-10-09T14:52:10Z
-# inspector_last_commit: ab66713e
+# inspector_last_commit: 610e356e4
 # generator: ops/evidence/bus-overnight-2026-10-09.sh
 # inspector: ops/scripts/orch-bus/bus-inbox-inspect.py (committed, read-only, never consumes)
 # command: python3 ops/scripts/orch-bus/bus-inbox-inspect.py esther --issues
@@ -13,6 +13,8 @@
 #   2026-10-09 measurement, NOT a fresh run. The bus is NOT clean today: esther
 #   cannot read inbox_luke (403) and it holds 2 undated messages, so the generator
 #   cannot emit a clean artifact until that is resolved (real finding, not regenerated).
+# NOTE (2026-12-23): ab66713e was rebased; the same change is 610e356e4 on origin/main
+#   (same patch, same inspector blob), so the revision line above names that one.
 
 ## --issues (empty stdout + exit 0 == no-action / silent condition)
 issues_exit=0

@@ -22,8 +22,10 @@ from pathlib import Path
 
 _REPO = Path(__file__).resolve().parent.parent
 _CHECKER = _REPO / "ops" / "scripts" / "manage" / "check-skill-drift-parity.py"
-# The commit immediately before the deployed->repo skill sync.
-_PRE_SYNC_SHA = "8c0212ec"
+# The commit immediately before the deployed->repo skill sync, and the sync itself,
+# which carries the content that was deployed-only until then.
+_PRE_SYNC_SHA = "119f71e43"
+_SYNC_SHA = "c42ad202a"
 _KNOWN_STRANDED = "devops/governance-closeout/SKILL.md"
 
 
@@ -37,6 +39,15 @@ def _load():
 
 def test_parity_check_discriminates(tmp_path, monkeypatch):
     mod = _load()
+    # The deployed side as it stood before the sync, so no host's skills tree is needed.
+    deployed = tmp_path / "deployed-pre-sync"
+    stranded_file = deployed / _KNOWN_STRANDED
+    stranded_file.parent.mkdir(parents=True)
+    stranded_file.write_bytes(subprocess.run(
+        ["git", "-C", str(_REPO), "show", f"{_SYNC_SHA}:skills/{_KNOWN_STRANDED}"],
+        check=True, capture_output=True,
+    ).stdout)
+    monkeypatch.setattr(mod, "DEPLOY_SKILLS", deployed)
     worktree = tmp_path / "wt"
     subprocess.run(
         ["git", "-C", str(_REPO), "worktree", "add", "-q", "--detach",

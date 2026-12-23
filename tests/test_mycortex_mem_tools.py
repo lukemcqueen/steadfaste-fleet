@@ -30,7 +30,20 @@ CONTEXT_TOOLS = (Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location("mycortex_mem_plugin", PLUGIN_INIT)
 assert _spec is not None and _spec.loader is not None, f"cannot load plugin from {PLUGIN_INIT}"
 mycortex_mem = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(mycortex_mem)
+_AGENT_ROOT = Path.home() / ".hermes" / "hermes-agent"
+_MEMORY_PROVIDER = _AGENT_ROOT / "agent" / "memory_provider.py"
+# The plugin runs inside the Hermes agent. Put that on the path here, or this file only
+# imports when an earlier test module happened to do it.
+if _MEMORY_PROVIDER.exists() and str(_AGENT_ROOT) not in sys.path:
+    sys.path.append(str(_AGENT_ROOT))
+try:
+    _spec.loader.exec_module(mycortex_mem)
+except ModuleNotFoundError as exc:
+    if exc.name not in ("agent", "agent.memory_provider") or _MEMORY_PROVIDER.exists():
+        raise
+    pytest.skip("the Hermes agent's agent.memory_provider, which the mycortex-mem plugin "
+                "subclasses, is not installed (no ~/.hermes/hermes-agent/agent/memory_provider.py)",
+                allow_module_level=True)
 
 
 def _context_tools():

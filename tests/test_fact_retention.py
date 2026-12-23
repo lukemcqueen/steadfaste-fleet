@@ -31,7 +31,15 @@ _VENV_PY = Path.home() / ".hermes" / "hermes-agent" / "venv" / "bin" / "python3"
 
 _spec = importlib.util.spec_from_file_location("fre", str(_PROBE))
 _mod = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(_mod)
+_COMPRESSOR = Path.home() / ".hermes" / "hermes-agent" / "agent" / "context_compressor.py"
+try:
+    _spec.loader.exec_module(_mod)
+except ModuleNotFoundError as exc:
+    if exc.name not in ("agent", "agent.context_compressor") or _COMPRESSOR.exists():
+        raise
+    pytest.skip("the Hermes agent's agent.context_compressor, which this probe drives, is not "
+                "installed (no ~/.hermes/hermes-agent/agent/context_compressor.py)",
+                allow_module_level=True)
 
 
 def test_conversation_has_all_regions():

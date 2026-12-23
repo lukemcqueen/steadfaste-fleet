@@ -25,6 +25,13 @@ for _key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
              "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"):
     os.environ.pop(_key, None)
 
+# An exported author or committer identity overrides the one a test gives its own
+# throwaway repo (`git -c user.name=…`, a repo-local config), so every test that tells
+# two authors apart sees one: 11 failures on the CI box, 2026-12-23. Tests that commit
+# get an identity from _no_host_wide_hooks below.
+for _key in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"):
+    os.environ.pop(_key, None)
+
 # ── Missing `mcp` must not abort the whole run (2026-12-03 friction review) ──
 # Many tests load mcp-servers/*.py, which `sys.exit(1)` at import when the `mcp`
 # package is absent. During collection that SystemExit is an INTERNALERROR that

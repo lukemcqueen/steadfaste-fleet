@@ -264,8 +264,44 @@ def _doctor_json(env_extra: dict | None = None) -> dict:
     # which is 3) and emitted parseable machine-readable output.
     assert r.returncode in (0, 1, 2), f"the doctor must run: rc={r.returncode}\n{r.stderr[-600:]}"
     start = r.stdout.find("{")
-    assert start >= 0, f"no JSON on stdout:\n{r.stdout[-600:]}"
+    assert start >= 0, (f"no JSON on stdout (rc={r.returncode}):\n{r.stdout[-600:]}"
+                        f"\nstderr:\n{r.stderr[-2000:]}")
     return json.loads(r.stdout[start:])
+
+
+# Two ways a locked-down account (the CI runner: ProtectHome, no groups) crashed the doctor
+# before it printed any JSON. Both were reproduced in a Linux container as an unprivileged user.
+
+def test_a_command_behind_an_unsearchable_path_dir_is_not_found_not_a_crash(monkeypatch):
+    from fleet_doctor import helpers
+
+    def denied(*a, **k):
+        raise PermissionError(13, "Permission denied", "systemctl")
+
+    monkeypatch.setattr(helpers.subprocess, "run", denied)
+    assert helpers.run(["systemctl", "--version"]) == ("", -1)
+
+
+def test_an_unreadable_nginx_config_is_a_warn_not_a_crash(monkeypatch):
+    real_read, real_is_file, real_is_dir = Path.read_text, Path.is_file, Path.is_dir
+
+    def is_conf(p):
+        return p.name == "hermes-services.conf"
+
+    def read_text(self, *a, **k):
+        if is_conf(self):
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_read(self, *a, **k)
+
+    monkeypatch.setenv("FLEET_SERVES_HTTP", "1")
+    monkeypatch.setattr(Path, "is_dir", lambda s, **k: s.name == "nginx" or real_is_dir(s, **k))
+    monkeypatch.setattr(Path, "is_file", lambda s, **k: is_conf(s) or real_is_file(s, **k))
+    monkeypatch.setattr(Path, "read_text", read_text)
+    res = Results()
+    checks.check_nginx(res)                     # must not raise
+    hits = [c for c in res.checks if c["name"] == "Nginx config content"]
+    assert [c["status"] for c in hits] == ["WARN"], res.checks
+    assert "PermissionError" in hits[0]["detail"], hits
 
 
 def test_the_real_doctor_reports_one_line_per_declared_harness(tmp_path):

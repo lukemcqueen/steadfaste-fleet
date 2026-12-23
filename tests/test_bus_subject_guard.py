@@ -9,13 +9,28 @@ junk subjects before they reach the wire, and the sanctioned diagnostic
 subjects (PING/DOCTOR_TEST/STATUS_REQUEST/HEARTBEAT) are the only allowed
 probe traffic.
 """
+import importlib.util
 import os
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "ops", "scripts"))
-from lib import fleet_bus  # noqa: E402
+
+
+def _load_fleet_bus():
+    """A private copy with an address nothing listens on: the module refuses to load
+    without one, and neither the address nor the copy may leak into sibling suites."""
+    path = os.path.join(os.path.dirname(__file__), "..", "ops", "scripts", "lib", "fleet_bus.py")
+    spec = importlib.util.spec_from_file_location("fleet_bus_subject_guard", path)
+    mod = importlib.util.module_from_spec(spec)
+    with patch.dict(os.environ, {"FLEET_BUS_URL": "http://127.0.0.1:9"}):
+        spec.loader.exec_module(mod)
+    return mod
+
+
+fleet_bus = _load_fleet_bus()
 
 
 class SubjectGuardTest(unittest.TestCase):

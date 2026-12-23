@@ -31,9 +31,10 @@ except ImportError:
     import sys
     from pathlib import Path
     for candidate in [
+        Path(__file__).resolve().parents[2] / "ops" / "scripts",  # a repo checkout, wherever it is
         Path.home() / ".steadfaste-fleet" / "scripts",                # ~/.hermes/scripts/ (deployment)
         Path.home() / ".steadfaste-fleet" / "scripts",          # ~/.steadfaste-fleet/scripts/
-        Path(__file__).resolve().parent.parent / "scripts",  # repo ops/scripts/ or tools/scripts/
+        Path(__file__).resolve().parent.parent / "scripts",  # tools/scripts/
     ]:
         resolved = candidate.resolve()
         if resolved.is_dir() and str(resolved) not in sys.path:

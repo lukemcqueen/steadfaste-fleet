@@ -210,10 +210,15 @@ def test_begin_change_uses_the_SAME_implementation():
     begin_change and simply absent from request_interruption."""
     src = SERVER.read_text()
     assert "def _create_pending_cycle(" in src, "the shared create path is missing"
-    begin = src.split("def _begin_change(args: dict)", 1)[1].split("\ndef ", 1)[0]
+    # begin_change is a wrapper (cleanup sweep, then the body) since 2026-12-17: the wrapper must
+    # hand over to the body, and neither may keep an INSERT of its own.
+    wrapper = src.split("def _begin_change(args: dict)", 1)[1].split("\ndef ", 1)[0]
+    assert "_begin_change_inner(args)" in wrapper, "begin_change must run the shared body"
+    begin = src.split("def _begin_change_inner(args: dict)", 1)[1].split("\ndef ", 1)[0]
     assert "_create_pending_cycle(" in begin, "begin_change must use the shared create path"
-    assert "INSERT INTO loop_cycles" not in begin, \
-        "begin_change must not keep its own INSERT — a second copy is how the paths drift"
+    for part in (wrapper, begin):
+        assert "INSERT INTO loop_cycles" not in part, \
+            "begin_change must not keep its own INSERT — a second copy is how the paths drift"
     print("  one create path, shared by both entry points ✓")
 
 

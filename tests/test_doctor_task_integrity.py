@@ -13,6 +13,8 @@ import importlib.util
 import sys
 from pathlib import Path
 
+import pytest
+
 _REPO = Path(__file__).resolve().parent.parent
 DOCTOR_DIR = _REPO / "ops" / "scripts" / "manage" / "fleet_doctor"
 
@@ -26,6 +28,15 @@ def _load(name, path):
 
 
 ti = _load("task_integrity_under_test", DOCTOR_DIR / "task_integrity.py")
+
+
+@pytest.fixture(autouse=True)
+def _judge_this_checkout(monkeypatch):
+    """The check reads $FLEET_REPO (default ~/steadfaste-fleet) and is silent when it is absent.
+
+    Name the checkout under test, so these tests do not depend on a clone in $HOME.
+    """
+    monkeypatch.setenv("FLEET_REPO", str(_REPO))
 
 
 class FakeResults:

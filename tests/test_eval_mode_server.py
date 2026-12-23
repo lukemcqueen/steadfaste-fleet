@@ -204,7 +204,14 @@ def test_llm_start_reads_key_from_the_fd_only(world):
     s.start()
     wait_ready(world["root"])
     ps = subprocess.run(["ps", "eww", "-p", str(s.p.pid)], capture_output=True, text=True).stdout
-    assert FAKE_KEY not in ps and "FLEET_EVAL_KEY_FD" in ps         # env carries the fd NUMBER, never the key
+    assert "loop-gov-mcp.py" in ps, ps                              # control: ps saw the server
+    assert FAKE_KEY not in ps
+    if sys.platform.startswith("linux") and os.geteuid() != 0:
+        # The server makes itself non-dumpable (eval_mode.set_not_dumpable), so Linux hides its
+        # whole environment from other processes of the same user.
+        assert "FLEET_EVAL_KEY_FD" not in ps, ps
+    else:
+        assert "FLEET_EVAL_KEY_FD" in ps                            # env carries the fd NUMBER, never the key
     s.close()
     assert FAKE_KEY not in s.stderr()
     for f in world["root"].rglob("*"):

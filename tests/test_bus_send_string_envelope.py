@@ -18,6 +18,7 @@ import asyncio
 import importlib.util
 import json
 import os
+import sys
 from unittest.mock import MagicMock, patch
 
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -32,7 +33,30 @@ def _load(name, path):
     return mod
 
 
-server = _load("fleet_bus_server_under_test", SERVER_PATH)
+def _load_server():
+    """Load server.py against the core/fleet_bus PACKAGE.
+
+    Sibling suites put ops/scripts/lib on sys.path, and its fleet_bus.py has the same
+    name: whichever came first won, and the server then failed to import. The path and
+    any already-imported `fleet_bus` are put back, so this load shadows nothing either.
+    """
+    def is_bus(name):
+        return name == "fleet_bus" or name.startswith("fleet_bus.")
+
+    core = os.path.normpath(os.path.join(TESTS_DIR, "..", "core"))
+    saved_path = list(sys.path)
+    saved_mods = {n: sys.modules.pop(n) for n in list(sys.modules) if is_bus(n)}
+    sys.path.insert(0, core)
+    try:
+        return _load("fleet_bus_server_under_test", SERVER_PATH)
+    finally:
+        sys.path[:] = saved_path
+        for name in [n for n in sys.modules if is_bus(n)]:
+            del sys.modules[name]
+        sys.modules.update(saved_mods)
+
+
+server = _load_server()
 
 
 class _FakeRequest:

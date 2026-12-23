@@ -484,9 +484,13 @@ def test_plan_review_gate_runs_before_the_close_time_review():
     assert end.index("_plan_review_gate(") < end.index("_adversarial_review_gate(")
 
 
-def test_plan_gate_logs_when_it_cannot_read_the_review(gov, caplog):
+def test_plan_gate_logs_when_it_cannot_read_the_review(gov, caplog, monkeypatch):
     """The gate stays non-raising, but a skipped gate is no longer silent (ADV-15369-2)."""
     gov.LOOP_DB.write_text("not a database")
+    # Other gate tests silence this shared logger when they are imported (level above CRITICAL,
+    # propagate off) to keep the production log clean, so in a full run nothing reached caplog
+    # and this failed by collection order. Listen on the logger itself, for this test only.
+    monkeypatch.setattr(gov.log, "propagate", True)
     with caplog.at_level("WARNING", logger=gov.log.name):
         assert gov._plan_review_gate({"id": 7, "outcome_note": "", "close_note": ""}) is None
     assert "plan-review gate: cannot read" in caplog.text

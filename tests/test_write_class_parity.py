@@ -513,7 +513,7 @@ def test_write_tool_parity(tool_name, args, expect):
 # execute it: docs/evidence/write-class-readonly-baseline-2026-11-30.txt
 # (rc 0, 236 passed; re-check with
 # `bash ops/scripts/make-evidence.sh --verify docs/evidence/write-class-readonly-baseline-2026-11-30.txt`).
-_PRE_FIX_REV = os.environ.get("WRITE_CLASS_PRE_FIX_REV", "59a56a84")
+_PRE_FIX_REV = os.environ.get("WRITE_CLASS_PRE_FIX_REV", "d6dea3688")
 _NEW_READ_ONLY = [
     "git ls-remote origin main",
     "git ls-remote --exit-code origin main",
@@ -717,6 +717,8 @@ def test_hermetic_reload_pii_predicate(tmp_path):
         assert spec is not None and spec.loader is not None
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
+        # The scan is scoped to ~/steadfaste-fleet; this checkout may be elsewhere.
+        mod._FLEET_REPO_ROOT = _REPO
         shared_path = str(_REPO / "docs" / "hermetic-test.md")
         local_part = "real"
         domain = "not-placeholder" + ".com"  # assembled: no literal email in source

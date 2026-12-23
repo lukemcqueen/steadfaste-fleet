@@ -31,8 +31,12 @@ Run: python3 -m pytest tests/test_soul_refinement_window_evidence.py -q
 """
 
 import importlib.util
+import os
+import sqlite3
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -175,16 +179,40 @@ def test_the_generator_opens_the_store_read_only():
     )
 
 
+def _store_fixture(home):
+    """A sessions store under a throwaway HOME: the columns the generator reads, with
+    one human row, one cron row and one inactive row inside its 24 h window."""
+    db = Path(home) / ".hermes" / "state.db"
+    db.parent.mkdir()
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE messages (session_id TEXT, role TEXT, active INT, "
+                "content TEXT, timestamp REAL)")
+    recent = time.time() - 3600
+    con.executemany("INSERT INTO messages VALUES (?,?,?,?,?)", [
+        ("human_a", "user", 1, "please fix the lock", recent),
+        ("cron_b", "user", 1, "[IMPORTANT: You are running as a scheduled cron job. x", recent),
+        ("human_a", "user", 0, "an inactive row", recent),
+    ])
+    con.commit()
+    con.close()
+    return db
+
+
 def test_running_the_generator_is_a_read_only_measurement():
     """Drive the REAL script as a process and require a clean, non-empty
     window. If it ever writes to the store it measures, this fails."""
-    proc = subprocess.run(
-        [sys.executable, str(_GENERATOR)],
-        cwd=str(_REPO_ROOT), capture_output=True, text=True, timeout=180,
-    )
+    with tempfile.TemporaryDirectory() as home:
+        db = _store_fixture(home)
+        before = db.read_bytes()
+        proc = subprocess.run(
+            [sys.executable, str(_GENERATOR)],
+            cwd=str(_REPO_ROOT), capture_output=True, text=True, timeout=180,
+            env={**os.environ, "HOME": home},
+        )
+        assert db.read_bytes() == before, "the generator wrote to the store it measures"
     assert proc.returncode == 0, proc.stderr[-2000:]
     out = proc.stdout
-    assert "WINDOW IS NON-EMPTY" in out, out[-2000:]
+    assert "WINDOW IS NON-EMPTY: 2 active user rows across 2 sessions." in out, out[-2000:]
     assert "--- row counts by role, inside the window ---" in out
     assert "active=1" in out, "the active=1 filter's effect must be reported"
     assert "rc      : 0" in out

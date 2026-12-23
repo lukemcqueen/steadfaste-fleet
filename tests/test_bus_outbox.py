@@ -34,6 +34,11 @@ def _load(name, path):
 def outbox(tmp_path, monkeypatch):
     """Load bus_outbox against a temp retry dir."""
     monkeypatch.setenv("FLEET_BUS_RETRY_DIR", str(tmp_path / "bus-retry"))
+    # fleet_bus refuses to load without an address. Nothing listens on this one, and
+    # the copy bus_outbox imports is dropped again so siblings do not inherit it.
+    monkeypatch.setenv("FLEET_BUS_URL", "http://127.0.0.1:9")
+    monkeypatch.setitem(sys.modules, "lib.fleet_bus",
+                        _load("lib.fleet_bus", _LIB / "fleet_bus.py"))
     mod = _load("bus_outbox", _LIB / "bus_outbox.py")
     return mod
 

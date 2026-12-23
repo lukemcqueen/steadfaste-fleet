@@ -132,6 +132,11 @@ def test_removes_every_artifact_and_drops_the_cost_keys(tmp_path):
     # The config half: cost keys gone, everything else intact. This is what a
     # files-only test would miss, and leaving `provider: cost-guard` behind would
     # make Hermes warn about a provider we deliberately removed.
+    # The step edits config.yaml with ruamel.yaml only; without it the keys stay, with a
+    # warning (test_missing_yaml_loader_warns_and_leaves_the_keys covers that state).
+    if _interpreter_with_ruamel() is None:
+        pytest.skip("artifacts verified removed; config half not run: no interpreter on this "
+                    "host can import ruamel.yaml, which the config edit needs")
     import yaml
 
     cfg = yaml.safe_load((home / ".hermes/config.yaml").read_text(encoding="utf-8"))

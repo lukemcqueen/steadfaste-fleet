@@ -33,7 +33,11 @@ import subprocess
 from pathlib import Path
 
 HOME = Path.home()
-REPO = HOME / "steadfaste-fleet"
+# The checkout this file is in; the deployed copy (~/.steadfaste-fleet/scripts) is in none,
+# so it measures the canonical one.
+_CHECKOUT = Path(__file__).resolve().parents[3]
+REPO = (_CHECKOUT if (_CHECKOUT / "ops" / "scripts" / "manage" / "task-db.py").is_file()
+        else HOME / "steadfaste-fleet")
 DEPLOY = HOME / ".steadfaste-fleet"
 SCHEMA = REPO / "ops" / "services" / "tasks" / "schema"
 

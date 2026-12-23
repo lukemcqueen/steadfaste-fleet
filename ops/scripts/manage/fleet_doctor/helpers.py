@@ -15,7 +15,9 @@ def run(cmd, timeout=10):
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
         return r.stdout.strip(), r.returncode
-    except FileNotFoundError:
+    except (FileNotFoundError, PermissionError):
+        # PermissionError: exec reports EACCES, not ENOENT, for a missing command when a PATH
+        # directory cannot be searched (e.g. a home hidden by systemd ProtectHome).
         return "", -1
     except subprocess.TimeoutExpired:
         return "(timed out)", -1

@@ -6,6 +6,7 @@ pytest-mock
 pytest-timeout
 mcp
 pyyaml
+ruamel.yaml
 psutil
 psycopg[binary]
 requests

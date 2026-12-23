@@ -33,7 +33,10 @@ EXEMPT = {
         "is always already resolved (scored) before this release",
         ["Cannot release lock", "NOT scored"],
     ),
-    "_begin_change": (
+    # The body of begin_change. `_begin_change` itself is now a wrapper that runs the cleanup
+    # sweep and then calls this (2026-12-17); the release, and the gate that makes it safe, moved
+    # here with the body.
+    "_begin_change_inner": (
         "the force path auto-SCORES the replaced task's PENDING cycle before it releases that "
         "lock",
         ["Auto-score", "PENDING"],

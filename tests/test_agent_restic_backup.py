@@ -76,7 +76,10 @@ def test_package_manifest_commands_cover_all_families(backup_mod):
     assert cmds and "brew" in cmds[0][0]
 
 
-def test_system_config_sources_cover_platforms(backup_mod):
+def test_system_config_sources_cover_platforms(backup_mod, monkeypatch, tmp_path):
+    # The macOS list names only dirs that exist, so give it a macOS-shaped home on any OS.
+    (tmp_path / "Library" / "LaunchAgents").mkdir(parents=True)
+    monkeypatch.setattr(backup_mod, "HOME", tmp_path)
     linux = backup_mod.system_config_sources("linux")
     mac = backup_mod.system_config_sources("macos")
     assert any("/etc" in s for s in linux)

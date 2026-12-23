@@ -1006,6 +1006,10 @@ register "ops/scripts/fleet_lib/claude_reviewer.py" "${FLEET_DEPLOY_HOME}/script
 register "ops/scripts/fleet_lib/tz.py"            "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/tz.py"
 register "ops/scripts/fleet_lib/paths.py"         "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/paths.py"
 register "ops/scripts/fleet_lib/session_repo.py"  "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/session_repo.py"
+# Eval mode (docs/design/eval-mode.md): loaded by loop-gov-mcp.py only when FLEET_EVAL_ROOT is
+# set. Deployed with the rest of fleet_lib so a deployed server asked to start in eval mode
+# finds the module and runs its own start checks, not an ImportError.
+register "ops/scripts/fleet_lib/eval_mode.py"     "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/eval_mode.py"
 register "ops/scripts/fleet-bus-bridge-run.py"      "${FLEET_DEPLOY_HOME}/scripts/fleet-bus-bridge-run.py"
 register "ops/scripts/fleet-bus-bridge-generate.py" "${FLEET_DEPLOY_HOME}/scripts/fleet-bus-bridge-generate.py"
 # fleet-gateway — the decoupled gateway package (CR1 transport + CR2 backend seam)

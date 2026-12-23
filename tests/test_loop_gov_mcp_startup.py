@@ -20,8 +20,10 @@ import sys
 import tempfile
 from pathlib import Path
 
+# This checkout's server by default: the repo is not at ~/steadfaste-fleet everywhere.
 SERVER_PATH = Path(
-    os.environ.get("LOOP_GOV_MCP", "~/steadfaste-fleet/mcp-servers/loop-gov-mcp.py")
+    os.environ.get("LOOP_GOV_MCP")
+    or Path(__file__).resolve().parent.parent / "mcp-servers" / "loop-gov-mcp.py"
 ).expanduser()
 
 

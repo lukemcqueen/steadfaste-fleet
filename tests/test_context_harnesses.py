@@ -120,6 +120,25 @@ def test_cli_malformed_json_exits_nonzero():
     assert run_cli("mem_context", "[1,2,3]").returncode == 1
 
 
+def _no_way_to_the_store() -> str:
+    """Why this host has no cortex store to reach, or "" when it should have one.
+
+    A host with a cortex .env is a configured host: there an unreachable store is a
+    failure, never a skip. Without one, macOS has no password to offer, and Linux goes
+    through docker (store.py `_attempts`), so what counts is access to its socket.
+    """
+    envs = [Path.home() / d / ".env" for d in ("steadfaste-fleet", ".steadfaste-fleet")]
+    if any(p.is_file() for p in envs):
+        return ""
+    no_env = "no cortex .env (" + ", ".join(map(str, envs)) + ")"
+    if sys.platform == "darwin":
+        return f"{no_env}, so no MYFLEET_MEM_PASSWORD for the store"
+    sock = "/var/run/docker.sock"
+    if not os.access(sock, os.R_OK | os.W_OK):
+        return f"{no_env} and no access to {sock}, so no mycortex-postgres container"
+    return ""
+
+
 def test_cli_reaches_the_store_and_exits_zero():
     """Real store, real call — the point is that a HARNESS can rely on exit 0.
 
@@ -129,6 +148,9 @@ def test_cli_reaches_the_store_and_exits_zero():
                 env={"PATH": "/usr/bin:/bin", "HOME": str(Path.home()),
                      "FLEET_SESSION_HARNESS": "pytest"})
     assert r.returncode == 0, r.stderr
+    if missing := _no_way_to_the_store():
+        assert "memory unavailable" in r.stdout, r.stdout
+        pytest.skip(missing)
     payload = json.loads(r.stdout)
     assert "card" in payload and "session_key" in payload
 

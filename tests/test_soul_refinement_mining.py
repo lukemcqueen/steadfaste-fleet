@@ -11,6 +11,7 @@ Run: python3 tests/test_soul_refinement_mining.py
 
 import importlib.util
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -102,10 +103,14 @@ def test_counts(day="2026-10-09"):
 
 def test_cli_runs_and_returns_json(day="2026-10-09"):
     """The committed artifact must actually run and emit valid JSON."""
-    out = subprocess.run(
-        [sys.executable, str(SCRIPT), day],
-        capture_output=True, text=True, timeout=60,
-    )
+    with tempfile.TemporaryDirectory() as td:
+        # The script reads ~/.hermes/state.db; give it a HOME that has one.
+        (Path(td) / ".hermes").mkdir()
+        _fixture(Path(td) / ".hermes" / "state.db", day)
+        out = subprocess.run(
+            [sys.executable, str(SCRIPT), day],
+            capture_output=True, text=True, timeout=60, env={**os.environ, "HOME": td},
+        )
     assert out.returncode == 0, out.stderr
     data = json.loads(out.stdout)
     assert data["day"] == day

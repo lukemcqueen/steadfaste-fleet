@@ -100,6 +100,11 @@ def test_old_form_really_did_report_a_child_control():
 
 def test_real_status_output_has_no_duplicates_and_agrees_with_lsattr():
     """Behavioral: run the fixed script's status branch against the real targets."""
+    home = os.path.expanduser("~")
+    if not any(os.path.exists(t) for t in _targets() if t.startswith(home + os.sep)):
+        import pytest
+        pytest.skip(f"no enforcement file is deployed under {home} (.steadfaste-fleet hooks/scripts, "
+                    ".hermes governance-enforcer plugin) — the lock has no target to report on")
     r = subprocess.run(["bash", str(_SCRIPT), "status"], capture_output=True, text=True)
     assert r.returncode == 0, f"status exited {r.returncode}: {r.stderr[:400]}"
     verdicts: dict = {}

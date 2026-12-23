@@ -9,9 +9,17 @@ SCORE_SCRIPT = os.path.join(os.path.dirname(__file__), "..", "score_cycle.py")
 
 
 class TestScoreCycle:
+    @pytest.fixture(autouse=True)
+    def _own_home(self, tmp_path):
+        """The CLI logs to ~/.steadfaste-fleet/data. An empty HOME keeps test cycles out
+        of the live governance DB, and proves the CLI runs from a bare checkout."""
+        self.home = tmp_path / "home"
+        self.home.mkdir()
+
     def run(self, *args):
         cmd = [sys.executable, SCORE_SCRIPT] + list(args)
-        result = subprocess.run(cmd, capture_output=True, text=True)
+        result = subprocess.run(cmd, capture_output=True, text=True,
+                                env={**os.environ, "HOME": str(self.home)})
         return result.stdout + result.stderr, result.returncode
 
     def test_minimal_inline(self):
