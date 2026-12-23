@@ -63,13 +63,8 @@ mechanisms that govern Hermes agents. Bypassing them is a security incident.
     is **never improvised by the default model alone**; the plan is
     independently pro-reviewed **before** implementation, and any
     complex change gets an independent review before it reaches the operator.
-    **Convergence (operator 2026-12-09, task_event #471):** ONE review round
-    by default; fix critical/high only; at most one delta `--re-review`, and
-    only if a critical/high was fixed. Medium and below are advisory, but a
-    medium NOT fixed MUST be documented — at close as `Known limits:
-    <finding_id> — <reason>` in the end_change note (enforced; auto-recorded
-    as a `known-limit` task_event), in a plan as a "Known limits" section
-    (no re-review needed). When in doubt, SKIP the review.
+    **Convergence and Known limits:** one source, AGENTS.md Rule 30; follow
+    it as written there (it is not restated here).
     **Review before propose (AGENTS.md Rule 31):** before presenting a
     NON-TRIVIAL plan/mechanism the operator will act on, run it through the
     canonical adversarial reviewer and fix its critical/high findings FIRST.

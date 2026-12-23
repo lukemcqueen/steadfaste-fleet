@@ -238,7 +238,7 @@ default implementation model's to wing**:
   model; the reviewer model is resolved by the script, so never pin one. The verdict is
   recorded in loop-governance.db `adversarial_reviews`; the script prints one decision line).
   Feed the reviewer a self-contained material file (goal → current reality → proposed
-  approach → evidence pointers). **Convergence:** ONE review round by default; fix critical/high only; at most one delta `--re-review`, and only if a critical/high was fixed; medium and below are advisory, but every medium NOT fixed MUST be documented — at close as `Known limits: <finding_id> — <reason>` in the end_change note (enforced; auto-recorded as a `known-limit` task_event), in a plan as a "Known limits" section listing each unfixed medium with its reason (no re-review needed); low/info: fold only if trivial. When in doubt, SKIP the review (operator 2026-12-09, task_event #471).
+  approach → evidence pointers). **Convergence and Known limits:** the single canonical text is Rule 30 (one round, critical/high only, a documented `Known limits:` line for every unfixed medium); it is not restated here.
 - **Already enforced as a gate:** non-trivial slices refuse to commit without a
   recorded adversarial plan review (see "Survey & Review Are ENFORCED" below);
   complex changes get an independent review before user submission (Rule 30).
