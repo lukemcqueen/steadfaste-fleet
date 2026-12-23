@@ -20,6 +20,8 @@ TOUCHED_SH = [
     "ops/scripts/install/paths.inc.sh", "ops/scripts/install/prereqs.inc.sh",
     "ops/scripts/install/repo-scan.inc.sh", "ops/scripts/install/mcp-surface.inc.sh",
     "ops/scripts/install/install-claude-mcp.sh", "ops/scripts/install/install-codex-mcp.sh",
+    "ops/scripts/install/install-codex-governance.sh", "ops/scripts/install/install-opencode-governance.sh",
+    "ops/scripts/install/install-kilo-governance.sh",
     "ops/scripts/install/install-opencode-mcp.sh", "ops/scripts/install/install-hermes-mcp.sh",
     "ops/scripts/install/install-claude-governance.sh", "ops/scripts/install/install-pi-mcp.sh",
     "ops/scripts/install/install-pi-integration.sh", "ops/scripts/install/install-score-hook.sh",

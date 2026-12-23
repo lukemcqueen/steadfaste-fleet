@@ -55,13 +55,57 @@ LAYER_NOTES = {
 STATUS_ORDER = {"shipped": 0, "documented": 1, "blocked": 2, "planned": 3}
 
 
+class _UniqueKeyLoader(yaml.SafeLoader):
+    """SafeLoader that REFUSES a mapping with a repeated key.
+
+    Plain YAML loading keeps the last of two equal keys and drops the first
+    without a word. The codex entry carried `governance:` and `skills:` twice
+    under `capabilities:` for weeks: the earlier blocks read as live in the
+    file and were never loaded. In a single-source registry that is a silent
+    second definition, so it is an error here, with the line of both keys.
+    """
+
+    def construct_mapping(self, node, deep=False):
+        seen: dict = {}
+        for key_node, _ in node.value:
+            if key_node.tag == "tag:yaml.org,2002:merge":
+                continue
+            key = self.construct_object(key_node, deep=True)
+            try:
+                first = seen.get(key)
+            except TypeError:      # an unhashable key: the base class reports it
+                continue
+            if first is not None:
+                raise yaml.constructor.ConstructorError(
+                    "while constructing a mapping", node.start_mark,
+                    f"duplicate key {key!r}: first at line {first}, again at line "
+                    f"{key_node.start_mark.line + 1} — YAML would silently keep only "
+                    "the last one; merge the two blocks into one",
+                    key_node.start_mark)
+            seen[key] = key_node.start_mark.line + 1
+        return super().construct_mapping(node, deep=deep)
+
+
+def load_unique(stream):
+    """Parse one YAML document with the duplicate-key-refusing safe loader.
+
+    Drives the loader directly (construct one document, then dispose), so the
+    loader class is fixed here and no caller can pass a non-safe one.
+    """
+    loader = _UniqueKeyLoader(stream)
+    try:
+        return loader.get_single_data()
+    finally:
+        loader.dispose()
+
+
 def load_registry() -> dict:
     if not REGISTRY.is_file():
         print(f"generate-harnesses: registry not found at {REGISTRY}", file=sys.stderr)
         sys.exit(1)
     with REGISTRY.open() as fh:
         try:
-            data = yaml.safe_load(fh) or {}
+            data = load_unique(fh) or {}
         except yaml.YAMLError as exc:
             # A traceback here would be useless to the agent who just broke it;
             # name the file and the position so it is a one-line fix.

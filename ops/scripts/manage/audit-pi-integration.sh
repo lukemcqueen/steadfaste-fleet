@@ -215,7 +215,10 @@ fi
 GATEWAY_FILES=("$DEPLOY"/gateway.yaml "$DEPLOY"/gateway-*.yaml)
 {
   _GATEWAY_TMP="$(mktemp "${TMPDIR:-/tmp}/cortex-audit-gateway.XXXXXX" 2>/dev/null)"
-  GATEWAY_FILES_CSV="$(printf '%s\n' "${GATEWAY_FILES[@]}")" GATEWAY_YAML="$DEPLOY" python3 - <<'PY' >"$_GATEWAY_TMP"
+  # Built on its own line: a heredoc on a line that also opens $( ) is refused by
+  # tests/test_shell_portability.py (bash 3.2).
+  _GATEWAY_CSV="$(printf '%s\n' "${GATEWAY_FILES[@]}")"
+  GATEWAY_FILES_CSV="$_GATEWAY_CSV" GATEWAY_YAML="$DEPLOY" python3 - <<'PY' >"$_GATEWAY_TMP"
 import json, os
 from pathlib import Path
 cands = [ln for ln in os.environ["GATEWAY_FILES_CSV"].splitlines() if ln.strip()]

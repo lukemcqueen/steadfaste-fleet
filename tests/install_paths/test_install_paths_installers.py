@@ -10,12 +10,16 @@ import pytest
 from fleet_fixture import BASH32, INSTALL, REPO
 
 SCRIPTS = REPO / "ops" / "scripts"
-INSTALLERS = ["install-claude-mcp.sh", "install-codex-mcp.sh", "install-opencode-mcp.sh",
+INSTALLERS = ["install-claude-mcp.sh", "install-codex-mcp.sh", "install-codex-governance.sh",
+              "install-opencode-mcp.sh", "install-opencode-governance.sh",
+              "install-kilo-governance.sh",
               "install-hermes-mcp.sh", "install-claude-governance.sh", "install-pi-mcp.sh",
               "install-pi-integration.sh", "install-score-hook.sh",
               "install-fleet-update-cron.sh"]
 ALL = [INSTALL / n for n in INSTALLERS] + [SCRIPTS / "install-crons.sh"]
 FLEET_NAMES = ["fleet-context", "agent-bus", "tasks", "executor", "loop-governance", "review"]
+CLAUDE_HOOKS = ["skill-load-hook.py", "no-verify-hook.py", "session-store-hook.py",
+                "write-gate-hook.py"]
 
 
 @pytest.mark.parametrize("interp", [i for i in ("bash", BASH32) if i])
@@ -65,6 +69,8 @@ def test_claude_mcp_remove_with_cli_drives_it_then_sweeps(fleet_env):
 
 @pytest.mark.parametrize("script", ["install-claude-mcp.sh", "install-claude-governance.sh",
                                     "install-codex-mcp.sh", "install-opencode-mcp.sh",
+                                    "install-codex-governance.sh",
+                                    "install-opencode-governance.sh", "install-kilo-governance.sh",
                                     "install-pi-mcp.sh", "install-pi-integration.sh",
                                     "install-hermes-mcp.sh"])
 def test_remove_with_harness_absent_exits_0_and_writes_nothing(fleet_env, script):
@@ -107,11 +113,12 @@ def test_claude_governance_remove_takes_servers_and_its_hooks(fleet_env):
 def test_claude_governance_add_is_idempotent(fleet_env):
     hooks = fleet_env.deploy / "harnesses" / "claude-code"
     hooks.mkdir(parents=True)
-    for n in ("skill-load-hook.py", "no-verify-hook.py"):
+    for n in CLAUDE_HOOKS:
         shutil.copy2(REPO / "ops/install/harnesses/claude-code" / n, hooks / n)
     lib = fleet_env.deploy / "scripts" / "lib"
     lib.mkdir(parents=True)
-    shutil.copy2(REPO / "ops/scripts/lib/git-hook-bypass.py", lib / "git-hook-bypass.py")
+    for n in ("git-hook-bypass.py", "session-store-guard.py", "write-gate.py"):
+        shutil.copy2(REPO / "ops/scripts/lib" / n, lib / n)
     env = {"MCP_REPO_ROOT": str(fleet_env.tmp / "norepo")}
     # The installer runs only where Claude Code is present (claude_code_present):
     # an existing ~/.claude.json is one of the two signs of it.
@@ -124,12 +131,53 @@ def test_claude_governance_add_is_idempotent(fleet_env):
     assert r2.returncode == 0, r2.stderr
     assert [f.read_bytes() for f in files] == first, "a second run changes nothing"
     hooks_cfg = json.loads(files[1].read_text())["hooks"]
-    assert len(hooks_cfg["PostToolUse"]) == 1 and len(hooks_cfg["PreToolUse"]) == 1
+    assert len(hooks_cfg["PostToolUse"]) == 1 and len(hooks_cfg["PreToolUse"]) == 3
+    gate = [e for e in hooks_cfg["PreToolUse"] if "write-gate-hook.py" in e["hooks"][0]["command"]]
+    assert len(gate) == 1 and gate[0]["hooks"][0]["command"].endswith("|| exit 2")
+    check = fleet_env.run(["bash", INSTALL / "install-claude-governance.sh", "--check"])
+    assert check.returncode == 0, check.stderr
+    assert "write-gate-hook.py: " in check.stdout and "NOT registered" not in check.stdout
     # …and --remove takes every fleet entry back out.
     r3 = fleet_env.run(["bash", INSTALL / "install-claude-governance.sh", "--remove"])
     assert r3.returncode == 0, r3.stderr
     assert json.loads(files[0].read_text())["mcpServers"] == {}
     assert "hooks" not in json.loads(files[1].read_text())
+
+
+def test_claude_hook_list_names_every_shipped_hook():
+    """A new hook file must join CLAUDE_HOOKS, so the add/--remove tests here cover it."""
+    shipped = {p.name for p in (REPO / "ops/install/harnesses/claude-code").glob("*-hook.py")}
+    assert shipped == set(CLAUDE_HOOKS)
+
+
+@pytest.mark.parametrize("name", CLAUDE_HOOKS)
+def test_claude_governance_remove_leaves_no_fleet_hook_behind(fleet_env, name):
+    """Known bad: session-store-hook.py was missing from the --remove list, so it stayed
+    registered and, failing closed, outlived the fleet it belongs to."""
+    st = fleet_env.home / ".claude" / "settings.json"
+    st.parent.mkdir()
+    mine = {"type": "command", "command": "mine.sh"}
+    st.write_text(json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+        {"type": "command",
+         "command": f"py {fleet_env.deploy}/harnesses/claude-code/{name} || exit 2"}, mine]}]}}))
+    r = fleet_env.run(["bash", INSTALL / "install-claude-governance.sh", "--remove"])
+    assert r.returncode == 0, r.stderr
+    assert json.loads(st.read_text())["hooks"]["PreToolUse"] == [{"matcher": "Bash", "hooks": [mine]}]
+    check = fleet_env.run(["bash", INSTALL / "install-claude-governance.sh", "--check"])
+    assert f"{name}: NOT registered" in check.stdout, check.stdout + check.stderr
+
+
+def test_write_gate_hook_is_not_registered_without_its_core(fleet_env):
+    """The hook fails closed: registered alone it would block every write on the host."""
+    hooks = fleet_env.deploy / "harnesses" / "claude-code"
+    hooks.mkdir(parents=True)
+    shutil.copy2(REPO / "ops/install/harnesses/claude-code/write-gate-hook.py", hooks)
+    (fleet_env.home / ".claude.json").write_text("{}\n")
+    r = fleet_env.run(["bash", INSTALL / "install-claude-governance.sh"],
+                      extra_env={"MCP_REPO_ROOT": str(fleet_env.tmp / "norepo")})
+    assert "write-gate.py not deployed" in r.stdout, r.stdout + r.stderr
+    st = fleet_env.home / ".claude" / "settings.json"
+    assert not st.exists() or "write-gate-hook.py" not in st.read_text()
 
 
 @pytest.mark.parametrize("shape", ["v1", "v2"])

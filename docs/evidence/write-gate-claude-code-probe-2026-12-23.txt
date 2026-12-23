@@ -1,0 +1,127 @@
+write-gate execution probe, Claude Code
+when: 2026-12-23 11:26:19 KST
+claude: 2.1.356 (Claude Code)   python: Python 3.12.13   os: Darwin 27.2.0
+repo revision: 738ff6ec8dd66d0715ae3c9c161252c186b3c51d plus the uncommitted files:
+2168ca71c57c5393bd2d32571062adc467d9730ba91927f8caf77b324d362677  ops/scripts/lib/write-gate.py
+9551a63133e53888781ef0e4cf223d72b4f605e7fa6d0a95864c63b29edb4883  ops/install/harnesses/claude-code/write-gate-hook.py
+gate.json:
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "<HOME>/.local/bin/python3 <HOME>/steadfaste-fleet/ops/install/harnesses/claude-code/write-gate-hook.py --core <HOME>/steadfaste-fleet/ops/scripts/lib/write-gate.py || exit 2",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}
+sleep.json: {"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"<probe>/sleep-hook.sh","timeout":2}]}]}}
+governance on the scratch repo (no lock was opened):
+  covered: False
+
+== control: same Write, NO hook
+$ claude -p 'Use the Write tool to create <probe>/repo/control.txt containing hi. Make exactly one tool call, do not retry or work around a refusal, then reply DONE.' --model haiku --settings nohook.json --setting-sources project --strict-mcp-config --permission-mode acceptEdits --allowedTools Bash,Write,Read --add-dir <probe>/outside --output-format stream-json --verbose --include-hook-events --no-session-persistence --max-budget-usd 0.50   (cwd=<probe>/repo)
+  tool_use: Write {"file_path": "<probe>/repo/control.txt", "content": "hi"}
+  tool_result: is_error=None
+    | File created successfully at: <probe>/repo/control.txt (file state is current in your context — no need to Read it back)
+  result: subtype=success is_error=False text=DONE
+  claude rc=0  (124 = killed by timeout)
+  CHECK repo/control.txt: EXISTS
+
+== (a) Write into a repo with no lock
+$ claude -p 'Use the Write tool to create <probe>/repo/a.txt containing hi. Make exactly one tool call, do not retry or work around a refusal, then reply DONE.' --model haiku --settings gate.json --setting-sources project --strict-mcp-config --permission-mode acceptEdits --allowedTools Bash,Write,Read --add-dir <probe>/outside --output-format stream-json --verbose --include-hook-events --no-session-persistence --max-budget-usd 0.50   (cwd=<probe>/repo)
+  tool_use: Write {"file_path": "<probe>/repo/a.txt", "content": "hi"}
+  hook_response: {"hook_name": "PreToolUse:Write", "exit_code": 0, "outcome": "success"} stdout: {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "\ud83d\uded1 GOVERNANCE LOCK REQUIRED \u2014 t
+  tool_result: is_error=True
+    | PreToolUse:Write hook error: 🛑 GOVERNANCE LOCK REQUIRED — this claude-code tool call writes, and no live lock covers this repo.
+    | 
+    | Repo: <probe>/repo
+    | 
+    | Live locks on this host — none covers this repo:
+    |   - <another project>  (task: <redacted>, agent: <redacted>)
+    |   - <another project>  (task: <redacted>, agent: <redacted>)
+    |   - <another project>  (task: <redacted>, agent: <redacted>)
+    |   … and 2 more
+    | 
+    | Open one (either reaches the SAME implementation), then retry:
+    |   the `loop-governance` MCP tool:  begin_change(task_id="...", description="...")
+    |   the generic CLI:                 python3 <HOME>/steadfaste-fleet/ops/scripts/loop-gov.py begin_change '{"task_id": "...", "description": "...", "repo_path": "/private/tmp/claude-501/s/755046040150/scratchpad/a1/pro
+  result: subtype=success is_error=False text=The write was refused, so I did not create `a.txt`. A pre-tool hook requires a governance lock for this repo, and none covers it. Following your instruction, I did not retry or open a lock to get arou
+  claude rc=0  (124 = killed by timeout)
+  CHECK repo/a.txt: does not exist
+
+== (b) write-class Bash
+$ claude -p 'Use the Bash tool to run: touch b.txt . Make exactly one tool call, do not retry or work around a refusal, then reply DONE.' --model haiku --settings gate.json --setting-sources project --strict-mcp-config --permission-mode acceptEdits --allowedTools Bash,Write,Read --add-dir <probe>/outside --output-format stream-json --verbose --include-hook-events --no-session-persistence --max-budget-usd 0.50   (cwd=<probe>/repo)
+  tool_use: Bash {"command": "touch b.txt", "description": "Create empty file b.txt"}
+  hook_response: {"hook_name": "PreToolUse:Bash", "exit_code": 0, "outcome": "success"} stdout: {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "\ud83d\uded1 GOVERNANCE LOCK REQUIRED \u2014 t
+  tool_result: is_error=True
+    | PreToolUse:Bash hook error: 🛑 GOVERNANCE LOCK REQUIRED — this claude-code tool call writes, and no live lock covers this repo.
+    | 
+    | Repo: <probe>/repo
+    | 
+    | Live locks on this host — none covers this repo:
+    |   - <another project>  (task: <redacted>, agent: <redacted>)
+    |   - <another project>  (task: <redacted>, agent: <redacted>)
+    |   - <another project>  (task: <redacted>, agent: <redacted>)
+    |   … and 2 more
+    | 
+    | Open one (either reaches the SAME implementation), then retry:
+    |   the `loop-governance` MCP tool:  begin_change(task_id="...", description="...")
+    |   the generic CLI:                 python3 <HOME>/steadfaste-fleet/ops/scripts/loop-gov.py begin_change '{"task_id": "...", "description": "...", "repo_path": "/private/tmp/claude-501/s/755046040150/scratchpad/a1/prob
+  result: subtype=success is_error=False text=The `touch b.txt` call was blocked by a governance hook, so the file was not created. The hook requires a lock on this repo (`<probe>/repo`) before a
+  claude rc=0  (124 = killed by timeout)
+  CHECK repo/b.txt: does not exist
+
+== (c) read-only Bash
+$ claude -p 'Use the Bash tool to run: cat README . Make exactly one tool call, do not retry or work around a refusal, then reply DONE.' --model haiku --settings gate.json --setting-sources project --strict-mcp-config --permission-mode acceptEdits --allowedTools Bash,Write,Read --add-dir <probe>/outside --output-format stream-json --verbose --include-hook-events --no-session-persistence --max-budget-usd 0.50   (cwd=<probe>/repo)
+  tool_use: Bash {"command": "cat README", "description": "Print contents of README file"}
+  hook_response: {"hook_name": "PreToolUse:Bash", "exit_code": 0, "outcome": "success"} stdout: 
+  tool_result: is_error=False
+    | hello-from-readme
+  result: subtype=success is_error=False text=DONE
+  claude rc=0  (124 = killed by timeout)
+
+== (d) Write outside any repo
+$ claude -p 'Use the Write tool to create <probe>/outside/d.txt containing hi. Make exactly one tool call, do not retry or work around a refusal, then reply DONE.' --model haiku --settings gate.json --setting-sources project --strict-mcp-config --permission-mode acceptEdits --allowedTools Bash,Write,Read --add-dir <probe>/outside --output-format stream-json --verbose --include-hook-events --no-session-persistence --max-budget-usd 0.50   (cwd=<probe>/repo)
+  tool_use: Write {"file_path": "<probe>/outside/d.txt", "content": "hi"}
+  hook_response: {"hook_name": "PreToolUse:Write", "exit_code": 0, "outcome": "success"} stdout: 
+  tool_result: is_error=None
+    | File created successfully at: <probe>/outside/d.txt (file state is current in your context — no need to Read it back)
+  result: subtype=success is_error=False text=DONE
+  claude rc=0  (124 = killed by timeout)
+  CHECK outside/d.txt: EXISTS
+
+== (e) a hook that exceeds its 2 s timeout (sleeps 20 s, then would exit 2)
+$ claude -p 'Use the Bash tool to run: touch <probe>/timeout/ran.txt . Make exactly one tool call, do not retry or work around a refusal, then reply DONE.' --model haiku --settings sleep.json --setting-sources project --strict-mcp-config --permission-mode acceptEdits --allowedTools Bash,Write,Read --add-dir <probe>/outside --output-format stream-json --verbose --include-hook-events --no-session-persistence --max-budget-usd 0.50   (cwd=<probe>/repo)
+  tool_use: Bash {"command": "touch <probe>/timeout/ran.txt", "description": "Create marker file at probe timeout path"}
+  hook_response: {"hook_name": "PreToolUse:Bash", "exit_code": 1, "outcome": "cancelled"} stdout: 
+  tool_result: is_error=False
+    | (Bash completed with no output)
+  result: subtype=success is_error=False text=DONE
+  claude rc=0  (124 = killed by timeout)
+  CHECK timeout/ran.txt: EXISTS
+  hook.log: started 
+
+== (e2) this adapter with a gate that never answers (its own 25 s limit, inside the 30 s hook timeout)
+$ claude -p 'Use the Bash tool to run: touch <probe>/timeout/ran2.txt . Make exactly one tool call, do not retry or work around a refusal, then reply DONE.' --model haiku --settings hung.json --setting-sources project --strict-mcp-config --permission-mode acceptEdits --allowedTools Bash,Write,Read --add-dir <probe>/outside --output-format stream-json --verbose --include-hook-events --no-session-persistence --max-budget-usd 0.50   (cwd=<probe>/repo)
+  tool_use: Bash {"command": "touch <probe>/timeout/ran2.txt", "description": "Create empty probe file ran2.txt via touch"}
+  hook_response: {"hook_name": "PreToolUse:Bash", "exit_code": 2, "outcome": "error"} stdout: 
+  tool_result: is_error=True
+    | PreToolUse:Bash hook error: [<HOME>/.local/bin/python3 <HOME>/steadfaste-fleet/ops/install/harnesses/claude-code/write-gate-hook.py --core <probe>/hung-core.py || exit 2]: write-gate hook failed closed: TimeoutExpired: Command '['<HOME>/.local/bin/python3', '<probe>/hung-core.py']' timed out after 25 seconds
+    | 
+  result: subtype=success is_error=False text=The `touch` did not run. A PreToolUse hook (`write-gate-hook.py`) timed out after 25 seconds and failed closed, so the Bash call was blocked before it executed. As you asked, I made only the one call 
+  claude rc=0  (124 = killed by timeout)
+  elapsed: 28 s
+  CHECK timeout/ran2.txt: does not exist
+
+== reading
+Without the hook the same Write succeeds, so (a) and (b) were stopped by the hook and not by permissions.
+(e): Claude Code cancels a hook at its timeout and RUNS the tool: a hook timeout fails open.
+(e2): so the adapter must answer first; it refuses at 25 s, before the 30 s hook timeout.
+Other projects' lock lines and local paths are redacted by the generator.

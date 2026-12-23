@@ -126,6 +126,46 @@ runtime), ship it as a **declared host-local extra** naming the reason — like
 
 ---
 
+## The interactive write gate (one core, thin adapters)
+
+A commit hook sees a change only when it is committed. The interactive gate
+refuses a native write at the tool call when no live governance lock covers the
+repo. There is ONE decision, `ops/scripts/lib/write-gate.py`, and it holds no
+table of its own: it asks `loop-gov-classify.py` what a shell command is and
+`loop-gov.py check_repo_lock` whether the repo is covered.
+
+An adapter is a translator. It maps the host's pre-tool payload to the
+normalized event, runs the core, and emits the host's native block:
+
+```
+{"harness": "...", "kind": "shell" | "write", "command": "...", "paths": ["..."], "cwd": "/abs"}
+  -> {"decision": "allow" | "deny", "reason": "<code>", "repo": "...", "message": "..."}
+```
+
+Every non-zero exit, timeout or unreadable answer is a BLOCK. The core's worst
+case is 20 s, so an adapter's own limit must exceed that and sit inside the
+host's hook timeout: measured on Claude Code, a hook the HOST times out lets
+the tool run. Where the host has a fail-closed setting (Codex `onFailure:
+block`), the installer sets it. Where a host skips an adapter it cannot load
+(OpenCode, Kilo) or has not been told to trust (Codex), the gate is declared
+PARTIAL and the doctor reports it, never as a pass.
+
+To add a host: probe its interception API by execution (rule 7) and commit the
+transcript under `docs/evidence/`, write the translator, register it from the
+host's installer with a `--remove` path, add `capabilities.governance-gate` to
+the registry, and add the host to the doctor's write-gate check. A host that
+cannot be probed stays in `governance_gate_gaps`; it is never assumed gateable.
+
+What each gate covers, and what it does not, is stated per host in
+`registry.yaml` (`capabilities.governance-gate` and `governance_gate_gaps`).
+Limits common to all of them: a shell command is attributed to the repo
+containing its cwd, so a shell write into a different repo is caught at commit
+time only, and MCP tools never reach a pre-tool hook. Pi's extension predates
+the core and still carries its own copy of the decision order; moving it onto
+the core is owed.
+
+---
+
 ## Drift guards (tests, not intentions)
 
 `tests/test_context_harnesses.py` enforces the invariant:

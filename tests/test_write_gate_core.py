@@ -1,0 +1,394 @@
+#!/usr/bin/env python3
+"""The harness-neutral write gate (ops/scripts/lib/write-gate.py).
+
+The two shared CLIs are replaced by stubs, so every row of the decision table, and every way the
+gate can fail to get an answer, is exercised without a governance DB. One test runs the real
+classifier to pin the contract between them.
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parent.parent
+CORE = REPO / "ops/scripts/lib/write-gate.py"
+_spec = importlib.util.spec_from_file_location("write_gate_under_test", CORE)
+GATE = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(GATE)
+
+WRITE = {"read_only": False, "sanctioned": None, "db_mutation": False}
+READ = {**WRITE, "read_only": True}
+
+# Each stub does what its .json says, and appends its last argument to its .log.
+STUB = '''
+import json, pathlib, subprocess, sys, time
+me = pathlib.Path(__file__)
+with open(str(me) + ".log", "a") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\\n")
+conf = json.loads(pathlib.Path(str(me) + ".json").read_text())
+if me.name == "loop-gov.py":
+    repo = json.loads(sys.argv[2])["repo_path"]
+    conf = conf.get(repo, conf["*"])
+if conf.get("sleep"):
+    # A grandchild that inherits the pipe: killing only the child would not end the wait.
+    subprocess.run([sys.executable, "-c", "import time; time.sleep(%s)" % conf["sleep"]])
+sys.stdout.write(conf.get("out", ""))
+sys.stderr.write(conf.get("err", ""))
+sys.exit(conf.get("rc", 0))
+'''
+
+
+class World:
+    def __init__(self, tmp: Path) -> None:
+        self.tmp = tmp
+        self.lock_cli, self.classify_cli = tmp / "loop-gov.py", tmp / "loop-gov-classify.py"
+        for cli in (self.lock_cli, self.classify_cli):
+            cli.write_text(STUB)
+        self.env = {"FLEET_GOVERNANCE_CLI": str(self.lock_cli),
+                    "FLEET_CLASSIFY_CLI": str(self.classify_cli),
+                    "FLEET_GOVERNANCE_PYTHON": sys.executable}
+        self.verdict(WRITE)
+        self.lock(rc=1, out='{"covered": false}')
+        self.outside = tmp / "outside"
+        self.outside.mkdir()
+
+    def classifier(self, **conf) -> None:
+        Path(f"{self.classify_cli}.json").write_text(json.dumps(conf))
+
+    def verdict(self, verdict: dict) -> None:
+        self.classifier(out=json.dumps(verdict))
+
+    def lock(self, repos: dict | None = None, **default) -> None:
+        Path(f"{self.lock_cli}.json").write_text(json.dumps({**(repos or {}), "*": default}))
+
+    def repo(self, name: str, gitfile: bool = False) -> Path:
+        root = self.tmp / name
+        root.mkdir()
+        (root / ".git").write_text("gitdir: elsewhere\n") if gitfile else (root / ".git").mkdir()
+        return root
+
+    def lock_calls(self) -> list:
+        log = Path(f"{self.lock_cli}.log")
+        if not log.exists():
+            return []
+        return [json.loads(json.loads(line)[1])["repo_path"] for line in log.read_text().splitlines()]
+
+    def shell(self, command: str, cwd, **env) -> dict:
+        return self.decide({"harness": "test-agent", "kind": "shell", "command": command,
+                            "cwd": str(cwd)}, **env)
+
+    def write(self, *paths, cwd="", **env) -> dict:
+        return self.decide({"harness": "test-agent", "kind": "write",
+                            "paths": [str(p) for p in paths], "cwd": str(cwd)}, **env)
+
+    def decide(self, event, timeouts=(5, 5), **env) -> dict:
+        env = {**self.env, **env}
+        return GATE.decide(event, env, GATE.Tools(env, *timeouts))
+
+    def cli(self, stdin: str, **env):
+        return subprocess.run([sys.executable, str(CORE)], input=stdin, text=True,
+                              capture_output=True, timeout=60,
+                              env={**os.environ, "FLEET_SESSION_REPO": "", **self.env, **env})
+
+
+@pytest.fixture
+def w(tmp_path):
+    return World(tmp_path.resolve())
+
+
+def outcome(verdict: dict) -> tuple:
+    return verdict["decision"], verdict["reason"]
+
+
+# ── shell: the ordered table ─────────────────────────────────────────────────
+
+@pytest.mark.parametrize("conf", [
+    {"rc": 3, "err": "cannot load contract"},
+    {"rc": 0, "out": "not json"},
+    {"rc": 0, "out": "[]"},
+    {"rc": 0, "out": ""},
+    {"rc": 0, "out": '{"read_only": true}'},
+    {"rc": 0, "out": '{"read_only": "yes", "db_mutation": false}'},
+])
+def test_unverifiable_classification_is_denied(w, conf):
+    w.classifier(**conf)
+    v = w.shell("ls", w.repo("r"))
+    assert outcome(v) == ("deny", "classify-unavailable")
+    assert "WRITE-CLASSIFICATION UNAVAILABLE" in v["message"] and w.lock_calls() == []
+
+
+def test_missing_classifier_is_denied_even_outside_a_repo(w):
+    w.classify_cli.unlink()
+    assert outcome(w.shell("ls", w.outside)) == ("deny", "classify-unavailable")
+
+
+def test_missing_interpreter_is_denied(w):
+    v = w.shell("ls", w.outside, FLEET_GOVERNANCE_PYTHON=str(w.tmp / "no-python"))
+    assert outcome(v) == ("deny", "classify-unavailable")
+
+
+@pytest.mark.parametrize("flags", [{}, {"read_only": True}, {"sanctioned": "tmp_cleanup"}])
+def test_db_mutation_is_denied_whatever_else_is_true(w, flags):
+    w.verdict({**WRITE, "db_mutation": True, **flags})
+    w.lock(rc=0, out="{}")
+    v = w.shell("sqlite3 x", w.repo("r"))
+    assert outcome(v) == ("deny", "db-mutation") and "APPEND-ONLY" in v["message"]
+
+
+def test_read_only_and_sanctioned_need_no_lock(w):
+    repo = w.repo("r")
+    w.verdict(READ)
+    assert outcome(w.shell("ls", repo)) == ("allow", "read-only")
+    w.verdict({**WRITE, "sanctioned": "fleet_update"})
+    assert outcome(w.shell("bash fleet-update.sh", repo)) == ("allow", "sanctioned")
+    assert w.lock_calls() == []
+
+
+def test_write_class_shell_needs_the_cwd_repo_covered(w):
+    repo = w.repo("r")
+    (repo / "sub").mkdir()
+    v = w.shell("rm x", repo / "sub")
+    assert outcome(v) == ("deny", "lock-required") and v["repo"] == str(repo)
+    w.lock(rc=0, out='{"covered": true}')
+    assert outcome(w.shell("rm x", repo / "sub")) == ("allow", "covered")
+    assert w.lock_calls() == [str(repo)] * 2
+
+
+# ── shell attribution ────────────────────────────────────────────────────────
+
+def test_session_repo_never_replaces_the_cwd_repo(w):
+    here, pinned = w.repo("here"), w.repo("pinned")
+    w.lock({str(pinned): {"rc": 0, "out": "{}"}}, rc=1)
+    v = w.shell("rm x", here, FLEET_SESSION_REPO=str(pinned))
+    assert outcome(v) == ("deny", "lock-required") and w.lock_calls() == [str(here)]
+
+
+def test_session_repo_is_checked_when_cwd_is_in_no_repo(w):
+    pinned = w.repo("pinned")
+    v = w.shell("rm x", w.outside, FLEET_SESSION_REPO=str(pinned))
+    assert outcome(v) == ("deny", "lock-required") and v["repo"] == str(pinned)
+
+
+def test_session_repo_that_is_no_repo_is_asked_about_not_ignored(w):
+    v = w.shell("rm x", w.outside, FLEET_SESSION_REPO=str(w.tmp / "gone"))
+    assert outcome(v) == ("deny", "lock-required")
+
+
+def test_shell_outside_any_repo_is_allowed(w):
+    assert outcome(w.shell("rm x", w.outside)) == ("allow", "outside-any-repo")
+    assert w.lock_calls() == []
+
+
+@pytest.mark.parametrize("cwd", ["", "relative/dir"])
+def test_write_class_shell_without_a_usable_cwd_is_denied(w, cwd):
+    assert outcome(w.shell("rm x", cwd)) == ("deny", "unresolved")
+
+
+# ── write attribution ────────────────────────────────────────────────────────
+
+def test_write_needs_its_own_repo_covered(w):
+    repo = w.repo("r")
+    v = w.write(repo / "new/dir/file.py")
+    assert outcome(v) == ("deny", "lock-required") and v["repo"] == str(repo)
+    w.lock(rc=0, out="{}")
+    assert outcome(w.write(repo / "new/dir/file.py")) == ("allow", "covered")
+
+
+def test_worktree_git_file_is_a_repo(w):
+    tree = w.repo("tree", gitfile=True)
+    assert w.write(tree / "a")["repo"] == str(tree)
+
+
+def test_relative_path_resolves_against_cwd(w):
+    repo = w.repo("r")
+    assert w.write("a/b.py", cwd=repo)["repo"] == str(repo)
+    assert outcome(w.write("../outside/b.py", cwd=repo)) == ("allow", "outside-any-repo")
+    assert outcome(w.write("a/b.py", cwd="")) == ("deny", "unresolved")
+
+
+def test_write_outside_never_falls_through_to_cwd_or_session_repo(w):
+    repo = w.repo("r")
+    v = w.write(w.outside / "note.md", cwd=repo, FLEET_SESSION_REPO=str(repo))
+    assert outcome(v) == ("allow", "outside-any-repo") and w.lock_calls() == []
+
+
+def test_symlink_into_a_repo_is_that_repo(w):
+    repo = w.repo("r")
+    (w.outside / "link").symlink_to(repo)
+    assert w.write(w.outside / "link/a.py")["repo"] == str(repo)
+
+
+def test_every_distinct_repo_must_be_covered(w):
+    a, b = w.repo("a"), w.repo("b")
+    w.lock({str(a): {"rc": 0, "out": "{}"}}, rc=1)
+    v = w.write(a / "1", a / "2", w.outside / "3", b / "4")
+    assert outcome(v) == ("deny", "lock-required") and v["repo"] == str(b)
+    assert w.lock_calls() == [str(a), str(b)]
+    w.lock(rc=0, out="{}")
+    assert outcome(w.write(a / "1", b / "4")) == ("allow", "covered")
+
+
+@pytest.mark.parametrize("paths", [None, [], "a", [""], [None], [3]])
+def test_write_with_no_usable_path_is_denied(w, paths):
+    v = w.decide({"harness": "h", "kind": "write", "paths": paths, "cwd": str(w.repo("r"))})
+    assert outcome(v) == ("deny", "unresolved")
+
+
+# ── the lock answer ──────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("rc", [2, 3, 127])
+def test_any_other_lock_rc_is_unavailable(w, rc):
+    w.lock(rc=rc, err="no server")
+    v = w.write(w.repo("r") / "a")
+    assert outcome(v) == ("deny", "governance-unavailable")
+    assert f"rc={rc} no server" in v["message"]
+
+
+def test_sleeping_clis_are_denied_on_time(w):
+    repo = w.repo("r")
+    start = time.monotonic()
+    w.lock(sleep=30)
+    v = w.decide({"kind": "write", "paths": [str(repo / "a")]}, timeouts=(5, 1))
+    assert outcome(v) == ("deny", "governance-unavailable") and "timed out" in v["message"]
+    w.classifier(sleep=30)
+    v = w.decide({"kind": "shell", "command": "ls", "cwd": str(repo)}, timeouts=(1, 1))
+    assert outcome(v) == ("deny", "classify-unavailable") and "timed out" in v["message"]
+    assert time.monotonic() - start < 15
+
+
+def test_lock_budget_is_shared_by_all_repos(w):
+    """Two slow answers must not add up past what an adapter waits for."""
+    a, b = w.repo("a"), w.repo("b")
+    w.lock({str(a): {"rc": 0, "sleep": 1.2}}, sleep=30)
+    start = time.monotonic()
+    v = w.decide({"kind": "write", "paths": [str(a / "1"), str(b / "1")]}, timeouts=(5, 3))
+    assert outcome(v) == ("deny", "governance-unavailable") and v["repo"] == str(b)
+    assert time.monotonic() - start < 6
+
+
+def test_default_timeouts_are_the_reviewed_ones():
+    assert (GATE.CLASSIFY_TIMEOUT, GATE.LOCK_TIMEOUT) == (5, 15)
+
+
+# ── the bootstrap literal (parity with pi/verify-governance-extension.mjs) ───
+
+def _begin(cli, payload='{"task_id":"t","description":"d","repo_path":"/tmp/project-a"}',
+           pre="python3 ", opts="", verb="begin_change", post=""):
+    return f"{pre}{cli} {opts}{verb} '{payload}'{post}"
+
+
+def test_bootstrap_literal_is_allowed_without_asking_for_a_lock(w):
+    repo, cli = w.repo("r"), w.lock_cli
+    for command in (_begin(cli), _begin(cli, pre=""), _begin(cli, opts="--repo /tmp/project-b "),
+                    _begin(cli, '{"task_id":"t","repo_path":"/does/not/exist"}')):
+        assert outcome(w.shell(command, repo)) == ("allow", "begin-change-bootstrap"), command
+    assert w.lock_calls() == []
+
+
+@pytest.mark.parametrize("change", [
+    {"payload": '{"task_id":"t","description":"d"}'},
+    {"payload": '{"task_id":"t","repo_path":"projects/app"}'},
+    {"payload": "{not-json}"},
+    {"payload": '{"task_id":"t","repo_path":7}'},
+    {"post": " && rm x"},
+    {"post": "\nrm x"},
+    {"post": " > out"},
+    {"pre": "X=1 python3 "},
+    {"verb": "end_change"},
+    {"opts": "--repo $(touch${IFS}x) "},
+    {"opts": "--repo `touch` "},
+    {"opts": "--repo\nrm "},
+], ids=str)
+def test_near_misses_of_the_bootstrap_need_a_lock(w, change):
+    v = w.shell(_begin(w.lock_cli, **change), w.repo("r"))
+    assert outcome(v) == ("deny", "lock-required") and len(w.lock_calls()) == 1
+
+
+def test_bootstrap_through_another_cli_needs_a_lock(w):
+    v = w.shell(_begin("/tmp/not-the-configured-cli.py"), w.repo("r"))
+    assert outcome(v) == ("deny", "lock-required")
+
+
+# ── messages ─────────────────────────────────────────────────────────────────
+
+def _refusal(w, detail: str) -> str:
+    w.lock(rc=1, out=detail)
+    v = w.write(w.repo("r") / "a")
+    assert outcome(v) == ("deny", "lock-required")
+    return v["message"]
+
+
+def test_refusal_names_the_harness_repo_and_both_remedies(w):
+    msg = _refusal(w, '{"covered": false}')
+    assert "GOVERNANCE LOCK REQUIRED" in msg and "test-agent" in msg
+    assert "`loop-governance` MCP tool" in msg and f"{w.lock_cli} begin_change '" in msg
+    assert "Live locks on this host" not in msg
+
+
+def test_the_printed_cli_remedy_passes_the_gate(w):
+    msg = _refusal(w, "{}")
+    line = next(ln for ln in msg.splitlines() if "the generic CLI:" in ln)
+    command = line.split("the generic CLI:")[1].strip()
+    assert outcome(w.shell(command, w.tmp / "r")) == ("allow", "begin-change-bootstrap")
+
+
+def test_refusal_lists_other_locks_bounded(w):
+    locks = [{"repo_path": f"/r{i}", "task_id": f"t{i}", "agent": "a"} for i in range(5)]
+    msg = _refusal(w, json.dumps({"other_locks": [{"task_id": "loose"}, *locks]}))
+    assert "(records no repo_path — covers nothing)  (task: loose, agent: unknown)" in msg
+    assert "/r1  (task: t1, agent: a)" in msg and "… and 3 more" in msg
+
+
+@pytest.mark.parametrize("detail", ["garbage", "[1]", '{"other_locks": 4}', '{"other_locks": [4]}'])
+def test_unreadable_lock_detail_yields_no_section(w, detail):
+    assert "Live locks on this host" not in _refusal(w, detail)
+
+
+def test_long_detail_says_it_was_cut(w):
+    msg = _refusal(w, "\n".join(f"line{i}" for i in range(40)))
+    assert "line15" in msg and "line16" not in msg and "… 24 more line(s) omitted" in msg
+
+
+# ── the command line ─────────────────────────────────────────────────────────
+
+def test_cli_returns_a_verdict_with_rc_0(w):
+    repo = w.repo("r")
+    r = w.cli(json.dumps({"harness": "h", "kind": "write", "paths": [str(repo / "a")], "cwd": "/"}))
+    assert r.returncode == 0, r.stderr
+    assert set(json.loads(r.stdout)) == {"decision", "reason", "repo", "message"}
+    assert json.loads(r.stdout)["reason"] == "lock-required"
+
+
+@pytest.mark.parametrize("stdin", [
+    "", "{not json", "[]", "{}", '{"kind": "read"}', '{"kind": "shell", "cwd": "/"}',
+    '{"kind": "shell", "command": "", "cwd": "/"}', '{"kind": "write", "paths": ["/a\\u0000b"]}'])
+def test_garbage_input_exits_2_with_a_refusal_and_no_verdict(w, stdin):
+    r = w.cli(stdin)
+    assert r.returncode == 2 and r.stdout == ""
+    assert "refusing this call" in r.stderr and "Traceback" not in r.stderr
+
+
+# ── the real classifier ──────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("command,expected", [
+    ("git status --short", ("allow", "read-only")),
+    ("touch new-file", ("deny", "lock-required")),
+    ("sqlite3 ~/.hermes/loop-governance.db 'DELETE FROM adversarial_reviews'",
+     ("deny", "db-mutation")),
+])
+def test_against_the_real_classifier(w, command, expected):
+    real = {"FLEET_CLASSIFY_CLI": str(REPO / "ops/scripts/loop-gov-classify.py")}
+    assert outcome(w.shell(command, w.repo("r"), **real)) == expected
+
+
+def test_default_clis_are_the_ones_beside_the_core():
+    tools = GATE.Tools({})
+    assert Path(tools.lock_cli) == REPO / "ops/scripts/loop-gov.py"
+    assert Path(tools.classify_cli) == REPO / "ops/scripts/loop-gov-classify.py"

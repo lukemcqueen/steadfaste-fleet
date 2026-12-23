@@ -123,6 +123,18 @@ if not d.get('mcpServers'):
   else
     echo "  (no $CLAUDE_JSON)"
   fi
+  # The fleet hooks, by the same basename list --remove uses.
+  echo "~/.claude/settings.json hooks:"
+  # shellcheck disable=SC2046  # basenames: no spaces, one argument each
+  "$PYTHON" -c '
+import json, os, sys
+path, names = sys.argv[1], sys.argv[2:]
+data = json.load(open(path)) if os.path.exists(path) else {}
+commands = [str(h.get("command", "")) for entries in (data.get("hooks") or {}).values()
+            for e in entries for h in e.get("hooks", [])]
+for n in names:
+    print("  " + n + ": " + next((c for c in commands if n in c), "NOT registered"))
+' "$CLAUDE_SETTINGS" $(mcp_surface_hook_basenames)
   exit 0
 fi
 
@@ -467,6 +479,20 @@ if [[ "$MODE" == "add" && -f "$SESSION_STORE_HOOK" ]]; then
   _gov_keep_bak "$CLAUDE_SETTINGS" "${CLAUDE_SETTINGS}.bak.governance"
 elif [[ "$MODE" == "add" ]]; then
   echo "Warning: $SESSION_STORE_HOOK not deployed — run fleet-update.sh, then this script."
+fi
+# Write gate (cycle 16930): no native write in a repo without a live governance lock, refused at
+# the tool call instead of at commit. Same `|| exit 2` shim and quoting; the decision is
+# scripts/lib/write-gate.py. BOTH files must be deployed: the hook fails closed, so registering
+# it without its gate would block every write and Bash call in every Claude session.
+WRITE_GATE_HOOK="${HOME}/.steadfaste-fleet/harnesses/claude-code/write-gate-hook.py"
+WRITE_GATE_CORE="${HOME}/.steadfaste-fleet/scripts/lib/write-gate.py"
+if [[ "$MODE" == "add" && -f "$WRITE_GATE_HOOK" && -f "$WRITE_GATE_CORE" ]]; then
+  _gov_snap "$CLAUDE_SETTINGS"
+  WG_CMD="$(printf '%q %q' "$PY_CMD" "$WRITE_GATE_HOOK") || exit 2"
+  "$PY_CMD" "$WRITE_GATE_HOOK" --install "$CLAUDE_SETTINGS" "$WG_CMD"
+  _gov_keep_bak "$CLAUDE_SETTINGS" "${CLAUDE_SETTINGS}.bak.governance"
+elif [[ "$MODE" == "add" ]]; then
+  echo "Warning: $WRITE_GATE_HOOK or $WRITE_GATE_CORE not deployed — run fleet-update.sh, then this script."
 fi
 # Usage defaults (operator 2026-12-09, task_event #472) live in their own installer,
 # which sits beside this one in the repo and when deployed; fleet-update runs THIS script

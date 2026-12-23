@@ -42,6 +42,12 @@ def _registry_text() -> str:
     return REGISTRY.read_text(encoding="utf-8")
 
 
+def _harness_blocks(text: str) -> list[str]:
+    """One text block per entry of `harnesses:`. `governance_gate_gaps:` below it also uses
+    `- name:`, and its entries are statements about a gate, not harness declarations."""
+    return re.split(r"^  - name: ", text.split("\ngovernance_gate_gaps:", 1)[0], flags=re.M)[1:]
+
+
 def _declared_harnesses(text: str) -> list[tuple[str, str]]:
     """[(name, layer)] from the registry's own `harnesses:` list."""
     out: list[tuple[str, str]] = []
@@ -127,7 +133,7 @@ def test_every_mcp_harness_declares_a_register_script_that_exists():
     harnesses = _declared_harnesses(text)
     assert harnesses, "the registry declares no harnesses at all"
 
-    blocks = re.split(r"^  - name: ", text, flags=re.M)[1:]
+    blocks = _harness_blocks(text)
     missing = []
     for block in blocks:
         name = block.splitlines()[0].strip()
@@ -151,15 +157,23 @@ def test_every_mcp_harness_declares_a_register_script_that_exists():
 def test_planned_harnesses_remain_visible_as_unwired_gaps():
     """Planned is declared intent, not a pretend registration artifact."""
     text = _registry_text()
-    planned = [b for b in re.split(r"^  - name: ", text, flags=re.M)[1:]
+    planned = [b for b in _harness_blocks(text)
                if re.search(r"^\s+status:\s*planned\s*$", b, re.M)]
     assert planned, "the planned-harness coverage branch was never exercised"
     for block in planned:
         name = block.splitlines()[0].strip()
         assert re.search(r"^\s+why:\s*\S", block, re.M), (
             f"planned harness {name} needs a reason for its unwired state")
-        assert not re.search(r"^        register:\s*\S", block, re.M), (
-            f"planned harness {name} must not claim a registration that is not wired")
+        # A planned harness has no MCP surface yet, so it may not claim one. It may carry a
+        # capability that IS wired (kilo's write gate): that one must name a real script.
+        caps = re.findall(r"^      ([a-z-]+):\n(?:        .*\n|\s*\n)*?        register:\s*(\S+)",
+                          block, re.M)
+        for cap, script in caps:
+            assert cap == "governance-gate", (
+                f"planned harness {name} must not claim a {cap} registration that is not wired")
+            assert (REPO / script).is_file(), f"{name}: register script absent ({script})"
+        assert len(caps) == len(re.findall(r"^        register:\s*\S", block, re.M)), (
+            f"planned harness {name} has a register line this test could not attribute")
 
 
 def test_hermes_is_a_declared_harness_with_a_context_adapter():

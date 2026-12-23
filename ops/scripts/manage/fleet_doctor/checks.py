@@ -13,6 +13,7 @@ import os
 import platform
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import time
@@ -1222,6 +1223,208 @@ def check_session_store_guard(res: "Results") -> None:
   if gaps:
     res.add("Session-store guard coverage", "INFO",
             "no pre-tool hook, instruction-only: " + ", ".join(gaps))
+
+
+# The interactive write gate (scripts/lib/write-gate.py). To cover another harness, add one probe to
+# _WRITE_GATE_PROBES. Until then the coverage line names it as "not verified here", never as covered.
+_WRITE_GATE_UPDATE = "Run: bash ~/steadfaste-fleet/ops/scripts/fleet-update.sh"
+# Above codex's own 30 s app-server bound, so the installer's reason normally arrives first.
+_WRITE_GATE_CODEX_TIMEOUT = 45
+# The plugin installer only runs `<harness> --version` (a node start for kilo).
+_WRITE_GATE_PLUGIN_TIMEOUT = 30
+# Hermes declares no governance-gate capability because its enforcer plugin gates tool calls itself.
+_WRITE_GATE_NATIVE = {"hermes"}
+
+
+def codex_present() -> bool:
+  """The codex CLI is on this host: same places as resolve_cli in mcp-surface.inc.sh, which the
+  codex installer uses. PATH alone is not enough (launchd/systemd/cron run with a minimal one)."""
+  if shutil.which("codex"):
+    return True
+  fallback = os.environ.get("MCP_CLI_FALLBACK_DIRS", "/opt/homebrew/bin:/usr/local/bin")
+  cands = [HOME / ".local" / "bin" / "codex", HOME / "bin" / "codex"]
+  cands += [Path(d) / "codex" for d in fallback.split(":") if d]
+  return any(c.is_file() and os.access(c, os.X_OK) for c in cands)
+
+
+def _run_group(cmd: list, timeout: float):
+  """(output, exit code), or (None, None) on timeout. Kills the whole process group: helpers.run
+  kills only the shell, and then waits forever on a pipe that a hung grandchild still holds."""
+  proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, text=True, errors="replace",
+                          start_new_session=True)
+  try:
+    out, _ = proc.communicate(timeout=timeout)
+    return out.strip(), proc.returncode
+  except BaseException as exc:
+    try:
+      os.killpg(proc.pid, signal.SIGKILL)
+    except OSError:
+      pass  # already gone
+    proc.stdout.close()
+    proc.wait()
+    if isinstance(exc, subprocess.TimeoutExpired):
+      return None, None
+    raise
+
+
+def _write_gate_claude():
+  """(status, detail, fix), or None when Claude Code is not on this host."""
+  if not claude_code_present():
+    return None
+  fix = _WRITE_GATE_UPDATE + ", then " \
+        "bash ~/steadfaste-fleet/ops/scripts/install/install-claude-governance.sh"
+  hook = HOME / ".steadfaste-fleet" / "harnesses" / "claude-code" / "write-gate-hook.py"
+  if not hook.is_file():
+    return "FAIL", f"hook not deployed ({hook})", fix
+  settings = HOME / ".claude" / "settings.json"
+  try:
+    data = json.loads(settings.read_text()) if settings.exists() else {}
+    commands = [
+      str(h.get("command", ""))
+      for e in (data.get("hooks") or {}).get("PreToolUse") or []
+      for h in e.get("hooks") or [] if "write-gate-hook.py" in str(h.get("command", ""))]
+  except (OSError, ValueError, AttributeError, TypeError) as exc:
+    return "FAIL", f"cannot read {settings}: {exc}", fix
+  if not commands:
+    return "FAIL", "hook not registered under PreToolUse in ~/.claude/settings.json", fix
+  if not any(c.rstrip().endswith("|| exit 2") for c in commands):
+    return "FAIL", "hook registered without the `|| exit 2` shim: a hook crash would let writes run", fix
+  return "PASS", "", ""
+
+
+def _write_gate_codex():
+  """(status, detail, fix), or None when codex is not on this host. Only Codex knows whether it will
+  run the hook, so this asks the deployed installer's --check; anything unproven is not a PASS."""
+  if not codex_present():
+    return None
+  root = HOME / ".steadfaste-fleet"
+  installer = root / "scripts" / "install-codex-governance.sh"
+  for f in (installer, root / "harnesses" / "codex" / "write-gate-hook.py"):
+    if not f.is_file():
+      return "FAIL", f"not deployed ({f})", _WRITE_GATE_UPDATE
+  register = "bash ~/.steadfaste-fleet/scripts/install-codex-governance.sh"
+  recheck = f"{register} --check"
+  out, code = _run_group(["bash", str(installer), "--check"], _WRITE_GATE_CODEX_TIMEOUT)
+  if out is None:
+    return ("WARN", f"could not verify: --check did not finish in {_WRITE_GATE_CODEX_TIMEOUT} s",
+            f"Run: {recheck}")
+  said = out.splitlines()[-1] if out else "no output"
+  if code == 0 and "codex not found" in out:
+    return None
+  if code == 0 and "codex write gate: ACTIVE" in out:
+    return "PASS", "", ""
+  if "NOT ACTIVE: Codex reports" in out:
+    return ("WARN", f"registered, but the operator has not trusted it yet, so Codex skips it ({said})",
+            "Operator step: run `codex`, open /hooks, trust the fleet write-gate hook, "
+            f"then re-run: {recheck}")
+  if "needs codex >=" in out:
+    return "WARN", f"this codex is too old for the gate ({said})", f"Upgrade codex, then run: {register}"
+  if any(t in out for t in ("NOT registered", "DIFFERS", "did not load the hook", "cannot use")):
+    return "FAIL", said, f"Run: {register}"
+  return "WARN", f"could not verify: --check exited {code} ({said})", f"Run: {recheck}"
+
+
+def plugin_harness_present(harness: str) -> bool:
+  """opencode or kilo is on this host: the places install-opencode-governance.sh looks."""
+  if shutil.which(harness):
+    return True
+  fallback = os.environ.get("MCP_CLI_FALLBACK_DIRS", "/opt/homebrew/bin:/usr/local/bin")
+  cands = [HOME / ".local" / "bin" / harness, HOME / "bin" / harness]
+  cands += [Path(d) / harness for d in fallback.split(":") if d]
+  if harness == "opencode":
+    cands.append(HOME / ".opencode" / "bin" / "opencode")
+  return any(c.is_file() and os.access(c, os.X_OK) for c in cands)
+
+
+def _write_gate_plugin(harness: str):
+  """(status, detail, fix) for opencode or kilo, or None when it is not on this host. Asks the
+  deployed installer's --check, which compares the installed plugin with the deployed one and
+  refuses a harness version the plugin was not verified on."""
+  if not plugin_harness_present(harness):
+    return None
+  root = HOME / ".steadfaste-fleet"
+  installer = root / "scripts" / f"install-{harness}-governance.sh"
+  shared = root / "scripts" / "install-opencode-governance.sh"
+  for f in (installer, shared, root / "harnesses" / "opencode" / "fleet-write-gate.js"):
+    if not f.is_file():
+      return "FAIL", f"not deployed ({f})", _WRITE_GATE_UPDATE
+  register = f"bash ~/.steadfaste-fleet/scripts/install-{harness}-governance.sh"
+  out, code = _run_group(["bash", str(installer), "--check"], _WRITE_GATE_PLUGIN_TIMEOUT)
+  if out is None:
+    return ("WARN", f"could not verify: --check did not finish in {_WRITE_GATE_PLUGIN_TIMEOUT} s",
+            f"Run: {register} --check")
+  lines = out.splitlines()
+  said = lines[-1] if lines else "no output"
+  ungated = "; ".join(l.strip() for l in lines if l.startswith("WARNING:"))
+  if code == 0 and "not found - nothing to wire" in out:
+    return None
+  if "NOT GATED:" in said:
+    return ("WARN", f"this version is not gated ({said})",
+            f"Use the verified {harness} release line, then run: {register}")
+  if code == 0 and "installed and current" in said:
+    if ungated:
+      return "WARN", f"active, but another copy on PATH is not gated ({ungated})", \
+             "Remove or stop using that copy; it loads no fleet plugin"
+    return "PASS", "", ""
+  if any(t in said for t in ("NOT installed", "DIFFERS", "is not deployed")):
+    return "FAIL", said, f"Run: {register}"
+  return "WARN", f"could not verify: --check exited {code} ({said})", f"Run: {register} --check"
+
+
+_WRITE_GATE_PROBES = {"claude-code": _write_gate_claude, "codex": _write_gate_codex,
+                      "opencode": lambda: _write_gate_plugin("opencode"),
+                      "kilo": lambda: _write_gate_plugin("kilo")}
+
+
+def _write_gate_coverage() -> str:
+  """What the probes do not cover, from registry.yaml (text scan: no yaml dependency)."""
+  try:
+    reg = (FLEET_REPO / "ops" / "install" / "harnesses" / "registry.yaml").read_text()
+  except (OSError, ValueError) as exc:
+    return f"cannot list harnesses without a write gate: {exc}"
+  # Harness entries only: governance_gate_gaps below them also uses `- name:`.
+  entries = re.split(r"^  - name: ", reg.split("\ngovernance_gate_gaps:", 1)[0], flags=re.M)[1:]
+  gated, gaps = set(), set()
+  for entry in entries:
+    has_gate = re.search(r"^      governance-gate:", entry, re.M)
+    (gated if has_gate else gaps).add(entry.split(None, 1)[0])
+  parts = ["no interactive write gate, commit-time hooks only: "
+           + (", ".join(sorted(gaps - _WRITE_GATE_NATIVE)) or "none")]
+  unprobed = sorted(gated - set(_WRITE_GATE_PROBES))
+  if unprobed:
+    parts.append("gate declared but not verified here: " + ", ".join(unprobed))
+  return "; ".join(parts)
+
+
+def check_write_gate(res: "Results") -> None:
+  """The interactive write gate (cycle 16930) is on in every harness on this host that has a probe:
+  core deployed, Claude hook registered with the `|| exit 2` shim, Codex hook enabled AND trusted.
+  Harnesses without a gate are named, never silent."""
+  name = "Write gate"
+  core = HOME / ".steadfaste-fleet" / "scripts" / "lib" / "write-gate.py"
+  if not core.is_file():
+    res.add(name, "FAIL", f"gate not deployed ({core})", _WRITE_GATE_UPDATE)
+  else:
+    active, present = [], False
+    for harness, probe in _WRITE_GATE_PROBES.items():
+      try:
+        found = probe()
+      except Exception as exc:  # noqa: BLE001 — one broken probe must not stop the doctor
+        found = ("WARN", f"could not verify: {type(exc).__name__}: {exc}", "")
+      if found is None:
+        continue
+      present = True
+      if found[0] == "PASS":
+        active.append(harness)
+      else:
+        res.add(f"{name} ({harness})", *found)
+    if active:
+      res.add(name, "PASS", "active in: " + ", ".join(active))
+    elif not present:
+      res.add(name, "PASS", "gate deployed; none of the harnesses checked is on this host ("
+              + ", ".join(_WRITE_GATE_PROBES) + ")")
+  res.add("Write gate coverage", "INFO", _write_gate_coverage())
 
 
 _USAGE_DENY_RULES = (

@@ -381,6 +381,36 @@ harnesses:
           one-server-per-role shape the Hermes config uses. Registration writes
           through Claude's own config, never a raw edit of a security-sensitive
           file.
+      governance-gate:
+        adapter: pre-tool-hook
+        register: ops/scripts/install/install-claude-governance.sh
+        from: claude-code/write-gate-hook.py
+        requires: 'claude-code whose PreToolUse hook can deny a tool call (verified by execution on 2.1.356: docs/evidence/write-gate-claude-code-probe-2026-12-23.txt)'
+        why: |
+          The interactive gate: Write, Edit, NotebookEdit and Bash are refused
+          at the tool call when no live lock covers the repo, instead of at
+          commit. The hook is a translator only. It maps Claude's payload to
+          the normalized event of the ONE shared gate
+          (ops/scripts/lib/write-gate.py), which asks the shared
+          implementations for both decisions (`loop-gov-classify.py` for what
+          a command is, `check_repo_lock` for coverage) and holds no table of
+          its own. Registered as `<python> <hook> || exit 2`, and only when
+          both the hook and the gate are deployed: a hook without its gate
+          would block every write.
+          MEASURED: Claude Code cancels a hook that outlasts its timeout and
+          RUNS the tool, so the adapter enforces its own limit inside the
+          hook's (gate 20 s < adapter 25 s < hook 30 s; a test pins the order).
+          A running session keeps the hooks it started with; the gate applies
+          to new sessions.
+          NOT COVERED (declared, cycle 16930): a write-class shell command is
+          attributed to the repo containing its cwd, so one that writes into a
+          DIFFERENT repo by path, or runs from a cwd under no repo with no
+          FLEET_SESSION_REPO, is caught at commit time only (ADV-16930-2);
+          MCP tools never reach the hook, so an MCP server that itself writes
+          files is not gated here (ADV-16930-4).
+        verify:
+          - 'bash ~/.steadfaste-fleet/scripts/install-claude-governance.sh --check lists write-gate-hook.py as registered.'
+          - 'In a repo with no lock, a Write and a `touch` are refused with GOVERNANCE LOCK REQUIRED; `cat` runs. [RAN 2026-12-23, claude 2.1.356: evidence file above]'
       gateway:
         adapter: command
         register: ops/scripts/install/install-claude-mcp.sh
@@ -521,30 +551,6 @@ harnesses:
         verify:
           - 'codex mcp list shows fleet-context with the memory/session tools (measured).'
           - 'A codex session reaches the fleet-context server: the server answers mem_profile with the peer card (direct handshake, measured).'
-      skills:
-        adapter: deploy
-        register: ops/scripts/fleet-update.sh
-        why: |
-          codex 0.172 discovers skills at session start (measured: "Exceeded
-          skills context budget… 195 additional skills were not included" — it
-          scans the repo skills/ tree and the agent-visible tree the fleet
-          publishes, reading AGENTS.md instructions too). The deploy is the
-          adapter, like hermes/claude-code. NOTE (measured): the scan is
-          PROFLIGATE — codex budgets skill descriptions and silently drops
-          skills past the budget, so a codex session pays the context cost of
-          the whole library; a curated codex surface (project .codex/skills or
-          ~/.codex/skills) is a possible refinement, OWED if the cost matters.
-      governance:
-        adapter: mcp
-        register: ops/scripts/install/install-codex-mcp.sh
-        from: loop-gov-mcp.py
-        requires: 'codex with an mcp_servers config (measured: codex-cli 0.172.0)'
-        why: |
-          The same fleet-context MCP implementation as other harnesses; Codex
-          registration is made through its own CLI and read back before success.
-        verify:
-          - 'codex mcp list --json includes fleet-context.'
-          - 'Call mem_context on the registered fleet-context transport — the peer card must come back. [RAN 2026-12-01: returned card/facts/recent_messages/session; reproducible without Codex via tests/test_codex_integration.py::test_registered_transports_answer_mcp_calls]'
       governance:
         adapter: mcp
         register: ops/scripts/install/install-codex-mcp.sh
@@ -555,6 +561,35 @@ harnesses:
         verify:
           - 'codex mcp list --json includes loop-governance and review.'
           - 'Call session_identity on the registered review transport and a read-only governance tool on loop-governance. [RAN 2026-12-01: session_identity = per-repo/shared as expected; loop-governance config_show answered through the registered transport] Reproducible without Codex: tests/test_codex_integration.py::test_registered_transports_answer_mcp_calls spawns every registered transport with an MCP stdio client and asserts the governance surface answers config_show.'
+      governance-gate:
+        adapter: pre-tool-hook
+        register: ops/scripts/install/install-codex-governance.sh
+        from: codex/write-gate-hook.py
+        requires: 'codex-cli >= 0.179.0 (the only version verified by execution: docs/evidence/write-gate-codex-probe-2026-12-23.txt), and the operator trusting the hook in Codex /hooks'
+        why: |
+          PARTIAL. A PreToolUse hook in $CODEX_HOME/hooks.json translates
+          Codex's Bash and apply_patch calls for the ONE shared gate
+          (ops/scripts/lib/write-gate.py) and blocks with exit 2 when no live
+          lock covers the repo. Registered with onFailure=block, so a crashed,
+          hung or missing hook also blocks (measured: without it Codex runs
+          the tool).
+          IT IS ACTIVE ONLY AFTER A PERSON TRUSTS IT: Codex skips a hook that
+          is untrusted, changed or disabled and runs the tool. Trust is the
+          user's own security control and the installer does not set it; it
+          prints NOT ACTIVE and `--check` exits 1 until Codex reports the hook
+          enabled and trusted. Changing the command, matcher or timeout needs
+          trust again.
+          Also not covered: input sent to an already running shell session
+          (write_stdin fires no hook; starting the session is gated).
+          NOT COVERED (declared, cycle 16930): a write-class shell command is
+          attributed to the repo containing its cwd, so one that writes into a
+          DIFFERENT repo by path, or runs from a cwd under no repo with no
+          FLEET_SESSION_REPO, is caught at commit time only (ADV-16930-2);
+          MCP tools never reach the hook, so an MCP server that itself writes
+          files is not gated here (ADV-16930-4).
+        verify:
+          - 'bash ~/.steadfaste-fleet/scripts/install-codex-governance.sh --check exits 0 (enabled and trusted).'
+          - 'In a repo with no lock, a shell write and an apply_patch are refused and the model gets the reason; `git status --short` runs. [RAN 2026-12-23, codex-cli 0.179.0: evidence file above]'
       skills:
         adapter: deploy
         register: ops/scripts/fleet-update.sh
@@ -567,6 +602,12 @@ harnesses:
           listing and explicit invocation, which needs a Codex account session —
           see the `verify:` entry below. Do not read `status: shipped` on this
           entry as end-to-end skill support for Codex.
+          COST (measured on codex 0.172: "Exceeded skills context budget… 195
+          additional skills were not included"): Codex budgets skill
+          descriptions and silently drops skills past the budget, so a session
+          pays the context cost of the whole library. A curated Codex surface
+          (project .codex/skills or ~/.codex/skills) is a possible refinement,
+          OWED if the cost matters.
           COVERED BY tests/test_agent_skills_publish.py::test_root_mode_publishes_a_pointer_plainly_visible
           and tests/test_codex_integration.py::test_codex_registry_declares_context_governance_and_deployed_skills.
         verify:
@@ -788,6 +829,35 @@ harnesses:
         verify:
           - 'opencode mcp list shows loop-governance and review ✓ connected.'
           - 'In an OpenCode session call session_identity — it answers; today per-repo, shared (measured 2026-12-01), the adapter is the owed fix for unique ids.'
+      governance-gate:
+        adapter: pre-tool-hook
+        register: ops/scripts/install/install-opencode-governance.sh
+        from: opencode/fleet-write-gate.js
+        requires: 'opencode 1.15.10 or a later release of the same major version (the only one verified by execution: docs/evidence/write-gate-opencode-kilo-probe-2026-12-23.txt)'
+        why: |
+          PARTIAL. A plugin copied into <config>/opencode/plugin/ translates
+          bash, write, edit and apply_patch calls, a subagent's included, for the ONE shared gate
+          (ops/scripts/lib/write-gate.py) from the `tool.execute.before` hook
+          and throws its refusal, which blocks the call and reaches the model.
+          A gate failure or a gate that gives no verdict in 30 s also blocks.
+          One plugin source serves OpenCode and Kilo.
+          FAILS OPEN WHEN THE PLUGIN DOES NOT LOAD: the host skips a plugin
+          file it cannot load and runs the tools ungated (measured), and
+          `--pure` starts without plugins (read from the binary, not run).
+          opencode 2.x IS NOT GATED: it has a different plugin API and rejects
+          this file; the installer refuses it and warns about a second binary
+          on PATH (this host has 2.5.1 in /opt/homebrew/bin).
+          Another plugin that rewrites the arguments after this one is not
+          seen. Running sessions keep running ungated until restarted.
+          NOT COVERED (declared, cycle 16930): a write-class shell command is
+          attributed to the repo containing its cwd, so one that writes into a
+          DIFFERENT repo by path, or runs from a cwd under no repo with no
+          FLEET_SESSION_REPO, is caught at commit time only (ADV-16930-2);
+          MCP and custom tools pass the gate, so an MCP server that itself
+          writes files is not gated here (ADV-16930-4).
+        verify:
+          - 'bash ~/.steadfaste-fleet/scripts/install-opencode-governance.sh --check exits 0 (the current plugin is installed).'
+          - 'In a repo with no lock, a bash write, write, edit and apply_patch are refused and the model gets the reason; `cat` runs. [RAN 2026-12-23, opencode 1.15.10, scripted model stub: evidence file above; repeatable with FLEET_E2E_HARNESS=1 pytest tests/test_opencode_write_gate.py -k real_harness]'
     run: |
       bash ~/steadfaste-fleet/ops/scripts/opencode-fleet || { echo "opencode-fleet exited non-zero" >&2; exit 1; }
       # The fleet entrypoint: injects the fleet OpenRouter key from .env when unset and
@@ -885,6 +955,33 @@ harnesses:
       minimal-PATH contexts lack it). kilo.jsonc now pins the fleet baseline as
       the default for plain `kilo`. The MCP surface + session identity above
       remain OWED (status stays planned).
+    capabilities:
+      governance-gate:
+        adapter: pre-tool-hook
+        register: ops/scripts/install/install-kilo-governance.sh
+        from: opencode/fleet-write-gate.js
+        requires: 'kilo 7.8.32 or a later release of the same major version (the only one verified by execution: docs/evidence/write-gate-opencode-kilo-probe-2026-12-23.txt)'
+        why: |
+          PARTIAL. A plugin copied into <config>/kilo/plugin/ translates
+          bash, write, edit, apply_patch and background_process calls, a subagent's included, for the ONE shared gate
+          (ops/scripts/lib/write-gate.py) from the `tool.execute.before` hook
+          and throws its refusal, which blocks the call and reaches the model.
+          A gate failure or a gate that gives no verdict in 30 s also blocks.
+          One plugin source serves OpenCode and Kilo.
+          FAILS OPEN WHEN THE PLUGIN DOES NOT LOAD: the host skips a plugin
+          file it cannot load and runs the tools ungated (measured), and
+          `--pure` starts without plugins (read from the binary, not run).
+          Another plugin that rewrites the arguments after this one is not
+          seen. Running sessions keep running ungated until restarted.
+          NOT COVERED (declared, cycle 16930): a write-class shell command is
+          attributed to the repo containing its cwd, so one that writes into a
+          DIFFERENT repo by path, or runs from a cwd under no repo with no
+          FLEET_SESSION_REPO, is caught at commit time only (ADV-16930-2);
+          MCP and custom tools pass the gate, so an MCP server that itself
+          writes files is not gated here (ADV-16930-4).
+        verify:
+          - 'bash ~/.steadfaste-fleet/scripts/install-kilo-governance.sh --check exits 0 (the current plugin is installed).'
+          - 'In a repo with no lock, a bash write, write, edit and apply_patch are refused and the model gets the reason; `cat` runs. [RAN 2026-12-23, kilo 7.8.32, scripted model stub: evidence file above; repeatable with FLEET_E2E_HARNESS=1 pytest tests/test_opencode_write_gate.py -k real_harness]'
     install: |
       # MODEL: bash ~/steadfaste-fleet/ops/scripts/kilo-fleet (resolves the
       # fleet session model + injects the fleet OpenRouter key; kilo.jsonc pins
@@ -927,34 +1024,18 @@ harnesses:
 # from any of these harnesses runs the same hooks a Hermes commit runs. What is
 # missing is the INTERACTIVE gate — a native write that never reaches a commit.
 governance_gate_gaps:
-  - name: claude-code
-    layer: none
-    status: unverified
-    reason: >-
-      The API is PLAUSIBLE but UNVERIFIED by execution, so no gate is claimed:
-      `claude --help` shows settings-defined hooks exist (`--bare` skips "hooks
-      (those defined in settings and by installed plugins)"; `--settings <file>`;
-      `--include-hook-events` surfaces lifecycle events in print mode), but the
-      blocking probe could not be completed on this host — `claude -p` prints its
-      own "[claude-code:unrecognized_model]" line for the host's configured model
-      (deepseek-v4-flash) and then HANGS until `timeout 120` kills it (rc=124), and
-      a second run with `--model sonnet` behaves the same way; in BOTH runs the
-      probe's PreToolUse hook never fired (its log file was never created) because
-      no tool call was ever attempted. The committed transcript records the two
-      attempts, their rc=124 exits and that analysis. Re-probe when a session can
-      start, and wire the gate only then.
-    probe: docs/evidence/cr4-harness-gate-probes-2026-11-30.txt
   - name: codex
-    layer: none
-    status: unverified
+    layer: pre-tool-hook
+    status: partial
     reason: >-
-      codex-cli 0.172.0 IS installed on this host (2026-12-01, /opt/homebrew/bin/codex)
-      and its `plugin` subcommand exists, but NO interactive write gate is wired:
-      the fleet's only `governance-gate` adapter is pi's, and codex's plugin/hook
-      interception API has not been probed by execution (agent-interop.md rule 7).
-      The COMMIT-time gate still applies (core.hooksPath is global). The MCP
-      surface + auto_approve wiring above is the interactive TOOL surface, not a
-      write gate — a native codex edit does not cross it.
+      A gate IS wired (capabilities.governance-gate above, verified by execution
+      on codex-cli 0.179.0) but it is ACTIVE ONLY AFTER the operator trusts the
+      hook in Codex's /hooks screen: Codex skips an untrusted, changed or
+      disabled hook and runs the tool. `install-codex-governance.sh --check`
+      exits 0 only when Codex reports it enabled and trusted. Until then this
+      host has the commit-time gate only. Not tested: Linux, the Codex desktop
+      app, other Codex versions.
+    probe: docs/evidence/write-gate-codex-probe-2026-12-23.txt
   - name: copilot
     layer: none
     status: unverified
@@ -969,15 +1050,18 @@ governance_gate_gaps:
       Same shape as copilot: no adapter exists, and the harness is not installed
       here, so its interception API is unverified by execution. Declared.
   - name: opencode
-    layer: none
-    status: unverified
+    layer: pre-tool-hook
+    status: partial
     reason: >-
-      No interactive write gate is wired for this harness (the fleet's only
-      `governance-gate` adapter is pi's). opencode 1.15.10 IS now installed here
-      (2026-12-01); its plugin API (opencode plugin / event hooks) is a
-      plausible-but-UNVERIFIED interception route, so no gate is claimed from a
-      doc — probe it by execution before wiring (agent-interop.md rule 7). The
-      commit-time hooks still govern opencode commits (core.hooksPath is global).
+      A gate IS wired (capabilities.governance-gate above, verified by execution
+      on opencode 1.15.10): bash, write, edit and apply_patch, a subagent's
+      included, are refused without a live lock, and a gate failure or timeout
+      blocks. Not covered: opencode 2.x (different plugin API, does not load the
+      plugin; the installer refuses it and warns about a second binary); a
+      plugin that fails to load, or `--pure` (tools run ungated); MCP and custom
+      tools; another plugin that rewrites arguments afterwards. Not tested:
+      Linux, commands the user types with `!`.
+    probe: docs/evidence/write-gate-opencode-kilo-probe-2026-12-23.txt
   - name: docker-agent
     layer: none
     status: unverified
@@ -985,11 +1069,16 @@ governance_gate_gaps:
       Same shape as copilot: no adapter exists, and the harness is not installed
       here, so its interception API is unverified by execution. Declared.
   - name: kilo
-    layer: none
-    status: unverified
+    layer: pre-tool-hook
+    status: partial
     reason: >-
-      Same shape as copilot: no adapter exists, and the harness is not installed
-      here, so its interception API is unverified by execution. Declared.
+      A gate IS wired (capabilities.governance-gate above, verified by execution
+      on kilo 7.8.32): bash, write, edit, apply_patch and background_process, a
+      subagent's included, are refused without a live lock, and a gate failure
+      or timeout blocks. Not covered: a plugin that fails to load, or `--pure`
+      (tools run ungated); MCP and custom tools; another plugin that rewrites
+      arguments afterwards. Not tested: Linux, commands the user types with `!`.
+    probe: docs/evidence/write-gate-opencode-kilo-probe-2026-12-23.txt
   - name: steadfaste-tui
     layer: none
     status: blocked

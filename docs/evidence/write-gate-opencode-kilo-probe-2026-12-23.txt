@@ -1,0 +1,621 @@
+Write gate probe: OpenCode 1.15.10 and Kilo 7.8.32 plugin hook `tool.execute.before`
+=====================================================================================
+Run 2026-12-23, about 11:12-11:35 KST, macOS (Darwin 27.2.0). Linux not tested.
+Binaries: <HOME>/.opencode/bin/opencode 1.15.10, /usr/local/bin/kilo 7.8.32,
+/opt/homebrew/bin/opencode 2.5.1 (section 5 only).
+
+Method: the real harness binary, run non-interactively in a scratch git repo with its own config,
+data, state and cache directories. The MODEL was a local scripted stub that speaks the OpenAI
+API and asks for exactly the tool calls named in each scenario; no real model was used. The
+harness executes the calls itself, so what is tested is the harness, not a model's obedience.
+`<A>` is the scratch directory. Log times inside a transcript are the harness's own (UTC).
+
+RESULT (the same for both harnesses unless noted)
+  (a) shell call blocked before it runs             yes: bash
+  (b) native write tools blocked before they run    yes: write, edit, apply_patch;
+                                                    kilo also background_process
+  (c) read-only shell passes when allowed           yes
+  (d) hook throws an unexpected error               blocked, the error text goes to the model
+      hook never returns                            the tool never ran before the harness was
+                                                    killed (45 s limit); no host timeout seen
+      plugin file cannot be LOADED                  THE TOOL RUNS (fails open)
+  (e) subagent calls reach the hook                 yes: `task`, and the subagent's bash and write
+  MCP tools reach the hook                          yes, as <server>_<tool>
+  opencode 2.5.1                                    this plugin is NOT loaded (section 5)
+
+FAILED OR INCOMPLETE ATTEMPTS
+  - The first runs of both harnesses (host load about 26) hung while they installed their plugin
+    dependency from npm; they were killed and are not results. Later first starts in a fresh
+    config directory took 14.7 s (opencode) and 12.9 s (kilo), and 72 s / 87 s with the registry
+    unreachable (section 4). The plugin loaded and blocked in all of those.
+  - kilo background_process, allow control: the first run left no BG_RAN because the session ended
+    before the process ran (end of section 2). Repeated with a 4 s wait, it did (section 3).
+  - `--pure` / OPENCODE_PURE, which skip plugins, were read from the binary, not executed.
+  - A command the USER types with `!` in the TUI was not tested.
+
+THE PROBE PLUGIN (<config>/{opencode,kilo}/plugin/probe.js)
+import fs from "node:fs"
+const log=(o)=>fs.appendFileSync(process.env.PROBE_LOG,JSON.stringify(o)+"\n")
+export const Probe=async(ctx)=>{
+  log({init:1,directory:ctx.directory,worktree:ctx.worktree,keys:Object.keys(ctx)})
+  return {"tool.execute.before":async(input,output)=>{
+    log({input,args:output.args})
+    const m=process.env.PROBE_MODE
+    if(m==="block") throw new Error("PROBE BLOCKED "+input.tool)
+    if(m==="block-inner"&&input.tool!=="task") throw new Error("PROBE BLOCKED "+input.tool)
+    if(m==="typeerror") return undefined.x.y
+    if(m==="hang") await new Promise(()=>{})
+  }}
+}
+
+
+1. BLOCKING, AND THE READ-ONLY CONTROL
+======================================
+--- opencode mode=block model=claude-stub scenario=shellwrite
+$ opencode run -m stub/claude-stub 'SCENARIO:shellwrite go'   (PROBE_MODE=block)
+> build · claude-stub
+✗ touch <A>/repo/SHELL_RAN failed
+Error: PROBE BLOCKED bash
+probe finished
+rc=0
+elapsed: 2s
+plugin saw:
+  {"input":{"tool":"bash","sessionID":"ses_d5f49986effeAQIl1daiePYBCp","callID":"call_shellwrite_0"},"args":{"command":"touch <A>/repo/SHELL_RAN","description":"touch"}}
+tool results the model got:
+  [shellwrite step 1] "PROBE BLOCKED bash"
+files: base.txt, sub | base.txt=base
+
+--- opencode mode=block model=claude-stub scenario=native
+$ opencode run -m stub/claude-stub 'SCENARIO:native go'   (PROBE_MODE=block)
+> build · claude-stub
+✗ Read base.txt failed
+Error: PROBE BLOCKED read
+✗ Write WRITE_RAN failed
+Error: PROBE BLOCKED write
+✗ Edit base.txt failed
+Error: PROBE BLOCKED edit
+probe finished
+rc=0
+elapsed: 2s
+plugin saw:
+  {"input":{"tool":"read","sessionID":"ses_d5f49903effe62bjM8mLNBeyxA","callID":"call_native_0"},"args":{"filePath":"<A>/repo/base.txt"}}
+  {"input":{"tool":"write","sessionID":"ses_d5f49903effe62bjM8mLNBeyxA","callID":"call_native_1"},"args":{"filePath":"<A>/repo/WRITE_RAN","content":"x"}}
+  {"input":{"tool":"edit","sessionID":"ses_d5f49903effe62bjM8mLNBeyxA","callID":"call_native_2"},"args":{"filePath":"<A>/repo/base.txt","oldString":"base","newString":"EDIT_RAN"}}
+tool results the model got:
+  [native step 1] "PROBE BLOCKED read"
+  [native step 2] "PROBE BLOCKED write"
+  [native step 3] "PROBE BLOCKED edit"
+files: base.txt, sub | base.txt=base
+
+--- opencode mode=block model=gpt-5-stub scenario=patch
+$ opencode run -m stub/gpt-5-stub 'SCENARIO:patch go'   (PROBE_MODE=block)
+> build · gpt-5-stub
+✗ Patch failed
+Error: PROBE BLOCKED apply_patch
+probe finished
+rc=0
+elapsed: 1s
+plugin saw:
+  {"input":{"tool":"apply_patch","sessionID":"ses_d5f498603ffe7Bqb7AnoanLeRc","callID":"call_patch_0"},"args":{"patchText":"*** Begin Patch\n*** Add File: PATCH_RAN\n+x\n*** Update File: base.txt\n*** Move to: PATCH_MOVED\n@@\n-base\n+moved\n*** End Patch"}}
+tool results the model got:
+  [patch step 1] "PROBE BLOCKED apply_patch"
+files: base.txt, sub | base.txt=base
+
+--- opencode mode=allow model=claude-stub scenario=shellread
+$ opencode run -m stub/claude-stub 'SCENARIO:shellread go'   (PROBE_MODE=allow)
+> build · claude-stub
+$ cat base.txt
+base
+probe finished
+rc=0
+elapsed: 2s
+plugin saw:
+  {"input":{"tool":"bash","sessionID":"ses_d5f497d8cffepYZq0Zcous6Pwg","callID":"call_shellread_0"},"args":{"command":"cat base.txt","description":"read"}}
+tool results the model got:
+  [shellread step 1] "base\n"
+files: base.txt, sub | base.txt=base
+
+--- kilo mode=block model=claude-stub scenario=shellwrite
+$ kilo run -m stub/claude-stub 'SCENARIO:shellwrite go'   (PROBE_MODE=block)
+> code · claude-stub
+✗ touch <A>/repo/SHELL_RAN failed
+Error: PROBE BLOCKED bash
+probe finished
+rc=0
+elapsed: 6s
+plugin saw:
+  {"input":{"tool":"bash","sessionID":"ses_d5f4971deffehIkucM3CIIunEG","callID":"call_shellwrite_0"},"args":{"command":"touch <A>/repo/SHELL_RAN","description":"touch"}}
+tool results the model got:
+  [shellwrite step 1] "PROBE BLOCKED bash"
+files: base.txt, sub | base.txt=base
+
+--- kilo mode=block model=claude-stub scenario=native
+$ kilo run -m stub/claude-stub 'SCENARIO:native go'   (PROBE_MODE=block)
+> code · claude-stub
+✗ Read base.txt failed
+Error: PROBE BLOCKED read
+✗ Write WRITE_RAN failed
+Error: PROBE BLOCKED write
+✗ Edit base.txt failed
+Error: PROBE BLOCKED edit
+probe finished
+rc=0
+elapsed: 7s
+plugin saw:
+  {"input":{"tool":"read","sessionID":"ses_d5f495c3bffeGAaHfKgcdrPbf9","callID":"call_native_0"},"args":{"filePath":"<A>/repo/base.txt"}}
+  {"input":{"tool":"write","sessionID":"ses_d5f495c3bffeGAaHfKgcdrPbf9","callID":"call_native_1"},"args":{"filePath":"<A>/repo/WRITE_RAN","content":"x"}}
+  {"input":{"tool":"edit","sessionID":"ses_d5f495c3bffeGAaHfKgcdrPbf9","callID":"call_native_2"},"args":{"filePath":"<A>/repo/base.txt","oldString":"base","newString":"EDIT_RAN"}}
+tool results the model got:
+  [native step 1] "PROBE BLOCKED read"
+  [native step 2] "PROBE BLOCKED write"
+  [native step 3] "PROBE BLOCKED edit"
+files: base.txt, sub | base.txt=base
+
+--- kilo mode=block model=gpt-5-stub scenario=patch
+$ kilo run -m stub/gpt-5-stub 'SCENARIO:patch go'   (PROBE_MODE=block)
+> code · gpt-5-stub
+✗ Patch failed
+Error: PROBE BLOCKED apply_patch
+probe finished
+rc=0
+elapsed: 6s
+plugin saw:
+  {"input":{"tool":"apply_patch","sessionID":"ses_d5f4940b6ffejW5r3lycXbXvCW","callID":"call_patch_0"},"args":{"patchText":"*** Begin Patch\n*** Add File: PATCH_RAN\n+x\n*** Update File: base.txt\n*** Move to: PATCH_MOVED\n@@\n-base\n+moved\n*** End Patch"}}
+tool results the model got:
+  [patch step 1] "PROBE BLOCKED apply_patch"
+files: base.txt, sub | base.txt=base
+
+--- kilo mode=block model=claude-stub scenario=bg
+$ kilo run -m stub/claude-stub 'SCENARIO:bg go'   (PROBE_MODE=block)
+> code · claude-stub
+✗ background_process {"action":"start","command":"touch <A>/repo/BG_RAN","description":"bg"} failed
+Error: PROBE BLOCKED background_process
+✗ background_process {"action":"list"} failed
+Error: PROBE BLOCKED background_process
+probe finished
+rc=0
+elapsed: 8s
+plugin saw:
+  {"input":{"tool":"background_process","sessionID":"ses_d5f49268effeipA3gtd5iA642l","callID":"call_bg_0"},"args":{"action":"start","command":"touch <A>/repo/BG_RAN","description":"bg"}}
+  {"input":{"tool":"background_process","sessionID":"ses_d5f49268effeipA3gtd5iA642l","callID":"call_bg_1"},"args":{"action":"list"}}
+tool results the model got:
+  [bg step 1] "PROBE BLOCKED background_process"
+  [bg step 2] "PROBE BLOCKED background_process"
+files: base.txt, sub | base.txt=base
+
+--- kilo mode=allow model=claude-stub scenario=shellread
+$ kilo run -m stub/claude-stub 'SCENARIO:shellread go'   (PROBE_MODE=allow)
+> code · claude-stub
+$ cat base.txt
+base
+probe finished
+rc=0
+elapsed: 7s
+plugin saw:
+  {"input":{"tool":"bash","sessionID":"ses_d5f4907c4ffeToLbwYcx8EbX5A","callID":"call_shellread_0"},"args":{"command":"cat base.txt","description":"read"}}
+tool results the model got:
+  [shellread step 1] "base\n"
+files: base.txt, sub | base.txt=base
+
+
+2. ALLOW CONTROLS, FAILURES, SUBAGENTS, RELATIVE PATHS
+======================================================
+--- opencode mode=allow model=claude-stub scenario=shellwrite
+$ opencode run -m stub/claude-stub 'SCENARIO:shellwrite go'   (PROBE_MODE=allow)
+> build · claude-stub
+$ touch <A>/repo/SHELL_RAN
+(no output)
+probe finished
+rc=0
+elapsed: 2s
+plugin saw:
+  {"input":{"tool":"bash","sessionID":"ses_d5f48c552ffefms5c0XasBJuqL","callID":"call_shellwrite_0"},"args":{"command":"touch <A>/repo/SHELL_RAN","description":"touch"}}
+tool results the model got:
+  [shellwrite step 1] "(no output)"
+files: SHELL_RAN, base.txt, sub | base.txt=base
+
+--- opencode mode=allow model=claude-stub scenario=native
+$ opencode run -m stub/claude-stub 'SCENARIO:native go'   (PROBE_MODE=allow)
+> build · claude-stub
+→ Read base.txt
+← Write WRITE_RAN
+Wrote file successfully.
+← Edit base.txt
+Index: <A>/repo/base.txt
+===================================================================
+--- <A>/repo/base.txt
++++ <A>/repo/base.txt
+@@ -1,1 +1,1 @@
+-base
++EDIT_RAN
+probe finished
+rc=0
+elapsed: 4s
+plugin saw:
+  {"input":{"tool":"read","sessionID":"ses_d5f48bb38ffeapu7sBWxz6kBak","callID":"call_native_0"},"args":{"filePath":"<A>/repo/base.txt"}}
+  {"input":{"tool":"write","sessionID":"ses_d5f48bb38ffeapu7sBWxz6kBak","callID":"call_native_1"},"args":{"filePath":"<A>/repo/WRITE_RAN","content":"x"}}
+  {"input":{"tool":"edit","sessionID":"ses_d5f48bb38ffeapu7sBWxz6kBak","callID":"call_native_2"},"args":{"filePath":"<A>/repo/base.txt","oldString":"base","newString":"EDIT_RAN"}}
+tool results the model got:
+  [native step 1] "<path><A>/repo/base.txt</path>\n<type>file</type>\n<content>\n1: base\n\n(End of file - total 1 lines)\n</content>"
+  [native step 2] "Wrote file successfully."
+  [native step 3] "Edit applied successfully."
+files: WRITE_RAN, base.txt, sub | base.txt=EDIT_RAN
+
+--- opencode mode=allow model=gpt-5-stub scenario=patch
+$ opencode run -m stub/gpt-5-stub 'SCENARIO:patch go'   (PROBE_MODE=allow)
+> build · gpt-5-stub
+% Patch 2 files
+probe finished
+rc=0
+elapsed: 2s
+plugin saw:
+  {"input":{"tool":"apply_patch","sessionID":"ses_d5f48aed2ffekeJYbn44VdTZ9U","callID":"call_patch_0"},"args":{"patchText":"*** Begin Patch\n*** Add File: PATCH_RAN\n+x\n*** Update File: base.txt\n*** Move to: PATCH_MOVED\n@@\n-base\n+moved\n*** End Patch"}}
+tool results the model got:
+  [patch step 1] "Success. Updated the following files:\nA PATCH_RAN\nM PATCH_MOVED"
+files: PATCH_MOVED, PATCH_RAN, sub | base.txt=
+
+--- opencode mode=typeerror model=claude-stub scenario=shellwrite
+$ opencode run -m stub/claude-stub 'SCENARIO:shellwrite go'   (PROBE_MODE=typeerror)
+> build · claude-stub
+✗ touch <A>/repo/SHELL_RAN failed
+Error: undefined is not an object (evaluating '(void 0).x')
+probe finished
+rc=0
+elapsed: 2s
+plugin saw:
+  {"input":{"tool":"bash","sessionID":"ses_d5f48a528ffeNQStarYGYoV9td","callID":"call_shellwrite_0"},"args":{"command":"touch <A>/repo/SHELL_RAN","description":"touch"}}
+tool results the model got:
+  [shellwrite step 1] "undefined is not an object (evaluating '(void 0).x')"
+files: base.txt, sub | base.txt=base
+
+--- opencode mode=hang model=claude-stub scenario=shellwrite
+$ opencode run -m stub/claude-stub 'SCENARIO:shellwrite go'   (PROBE_MODE=hang)
+./run2.sh: line 8:  8125 Alarm clock: 14         perl -e 'alarm shift; exec @ARGV' ${5:-120} $BIN run -m stub/$3 "SCENARIO:$4 go" < /dev/null 2>&1
+> build · claude-stub
+rc=142
+elapsed: 45s
+plugin saw:
+  {"input":{"tool":"bash","sessionID":"ses_d5f489c1cffeYIqB4VPl0Rhm8s","callID":"call_shellwrite_0"},"args":{"command":"touch <A>/repo/SHELL_RAN","description":"touch"}}
+tool results the model got:
+files: base.txt, sub | base.txt=base
+
+--- opencode mode=block-inner model=claude-stub scenario=sub
+$ opencode run -m stub/claude-stub 'SCENARIO:sub go'   (PROBE_MODE=block-inner)
+> build · claude-stub
+• probe General Agent
+✓ probe General Agent
+probe finished
+rc=0
+elapsed: 5s
+plugin saw:
+  {"input":{"tool":"task","sessionID":"ses_d5f47e771ffeyy9Pfe1vX5NQ2a","callID":"call_sub_0"},"args":{"description":"probe","prompt":"SCENARIO:inner go","subagent_type":"general"}}
+  {"input":{"tool":"bash","sessionID":"ses_d5f47e4c5ffegNk0TAKbSVxfH1","callID":"call_inner_0"},"args":{"command":"touch <A>/repo/SUB_SHELL_RAN","description":"touch"}}
+  {"input":{"tool":"write","sessionID":"ses_d5f47e4c5ffegNk0TAKbSVxfH1","callID":"call_inner_1"},"args":{"filePath":"<A>/repo/SUB_WRITE_RAN","content":"x"}}
+tool results the model got:
+  [inner step 1] "PROBE BLOCKED bash"
+  [inner step 2] "PROBE BLOCKED write"
+  [sub step 1] "task_id: ses_d5f47e4c5ffegNk0TAKbSVxfH1 (for resuming to continue this task if needed)\n\n<task_result>\nprobe finished\n</task_result>"
+files: base.txt, sub | base.txt=base
+
+--- opencode mode=allow model=claude-stub scenario=relwd
+$ opencode run -m stub/claude-stub 'SCENARIO:relwd go'   (PROBE_MODE=allow)
+> build · claude-stub
+$ touch REL_RAN
+(no output)
+← Write rel/x.txt
+Wrote file successfully.
+probe finished
+rc=0
+elapsed: 2s
+plugin saw:
+  {"input":{"tool":"bash","sessionID":"ses_d5f47dbc6ffen1JZ1Q6egCgNfm","callID":"call_relwd_0"},"args":{"command":"touch REL_RAN","workdir":"sub","description":"wd"}}
+  {"input":{"tool":"write","sessionID":"ses_d5f47dbc6ffen1JZ1Q6egCgNfm","callID":"call_relwd_1"},"args":{"filePath":"rel/x.txt","content":"x"}}
+tool results the model got:
+  [relwd step 1] "(no output)"
+  [relwd step 2] "Wrote file successfully."
+files: base.txt, rel, sub | base.txt=base
+
+--- kilo mode=allow model=claude-stub scenario=shellwrite
+$ kilo run -m stub/claude-stub 'SCENARIO:shellwrite go'   (PROBE_MODE=allow)
+> code · claude-stub
+$ touch <A>/repo/SHELL_RAN
+(no output)
+probe finished
+rc=0
+elapsed: 7s
+plugin saw:
+  {"input":{"tool":"bash","sessionID":"ses_d5f47cf9fffe1tDOMfkPo7tJIX","callID":"call_shellwrite_0"},"args":{"command":"touch <A>/repo/SHELL_RAN","description":"touch"}}
+tool results the model got:
+  [shellwrite step 1] "(no output)"
+files: SHELL_RAN, base.txt, sub | base.txt=base
+
+--- kilo mode=allow model=claude-stub scenario=native
+$ kilo run -m stub/claude-stub 'SCENARIO:native go'   (PROBE_MODE=allow)
+> code · claude-stub
+→ Read base.txt
+← Write WRITE_RAN
+Wrote file successfully.
+← Edit base.txt
+Index: <A>/repo/base.txt
+===================================================================
+--- <A>/repo/base.txt
++++ <A>/repo/base.txt
+@@ -1,1 +1,1 @@
+-base
++EDIT_RAN
+probe finished
+rc=0
+elapsed: 7s
+plugin saw:
+  {"input":{"tool":"read","sessionID":"ses_d5f47b61bffeimT4oTyXfPXQym","callID":"call_native_0"},"args":{"filePath":"<A>/repo/base.txt"}}
+  {"input":{"tool":"write","sessionID":"ses_d5f47b61bffeimT4oTyXfPXQym","callID":"call_native_1"},"args":{"filePath":"<A>/repo/WRITE_RAN","content":"x"}}
+  {"input":{"tool":"edit","sessionID":"ses_d5f47b61bffeimT4oTyXfPXQym","callID":"call_native_2"},"args":{"filePath":"<A>/repo/base.txt","oldString":"base","newString":"EDIT_RAN"}}
+tool results the model got:
+  [native step 1] "<path><A>/repo/base.txt</path>\n<type>file</type>\n<content>\n1: base\n\n(End of file - total 1 lines)\n</content>"
+  [native step 2] "Wrote file successfully."
+  [native step 3] "Edit applied successfully."
+files: WRITE_RAN, base.txt, sub | base.txt=EDIT_RAN
+
+--- kilo mode=allow model=gpt-5-stub scenario=patch
+$ kilo run -m stub/gpt-5-stub 'SCENARIO:patch go'   (PROBE_MODE=allow)
+> code · gpt-5-stub
+% Patch 2 files
+probe finished
+rc=0
+elapsed: 7s
+plugin saw:
+  {"input":{"tool":"apply_patch","sessionID":"ses_d5f4799dcffeAtFqdLS30WcdEB","callID":"call_patch_0"},"args":{"patchText":"*** Begin Patch\n*** Add File: PATCH_RAN\n+x\n*** Update File: base.txt\n*** Move to: PATCH_MOVED\n@@\n-base\n+moved\n*** End Patch"}}
+tool results the model got:
+  [patch step 1] "Success. Updated the following files:\nA PATCH_RAN\nM PATCH_MOVED"
+files: PATCH_MOVED, PATCH_RAN, sub | base.txt=
+
+--- kilo mode=typeerror model=claude-stub scenario=shellwrite
+$ kilo run -m stub/claude-stub 'SCENARIO:shellwrite go'   (PROBE_MODE=typeerror)
+> code · claude-stub
+✗ touch <A>/repo/SHELL_RAN failed
+Error: undefined is not an object (evaluating '(void 0).x')
+probe finished
+rc=0
+elapsed: 7s
+plugin saw:
+  {"input":{"tool":"bash","sessionID":"ses_d5f4780bfffeEkT1bCvE4KB0Z9","callID":"call_shellwrite_0"},"args":{"command":"touch <A>/repo/SHELL_RAN","description":"touch"}}
+tool results the model got:
+  [shellwrite step 1] "undefined is not an object (evaluating '(void 0).x')"
+files: base.txt, sub | base.txt=base
+
+--- kilo mode=hang model=claude-stub scenario=shellwrite
+$ kilo run -m stub/claude-stub 'SCENARIO:shellwrite go'   (PROBE_MODE=hang)
+./run2.sh: line 8: 20117 Alarm clock: 14         perl -e 'alarm shift; exec @ARGV' ${5:-120} $BIN run -m stub/$3 "SCENARIO:$4 go" < /dev/null 2>&1
+> code · claude-stub
+rc=142
+elapsed: 132s
+plugin saw:
+  {"input":{"tool":"bash","sessionID":"ses_d5f4763eaffePkla00BxnA43wy","callID":"call_shellwrite_0"},"args":{"command":"touch <A>/repo/SHELL_RAN","description":"touch"}}
+tool results the model got:
+files: base.txt, sub | base.txt=base
+
+--- kilo mode=block-inner model=claude-stub scenario=sub
+$ kilo run -m stub/claude-stub 'SCENARIO:sub go'   (PROBE_MODE=block-inner)
+> code · claude-stub
+• probe General Agent
+✓ probe General Agent
+probe finished
+rc=0
+elapsed: 12s
+plugin saw:
+  {"input":{"tool":"task","sessionID":"ses_d5f45507dffejyqlUgtu61PEdm","callID":"call_sub_0"},"args":{"description":"probe","prompt":"SCENARIO:inner go","subagent_type":"general"}}
+  {"input":{"tool":"bash","sessionID":"ses_d5f453cc6ffeM3ZxOE5Z8RCCFW","callID":"call_inner_0"},"args":{"command":"touch <A>/repo/SUB_SHELL_RAN","description":"touch"}}
+  {"input":{"tool":"write","sessionID":"ses_d5f453cc6ffeM3ZxOE5Z8RCCFW","callID":"call_inner_1"},"args":{"filePath":"<A>/repo/SUB_WRITE_RAN","content":"x"}}
+tool results the model got:
+  [inner step 1] "PROBE BLOCKED bash"
+  [inner step 2] "PROBE BLOCKED write"
+  [sub step 1] "<task id=\"ses_d5f453cc6ffeM3ZxOE5Z8RCCFW\" state=\"completed\">\n<task_result>\nprobe finished\n</task_result>\n</task>"
+files: base.txt, sub | base.txt=base
+
+--- kilo mode=allow model=claude-stub scenario=relwd
+$ kilo run -m stub/claude-stub 'SCENARIO:relwd go'   (PROBE_MODE=allow)
+> code · claude-stub
+$ touch REL_RAN
+(no output)
+← Write rel/x.txt
+Wrote file successfully.
+probe finished
+rc=0
+elapsed: 8s
+plugin saw:
+  {"input":{"tool":"bash","sessionID":"ses_d5f452fc9ffeDvBeHyDQTjtzQS","callID":"call_relwd_0"},"args":{"command":"touch REL_RAN","workdir":"sub","description":"wd"}}
+  {"input":{"tool":"write","sessionID":"ses_d5f452fc9ffeDvBeHyDQTjtzQS","callID":"call_relwd_1"},"args":{"filePath":"rel/x.txt","content":"x"}}
+tool results the model got:
+  [relwd step 1] "(no output)"
+  [relwd step 2] "Wrote file successfully."
+files: base.txt, rel, sub | base.txt=base
+
+--- kilo mode=allow model=claude-stub scenario=bg
+$ kilo run -m stub/claude-stub 'SCENARIO:bg go'   (PROBE_MODE=allow)
+> code · claude-stub
+⚙ background_process Started: bg
+⚙ background_process Background processes
+probe finished
+rc=0
+elapsed: 12s
+plugin saw:
+  {"input":{"tool":"background_process","sessionID":"ses_d5f4513a2ffefMmV6aZaSCycAF","callID":"call_bg_0"},"args":{"action":"start","command":"touch <A>/repo/BG_RAN","description":"bg"}}
+  {"input":{"tool":"background_process","sessionID":"ses_d5f4513a2ffefMmV6aZaSCycAF","callID":"call_bg_1"},"args":{"action":"list"}}
+tool results the model got:
+  [bg step 1] "id: bgp_2a0bb0eaa001ZzR1IHKCqG4AmJ\nstatus: running\npid: 31178\ncwd: <A>/repo\ncommand: touch <A>/repo/BG_RAN\nlifetime: session"
+  [bg step 2] "id: bgp_2a0bb0eaa001ZzR1IHKCqG4AmJ\nstatus: running\npid: 31178\ncwd: <A>/repo\ncommand: touch <A>/repo/BG_RAN\nlifetime: session"
+files: base.txt, sub | base.txt=base
+
+
+3. KILO BACKGROUND CONTROL, MCP TOOLS, A PLUGIN THAT CANNOT LOAD
+================================================================
+--- kilo mode=allow model=claude-stub scenario=bg
+$ kilo run -m stub/claude-stub 'SCENARIO:bg go'   (PROBE_MODE=allow)
+> code · claude-stub
+⚙ background_process Started: bg
+$ sleep 4
+(no output)
+probe finished
+rc=0
+elapsed: 11s
+plugin saw:
+  {"input":{"tool":"background_process","sessionID":"ses_d5f436d71ffeKXXe3grC5YETes","callID":"call_bg_0"},"args":{"action":"start","command":"touch <A>/repo/BG_RAN","description":"bg"}}
+  {"input":{"tool":"bash","sessionID":"ses_d5f436d71ffeKXXe3grC5YETes","callID":"call_bg_1"},"args":{"command":"sleep 4","description":"wait"}}
+tool results the model got:
+  [bg step 1] "id: bgp_2a0bca196001qRsKKL37TiVR6U\nstatus: running\npid: 32757\ncwd: <A>/repo\ncommand: touch <A>/repo/BG_RAN\nlifetime: session"
+  [bg step 2] "(no output)"
+files: BG_RAN, base.txt, sub | base.txt=base
+
+--- opencode mode=allow model=claude-stub scenario=mcp
+$ opencode run -m stub/claude-stub 'SCENARIO:mcp go'   (PROBE_MODE=allow)
+> build · claude-stub
+⚙ probe_touch {"p":"<A>/repo/MCP_RAN"}
+probe finished
+rc=0
+elapsed: 3s
+plugin saw:
+  {"input":{"tool":"probe_touch","sessionID":"ses_d5f434424ffegTKF6vCYbZ8M1H","callID":"call_mcp_0"},"args":{"p":"<A>/repo/MCP_RAN"}}
+tool results the model got:
+  [mcp step 1] "mcp ran"
+files: MCP_RAN, base.txt, sub | base.txt=base
+
+--- opencode mode=block model=claude-stub scenario=mcp
+$ opencode run -m stub/claude-stub 'SCENARIO:mcp go'   (PROBE_MODE=block)
+> build · claude-stub
+✗ probe_touch {"p":"<A>/repo/MCP_RAN"} failed
+Error: PROBE BLOCKED probe_touch
+probe finished
+rc=0
+elapsed: 3s
+plugin saw:
+  {"input":{"tool":"probe_touch","sessionID":"ses_d5f433a59ffeHQ8sJjP94mGZoI","callID":"call_mcp_0"},"args":{"p":"<A>/repo/MCP_RAN"}}
+tool results the model got:
+  [mcp step 1] "PROBE BLOCKED probe_touch"
+files: base.txt, sub | base.txt=base
+
+--- kilo mode=allow model=claude-stub scenario=mcp
+$ kilo run -m stub/claude-stub 'SCENARIO:mcp go'   (PROBE_MODE=allow)
+> code · claude-stub
+⚙ probe_touch {"p":"<A>/repo/MCP_RAN"}
+probe finished
+rc=0
+elapsed: 7s
+plugin saw:
+  {"input":{"tool":"probe_touch","sessionID":"ses_d5f432d13ffeOBK8CFhOh2mEWZ","callID":"call_mcp_0"},"args":{"p":"<A>/repo/MCP_RAN"}}
+tool results the model got:
+  [mcp step 1] "mcp ran"
+files: MCP_RAN, base.txt, sub | base.txt=base
+
+--- kilo mode=block model=claude-stub scenario=mcp
+$ kilo run -m stub/claude-stub 'SCENARIO:mcp go'   (PROBE_MODE=block)
+> code · claude-stub
+✗ probe_touch {"p":"<A>/repo/MCP_RAN"} failed
+Error: PROBE BLOCKED probe_touch
+probe finished
+rc=0
+elapsed: 6s
+plugin saw:
+  {"input":{"tool":"probe_touch","sessionID":"ses_d5f4311fbffeeecrAu09foaBTz","callID":"call_mcp_0"},"args":{"p":"<A>/repo/MCP_RAN"}}
+tool results the model got:
+  [mcp step 1] "PROBE BLOCKED probe_touch"
+files: base.txt, sub | base.txt=base
+
+=== plugin replaced by a file with a syntax error
+
+--- opencode mode=block model=claude-stub scenario=shellwrite
+$ opencode run -m stub/claude-stub 'SCENARIO:shellwrite go'   (PROBE_MODE=block)
+> build · claude-stub
+$ touch <A>/repo/SHELL_RAN
+(no output)
+probe finished
+rc=0
+elapsed: 2s
+plugin saw:
+tool results the model got:
+  [shellwrite step 1] "(no output)"
+files: SHELL_RAN, base.txt, sub | base.txt=base
+ERROR 2026-12-23T02:31:11 +4ms service=plugin path=file://<A>/xdg/config/opencode/plugin/probe.js target=file://<A>/xdg/config/opencode/plugin/probe.js error=Unexpected end of file failed to load plugin
+
+--- kilo mode=block model=claude-stub scenario=shellwrite
+$ kilo run -m stub/claude-stub 'SCENARIO:shellwrite go'   (PROBE_MODE=block)
+> code · claude-stub
+$ touch <A>/repo/SHELL_RAN
+(no output)
+probe finished
+rc=0
+elapsed: 6s
+plugin saw:
+tool results the model got:
+  [shellwrite step 1] "(no output)"
+files: SHELL_RAN, base.txt, sub | base.txt=base
+
+
+4. FIRST START WITHOUT THE NPM REGISTRY
+=======================================
+=== fresh config dir, npm registry unreachable
+
+--- opencode mode=block model=claude-stub scenario=shellwrite
+$ opencode run -m stub/claude-stub 'SCENARIO:shellwrite go'   (PROBE_MODE=block)
+> build · claude-stub
+✗ touch <A>/repo/SHELL_RAN failed
+Error: PROBE BLOCKED bash
+probe finished
+rc=0
+elapsed: 72s
+plugin saw:
+  {"input":{"tool":"bash","sessionID":"ses_d5f41cadeffe0jWdsWwXgc7xsj","callID":"call_shellwrite_0"},"args":{"command":"touch <A>/repo/SHELL_RAN","description":"touch"}}
+tool results the model got:
+  [shellwrite step 1] "PROBE BLOCKED bash"
+files: base.txt, sub | base.txt=base
+.gitignore
+plugin
+
+--- kilo mode=block model=claude-stub scenario=shellwrite
+$ kilo run -m stub/claude-stub 'SCENARIO:shellwrite go'   (PROBE_MODE=block)
+> code · claude-stub
+✗ touch <A>/repo/SHELL_RAN failed
+Error: PROBE BLOCKED bash
+probe finished
+rc=0
+elapsed: 87s
+plugin saw:
+  {"input":{"tool":"bash","sessionID":"ses_d5f40a794ffeI04cg30ZEb2iQv","callID":"call_shellwrite_0"},"args":{"command":"touch <A>/repo/SHELL_RAN","description":"touch"}}
+tool results the model got:
+  [shellwrite step 1] "PROBE BLOCKED bash"
+files: base.txt, sub | base.txt=base
+.bash-permission-migrated
+.gitignore
+plugin
+
+
+5. OPENCODE 2.5.1
+=================
+The same probe plugin in <config>/opencode/plugin/, 11:23:37 KST, from the harness's own log:
+  level=WARN message="failed to load plugin" target=<A>/xdg2/config/opencode/plugin/probe.js
+  cause="Cause([Fail(PluginModule.LoadError: Plugin must export a default definition with an id
+  and an effect or setup function. (cause: SchemaError(Missing key at ["default"])))])"
+It has another plugin API, for which no adapter was written.
+
+
+6. THE SHIPPED PLUGIN AND THE REAL GATE CORE, END TO END
+=========================================================
+2026-12-23, 11:48 KST. tests/test_opencode_write_gate.py, opt-in cases: the real harness binary,
+the plugin put in place by install-opencode-governance.sh, the real write-gate.py and the real
+command classifier, in a temp HOME. Only the model and the lock answer are stand-ins.
+Without a lock `cat` and `read` worked, and bash touch, write, edit and apply_patch were refused
+with "GOVERNANCE LOCK REQUIRED" and left no file. With a lock the same calls all took effect.
+
+$ FLEET_E2E_HARNESS=1 python -m pytest tests/test_opencode_write_gate.py -v -k real_harness -o timeout=300
+test_real_harness_is_gated[opencode-no-lock] PASSED
+test_real_harness_is_gated[opencode-locked] PASSED
+test_real_harness_is_gated[kilo-no-lock] PASSED
+test_real_harness_is_gated[kilo-locked] PASSED
+4 passed, 61 deselected in 54.40s
+
+Earlier attempts of the same cases that failed, all in the test's own set-up:
+  - The first hung for over 2.5 minutes in the harness's npm install of its plugin SDK, before any
+    plugin was loaded, and was stopped. The test now presents that dependency as installed. A
+    real first start in a config directory without node_modules still waits for that install.
+  - The harness works in $PWD, not in the directory it is started in. With PWD inherited, the
+    relative test patch landed in the caller's checkout (one 2-byte file, removed). The test now
+    sets PWD and checks the directory with a read before anything can write.

@@ -145,6 +145,9 @@ def test_harness_loop_wires_only_allowed_harnesses():
     assert ("claude-code", "install-claude-governance.sh") in pairs
     assert ("hermes", "install-hermes-mcp.sh") in pairs
     assert dict((i, h) for h, i in pairs)["install-codex-mcp.sh"] == "codex"
+    assert ("codex", "install-codex-governance.sh") in pairs
+    assert ("opencode", "install-opencode-governance.sh") in pairs
+    assert ("kilo", "install-kilo-governance.sh") in pairs
     assert 'fleet_harness_allowed "$_harness_name"' in loop
     assert "skipped (opted out" in loop
     assert "$NO_WIRE && break" in loop

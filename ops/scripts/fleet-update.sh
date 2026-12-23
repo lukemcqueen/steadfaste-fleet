@@ -578,6 +578,9 @@ register "ops/scripts/install/install-hermes-mcp.sh"       "${FLEET_DEPLOY_HOME}
 register "ops/scripts/install/install-claude-mcp.sh"       "${FLEET_DEPLOY_HOME}/scripts/install-claude-mcp.sh"
 register "ops/scripts/install/install-claude-usage-defaults.sh" "${FLEET_DEPLOY_HOME}/scripts/install-claude-usage-defaults.sh"
 register "ops/scripts/install/install-codex-mcp.sh"        "${FLEET_DEPLOY_HOME}/scripts/install-codex-mcp.sh"
+register "ops/scripts/install/install-codex-governance.sh" "${FLEET_DEPLOY_HOME}/scripts/install-codex-governance.sh"
+register "ops/scripts/install/install-opencode-governance.sh" "${FLEET_DEPLOY_HOME}/scripts/install-opencode-governance.sh"
+register "ops/scripts/install/install-kilo-governance.sh" "${FLEET_DEPLOY_HOME}/scripts/install-kilo-governance.sh"
 register "ops/scripts/install/install-opencode-mcp.sh"     "${FLEET_DEPLOY_HOME}/scripts/install-opencode-mcp.sh"
 # opencode-fleet — the fleet entrypoint (injects OPENROUTER_API_KEY from .env,
 # resolves the default model via fleet_lib.models). Register line sent 2026-12-01
@@ -734,6 +737,8 @@ register "ops/scripts/lib/git-hook-bypass.py"              "${FLEET_DEPLOY_HOME}
 # the Claude hook and the operator grant CLI.
 register "ops/scripts/lib/heavy-slot.py"                 "${FLEET_DEPLOY_HOME}/scripts/lib/heavy-slot.py"
 register "ops/scripts/lib/session-store-guard.py"        "${FLEET_DEPLOY_HOME}/scripts/lib/session-store-guard.py"
+# The interactive write gate's one decision core (cycle 16930); every harness adapter runs this copy.
+register "ops/scripts/lib/write-gate.py"                 "${FLEET_DEPLOY_HOME}/scripts/lib/write-gate.py"
 register "ops/scripts/manage/fleet-session-access.py"      "${FLEET_DEPLOY_HOME}/scripts/manage/fleet-session-access.py"
 register "ops/scripts/manage/verify-stamp-repo-tuple.py"   "${FLEET_DEPLOY_HOME}/scripts/manage/verify-stamp-repo-tuple.py"
 register "ops/scripts/manage/orch-task-board-digest.py"  "${FLEET_DEPLOY_HOME}/scripts/orch-task-board-digest.py"
@@ -1135,6 +1140,13 @@ register "ops/install/harnesses/claude-code/skill-load-hook.py" "${FLEET_DEPLOY_
 register "ops/install/harnesses/claude-code/no-verify-hook.py" "${FLEET_DEPLOY_HOME}/harnesses/claude-code/no-verify-hook.py"
 # Session-store guard hook (2026-12-17): keeps agents out of other projects' memory/transcripts.
 register "ops/install/harnesses/claude-code/session-store-hook.py" "${FLEET_DEPLOY_HOME}/harnesses/claude-code/session-store-hook.py"
+# Write-gate hook (cycle 16930): the Claude Code adapter over scripts/lib/write-gate.py.
+register "ops/install/harnesses/claude-code/write-gate-hook.py" "${FLEET_DEPLOY_HOME}/harnesses/claude-code/write-gate-hook.py"
+# Codex adapter over the same gate; install-codex-governance.sh registers it in $CODEX_HOME/hooks.json.
+# OpenCode and Kilo adapter (one plugin file for both); install-opencode-governance.sh copies it
+# into <config>/{opencode,kilo}/plugin/.
+register "ops/install/harnesses/opencode/fleet-write-gate.js" "${FLEET_DEPLOY_HOME}/harnesses/opencode/fleet-write-gate.js"
+register "ops/install/harnesses/codex/write-gate-hook.py" "${FLEET_DEPLOY_HOME}/harnesses/codex/write-gate-hook.py"
 register "ops/scripts/manage/mycortex-parity.py"      "${FLEET_DEPLOY_HOME}/scripts/mycortex-parity.py"
 register "ops/scripts/manage/mycortex"                "${FLEET_DEPLOY_HOME}/scripts/mycortex"
 # mycortex-postgres compose (dedicated steadfaste-fleet-owned Postgres, NOT langfuse)
@@ -4233,7 +4245,9 @@ print("in-sync" if (d.get("drifted") == [] and d.get("missing") == []
   fi
   for _harness_pair in hermes:install-hermes-mcp.sh pi:install-pi-mcp.sh \
                        claude-code:install-claude-mcp.sh claude-code:install-claude-governance.sh \
-                       codex:install-codex-mcp.sh opencode:install-opencode-mcp.sh \
+                       codex:install-codex-mcp.sh codex:install-codex-governance.sh \
+                       opencode:install-opencode-mcp.sh opencode:install-opencode-governance.sh \
+                       kilo:install-kilo-governance.sh \
                        -:install-fleet-mcp.sh; do
     $NO_WIRE && break
     _harness_name="${_harness_pair%%:*}"

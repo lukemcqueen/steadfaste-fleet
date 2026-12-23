@@ -87,7 +87,11 @@ hermes_config_remove_entries() {
     echo "ERROR: no python3 that imports yaml — cannot edit ${cfg} safely; nothing removed" >&2
     return 1
   }
-  "$py" - "$cfg" "$(mcp_surface_all_names | tr '\n' ' ')" <<'PY'
+  # The names are read on their own line: a heredoc on a line that also opens $( ) is the
+  # shape tests/test_shell_portability.py refuses (bash 3.2).
+  local names
+  names="$(mcp_surface_all_names | tr '\n' ' ')"
+  "$py" - "$cfg" "$names" <<'PY'
 import os, re, shutil, sys, time
 import yaml
 path, names = sys.argv[1], set(sys.argv[2].split())

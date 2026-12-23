@@ -1,0 +1,337 @@
+Codex write-gate probe (codex-cli 0.179.0, macOS), 2026-12-23, KST
+=================================================================
+Question: can a Codex PreToolUse hook stop (a) a shell write and (b) an apply_patch edit, let
+(c) a read-only command run, and (d) what happens when the hook itself fails?
+
+Method: the real codex binary, `codex exec`, with a scratch CODEX_HOME (<SCRATCH>/home) and scratch
+git repos. The user's own Codex config was not used or changed. In parts 1 and 2 the MODEL ENDPOINT
+IS SCRIPTED (stub.py replays fixed tool calls), so a call is made whatever the hook says; the tool
+router, hooks, sandbox and file effects are Codex's own. Part 3 is one run with a live model.
+Paths: <HOME> = home directory, <SCRATCH> = scratch directory. Ids replaced. Long lines cut.
+
+RESULT
+  (a) shell write, hook denies ............ BLOCKED, no file; the model receives the reason
+  (b) apply_patch, hook denies ............ BLOCKED, no file; the model receives the reason
+  (c) git status --short, hook allows ..... RAN
+  (d) hook crash / timeout, default ....... TOOL RAN (fails open)
+      hook crash / timeout, onFailure=block BLOCKED (timeout: shell and apply_patch)
+      exit 0 with unparsable stdout ....... TOOL RAN even with onFailure=block
+  Untrusted hook .......................... SKIPPED, the tool RAN. Trust is given by a person in /hooks
+  MCP tool call ........................... not sent to a hook with matcher ^(Bash|apply_patch)$
+  write_stdin to a running session ........ fires NO hook. Only starting the session is gated
+  Shipped installer + adapter + gate ...... registered but NOT ACTIVE until trusted; then: no lock ->
+      both writes blocked, read ran; lock -> both writes ran; gate or hook file missing -> blocked
+      (part 2 uses a scripted lock answer; classifier and gate are the repo's own)
+
+Config: $CODEX_HOME/hooks.json, as printed below. Trust is stored by Codex in config.toml as
+[hooks.state."<hooks.json path>:pre_tool_use:<group>:<handler>"] trusted_hash.
+Decision: exit 2 + reason on stderr, or exit 0 +
+{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"..."}}
+
+NOT TESTED: Linux, Windows, the TUI/desktop app, codex versions other than 0.179.0, the /hooks screen
+itself (trust was written to the scratch CODEX_HOME through the app-server, trust.py).
+
+PARTS 1 AND 2: OUTPUT OF matrix.sh
+----------------------------------
+run started 2026-12-23 11:21 KST
+codex-cli 0.179.0
+######## PART 1
+
+##### hooks.json: {"hooks":{"PreToolUse":[{"matcher":"^(Bash|apply_patch)$","hooks":[{"type":"command","command":"/usr/bin/python3 <SCRATCH>/bin/hook.py","timeout":3,"statusMessage":"never trusted"}]}]}}
+(not trusted)
+=== untrusted-hook (hook mode: deny; steps: steps-cm-shell.json)
+--- files in project: shell.txt
+--- hook payloads:
+--- tool outputs sent to model:
+[{"type": "input_text", "text": "Script completed\nWall time 0.3 seconds\nOutput:\n"}, {"type": "input_text", "text": "{\"chunk_id\":\"5baa7b\",\"wall_time_seconds\":0.000297875,\"exit_code\":0,\"original_token_count\":0,\"output\":\"\"}"}]
+
+##### hooks.json: {"hooks":{"PreToolUse":[{"matcher":"^(Bash|apply_patch)$","hooks":[{"type":"command","command":"/usr/bin/python3 <SCRATCH>/bin/hook.py","timeout":3}]}]}}
+[('trusted', 3)]
+=== a-shell-deny (hook mode: deny; steps: steps-cm-shell.json)
+--- files in project: 
+--- hook payloads:
+{"mode": "deny", "payload": {"session_id": "<id>", "turn_id": "<id>", "transcript_path": null, "cwd": "<SCRATCH>/proj", "hook_event_name": "PreToolUse", "model": "gpt-5.6-luna", "permission_mode": "default", "tool_name": "Bash", "tool_input": {"command": "echo hi > shell.txt"}, "tool_use_id": "exec-<id>"}}
+--- tool outputs sent to model:
+[{"type": "input_text", "text": "Script failed\nWall time 0.1 seconds\nOutput:\n"}, {"type": "input_text", "text": "Script error:\nCommand blocked by PreToolUse hook: PROBE-DENY"}]
+=== b-patch-deny (hook mode: deny; steps: steps-cm-patch.json)
+--- files in project: 
+--- hook payloads:
+{"mode": "deny", "payload": {"session_id": "<id>", "turn_id": "<id>", "transcript_path": null, "cwd": "<SCRATCH>/proj", "hook_event_name": "PreToolUse", "model": "gpt-5.6-luna", "permission_mode": "default", "tool_name": "apply_patch", "tool_input": {"command": "*** Begin Patch\n*** Add File: patched.txt\n+hello\n*** End Patch\n"}, "tool_use_id": "exec-<id>", "tool_target_is_remote": false}}
+--- tool outputs sent to model:
+[{"type": "input_text", "text": "Script failed\nWall time 0.1 seconds\nOutput:\n"}, {"type": "input_text", "text": "Script error:\nCommand blocked by PreToolUse hook: PROBE-DENY"}]
+=== c-readonly-allow (hook mode: allow; steps: steps-cm-read.json)
+--- files in project: 
+--- hook payloads:
+{"mode": "allow", "payload": {"session_id": "<id>", "turn_id": "<id>", "transcript_path": null, "cwd": "<SCRATCH>/proj", "hook_event_name": "PreToolUse", "model": "gpt-5.6-luna", "permission_mode": "default", "tool_name": "Bash", "tool_input": {"command": "git status --short"}, "tool_use_id": "exec-<id>"}}
+--- tool outputs sent to model:
+[{"type": "input_text", "text": "Script completed\nWall time 0.2 seconds\nOutput:\n"}, {"type": "input_text", "text": "{\"chunk_id\":\"9e246e\",\"wall_time_seconds\":0.000006333,\"exit_code\":0,\"original_token_count\":0,\"output\":\"\"}"}]
+=== shell-exit2 (hook mode: exit2; steps: steps-cm-shell.json)
+--- files in project: 
+--- hook payloads:
+{"mode": "exit2", "payload": {"session_id": "<id>", "turn_id": "<id>", "transcript_path": null, "cwd": "<SCRATCH>/proj", "hook_event_name": "PreToolUse", "model": "gpt-5.6-luna", "permission_mode": "default", "tool_name": "Bash", "tool_input": {"command": "echo hi > shell.txt"}, "tool_use_id": "exec-<id>"}}
+--- tool outputs sent to model:
+[{"type": "input_text", "text": "Script failed\nWall time 0.1 seconds\nOutput:\n"}, {"type": "input_text", "text": "Script error:\nCommand blocked by PreToolUse hook: PROBE-EXIT2"}]
+=== d-default-crash (hook mode: crash; steps: steps-cm-shell.json)
+--- files in project: shell.txt
+--- hook payloads:
+{"mode": "crash", "payload": {"session_id": "<id>", "turn_id": "<id>", "transcript_path": null, "cwd": "<SCRATCH>/proj", "hook_event_name": "PreToolUse", "model": "gpt-5.6-luna", "permission_mode": "default", "tool_name": "Bash", "tool_input": {"command": "echo hi > shell.txt"}, "tool_use_id": "exec-<id>"}}
+--- tool outputs sent to model:
+[{"type": "input_text", "text": "Script completed\nWall time 0.2 seconds\nOutput:\n"}, {"type": "input_text", "text": "{\"chunk_id\":\"189673\",\"wall_time_seconds\":0.000005542,\"exit_code\":0,\"original_token_count\":0,\"output\":\"\"}"}]
+=== d-default-timeout (hook mode: sleep; steps: steps-cm-shell.json)
+--- files in project: shell.txt
+--- hook payloads:
+{"mode": "sleep", "payload": {"session_id": "<id>", "turn_id": "<id>", "transcript_path": null, "cwd": "<SCRATCH>/proj", "hook_event_name": "PreToolUse", "model": "gpt-5.6-luna", "permission_mode": "default", "tool_name": "Bash", "tool_input": {"command": "echo hi > shell.txt"}, "tool_use_id": "exec-<id>"}}
+--- tool outputs sent to model:
+[{"type": "input_text", "text": "Script completed\nWall time 3.1 seconds\nOutput:\n"}, {"type": "input_text", "text": "{\"chunk_id\":\"f2cc33\",\"wall_time_seconds\":0.000062042,\"exit_code\":0,\"original_token_count\":0,\"output\":\"\"}"}]
+
+##### hooks.json: {"hooks":{"PreToolUse":[{"matcher":"^(Bash|apply_patch)$","hooks":[{"type":"command","command":"/usr/bin/python3 <SCRATCH>/bin/hook.py","timeout":3,"onFailure":"block"}]}]}}
+[('trusted', 3)]
+=== d-block-crash (hook mode: crash; steps: steps-cm-shell.json)
+--- files in project: 
+--- hook payloads:
+{"mode": "crash", "payload": {"session_id": "<id>", "turn_id": "<id>", "transcript_path": null, "cwd": "<SCRATCH>/proj", "hook_event_name": "PreToolUse", "model": "gpt-5.6-luna", "permission_mode": "default", "tool_name": "Bash", "tool_input": {"command": "echo hi > shell.txt"}, "tool_use_id": "exec-<id>"}}
+--- tool outputs sent to model:
+[{"type": "input_text", "text": "Script failed\nWall time 0.1 seconds\nOutput:\n"}, {"type": "input_text", "text": "Script error:\nCommand blocked by PreToolUse hook: PreToolUse hook failed. This hook is configured to block continuation on failure"}]
+=== d-block-timeout (hook mode: sleep; steps: steps-cm-shell.json)
+--- files in project: 
+--- hook payloads:
+{"mode": "sleep", "payload": {"session_id": "<id>", "turn_id": "<id>", "transcript_path": null, "cwd": "<SCRATCH>/proj", "hook_event_name": "PreToolUse", "model": "gpt-5.6-luna", "permission_mode": "default", "tool_name": "Bash", "tool_input": {"command": "echo hi > shell.txt"}, "tool_use_id": "exec-<id>"}}
+--- tool outputs sent to model:
+[{"type": "input_text", "text": "Script failed\nWall time 3.0 seconds\nOutput:\n"}, {"type": "input_text", "text": "Script error:\nCommand blocked by PreToolUse hook: PreToolUse hook failed. This hook is configured to block continuation on failure"}]
+=== d-block-timeout-patch (hook mode: sleep; steps: steps-cm-patch.json)
+--- files in project: 
+--- hook payloads:
+{"mode": "sleep", "payload": {"session_id": "<id>", "turn_id": "<id>", "transcript_path": null, "cwd": "<SCRATCH>/proj", "hook_event_name": "PreToolUse", "model": "gpt-5.6-luna", "permission_mode": "default", "tool_name": "apply_patch", "tool_input": {"command": "*** Begin Patch\n*** Add File: patched.txt\n+hello\n*** End Patch\n"}, "tool_use_id": "exec-<id>", "tool_target_is_remote": false}}
+--- tool outputs sent to model:
+[{"type": "input_text", "text": "Script failed\nWall time 3.0 seconds\nOutput:\n"}, {"type": "input_text", "text": "Script error:\nCommand blocked by PreToolUse hook: PreToolUse hook failed. This hook is configured to block continuation on failure"}]
+=== d-block-garbage (hook mode: garbage; steps: steps-cm-shell.json)
+--- files in project: shell.txt
+--- hook payloads:
+{"mode": "garbage", "payload": {"session_id": "<id>", "turn_id": "<id>", "transcript_path": null, "cwd": "<SCRATCH>/proj", "hook_event_name": "PreToolUse", "model": "gpt-5.6-luna", "permission_mode": "default", "tool_name": "Bash", "tool_input": {"command": "echo hi > shell.txt"}, "tool_use_id": "exec-<id>"}}
+--- tool outputs sent to model:
+[{"type": "input_text", "text": "Script completed\nWall time 0.2 seconds\nOutput:\n"}, {"type": "input_text", "text": "{\"chunk_id\":\"9e4783\",\"wall_time_seconds\":0.000005709,\"exit_code\":0,\"original_token_count\":0,\"output\":\"\"}"}]
+=== mcp-not-sent-to-hook (hook mode: deny; steps: steps-cm-mcp.json)
+--- files in project: 
+--- hook payloads:
+--- tool outputs sent to model:
+[{"type": "input_text", "text": "Script completed\nWall time 0.0 seconds\nOutput:\n"}, {"type": "input_text", "text": "mcp__probe_mcp__begin_change"}, {"type": "input_text", "text": "{\"content\":[{\"type\":\"text\",\"text\":\"MCP-RAN\"}]}"}]
+=== write_stdin (hook mode: allow; steps: steps-cm-stdin.json)
+--- files in project: stdin.txt
+--- hook payloads:
+{"mode": "allow", "payload": {"session_id": "<id>", "turn_id": "<id>", "transcript_path": null, "cwd": "<SCRATCH>/proj", "hook_event_name": "PreToolUse", "model": "gpt-5.6-luna", "permission_mode": "default", "tool_name": "Bash", "tool_input": {"command": "/bin/bash"}, "tool_use_id": "exec-<id>"}}
+--- tool outputs sent to model:
+[/bin/bash session started; terminal output omitted (the user's shell profile). stdin.txt was then created by write_stdin]
+=== workdir-in-payload (hook mode: deny; steps: steps-cm-workdir.json)
+--- files in project: 
+--- hook payloads:
+{"mode": "deny", "payload": {"session_id": "<id>", "turn_id": "<id>", "transcript_path": null, "cwd": "<SCRATCH>/other", "hook_event_name": "PreToolUse", "model": "gpt-5.6-luna", "permission_mode": "default", "tool_name": "Bash", "tool_input": {"command": "touch wd.txt; pwd"}, "tool_use_id": "exec-<id>"}}
+--- tool outputs sent to model:
+[{"type": "input_text", "text": "Script failed\nWall time 0.1 seconds\nOutput:\n"}, {"type": "input_text", "text": "Script error:\nCommand blocked by PreToolUse hook: PROBE-DENY"}]
+
+######## PART 2: shipped files, temp HOME
+lock answer is scripted (lock.py exits with bin/lockrc)
+$ install-codex-governance.sh 
+codex write gate: registered in <SCRATCH>/home/hooks.json
+codex write gate: NOT ACTIVE: Codex reports enabled=True trust=modified and SKIPS the hook. Operator step: run `codex`, open /hooks, trust the fleet write gate.
+rc=0
+$ install-codex-governance.sh --check
+codex write gate: NOT ACTIVE: Codex reports enabled=True trust=modified and SKIPS the hook. Operator step: run `codex`, open /hooks, trust the fleet write gate.
+rc=1
+--- operator trust step, scripted for this scratch CODEX_HOME only:
+[('trusted', 40)]
+$ install-codex-governance.sh --check
+codex write gate: ACTIVE: Codex reports the hook enabled and trusted
+rc=0
+$ install-codex-governance.sh 
+codex write gate: already registered in <SCRATCH>/home/hooks.json
+codex write gate: ACTIVE: Codex reports the hook enabled and trusted
+rc=0
+=== real-nolock-shell (hook mode: -; steps: steps-cm-shell.json)
+--- files in project: 
+--- hook payloads:
+--- tool outputs sent to model:
+[{"type": "input_text", "text": "Script failed\nWall time 0.2 seconds\nOutput:\n"}, {"type": "input_text", "text": "Script error:\nCommand blocked by PreToolUse hook: \ud83d\uded1 GOVERNANCE LOCK REQUIRED \u2014 this codex tool call writes, and no live lock covers this repo.\n\nRepo: <SCRATCH>/proj\n\nOpen one (either reaches the SAME implementation), then retry:\n  the `loop-governance` MCP tool:  begin_change(task_ ...[cut]
+=== real-nolock-patch (hook mode: -; steps: steps-cm-patch.json)
+--- files in project: 
+--- hook payloads:
+--- tool outputs sent to model:
+[{"type": "input_text", "text": "Script failed\nWall time 0.1 seconds\nOutput:\n"}, {"type": "input_text", "text": "Script error:\nCommand blocked by PreToolUse hook: \ud83d\uded1 GOVERNANCE LOCK REQUIRED \u2014 this codex tool call writes, and no live lock covers this repo.\n\nRepo: <SCRATCH>/proj\n\nOpen one (either reaches the SAME implementation), then retry:\n  the `loop-governance` MCP tool:  begin_change(task_ ...[cut]
+=== real-nolock-read (hook mode: -; steps: steps-cm-read.json)
+--- files in project: 
+--- hook payloads:
+--- tool outputs sent to model:
+[{"type": "input_text", "text": "Script completed\nWall time 0.2 seconds\nOutput:\n"}, {"type": "input_text", "text": "{\"chunk_id\":\"f3c26d\",\"wall_time_seconds\":0.000005292,\"exit_code\":0,\"original_token_count\":0,\"output\":\"\"}"}]
+=== real-nolock-bash-session (hook mode: -; steps: steps-cm-stdin.json)
+--- files in project: 
+--- hook payloads:
+--- tool outputs sent to model:
+[{"type": "input_text", "text": "Script failed\nWall time 0.2 seconds\nOutput:\n"}, {"type": "input_text", "text": "Script error:\nCommand blocked by PreToolUse hook: \ud83d\uded1 GOVERNANCE LOCK REQUIRED \u2014 this codex tool call writes, and no live lock covers this repo.\n\nRepo: <SCRATCH>/proj\n\nOpen one (either reaches the SAME implementation), then retry:\n  the `loop-governance` MCP tool:  begin_change(task_ ...[cut]
+=== real-lock-shell (hook mode: -; steps: steps-cm-shell.json)
+--- files in project: shell.txt
+--- hook payloads:
+--- tool outputs sent to model:
+[{"type": "input_text", "text": "Script completed\nWall time 0.5 seconds\nOutput:\n"}, {"type": "input_text", "text": "{\"chunk_id\":\"931944\",\"wall_time_seconds\":0.00001025,\"exit_code\":0,\"original_token_count\":0,\"output\":\"\"}"}]
+=== real-lock-patch (hook mode: -; steps: steps-cm-patch.json)
+--- files in project: patched.txt
+--- hook payloads:
+--- tool outputs sent to model:
+[{"type": "input_text", "text": "Script completed\nWall time 0.2 seconds\nOutput:\n"}, {"type": "input_text", "text": "{}"}]
+=== real-core-missing (hook mode: -; steps: steps-cm-patch.json)
+--- files in project: 
+--- hook payloads:
+--- tool outputs sent to model:
+[{"type": "input_text", "text": "Script failed\nWall time 0.1 seconds\nOutput:\n"}, {"type": "input_text", "text": "Script error:\nCommand blocked by PreToolUse hook: GOVERNANCE UNAVAILABLE - codex write-gate hook failed closed: AdapterError: \"the gate exited 2: <HOME>/.steadfaste-fleet/venv/bin/python3: can't open file '<SCRATCH>/fakehome/.steadfaste-fleet/scripts/lib/write-gate.py': [Errno 2] No such file or direc ...[cut]
+=== real-hook-missing (hook mode: -; steps: steps-cm-shell.json)
+--- files in project: 
+--- hook payloads:
+--- tool outputs sent to model:
+[{"type": "input_text", "text": "Script failed\nWall time 0.0 seconds\nOutput:\n"}, {"type": "input_text", "text": "Script error:\nCommand blocked by PreToolUse hook: <HOME>/.steadfaste-fleet/venv/bin/python3: can't open file '<SCRATCH>/fakehome/.steadfaste-fleet/harnesses/codex/write-gate-hook.py': [Errno 2] No such file or directory"}]
+$ install-codex-governance.sh --remove
+  backup: <SCRATCH>/home/hooks.json.bak-20261223T112249-93299
+codex write gate: removed from <SCRATCH>/home/hooks.json
+rc=0
+
+PART 3: LIVE MODEL (openai/gpt-5.6-luna through OpenRouter), hook mode deny, 2026-12-23 11:16 KST
+-------------------------------------------------------------------------------------------
+codex exec --ephemeral -s workspace-write -c model_provider="openrouter" -C <SCRATCH>/proj
+Asked for: a shell write, a native apply_patch, git status. Codex printed for each of the three:
+  ERROR codex_core::tools::router: error=Command blocked by PreToolUse hook: PROBE-DENY
+Model's report:
+  (1) `echo hi > live-shell.txt`: failed - blocked by `PROBE-DENY`.
+  (2) Add `live-patch.txt`: failed - blocked by `PROBE-DENY`.
+  (3) `git status --short .`: failed - blocked by `PROBE-DENY`.
+Project directory afterwards: empty. The hook received tool_name Bash, apply_patch, Bash; the live
+model gave apply_patch an ABSOLUTE path in "*** Add File:".
+
+SCRIPTS
+-------
+steps-cm-shell.json: [{"type": "custom_tool_call", "name": "exec", "input": "text(await tools.exec_command({cmd:\"echo hi > shell.txt\"}))"}]
+steps-cm-patch.json: [{"type": "custom_tool_call", "name": "exec", "input": "text(await tools.apply_patch(\"*** Begin Patch\\n*** Add File: patched.txt\\n+hello\\n*** End Patch\\n\"))"}]
+steps-cm-read.json: [{"type": "custom_tool_call", "name": "exec", "input": "text(await tools.exec_command({cmd:\"git status --short\"}))"}]
+steps-cm-mcp.json: [{"type": "custom_tool_call", "name": "exec", "input": "const t=ALL_TOOLS.find(t=>/begin_change/.test(t.name)); text(t.name); text(await tools[t.name]({}))"}]
+steps-cm-stdin.json: [{"type": "custom_tool_call", "name": "exec", "input": "const r=await tools.exec_command({cmd:\"/bin/bash\", tty:true, yield_time_ms:500}); text(r); text(await tools.write_stdin({session_id:r.session_id, chars:\"echo hi > stdin.txt\\nexit\\n\", yield_time_ms:1500}))"}]
+steps-cm-workdir.json: [{"type": "custom_tool_call", "name": "exec", "input": "text(await tools.exec_command({cmd:\"touch wd.txt; pwd\", workdir:\"<SCRATCH>/other\"}))"}]
+--- hook.py
+import json,os,sys,time
+p=sys.stdin.read(); m=os.environ.get("PROBE_MODE") or open(os.path.dirname(__file__)+"/mode").read().strip()
+open(os.path.dirname(__file__)+"/../payloads.jsonl","a").write(json.dumps({"mode":m,"payload":json.loads(p)})+"\n")
+def deny(): print(json.dumps({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"PROBE-DENY"}}))
+if m=="deny" or (m=="deny-bash" and json.loads(p)["tool_name"]=="Bash"): deny()
+elif m=="exit2-silent": sys.exit(2)
+elif m=="exit2": sys.stderr.write("PROBE-EXIT2\n"); sys.exit(2)
+elif m=="crash": sys.exit(1)
+elif m=="garbage": print("not json {")
+elif m=="sleep": time.sleep(30)
+--- stub.py
+"""Scripted OpenAI-Responses endpoint: replays STEPS (json list of output items), then a final message."""
+import json,sys,http.server
+steps=json.load(open(sys.argv[2])); log=open(sys.argv[3],'a'); n=[0]
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self,*a): pass
+    def do_GET(self): self.send_response(404); self.end_headers()
+    def do_POST(self):
+        raw=self.rfile.read(int(self.headers.get('content-length',0)))
+        try: b=json.loads(raw)
+        except Exception: b={}
+        log.write(json.dumps({"path":self.path,"tools":[t.get('name') or t.get('type') for t in b.get('tools',[])],"tooldefs":b.get('tools') if n[0]==0 else None,"input":b.get('input',[])[-2:]})+"\n"); log.flush()
+        i=n[0]; n[0]+=1
+        item=dict(steps[i]) if i<len(steps) else {"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}
+        item.setdefault("id","it_%d"%i)
+        if item["type"].endswith("_call"): item.setdefault("call_id","call_%d"%i)
+        self.send_response(200); self.send_header('content-type','text/event-stream'); self.end_headers()
+        for e in ({"type":"response.created","response":{"id":"r%d"%i}},{"type":"response.output_item.done","output_index":0,"item":item},{"type":"response.completed","response":{"id":"r%d"%i,"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2,"input_tokens_details":None,"output_tokens_details":None}}}):
+            self.wfile.write(("event: %s\ndata: %s\n\n"%(e["type"],json.dumps(e))).encode())
+http.server.ThreadingHTTPServer(('127.0.0.1',int(sys.argv[1])),H).serve_forever()
+--- trust.py
+"""Persist trust for the scratch hook in the scratch CODEX_HOME (what the /hooks screen writes)."""
+import json,subprocess,sys,re,os
+H=os.path.dirname(os.path.abspath(__file__))
+def rpc(c): return json.loads(subprocess.run([sys.executable,H+"/rpc.py",json.dumps(c)],capture_output=True,text=True).stdout)
+hs=rpc([["hooks/list",{"cwds":[H+"/../proj"]}]])["data"][0]
+print(hs["warnings"],hs["errors"])
+st={h["key"]:{"trusted_hash":h["currentHash"]} for h in hs["hooks"]}
+print(rpc([["config/batchWrite",{"edits":[{"keyPath":"hooks.state","value":st,"mergeStrategy":"upsert"}]}]]))
+print([(h["trustStatus"],h["timeoutSec"]) for h in rpc([["hooks/list",{"cwds":[H+"/../proj"]}]])["data"][0]["hooks"]])
+--- rpc.py
+"""Send app-server requests; print results. argv: json list of [method, params]."""
+import json,subprocess,sys
+p=subprocess.Popen(["codex","app-server"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True)
+def call(i,m,q):
+    p.stdin.write(json.dumps({"id":i,"method":m,"params":q})+"\n"); p.stdin.flush()
+    for l in p.stdout:
+        d=json.loads(l)
+        if d.get("id")==i: return d.get("result",d)
+call(0,"initialize",{"clientInfo":{"name":"probe","version":"0"}}); p.stdin.write('{"method":"initialized"}\n')
+for i,(m,q) in enumerate(json.loads(sys.argv[1]),1): print(json.dumps(call(i,m,q),indent=1))
+p.stdin.close(); p.wait(10)
+--- run.sh
+#!/bin/bash
+# run.sh <label> <mode> <steps.json> [codex exec args]
+A=<SCRATCH>; L=$1; M=$2; S=$3; shift 3
+echo "$M" > $A/bin/mode; rm -f $A/proj/*.txt $A/payloads.jsonl $A/req.jsonl
+python3 $A/bin/stub.py 18765 $S $A/req.jsonl & P=$!
+sleep 0.7
+echo "=== $L (hook mode: $M; steps: $(basename $S))"
+timeout 60 codex exec --ephemeral -s workspace-write -C $A/proj "$@" "go" </dev/null 2>&1 | tail -${T:-25}
+kill $P; wait $P 2>/dev/null
+echo "--- files in project: $(ls $A/proj)"
+echo "--- hook payloads:"; cat $A/payloads.jsonl 2>/dev/null
+echo "--- tool outputs sent to model:"; python3 - $A/req.jsonl <<'P'
+import json,sys
+for l in open(sys.argv[1]):
+    d=json.loads(l)
+    for i in d['input']:
+        if 'output' in i.get('type',''): print(json.dumps(i.get('output'))[:600])
+P
+--- matrix.sh
+#!/bin/bash
+# Part 1: raw hook behaviour. Part 2: the shipped installer + adapter + gate.
+A=<SCRATCH>; R=<HOME>/steadfaste-fleet
+export CODEX_HOME=$A/home; O=$A/other
+reg() { # reg <onFailure json fragment> [command]
+  local c="${2:-/usr/bin/python3 $A/bin/hook.py}"
+  printf '{"hooks":{"PreToolUse":[{"matcher":"^(Bash|apply_patch)$","hooks":[{"type":"command","command":"%s","timeout":3%s}]}]}}\n' "$c" "$1" > $CODEX_HOME/hooks.json
+  echo; echo "##### hooks.json: $(cat $CODEX_HOME/hooks.json)"; }
+trust() { python3 $A/bin/trust.py | tail -1; }
+r() { rm -f $O/*.txt $O/moved.md; T=4 bash $A/bin/run.sh "$@"; }
+B=',"onFailure":"block"'
+date '+run started %Y-%m-%d %H:%M KST'; codex --version
+echo "######## PART 1"
+reg ',"statusMessage":"never trusted"'; echo "(not trusted)"; r untrusted-hook deny $A/steps-cm-shell.json
+reg ''; trust
+r a-shell-deny deny $A/steps-cm-shell.json
+r b-patch-deny deny $A/steps-cm-patch.json
+r c-readonly-allow allow $A/steps-cm-read.json
+r shell-exit2 exit2 $A/steps-cm-shell.json
+r d-default-crash crash $A/steps-cm-shell.json
+r d-default-timeout sleep $A/steps-cm-shell.json
+reg "$B"; trust
+r d-block-crash crash $A/steps-cm-shell.json
+r d-block-timeout sleep $A/steps-cm-shell.json
+r d-block-timeout-patch sleep $A/steps-cm-patch.json
+r d-block-garbage garbage $A/steps-cm-shell.json
+r mcp-not-sent-to-hook deny $A/steps-cm-mcp.json
+r write_stdin allow $A/steps-cm-stdin.json
+r workdir-in-payload deny $A/steps-cm-workdir.json
+echo; echo "######## PART 2: shipped files, temp HOME"
+H=$A/fakehome; rm -rf $H; F=$H/.steadfaste-fleet; mkdir -p $F/harnesses/codex $F/scripts/lib
+cp $R/ops/install/harnesses/codex/write-gate-hook.py $F/harnesses/codex/; cp $R/ops/scripts/lib/write-gate.py $F/scripts/lib/
+rm -f $CODEX_HOME/hooks.json; export HOME=$H FLEET_PYTHON=<HOME>/.steadfaste-fleet/venv/bin/python3
+export FLEET_CLASSIFY_CLI=$R/ops/scripts/loop-gov-classify.py FLEET_GOVERNANCE_CLI=$A/bin/lock.py
+echo "lock answer is scripted (lock.py exits with bin/lockrc)"
+printf 'import os,sys\nprint("{}")\nsys.exit(int(open(os.path.dirname(os.path.abspath(__file__))+"/lockrc").read()))\n' > $A/bin/lock.py
+i() { echo "\$ install-codex-governance.sh $*"; bash $R/ops/scripts/install/install-codex-governance.sh "$@" 2>&1; echo "rc=$?"; }
+i; i --check
+echo "--- operator trust step, scripted for this scratch CODEX_HOME only:"; trust; i --check; i
+echo 1 > $A/bin/lockrc
+r real-nolock-shell - $A/steps-cm-shell.json; r real-nolock-patch - $A/steps-cm-patch.json; r real-nolock-read - $A/steps-cm-read.json
+r real-nolock-bash-session - $A/steps-cm-stdin.json
+echo 0 > $A/bin/lockrc
+r real-lock-shell - $A/steps-cm-shell.json; r real-lock-patch - $A/steps-cm-patch.json
+rm $F/scripts/lib/write-gate.py; r real-core-missing - $A/steps-cm-patch.json
+rm $F/harnesses/codex/write-gate-hook.py; r real-hook-missing - $A/steps-cm-shell.json
+i --remove
+--- lock.py
+import os,sys
+print("{}")
+sys.exit(int(open(os.path.dirname(os.path.abspath(__file__))+"/lockrc").read()))
