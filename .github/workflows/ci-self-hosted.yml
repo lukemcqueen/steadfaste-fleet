@@ -1,0 +1,78 @@
+name: CI — full suite (self-hosted)
+
+# Runs the whole test suite on the fleet's own CI boxes (label fleet-ci), so it
+# no longer competes for the dev box.
+#
+# This repository is public. The runner itself refuses every job that is not
+# a push or a manual run on main (a root-owned job gate on the box), because a
+# pull request can bring its own workflow file. On top of that, the rules
+# below are enforced by tests/test_ci_self_hosted_runner.py for any workflow
+# on main whose job can land on a self-hosted runner:
+#   * never started by a pull request: only a push to main, or a manual run;
+#   * a read-only token and no credential from the repository's store;
+#   * every action pinned to a commit.
+# Runner setup and what it can reach: docs/design/ci-self-hosted-runner.md
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'docs/evidence/**'
+      - 'avatar.png'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-self-hosted-${{ github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  test-full:
+    name: pytest — full suite
+    runs-on: [self-hosted, linux, fleet-ci]
+    timeout-minutes: 90
+    # Not gating yet: some tests read host state the confined runner does not have.
+    continue-on-error: true
+    env:
+      # Identity for tests that commit; set here so nothing is left in the runner's git config.
+      GIT_AUTHOR_NAME: ci
+      GIT_AUTHOR_EMAIL: ci@example.com
+      GIT_COMMITTER_NAME: ci
+      GIT_COMMITTER_EMAIL: ci@example.com
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          python-version: "3.12"
+          enable-cache: false
+
+      - name: Install dev requirements
+        run: |
+          uv venv --clear .venv
+          uv pip install --python .venv/bin/python -r requirements-dev.txt
+
+      - name: Run tests
+        run: |
+          set -o pipefail
+          .venv/bin/python -m pytest tests/ core/governance/tests/ -q -rf --tb=short 2>&1 | tee pytest.log
+
+      - name: Failure summary
+        if: always()
+        run: |
+          {
+            echo '### pytest (self-hosted)'
+            echo '```'
+            if [ -f pytest.log ]; then
+              grep -E '^(FAILED|ERROR) ' pytest.log | head -100 || true
+              tail -3 pytest.log
+            else
+              echo 'pytest did not run'
+            fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

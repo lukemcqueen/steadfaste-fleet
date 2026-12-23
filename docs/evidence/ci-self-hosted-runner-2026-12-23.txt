@@ -1,0 +1,28 @@
+Running: ~/.steadfaste-fleet/venv/bin/python -m pytest tests/test_ci_self_hosted_runner.py tests/test_docs_references.py tests/test_registered_sources_are_tracked.py tests/test_deploy_drift_audit.py tests/test_fleet_update_guard.py tests/test_fleet_update_no_brace_exit.py tests/test_shell_portability.py tests/test_fleet_doctor_modules_deployed.py -q -p no:cacheprovider
+rc: 0
+when: 2026-12-23T06:01:09Z
+
+[heavy-slot] host load above 90% of 10 CPUs; backing off up to 60s, then running at low priority
+[progress 15:00:49 KST] 0/80 0.0% | pass 0 fail 0 skip 0 | 0s elapsed, ETA ~3s (history) | load 13.6/10cpu rss 48MB HOST SATURATED | collected
+============================= test session starts ==============================
+platform darwin -- Python 3.12.13, pytest-9.1.1, pluggy-1.6.0
+rootdir: ~/steadfaste-fleet-ci-runner
+configfile: pytest.ini
+plugins: timeout-2.4.0, anyio-4.15.1
+timeout: 120.0s
+timeout method: signal
+timeout func_only: False
+collected 80 items
+
+tests/test_ci_self_hosted_runner.py .................................... [ 45%]
+...............................                                          [ 83%]
+tests/test_docs_references.py ..                                         [ 86%]
+tests/test_registered_sources_are_tracked.py .                           [ 87%]
+tests/test_fleet_update_guard.py ..                                      [ 90%]
+tests/test_fleet_update_no_brace_exit.py ...                             [ 93%]
+tests/test_shell_portability.py ...                                      [ 97%]
+tests/test_fleet_doctor_modules_deployed.py ..                           [100%][progress 15:01:09 KST] 80/80 100.0% | pass 80 fail 0 skip 0 | 20s elapsed, ETA ~0s (history) | slowest tests/test_registered_sources_are_tracked.py::test_registered_sources_are_tracked 15s | load 14.6/10cpu rss 48MB HOST SATURATED | finished
+
+
+============================= 80 passed in 20.80s ==============================
+sha256: 1bee3412abf311a8970789bb372568b147cf27bcaf8181f5485c823a99d06ffd
