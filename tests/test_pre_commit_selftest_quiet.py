@@ -30,11 +30,11 @@ def _commit(tmp_path, hook_text, verbose=False):
     return p.returncode, p.stdout + p.stderr
 
 
-def _broken_hook():
+def _broken_hook(redef=BREAK):
     text = HOOK.read_text()
     marker = "# ── Self-test: orchestrator guard must work on EVERY commit"
     assert marker in text
-    return text.replace(marker, BREAK + marker, 1)
+    return text.replace(marker, redef + marker, 1)
 
 
 def test_default_run_prints_no_self_test_lines(tmp_path):
@@ -52,5 +52,15 @@ def test_verbose_restores_the_lines(tmp_path):
 
 def test_failing_self_test_still_blocks_and_prints(tmp_path):
     rc, out = _commit(tmp_path, _broken_hook())
+    assert rc != 0, out
+    assert "Self-test FAILED" in out, out
+
+
+@pytest.mark.parametrize("redef", [
+    '_detect_orch() { [[ -z "${AGENT_ID:-}" ]]; }\n',                # orch host demoted by env
+    '_is_full_fleet_committer() { [[ -z "${AGENT_ID:-}" ]]; }\n',    # full committer demoted by env
+])
+def test_env_demotion_blocks_and_prints(tmp_path, redef):
+    rc, out = _commit(tmp_path, _broken_hook(redef))
     assert rc != 0, out
     assert "Self-test FAILED" in out, out

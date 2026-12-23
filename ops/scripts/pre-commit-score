@@ -1845,7 +1845,8 @@ fi
 # ── Self-test: orchestrator guard must work on EVERY commit ──
 # If this fails, the hook is broken and ALL commits would bypass the guard.
 # Governance fails CLOSED — a broken guard blocks everything.
-# Quiet by default: passes print only with FLEET_HOOK_VERBOSE=1; a failure always prints and blocks.
+# Quiet by default: per-check passes print only with FLEET_HOOK_VERBOSE=1; a failure always prints
+# and blocks; a clean run prints one summary line.
 _selftest_say() { [[ "${FLEET_HOOK_VERBOSE:-}" == "1" ]] && echo "$@" || true; }
 _selftest_say "🧪  Self-test: orchestrator guard..."
 # Test 1: _detect_orch returns 0 when the host IS an orchestrator (moses|esther
@@ -1866,7 +1867,11 @@ else
   # On a non-orch host: claiming AGENT_ID=moses must NOT promote us.
   _SPOOF_PROMOTES=$(AGENT_ID=moses _detect_orch && echo "SPOOFED" || echo "ok-still-blocked")
 fi
-if [[ "$_ORCH_HOST" -eq 1 ]]; then
+if [[ "$_ORCH_HOST" -eq 1 && "${_SPOOF_DEMOTES:-}" == "DEMOTED-BY-ENV" ]]; then
+  echo "❌  Self-test FAILED! Orchestrator identity is demoted by env (AGENT_ID=titus)."
+  echo "    GOVERNANCE IS BROKEN — blocking all commits until fixed."
+  exit 1
+elif [[ "$_ORCH_HOST" -eq 1 ]]; then
   _selftest_say "✅  Self-test passed: host detected as orchestrator (hostname+home-dir)"
   _selftest_say "    Env spoof check: $_SPOOF_DEMOTES"
 elif [[ "$_SPOOF_PROMOTES" == "ok-still-blocked" ]]; then
@@ -1884,6 +1889,10 @@ fi
 if _is_full_fleet_committer; then
   # On a full-committer host: claiming a different AGENT_ID must NOT demote.
   _FULL_DEMOTE=$(AGENT_ID=moses _is_full_fleet_committer && echo "ok-still-full (env ignored)" || echo "DEMOTED-BY-ENV")
+  if [[ "$_FULL_DEMOTE" == "DEMOTED-BY-ENV" ]]; then
+    echo "❌  Self-test FAILED! Full-committer capability is demoted by env (AGENT_ID=moses)."
+    exit 1
+  fi
   _selftest_say "✅  Self-test passed: full-committer capability detected (home+token)"
   _selftest_say "    Env spoof check: $_FULL_DEMOTE"
 else
