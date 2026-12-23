@@ -1528,6 +1528,33 @@ def check_claude_usage_defaults(res: "Results") -> None:
             "cost context every request")
 
 
+_CLAUDE_IMPORT = re.compile(r"(?<!\S)@([^\s`]+)")
+
+
+def _claude_md_text(path: Path, _seen: "frozenset[Path]" = frozenset()) -> str:
+  """CLAUDE.md as Claude Code loads it: its text plus every `@file` import.
+
+  A repo whose CLAUDE.md is only `@AGENTS.md` carries every section of AGENTS.md.
+  Same rules as Claude Code: a path is relative to the importing file, `~/` is the
+  home directory, code spans and fenced blocks are not imports, and imports nest
+  (bounded here; a cycle is read once). A missing target contributes nothing.
+  """
+  try:
+    real = path.resolve()
+    if real in _seen or len(_seen) > 5 or not real.is_file():
+      return ""
+    text = real.read_text(errors="replace")
+  except (OSError, RuntimeError):
+    return ""
+  parts = [text]
+  prose = re.sub(r"(?ms)^\s*(```|~~~).*?^\s*\1", "", text)
+  prose = re.sub(r"`[^`\n]*`", "", prose)
+  for target in _CLAUDE_IMPORT.findall(prose):
+    ref = HOME / target[2:] if target.startswith("~/") else real.parent / target
+    parts.append(_claude_md_text(ref, _seen | {real}))
+  return "\n".join(parts)
+
+
 def check_dev_repo_claude(res: "Results") -> None:
   """1c. Dev repos: CLAUDE.md present when a Claude agent is configured.
 
@@ -1593,7 +1620,7 @@ def check_dev_repo_claude(res: "Results") -> None:
     # Exact fleet section heading, not the bare word: a project that adapts the
     # message but keeps the heading is current; a copy that pre-dates the
     # section (or renames it) is stale. (tightened per deepseek-v4-pro ADV-0-1)
-    elif "## Excellence — Core Value, Every Action" not in repo_claude.read_text(errors="replace"):
+    elif "## Excellence — Core Value, Every Action" not in _claude_md_text(repo_claude):
       drifted.append(repo_dir.name)
 
   if checked == 0:

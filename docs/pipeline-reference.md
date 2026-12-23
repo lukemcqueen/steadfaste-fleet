@@ -44,7 +44,7 @@ Persists stable facts, preferences, and conventions across sessions.
 |------|------|----------|------|--------|
 | Write | Session writes via `memory` tool | Per-turn | ✗ | MEMORY.md updates |
 | Sync | `memory-to-brain-sync.py` | Every 6h | ✗ | Legacy Sync |
-| Prune | `memory-pruning` (LLM cron) | Daily 04:00 | ✓ | Compacted MEMORY.md |
+| Prune | `agent-memory-pruning` (LLM cron) | Weekly Mon 04:00 | ✓ | Compacted MEMORY.md |
 | Compress | `memory-compress.py` | Weekly Sun 05:00 | ✗ | Compressed archives |
 | Budget | `check-memory-budget.sh` | Morning briefing | ✗ | Usage % alert |
 
@@ -89,7 +89,7 @@ Most writes happen overnight when the system is idle:
 02:30 — Hermes update check (LLM)
 03:00 — Web cache prune (no_agent)
 03:00 — Skill evaluation (LLM)
-04:00 — Memory pruning (LLM)
+04:00 Mon — Memory pruning (LLM)
 04:00 — Web cache backup (no_agent)
 05:00 Sun — Memory compress (no_agent)
 ```

@@ -175,6 +175,54 @@ def test_every_manifest_cron_is_created_by_something():
     )
 
 
+def _manifest_prompt(text: str, name: str) -> str:
+    """One cron's prompt from the manifest's single-quoted YAML (text, no yaml)."""
+    block = text.split(f"- name: {name}\n", 1)[1].split("\n- name: ", 1)[0]
+    raw = re.search(r"^  prompt: '((?:[^']|'')*)'$", block, re.M).group(1)
+    # YAML folding: n blank lines are n newlines, and the indent is not content.
+    folded = re.sub(r"\n((?:[ \t]*\n)+)[ \t]*", lambda m: "\n" * m.group(1).count("\n"), raw)
+    return folded.replace("''", "'")
+
+
+def _installer_prompt(text: str, name: str) -> str:
+    """One cron's prompt from its create_cron call (4th argument, bash double-quoted)."""
+    raw = re.search(rf'create_cron "{name}" "[^"]*" \\\n\s*"[^"]*" \\\n\s*"((?:[^"\\]|\\.)*)"',
+                    text, re.S).group(1)
+    return re.sub(r'\\([$`"\\])', r"\1", raw)
+
+
+def test_memory_pruning_prompt_is_the_same_in_both_sources():
+    """A one-sided edit makes the two installers rewrite the live job in turn."""
+    manifest = _manifest_prompt(MANIFEST.read_text(), "agent-memory-pruning")
+    installer = _installer_prompt(INSTALLERS[0].read_text(), "agent-memory-pruning")
+    assert len(manifest) > 500
+    assert manifest == installer
+
+
+def _pruning_prompt_problems(prompt: str) -> list[str]:
+    """Why this prompt would send the agent looking for files or let it invent a report."""
+    problems = []
+    if re.search(r"\bRead MEMORY\.md|project roots|~/\.hermes", prompt):
+        problems.append("tells the agent to find memory files")
+    if "`memory` tool is the ONLY way" not in prompt:
+        problems.append("does not name the memory tool as the only way to write")
+    if "[CRON_FAILURE]" not in prompt:
+        problems.append("has no way to report a refused write as a failure")
+    if re.search(r"\$\d|/run\b", prompt):
+        problems.append("hardcodes a model cost")
+    return problems
+
+
+def test_memory_pruning_prompt_works_through_the_memory_tool():
+    """2026-12-21: "read … from project roots" became a 50-minute search of the whole home
+    directory and a failed run; the week before, the run made up its numbers."""
+    old = ("Read MEMORY.md, USER.md from the active profile and project roots. Prune stale "
+           "entries.\n\n📊 deepseek-v4-flash (deepseek) | $0.006/run")
+    assert len(_pruning_prompt_problems(old)) == 4  # known-bad: the check can fail
+    assert _pruning_prompt_problems(
+        _manifest_prompt(MANIFEST.read_text(), "agent-memory-pruning")) == []
+
+
 def test_the_parsers_return_the_full_surface():
     """Non-vacuity: a broken regex (or an emptied manifest) must read as a
     failure, not as a green 'no drift' over an empty set."""

@@ -114,6 +114,29 @@ def test_warns_when_claude_md_missing_excellence_section(fake_home):
         f"expected a CLAUDE.md drift WARN, got: {[e['name'] for e in res.checks]}")
 
 
+_EXCELLENCE = "## Excellence — Core Value, Every Action\n\nDo it right.\n"
+
+
+@pytest.mark.parametrize("claude_md, agents_md, status", [
+    ("@AGENTS.md\n", _EXCELLENCE, "PASS"),
+    ("# Notes\n\nRead @AGENTS.md first.\n", _EXCELLENCE, "PASS"),
+    ("@AGENTS.md\n", "# old rules\n", "WARN"),          # imported file lacks it
+    ("@MISSING.md\n", _EXCELLENCE, "WARN"),             # import target absent
+    ("See `@AGENTS.md`.\n", _EXCELLENCE, "WARN"),       # code span: not an import
+    ("```\n@AGENTS.md\n```\n", _EXCELLENCE, "WARN"),    # fenced: not an import
+    ("docs/@AGENTS.md\n", _EXCELLENCE, "WARN"),         # mid-word @: not an import
+    ("@CLAUDE.md\n", _EXCELLENCE, "WARN"),              # self-import ends
+])
+def test_claude_md_imports_count_as_its_content(fake_home, claude_md, agents_md, status):
+    """`@file` imports are part of CLAUDE.md; anything Claude does not load is not."""
+    (fake_home / ".mcp.json").write_text("{}")
+    (fake_home / "client-repo" / "CLAUDE.md").write_text(claude_md)
+    (fake_home / "client-repo" / "AGENTS.md").write_text(agents_md)
+    res = _make_results()
+    checks.check_dev_repo_claude(res)
+    assert [e["status"] for e in res.checks if "CLAUDE.md" in e["name"]] == [status]
+
+
 # § check_user_template --------------------------------------------------------
 
 def _user_paths(tmp_path, monkeypatch):

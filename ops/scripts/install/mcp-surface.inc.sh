@@ -206,10 +206,19 @@ mcp_surface_repo_root() {
     printf '%s' "${REPO}"
     return 0
   fi
-  local here
+  local here root
   here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   # .../ops/scripts/install -> repo root is three levels up
-  printf '%s' "$(cd "${here}/../../.." && pwd)"
+  root="$(cd "${here}/../../.." && pwd)"
+  if [[ ! -d "${root}/ops/scripts/install" ]]; then
+    # The DEPLOYED copy (~/.steadfaste-fleet/scripts/) is outside the clone, so three
+    # levels up is the parent of $HOME. Ask the shared resolver; empty = not found.
+    root=""
+    if [[ "$(type -t fleet_resolve_source_dir 2>/dev/null)" == "function" ]]; then
+      root="$(fleet_resolve_source_dir cli 2>/dev/null)" || root=""
+    fi
+  fi
+  printf '%s' "${root}"
 }
 
 # ── Every server the fleet wires (addendum M1) ───────────────────────────────

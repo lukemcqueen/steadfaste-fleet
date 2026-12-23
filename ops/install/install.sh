@@ -1447,9 +1447,8 @@ I've installed the Steadfaste Fleet system. Please finish the setup by:
    Script: check-memory-budget.sh
    no_agent: true
 
-  e) memory-pruning — daily at 4am:
-   Schedule: 0 4 * * *
-   Prompt: Read your current MEMORY.md and USER.md from ~/.hermes/memories/ and prune/consolidate entries that are stale, redundant, or no longer relevant. Keep useful durable facts. Report what you removed and why.
+  e) agent-memory-pruning — weekly on Monday at 4am:
+   Created by ~/.steadfaste-fleet/scripts/install-crons.sh with its own prompt. Do not create it by hand.
 
   f) fleet-update — weekly on Sunday at 3am (auto-pull + delta-update):
    Schedule: 0 3 * * 0

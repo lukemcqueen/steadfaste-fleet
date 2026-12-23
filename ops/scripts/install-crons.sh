@@ -1124,37 +1124,47 @@ create_cron "agent-steadfaste-fleet-sync" "33 22 * * *" \
   "" \
   "true"
 
-# Weekly memory pruning and consolidation (deepseek — needs Hermes memory tool)
+# Weekly memory pruning and consolidation (LLM — works only through the Hermes memory tool).
+# Same prompt as cron-manifest.yaml; test_cron_manifest_matches_installer.py compares them.
 create_cron "agent-memory-pruning" "0 4 * * 1" \
   "" \
-  "Consolidate Hermes agent memory and project agent instructions. Read MEMORY.md, USER.md from the active profile and project roots. Consolidate into compact pointers. Prune stale entries. Keep under 2,200 chars.
+  "Consolidate your own Hermes memory: the stores memory (MEMORY.md, limit 2,200 chars) and user (USER.md, limit 1,375 chars).
 
-## TIMEZONE — READ FIRST
-The header timestamp must use the host configured timezone, NOT a hardcoded label. Run \`date '+%Y-%m-%d %H:%M %Z'\` (or \`date '+%H:%M %Z'\` for time-only) and use its exact output — the timezone comes from HERMES_TIMEZONE / system local time. The KST in the example below is illustrative; substitute whatever %Z returns.
+## HOW — READ FIRST
+- The entries of both stores are ALREADY in your system prompt, with their current size. That is your whole input. Do not look for the files.
+- The \`memory\` tool is the ONLY way to change them. Make all changes to one store in ONE call: set target to memory or user, and pass an operations list of patch, remove and add items.
+- The only shell command you need is \`date\`, for the header. Do not search the disk, and do not read or write files: that is slow or refused here.
+- Leave every project's AGENTS.md and CLAUDE.md alone. They change only through a governed cycle in their own repo.
+
+## WHAT TO CHANGE
+- Remove an entry only when it is clearly stale: a finished task, or a fact that a newer entry replaces. If unsure, keep it.
+- Merge entries that say the same thing. Shorten wordy entries to a compact pointer without losing the fact.
+- Never add a new fact.
+
+## HONESTY
+- Report only sizes and changes that you see in your system prompt or in a \`memory\` tool result. Never estimate or invent a number.
+- If the \`memory\` tool is missing or refuses the change, put [CRON_FAILURE] alone on the first line, then the exact error. Do not report success.
+- If nothing needs changing, output exactly [SILENT]
+
+## TIMEZONE
+The header timestamp must use the host configured timezone, NOT a hardcoded label. Run \`date '+%Y-%m-%d %H:%M %Z'\` and use its exact output. The KST in the example below is illustrative.
 
 ## OUTPUT FORMAT — FOLLOW EXACTLY
-Match this structure line for line. Your content replaces the values.
+Match this structure. Your content replaces the values.
 Everything else stays: dashes, colons, spacing, line breaks.
 
-memory-pruning (JOB_ID) [YYYY-MM-DD HH:MM KST]
+memory-pruning [YYYY-MM-DD HH:MM KST]
 -------------
 
-Phase 1 — Memory read: MEMORY.md at 1,850 chars (12 entries), USER.md at 890 chars (8 entries)
-- Found 3 stale entries (dated 2026-06-15 or earlier, no longer referenced in recent sessions)
-- Found 2 verbose entries that could be consolidated
+Before: MEMORY.md 1,850 chars, USER.md 890 chars
 
-Phase 2 — Pruning applied: Removed 3 stale entries (185 chars freed)
-- Consolidated 2 tool-quirk entries into 1 compact pointer
-- Merged 2 user-preference entries into 1
-- Final MEMORY.md: 1,420 chars (within 2,200 limit)
+MEMORY.md: removed 3, merged 2, shortened 1
+- Removed: first words of the entry (why it is stale)
+- Merged: what was combined
 
-Phase 3 — USER.md: No changes needed — all 8 entries still current
+USER.md: no changes
 
-Result: Memory consolidated. 3 stale entries pruned, 2 merged. Under limit.
-
-📊 deepseek-v4-flash (deepseek) | \$0.006/run ≈ \$2.18/mo
-
-If nothing to report: output exactly [SILENT]" \
+After: MEMORY.md 1,420 chars, USER.md 890 chars" \
   "" "" "telegram:${TELEGRAM_HOME_CHANNEL}" "" "false" \
   "$LLM_CRON_MODEL" "$LLM_CRON_PROVIDER"
 

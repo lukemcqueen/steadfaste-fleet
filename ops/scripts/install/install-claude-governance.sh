@@ -155,8 +155,13 @@ _gov_snap "$CLAUDE_JSON"
 # wrapper: runtime AGENT_NAME from agent.env, $HOME paths). User scope reuses it
 # verbatim so the doctor's "Claude MCP servers" check (one definition per name)
 # stays quiet; MCP_REPO_ROOT is overridable for tests, same as the repair step.
-REPO_ROOT="${MCP_REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
+# fleet-update runs the DEPLOYED copy of this script, which is outside the clone, so
+# the clone comes from the shared helper and never from this file's own location.
+REPO_ROOT="${MCP_REPO_ROOT:-$(mcp_surface_repo_root)}"
 REPO_MCP="$REPO_ROOT/.mcp.json"
+if [[ "$MODE" == "add" && ! -f "$REPO_MCP" ]]; then
+  echo "  NOTE: no steadfaste-fleet .mcp.json found (clone: ${REPO_ROOT:-not found}) — registering direct commands instead" >&2
+fi
 
 "$PYTHON" - "$CLAUDE_JSON" "$LOOP_GOV" "$TASK_MCP" "$EXECUTOR_MCP" "$BUS_MCP" "$AGENT_NAME" "$MODE" "$PY_CMD" "$REPO_MCP" <<'PYEOF'
 import json, os, re, sys

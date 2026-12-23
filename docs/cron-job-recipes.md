@@ -453,56 +453,15 @@ hermes cron create \
 
 ## 🧠 Memory Pruning
 
-Daily LLM-driven review of agent memory. Reads MEMORY.md, consolidates redundant entries, removes stale facts, and keeps under the character limit.
+Weekly LLM-driven review of the agent's own Hermes memory (`agent-memory-pruning`). It removes stale entries, merges duplicates and shortens wordy ones.
 
-**Schedule:** `0 4 * * *` (4am daily)
+**Schedule:** `0 4 * * 1` (Monday 4am, plus the per-host minute stagger)
 **Type:** LLM-driven
-**Toolsets:** `terminal`
+**Tools:** `memory` for every change, `date` for the header. No file access.
 
-### Recipe
+The entries of both stores are already in the agent's system prompt, so the prompt must not send it looking for files: an unbounded search of the home directory made a run fail after 70 minutes, and governance refuses direct file writes. A refused or missing `memory` tool is reported with `[CRON_FAILURE]`, so the run counts as failed.
 
-```
-You are an AI assistant managing your own memory.
-
-Run the memory pruning cycle using FILE I/O.
-
-## Steps
-
-1. **Run mechanical compression first:** Execute `python3 ~/.hermes/scripts/memory-compress.py`
-   to consolidate exact duplicates and trim verbose entries.
-
-2. **Read current memory:** Execute `cat ~/.hermes/memories/MEMORY.md` to read the
-   compressed output. Parse the §-separated entries.
-
-3. **Review each entry critically:**
-   - Is it still accurate and relevant?
-   - Is it superseded by a newer entry? (if so, mark for removal)
-   - Does it reference an old version of something that's changed? (if so, update it)
-
-4. **Apply changes using write_file or patch:**
-   - Remove stale entries by writing the file back without them
-   - Update outdated info by writing corrected versions
-   - Keep redundant entries if they add unique info
-
-5. **Report what you did** — which entries were kept, updated, or removed, and why.
-
-## Guidelines
-
-- Be ruthless with truly stale entries (completed tasks, superseded info, noise)
-- Be conservative with entries you're unsure about — better to keep than lose
-- Target ~1,800 chars of the 2,200 limit to leave room for growth
-- Use write_file to rewrite MEMORY.md — it handles the full file atomically
-```
-
-### Setup
-
-```bash
-hermes cron create \
-  --name "memory-pruning" \
-  --schedule "0 4 * * *" \
-  --prompt "Paste the recipe above" \
-  --deliver "origin"
-```
+The prompt lives in `ops/install/cron-manifest.yaml` and `ops/scripts/install-crons.sh`. Edit both; `tests/test_cron_manifest_matches_installer.py` fails if they differ. `fleet-update.sh` applies a change to the live job.
 
 ---
 

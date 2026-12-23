@@ -486,6 +486,33 @@ d=json.load(open('$SET'))
 assert d['model']=='opusplan' and 'Read(uv.lock)' in d['permissions']['deny']"
 check "9j: --remove leaves usage defaults alone" "$([ $? -eq 0 ] && echo 1 || echo 0)"
 
+# 10. fleet-update runs the DEPLOYED copy (~/.steadfaste-fleet/scripts/), which is outside
+# the clone. It must still find the clone's .mcp.json, or every deploy writes a second
+# definition of the five servers and the doctor warns about it (2026-12-23).
+DEP="$HOME_T/.steadfaste-fleet/scripts"; mkdir -p "$DEP" "$HOME_T/.steadfaste-fleet/state"
+cp "$REPO/ops/scripts/install/"{install-claude-governance.sh,mcp-surface.inc.sh,paths.inc.sh} "$DEP/"
+DEPLOYED="$DEP/install-claude-governance.sh"
+same_as_repo() { # exit 0 when user scope equals the clone's .mcp.json for the 5 names
+  python3 - "$CJ" "$REPO/.mcp.json" <<'EOF'
+import json, sys
+user, proj = (json.load(open(p))["mcpServers"] for p in sys.argv[1:3])
+names = ("loop-governance", "review", "tasks", "executor", "agent-bus")
+sys.exit(any((user[n]["command"], user[n]["args"]) != (proj[n]["command"], proj[n]["args"]) for n in names))
+EOF
+}
+printf '%s\n' "$REPO" > "$HOME_T/.steadfaste-fleet/state/source-dir"
+rm -f "$CJ"
+env -u MCP_REPO_ROOT -u REPO -u FLEET_REPO bash "$DEPLOYED" >/dev/null 2>&1
+same_as_repo
+check "10a: deployed copy registers the clone's .mcp.json definitions" "$([ $? -eq 0 ] && echo 1 || echo 0)"
+# No clone anywhere: the direct commands are registered, and the run says so.
+rm -f "$CJ" "$HOME_T/.steadfaste-fleet/state/source-dir"
+OUT10="$(env -u MCP_REPO_ROOT -u REPO -u FLEET_REPO bash "$DEPLOYED" 2>&1)"
+case "$OUT10" in *"NOTE: no steadfaste-fleet .mcp.json found"*) R10B=1 ;; *) R10B=0 ;; esac
+same_as_repo && R10B=0
+python3 -c "import json;assert 'review' in json.load(open('$CJ'))['mcpServers']" || R10B=0
+check "10b: no clone found -> direct commands registered, with a visible note" "$R10B"
+
 echo
 if [[ "$FAILS" -gt 0 ]]; then echo "$FAILS FAILED"; exit 1; fi
 echo "ALL PASS"
