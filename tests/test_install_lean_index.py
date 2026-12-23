@@ -30,10 +30,11 @@ def _load_plugin():
 
 
 def test_plugin_installs_lean_without_toolset_collapse():
-    if not (Path.home() / ".hermes" / "hermes-agent" / "agent" / "coding_context.py").exists():
+    # Skip only when Hermes is not installed at all; an install missing this file must fail.
+    if not (Path.home() / ".hermes" / "hermes-agent").exists():
         raise unittest.SkipTest(
             "the Hermes agent's agent.coding_context, which the plugin patches, is not installed "
-            "(no ~/.hermes/hermes-agent/agent/coding_context.py)")
+            "(no ~/.hermes/hermes-agent on this host)")
     _load_plugin()  # import performs the install in this process
     code = """
 import os, sys

@@ -39,10 +39,11 @@ if _MEMORY_PROVIDER.exists() and str(_AGENT_ROOT) not in sys.path:
 try:
     _spec.loader.exec_module(mycortex_mem)
 except ModuleNotFoundError as exc:
-    if exc.name not in ("agent", "agent.memory_provider") or _MEMORY_PROVIDER.exists():
+    # Skip only when Hermes is not installed at all; an install missing this file must fail.
+    if exc.name not in ("agent", "agent.memory_provider") or _AGENT_ROOT.exists():
         raise
     pytest.skip("the Hermes agent's agent.memory_provider, which the mycortex-mem plugin "
-                "subclasses, is not installed (no ~/.hermes/hermes-agent/agent/memory_provider.py)",
+                "subclasses, is not installed (no ~/.hermes/hermes-agent on this host)",
                 allow_module_level=True)
 
 

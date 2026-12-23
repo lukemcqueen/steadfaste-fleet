@@ -31,14 +31,16 @@ _VENV_PY = Path.home() / ".hermes" / "hermes-agent" / "venv" / "bin" / "python3"
 
 _spec = importlib.util.spec_from_file_location("fre", str(_PROBE))
 _mod = importlib.util.module_from_spec(_spec)
-_COMPRESSOR = Path.home() / ".hermes" / "hermes-agent" / "agent" / "context_compressor.py"
+# Skip only when Hermes is not installed at all. An install that has lost this one file is a
+# fault, and must fail here, not skip.
+_HERMES_AGENT = Path.home() / ".hermes" / "hermes-agent"
 try:
     _spec.loader.exec_module(_mod)
 except ModuleNotFoundError as exc:
-    if exc.name not in ("agent", "agent.context_compressor") or _COMPRESSOR.exists():
+    if exc.name not in ("agent", "agent.context_compressor") or _HERMES_AGENT.exists():
         raise
     pytest.skip("the Hermes agent's agent.context_compressor, which this probe drives, is not "
-                "installed (no ~/.hermes/hermes-agent/agent/context_compressor.py)",
+                "installed (no ~/.hermes/hermes-agent on this host)",
                 allow_module_level=True)
 
 
