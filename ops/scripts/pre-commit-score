@@ -1845,7 +1845,9 @@ fi
 # ── Self-test: orchestrator guard must work on EVERY commit ──
 # If this fails, the hook is broken and ALL commits would bypass the guard.
 # Governance fails CLOSED — a broken guard blocks everything.
-echo "🧪  Self-test: orchestrator guard..."
+# Quiet by default: passes print only with FLEET_HOOK_VERBOSE=1; a failure always prints and blocks.
+_selftest_say() { [[ "${FLEET_HOOK_VERBOSE:-}" == "1" ]] && echo "$@" || true; }
+_selftest_say "🧪  Self-test: orchestrator guard..."
 # Test 1: _detect_orch returns 0 when the host IS an orchestrator (moses|esther
 #         hostname AND /home/<hostname> home), 1 otherwise. Env vars never flip it.
 if _detect_orch; then
@@ -1865,10 +1867,10 @@ else
   _SPOOF_PROMOTES=$(AGENT_ID=moses _detect_orch && echo "SPOOFED" || echo "ok-still-blocked")
 fi
 if [[ "$_ORCH_HOST" -eq 1 ]]; then
-  echo "✅  Self-test passed: host detected as orchestrator (hostname+home-dir)"
-  echo "    Env spoof check: $_SPOOF_DEMOTES"
+  _selftest_say "✅  Self-test passed: host detected as orchestrator (hostname+home-dir)"
+  _selftest_say "    Env spoof check: $_SPOOF_DEMOTES"
 elif [[ "$_SPOOF_PROMOTES" == "ok-still-blocked" ]]; then
-  echo "✅  Self-test passed: non-orch host stays blocked even with AGENT_ID=moses"
+  _selftest_say "✅  Self-test passed: non-orch host stays blocked even with AGENT_ID=moses"
 else
   echo "❌  Self-test FAILED! Orchestrator identity is env-influenced."
   echo "    Host: $([ "$_ORCH_HOST" -eq 1 ] && echo orch || echo non-orch)"
@@ -1882,18 +1884,19 @@ fi
 if _is_full_fleet_committer; then
   # On a full-committer host: claiming a different AGENT_ID must NOT demote.
   _FULL_DEMOTE=$(AGENT_ID=moses _is_full_fleet_committer && echo "ok-still-full (env ignored)" || echo "DEMOTED-BY-ENV")
-  echo "✅  Self-test passed: full-committer capability detected (home+token)"
-  echo "    Env spoof check: $_FULL_DEMOTE"
+  _selftest_say "✅  Self-test passed: full-committer capability detected (home+token)"
+  _selftest_say "    Env spoof check: $_FULL_DEMOTE"
 else
   # On a non-full host: claiming AGENT_ID=titus must NOT promote to full.
   _FULL_PROMOTE=$(AGENT_ID=titus _is_full_fleet_committer && echo "SPOOFED" || echo "ok-still-not-full")
   if [[ "$_FULL_PROMOTE" == "ok-still-not-full" ]]; then
-    echo "✅  Self-test passed: non-full host stays non-full even with AGENT_ID=titus"
+    _selftest_say "✅  Self-test passed: non-full host stays non-full even with AGENT_ID=titus"
   else
     echo "❌  Self-test FAILED! Full-committer capability is env-influenced."
     exit 1
   fi
 fi
+echo "✅  Self-tests: all checks passed"
 
 # ── Adversarial scan (staged files only, A2 default / A4 security) ──
 # HARD GATE: blocks commit if critical/high findings exist. No bypass.

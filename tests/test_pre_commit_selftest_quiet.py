@@ -1,0 +1,56 @@
+"""The pre-commit hook's identity self-tests must keep running on every commit, but
+speak only on failure or when FLEET_HOOK_VERBOSE=1 (review finding F14)."""
+import os
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+
+HOOK = Path(__file__).resolve().parents[1] / "ops" / "scripts" / "pre-commit-score"
+GIT_ID = ["-c", "user.name=titus-agent", "-c", "user.email=titus@fleet.local"]
+BREAK = "_detect_orch() { [[ \"${AGENT_ID:-}\" == moses ]]; }  # test: env-influenced identity\n"
+
+
+def _commit(tmp_path, hook_text, verbose=False):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    env = {k: v for k, v in os.environ.items() if k != "FLEET_HOOK_VERBOSE"}
+    if verbose:
+        env["FLEET_HOOK_VERBOSE"] = "1"
+    run = lambda *a: subprocess.run(["git", *a], cwd=repo, capture_output=True, text=True, env=env, timeout=300)
+    run("init", "-q")
+    run("config", "core.hooksPath", str(repo / ".git" / "hooks"))
+    hook = repo / ".git" / "hooks" / "pre-commit"
+    hook.write_text(hook_text)
+    hook.chmod(0o755)
+    (repo / "a.txt").write_text("hi\n")
+    run("add", "a.txt")
+    p = run(*GIT_ID, "commit", "--only", "-m", "x", "--", "a.txt")
+    return p.returncode, p.stdout + p.stderr
+
+
+def _broken_hook():
+    text = HOOK.read_text()
+    marker = "# ── Self-test: orchestrator guard must work on EVERY commit"
+    assert marker in text
+    return text.replace(marker, BREAK + marker, 1)
+
+
+def test_default_run_prints_no_self_test_lines(tmp_path):
+    rc, out = _commit(tmp_path, HOOK.read_text())
+    assert rc == 0, out
+    assert "Self-test passed" not in out and "Self-test: orchestrator" not in out, out
+    assert len(re.findall(r"all checks passed", out)) >= 1, out
+
+
+def test_verbose_restores_the_lines(tmp_path):
+    rc, out = _commit(tmp_path, HOOK.read_text(), verbose=True)
+    assert rc == 0, out
+    assert "Self-test passed" in out, out
+
+
+def test_failing_self_test_still_blocks_and_prints(tmp_path):
+    rc, out = _commit(tmp_path, _broken_hook())
+    assert rc != 0, out
+    assert "Self-test FAILED" in out, out
