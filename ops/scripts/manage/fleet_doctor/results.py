@@ -14,9 +14,10 @@ from .config import FLEET_REPO
 
 
 # Checks about THIS HOST's services, not about the code or the governance state a push ships.
-# They stay failures (the doctor still exits non-zero and shows them), but the pre-push gate must
-# not refuse an unrelated commit because a certificate file is missing. The doctor says so on the
-# line itself; ops/scripts/pre-push-pull reads that label, so the two cannot disagree.
+# A failure here is recorded as a WARN (F10): it prints no failure glyph, is not counted as a
+# failure and does not make the doctor exit non-zero, but it stays visible and undisposed until
+# somebody decides about it. The line carries the label below, and the pre-push gates still read
+# it, so a host problem can never refuse an unrelated commit under either spelling.
 HOST_SERVICE_CHECKS = frozenset({"Nginx SSL cert", "Nginx SSL key", "Nginx syntax"})
 PUSH_EXEMPT_MARKER = "[host service — does not block a push]"
 
@@ -35,6 +36,8 @@ class Results:
         self.dispositions = {}
 
     def add(self, name, status, detail="", fix=""):
+        if status == "FAIL" and name in HOST_SERVICE_CHECKS:
+            status = "WARN"
         self.checks.append({"name": name, "status": status, "detail": detail, "fix": fix})
         if status == "PASS":
             self.pass_count += 1
@@ -120,7 +123,7 @@ class Results:
                     label += f"  [{describe(c['name'], self.dispositions)}]"
                 except Exception:  # noqa: BLE001
                     pass
-            if c["status"] == "FAIL" and c["name"] in HOST_SERVICE_CHECKS:
+            if c["status"] in ("FAIL", "WARN") and c["name"] in HOST_SERVICE_CHECKS:
                 label += f"  {PUSH_EXEMPT_MARKER}"
             if compact:
                 print(f"  {label}")

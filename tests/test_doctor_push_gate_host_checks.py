@@ -36,8 +36,41 @@ def gate_count(output, script=PRE_PUSH):
 
 def test_nginx_failures_do_not_count_toward_the_push_gate():
     out = doctor_output("Nginx SSL cert", "Nginx SSL key", "Nginx syntax")
-    assert R.PUSH_EXEMPT_MARKER in out and out.count("❌") >= 3      # still shown as failures
+    assert R.PUSH_EXEMPT_MARKER in out          # still shown, and labelled as host-only
     assert gate_count(out) == 0
+
+
+def test_a_host_service_problem_is_a_warning_not_a_failure():
+    """F10: a missing cert prints no failure glyph, is not counted as a failure, exits clean."""
+    res = R.Results()
+    for name in ("Nginx SSL cert", "Nginx SSL key", "Nginx syntax"):
+        res.add(name, "FAIL", "boom")
+    assert (res.fail_count, res.warn_count) == (0, 3)
+    assert all(c["status"] == "WARN" for c in res.checks)
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        res.print_summary(compact=True)
+    assert "❌" not in buf.getvalue()
+    assert "Overall: WARNING" in buf.getvalue()
+
+
+def test_a_real_failure_next_to_a_host_service_one_is_still_a_failure():
+    """Known-bad: the downgrade must not leak to any other check."""
+    res = R.Results()
+    res.add("Nginx SSL cert", "FAIL", "boom")
+    for name in ("Orphan-cycle resolution", "Checksum: write-gate.py", "Deploy sync", "PENDING cycles"):
+        res.add(name, "FAIL", "boom")
+    assert res.fail_count == 4 and res.warn_count == 1
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        res.print_summary(compact=True)
+    assert buf.getvalue().count("❌") >= 5 and "Overall: FAILING" in buf.getvalue()
+
+
+def test_a_host_service_pass_stays_a_pass():
+    res = R.Results()
+    res.add("Nginx SSL cert", "PASS", "ok")
+    assert (res.pass_count, res.warn_count, res.fail_count) == (1, 0, 0)
 
 
 def test_a_governance_failure_still_blocks():
