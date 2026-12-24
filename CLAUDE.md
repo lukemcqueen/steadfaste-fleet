@@ -18,9 +18,9 @@ mechanisms that govern Hermes agents. Bypassing them is a security incident.
 
 ## Mandatory rules (Claude Code specific)
 
-1. **Loop governance for every change.** Every code/config change REQUIRES:
-   `begin_change` → work → `cycle_query` → `feedback_accept`/`feedback_override`
-   → `end_change`. Never leave a PENDING cycle. (Mechanics: AGENTS.md RULE 2.)
+1. **Loop governance for every change.** Every code/config change follows the
+   Happy Path in AGENTS.md ("Governed Change — the Happy Path"), closed by one
+   `end_change`. Never leave a PENDING cycle. (Mechanics: AGENTS.md RULE 2.)
 
 2. **No bypass flags, ever.** No `SKIP_SCORE=1`, no `--no-verify`, no
    `force=true`, no editing enforcement files to silence them. If a gate
