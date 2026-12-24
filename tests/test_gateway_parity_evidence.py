@@ -14,6 +14,8 @@ Run (this is the evidence):
 import re
 import subprocess
 import sys
+
+import pytest
 import tempfile
 from pathlib import Path
 
@@ -66,6 +68,9 @@ _SURFACE = [
 ]
 
 
+# Runs two nested pytest sessions that it allows 600 s and 900 s; the suite's
+# 120 s default cut it off first on a CPU-capped host.
+@pytest.mark.timeout(1600)
 def test_gateway_suites_pass_and_the_count_is_reproducible():
     """The committed proof for 'N gateway tests pass': run them, assert the number.
 
