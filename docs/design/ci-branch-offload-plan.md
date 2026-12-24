@@ -284,6 +284,15 @@ leak checks still run (`ops/scripts/pre-push-pull`, block `ci-only-push`;
 offloaded only after its review has closed. The rule is in `AGENTS.md` (Heavy
 Jobs Share the Host) and the `change-test-loop` skill; no gate enforces it.
 
+Proved on the real runner (2026-12-24, commit `64ab321f1`): `ci-offload.sh
+--no-wait` pushed `ci/titus/64ab321f18b9` in 16 s with the hook printing "ci/
+branches only … skipped", while two other pushes were waiting for the deploy
+slot. `--result` read the run back as exit 1: 7963 passed, 1 failed, 168
+skipped, and deleted the branch. The one failure was a real defect on every
+host (`tests/test_gateway_names.py` did not lift `_install_over` with
+`copy_file`), fixed in the same change as this note. A green run read back
+through the helper has still not been seen.
+
 Still to prove on the real runner: a refused job being killed. The agent's
 token cannot start a manual run, so that takes either the operator's manual
 run on `gate-probe` or a probe branch whose own workflow file names it.

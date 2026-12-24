@@ -207,7 +207,7 @@ def _copy_dashboard(tmp_path, installed):
     """Run fleet-update.sh's own copy_file for the dashboard LaunchAgent."""
     src = (REPO / "ops/scripts/fleet-update.sh").read_text()
     funcs = "".join(src[src.index(f"{n}() {{"):src.index("\n}\n", src.index(f"{n}() {{")) + 3]
-                    for n in ("_fleet_label", "copy_file"))
+                    for n in ("_fleet_label", "_install_over", "copy_file"))
     agents = tmp_path / "Library" / "LaunchAgents"
     agents.mkdir(parents=True)
     if installed:
