@@ -216,6 +216,11 @@ _commit_scope_guard() {
 #
 #   bash pre-commit-score --self-test
 if [[ "${1:-}" == "--self-test" ]]; then
+  # Run from inside a git hook of a linked worktree this inherits GIT_DIR, and an inherited GIT_DIR
+  # overrides the folder the probe repo below is created in: its `git config` and `git commit` calls
+  # then land in the repo being committed. The self-test only ever means its own throwaway repo.
+  # Proof: tests/test_pre_commit_empty_amend.py::test_the_self_test_never_writes_into_the_repo_a_hook_inherited
+  unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX
   _st_fail=0
   _st_ok()  { printf '  PASS  %s\n' "$1"; }
   _st_bad() { printf '  FAIL  %s\n' "$1"; _st_fail=$((_st_fail + 1)); }
