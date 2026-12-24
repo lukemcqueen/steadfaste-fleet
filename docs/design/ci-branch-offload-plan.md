@@ -276,8 +276,13 @@ Real use so far (2026-12-24, dev box to esther):
   "delete it by hand" and kept its answer. A push hook that runs the deploy
   check on every `ci/` push and delete is the cost recorded under decision 2.
 
-The rule sentence (section 5) is not added yet: its wording is to be agreed
-with the test-lanes work first.
+**Decision 2 and the rule: done (operator said yes to both, 2026-12-24).** A push
+whose every ref is `refs/heads/ci/<something>` skips the push hook's doctor and
+mandatory dogfood; the lock or receipt, the always-review receipt gate and the
+leak checks still run (`ops/scripts/pre-push-pull`, block `ci-only-push`;
+`tests/test_pre_push_ci_only.py`). So a change to an always-review path can be
+offloaded only after its review has closed. The rule is in `AGENTS.md` (Heavy
+Jobs Share the Host) and the `change-test-loop` skill; no gate enforces it.
 
 Still to prove on the real runner: a refused job being killed. The agent's
 token cannot start a manual run, so that takes either the operator's manual
@@ -322,6 +327,10 @@ design's "do these by hand" list, which this plan relies on unchanged.
    Recommended: exempt it, since nothing lands on `main` from that push, but it
    is your call. Without the exemption each offload costs 7 minutes of dev-box
    work instead of 30.
+   **Decided 2026-12-24: exempt it** (operator, in the session that built the
+   helper: "then yes, fix both"). Scope as built: the doctor and the mandatory
+   dogfood only, and only when every ref of the push is under
+   `refs/heads/ci/`. See "Real use so far".
 3. **Should the rule in section 5 become a gate later**, for example the local
    test limiter refusing a full-suite run when the CI box is reachable?
    Recommended: not yet; see whether agents follow the sentence first.

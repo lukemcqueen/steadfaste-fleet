@@ -174,6 +174,10 @@ Contract, pitfalls (fd-capture swallowing ticks, nested runs, stale "~N min" cla
 
 ## Test Order
 
+In the steadfaste-fleet repo the **full suite** step runs on the CI box: commit, then
+`bash ~/.steadfaste-fleet/scripts/ci-offload.sh` (exit 0 is a pass). Run only the tests
+for the files you changed on the dev host. Other repos run their full suite locally.
+
 ```
 full baseline → single test → test file → related suite → full suite → lint/typecheck
 ```

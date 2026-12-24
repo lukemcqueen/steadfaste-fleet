@@ -345,6 +345,17 @@ slot counts or caps (`STEADFASTE_*_SLOTS`, `STEADFASTE_*_CAP`) or set
 bypasses nothing (it is honoured only while its slot is held by its live pid). Not covered:
 commands that avoid pytest and dogfood (a bare `make -j`, docker builds) — wrap them.
 
+**This repo's full suite runs on the CI box, not here (Luke 2026-12-24).** On this host run
+only the tests for the files you changed. For the full suite, commit and run
+`bash ~/.steadfaste-fleet/scripts/ci-offload.sh`: it pushes the commit to a
+`ci/<agent>/<name>` branch, the CI box runs the suite, and the exit status is the answer
+(0 pass; anything else is not a pass and says why). For a long wait use `--no-wait`, then
+the `--result --name <name>` command it prints. A push of `ci/` branches alone skips the
+push hook's doctor and dogfood; the lock or receipt and the leak checks still apply. Run the
+full suite here only when the CI box cannot answer, and say so in your report. Other repos
+are not covered: their tests stay on this host. Not enforced by a gate. Design and limits:
+[`docs/design/ci-branch-offload-plan.md`](docs/design/ci-branch-offload-plan.md).
+
 ## Slice Discipline — Small, Pro-Reviewed, Verified (Luke 2026-11-04)
 
 For ANY non-trivial task (a feature, a pipeline, a harness wiring, or a change the plan-review gate counts as a slice — more than 3 source files or more than 200 changed lines):

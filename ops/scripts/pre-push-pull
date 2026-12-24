@@ -82,6 +82,34 @@ while read -r _lref _lsha _rref _rsha; do
   PUSH_TIPS+="$(git rev-parse -q --verify "${_lsha}^{commit}" 2>/dev/null || true)"$'\n'
 done <<< "$PUSH_REFS"
 
+# ── A push of CI branches only (Luke 2026-12-24) ──────────
+# ci-offload.sh pushes a commit to refs/heads/ci/<agent>/<name> so the CI box
+# runs the full suite BEFORE the commit lands. Nothing lands on main from such
+# a push, and nothing is deployed from a ci/ branch, so the two checks that
+# verify this host's DEPLOYED state (the doctor and the mandatory dogfood,
+# below) do not run for it. Everything else still does: the lock or review
+# receipt, the always-review receipt gate, the leak and blob checks.
+# Operator approval: docs/design/ci-branch-offload-plan.md, open decision 2.
+# The rule is strict and fails closed: EVERY ref of the push must be
+# refs/heads/ci/<something>; a push that also carries main, a tag or any other
+# branch, and a push whose refs could not be read, gets the full checks.
+# Proof: tests/test_pre_push_ci_only.py runs this block.
+# BEGIN ci-only-push
+_ci_only_push() {
+  local _l _ls _r _rs _n=0
+  while read -r _l _ls _r _rs; do
+    [[ -n "${_l:-}" ]] || continue
+    case "${_r:-}" in
+      refs/heads/ci/?*) _n=$((_n + 1)) ;;
+      *) return 1 ;;
+    esac
+  done
+  [[ "$_n" -gt 0 ]]
+}
+_CI_ONLY=0
+if _ci_only_push <<< "$PUSH_REFS"; then _CI_ONLY=1; fi
+# END ci-only-push
+
 # ── Governance lock check ─────────────────────────────────
 # Before allowing a push, verify an active governance lock exists.
 # SCOPE (Luke 2026-08-06): the lock requirement applies ONLY in the
@@ -580,7 +608,10 @@ _is_full_fleet_committer() {
 
 DOCTOR_BLOCKED=0
 FLEET_DOCTOR="${HOME}/steadfaste-fleet/ops/scripts/manage/fleet-doctor.py"
-if [[ "$_IS_FLEET" == 1 ]] && { _detect_orch || _is_full_fleet_committer; } && [[ -f "$FLEET_DOCTOR" ]]; then
+if [[ "$_CI_ONLY" == 1 ]]; then
+  echo "ℹ️  ci/ branches only: the deployed-state checks (doctor, dogfood) are for pushes that can land; skipped."
+fi
+if [[ "$_CI_ONLY" != 1 ]] && [[ "$_IS_FLEET" == 1 ]] && { _detect_orch || _is_full_fleet_committer; } && [[ -f "$FLEET_DOCTOR" ]]; then
   DOCTOR_OUTPUT=$(cd "${HOME}/steadfaste-fleet/ops/scripts/manage" && env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_PREFIX python3 fleet-doctor.py --quiet 2>&1) && _DOCTOR_RC=0 || _DOCTOR_RC=$?
   # Real failure = any ❌ check line that is NOT the "Overall: FAILING"
   # summary line (counted via its own ❌). Matches on the ❌ marker, not
@@ -632,7 +663,7 @@ fi
 #   - Orchestrator hosts (moses/esther) and FULL fleet-committers only
 #     (2026-12-03: a full committer may write the enforcement/deploy files
 #     this gate exists to verify, so its pushes must dogfood too).
-if [[ "$_IS_FLEET" == 1 ]] && { _detect_orch || _is_full_fleet_committer; } && [[ -n "$CHANGED_FILES" ]]; then
+if [[ "$_CI_ONLY" != 1 ]] && [[ "$_IS_FLEET" == 1 ]] && { _detect_orch || _is_full_fleet_committer; } && [[ -n "$CHANGED_FILES" ]]; then
   _DOGFOOD_RELEVANT=0
   while IFS= read -r cf; do
     case "$cf" in
