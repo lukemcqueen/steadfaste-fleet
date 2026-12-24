@@ -93,3 +93,29 @@ the repo's own `ops/scripts/test-command.sh` with no arguments.
 - The selector decides by file names in test text; a test that reaches code only through an
   import chain two files deep is covered by one hop, not more. Missed tests are recorded in
   `<state>/test-select/escapes.jsonl` when a later run fails on them.
+
+## After landing
+
+Sessions run the tests their change needs; nobody runs the full suite to push. The cross-check is a host job,
+`agent-post-landing-suite.py` (every 10 minutes, declared in `ops/install/cron-manifest.yaml`):
+
+- one full run per new `origin/main` tip, in its own worktree under `<state>/post-landing/`, never a session's
+  checkout; pytest takes its long-lane slot like any other run;
+- pushes that land during a run are covered by the next run, which tests the newest tip, so runs never queue;
+- the tick returns in seconds (the run is detached), and prints only when main is red: one alert per red tip,
+  delivered to the operator, plus one `issue_recorded` event in the governance DB;
+- results: `<state>/post-landing/result.json`, `history.jsonl`, `evidence-<tip>.txt`. Nothing is written into the repo;
+- a run that gives no verdict (stopped at the cap, crashed) is `error`: not green, and not an alert;
+- `FLEET_POST_LANDING_SUITE=off` in `agent.env` switches it off for a host.
+
+The doctor reports it (`ops/scripts/manage/fleet_doctor/test_lanes.py`, full run only):
+
+| Check | FAIL | WARN |
+|---|---|---|
+| Main suite after landing | newest result is red; job not deployed | no verdict; never ran; more than 20 commits, or more than 24 h and a commit, behind |
+| Capped full runs | two or more long-lane jobs stopped at the cap in 24 h | one |
+| Test receipt gates | validator or selector missing or not running; a deployed gate does not call it | |
+| Private test slot pools | | a repo under the home directory still gates tests on its own load guard or pool |
+
+The last check is a text heuristic over tracked files (it cannot prove a guard is live), so it warns and does
+not fail.

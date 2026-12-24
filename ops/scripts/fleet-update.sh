@@ -500,6 +500,7 @@ register "ops/scripts/manage/gen-skills-manifest.sh"      "${FLEET_DEPLOY_HOME}/
 register "ops/scripts/manage/task-db.py"                "${FLEET_DEPLOY_HOME}/scripts/task-db.py"
 register "ops/scripts/manage/agent-janitor.py"          "${FLEET_DEPLOY_HOME}/scripts/agent-janitor.py"
 register "ops/scripts/agent/agent-worktree-cleanup.sh"  "${FLEET_DEPLOY_HOME}/scripts/agent-worktree-cleanup.sh"
+register "ops/scripts/agent/agent-post-landing-suite.py" "${FLEET_DEPLOY_HOME}/scripts/agent-post-landing-suite.py"
 register "ops/scripts/manage/sync-worktree-rule.py"     "${FLEET_DEPLOY_HOME}/scripts/sync-worktree-rule.py"
 register "ops/scripts/manage/disk-cleanup.py"           "${FLEET_DEPLOY_HOME}/scripts/disk-cleanup.py"
 # Ledger repair tool (issue #188). Each host owns its own loop-governance ledger and
@@ -731,6 +732,7 @@ register "ops/scripts/security/container_socket_probe.py" "${FLEET_DEPLOY_HOME}/
 register "ops/scripts/manage/fleet_doctor/fix.py"     "${FLEET_DEPLOY_HOME}/scripts/fleet_doctor/fix.py"
 register "ops/scripts/manage/fleet_doctor/immutability.py" "${FLEET_DEPLOY_HOME}/scripts/fleet_doctor/immutability.py"
 register "ops/scripts/manage/fleet_doctor/lane_outcomes.py" "${FLEET_DEPLOY_HOME}/scripts/fleet_doctor/lane_outcomes.py"
+register "ops/scripts/manage/fleet_doctor/test_lanes.py" "${FLEET_DEPLOY_HOME}/scripts/fleet_doctor/test_lanes.py"
 # Every file in the package is registered INDIVIDUALLY: a new module added here
 # but not registered simply never reaches a host, and the check it holds reads
 # as absent everywhere except the machine that wrote it.

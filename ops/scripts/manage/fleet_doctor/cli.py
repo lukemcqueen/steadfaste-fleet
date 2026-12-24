@@ -15,6 +15,7 @@ from .mcp_identity import check_mcp_server_identity
 from .stale_premigration_home import check_stale_premigration_home
 from .env_backup_sprawl import check_env_backup_sprawl
 from .lane_outcomes import check_lane_models
+from .test_lanes import check_test_lanes
 from .container_socket import check_container_socket, check_docker_caller_ratchet
 from .checks import (
     check_claude_automode_scope,
@@ -174,6 +175,7 @@ def main():
         check_claude_automode_scope,
         check_claude_usage_defaults,
         check_lane_models,
+        check_test_lanes,
         check_restart_pending,
         check_user_template,
         check_skills,

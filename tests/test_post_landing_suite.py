@@ -1,0 +1,180 @@
+"""The post-landing job runs one full suite per new origin/main tip and says so when main is red.
+
+Everything runs against a throwaway origin, checkout, state dir and governance DB; the suite itself is a stand-in
+command (FLEET_POST_LANDING_COMMAND), so no test here starts a real suite.
+"""
+import fcntl
+import importlib.util
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+SCRIPT = REPO / "ops" / "scripts" / "agent" / "agent-post-landing-suite.py"
+
+GREEN = "printf 'measured: 3 passed in 1s\\nfailures: 0\\n\\nFailing tests: none\\n' > \"$FLEET_POST_LANDING_EVIDENCE\""
+RED = ("printf 'measured: 1 failed, 2 passed in 1s\\nfailures: 1\\n\\nFailing tests:\\n"
+       "FAILED tests/test_x.py::test_y - AssertionError: boom\\n' > \"$FLEET_POST_LANDING_EVIDENCE\"; exit 1")
+
+
+class Box:
+    def __init__(self, tmp):
+        self.tmp = tmp
+        self.origin = tmp / "origin.git"
+        self.repo = tmp / "fleet"
+        self.state = tmp / "state"
+        self.deploy = tmp / "deploy"
+        (self.deploy / "data").mkdir(parents=True)
+        conn = sqlite3.connect(str(self.deploy / "data" / "loop-governance.db"))
+        conn.execute("CREATE TABLE task_events (id INTEGER PRIMARY KEY, task_id TEXT, agent TEXT, event_type TEXT, "
+                     "detail TEXT)")
+        conn.commit()
+        conn.close()
+        self.env = dict(os.environ, HOME=str(tmp), GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                        GIT_AUTHOR_NAME="t", GIT_COMMITTER_NAME="t", GIT_AUTHOR_EMAIL="t@example.com",
+                        GIT_COMMITTER_EMAIL="t@example.com", STEADFASTE_STATE_DIR=str(self.state),
+                        FLEET_DEPLOY_HOME=str(self.deploy), FLEET_POST_LANDING_REPO=str(self.repo),
+                        FLEET_POST_LANDING_PYTHON=sys.executable, FLEET_POST_LANDING_COMMAND=GREEN,
+                        AGENT_NAME="tester")
+        self.env.pop("FLEET_POST_LANDING_SUITE", None)
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.origin)], env=self.env, check=True)
+        subprocess.run(["git", "init", "-q", "-b", "main", str(self.repo)], env=self.env, check=True)
+        self.git("remote", "add", "origin", str(self.origin))
+        self.land("README.md", "one\n")
+
+    def git(self, *args):
+        return subprocess.run(["git", *args], cwd=self.repo, env=self.env, check=True, capture_output=True,
+                              text=True).stdout.strip()
+
+    def land(self, name, text):
+        (self.repo / name).write_text(text)
+        self.git("add", name)
+        self.git("commit", "-q", "-m", f"add {name}")
+        self.git("push", "-q", "origin", "HEAD:main")
+        return self.git("rev-parse", "HEAD")
+
+    def call(self, mode, **env):
+        done = subprocess.run([sys.executable, str(SCRIPT), mode], env=dict(self.env, **env), capture_output=True,
+                              text=True, timeout=120)
+        assert done.returncode == 0, done.stderr
+        return done.stdout
+
+    @property
+    def result(self):
+        f = self.state / "post-landing" / "result.json"
+        return json.loads(f.read_text()) if f.exists() else {}
+
+    @property
+    def history(self):
+        f = self.state / "post-landing" / "history.jsonl"
+        return [json.loads(ln) for ln in f.read_text().splitlines()] if f.exists() else []
+
+    def wait_for(self, tip, seconds=60):
+        end = time.time() + seconds
+        while time.time() < end:
+            if self.result.get("tip") == tip:
+                return self.result
+            time.sleep(0.2)
+        raise AssertionError(f"no result for {tip}: {self.result}")
+
+    def issues(self):
+        conn = sqlite3.connect(str(self.deploy / "data" / "loop-governance.db"))
+        rows = conn.execute("SELECT task_id, agent, event_type, detail FROM task_events").fetchall()
+        conn.close()
+        return rows
+
+
+@pytest.fixture
+def box(tmp_path):
+    return Box(tmp_path)
+
+
+def test_a_tick_tests_a_new_tip_once_in_its_own_worktree(box):
+    tip = box.git("rev-parse", "HEAD")
+    assert box.call("tick") == ""                       # returns at once; the run is detached
+    result = box.wait_for(tip)
+    assert result["status"] == "green" and result["summary"] == "3 passed in 1s" and result["failing"] == []
+    assert not (box.state / "post-landing" / "worktree").exists()
+    assert box.git("worktree", "list").count("\n") == 0, "the run's worktree must be gone"
+    assert box.git("status", "--porcelain") == "", "nothing is written into the checkout"
+    box.call("tick")
+    time.sleep(1)
+    assert len(box.history) == 1, "the same tip is not tested twice"
+    assert box.call("status").startswith("green on " + tip[:9])
+
+
+def test_known_bad_a_red_main_is_announced_once_and_recorded_as_an_issue(box):
+    tip = box.git("rev-parse", "HEAD")
+    box.call("run", FLEET_POST_LANDING_COMMAND=RED)
+    assert box.result["status"] == "red" and box.result["failing"] == ["tests/test_x.py::test_y"]
+    out = box.call("tick")
+    assert "main is red" in out and tip[:9] in out and "tests/test_x.py::test_y" in out, out
+    (issue,) = box.issues()
+    assert issue[0] == "post-landing-suite" and issue[2] == "issue_recorded" and tip[:9] in issue[3]
+    assert box.call("tick") == "", "one alert per red tip"
+    assert len(box.issues()) == 1
+
+
+def test_known_bad_a_run_without_a_verdict_is_an_error_not_green_and_not_red(box):
+    box.call("run", FLEET_POST_LANDING_COMMAND="exit 124")
+    assert box.result["status"] == "error" and "exited 124" in box.result["error"]
+    assert box.call("tick") == "" and box.issues() == []
+    box.call("run", FLEET_POST_LANDING_COMMAND="sleep 60", FLEET_POST_LANDING_TIMEOUT_S="1")
+    assert box.result["status"] == "error" and "timeout" in box.result["error"]
+
+
+def test_pushes_that_land_during_a_run_are_covered_by_one_later_run(box):
+    lock = box.state / "post-landing" / "run.lock"
+    lock.parent.mkdir(parents=True)
+    with open(lock, "a+") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)                  # a run is in progress
+        box.land("a.txt", "a\n")
+        box.call("tick")
+        newest = box.land("b.txt", "b\n")
+        box.call("tick")
+        time.sleep(1)
+        assert box.history == [], "nothing starts while a run holds the lock"
+        assert "a run is already in progress" in box.call("run")
+    box.call("tick")
+    box.wait_for(newest)
+    assert [h["tip"] for h in box.history] == [newest], "one run, of the newest tip"
+
+
+def test_the_off_switch_and_a_host_without_the_repo_do_nothing(box):
+    assert box.call("tick", FLEET_POST_LANDING_SUITE="off") == ""
+    assert box.call("status", FLEET_POST_LANDING_SUITE="off").startswith("off: switched off")
+    assert box.call("tick", FLEET_POST_LANDING_REPO=str(box.tmp / "nope")) == ""
+    time.sleep(0.5)
+    assert box.history == []
+    (box.deploy / "agent.env").write_text("FLEET_POST_LANDING_SUITE=off\n")
+    assert box.call("status").startswith("off: switched off")
+
+
+def test_classify_calls_a_run_green_only_with_exit_0_and_no_failing_test():
+    spec = importlib.util.spec_from_file_location("post_landing", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.classify(0, "measured: 9 passed\n\nFailing tests: none\n")["status"] == "green"
+    assert mod.classify(1, "measured: 9 passed\n\nFailing tests: none\n")["status"] == "error"
+    assert mod.classify(0, "")["status"] == "green"
+    assert mod.classify(None, "")["status"] == "error"
+    red = mod.classify(1, "Tail of the run:\nFAILED tests/a.py::t - x\n\nFailing tests:\nFAILED tests/a.py::t - x\n"
+                          "FAILED tests/b.py::u\n")
+    assert red["status"] == "red" and red["failing"] == ["tests/a.py::t", "tests/b.py::u"]
+    assert mod.classify(0, "Failing tests:\nFAILED tests/a.py::t\n")["status"] == "red"
+
+
+def test_the_job_is_scheduled_and_deployed():
+    manifest = (REPO / "ops" / "install" / "cron-manifest.yaml").read_text()
+    block = manifest.split("- name: agent-post-landing-suite\n", 1)[1].split("\n- name: ", 1)[0]
+    assert "script: agent-post-landing-suite.py" in block and "no_agent: true" in block
+    assert "deliver: origin" in block, "a red main must reach the operator, not a local file"
+    update = (REPO / "ops" / "scripts" / "fleet-update.sh").read_text()
+    assert 'register "ops/scripts/agent/agent-post-landing-suite.py"' in update
+    assert "agent-post-landing-suite" in (REPO / "docs" / "cron-schedules.md").read_text()

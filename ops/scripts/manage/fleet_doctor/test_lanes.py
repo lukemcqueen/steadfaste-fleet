@@ -1,0 +1,280 @@
+#!/usr/bin/env python3
+"""Doctor checks for how tests run on this host (docs/design/test-receipts.md).
+
+A stdlib-only leaf module (no relative imports), so a test can load it alone. Four results:
+
+  Main suite after landing   FAIL when the newest post-landing result is red. WARN when the run gave no verdict,
+                             when no result exists though the job is deployed, or when the result is more than
+                             20 commits, or more than 24 h and at least one commit, behind origin/main.
+  Capped full runs           FAIL when two or more long-lane jobs were stopped at the lane cap in 24 h (the suite
+                             no longer fits its hour; raising the cap is not the fix), WARN on one.
+  Test receipt gates         FAIL when the validator or selector is not deployed, the validator does not run, or
+                             a deployed gate (pre-push, close) does not call it. The detail shows the mode and
+                             what the gates decided over 7 days.
+  Private test slot pools    WARN when a repo on this host still starts tests behind its own load guard or slot
+                             pool instead of the host scheduler (heavy-slot.py). A heuristic: see PRIVATE_POOL.
+
+The wait limits per lane (p95 over 24 h) are reported by `Heavy-job slot guard` in checks.py, from the same ledger.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+DAY = 86400
+BEHIND_COMMITS = 20
+SCAN_BUDGET_S = 20
+SCAN_DEPTH = 3
+SKIP_DIRS = {"Library", "Applications", "Desktop", "Documents", "Downloads", "Movies", "Music", "Pictures",
+             "Public", "node_modules", "__MACOSX"}
+FIX_DEPLOY = "Run: bash ~/steadfaste-fleet/ops/scripts/fleet-update.sh"
+
+# A private pool, as the four guards this replaced were written: the file reads the host's load or takes a lock,
+# talks about a slot or a load guard, and has a path that gives up. A file that names heavy-slot.py is a caller
+# of the host scheduler and is not reported, and neither is a test file.
+PRIVATE_POOL = (r"getloadavg|LOAD_GUARD|flock", r"slot|load[ _-]?guard", r"refus|gave up|give up|too busy|timed out wait")
+POOL_PATHSPECS = ("*.py", "*.sh", "*.rb", "bin/*", "scripts/*", ":!tests/*", ":!test/*", ":!spec/*", ":!*/tests/*",
+                  ":!docs/*", ":!*.md")
+
+
+def home() -> Path:
+    return Path(os.environ.get("HOME", str(Path.home())))
+
+
+def deploy() -> Path:
+    return Path(os.environ.get("FLEET_DEPLOY_HOME", str(home() / ".steadfaste-fleet")))
+
+
+def state() -> Path:
+    return Path(os.environ.get("STEADFASTE_STATE_DIR", str(deploy() / "state")))
+
+
+def fleet_repo() -> Path:
+    return Path(os.environ.get("FLEET_POST_LANDING_REPO", str(home() / "steadfaste-fleet")))
+
+
+def _json(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text())
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _jsonl(path: Path) -> list:
+    rows = []
+    try:
+        for line in path.read_text().splitlines():
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict):
+                rows.append(row)
+    except OSError:
+        pass
+    return rows
+
+
+def _run(argv, cwd=None, timeout=20):
+    try:
+        return subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _age(seconds: float) -> str:
+    return f"{seconds / 3600:.1f} h" if seconds < 2 * DAY else f"{seconds / DAY:.0f} d"
+
+
+# ── main suite after landing ─────────────────────────────────────────────────────────────────────────────────────
+
+def check_post_landing_suite(res) -> None:
+    name = "Main suite after landing"
+    script = deploy() / "scripts" / "agent-post-landing-suite.py"
+    if not script.exists():
+        res.add(name, "FAIL", f"the post-landing job is not deployed ({script})", FIX_DEPLOY)
+        return
+    said = _run([sys.executable, str(script), "status"])
+    line = (said.stdout.strip() if said else "")
+    if line.startswith("off:"):
+        res.add(name, "INFO", f"not run on this host: {line[4:].strip()}")
+        return
+    result = _json(state() / "post-landing" / "result.json")
+    running = "a run is in progress" in line
+    if not result:
+        fresh = time.time() - script.stat().st_mtime < 3 * 3600
+        res.add(name, "INFO" if (running or fresh) else "WARN",
+                "no result yet" + (" (a run is in progress)" if running else ""),
+                "" if (running or fresh) else f"Run: python3 {script} run   (log: {state() / 'post-landing' / 'run.log'})")
+        return
+    tip, status = str(result.get("tip", "")), result.get("status")
+    age = time.time() - float(result.get("finished") or 0)
+    week = [h for h in _jsonl(state() / "post-landing" / "history.jsonl") if h.get("finished", 0) > time.time() - 7 * DAY]
+    reds = sum(1 for h in week if h.get("status") == "red")
+    tail = f"; 7 days: {len(week)} runs, {reds} red" + ("; a run is in progress" if running else "")
+    if status == "red":
+        failing = result.get("failing") or []
+        res.add(name, "FAIL", f"main is red at {tip[:9]}: {len(failing)} failing ({', '.join(failing[:3])}"
+                              f"{', …' if len(failing) > 3 else ''}){tail}",
+                f"Read {result.get('evidence', '')} and fix or revert; the next landing is tested again.")
+        return
+    if status != "green":
+        res.add(name, "WARN", f"the run at {tip[:9]} gave no verdict: {result.get('error', status)}{tail}",
+                f"Read {state() / 'post-landing' / 'run.log'}")
+        return
+    behind = _run(["git", "rev-list", "--count", f"{tip}..origin/main"], cwd=str(fleet_repo()))
+    try:
+        n = int(behind.stdout.strip()) if behind and behind.returncode == 0 else None
+    except ValueError:
+        n = None
+    if n is None:
+        res.add(name, "WARN", f"green at {tip[:9]}, but that commit cannot be compared with origin/main{tail}")
+    elif n > BEHIND_COMMITS or (n > 0 and age > DAY):
+        res.add(name, "WARN", f"green at {tip[:9]}, which is {n} commits and {_age(age)} behind origin/main{tail}",
+                f"Run: python3 {script} status   (log: {state() / 'post-landing' / 'run.log'})")
+    else:
+        res.add(name, "PASS", f"green at {tip[:9]} ({result.get('summary', '')}), {n} commits behind{tail}")
+
+
+# ── capped full runs ─────────────────────────────────────────────────────────────────────────────────────────────
+
+def check_capped_full_runs(res) -> None:
+    name = "Capped full runs"
+    slot_dir = Path(os.environ.get("STEADFASTE_HEAVY_SLOT_DIR", str(state() / "heavy-slots")))
+    since = time.time() - DAY
+    capped = [e for e in _jsonl(slot_dir / "ledger.jsonl")
+              if e.get("lane") == "long" and e.get("outcome") == "capped" and e.get("ts", 0) >= since]
+    if not capped:
+        res.add(name, "PASS", "no long-lane job was stopped at the cap in 24 h")
+        return
+    labels = ", ".join(sorted({str(e.get("label", "?")) for e in capped}))
+    res.add(name, "FAIL" if len(capped) >= 2 else "WARN",
+            f"{len(capped)} long-lane job(s) stopped at the lane cap in 24 h ({labels})",
+            "The suite no longer fits its cap: make the tests faster or split them. Do not raise the cap.")
+
+
+# ── receipt gates ────────────────────────────────────────────────────────────────────────────────────────────────
+
+def check_test_receipt_gates(res) -> None:
+    name = "Test receipt gates"
+    lib = deploy() / "scripts" / "lib"
+    validator, selector = lib / "test-receipt-check.py", lib / "test-select.py"
+    for path in (validator, selector):
+        if not path.exists():
+            res.add(name, "FAIL", f"not deployed: {path}", FIX_DEPLOY)
+            return
+    ran = _run([sys.executable, str(validator)])
+    if ran is None or ran.returncode != 2 or "test-receipt-check.py gate" not in ran.stdout + ran.stderr:
+        res.add(name, "FAIL", "the deployed validator does not run "
+                              f"(exit {ran.returncode if ran else 'none'}); the gates would skip their check", FIX_DEPLOY)
+        return
+    callers = {"pre-push": deploy() / "scripts" / "pre-push-pull",
+               "close": deploy() / "tools" / "loop-governance" / "loop-gov-mcp.py"}
+    for gate, path in callers.items():
+        try:
+            wired = "test-receipt-check.py" in path.read_text(errors="replace")
+        except OSError:
+            wired = False
+        if not wired:
+            res.add(name, "FAIL", f"the deployed {gate} gate does not read test receipts ({path})", FIX_DEPLOY)
+            return
+    text = validator.read_text(errors="replace")
+    modes = {g: ("enforce" if re.search(rf'"{g}":\s*True', text) else "observe") for g in ("push", "close")}
+    since = time.time() - 7 * DAY
+    counts: dict = {}
+    for row in _jsonl(state() / "test-receipts" / "gate-log.jsonl"):
+        if _epoch(row.get("ts")) >= since:
+            key = f"{row.get('gate')} {row.get('outcome')}"
+            counts[key] = counts.get(key, 0) + 1
+    seen = ", ".join(f"{k} {v}" for k, v in sorted(counts.items())) or "no gate decision logged"
+    res.add(name, "PASS", f"validator and selector deployed and wired; push: {modes['push']}, close: "
+                          f"{modes['close']}; 7 days: {seen}")
+
+
+def _epoch(ts) -> float:
+    if isinstance(ts, (int, float)):
+        return float(ts)
+    try:
+        import calendar
+        return float(calendar.timegm(time.strptime(str(ts)[:19], "%Y-%m-%dT%H:%M:%S")))
+    except ValueError:
+        return 0.0
+
+
+# ── private pools ────────────────────────────────────────────────────────────────────────────────────────────────
+
+def host_repos() -> list:
+    """Main checkouts under the home directory, to SCAN_DEPTH levels (a linked worktree mirrors one, so it is
+    skipped; so are hidden and system directories)."""
+    found, level = [], [home()]
+    for _ in range(SCAN_DEPTH):
+        nxt = []
+        for parent in level:
+            try:
+                children = sorted(p for p in parent.iterdir() if p.is_dir() and not p.is_symlink())
+            except OSError:
+                continue
+            for child in children:
+                if child.name.startswith(".") or child.name in SKIP_DIRS:
+                    continue
+                if (child / ".git").is_dir():
+                    found.append(child)
+                elif not (child / ".git").exists():
+                    nxt.append(child)
+        level = nxt
+    return found
+
+
+def private_pool_files(repo: Path, deadline: float) -> list:
+    """Tracked files in `repo` that look like a private pool (every PRIVATE_POOL pattern, and no heavy-slot)."""
+    hits = None
+    for pattern in PRIVATE_POOL:
+        left = deadline - time.time()
+        if left <= 0:
+            return []
+        out = _run(["git", "grep", "-lIiE", pattern, "--", *POOL_PATHSPECS], cwd=str(repo), timeout=max(1, min(5, left)))
+        files = set(out.stdout.splitlines()) if out and out.returncode == 0 else set()
+        hits = files if hits is None else hits & files
+        if not hits:
+            return []
+    out = _run(["git", "grep", "-lI", "heavy-slot", "--", *sorted(hits)], cwd=str(repo), timeout=5)
+    callers = set(out.stdout.splitlines()) if out and out.returncode == 0 else set()
+    return sorted(hits - callers)
+
+
+def check_private_slot_pools(res) -> None:
+    name = "Private test slot pools"
+    deadline, flagged, scanned = time.time() + SCAN_BUDGET_S, [], 0
+    repos = host_repos()
+    for repo in repos:
+        if time.time() >= deadline:
+            break
+        scanned += 1
+        if repo.resolve() == fleet_repo().resolve():
+            continue                     # the scheduler's own repo: its guard is the one the others must use
+        files = private_pool_files(repo, deadline)
+        if files:
+            flagged.append(f"{repo.name} ({', '.join(files[:2])}{', …' if len(files) > 2 else ''})")
+    partial = "" if scanned == len(repos) else f" (time ran out after {scanned} of {len(repos)} repos)"
+    if flagged:
+        res.add(name, "WARN", f"{len(flagged)} repo(s) may still gate tests on their own pool or load guard: "
+                              + "; ".join(flagged[:6]) + partial,
+                "Start the job with ~/.steadfaste-fleet/scripts/lib/heavy-slot.py run … and delete the private "
+                "wait-then-refuse path (docs/design/test-receipts.md).")
+    else:
+        res.add(name, "PASS", f"{scanned} repos scanned; none has its own test slot pool" + partial)
+
+
+def check_test_lanes(res) -> None:
+    for check in (check_post_landing_suite, check_capped_full_runs, check_test_receipt_gates,
+                  check_private_slot_pools):
+        try:
+            check(res)
+        except Exception as exc:        # one broken read must not hide the other results
+            res.add(check.__name__, "WARN", f"check crashed: {type(exc).__name__}: {exc}")
