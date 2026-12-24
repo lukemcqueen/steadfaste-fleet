@@ -14,6 +14,21 @@
 #        $HOME/steadfaste-fleet; override with PII_PUBLIC_REPO for
 #        tests). Placeholder domains (example.com, client-domain.com,
 #        *.test, *.local, public services) pass.
+#    9.  A private key: a "BEGIN ... PRIVATE KEY" header with key
+#        material under it (or after it on the same line, as in a JSON
+#        key file). Blocked in EVERY repo, public or not, comment or
+#        code, and inside a compressed file: a key is no more safe to
+#        commit in a private repo. The header alone (prose about keys,
+#        a pattern that matches them, a redacted example) is not a key
+#        and passes. The report names the line, never the key.
+#        What counts as key material: within the 5 lines after the
+#        header and before any "-----END" line, a line that is 40 or
+#        more base64 characters and nothing else (leading comment or
+#        quote marks and trailing quote, comma or backslash aside).
+#        Not caught, by design of this rule: a key whose every line is
+#        shorter than 40 characters, and a key with no PEM header
+#        (raw hex, a JWK); other tools own those.
+#        Proof: tests/test_leak_detector_worktree_scope.py.
 #  WARNS on:
 #    1. printf + inline string + redirection (> or >>)
 #       e.g. printf '8ec^t!p&7GME' > /tmp/pass.txt
@@ -138,6 +153,40 @@ while IFS= read -r FILE; do
     exit 1
   fi
   [[ -z "$STAGED_CONTENT" ]] && continue
+
+  # === Pattern 9: a private key (BLOCKS in every repo) ===
+  # Runs on the content as staged: before comment lines are dropped and
+  # before TOON rows are masked, so neither can hide a key. The awk uses
+  # no interval expression ({40,}), which older mawk does not know; the
+  # length is counted instead. Output: the header's line number(s) only.
+  KEY_LINES=$(printf '%s\n' "$STAGED_CONTENT" | awk '
+    function hit(n) { out = out (out ? ", " : "") "line " n }
+    function body(s) {   # is s a line of key material and nothing else?
+      sub(/\r$/, "", s)
+      sub(/^[ \t#\/*>"\047+-]+/, "", s)
+      sub(/(\\n|\\r|[ \t"\047,+\\])+$/, "", s)
+      return (length(s) >= 40 && s ~ /^[A-Za-z0-9+\/=]+$/)
+    }
+    {
+      line = $0
+      if (match(line, /-----BEGIN [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----/)) {
+        rest = substr(line, RSTART + RLENGTH)
+        sub(/^(\\n|\\r|[ \t])+/, "", rest)
+        if (match(rest, /^[A-Za-z0-9+\/=]+/) && RLENGTH >= 40) { hit(NR); pending = 0 }
+        else { pending = 5; start = NR }
+        next
+      }
+      if (pending > 0) {
+        if (line ~ /-----END /) pending = 0
+        else if (body(line)) { hit(start); pending = 0 }
+        else pending--
+      }
+    }
+    END { if (out) print out }' 2>/dev/null || true)
+  if [[ -n "$KEY_LINES" ]]; then
+    echo "$FILE|private_key_block|$KEY_LINES" >> "$DETECTION_FILE"
+    BLOCKING_ISSUES=$((BLOCKING_ISSUES + 1))
+  fi
 
   # Strip comment lines (bash/sh # comments) to avoid false positives
   # from example code in documentation
@@ -347,6 +396,13 @@ if [[ -s "$DETECTION_FILE" ]]; then
         echo "   ${MATCH_LINE}"
         echo "   → Replace the literal password with a placeholder or \$(cat ~/.password_file)"
         echo "   → Commit BLOCKED: a real-looking credential must never be committed."
+        echo ""
+        ;;
+      private_key_block)
+        error "🔴 BLOCKED — a private key in ${FILE} (${MATCH_LINE}):"
+        echo "   → Take the key out of the commit and keep it in a file outside the repo."
+        echo "   → If it was ever pushed or shared, treat it as exposed and replace it."
+        echo "   → Commit BLOCKED: a private key must never be committed, in any repo."
         echo ""
         ;;
       literal_secret_var)

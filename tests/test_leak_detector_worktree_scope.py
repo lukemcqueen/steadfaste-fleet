@@ -9,6 +9,7 @@ WARNED. A main checkout was unaffected (git does not export GIT_DIR there), whic
 Every case makes a real `git commit` through a real pre-commit hook, because the flaw lives in the
 environment git hands a hook; calling the script directly (tests/test_leak_detector_binary.py) cannot see it.
 """
+import base64
 import os
 import subprocess
 from pathlib import Path
@@ -20,6 +21,18 @@ SCRIPT = Path(__file__).resolve().parents[1] / "ops" / "scripts" / "secret-leak-
 EMAIL_LINE = "contact = someone" + "@" + "real-corp.io\n"
 # The detector's own real-credential rule (3a): curl -u with a 12+ alphanumeric password.
 SECRET_LINE = "curl " + "-u " + '"admin:' + "9f8e7d6c5b4a3f2e1d0c" + '" https://host.invalid/\n'
+# A private key as it sits in a key file: header, lines of base64, footer. The body is made here from fixed
+# bytes (it is no key at all), and the header is assembled, so this file holds nothing the rule would match.
+_KEY_BODY = base64.b64encode(bytes(range(256)) * 2).decode()
+_KEY_LINES = "\n".join(_KEY_BODY[i:i + 64] for i in range(0, len(_KEY_BODY), 64))
+
+
+def _key_header(kind, word="BEGIN"):
+    return "-----" + word + " " + kind + "PRIVATE " + "KEY-----"
+
+
+def _key_file(kind=""):
+    return _key_header(kind) + "\n" + _KEY_LINES + "\n" + _key_header(kind, "END") + "\n"
 
 
 def _clean_env(**extra):
@@ -136,3 +149,39 @@ def test_public_repo_committed_through_an_explicit_git_dir_still_blocks(repos, t
     r = run("commit", "-m", "explicit")
     run("rm", "-q", "--cached", "explicit.txt")
     assert r.returncode != 0 and "BLOCKED" in r.stdout + r.stderr, r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("checkout", CHECKOUTS)
+@pytest.mark.parametrize("kind", ["private", "public"])
+def test_a_private_key_blocks_everywhere(repos, kind, checkout):
+    """Known-bad case (2026-12-24): the detector had no rule for a private key at all, so a key file
+    committed to any repo passed with no word said."""
+    r, committed, out = _commit(repos, kind, checkout, _key_file("RSA "), "key")
+    assert not committed and r.returncode != 0, out
+    assert "BLOCKED" in out and "private key" in out, out
+    assert _KEY_BODY[:40] not in out, "the report must name the place, never print the key"
+
+
+@pytest.mark.parametrize("text", [
+    _key_file(),                                                      # PKCS#8
+    _key_file("OPENSSH "),
+    _key_file("EC "),
+    "# " + _key_file("RSA ").replace("\n", "\n# "),                   # commented out is still a key
+    _key_header("RSA ") + "\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00\n\n" + _KEY_LINES + "\n",
+    '{"private_key": "' + _key_header("") + "\\n" + _KEY_BODY + '\\n"}\n',   # one line, as in a JSON key file
+], ids=["pkcs8", "openssh", "ec", "commented", "encrypted-pem", "json-one-line"])
+def test_every_common_shape_of_a_private_key_blocks(repos, text):
+    r, committed, out = _commit(repos, "private", "main", text, "keyshape")
+    assert not committed and r.returncode != 0, out
+    assert "private key" in out, out
+
+
+@pytest.mark.parametrize("text", [
+    "The file starts with " + _key_header("RSA ") + " and ends with a footer.\n",   # prose about keys
+    "PEM = re.compile('" + _key_header("") + ".*')\n",                               # a pattern, no key
+    _key_header("") + "\n***REDACTED***\n" + _key_header("", "END") + "\n",          # a redacted example
+    _key_header("") + "\n" + _key_header("", "END") + "\n" + "sha = '" + "a" * 40 + "'\n",  # unrelated long value
+], ids=["prose", "pattern", "redacted", "empty-then-hash"])
+def test_a_key_header_with_no_key_under_it_still_commits(repos, text):
+    r, committed, out = _commit(repos, "private", "main", text, "nokey")
+    assert committed and r.returncode == 0, out
