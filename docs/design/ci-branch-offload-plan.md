@@ -241,7 +241,21 @@ failed, 32m55s. The commit was pushed to `main` only after that.
 `tests/test_ci_offload.py` drives every one of those outcomes against a real
 git repository with a local remote and a stand-in `gh`. What the tests cannot
 show is that the real `gh` answers in the shape the stand-in gives; a real
-round trip with the helper covers that and has not been made yet.
+round trip with the helper covers that.
+
+Real use so far (2026-12-24, dev box to esther):
+
+- Push refused twice by this box's push hook before anything was sent (exit
+  2): once because the governance cycle for the change was still open, once
+  because the deploy check had not been run. Both are the hook working; the
+  helper is run on a commit whose cycle is closed.
+- 16:50 KST, commit `c22d81cfd`: pushed, then **exit 7, no run started**, and
+  the branch was deleted. Cause: the push hook's check took 15 minutes, and in
+  that time another session pushed `main` with the same commit, so the `ci/`
+  branch had nothing new and GitHub started no run. The helper checks this
+  before pushing but cannot hold `main` still while the hook runs. The answer
+  was right (not a pass); the message does not name this cause.
+- A full pass through the helper: see the next entry once made.
 
 The rule sentence (section 5) is not added yet: its wording is to be agreed
 with the test-lanes work first.
