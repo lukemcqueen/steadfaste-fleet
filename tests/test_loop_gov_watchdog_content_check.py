@@ -115,3 +115,84 @@ def test_a_missing_or_corrupt_stamp_never_raises(tmp_path):
         wd = _load_watchdog(bad, [], None)
         assert wd._pre_deploy_pids() == []
         assert wd._load_stamp() == {}
+
+
+# ---- main(): what is reported, and how often --------------------------------
+# 2026-12-24: a host whose DB was writable got "lock/anomaly DETECTED ... The DB write-lock
+# resolves itself", and got it again each time one of the outdated sessions closed.
+
+STATE_TRACKER = REPO / "ops" / "scripts" / "state_tracker.py"
+
+
+class _Host:
+    """One host with outdated daemons, driven through main() with the REAL StateTracker."""
+
+    def __init__(self, tmp_path: Path, capsys, pids: list[int]):
+        self.capsys = capsys
+        self.pids = pids
+        self.module = tmp_path / "loop-gov-mcp.py"
+        stamp = tmp_path / "loop-gov-daemon.json"
+        stamp.write_text(json.dumps({
+            str(p): {"module": str(self.module), "sha256": "0" * 64} for p in pids}))
+        self.wd = _load_watchdog(stamp, [], self.module)
+        setattr(self.wd, "_loop_gov_pids", lambda: list(self.pids))
+        setattr(self.wd, "_holder_pids", lambda: ([], []))
+        spec = importlib.util.spec_from_file_location("state_tracker_under_test", STATE_TRACKER)
+        assert spec and spec.loader
+        tracker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tracker)
+        setattr(tracker, "STATE_DIR", tmp_path / "state")
+        setattr(self.wd, "StateTracker", tracker.StateTracker)
+        self.deploy("v1")
+
+    def deploy(self, text: str, age: float = 3600):
+        self.module.write_text(text)
+        os.utime(self.module, (time.time() - age,) * 2)
+
+    def tick(self, blocked: bool = False) -> str:
+        setattr(self.wd, "_db_write_blocked", lambda: blocked)
+        self.wd.main()
+        return self.capsys.readouterr().out
+
+
+def test_outdated_daemons_on_a_writable_db_are_not_reported_as_a_lock(tmp_path, capsys):
+    out = _Host(tmp_path, capsys, [11, 12]).tick()
+    assert "database OK" in out and "11, 12" in out and "restart" in out.lower()
+    for lock_wording in ("DETECTED", "write-lock", "write-blocked", "rolls its txn"):
+        assert lock_wording not in out
+
+
+def test_the_outdated_notice_is_sent_once_per_deployed_version(tmp_path, capsys):
+    host = _Host(tmp_path, capsys, [11, 12, 13])
+    assert host.tick()
+    host.pids = [11, 12]  # a session closed: the pid set changed, the version did not
+    assert host.tick() == ""
+    host.pids = []
+    assert host.tick() == ""
+    host.pids = [11]
+    assert host.tick() == ""
+    host.deploy("v2")
+    assert "database OK" in host.tick()
+
+
+def test_a_deploy_still_being_written_is_not_reported_until_it_settles(tmp_path, capsys):
+    host = _Host(tmp_path, capsys, [11])
+    host.deploy("half-written", age=0)
+    assert host.tick() == ""
+    host.deploy("v2")
+    assert "database OK" in host.tick()
+
+
+def test_a_real_lock_still_alerts_after_an_outdated_notice_for_the_same_pids(tmp_path, capsys):
+    host = _Host(tmp_path, capsys, [11, 12])
+    assert host.tick()
+    out = host.tick(blocked=True)
+    assert "DB was write-blocked" in out and "STILL write-blocked" in out
+    assert host.tick(blocked=True) == "", "an unchanged lock is not repeated"
+
+
+def test_a_second_lock_alerts_again_after_the_first_one_cleared(tmp_path, capsys):
+    host = _Host(tmp_path, capsys, [11])
+    assert "DB was write-blocked" in host.tick(blocked=True)
+    host.tick()
+    assert "DB was write-blocked" in host.tick(blocked=True)

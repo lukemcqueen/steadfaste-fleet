@@ -492,48 +492,28 @@ durable fix is a per-pid stamp map so every daemon is verified by content
 and the byte-identical rewrite stops re-warning. **That fix has landed** —
 the stamp is now a per-pid map (`pid` → `module` + `sha256` + `started`), so
 the doctor can content-verify every daemon and the mtime comparison is only a
-fallback for a daemon with no stamp entry. The SAME flaw survives in the lock
-watchdog's secondary path, which still compares start time against mtime — see
-below.
+fallback for a daemon with no stamp entry. The lock watchdog verifies by content
+the same way.
 
-### Pitfall 11b: The lock WATCHDOG's "pre-deploy code" line is a deploy artifact — its REASON string is the measurement
+### Pitfall 11b: The lock WATCHDOG sends two different messages — only one is a lock
 
-`agent-loop-gov-lock-watchdog.py` is alert-only by operator directive (never auto-kill) and emits ONE
-line carrying TWO independent findings. Only the bracketed REASON says which one fired, and the rest
-of the line is fixed boilerplate that prints on BOTH paths:
+`agent-loop-gov-lock-watchdog.py` is alert-only by operator directive (never auto-kill):
 
-- **`[DB was write-blocked]`** — the PRIMARY signal: a real `BEGIN IMMEDIATE` on
-  `loop-governance.db` timed out (`busy_timeout` 10s, deliberately past `begin_change`'s 5s), so a
-  write txn has been stuck >10s. This is the deadlock, and the named pids are fd-holders of the DB.
-- **`[running pre-deploy code]`** — the SECONDARY path, emitted ONLY when the primary probe found
-  the DB **WRITABLE**. There is no deadlock and nothing to roll back; the daemons were merely older
-  than the module's mtime. Read the reason before proposing any remedy, and never quote the
-  "resolves itself once the daemon rolls its txn back" prose back as a finding — on this path it
-  describes a condition that was not measured.
+- **`lock/anomaly DETECTED … [DB was write-blocked]`** (or `write-BLOCKED`) — a real `BEGIN IMMEDIATE`
+  on `loop-governance.db` timed out (10s, deliberately past `begin_change`'s 5s), so a write txn is
+  stuck. This is the deadlock. Inspect the named pids; do not kill them as a working norm. Where there
+  is no `/proc` (macOS) the pids are only the outdated daemons, not proven holders.
+- **`database OK … still run the code from before the last governance-server update`** — nothing is
+  locked. The named daemons loaded a module whose content has since changed (checked per pid against
+  the sha256 in the daemon stamp). Restart the sessions that own them when convenient: a gateway
+  restart for Hermes, reopening the session or app for Claude Code. Sent once per deployed version.
 
-**Why the secondary path fires on a healthy host — it is a probe-subject mismatch, not stale code:**
+Until 2026-12-24 both used the lock wording, told apart only by a bracketed `[running pre-deploy code]`,
+and the second repeated whenever the set of pids changed. A host that has not updated since still does
+that: read the bracket first.
 
-- It compares the daemon's start time against the **deployed** module's mtime, while the daemons
-  actually LOAD the module from the **repo** checkout — two different files. `fleet-update.sh`
-  force-rewrites the deployed copy on every run, so its mtime jumps ahead of every running daemon:
-after EVERY deploy, EVERY daemon in view reads "pre-deploy". A single 120 s grace window does not
-  help, because the deploy that just ran is by definition newer than every daemon.
-- **Verify by CONTENT before believing it.** The per-pid stamp already holds the `module` path and
-  `sha256` each daemon loaded — compare that sha against the live module's. Equal shas mean the
-  daemons ARE current and the flag is the heuristic's flaw. Check the sha the daemon recorded, not
-  the one you compute for the file you assume it read.
-- **A repo-vs-deployed `sha256` difference for a `.py`/`.sh` is expected, not drift** — the deploy
-  prepends a generated `# SOURCE: <repo-path>` header. Strip headers before comparing, and never
-  report a header-only difference as staleness.
-- **It re-alerts every session BY CONSTRUCTION.** The StateTracker suppression fingerprint is the
-  PID SET, and every Hermes session (gateway or cron worker) spawns its own loop-governance + review
-  pair — so each new session is a new fingerprint and a fresh alert with nothing wrong. Several
-  daemons "in view" is N sessions × 2 roles, not an accumulating leak; confirm liveness with `ps`
-  before treating the count as evidence.
-
-The durable fix belongs where the comparison is made: verify each daemon by CONTENT against the
-module IT recorded, never by mtime against a file it did not load. Until that lands, treat this line
-as a deploy artifact and KILL NOTHING — the alert-only design is what keeps the evidence readable.
+Several daemons are N sessions × 2 roles, not an accumulating leak. A repo-vs-deployed `sha256`
+difference for a `.py`/`.sh` is expected (the deploy prepends a `# SOURCE:` header), not drift.
 
 **Reading a peer host's live state:** use ONE clean command per call (`ssh <host> "ps -eo pid,lstart,cmd"`,
 `ssh <host> cat <state.json>`, `ssh <host> sha256sum <paths>`). A compound command is write-class to the

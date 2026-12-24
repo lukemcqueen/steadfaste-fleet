@@ -39,10 +39,15 @@ Design (alert-only backstop, per operator directive "no brute-force killing"):
      alert read "running pre-deploy code" while the DB probe had SUCCEEDED, i.e.
      nothing was locked). pids the stamp does not know fall back to that mtime
      test, with the grace window.
+     This is NOT a lock, so it has its own message and its own state, sent once per
+     deployed version. (Until 2026-12-24 it shared the lock alert's text and state:
+     it read as a lock, repeated whenever a session closed, and could silence a
+     real lock naming the same pids.)
 
 Watchdog pattern (StateTracker-gated, no_agent):
-  - Empty stdout -> silent (DB writable AND no stale-deploy daemon).
-  - Text output  -> alert (stuck lock held by loop-gov daemon(s), named by pid).
+  - Empty stdout                -> silent (nothing new to report).
+  - "DETECTED" / "write-BLOCKED" -> alert: stuck lock, daemons named by pid.
+  - "database OK"               -> notice: outdated daemons, nothing is locked.
 
 Cross-platform:
   - ps lstart: Linux GNU ps and macOS BSD ps both emit 'Wed Sep 29 23:47:11 2026'
@@ -61,6 +66,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -88,7 +94,8 @@ STAMP_PATH = HOME / ".steadfaste-fleet" / "state" / "loop-gov-daemon.json"
 # stuck txn is detected (healthy in-flight writes commit in <ms).
 PROBE_TIMEOUT_MS = 10_000
 # GRACE_SECONDS: on the mtime (secondary) path, a daemon spawned within this
-# window of the deploy is itself a clean respawn — never flag it stale.
+# window of the deploy is itself a clean respawn — never flag it stale. Also how
+# long a freshly written module must settle before its outdated daemons are reported.
 GRACE_SECONDS = 120.0
 
 
@@ -266,59 +273,86 @@ def _pre_deploy_pids() -> list[int]:
     return stale
 
 
+def _report_outdated(pids: list[int]) -> None:
+    """Print one notice per deployed version for daemons that still run older code.
+
+    Only called when the DB is writable, so it must never speak of a lock. State is kept per
+    module file and keyed on that file's CURRENT content, never on the pid set: closing one
+    outdated session changes the pids but is not news. A module written within GRACE_SECONDS
+    may be a deploy in progress (it can be written more than once), so it waits for a later run.
+    """
+    stamp = _load_stamp()
+    by_module: dict[str, list[int]] = {}
+    for pid in pids:
+        module = (stamp.get(str(pid)) or {}).get("module")
+        by_module.setdefault(
+            module if isinstance(module, str) else str(DEPLOYED_MCP), []).append(pid)
+
+    news: list[int] = []
+    for module, module_pids in sorted(by_module.items()):
+        try:
+            if time.time() - os.stat(module).st_mtime < GRACE_SECONDS:
+                continue
+        except OSError:
+            pass  # module gone: we cannot verify, so report it
+        key = hashlib.sha256(module.encode()).hexdigest()[:8]
+        action = StateTracker(f"loop-gov-outdated-daemon-{key}").evaluate(
+            _module_sha(module) or "unreadable", has_issues=True)
+        if action == "alert":
+            news.extend(module_pids)
+    if news:
+        print(
+            f"{_cron_ts('loop-gov-lock-watchdog')} database OK (writable, nothing is stuck). "
+            f"{len(news)} loop-gov daemon(s) still run the code from before the last "
+            f"governance-server update: pids {', '.join(str(p) for p in sorted(news))}. "
+            f"Restart the agent sessions that own them when convenient; do not kill the pids. "
+            f"Sent once per deployed version.")
+
+
 def main() -> int:
     db_blocked = _db_write_blocked()
+    outdated = _pre_deploy_pids()
+    lock_tracker = StateTracker("loop-gov-lock-watchdog")
 
-    # SECONDARY: pre-deploy daemons run stale code that will leak on next write.
-    secondary_stale = _pre_deploy_pids()
-
-    if db_blocked:
-        # PRIMARY: DB is locked -> surface its loop-gov fd-holders (alert-only).
-        loop_holders, other_holders = _holder_pids()
-        alert_targets = sorted(set(loop_holders) | set(secondary_stale))
-    else:
-        # DB writable -> only the stale-code (secondary) path applies.
-        alert_targets = sorted(set(secondary_stale))
-        other_holders = []
-
-    if not alert_targets:
-        if db_blocked:
-            _, other_holders = _holder_pids()
-            print(
-                f"{_cron_ts('loop-gov-lock-watchdog')} loop-governance.db is write-BLOCKED "
-                f"but no loop-gov daemon holds the fd. Other holders: "
-                f"{'; '.join(other_holders) if other_holders else 'none attributed (off-Linux?)'}. "
-                f"DB={DB_PATH}")
-            return 1
-        return 0  # silent — clean
-
-    still_blocked = _db_write_blocked() if db_blocked else False
-
-    fp = "|".join(str(p) for p in sorted(alert_targets)) or "none"
-    action = StateTracker("loop-gov-lock-watchdog").evaluate(
-        fp, has_issues=bool(alert_targets))
-
-    if action == "silent":
+    if not db_blocked:
+        # Clear the lock state, or the next lock naming the same pids reads as a duplicate.
+        lock_tracker.evaluate("writable", has_issues=False)
+        _report_outdated(outdated)
         return 0
 
-    lines: list[str] = []
-    if alert_targets:
-        reason = "DB was write-blocked" if db_blocked else "running pre-deploy code"
-        lines.append(
-            f"{_cron_ts('loop-gov-lock-watchdog')} lock/anomaly DETECTED — alert-only "
-            f"(no auto-kill): {len(alert_targets)} loop-gov daemon(s) in view [{reason}]: "
-            f"pids {', '.join(str(p) for p in alert_targets)}. "
-            f"The DB write-lock resolves itself once the daemon running the "
-            f"_record_review leak-fix rolls its txn back; if it persists, inspect "
-            f"these pids (do NOT blindly SIGTERM — killing as a working norm is "
-            f"rejected).")
+    # PRIMARY: DB is locked -> surface its loop-gov fd-holders (alert-only).
+    loop_holders, other_holders = _holder_pids()
+    alert_targets = sorted(set(loop_holders) | set(outdated))
+
+    if not alert_targets:
+        print(
+            f"{_cron_ts('loop-gov-lock-watchdog')} loop-governance.db is write-BLOCKED "
+            f"but no loop-gov daemon holds the fd. Other holders: "
+            f"{'; '.join(other_holders) if other_holders else 'none attributed (off-Linux?)'}. "
+            f"DB={DB_PATH}")
+        return 1
+
+    still_blocked = _db_write_blocked()
+
+    fp = "|".join(str(p) for p in alert_targets)
+    if lock_tracker.evaluate(fp, has_issues=True) == "silent":
+        return 0
+
+    lines = [
+        f"{_cron_ts('loop-gov-lock-watchdog')} lock/anomaly DETECTED — alert-only "
+        f"(no auto-kill): {len(alert_targets)} loop-gov daemon(s) in view "
+        f"[DB was write-blocked]: pids {', '.join(str(p) for p in alert_targets)}. "
+        f"The DB write-lock resolves itself once the daemon running the "
+        f"_record_review leak-fix rolls its txn back; if it persists, inspect "
+        f"these pids (do NOT blindly SIGTERM — killing as a working norm is "
+        f"rejected)."]
     if still_blocked:
         other = f"{'; '.join(other_holders) if other_holders else 'none'}"
         lines.append(
             f"{_cron_ts('loop-gov-lock-watchdog')} loop-governance.db STILL write-blocked. "
             f"Non-loop-gov holders: {other}. "
             f"Requires operator attention — do NOT bypass the enforcer.")
-    elif db_blocked and not still_blocked:
+    else:
         lines.append(
             f"{_cron_ts('loop-gov-lock-watchdog')} lock recovered — DB writable.")
 
