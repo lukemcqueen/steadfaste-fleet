@@ -6674,14 +6674,16 @@ def _medium_findings(annotating: list, cycle_id, sha: str = "") -> list:
 KNOWN_LIMIT_MIN_REASON = 8
 
 
-_TESTS_PASSED_RE = re.compile(r"\b([1-9]\d*)\s+(?:checks?\s+)?pass(?:ed)?\b|\bpass(?:ed)?\b.*\b(?:rc|exit)\s*=?\s*0\b"
-                              r"|\b(?:rc|exit)\s*=?\s*0\b.*\bpass(?:ed)?\b", re.I)
-# Any non-zero failure signal refuses, in every spelling seen: "2 failed", "2 checks failed",
-# "failed: 3" / "FAILED=3", and a non-zero "rc=1" / "exit 2" / "exit code: 1". Zero forms pass.
-_TESTS_FAILED_RE = re.compile(
-    r"\b[1-9]\d*\s+(?:\w+\s+){0,2}?(?:failed|failures?|errors?)\b"
-    r"|\b(?:failed|failures?|errors?)\b\s*[:=]?\s*[1-9]\d*"
-    r"|\b(?:rc|exit(?:\s+code)?|returncode)\s*[:=]?\s*[1-9]\d*", re.I)
+_TESTS_PASSED_RE = re.compile(r"\b[1-9]\d*\s+(?:\w+\s+){0,2}?pass(?:ed|es)?\b"
+                              r"|\bpass(?:ed|es)?\b.*\b(?:rc|exit)\s*[:=]?\s*0\b"
+                              r"|\b(?:rc|exit)\s*[:=]?\s*0\b.*\bpass(?:ed|es)?\b", re.I)
+# Fail closed by INVERSION: only an explicit zero ("0 failed", "0 checks failed", "failed: 0",
+# "0 errors") is let through; any other fail/error word refuses, whatever the spelling ("3 fail",
+# "FAILED tests/x.py::t", "failed: 3"). Any non-zero exit/rc/returncode/"exit status" refuses.
+_ZERO_FAIL_RE = re.compile(r"\b0\s+(?:\w+\s+){0,2}?(?:fail\w*|errors?)\b"
+                           r"|\b(?:fail\w*|errors?)\b\s*[:=]\s*0\b", re.I)
+_ANY_FAIL_RE = re.compile(r"\b(?:fail\w*|errors?)\b", re.I)
+_EXIT_CODE_RE = re.compile(r"\b(?:rc|exit(?:\s+(?:code|status))?|returncode)\s*[:=]?\s*(\d+)", re.I)
 
 
 def _derived_unscored_reason(tests_run) -> tuple[Optional[str], Optional[str]]:
@@ -6694,7 +6696,8 @@ def _derived_unscored_reason(tests_run) -> tuple[Optional[str], Optional[str]]:
     if len(text) < 8:
         return None, ("tests_run needs the command and its result, e.g. "
                       "'pytest tests/test_x.py → 48 passed' (8+ chars)")
-    if _TESTS_FAILED_RE.search(text):
+    if (_ANY_FAIL_RE.search(_ZERO_FAIL_RE.sub("", text))
+            or any(int(c) != 0 for c in _EXIT_CODE_RE.findall(text))):
         return None, "tests_run reports failures/errors — fix them, or close with scores/unscored_reason"
     if not _TESTS_PASSED_RE.search(text):
         return None, "tests_run must show a pass count (e.g. '48 passed') — or pass scores/unscored_reason"

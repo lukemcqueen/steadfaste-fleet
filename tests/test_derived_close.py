@@ -56,7 +56,13 @@ for bad, why in (("", "empty"), ("   ", "blank"), ("ok", "too short"), (None, "N
                  ("FAILED=3 passed=45", "label=count form"),
                  ("48 passed, rc=1", "non-zero rc"),
                  ("48 passed, exit 2", "non-zero exit"),
-                 ("48 passed; exit code: 1", "exit code label")):
+                 ("48 passed; exit code: 1", "exit code label"),
+                 ("bun test → 12 pass, 3 fail", "bare 'fail' with a count"),
+                 ("12 pass, FAIL: 3", "FAIL label with a count"),
+                 ("48 passed, exit status 1", "exit status"),
+                 ("47 passed, FAILED tests/test_x.py::test_y", "uncounted FAILED line"),
+                 ("12 passed, 0 failed, rc=1", "zero failed but non-zero rc"),
+                 ("12 passed, 0 failed, 1 error", "zero failed hides an error")):
     r, e = fn(bad)
     check(f"refuses {why}: {bad!r}", r is None and bool(e), f"{r!r} {e!r}")
 
