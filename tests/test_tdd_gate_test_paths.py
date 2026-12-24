@@ -41,6 +41,7 @@ def _is_test(path):
     "tests/test_a.py",
     "test/a.rb",
     "spec/models/user_spec.rb",
+    "specs/models/user_spec.rb",                  # by its name, not by the folder
     "app/__tests__/a.js",
     "app/__test__/a.js",
     "services/api/integration_tests/flow.py",
@@ -62,6 +63,8 @@ def test_a_test_file_is_a_test(path):
     "docs/notes.test.md",            # a test NAME counts only on a code file
     "src/testing.py",
     "src/spectrum.py",
+    "specs/feature.md",              # a folder of design documents is no test folder
+    "specs/api/schema.py",
 ])
 def test_production_code_is_not_a_test(path):
     assert not _is_test(path), path

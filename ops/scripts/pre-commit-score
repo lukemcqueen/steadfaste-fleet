@@ -1270,7 +1270,8 @@ fi
 # code was refused as untested: the staged-test pattern knew neither a `tests_unit/` folder nor a
 # `*.test.tsx` name, though the new-code filter already took `*.test.*` for a test.)
 # A path is a test file when, case ignored, EITHER
-#   - one of its folders is tests, test, spec, specs, __tests__, __test__, or is joined to "test(s)"
+#   - one of its folders is tests, test, spec, __tests__, __test__ (not `specs`, which often holds
+#     design documents: a file there counts only by its name), or is joined to "test(s)"
 #     by _ or - at its start or end (tests_unit, tests-e2e, integration_tests, unit-tests). "test"
 #     inside a word (contest, latest, protest_utils) names no test folder. Any file there counts,
 #     whatever its extension, as before;
@@ -1279,7 +1280,7 @@ fi
 # Pure bash, no subprocess for a lower-case path (bash 3.2 on macOS and bash 5 on Linux).
 # Proof: tests/test_tdd_gate_test_paths.py runs this block as it stands here.
 _TDD_CODE_EXTS_RE='\.(py|ts|tsx|js|jsx|mjs|cjs|go|rs|rb|java|kt|swift|c|cpp|php)$'
-_TDD_TEST_DIR_RE='(^|/)(tests?|specs?|__tests?__|tests?[_-][a-z0-9_-]+|[a-z0-9_-]+[_-]tests?)/'
+_TDD_TEST_DIR_RE='(^|/)(tests?|spec|__tests?__|tests?[_-][a-z0-9_-]+|[a-z0-9_-]+[_-]tests?)/'
 _TDD_TEST_NAME_RE='^(test_|test-|spec\.)|(_test|_spec)\.|\.test\.|\.spec\.'
 _tdd_is_test_path() {
   local p="$1" base
