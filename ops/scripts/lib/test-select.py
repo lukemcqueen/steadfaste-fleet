@@ -173,18 +173,30 @@ def _loads(text: str, path: str) -> bool:
                 or re.search(rf"^[^\n#]*{_LOADERS}[^\n]*(?<![\w-]){name}(?![\w-])", text, re.M))
 
 
-def _names_exactly(text: str, path: str) -> bool:
-    """`text` names THIS file and not another one with the same basename: the repo path, `parent/basename`,
-    `parent.stem` or `from ...parent import stem`."""
-    if path in text:
-        return True
+def _names_exactly(text: str, path: str, same_name: list[str]) -> bool:
+    """`text` names THIS file and no other file with its basename. `same_name`: every repo file with that
+    basename, `path` included. A path token in the text counts when exactly one of those files fits it (the token
+    may be a suffix of the repo path, or the repo path with a prefix such as an absolute directory), and that one
+    is `path`. `parent.stem` and `from parent import stem` count when no other file shares parent and basename."""
+    name = path.rsplit("/", 1)[-1]
+    for m in re.finditer(r"[\w./-]*(?<![\w-])" + re.escape(name) + r"(?![\w-])", text):
+        token = m.group(0)
+        while token.startswith("./"):
+            token = token[2:]
+        if "/" not in token:
+            continue                                    # the bare name: the caller decides what that is worth
+        fits = [f for f in same_name if f == token or f.endswith("/" + token)]      # the token is a path suffix
+        if not fits:                                                               # ...or a longer, prefixed path
+            longer = [f for f in same_name if token.endswith("/" + f)]
+            fits = [f for f in longer if len(f) == max(map(len, longer))]
+        if fits == [path]:
+            return True
     if "/" not in path:
         return False
-    parent, name = path.rsplit("/", 2)[-2:]
-    if re.search(r"(?<![\w-])" + re.escape(f"{parent}/{name}"), text):
-        return True
+    parent = path.rsplit("/", 2)[-2]
     stem = name[:-3] if name.endswith(".py") else ""
-    if stem and re.fullmatch(r"[A-Za-z_]\w*", stem) and re.fullmatch(r"[A-Za-z_]\w*", parent):
+    if (stem and re.fullmatch(r"[A-Za-z_]\w*", stem) and re.fullmatch(r"[A-Za-z_]\w*", parent)
+            and [f for f in same_name if f == f"{parent}/{name}" or f.endswith(f"/{parent}/{name}")] == [path]):
         return bool(re.search(rf"\b{parent}\.{stem}\b", text)
                     or re.search(rf"^[ \t]*from[ \t]+[\w.]*\b{parent}[ \t]+import[ \t][^\n#]*\b{stem}\b", text, re.M))
     return False
@@ -285,9 +297,9 @@ def select(repo: Path, changed: list[str], files: list[str] | None = None,
     selected: dict[str, list[str]] = {}
     full: list[str] = list(extra_full or [])
     hubs: dict[str, int] = {}
-    basename_count: dict[str, int] = {}
+    by_basename: dict[str, list[str]] = {}
     for f in files:
-        basename_count[f.rsplit("/", 1)[-1]] = basename_count.get(f.rsplit("/", 1)[-1], 0) + 1
+        by_basename.setdefault(f.rsplit("/", 1)[-1], []).append(f)
 
     def add(test: str, reason: str) -> None:
         reasons = selected.setdefault(test, [])
@@ -295,12 +307,16 @@ def select(repo: Path, changed: list[str], files: list[str] | None = None,
             reasons.append(reason)
 
     def shared(path: str) -> bool:
-        return basename_count.get(path.rsplit("/", 1)[-1], 0) > 1
+        return len(same_name(path)) > 1
+
+    def same_name(path: str) -> list[str]:
+        others = by_basename.get(path.rsplit("/", 1)[-1], [])
+        return others if path in others else others + [path]      # a deleted file is still one of them
 
     def names(text: str, path: str) -> tuple[bool, bool]:
         """(text names `path`, and it is certain which file is meant). With a/utils.py and b/utils.py a bare
         `utils.py` or `import utils` still selects the test, but does not prove that b/utils.py is covered."""
-        if _names_exactly(text, path):
+        if _names_exactly(text, path, same_name(path)):
             return True, True
         if _names(text, path, shared(path)):
             return True, not shared(path)
@@ -332,14 +348,17 @@ def select(repo: Path, changed: list[str], files: list[str] | None = None,
             # one hop: a code file (Python or not, imported or loaded by path) that names the changed file is a
             # consumer, and the tests that name the consumer run too
             for src, text in sources().items():
-                if src != path and names(text, path)[0]:
+                if src == path:
+                    continue
+                hit, link_exact = names(text, path)
+                if hit:
                     refs = referencing(src)
                     if len(refs) > HUB_TESTS and not _loads(text, path):
                         hubs.setdefault(src, len(refs))   # it lists the file; its tests are not this file's tests
                         continue
                     for t, exact in refs:
                         add(t, f"names {src}, which uses {path}")
-                        covered = covered or exact
+                        covered = covered or (link_exact and exact)   # both links must be unambiguous
         for glob, mapped in rules:
             if fnmatch.fnmatch(path, glob):
                 stale = [t for t in mapped if t not in test_set]

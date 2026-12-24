@@ -443,3 +443,37 @@ def test_known_bad_a_file_only_a_hub_mentions_is_not_covered(repo):
         files[f"tests/test_inst{i}.py"] = "I = 'scripts/installer.sh'\n\ndef test_i():\n    assert True\n"
     _write(repo, files)
     assert ts.select(repo, ["lib/orphan.sh"])["verdict"] == "full-required"
+
+
+# ---- known-bad cases from the re-review of cycle 17558 (ADV-0-4, second round) ----
+
+def test_known_bad_an_ambiguous_consumer_link_is_not_coverage(repo):
+    _write(repo, {"a/utils.py": "X = 1\n", "b/utils.py": "X = 2\n", "a/app.py": "import utils\n",
+                  "tests/test_app.py": "P = 'a/app.py'\n\ndef test_a():\n    assert True\n"})
+    r = ts.select(repo, ["b/utils.py"])
+    assert "tests/test_app.py" in r["test_files"] and r["verdict"] == "full-required"
+    _write(repo, {"a/app.py": "from b import utils\n"})
+    assert ts.select(repo, ["b/utils.py"])["verdict"] == "targeted"
+
+
+def test_known_bad_a_root_file_is_not_named_by_a_nested_path_with_its_name(repo):
+    _write(repo, {"utils.py": "X = 1\n", "a/utils.py": "X = 2\n",
+                  "tests/test_nested.py": "P = 'a/utils.py'\n\ndef test_a():\n    assert True\n"})
+    assert ts.select(repo, ["utils.py"])["verdict"] == "full-required"
+    assert ts.select(repo, ["a/utils.py"])["verdict"] == "targeted"
+
+
+def test_known_bad_two_files_sharing_parent_and_basename(repo):
+    _write(repo, {"x/scripts/run.sh": "#!/bin/sh\n", "y/scripts/run.sh": "#!/bin/sh\n",
+                  "tests/test_x.py": "P = 'x/scripts/run.sh'\n\ndef test_a():\n    assert True\n",
+                  "tests/test_short.py": "P = 'scripts/run.sh'\n\ndef test_a():\n    assert True\n"})
+    r = ts.select(repo, ["y/scripts/run.sh"])
+    assert r["verdict"] == "full-required" and "tests/test_short.py" in r["test_files"]
+    assert ts.select(repo, ["x/scripts/run.sh"])["verdict"] == "targeted"
+
+
+def test_an_absolute_or_prefixed_path_still_names_the_file(repo):
+    _write(repo, {"a/utils.py": "X = 1\n", "b/utils.py": "X = 2\n",
+                  "tests/test_abs.py": "P = '/srv/checkout/b/utils.py'\n\ndef test_a():\n    assert True\n"})
+    assert ts.select(repo, ["b/utils.py"])["verdict"] == "targeted"
+    assert ts.select(repo, ["a/utils.py"])["verdict"] == "full-required"
