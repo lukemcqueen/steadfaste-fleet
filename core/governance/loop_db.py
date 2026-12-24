@@ -57,13 +57,82 @@ def cap_content(content: str, original_len: Optional[int] = None,
 
     The marker is INSIDE the cap (result is at most `cap` chars), so applying this
     to already-capped text is a no-op — the retention job relies on that to be
-    idempotent. Call after sanitize_code, never before: cutting first could leave
-    the head of a secret the redaction regex no longer matches.
+    idempotent. Call after redaction, never before: cutting first could leave the
+    head of a secret the redaction regex no longer matches. LoopDB.sanitize_for_store
+    does both, and handles a secret that crosses its cut.
     """
     if len(content) <= cap:
         return content
-    marker = f"\n[... truncated from {original_len or len(content)} chars; hash is of the full text ...]"
+    marker = _truncation_marker(original_len or len(content))
     return content[: cap - len(marker)] + marker
+
+
+def _truncation_marker(original_len: int) -> str:
+    return f"\n[... truncated from {original_len} chars; hash is of the full text ...]"
+
+
+# Redacting a whole 123 MB merge took ~12 s to keep 64 KB of it, so text longer than
+# this is redacted only up to here. The part past CONTENT_CAP is slack: redaction
+# shortens text, and what is stored should still fill the cap when it does.
+SANITIZE_WINDOW = CONTENT_CAP * 2
+
+_ASSIGNMENT_HEAD = (r'(?i)(api_key|api_secret|token|password|secret|private_key)'
+                    r'\s*[=:]\s*["\'][^"\']')
+_ASSIGNMENT = re.compile(_ASSIGNMENT_HEAD + r'+["\']')
+_ASSIGNMENT_OPEN = re.compile(_ASSIGNMENT_HEAD + r'*\Z')
+_URL_HEAD = r'(?i)(postgresql|mysql|mongodb|redis|amqp|https?)://'
+_URL_OPEN = re.compile(_URL_HEAD)
+_URL = re.compile(_URL_HEAD + r'[^@]+@')
+_URL_REDACTED = r'\1://***:***@'
+_PEM_BEGIN = r'-----BEGIN\s+(RSA\s+)?PRIVATE\s+KEY-----'
+_PEM_END = r'-----END\s+(RSA\s+)?PRIVATE\s+KEY-----'
+_PEM_OPEN = re.compile(f'(?=({_PEM_BEGIN}))')  # lookahead: two openings can share dashes
+_PEM_CLOSE = re.compile(_PEM_END)
+_PEM = re.compile(_PEM_BEGIN + '.*?' + _PEM_END, re.DOTALL)
+
+
+def _redact_assignments(text: str) -> str:
+    return _ASSIGNMENT.sub(r'\1 = "***REDACTED***"', text)
+
+
+def _redact_urls(text: str) -> str:
+    # Nothing can match past the last '@'; scanning there is quadratic in the URLs.
+    end = text.rfind("@") + 1
+    return _URL.sub(_URL_REDACTED, text[:end]) + text[end:]
+
+
+def _redact_pem(text: str) -> str:
+    # Likewise: every match ends with this, so nothing can match past the last one.
+    before, tail, after = text.rpartition("KEY-----")
+    return _PEM.sub('-----BEGIN PRIVATE KEY-----\n***REDACTED***\n-----END PRIVATE KEY-----',
+                    before + tail) + after
+
+
+def _redacted_prefix(text: str, window: int) -> str:
+    """The start of LoopDB.sanitize_code(text), made from text[:window] only.
+
+    A secret crossing the cut has no ending to match, so everything from its opening
+    is dropped. That is done after EACH stage: a later stage can swallow the opening
+    an earlier one left (a URL running to the '@' inside a password), after which
+    nothing shows that the rest is a secret.
+    """
+    out = _redact_assignments(text[:window])
+    dropped = ""
+    unfinished = _ASSIGNMENT_OPEN.search(out)
+    if unfinished:
+        out, dropped = out[:unfinished.start()], out[unfinished.start():]
+
+    out = _redact_urls(out)
+    if "@" in dropped or text.find("@", window) != -1:
+        unfinished = _URL_OPEN.search(out, out.rfind("@") + 1)
+        if unfinished:  # redacted up to that '@', as the full text would be
+            out = out[:unfinished.start()] + unfinished.expand(_URL_REDACTED)
+
+    out = _redact_pem(out)
+    for begin in _PEM_OPEN.finditer(out):
+        if not _PEM_CLOSE.search(out, begin.end(1)):
+            return out[:begin.start()]
+    return out
 
 
 class LoopDB:
@@ -196,10 +265,10 @@ class LoopDB:
 
         if spec_text:
             spec_hash = content_hash(spec_text)
-            self.store_content(spec_hash, self.sanitize_code(spec_text), "spec")
+            self.store_content(spec_hash, self.sanitize_for_store(spec_text), "spec")
         if code_text:
             code_hash = content_hash(code_text)
-            self.store_content(code_hash, self.sanitize_code(code_text), "code")
+            self.store_content(code_hash, self.sanitize_for_store(code_text), "code")
         if test_output:
             test_hash = content_hash(test_output)
             self.store_content(test_hash, test_output, "test_output")
@@ -374,6 +443,17 @@ class LoopDB:
             "saved_bytes": before - after,
         }
 
+    @classmethod
+    def sanitize_for_store(cls, text: str) -> str:
+        """Redact text for content_assets, reading only the part that can be stored.
+
+        Text within SANITIZE_WINDOW is redacted whole, longer text by _redacted_prefix.
+        """
+        if len(text) <= SANITIZE_WINDOW:
+            return cap_content(cls.sanitize_code(text), len(text))
+        marker = _truncation_marker(len(text))
+        return _redacted_prefix(text, SANITIZE_WINDOW)[: CONTENT_CAP - len(marker)] + marker
+
     @staticmethod
     def sanitize_code(code: str) -> str:
         """Remove potential secrets from code before storage.
@@ -383,26 +463,7 @@ class LoopDB:
           - Connection strings with credentials
           - Private key blocks
         """
-        # API keys / tokens / passwords in variable assignments
-        sanitized = re.sub(
-            r'(?i)(api_key|api_secret|token|password|secret|private_key)\s*[=:]\s*["\'][^"\']+["\']',
-            r'\1 = "***REDACTED***"',
-            code,
-        )
-        # Connection strings with credentials
-        sanitized = re.sub(
-            r'(?i)(postgresql|mysql|mongodb|redis|amqp|https?)://[^@]+@',
-            r'\1://***:***@',
-            sanitized,
-        )
-        # PEM private key blocks
-        sanitized = re.sub(
-            r'-----BEGIN\s+(RSA\s+)?PRIVATE\s+KEY-----.*?-----END\s+(RSA\s+)?PRIVATE\s+KEY-----',
-            '-----BEGIN PRIVATE KEY-----\n***REDACTED***\n-----END PRIVATE KEY-----',
-            sanitized,
-            flags=re.DOTALL,
-        )
-        return sanitized
+        return _redact_pem(_redact_urls(_redact_assignments(code)))
 
     def _write_event(self, cycle_id: int, task_id: str, cycle_num: int,
                      completeness: float, quality: float, progress: float,

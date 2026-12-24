@@ -1,0 +1,33 @@
+Running: bash -o pipefail -c "$HOME/.steadfaste-fleet/venv/bin/python" -m pytest core/governance/tests tests/test_content_cap.py tests/test_cycle_store_hygiene_claims.py -q -p no:cacheprovider 2>&1 | sed -e "s#$HOME#<HOME>#g" -e "s#pytest-of-$USER#pytest-of-<USER>#g"
+rc: 0
+when: 2026-12-24T07:33:29Z
+
+[heavy-slot] 85 tests, quick lane (estimated 37s)
+[progress 16:32:51 KST] 0/85 0.0% | pass 0 fail 0 skip 0 | 0s elapsed, ETA ~37s (history) | load 16.0/10cpu rss 49MB | collected
+============================= test session starts ==============================
+platform darwin -- Python 3.12.13, pytest-9.1.1, pluggy-1.6.0
+rootdir: <HOME>/steadfaste-fleet-wt-scorer-large
+configfile: pytest.ini
+plugins: timeout-2.4.0, anyio-4.15.1
+timeout: 120.0s
+timeout method: signal
+timeout func_only: False
+collected 85 items
+
+core/governance/tests/test_large_commits.py ............................ [ 32%]
+.......                                                                  [ 41%]
+core/governance/tests/test_loop_scorer.py ...........................    [ 72%]
+core/governance/tests/test_score_cycle.py .....                          [ 78%]
+core/governance/tests/test_weight_normalization.py .....                 [ 84%]
+tests/test_content_cap.py .........                                      [ 95%]
+tests/test_cycle_store_hygiene_claims.py ....                            [100%][progress 16:33:28 KST] 85/85 100.0% | pass 85 fail 0 skip 0 | 37s elapsed, ETA ~0s (history) | slowest tests/test_content_cap.py::test_locked_db_aborts_loudly_and_changes_nothing 30s | load 15.8/10cpu rss 124MB | finished
+
+
+=============================== warnings summary ===============================
+core/governance/tests/test_loop_scorer.py:10
+  <HOME>/steadfaste-fleet-wt-scorer-large/core/governance/tests/test_loop_scorer.py:10: PytestUnknownMarkWarning: Unknown pytest.mark.online - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    pytestmark = pytest.mark.online
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+======================== 85 passed, 1 warning in 37.93s ========================
+sha256: 8b925afb7b5083c4f1896048b6552fbee777061aae24389b9059dddac5d8a261

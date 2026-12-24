@@ -148,9 +148,7 @@ def score_progress(previous_output: str, current_output: str) -> float:
     # the unified diff between prev and current. The diff is small for small
     # commits, so its embedding changes meaningfully even when the full files
     # are 99% identical in the first window.
-    import difflib
-    diff_text = "\n".join(difflib.unified_diff(
-        previous_output.splitlines(), current_output.splitlines(), lineterm=""))
+    diff_text = _changed_region(previous_output.splitlines(), current_output.splitlines())
     if not diff_text.strip():
         # No textual difference at all — genuinely no progress
         return 0.0
@@ -173,6 +171,32 @@ def score_progress(previous_output: str, current_output: str) -> float:
     cache_boost = _cache_boost(current_output[:1000])
     progress = min(10.0, progress + cache_boost)
     return round(max(0.0, progress), 1)
+
+
+# difflib's cost grows far faster than its input: a 6-million-line merge ran for
+# minutes and hit the pre-commit hook's 30 s limit, so the commit was refused
+# (2026-12-24). Only the first 1,500 characters of the diff are ever used.
+DIFF_FULL_MAX_LINES = 4_000    # old + new; at or under this the whole diff is made
+DIFF_WINDOW_LINES = 2_000      # over it, this many lines from the first change
+
+
+def _changed_region(old: list, new: list) -> str:
+    """Unified diff of two line lists; for a very large pair, only its start.
+
+    A window's line numbers count from the window, and lines pushed out of one side by
+    an insertion or deletion show at its end as changed. An insertion longer than the
+    window reads as a replacement. All of these still score as progress.
+    """
+    import difflib
+    if len(old) + len(new) > DIFF_FULL_MAX_LINES:
+        if old == new:
+            return ""
+        first = next((i for i, (a, b) in enumerate(zip(old, new)) if a != b),
+                     min(len(old), len(new)))
+        start = max(0, first - 3)  # the usual three lines of context
+        old = old[start:start + DIFF_WINDOW_LINES]
+        new = new[start:start + DIFF_WINDOW_LINES]
+    return "\n".join(difflib.unified_diff(old, new, lineterm=""))
 
 
 def _cache_boost(text: str) -> float:

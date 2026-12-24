@@ -1,0 +1,14 @@
+Running: bash -o pipefail -c cd /private/tmp/claude-501/s/446706498033/scratchpad/oldgov && "$HOME/.steadfaste-fleet/venv/bin/python" -m pytest tests/test_large_commits.py -k merge_sized -q -p no:cacheprovider --tb=line 2>&1 | sed -e "s#$HOME#<HOME>#g" -e "s#pytest-of-$USER#pytest-of-<USER>#g"
+rc: 1
+when: 2026-12-24T07:24:34Z
+
+F                                                                        [100%]
+=================================== FAILURES ===================================
+E   AssertionError: (-24, '')
+    assert -24 == 0
+     +  where -24 = CompletedProcess(args=['<HOME>/.steadfaste-fleet/venv/bin/python', '-c', 'import resource, sys; sys.path.insert(0...w0fx63xrlrw0000gn/T/pytest-of-<USER>/pytest-3106/test_a_merge_sized_pair_is_sco0'], returncode=-24, stdout='', stderr='').returncode
+/private/tmp/claude-501/s/446706498033/scratchpad/oldgov/tests/test_large_commits.py:240: AssertionError: (-24, '')
+=========================== short test summary info ============================
+FAILED tests/test_large_commits.py::test_a_merge_sized_pair_is_scored_well_inside_the_hook_limit
+1 failed, 32 deselected in 24.31s
+sha256: 41e157b75e68dca8f710283ef174bd800cd99139a6f0fb2ff1c259ebf08aa475

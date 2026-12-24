@@ -1,0 +1,29 @@
+Running: bash -o pipefail -c T=${TMPDIR%/}; ls -l "$T/tmp.PvsBhfHr2t" "$T/tmp.sjTAEXdvy7" | awk "{print \$5}"; uptime; time timeout 30 "$HOME/.steadfaste-fleet/venv/bin/python" core/governance/score_cycle.py --task timing-evidence --cycle 1 --db /private/tmp/claude-501/s/446706498033/scratchpad/timing3.sqlite --code-file "$T/tmp.PvsBhfHr2t" --prev-code-file "$T/tmp.sjTAEXdvy7" --json 2>&1
+rc: 0
+when: 2026-12-24T07:33:34Z
+
+123237491
+874324
+16:33  up 7 days,  6:48, 3 users, load averages: 15.84 20.59 38.68
+{
+  "composite": 3.5,
+  "completeness": 5.0,
+  "quality": 0.0,
+  "progress": 5.0,
+  "decision": "MOVE ON \u2192 \u2014 skip or escalate to human",
+  "no_progress": false,
+  "_dims": {
+    "spec_snippet": "",
+    "output_len": 104579950
+  },
+  "warnings": [],
+  "logged": true,
+  "cycle_id": 1,
+  "task_id": "timing-evidence",
+  "cycle_num": 1
+}
+
+real	0m4.951s
+user	0m1.904s
+sys	0m1.578s
+sha256: cb10ae9266013b3fc25b37fb57b4ac17e56e49961d756727f6d72904faa5434b
