@@ -12,12 +12,23 @@ read them without parsing logs. ETA comes from per-test durations of the PREVIOU
 rewritten at the end of every run, failures included); a test with no history counts as the median. With no history the ETA is
 the plain rate and says so. The line always names the test that is running and for how long, which is what tells a slow test
 from a hang (pytest-timeout bounds each test, `timeout` in pytest.ini).
+
+Two runs in one checkout do not overwrite each other: each also writes <status file stem>.<pid>.json while it runs (the
+unsuffixed file is whichever run wrote last), and the durations history is merged under a lock and replaced atomically.
+
+Host lanes (ops/scripts/lib/heavy-slot.py): once the tests are collected the run takes a host slot, in the quick lane when
+the recorded durations of the selected tests add up to at most 120 s, else the long lane. It queues with no time limit,
+prints where it stands and always runs. `--fleet-lane=long` forces the long lane.
 """
 from __future__ import annotations
 
+import faulthandler
+import fcntl
+import hashlib
 import json
 import os
 import resource
+import signal
 import statistics
 import sys
 import threading
@@ -32,8 +43,10 @@ KST = ZoneInfo("Asia/Seoul")
 # fd at import time, which happens at -p processing, before capture starts, and write to the duplicate.
 try:
     _OUT = os.fdopen(os.dup(2), "w", buffering=1)
+    _REAL_FDS = [os.dup(fd) for fd in (0, 1, 2)]   # for a restart after a bump: pytest points 0-2 at capture files
 except OSError:  # pragma: no cover - no usable fd 2
     _OUT = sys.__stderr__
+    _REAL_FDS = []
 def _env_float(name, default):
     """A malformed value falls back to the default: a progress heartbeat must never break the run."""
     try:
@@ -86,11 +99,56 @@ def estimate_remaining(remaining_ids, history, done, elapsed, all_ids=None):
     return None, "no data yet"
 
 
+QUICK_SECONDS = 120            # a selection estimated at or under this takes the quick lane
+UNKNOWN_FRACTION = 0.2         # more tests than this without a recorded duration: the estimate is not trusted
+CAP_MEMORY_SECONDS = 24 * 3600  # how long a selection that hit the quick cap goes straight to the long lane
+
+
+def selection_key(ids) -> str:
+    return hashlib.sha1("\n".join(sorted(ids)).encode()).hexdigest()[:16]
+
+
+def choose_lane(ids, history, forced=None, capped_recently=False):
+    """(lane, reason). Quick only when the recorded durations say so; anything uncertain is long."""
+    if forced == "long":
+        return "long", "--fleet-lane=long"
+    if capped_recently:
+        return "long", "this selection hit the quick lane's cap in the last 24 h"
+    unknown = sum(1 for i in ids if i not in history)
+    if unknown > UNKNOWN_FRACTION * len(ids):
+        return "long", f"{unknown} of {len(ids)} tests have no recorded duration"
+    by_file: dict = {}
+    for nodeid, seconds in history.items():
+        by_file.setdefault(nodeid.split("::")[0], []).append(seconds)
+    est = sum(history[i] if i in history
+              else statistics.median(by_file[i.split("::")[0]]) if i.split("::")[0] in by_file else 1.0 for i in ids)
+    return ("quick" if est <= QUICK_SECONDS else "long"), f"estimated {fmt_duration(est)}"
+
+
+def merge_durations(path: Path, new: dict, fallback: dict) -> None:
+    """Add this run's durations to the history under a lock, replacing the file atomically, so two runs finishing
+    together both keep their numbers and a reader never sees half a file."""
+    with open(path.with_name(path.name + ".lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            loaded = json.loads(path.read_text())
+            current = {k: float(v) for k, v in loaded.items()} if isinstance(loaded, dict) else dict(fallback)
+        except Exception:
+            current = dict(fallback)
+        current.update(new)
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps({k: round(v, 3) for k, v in current.items()}))
+        os.replace(tmp, path)
+
+
 class ProgressPlugin:
-    def __init__(self, rootdir: Path):
+    def __init__(self, rootdir: Path, config=None):
         self.root = Path(rootdir)
+        self.config = config
         self.status_file = Path(os.environ.get("STEADFASTE_PROGRESS_FILE", self.root / ".pytest_progress.json"))
         self.history_file = Path(os.environ.get("STEADFASTE_PROGRESS_HISTORY", self.root / ".pytest_durations.json"))
+        self.run_file = self.status_file.with_suffix(f".{os.getpid()}.json")    # this run's own copy
+        self.caps_file = self.history_file.with_suffix(".caps.json")            # selections that hit the quick cap
         self.history: dict = {}
         self.durations: dict = {}
         self.all_ids: list = []
@@ -110,9 +168,50 @@ class ProgressPlugin:
             self.history = ({k: float(v) for k, v in loaded.items()} if isinstance(loaded, dict) else {})
         except Exception:
             self.history = {}
+        self._prune_run_files()
+        if self.config is not None and self.all_ids and not self.config.getoption("collectonly", False):
+            _heavy_slot_guard(self.config, self)   # queues here for as long as it takes; the clock starts after
         self.started = time.time()
         self._emit(note="collected")
         threading.Thread(target=self._loop, daemon=True).start()
+
+    def _prune_run_files(self):
+        """Per-run status files of runs that were killed: nobody else removes them."""
+        try:
+            for f in self.status_file.parent.glob(self.status_file.stem + ".*.json"):
+                pid = f.name[len(self.status_file.stem) + 1:-len(".json")]
+                if pid.isdigit():
+                    try:
+                        os.kill(int(pid), 0)
+                    except ProcessLookupError:
+                        f.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+
+    def capped_recently(self) -> bool:
+        try:
+            return time.time() - float(json.loads(self.caps_file.read_text()).get(selection_key(self.all_ids), 0)) \
+                < CAP_MEMORY_SECONDS
+        except Exception:
+            return False
+
+    def record_cap(self):
+        """The quick lane stopped this selection: remember it so the rerun goes to the long lane by itself."""
+        try:
+            try:
+                caps = json.loads(self.caps_file.read_text())
+            except Exception:
+                caps = {}
+            now = time.time()
+            caps = {k: v for k, v in caps.items() if now - float(v) < CAP_MEMORY_SECONDS} if isinstance(caps, dict) else {}
+            caps[selection_key(self.all_ids)] = round(now)
+            tmp = self.caps_file.with_name(f"{self.caps_file.name}.{os.getpid()}.tmp")
+            tmp.write_text(json.dumps(caps))
+            os.replace(tmp, self.caps_file)
+        except Exception:
+            pass
 
     def pytest_runtest_logstart(self, nodeid, location):
         with self.lock:
@@ -131,11 +230,16 @@ class ProgressPlugin:
     def pytest_sessionfinish(self, session, exitstatus):
         self.stop.set()
         self._emit(note="finished")
+        try:
+            self.run_file.unlink(missing_ok=True)
+        except OSError:
+            pass
+        if _HEAVY_SLOT is not None:
+            _HEAVY_SLOT.release()
         if not self.durations:  # collect-only / nothing ran: leave the last real history alone
             return
         try:
-            merged = {**self.history, **self.durations}
-            self.history_file.write_text(json.dumps({k: round(v, 3) for k, v in merged.items()}))
+            merge_durations(self.history_file, self.durations, self.history)
         except Exception:
             pass
 
@@ -177,19 +281,26 @@ class ProgressPlugin:
             print(" | ".join(parts), file=_OUT, flush=True)
         except Exception:
             pass
-        try:
-            self.status_file.write_text(json.dumps(state, indent=1))
-        except Exception:
-            pass
+        for target in (self.status_file,) + (() if note == "finished" else (self.run_file,)):
+            try:
+                tmp = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+                tmp.write_text(json.dumps(state, indent=1))
+                os.replace(tmp, target)
+            except Exception:
+                pass
 
 
 ACTIVE_ENV = "STEADFASTE_PROGRESS_ACTIVE"
 
 
-# ── host-wide heavy-job slot (operator 2026-12-18: do not saturate the shared dev host) ─────────────────────────────
-# One slot per pytest controller; docs in ops/scripts/lib/heavy-slot.py. The slot object is kept in a module global
-# because closing its fd would release the slot while tests still run. A busy host exits 75, which is not a test failure.
+# ── host-wide heavy-job lanes (operator 2026-12-18: do not saturate the shared dev host; 2026-12-24: never give up) ──
+# One slot per pytest controller, taken after collection so the lane fits the selection; docs in
+# ops/scripts/lib/heavy-slot.py. The slot object is kept in a module global because closing its fd would release the
+# slot while tests still run. Waiting has no time limit and never exits 75.
 _HEAVY_SLOT = None
+_START_CWD = os.getcwd()
+_START_ENV = dict(os.environ)      # a run restarted after a bump gets this, not what a test patched
+_REQUEUE_KEYS = ("STEADFASTE_HEAVY_PRIORITY", "STEADFASTE_HEAVY_BUMPED")   # set by the slot module on a bump
 GUARD_OFF_ENV = "STEADFASTE_HEAVY_SLOT_OFF"  # tests of the plugin itself; never set it in a real run
 
 
@@ -205,25 +316,76 @@ def _load_heavy_slot(rootpath: Path):
     return None
 
 
-def _heavy_slot_guard(config) -> None:
+def _say(message: str) -> None:
+    try:
+        print(message, file=_OUT, flush=True)
+    except Exception:
+        pass
+
+
+def _restart_after_bump() -> None:
+    """A top-priority job took this run's slot: start the same pytest command again; it queues at the front."""
+    _say("[heavy-slot] restarting this pytest run from the start; it will queue at the front and run by itself.")
+    # This runs in the middle of a test, with no teardown. The rerun must start as the first run did:
+    # - the environment of the start, not what the interrupted test patched (a patched slot directory or guard
+    #   switch would let the rerun skip the host limit), plus the two variables that put it at the front once;
+    # - no pending alarm: a per-test SIGALRM timer survives exec while its handler does not, and would kill the
+    #   rerun while it waits in the queue.
+    env = dict(_START_ENV)
+    for key in _REQUEUE_KEYS:
+        if key in os.environ:
+            env[key] = os.environ[key]
+    try:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+    except (AttributeError, OSError, ValueError):
+        pass
+    try:
+        os.chdir(_START_CWD)
+        for fd, real in enumerate(_REAL_FDS):
+            os.dup2(real, fd)
+    except OSError:
+        pass
+    os.execve(sys.executable, [sys.executable] + sys.orig_argv[1:], env)
+
+
+def _heavy_slot_guard(config, plugin) -> None:
     global _HEAVY_SLOT
     if os.environ.get(GUARD_OFF_ENV) or hasattr(config, "workerinput"):  # xdist workers ride the controller's slot
         return
     try:
         hs = _load_heavy_slot(config.rootpath)
     except Exception as exc:  # a broken guard must not take the test run down; the doctor flags the host
-        print(f"[heavy-slot] guard failed to load ({exc!r}); running unguarded", file=_OUT)
+        _say(f"[heavy-slot] guard failed to load ({exc!r}); running unguarded")
         return
     if hs is None:
-        print("[heavy-slot] guard unavailable (heavy-slot.py not found); running unguarded", file=_OUT)
+        _say("[heavy-slot] guard unavailable (heavy-slot.py not found); running unguarded")
+        return
+    if not hasattr(hs, "LANES"):   # a module from before the lanes: its API differs and it gives up after a wait
+        _say("[heavy-slot] the slot module found is older than this plugin (no lanes; run fleet-update); "
+             "running unguarded")
         return
     if not hs.held_by_parent():
-        slot = hs.HeavySlot(f"pytest:{config.rootpath.name}")
-        if not slot.acquire(say=lambda m: print(m, file=_OUT)):
-            import pytest
-            pytest.exit(f"[heavy-slot] {hs.BUSY_MSG}", returncode=hs.EX_TEMPFAIL)
+        lane, why = choose_lane(plugin.all_ids, plugin.history, config.getoption("fleet_lane", None),
+                                plugin.capped_recently())
+
+        def on_cap():
+            if lane == "quick":
+                plugin.record_cap()
+            try:
+                faulthandler.dump_traceback(file=_OUT, all_threads=True)   # where it was when the cap hit
+            except Exception:
+                pass
+
+        slot = hs.HeavySlot(f"pytest:{config.rootpath.name}", lane, on_cap=on_cap, on_bump=_restart_after_bump,
+                            priority=hs.env_priority())
+        if _REAL_FDS:
+            slot.out_fd = _REAL_FDS[2]   # its cap and bump notices go to the real stderr, not pytest's capture file
+        _say(f"[heavy-slot] {len(plugin.all_ids)} tests, {lane} lane ({why})")
+        slot.acquire(say=_say)
         _HEAVY_SLOT = slot
         os.environ[hs.MARK] = slot.marker()
+        for key in _REQUEUE_KEYS:               # they belong to this run, not to what its tests start
+            os.environ.pop(key, None)
     try:
         os.nice(10)  # be a good neighbour on a shared host
     except OSError:
@@ -232,11 +394,15 @@ def _heavy_slot_guard(config) -> None:
     # per worker (xdist fixes its worker count before pytest_configure, so clamping here would be dead code).
 
 
+def pytest_addoption(parser):
+    parser.addoption("--fleet-lane", choices=("long",), default=None,
+                     help="take a long-lane host slot even when the selection looks quick")
+
+
 def pytest_configure(config):
     # A pytest run started BY a test of this suite (many tests drive a child pytest in the repo) inherits this variable.
     # It must not overwrite the outer run's status file and durations history, nor interleave its own ticks, so it stays quiet.
     if os.environ.get(ACTIVE_ENV):
         return
     os.environ[ACTIVE_ENV] = "1"
-    _heavy_slot_guard(config)
-    config.pluginmanager.register(ProgressPlugin(config.rootpath), "steadfaste-progress")
+    config.pluginmanager.register(ProgressPlugin(config.rootpath, config), "steadfaste-progress")

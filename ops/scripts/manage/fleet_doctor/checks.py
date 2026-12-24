@@ -1188,7 +1188,19 @@ def check_heavy_slot_guard(res: "Results") -> None:
   except OSError as exc:
     res.add(name, "FAIL", f"cannot read the guard's consumers: {exc}", fix)
     return
-  res.add(name, "PASS", "slot module deployed; pytest plugin and dogfood take a slot")
+  # Lanes (operator 2026-12-24): jobs must not wait long. `status --check` reports a p95 wait above the lane's
+  # limit over 24 h and a holder past its cap; both mean the lanes are too small or a job is stuck.
+  try:
+    out = subprocess.run([sys.executable, str(lib), "status", "--json"], capture_output=True, text=True, timeout=30)
+    problems = json.loads(out.stdout)["problems"]
+  except Exception as exc:  # an old or broken module: the lanes cannot be read
+    res.add(name, "WARN", f"slot module deployed but its lane status cannot be read ({type(exc).__name__})", fix)
+    return
+  if problems:
+    res.add(name, "WARN", "test jobs are waiting too long or stuck: " + "; ".join(problems),
+            "Run: python3 ~/.steadfaste-fleet/scripts/lib/heavy-slot.py status")
+    return
+  res.add(name, "PASS", "slot module deployed; pytest plugin and dogfood take a slot; lane waits within limits")
 
 
 def check_session_store_guard(res: "Results") -> None:
