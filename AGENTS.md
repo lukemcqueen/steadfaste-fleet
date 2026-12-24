@@ -306,7 +306,7 @@ reads across sessions server-side (residuals r1–r5 in the module docstring).
 
 The dev host is shared by many agents and repos, so heavy work is metered, not left to
 good manners. `ops/scripts/lib/heavy-slot.py` keeps three host-wide lanes, shared by every
-repo: **quick** (a pytest selection whose recorded durations add up to at most 120 s; 3
+repo: **quick** (a pytest selection estimated at 120 s or less, a new test counted high; 3
 slots on 10 CPUs; stopped after 300 s), **long** (full suites and everything else; 2 slots;
 stopped after 3,600 s) and **deploy** (`fleet-dogfood.sh`; 1 slot). A pytest run (through
 the heartbeat plugin, after collection) and `fleet-dogfood.sh` take their slot
@@ -355,6 +355,29 @@ push hook's doctor and dogfood; the lock or receipt and the leak checks still ap
 full suite here only when the CI box cannot answer, and say so in your report. Other repos
 are not covered: their tests stay on this host. Not enforced by a gate. Design and limits:
 [`docs/design/ci-branch-offload-plan.md`](docs/design/ci-branch-offload-plan.md).
+
+## Run the Tests the Change Needs (Luke 2026-12-24)
+
+A change is tested with a **targeted run by default**: `bash ~/.steadfaste-fleet/scripts/fleet-test.sh`
+(in this repo also `ops/scripts/fleet-test.sh`). It asks the selector (`lib/test-select.py`,
+deterministic, the same for every repo) which test files the change needs, prints each with
+its reason, and runs them; `--dry-run` only prints. Do **not** run the whole suite before a
+change as a baseline, and do not run it per commit.
+
+A **full run** is needed only when:
+
+1. the change touches an always-review path (`ops/scripts/lib/always-review-paths.txt`);
+2. the change touches test infrastructure (`conftest.py`, `pytest.ini`, `tests/plugins/`,
+   requirements files, `ops/test-map.txt`, `test-select.py`, `heavy-slot.py`);
+3. the selector says `full-required`: a changed code file that no test names (write the
+   test, or add an `ops/test-map.txt` entry), or a selection above 40% of the suite;
+4. after landing: one full run per new `origin/main` tip, done by the host, not by you.
+
+`fleet-test.sh` starts the full run itself in case 2 or 3 when the tree is clean (in a
+temporary clean worktree of HEAD), and stops with exit 3 when it is not: commit first.
+`fleet-test.sh --full` forces one. A failing test that the targeted selection missed is
+recorded as an escape (`~/.steadfaste-fleet/state/test-select/escapes.jsonl`): fix the
+selector's input (name the file in a test, or map it), not just the failure.
 
 ## Slice Discipline — Small, Pro-Reviewed, Verified (Luke 2026-11-04)
 

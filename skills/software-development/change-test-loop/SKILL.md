@@ -54,8 +54,8 @@ When you finish writing code, determine the change type and execute the correspo
 | New DB model / migration | Model test + migration dry-run | `pytest tests/test_models.py -v` + `alembic downgrade && alembic upgrade` |
 | Bug fix (backend) | Regression test reproducing the bug | `pytest tests/test_route.py -v -k "test_regression"` |
 | Bug fix (frontend) | Component test for fixed behavior | `pnpm test -- -t "fixed behavior"` |
-| Refactor (backend) | Run full test suite, compare to baseline | `pytest tests/ -q` |
-| Refactor (frontend) | Run full test suite, compare to baseline | `pnpm test` |
+| Refactor (backend) | Run the tests the selector picks; a full run only when it says so | `fleet-test.sh` |
+| Refactor (frontend) | Run the affected tests (full suite only when needed) | `pnpm test` |
 | Auth / data-fetching change | E2E test + browser session check | `pnpm e2e -- -g "auth"` + navigate/logged-in/logged-out |
 | Docker / compose change | Build + container health + E2E | `./run build && ./run e2e` |
 | Config / env change | E2E test that exercises the config | `pnpm e2e -- -g "config"` |
@@ -95,7 +95,7 @@ Do not run only the pre-existing test suite. If the test file doesn't exist yet,
 ## Workflow Loop
 
 ```
-baseline → inspect → change → test → fix → retry → fallback (once) → verify → report
+inspect → change → test → fix → retry → fallback (once) → verify → report
 ```
 
 ## New Feature Delivery
@@ -103,7 +103,7 @@ baseline → inspect → change → test → fix → retry → fallback (once) �
 When adding **new** functionality (endpoints, frontend pages, services) — not fixing existing code — the workflow extends:
 
 ```
-branch → build → write tests → run tests → full suite → push → report
+branch → build → write tests → run tests → fleet-test.sh → push → report
 ```
 
 ### Step 0: Create a feature branch
@@ -126,7 +126,7 @@ Never declare a feature "done" to the user without having written **and passed**
 1. **Write the feature code** — backend routers, frontend components, i18n keys, etc.
 2. **Write tests** for the new code — backend endpoint tests (pytest), frontend component tests (Vitest + RTL), update test mocks for new imports/translation keys
 3. **Run the new tests** — verify every one passes
-4. **Run the full suite** — confirm no regressions
+4. **Run the tests the change needs** — `fleet-test.sh` picks them; it starts a full run only in the cases listed under "Test Order"
 5. **Only then tell the user** it's ready
 
 **What NOT to do:** Write the feature, run only the pre-existing tests, declare done. The user will spot this and call it out.
@@ -135,15 +135,9 @@ If the feature involves multiple layers (backend endpoint + frontend page + i18n
 
 ## Workflow
 
-### 0. Establish Baseline
+### 0. No baseline run
 
-Before making any changes, run the full test suite to capture the current state:
-
-```bash
-./run test:api      # or the project's test command
-```
-
-Record the pass/fail count. **Pre-existing failures are your responsibility** once you modify the repo — fix them or remove obsolete tests before committing. Do not push broken tests to main.
+Do not run the full suite before a change to "capture the current state": the host runs one full suite per new `origin/main` tip, and its result is the baseline. If your targeted run shows a failure your change did not cause, check that result before spending time on it; a failure that is already on main is still yours to fix or report once you touch the repo.
 
 ### 1. Inspect relevant files — identify smallest safe change
 ### 2. Make only that change
@@ -151,8 +145,8 @@ Record the pass/fail count. **Pre-existing failures are your responsibility** on
 ### 4. If fail: read exact error → classify (syntax/compile | logic | test-mismatch | missing dep/config | environment | data/state) → fix root cause → rerun same test
 ### 5. Max **2 retries** per task. Retry only when failure is understood and fix is small.
 ### 6. If retries fail: **one fallback attempt** (simplify, revert+reimplement, adjust test expectation) — still small, no scope expansion
-### 7. If narrow passes: expand → related tests → full suite → lint/typecheck
-### 8. Compare result to baseline — if any new failures appeared, diagnose and fix before declaring done
+### 7. If narrow passes: `fleet-test.sh` (the selected tests; a full run only when it says so) → lint/typecheck
+### 8. If a failure appeared, diagnose and fix it before declaring done
 ### 9. Report
 
 ## Silent runs are defects: progress by default
@@ -163,7 +157,7 @@ Any test run longer than a minute must print a progress line at least every 60 s
 - Run long suites in the background with output to a log (`> run.log 2>&1 &`), tell the operator `tail -f run.log`, and report the `[progress` lines yourself every few minutes. A wrapper that uses `capture_output=True` is a silent run: stream with Popen instead.
 - ETA uses history only when it covers at least 80% of the run; a test over ~60 s is marked slow with a recorded reason.
 
-A test run must also leave the machine usable. After collection the heartbeat plugin takes a host-wide slot (`lib/heavy-slot.py`) and runs at low priority: the quick lane when the recorded durations of the selected tests add up to at most 120 s (stopped after 300 s; run the same command again and that rerun takes the long lane), else the long lane (stopped after 3,600 s). When the lane is full the run queues with no time limit, prints its position and latest start time, and always runs: do not retry or cancel it. Exit 124 means it was stopped at its cap, not that a test failed, and nothing reruns it: run it again yourself. `fleet-dogfood.sh` uses its own deploy lane; wrap any other heavy command with `heavy-slot.py run -- <cmd>`. Queue priority (`next`, `top`) is used only when the operator asks. The tick shows `load N/Mcpu rss XMB` and says `HOST SATURATED` when the 1-minute load passes 160% of the CPUs (load 16 on 10 CPUs) (`STEADFASTE_MAX_LOAD_FRACTION`); when you see it, stop adding parallelism and fix the cause instead of waiting it out:
+A test run must also leave the machine usable. After collection the heartbeat plugin takes a host-wide slot (`lib/heavy-slot.py`) and runs at low priority: the quick lane when the selected tests are estimated at 120 s or less (a test without a recorded duration is counted high, so a new test file still runs quick; stopped after 300 s; run the same command again and that rerun takes the long lane), else the long lane (stopped after 3,600 s). When the lane is full the run queues with no time limit, prints its position and latest start time, and always runs: do not retry or cancel it. Exit 124 means it was stopped at its cap, not that a test failed, and nothing reruns it: run it again yourself. `fleet-dogfood.sh` uses its own deploy lane; wrap any other heavy command with `heavy-slot.py run -- <cmd>`. Queue priority (`next`, `top`) is used only when the operator asks. The tick shows `load N/Mcpu rss XMB` and says `HOST SATURATED` when the 1-minute load passes 160% of the CPUs (load 16 on 10 CPUs) (`STEADFASTE_MAX_LOAD_FRACTION`); when you see it, stop adding parallelism and fix the cause instead of waiting it out:
 
 - Parallel workers (`pytest -n`, xdist) at most half the cores, never `-n auto` on a shared host; start long runs with `nice -n 10`; cap library thread pools with `OMP_NUM_THREADS`/`MKL_NUM_THREADS`/`OPENBLAS_NUM_THREADS` (torch: `torch.set_num_threads`).
 - One long suite at a time per host. Never start a second copy while one runs, and never leave a background run unwatched.
@@ -179,19 +173,21 @@ In the steadfaste-fleet repo the **full suite** step runs on the CI box: commit,
 for the files you changed on the dev host. Other repos run their full suite locally.
 
 ```
-full baseline → single test → test file → related suite → full suite → lint/typecheck
+single test → test file → fleet-test.sh (selected tests) → lint/typecheck
 ```
+
+`bash ~/.steadfaste-fleet/scripts/fleet-test.sh` selects the test files a change needs (`lib/test-select.py`: a changed test file, every test that names a changed file, one import hop, and the repo's optional `ops/test-map.txt`), prints the reason for each, and runs them. `--dry-run` prints only. A **full run** is needed only when the change touches an always-review path or test infrastructure (`conftest.py`, `pytest.ini`, `tests/plugins/`, requirements files, `ops/test-map.txt`, the selector, `heavy-slot.py`), or the selector says `full-required` (a changed code file no test names, or a selection above 40% of the suite). `fleet-test.sh` then starts it in a clean worktree of HEAD (commit first; `--full` forces one). After landing, the host runs one full suite per new `origin/main` tip; you do not.
 
 Prefer `./run <command>` over direct tool invocation. When running tests that require environment variables (DB ports, API keys), use the project's `./run` wrapper — direct `.venv/bin/python` calls often miss required env setup.
 
 ## Pre-existing Failures Policy
 
-When the full suite reveals pre-existing failures:
+When a run reveals pre-existing failures:
 
 - **Fix them.** Remove obsolete tests that test removed functionality. Fix assertions that broke due to refactoring. Do not leave them broken.
 - **When to delete a test:** A test that tests a feature that was intentionally removed (model deleted, endpoint removed, feature moved to another service) should be deleted, not fixed. Its purpose no longer exists.
 - **When to fix a test:** A test that tests an existing feature but has incorrect assertions or unhandled edge cases should be fixed.
-- **Verify the full suite passes** after all fixes before moving on.
+- **Verify the selected tests pass** after all fixes before moving on (`fleet-test.sh`).
 
 ## Confidence Score
 

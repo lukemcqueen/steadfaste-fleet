@@ -573,8 +573,14 @@ def test_lane_choice_is_quick_only_when_the_recorded_durations_say_so():
     known = {i: 1.0 for i in ids}
     assert pp.choose_lane(ids, known)[0] == "quick"
     assert pp.choose_lane(ids, {i: 13.0 for i in ids})[0] == "long"                  # 130 s > 120 s
-    assert pp.choose_lane(ids, {})[0] == "long"                                      # nothing known
-    assert pp.choose_lane(ids, {i: 1.0 for i in ids[:7]})[0] == "long"               # 30% unknown: not trusted
+    # Known-bad (2026-12-24): a NEW test file (no recorded durations) went to the long lane and queued behind full
+    # suites while the quick lane was empty. Unknown tests are now counted high instead of sending the run long.
+    assert pp.choose_lane(ids, {})[0] == "quick"                                     # 10 new tests at 2 s each
+    assert pp.choose_lane([f"t.py::t{i}" for i in range(100)], {})[0] == "long"      # 100 new tests: 200 s
+    other = {f"o.py::t{i}": 0.01 for i in range(99)}
+    assert pp.choose_lane(ids, {**other, "o.py::slow": 30.0})[0] == "quick"          # p95 is small: floor 1 s each
+    assert pp.choose_lane(ids, {f"o.py::t{i}": 13.0 for i in range(20)})[0] == "long"  # recorded tests are slow: 130 s
+    assert "10 of 10 tests without a recorded duration" in pp.choose_lane(ids, {})[1]
     assert pp.choose_lane(ids, {i: 1.0 for i in ids[:9]})[0] == "quick"              # 10% unknown: file median
     assert pp.choose_lane(ids, {i: 14.0 for i in ids[:9]})[0] == "long"              # 9*14 + median 14 > 120
     assert pp.choose_lane(ids, known, forced="long")[0] == "long"
@@ -582,17 +588,31 @@ def test_lane_choice_is_quick_only_when_the_recorded_durations_say_so():
     assert pp.selection_key(ids) == pp.selection_key(reversed(ids)) != pp.selection_key(ids[:9])
 
 
-def test_pytest_takes_the_long_lane_without_history_and_the_quick_lane_with_it(tmp_path):
+def test_a_worktree_without_history_reads_the_main_checkouts(tmp_path):
+    pp = _load(PLUGIN, "progress_plugin_under_test")
+    main, wt = tmp_path.joinpath("main"), tmp_path.joinpath("wt")
+    main.joinpath(".git", "worktrees", "wt").mkdir(parents=True)
+    wt.mkdir()
+    wt.joinpath(".git").write_text(f"gitdir: {main}/.git/worktrees/wt\n")
+    assert pp.default_history_file(wt) == wt.joinpath(".pytest_durations.json")      # the main checkout has none either
+    main.joinpath(".pytest_durations.json").write_text("{}")
+    assert pp.default_history_file(wt) == main.joinpath(".pytest_durations.json")
+    wt.joinpath(".pytest_durations.json").write_text("{}")
+    assert pp.default_history_file(wt) == wt.joinpath(".pytest_durations.json")      # its own wins
+    assert pp.default_history_file(main) == main.joinpath(".pytest_durations.json")
+
+
+def test_pytest_takes_the_quick_lane_for_a_new_test_and_the_long_lane_when_forced(tmp_path):
     root = _mini_repo(tmp_path)
     first = _pytest(root, tmp_path)
     assert first.returncode == 0 and "1 passed" in first.out, first.out
-    assert "1 tests, long lane (1 of 1 tests have no recorded duration)" in first.out
+    assert "1 tests, quick lane (estimated" in first.out and "1 of 1 tests without a recorded duration" in first.out
     second = _pytest(root, tmp_path)
     assert second.returncode == 0 and "1 tests, quick lane (estimated" in second.out, second.out
     forced = _pytest(root, tmp_path, "--fleet-lane=long")
     assert forced.returncode == 0 and "long lane (--fleet-lane=long)" in forced.out, forced.out
     lanes = [e["lane"] for e in _ledger(tmp_path)]
-    assert lanes == ["long", "quick", "long"], lanes
+    assert lanes == ["quick", "quick", "long"], lanes
 
 
 # What a pytest-xdist controller does, without needing xdist installed: with -n it answers pytest_collection itself,
@@ -613,12 +633,12 @@ def test_a_parallel_run_whose_controller_never_collects_still_takes_one_long_slo
     root = _mini_repo(tmp_path)
     (root / "conftest.py").write_text(_XDIST_LIKE_CONFTEST)
     plain = _pytest(root, tmp_path)                 # control: the stand-in changes nothing without -n
-    assert plain.returncode == 0 and "1 tests, long lane" in plain.out, plain.out
-    assert [e["lane"] for e in _ledger(tmp_path)] == ["long"]
+    assert plain.returncode == 0 and "1 tests, quick lane" in plain.out, plain.out
+    assert [e["lane"] for e in _ledger(tmp_path)] == ["quick"]
     parallel = _pytest(root, tmp_path, "--numprocesses", "2")
     assert "1 passed" not in parallel.out, parallel.out          # the stand-in really did suppress collection
     assert "parallel run, long lane" in parallel.out, parallel.out
-    assert [e["lane"] for e in _ledger(tmp_path)] == ["long", "long"], _ledger(tmp_path)
+    assert [e["lane"] for e in _ledger(tmp_path)] == ["quick", "long"], _ledger(tmp_path)
 
 
 def test_a_parallel_worker_takes_no_slot_of_its_own():
@@ -646,7 +666,7 @@ def test_pytest_queues_behind_a_full_lane_and_then_runs(tmp_path):
     root = _mini_repo(tmp_path)
     h = _holder(tmp_path, seconds=4)
     try:
-        r = _pytest(root, tmp_path)
+        r = _pytest(root, tmp_path, "--fleet-lane=long")
         assert r.returncode == 0 and "1 passed" in r.out, r.out
         assert "queued in the long lane" in r.out and "started after waiting" in r.out
     finally:
@@ -660,7 +680,7 @@ def test_time_spent_queued_does_not_count_against_the_run_limit(tmp_path):
     shutil.copy(REPO / "conftest.py", root / "conftest.py")
     h = _holder(tmp_path, seconds=6)
     try:
-        r = _pytest(root, tmp_path, "-p", "no:timeout")
+        r = _pytest(root, tmp_path, "-p", "no:timeout", "--fleet-lane=long")
         assert r.returncode == 0 and "1 passed" in r.out, r.out
         assert "queued in the long lane" in r.out
     finally:
@@ -708,7 +728,7 @@ def test_a_bumped_pytest_run_starts_again_by_itself_and_passes(tmp_path):
             "or 'LEAKED_BY_TEST' not in os.environ\n"
             "    time.sleep(float(os.environ.get('NAP', '0')))\n")
     root = _mini_repo(tmp_path, body=body)
-    p = subprocess.Popen([PY, "-m", "pytest", "-q", "-p", "no:cacheprovider", str(root)], cwd=root,
+    p = subprocess.Popen([PY, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--fleet-lane=long", str(root)], cwd=root,
                          env=_pytest_env(tmp_path, NAP="5"), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     try:
         _until(lambda: _starts(tmp_path) == ["run"], "the test started")

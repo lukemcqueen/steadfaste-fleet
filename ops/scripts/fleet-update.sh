@@ -795,6 +795,9 @@ register "ops/scripts/lib/git-hook-bypass.py"              "${FLEET_DEPLOY_HOME}
 # Session-store policy (2026-12-17): loaded ONLY from this deployed path by the Hermes enforcer,
 # the Claude hook and the operator grant CLI.
 register "ops/scripts/lib/heavy-slot.py"                 "${FLEET_DEPLOY_HOME}/scripts/lib/heavy-slot.py"
+# Test selector and its entry command (2026-12-24): one deployed copy serves every repo on the host.
+register "ops/scripts/lib/test-select.py"                "${FLEET_DEPLOY_HOME}/scripts/lib/test-select.py"
+register "ops/scripts/fleet-test.sh"                     "${FLEET_DEPLOY_HOME}/scripts/fleet-test.sh"
 register "ops/scripts/lib/session-store-guard.py"        "${FLEET_DEPLOY_HOME}/scripts/lib/session-store-guard.py"
 # The interactive write gate's one decision core (cycle 16930); every harness adapter runs this copy.
 register "ops/scripts/lib/write-gate.py"                 "${FLEET_DEPLOY_HOME}/scripts/lib/write-gate.py"

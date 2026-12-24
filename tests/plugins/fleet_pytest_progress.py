@@ -17,7 +17,8 @@ Two runs in one checkout do not overwrite each other: each also writes <status f
 unsuffixed file is whichever run wrote last), and the durations history is merged under a lock and replaced atomically.
 
 Host lanes (ops/scripts/lib/heavy-slot.py): once the tests are collected the run takes a host slot, in the quick lane when
-the recorded durations of the selected tests add up to at most 120 s, else the long lane. It queues with no time limit,
+the selected tests are estimated at 120 s or less (recorded durations; a test without one counts as the 95th percentile
+of the recorded tests), else the long lane. A worktree without its own history reads the main checkout's. It queues with no time limit,
 prints where it stands and always runs. `--fleet-lane=long` forces the long lane.
 """
 from __future__ import annotations
@@ -100,7 +101,8 @@ def estimate_remaining(remaining_ids, history, done, elapsed, all_ids=None):
 
 
 QUICK_SECONDS = 120            # a selection estimated at or under this takes the quick lane
-UNKNOWN_FRACTION = 0.2         # more tests than this without a recorded duration: the estimate is not trusted
+UNKNOWN_FLOOR_SECONDS = 1.0    # a test without a recorded duration counts as the history's 95th percentile, at least this
+UNKNOWN_NO_HISTORY_SECONDS = 2.0  # ...and as this when there is no history at all (60 new tests still fit the quick lane)
 CAP_MEMORY_SECONDS = 24 * 3600  # how long a selection that hit the quick cap goes straight to the long lane
 
 
@@ -108,21 +110,50 @@ def selection_key(ids) -> str:
     return hashlib.sha1("\n".join(sorted(ids)).encode()).hexdigest()[:16]
 
 
+def unknown_seconds(history) -> float:
+    """What one test without a recorded duration is counted as: the 95th percentile of the recorded tests."""
+    if not history:
+        return UNKNOWN_NO_HISTORY_SECONDS
+    values = sorted(history.values())
+    return max(UNKNOWN_FLOOR_SECONDS, values[min(len(values) - 1, int(len(values) * 0.95))])
+
+
 def choose_lane(ids, history, forced=None, capped_recently=False):
-    """(lane, reason). Quick only when the recorded durations say so; anything uncertain is long."""
+    """(lane, reason). Quick when the estimate fits. A test without a recorded duration is counted high (its file's
+    median, else the 95th percentile of all recorded tests), so a NEW test file still runs in the quick lane instead
+    of queueing behind full suites; a wrong guess costs at most the quick cap, after which the selection runs long."""
     if forced == "long":
         return "long", "--fleet-lane=long"
     if capped_recently:
         return "long", "this selection hit the quick lane's cap in the last 24 h"
-    unknown = sum(1 for i in ids if i not in history)
-    if unknown > UNKNOWN_FRACTION * len(ids):
-        return "long", f"{unknown} of {len(ids)} tests have no recorded duration"
     by_file: dict = {}
     for nodeid, seconds in history.items():
         by_file.setdefault(nodeid.split("::")[0], []).append(seconds)
+    guess = unknown_seconds(history)
+    unknown = sum(1 for i in ids if i not in history)
     est = sum(history[i] if i in history
-              else statistics.median(by_file[i.split("::")[0]]) if i.split("::")[0] in by_file else 1.0 for i in ids)
-    return ("quick" if est <= QUICK_SECONDS else "long"), f"estimated {fmt_duration(est)}"
+              else statistics.median(by_file[i.split("::")[0]]) if i.split("::")[0] in by_file else guess for i in ids)
+    note = f", {unknown} of {len(ids)} tests without a recorded duration" if unknown else ""
+    return ("quick" if est <= QUICK_SECONDS else "long"), f"estimated {fmt_duration(est)}{note}"
+
+
+def default_history_file(root: Path) -> Path:
+    """<root>/.pytest_durations.json; a linked git worktree without one uses the main checkout's (the file is
+    git-ignored, so a fresh worktree has none and every run there would look unmeasured)."""
+    own = root.joinpath(".pytest_durations.json")
+    if own.exists():
+        return own
+    try:
+        dotgit = root.joinpath(".git")
+        if dotgit.is_file():
+            gitdir = Path(dotgit.read_text().split("gitdir:", 1)[1].strip())
+            if gitdir.parent.name == "worktrees":
+                main = gitdir.parent.parent.parent.joinpath(".pytest_durations.json")
+                if main.exists():
+                    return main
+    except (OSError, IndexError):
+        pass
+    return own
 
 
 def merge_durations(path: Path, new: dict, fallback: dict) -> None:
@@ -146,7 +177,7 @@ class ProgressPlugin:
         self.root = Path(rootdir)
         self.config = config
         self.status_file = Path(os.environ.get("STEADFASTE_PROGRESS_FILE", self.root / ".pytest_progress.json"))
-        self.history_file = Path(os.environ.get("STEADFASTE_PROGRESS_HISTORY", self.root / ".pytest_durations.json"))
+        self.history_file = Path(os.environ.get("STEADFASTE_PROGRESS_HISTORY") or default_history_file(self.root))
         self.run_file = self.status_file.with_suffix(f".{os.getpid()}.json")    # this run's own copy
         self.caps_file = self.history_file.with_suffix(".caps.json")            # selections that hit the quick cap
         self.history: dict = {}

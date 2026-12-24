@@ -1,0 +1,9 @@
+# Test map for lib/test-select.py (optional; the selector works without it).
+#
+#   <glob> -> <test file> [<test file> ...]   a changed path matching the glob selects these tests; a glob with
+#                                             nothing after the arrow says "covered, no test needed"
+#   always: <test file> [...]                 contract tests added to every targeted selection; together they
+#                                             must fit in 30 s of recorded durations (test-select.py --check-map)
+#
+# Use it only for what the reference index cannot see: a file no test names but some test does cover.
+# A change to this file makes the next run a full run.
