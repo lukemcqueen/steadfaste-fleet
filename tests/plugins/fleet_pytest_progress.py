@@ -190,6 +190,54 @@ class ProgressPlugin:
         self.started = time.time()
         self.stop = threading.Event()
         self.lock = threading.Lock()
+        # Test receipt (ops/scripts/lib/test-receipt-check.py): what this run tested, read by the commit, close and
+        # push gates so that they run no tests themselves. The tree is read here, before collection imports anything.
+        self.receipts = None
+        self.tree_before = None
+        self.partial_files: set = set()        # files with a deselected test: they never count as run
+        if config is not None and not os.environ.get(RECEIPT_OFF_ENV) and not hasattr(config, "workerinput"):
+            try:
+                self.receipts = _load_lib(self.root, "test-receipt-check.py", "steadfaste_test_receipts")
+                self.tree_before = self.receipts.snapshot(self.root) if self.receipts else None
+            except Exception:
+                self.receipts = self.tree_before = None      # not a git checkout, or git failed: no receipt
+
+    def pytest_deselected(self, items):
+        self.partial_files.update(i.nodeid.split("::", 1)[0] for i in items)
+
+    def _write_receipt(self, exitstatus):
+        """One receipt per run that executed tests. Never raises: a run is not failed by its own record."""
+        if self.receipts is None or self.tree_before is None or not self.finished:
+            return
+        try:
+            args = [str(a) for a in self.config.invocation_params.args]
+            narrowing = sorted({NARROWING[a.split("=", 1)[0]] for a in args if a.split("=", 1)[0] in NARROWING}
+                               | {"-k" for a in args if a.startswith("-k") and a != "-k"}
+                               | {"-m" for a in args if a.startswith("-m") and a != "-m"}
+                               | {"node id" for a in args if "::" in a and not a.startswith("-")})
+            picked = {a.split("::", 1)[0] for a in args if "::" in a and not a.startswith("-")}
+            by_file: dict = {}
+            for nodeid in self.all_ids:
+                by_file.setdefault(nodeid.split("::", 1)[0], []).append(nodeid)
+            top = Path(self.receipts._git(self.root, "rev-parse", "--show-toplevel").strip())
+            prefix = self.root.resolve().relative_to(top.resolve()).as_posix()
+            rel = (lambda f: f) if prefix == "." else (lambda f: f"{prefix}/{f}")
+            partial = {f for f in by_file if f in self.partial_files
+                       or any(f == q or f.endswith("/" + q) or q.endswith("/" + f) for q in picked)
+                       or any(i not in self.finished for i in by_file[f])}
+            # A FULL run: the whole configured suite, nothing narrowed, nothing left out. Decided from what ran,
+            # not from what the caller says it is.
+            positional = [a for a in args if not a.startswith("-") and (self.root / a.split("::", 1)[0]).exists()]
+            full = not narrowing and not positional and not partial and not self.partial_files
+            path = self.receipts.write_receipt(top, self.tree_before, self.receipts.snapshot(self.root), {
+                "kind": "full" if full else "targeted", "declared_kind": os.environ.get("FLEET_TEST_KIND"),
+                "files_run_fully": sorted(rel(f) for f in by_file if f not in partial),
+                "files_partial": sorted(rel(f) for f in partial), "counts": dict(self.counts),
+                "exit_status": int(exitstatus), "narrowing": narrowing, "args": args,
+                "started": round(self.started), "finished": round(time.time())})
+            _say(f"[test-receipt] {path}")
+        except Exception as exc:
+            _say(f"[test-receipt] not written: {exc}")
 
     def pytest_collection_finish(self, session):
         self.all_ids = [i.nodeid for i in session.items]
@@ -267,6 +315,7 @@ class ProgressPlugin:
             pass
         if _HEAVY_SLOT is not None:
             _HEAVY_SLOT.release()
+        self._write_receipt(exitstatus)
         if not self.durations:  # collect-only / nothing ran: leave the last real history alone
             return
         try:
@@ -335,16 +384,27 @@ _REQUEUE_KEYS = ("STEADFASTE_HEAVY_PRIORITY", "STEADFASTE_HEAVY_BUMPED")   # set
 GUARD_OFF_ENV = "STEADFASTE_HEAVY_SLOT_OFF"  # tests of the plugin itself; never set it in a real run
 
 
-def _load_heavy_slot(rootpath: Path):
+RECEIPT_OFF_ENV = "STEADFASTE_TEST_RECEIPT_OFF"   # tests of the plugin itself; a run without a receipt gates nothing
+# Options after which a file's tests may not all have run. A file a narrowed run did finish still counts; the
+# receipt lists the flags so a reader sees how the run was shaped.
+NARROWING = {"-k": "-k", "-m": "-m", "--deselect": "--deselect", "--lf": "--lf", "--last-failed": "--lf",
+             "-x": "-x", "--exitfirst": "-x", "--maxfail": "--maxfail", "--sw": "--sw", "--stepwise": "--sw"}
+
+
+def _load_lib(rootpath: Path, name: str, module: str):
     import importlib.util
-    for cand in (rootpath / "ops" / "scripts" / "lib" / "heavy-slot.py",
-                 Path.home() / ".steadfaste-fleet" / "scripts" / "lib" / "heavy-slot.py"):
+    for cand in (rootpath / "ops" / "scripts" / "lib" / name,
+                 Path.home() / ".steadfaste-fleet" / "scripts" / "lib" / name):
         if cand.is_file():
-            spec = importlib.util.spec_from_file_location("steadfaste_heavy_slot", cand)
+            spec = importlib.util.spec_from_file_location(module, cand)
             mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mod)
             return mod
     return None
+
+
+def _load_heavy_slot(rootpath: Path):
+    return _load_lib(rootpath, "heavy-slot.py", "steadfaste_heavy_slot")
 
 
 def _say(message: str) -> None:
