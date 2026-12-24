@@ -107,6 +107,60 @@ info()  { echo -e "${GREEN}✓${RESET} $*"; }
 warn()  { echo -e "${YELLOW}⚠${RESET} $*"; }
 error() { echo -e "${RED}✗${RESET} $*"; }
 
+# ── Step times (Luke 2026-12-24) ─────────────────────────────────────────
+# A deploy took 1,398 s and its output could not say where the time went.
+# main() calls `_step "<name>"` at the start of each stage; that closes the
+# stage before it. On every exit of a deploy, failed ones too (not --status,
+# which installs no exit trap), _step_report prints the stages slowest first
+# and names the one a failed run stopped in; a run that did nothing and ended
+# well prints no report. When
+# fleet-dogfood.sh started this deploy it passes its run record and run id,
+# and each stage start is appended there as one line, so fleet-doctor's
+# "Deploy run time" line names the slowest stages and a run that hangs is
+# reported with the stage it is in. Names are fixed words: no quotes, no
+# backslashes (they go into JSON as written).
+# Proof: tests/test_deploy_run_guard.py.
+_STEP_LOG="${FLEET_DOGFOOD_RUNS:-}"
+_STEP_RUN="${FLEET_DOGFOOD_RUN_ID:-}"
+_STEP_NAME=""
+_STEP_T0=0
+_STEP_TIMES=()
+_step() {
+  local _now=$SECONDS
+  if [[ -n "$_STEP_NAME" ]]; then
+    _STEP_TIMES+=("$((_now - _STEP_T0)) ${_STEP_NAME}")
+  fi
+  _STEP_NAME="$1"
+  _STEP_T0=$_now
+  if [[ -n "$1" && -n "$_STEP_RUN" && -n "$_STEP_LOG" ]]; then
+    printf '{"run":"%s","t":%s,"ev":"step","name":"%s"}\n' "$_STEP_RUN" "$(date +%s)" "$1" \
+      >> "$_STEP_LOG" 2>/dev/null || true
+  fi
+}
+_step_report() {
+  local _rc="${1:-0}" _open="$_STEP_NAME" _tot=0 _n=0 _small=0 _line _s
+  _step ""
+  (( ${#_STEP_TIMES[@]} > 0 )) || return 0
+  for _line in "${_STEP_TIMES[@]}"; do _tot=$((_tot + ${_line%% *})); done
+  # A run that did nothing (already up to date) and ended well has nothing to time.
+  if (( _tot < 2 )) && [[ "$_rc" == "0" ]]; then return 0; fi
+  echo "⏱  Deploy steps, slowest first (${_tot}s in ${#_STEP_TIMES[@]} steps):"
+  while IFS= read -r _line; do
+    _s="${_line%% *}"
+    if (( _n < 10 && _s >= 1 )); then
+      printf '     %5ss  %s\n' "$_s" "${_line#* }"
+      _n=$((_n + 1))
+    else
+      _small=$((_small + 1))
+    fi
+  done < <(printf '%s\n' "${_STEP_TIMES[@]}" | sort -s -rn -k1,1)
+  (( _small == 0 )) || echo "     (${_small} more step(s), each shorter than those shown)"
+  if [[ "$_rc" != "0" && -n "$_open" ]]; then
+    echo "     stopped in: ${_open} (rc=${_rc})"
+  fi
+  return 0
+}
+
 # ── Hermes config read — THE hermes-adapter seam ───────────────────────
 # The ONLY place fleet-update reaches into Hermes to READ a config value.
 # Coding agents: if Hermes changes its config interface, rewrite THIS one
@@ -315,6 +369,9 @@ _relock_enforcement() {
   # open a window where the marker is gone but the flags are still off — exactly
   # the false positive the marker exists to prevent.
   _clear_deploy_marker
+  # The step times are display only, so they come after the relock and the marker:
+  # a reader that has gone away (SIGPIPE) can then cost nothing but the report.
+  if declare -F _step_report >/dev/null 2>&1; then _step_report "$_rc" || true; fi
 }
 STATE_DIR="${FLEET_DEPLOY_HOME}/state"
 _mark_deploy_in_progress
@@ -3246,6 +3303,7 @@ main() {
     fi
   fi
 
+  _step "identity and settings"
   # Args already parsed at top
   register
 
@@ -3319,6 +3377,7 @@ main() {
   # read-only --status; a DEPLOY still requires the main checkout, so a branch
   # under review is never deployed from its worktree (2026-12-03: --status used
   # to fail in every worktree with a misleading "Not a git repository").
+  _step "git state"
   if [[ ! -d "${REPO_DIR}/.git" ]]; then
     if $STATUS_ONLY && [[ -f "${REPO_DIR}/.git" ]]; then
       :
@@ -3381,6 +3440,7 @@ main() {
     fleet_move_services || warn "  a service stayed on its old name (see above); it still runs"
   fi
 
+  _step "copy mapped files"
   # Get changed files
   if $FORCE_ALL; then
     info "Force mode — re-checking all mapped files…"
@@ -3421,6 +3481,7 @@ main() {
     exit 0
   fi
 
+  _step "plugin cache and unlock"
   # ── Clear stale __pycache__ for updated Python plugin files ──
   # When a plugin source (.py) is updated via symlink, Python's .pyc
   # bytecode cache can remain stale, loading old code on the next
@@ -3453,9 +3514,11 @@ main() {
     fi
   fi
 
+  _step "symlinks"
   # Update symlinks if any web-cache or offline files changed
   update_symlinks
 
+  _step "skill sync"
   # Sync skills from repo (all SKILL.md + references/, only changed files)
   sync_skills
 
@@ -3469,6 +3532,7 @@ main() {
     fi
   fi
 
+  _step "code corpus"
   # Sync offline code corpus from repo
   sync_code_corpus
 
@@ -3484,6 +3548,7 @@ main() {
   # and fail loudly at the END of the update — never a silent green.
   local -a _DEFERRED_FAILURES=()
 
+  _step "orphan reclaim"
   # ── Ownership inventory + orphan reclaim (EVERY deploy) ───────────────
   # A renamed or dropped destination is reclaimed in the same run that orphaned
   # it. A failure DEFERS the update rather than passing green: a stale inventory
@@ -3491,6 +3556,7 @@ main() {
   # that rots silently is worse than a loud failure.
   reclaim_orphaned_deploys || _DEFERRED_FAILURES+=("orphan reclaim failed")
 
+  _step "skills ownership"
   # ── Skills OWNERSHIP + PUBLICATION (cycle 13491) ──────────────────────
   # Runs after the skills deploy above (sync_skills → ${FLEET_DEPLOY_HOME}/skills).
   # Cortex OWNS the library: the deploy tree must be the REAL one and each harness path a
@@ -3517,6 +3583,7 @@ main() {
     warn "skills ownership/publish scripts are not deployed — run fleet-update.sh again"
   fi
 
+  _step "schema migrations"
   # ── Apply mycortex schema migrations (DDL path) ──────────────
   # fleet-update.sh is a file-copier with NO DDL path (party-2 SS1). The
   # schema reaches existing agents via ops/services/mycortex/migrate.py,
@@ -3619,6 +3686,7 @@ main() {
     fi
   fi
 
+  _step "fleet venv"
   # ── The fleet venv must EXIST and be able to RUN what we point at it ──
   # ~/.steadfaste-fleet/venv is the interpreter the MCP-server registrations below use, and it
   # is a UV venv (no pip binary). A venv EXISTING proves nothing about what is inside it
@@ -3706,11 +3774,14 @@ main() {
   # The time MCP server (uvx mcp-server-time) is registered by the Hermes adapter too
   # (install-hermes-mcp.sh, absolute uvx path): core update never invokes the hermes CLI.
 
+  _step "nginx configs"
   deploy_nginx_configs
 
+  _step "system scripts"
   # Deploy system scripts to /usr/local/sbin/ (root-owned, NOPASSWD-safe)
   deploy_system_scripts
 
+  _step "plugins"
   # Deploy governance enforcer plugin as copy (not symlink) for chattr +i safety
   deploy_governance_plugin
 
@@ -3756,6 +3827,7 @@ main() {
   # ~/.hermes/SOUL.md on a fleet update. Agents are governed by per-repo
   # AGENTS.md.
 
+  _step "service restarts"
   # Restart affected services
   if [[ ${#TO_RESTART[@]} -gt 0 ]]; then
     echo ""
@@ -3801,6 +3873,7 @@ main() {
     $DRY_RUN && echo "    would restart: restart_fleet_bus" || restart_fleet_bus
   fi
 
+  _step "state and wiring"
   # Save commit
   mkdir -p "$STATE_DIR"
   echo "$new_commit" > "$LAST_COMMIT_FILE"
@@ -3846,6 +3919,7 @@ main() {
     fleet_ensure_push_keepalive "$REPO_DIR"
   fi
 
+  _step "gateway configs"
   # Live gateway configs: add what the current contract expects (idempotent)
   repair_gateway_configs
 
@@ -3864,9 +3938,11 @@ main() {
   fi
   echo ""
 
+  _step "verify services"
   # Post-update service verification
   verify_services
 
+  _step "stale deploy cleanup"
   # Auto-clean stale deploy files after force-all
   clean_stale_deploys
 
@@ -3889,6 +3965,7 @@ main() {
     warn "  Remove it: rm -rf ~/agent-inbox-private"
   fi
 
+  _step "cron reconcile"
   # ── Cron-reconcile fast gate (dogfood/deploy speedup) ──
   # Skips install-crons.sh / install-orch-crons.sh / cron_manifest --repair
   # when the manifest is fully in sync. The gate ENFORCES the invariant (not
@@ -4130,6 +4207,7 @@ print("in-sync" if (d.get("drifted") == [] and d.get("missing") == []
     fi
   fi
 
+  _step "provider policy"
   # ── Provider policy: exclusions projected per harness ────
   # cross-agent-design rule 9 — a deploy that COPIES provider-policy.py has
   # wired NOTHING; wiring is a step that RUNS. Project the ONE reviewable
@@ -4166,6 +4244,7 @@ print("in-sync" if (d.get("drifted") == [] and d.get("missing") == []
     fi
   fi
 
+  _step "gateway installers"
   # ── LLM cron inactivity timeout ───────────────────────────
   # Ensures HERMES_CRON_TIMEOUT (fleet default 600s) is applied to the
   # gateway service: systemd drop-in on Linux, ~/.hermes/.env on macOS.
@@ -4269,6 +4348,7 @@ print("in-sync" if (d.get("drifted") == [] and d.get("missing") == []
       warn "  install-bridge-killmode.sh failed (non-fatal)"
   fi
 
+  _step "harness MCP registration"
   # ── Harness MCP registration (cross-agent-design rule 9) ────
   # Copying an installer into the scripts dir wires NOTHING — the deploy must
   # RUN it, or a harness sits "present but unwired" while everything reports
@@ -4333,6 +4413,7 @@ print("in-sync" if (d.get("drifted") == [] and d.get("missing") == []
     fi
   done
 
+  _step "governance lock cleanup"
   # ── Clean stale governance locks ─────────────────────────
   # First pass: locks past their OWN ttl_seconds (see the function).
   clean_stale_governance_locks
@@ -4374,6 +4455,7 @@ except: print('error')
     fi
   done
 
+  _step "lock enforcement files"
   # ── Lock all enforcement files after deployment ──────────
   # Prevents any agent (including root) from modifying enforcement
   # files outside the deploy pipeline. Only fleet-update.sh can
@@ -4412,6 +4494,7 @@ except: print('error')
     fi
   done
 
+  _step "pycache clear"
   # ── Clear stale __pycache__ before doctor runs ──────────
   # After deploying updated Python scripts, old .pyc bytecode in
   # __pycache__ directories can cause the doctor to compute MD5
@@ -4426,6 +4509,7 @@ except: print('error')
     warn "pycache cleanup: ${_pyc_err}"
   fi
 
+  _step "MCP wiring audit"
   # ── Are the MCP registrations actually WIRED? ───────────────
   # Printed, never auto-rewritten: a registration the operator chose is theirs to change, but a
   # host whose servers point at the Hermes venv (or at paths that no longer exist) must hear it
@@ -4455,6 +4539,7 @@ except: print('error')
     fi
   fi
 
+  _step "pi harness"
   # ── Pi harness integration — only when Pi is on this host ──
   # The two installers are REGISTERED above (copied into scripts/). Registering is not
   # executing: until now nothing ran them, so a host with Pi installed could sit unwired
@@ -4482,6 +4567,7 @@ except: print('error')
     done
   fi
 
+  _step "janitor and worktree rule"
   # ── Agent janitor: clean up landed work (2026-12-03) ─────
   # Agents clean up after themselves MECHANICALLY: worktrees + branches whose
   # work is provably on origin/main (and clean), and dead worktree registrations,
@@ -4501,6 +4587,7 @@ except: print('error')
       | sed 's/^/  /' || warn "worktree-rule sync failed (non-fatal)"
   fi
 
+  _step "doctor"
   # ── Auto-run doctor after update ─────────────────────────
   info "Running doctor to verify installation…"
   # The doctor's exit code carries meaning: 2 = failures, 1 = warnings only, 0 = clean. A
@@ -4527,6 +4614,7 @@ except: print('error')
     info "doctor: clean (rc=0)"
   fi
 
+  _step "deferred failures"
   # ── Deferred DB-migration failures: loud, but AFTER the critical sync ──
   # Everything that keeps the enforcement chain honest (file sync, enforcer
   # plugin, git hooks) has now run. A schema step that failed earlier must

@@ -324,7 +324,11 @@ Exit 75 now comes only from `run --no-wait`.
 records every run (start, each phase, end) in `~/.steadfaste-fleet/state/dogfood-runs.jsonl`.
 Past 900 s (`FLEET_DOGFOOD_LIMIT_S`) it says so on stderr with the phase it is in, and again
 at the end; it is not stopped. The doctor's **Deploy run time** check warns on a run over its
-limit and on one that started and never finished, until a later run ends in time. The deploy
+limit and on one that started and never finished, until a later run ends in time. Inside the
+deploy phase `fleet-update.sh` times each of its steps (`_step "<name>"`): it prints them
+slowest first when it ends, failed or not, and writes each start to the same record, so the
+notice and the doctor name the step ("now in: deploy, step: skill sync"; the three slowest).
+A new stage of the deploy gets its own `_step` line. The deploy
 replaces deployed files by rename, so it never rewrites a script that is still running.
 
 **Priority is the operator's call.** Use it only when the operator asks for it in the

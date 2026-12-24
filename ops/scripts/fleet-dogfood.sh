@@ -143,8 +143,9 @@ _dogfood_finish() {
   fi
 }
 mkdir -p "$(dirname "$_RUNS")" 2>/dev/null || true
-if [[ -f "$_RUNS" ]] && (( $(wc -l < "$_RUNS") > 600 )); then
-  tail -n 300 "$_RUNS" > "${_RUNS}.tmp.$$" 2>/dev/null && mv -f "${_RUNS}.tmp.$$" "$_RUNS"
+# A full run writes about 36 lines (start, 3 phases, some 31 deploy steps, end): keep 55+ runs.
+if [[ -f "$_RUNS" ]] && (( $(wc -l < "$_RUNS") > 4000 )); then
+  tail -n 2000 "$_RUNS" > "${_RUNS}.tmp.$$" 2>/dev/null && mv -f "${_RUNS}.tmp.$$" "$_RUNS"
 fi
 _run_ev '"ev":"start"' \
   || echo "⚠️  this run cannot be recorded in ${_RUNS/$HOME/~} — fleet-doctor's 'Deploy run time' will not see it" >&2
@@ -160,8 +161,10 @@ trap '_dogfood_finish $?' EXIT
     _sp=$!
     wait "$_sp"
     kill -0 $$ 2>/dev/null || exit 0
-    _now=$(grep -F "\"run\":\"${_RUN_ID}\"" "$_RUNS" 2>/dev/null | grep -F '"ev":"phase"' | tail -1 \
-             | sed 's/.*"name":"\([^"]*\)".*/\1/')
+    # The newest phase or deploy-step line of this run: "deploy" or "deploy, step: skill sync".
+    _now=$(grep -F "\"run\":\"${_RUN_ID}\"" "$_RUNS" 2>/dev/null | grep -E '"ev":"(phase|step)"' | tail -1 \
+             | sed -e 's/.*"ev":"step","name":"\([^"]*\)".*/deploy, step: \1/' \
+                   -e 's/.*"ev":"phase","name":"\([^"]*\)".*/\1/')
     echo "⏱  dogfood has run $((SECONDS - _TOT0))s — over its ${_LIMIT}s limit, now in: ${_now:-start}." \
          "It is not stopped. What else is running: python3 ~/.steadfaste-fleet/scripts/lib/heavy-slot.py status" >&2
     _nap=300
@@ -236,7 +239,10 @@ if [[ -z "$DOCTOR_ONLY" ]]; then
     echo "▶ 2/4 deploy"
     _phase deploy
     _P0=$SECONDS
-    bash "$UPDATE" ${FORCE:-} 2>&1 | awk '{ print "   " $0; fflush() }'
+    # The deploy writes the start of each of its steps into this run's record (see _step
+    # in fleet-update.sh), so the record says where inside the deploy the time went.
+    FLEET_DOGFOOD_RUNS="$_RUNS" FLEET_DOGFOOD_RUN_ID="$_RUN_ID" \
+      bash "$UPDATE" ${FORCE:-} 2>&1 | awk '{ print "   " $0; fflush() }'
     echo "   ✓ deploy: $((SECONDS - _P0))s"
   else
     echo "⚠️  update script not found — skipping deploy (doctor-only state)"

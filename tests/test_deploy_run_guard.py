@@ -292,3 +292,139 @@ def test_doctor_reads_past_a_damaged_line(deploy_check, tmp_path):
 def test_the_check_runs_in_every_doctor_mode():
     cli = (SCRIPTS / "manage" / "fleet_doctor" / "cli.py").read_text()
     assert cli.count("check_deploy_run_time") >= 3          # the import, the full list and the quick list
+
+
+# ── Step times inside the deploy (operator 2026-12-24: a 1,398 s deploy could not say where) ──
+
+def run_steps(tmp_path: Path, body: str, env: dict | None = None) -> subprocess.CompletedProcess:
+    """Run the real _step and _step_report cut from the committed fleet-update.sh."""
+    harness = "\n".join([
+        "set -euo pipefail",
+        '_STEP_LOG="${FLEET_DOGFOOD_RUNS:-}"; _STEP_RUN="${FLEET_DOGFOOD_RUN_ID:-}"',
+        '_STEP_NAME=""; _STEP_T0=0; _STEP_TIMES=()',
+        bash_function(UPDATE, "_step"),
+        bash_function(UPDATE, "_step_report"),
+        body,
+    ])
+    clean = {k: v for k, v in os.environ.items() if not k.startswith("FLEET_DOGFOOD_")}
+    return subprocess.run(["bash", "-c", harness], capture_output=True, text=True, timeout=60,
+                          env={**clean, **(env or {})})
+
+
+def test_the_deploy_reports_its_steps_slowest_first(tmp_path):
+    # SECONDS is set by hand: a real sleep could put a second boundary inside the 0 s step.
+    done = run_steps(tmp_path, 'SECONDS=100; _step "quick one"; _step "slow one"; SECONDS=107; '
+                               '_step "middle one"; SECONDS=110; _step_report 0')
+    assert done.returncode == 0, done.stderr
+    out = done.stdout
+    assert "Deploy steps, slowest first" in out and "in 3 steps" in out, out
+    assert "10s in 3 steps" in out and "7s  slow one" in out and "3s  middle one" in out, out
+    assert out.index("slow one") < out.index("middle one"), out
+    assert "quick one" not in out and "1 more step(s)" in out, out          # a 0 s step is counted, not listed
+    assert "stopped in" not in out
+
+
+def test_a_failed_deploy_names_the_step_it_stopped_in(tmp_path):
+    done = run_steps(tmp_path, '_step "first"; sleep 1; _step "the one that broke"; _step_report 7')
+    assert "stopped in: the one that broke (rc=7)" in done.stdout, done.stdout
+
+
+def test_a_deploy_that_did_nothing_prints_no_step_report(tmp_path):
+    done = run_steps(tmp_path, '_step "a"; _step "b"; _step_report 0')
+    assert done.returncode == 0 and done.stdout == "", done.stdout + done.stderr
+
+
+def test_each_step_start_goes_into_the_run_record_only_when_dogfood_asked(tmp_path):
+    log = tmp_path / "runs.jsonl"
+    body = '_step "skill sync"; _step "cron reconcile"; _step_report 0'
+    run_steps(tmp_path, body)                                               # a deploy run by hand: no record
+    assert not log.exists()
+    done = run_steps(tmp_path, body, {"FLEET_DOGFOOD_RUNS": str(log), "FLEET_DOGFOOD_RUN_ID": "17-42"})
+    assert done.returncode == 0, done.stderr
+    events = [json.loads(line) for line in log.read_text().splitlines()]
+    assert [(e["run"], e["ev"], e["name"]) for e in events] == [("17-42", "step", "skill sync"),
+                                                               ("17-42", "step", "cron reconcile")]
+    assert all(isinstance(e["t"], int) for e in events)
+
+
+def test_a_record_that_cannot_be_written_does_not_stop_the_deploy(tmp_path):
+    done = run_steps(tmp_path, '_step "a"; echo carried-on',
+                     {"FLEET_DOGFOOD_RUNS": str(tmp_path / "no-such-dir" / "runs.jsonl"),
+                      "FLEET_DOGFOOD_RUN_ID": "1-1"})
+    assert done.returncode == 0 and "carried-on" in done.stdout, done.stdout + done.stderr
+
+
+def test_the_deploy_marks_its_steps_and_reports_them_on_every_exit():
+    import re
+    text = UPDATE.read_text()
+    main = text[text.index("\nmain() {"):]
+    names = re.findall(r'^  _step "([^"]*)"$', main, flags=re.M)
+    assert len(names) >= 25, names
+    assert len(set(names)) == len(names), "two steps share a name: their times could not be told apart"
+    assert all(re.fullmatch(r"[A-Za-z][A-Za-z ]*", n) for n in names), names     # written into JSON as-is
+    assert not re.search(r'^\s+_step [^"]', main, flags=re.M), "a step mark without a quoted fixed name"
+    # The long stages each have their own mark, and the report runs from the exit trap (failed runs too).
+    assert {"copy mapped files", "skill sync", "cron reconcile", "doctor"} <= set(names)
+    relock = bash_function(UPDATE, "_relock_enforcement")
+    assert "_step_report" in relock and relock.index("_step_report") > relock.index("lock >/dev/null")
+    assert relock.rindex("_step_report") > relock.rindex("_clear_deploy_marker")   # display only: it comes last
+
+
+def test_dogfood_hands_its_run_record_to_the_deploy_and_names_the_step_when_slow(tmp_path):
+    """End to end with a stand-in deploy: its step lines land in this run's record, and the notice names it."""
+    home, env = dogfood_home(tmp_path, "print('all good')\n")
+    stand_in = home / "steadfaste-fleet" / "ops" / "scripts" / "fleet-update.sh"
+    stand_in.write_text(
+        'printf \'{"run":"%s","t":%s,"ev":"step","name":"skill sync"}\\n\' "$FLEET_DOGFOOD_RUN_ID" "$(date +%s)" '
+        '>> "$FLEET_DOGFOOD_RUNS"\nsleep 3\n')
+    fake_bin = tmp_path / "bin"                    # the exit trap relocks: it must not touch this host's files
+    fake_bin.mkdir()
+    for tool in ("hermes-plugin-lock", "sudo"):
+        (fake_bin / tool).write_text("#!/bin/sh\nexit 0\n")
+        (fake_bin / tool).chmod(0o755)
+    done = subprocess.run(["bash", str(DOGFOOD)], capture_output=True, text=True, timeout=120,
+                          env={**env, "FLEET_DOGFOOD_LIMIT_S": "1", "PATH": f"{fake_bin}:{env['PATH']}"})
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "now in: deploy, step: skill sync" in done.stderr, done.stderr
+    events = read_runs(home)
+    assert len({e["run"] for e in events}) == 1
+    assert [(e["ev"], e.get("name")) for e in events] == [
+        ("start", None), ("phase", "pull"), ("phase", "deploy"), ("step", "skill sync"),
+        ("phase", "doctor"), ("end", None)]
+
+
+def with_steps(events: list[dict], steps: dict[str, int]) -> list[dict]:
+    """Put deploy-step lines after the run's 'deploy' phase line, as fleet-update.sh writes them."""
+    at = next(i for i, e in enumerate(events) if e.get("name") == "deploy")
+    t = events[at]["t"]
+    lines = []
+    for name, seconds in steps.items():
+        lines.append({"run": events[0]["run"], "t": t, "ev": "step", "name": name})
+        t += seconds
+    return events[:at + 1] + lines + events[at + 1:]
+
+
+def test_doctor_names_the_slowest_deploy_steps_of_a_slow_run(deploy_check):
+    slow = a_run("a", time.time() - 3000, {"pull": 3, "deploy": 1300, "doctor": 95}, 1398)
+    status, detail = deploy_check(with_steps(slow, {"git state": 0, "copy mapped files": 200, "skill sync": 700,
+                                                   "cron reconcile": 90, "doctor": 310}))
+    assert status == "WARN", detail
+    assert "deploy 1300s [slowest steps: skill sync 700s, doctor 310s, copy mapped files 200s]" in detail, detail
+    assert "cron reconcile" not in detail and "git state" not in detail      # three, and never a 0 s step
+
+
+def test_doctor_line_is_unchanged_for_a_run_recorded_without_steps(deploy_check):
+    """Records written before step times, and by a deploy that could not write its steps, still read."""
+    status, detail = deploy_check(a_run("a", time.time() - 3000, {"pull": 5, "deploy": 300, "doctor": 200}, 505))
+    assert status == "PASS" and "deploy 300s," in detail and "slowest" not in detail, detail
+
+
+def test_doctor_names_the_step_a_deploy_hung_or_died_in(deploy_check):
+    died = with_steps(a_run("a", time.time() - 3000, {"pull": 3, "deploy": 900}, None),
+                      {"copy mapped files": 20, "skill sync": 880})
+    status, detail = deploy_check(died)
+    assert status == "WARN" and "stopped in 'deploy, step: skill sync'" in detail, detail
+    hung = with_steps(a_run("b", time.time() - 1000, {"pull": 3, "deploy": 900}, None, pid=os.getpid()),
+                      {"copy mapped files": 20, "skill sync": 880})
+    status, detail = deploy_check(hung)
+    assert status == "WARN" and "now in: deploy, step: skill sync" in detail, detail

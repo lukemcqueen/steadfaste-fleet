@@ -1230,7 +1230,7 @@ def check_deploy_run_time(res: "Results") -> None:
   fix = (f"Phase times: {log}. What else is running: python3 ~/.steadfaste-fleet/scripts/lib/heavy-slot.py status. "
          "The warning clears when a later full fleet-dogfood.sh run reaches its doctor and ends within its limit")
   try:
-    lines = log.read_text(errors="replace").splitlines()[-600:]
+    lines = log.read_text(errors="replace").splitlines()[-4000:]   # some 36 lines a full run
   except FileNotFoundError:
     res.add(name, "INFO", "no deploy run recorded on this host yet")
     return
@@ -1264,9 +1264,21 @@ def check_deploy_run_time(res: "Results") -> None:
     end = next((e for e in evs if e.get("ev") == "end"), None)
     marks = [(str(e.get("name", "?")), float(e.get("t", start))) for e in evs if e.get("ev") == "phase"]
     stop = float(end["t"]) if end else now
-    split = ", ".join(f"{n} {int((marks[i + 1][1] if i + 1 < len(marks) else stop) - t)}s"
-                      for i, (n, t) in enumerate(marks))
+    # The deploy's own steps (fleet-update.sh _step): each lasts until the next step, or until the
+    # deploy phase ends. The three slowest are named, so a slow run says where the time went.
+    deploy_end = next((t for n, t in marks if n == "doctor"), stop)
+    steps = [(str(e.get("name", "?")), float(e.get("t", start))) for e in evs if e.get("ev") == "step"]
+    took = sorted(((int((steps[i + 1][1] if i + 1 < len(steps) else deploy_end) - t), n)
+                   for i, (n, t) in enumerate(steps)), key=lambda d: -d[0])
+    slowest = ", ".join(f"{n} {d}s" for d, n in took[:3] if d >= 1)
+
+    def part(i, n, t):
+      text = f"{n} {int((marks[i + 1][1] if i + 1 < len(marks) else stop) - t)}s"
+      return text + (f" [slowest steps: {slowest}]" if n == "deploy" and slowest else "")
+    split = ", ".join(part(i, n, t) for i, (n, t) in enumerate(marks))
     last = marks[-1][0] if marks else "start"
+    if last == "deploy" and steps:
+      last = f"deploy, step: {steps[-1][0]}"
     if end is not None:
       total = int(end.get("total", stop - start))
       rc = end.get("rc", 0)
@@ -1281,7 +1293,7 @@ def check_deploy_run_time(res: "Results") -> None:
       so_far = int(now - start)
       text = f"{kind} of {began} is still running after {so_far}s (limit {limit}s), now in: {last}"
       return ("problem" if so_far > limit else "open"), text
-    return "problem", f"{kind} of {began} did not finish: it stopped in phase '{last}' with no end recorded"
+    return "problem", f"{kind} of {began} did not finish: it stopped in '{last}' with no end recorded"
 
   newest = None
   for evs in reversed(ordered[-20:]):
