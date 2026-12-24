@@ -109,7 +109,7 @@ def test_one_import_hop(repo):
     """helper.py is named by no test; alpha.py imports it and test_alpha imports alpha."""
     r = _select(repo, "src/helper.py")
     assert r["verdict"] == "targeted" and r["test_files"] == ["tests/test_alpha.py"]
-    assert "which imports src/helper.py" in r["tests"][0]["reasons"][0]
+    assert "which uses src/helper.py" in r["tests"][0]["reasons"][0]
 
 
 def test_known_bad_unreferenced_code_file_is_full_required(repo):
@@ -344,3 +344,102 @@ def test_instructions_name_the_targeted_default():
     for text in (skill, agents):
         assert "fleet-test" in text and "full run" in text.lower()
     assert "Establish Baseline" not in skill, "the per-change full baseline run is gone"
+
+
+# ---- known-bad cases from the independent review of cycle 17558 ----
+
+def test_known_bad_a_renamed_file_keeps_its_old_path_in_the_change(repo):
+    """ADV-1: git reported only the new name, so tests that still name the old path were not selected."""
+    _git(repo, "checkout", "-q", "-b", "work")
+    _git(repo, "mv", "scripts/tool.sh", "scripts/renamed.sh")
+    _git(repo, "commit", "-q", "-m", "rename")
+    changed = ts.changed_paths(repo, "main")
+    assert "scripts/tool.sh" in changed and "scripts/renamed.sh" in changed
+    r = ts.select(repo, changed)
+    assert "tests/test_tool.py" in r["test_files"]
+    assert r["verdict"] == "full-required"            # no test names the new path
+
+
+def test_known_bad_a_renamed_infra_file_is_still_infrastructure(repo):
+    _write(repo, {"conftest.py": "# cfg\n"})
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "conftest")
+    _git(repo, "checkout", "-q", "-b", "work")
+    _git(repo, "mv", "conftest.py", "notes.md")
+    _git(repo, "commit", "-q", "-m", "hide it")
+    r = ts.select(repo, ts.changed_paths(repo, "main"))
+    assert r["verdict"] == "full-required" and any("conftest.py" in x for x in r["full_reasons"])
+
+
+def test_known_bad_a_hyphenated_library_loaded_by_path_selects_its_consumers_tests(repo):
+    """ADV-2: the hop ran only for importable Python names, so `write-gate.py` style libraries had none."""
+    _write(repo, {"lib/write-gate.py": "X = 1\n",
+                  "scripts/consumer.sh": "#!/bin/sh\npython3 lib/write-gate.py\n",
+                  "tests/test_gate.py": "GATE = 'lib/write-gate.py'\n\ndef test_g():\n    assert True\n",
+                  "tests/test_consumer.py": "C = 'scripts/consumer.sh'\n\ndef test_c():\n    assert True\n"})
+    r = ts.select(repo, ["lib/write-gate.py"])
+    assert r["test_files"] == ["tests/test_consumer.py", "tests/test_gate.py"], r["tests"]
+    assert r["verdict"] == "targeted"
+
+
+def test_known_bad_no_base_is_full_required_not_a_green_nothing_to_run(tmp_path):
+    """ADV-3: a repo whose only branch is `trunk` had no merge base, so a clean tree selected nothing, exit 0."""
+    root = tmp_path / "r"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "trunk")
+    _write(root, {"a.py": "X = 1\n", "tests/test_a.py": "import a\n\ndef test_a():\n    assert a.X\n"})
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "one")
+    out = subprocess.run([sys.executable, str(LIB), "--repo", str(root)], capture_output=True, text=True)
+    assert out.returncode == 3 and "no base to compare with" in out.stdout, out.stdout + out.stderr
+    ok = subprocess.run([sys.executable, str(LIB), "--repo", str(root), "--base", "trunk"], capture_output=True, text=True)
+    assert ok.returncode == 0, ok.stdout + ok.stderr
+
+
+def test_known_bad_two_code_files_with_one_basename_only_the_named_one_is_covered(repo):
+    """ADV-4: a test naming a/utils.py also counted as covering b/utils.py."""
+    _write(repo, {"a/utils.py": "X = 1\n", "b/utils.py": "X = 2\n",
+                  "tests/test_a_utils.py": "P = 'a/utils.py'\n\ndef test_u():\n    assert True\n"})
+    assert ts.select(repo, ["a/utils.py"])["verdict"] == "targeted"
+    r = ts.select(repo, ["b/utils.py"])
+    assert r["verdict"] == "full-required" and any("b/utils.py" in x for x in r["full_reasons"])
+    _write(repo, {"tests/test_bare.py": "import utils\n\ndef test_u():\n    assert True\n"})
+    r = ts.select(repo, ["b/utils.py"])
+    assert "tests/test_bare.py" in r["test_files"] and r["verdict"] == "full-required"   # selected, not proof
+    _write(repo, {"tests/test_b.py": "from b import utils\n\ndef test_u():\n    assert True\n"})
+    assert ts.select(repo, ["b/utils.py"])["verdict"] == "targeted"
+
+
+def test_known_bad_a_stale_map_entry_does_not_count_as_coverage(repo):
+    """ADV-5: a map line naming a deleted test set covered=True and ran nothing."""
+    _write(repo, {"scripts/lonely.sh": "#!/bin/sh\n", "ops/test-map.txt": "scripts/lonely.sh -> tests/test_gone.py\n"})
+    r = ts.select(repo, ["scripts/lonely.sh"])
+    assert r["verdict"] == "full-required" and any("test_gone.py" in x for x in r["full_reasons"])
+
+
+def test_a_hub_that_only_lists_the_file_is_not_followed_but_one_that_loads_it_is(repo):
+    """Measured 2026-12-24: following every file that mentions the change made 6 of 7 sample paths full-required,
+    because the installer and the doctor list every script and are named by ~100 test files each."""
+    files = {"lib/write-gate.py": "X = 1\n", "lib/real_dep.py": "Y = 1\n",
+             "scripts/installer.sh": "#!/bin/sh\nregister lib/write-gate.py dest\nregister lib/real_dep.py dest\n",
+             "scripts/server.py": "from lib import real_dep\n",
+             "tests/test_gate.py": "G = 'lib/write-gate.py'\n\ndef test_g():\n    assert True\n",
+             "tests/test_dep.py": "G = 'lib/real_dep.py'\n\ndef test_g():\n    assert True\n"}
+    for i in range(ts.HUB_TESTS + 1):
+        files[f"tests/test_inst{i}.py"] = "I = 'scripts/installer.sh'\n\ndef test_i():\n    assert True\n"
+        files[f"tests/test_srv{i}.py"] = "S = 'scripts/server.py'\n\ndef test_s():\n    assert True\n"
+    _write(repo, files)
+    r = ts.select(repo, ["lib/write-gate.py"])
+    assert r["test_files"] == ["tests/test_gate.py"] and r["verdict"] == "targeted"
+    assert r["hubs_not_followed"] == [{"file": "scripts/installer.sh", "tests": ts.HUB_TESTS + 1}]
+    assert "not followed: scripts/installer.sh" in ts.render(r)
+    r = ts.select(repo, ["lib/real_dep.py"])                      # the server imports it: its tests run
+    assert "tests/test_srv0.py" in r["test_files"] and "tests/test_inst0.py" not in r["test_files"]
+
+
+def test_known_bad_a_file_only_a_hub_mentions_is_not_covered(repo):
+    files = {"lib/orphan.sh": "#!/bin/sh\n", "scripts/installer.sh": "#!/bin/sh\nregister lib/orphan.sh dest\n"}
+    for i in range(ts.HUB_TESTS + 1):
+        files[f"tests/test_inst{i}.py"] = "I = 'scripts/installer.sh'\n\ndef test_i():\n    assert True\n"
+    _write(repo, files)
+    assert ts.select(repo, ["lib/orphan.sh"])["verdict"] == "full-required"

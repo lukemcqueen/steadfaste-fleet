@@ -49,6 +49,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+HUB_TESTS = 20                 # a consumer named by more test files than this is a hub (an installer, a doctor, a
+                               # server that lists many files): it is followed only when it really loads the file
+MAX_SOURCE_BYTES = 1_000_000   # a larger file is data, not a consumer worth reading
 FULL_FRACTION = 0.40      # a selection estimated above this share of the suite becomes full-required
 ALWAYS_BUDGET_S = 30      # the map's `always:` tests must fit in this many seconds (recorded durations)
 QUICK_SECONDS = 120       # the quick lane's estimate limit (heavy-slot.py); reported as a hint only
@@ -92,8 +95,8 @@ def changed_paths(repo: Path, base: str | None) -> list[str]:
     paths: set[str] = set()
     mb = resolve_base(repo, base)
     if mb:
-        paths.update(_git(repo, "diff", "--name-only", f"{mb}..HEAD").splitlines())
-    paths.update(_git(repo, "diff", "--name-only", "HEAD").splitlines())
+        paths.update(_git(repo, "diff", "--no-renames", "--name-only", f"{mb}..HEAD").splitlines())
+    paths.update(_git(repo, "diff", "--no-renames", "--name-only", "HEAD").splitlines())
     paths.update(_git(repo, "ls-files", "--others", "--exclude-standard").splitlines())
     return sorted(p for p in paths if p)
 
@@ -157,6 +160,36 @@ def _names(text: str, path: str, shared_name: bool = False) -> bool:
     return any(p.search(text) for p in pats) or bool(imp and imp.search(text))
 
 
+_LOADERS = r"(?:spec_from_file_location|SourceFileLoader|run_path|runpy|importlib)"
+
+
+def _loads(text: str, path: str) -> bool:
+    """`text` loads `path` as code (not merely lists it): a Python import, a shell `source`/`.`, or a load by path."""
+    name = re.escape(path.rsplit("/", 1)[-1])
+    _, imp = _terms(path)
+    if imp and imp.search(text):
+        return True
+    return bool(re.search(rf"^[ \t]*(?:source|\.)[ \t]+[^\n#]*(?<![\w-]){name}(?![\w-])", text, re.M)
+                or re.search(rf"^[^\n#]*{_LOADERS}[^\n]*(?<![\w-]){name}(?![\w-])", text, re.M))
+
+
+def _names_exactly(text: str, path: str) -> bool:
+    """`text` names THIS file and not another one with the same basename: the repo path, `parent/basename`,
+    `parent.stem` or `from ...parent import stem`."""
+    if path in text:
+        return True
+    if "/" not in path:
+        return False
+    parent, name = path.rsplit("/", 2)[-2:]
+    if re.search(r"(?<![\w-])" + re.escape(f"{parent}/{name}"), text):
+        return True
+    stem = name[:-3] if name.endswith(".py") else ""
+    if stem and re.fullmatch(r"[A-Za-z_]\w*", stem) and re.fullmatch(r"[A-Za-z_]\w*", parent):
+        return bool(re.search(rf"\b{parent}\.{stem}\b", text)
+                    or re.search(rf"^[ \t]*from[ \t]+[\w.]*\b{parent}[ \t]+import[ \t][^\n#]*\b{stem}\b", text, re.M))
+    return False
+
+
 def load_map(repo: Path) -> tuple[list[tuple[str, list[str]]], list[str], str]:
     """(glob rules, always list, raw text). Lines: `glob -> tests...`, `always: tests...`; `#` comments."""
     path = repo / MAP_FILE
@@ -217,7 +250,7 @@ def estimate(files: list[str], durations: dict[str, float]) -> float | None:
 
 
 def select(repo: Path, changed: list[str], files: list[str] | None = None,
-           durations: dict[str, float] | None = None) -> dict:
+           durations: dict[str, float] | None = None, extra_full: list[str] | None = None) -> dict:
     files = all_files(repo) if files is None else files
     durations = load_durations(repo) if durations is None else durations
     testpaths = _testpaths(repo)
@@ -232,9 +265,26 @@ def select(repo: Path, changed: list[str], files: list[str] | None = None,
             return ""
 
     test_text = {t: read(t) for t in tests}
-    py_sources = [f for f in files if f.endswith(".py") and f not in test_set]
+    source_text: dict[str, str] = {}
+
+    def sources() -> dict[str, str]:
+        """Text of every non-test code file, read once and only when a changed code file needs the hop."""
+        if not source_text:
+            for f in files:
+                if f in test_set or not is_code(f) or is_infra(f):
+                    continue
+                try:
+                    if (repo / f).stat().st_size > MAX_SOURCE_BYTES:
+                        continue
+                    raw = (repo / f).read_bytes()
+                except OSError:
+                    continue
+                if b"\0" not in raw[:2048]:
+                    source_text[f] = raw.decode("utf-8", "replace")
+        return source_text
     selected: dict[str, list[str]] = {}
-    full: list[str] = []
+    full: list[str] = list(extra_full or [])
+    hubs: dict[str, int] = {}
     basename_count: dict[str, int] = {}
     for f in files:
         basename_count[f.rsplit("/", 1)[-1]] = basename_count.get(f.rsplit("/", 1)[-1], 0) + 1
@@ -244,11 +294,26 @@ def select(repo: Path, changed: list[str], files: list[str] | None = None,
         if reason not in reasons:
             reasons.append(reason)
 
-    def referencing(path: str) -> list[str]:
-        pat_path = re.compile(re.escape(path))
-        shared = basename_count.get(path.rsplit("/", 1)[-1], 0) > 1
-        return [t for t, text in test_text.items()
-                if t != path and (pat_path.search(text) or _names(text, path, shared))]
+    def shared(path: str) -> bool:
+        return basename_count.get(path.rsplit("/", 1)[-1], 0) > 1
+
+    def names(text: str, path: str) -> tuple[bool, bool]:
+        """(text names `path`, and it is certain which file is meant). With a/utils.py and b/utils.py a bare
+        `utils.py` or `import utils` still selects the test, but does not prove that b/utils.py is covered."""
+        if _names_exactly(text, path):
+            return True, True
+        if _names(text, path, shared(path)):
+            return True, not shared(path)
+        return False, False
+
+    def referencing(path: str) -> list[tuple[str, bool]]:
+        out = []
+        for t, text in test_text.items():
+            if t != path:
+                hit, exact = names(text, path)
+                if hit:
+                    out.append((t, exact))
+        return out
 
     for path in changed:
         if is_infra(path):
@@ -260,19 +325,28 @@ def select(repo: Path, changed: list[str], files: list[str] | None = None,
             covered = True
         elif is_test_file(path, testpaths):
             covered = True  # a deleted test file: nothing to run for it
-        for t in referencing(path):
+        for t, exact in referencing(path):
             add(t, f"names {path}")
-            covered = True
-        if path.endswith(".py") and path not in test_set:
-            _, imp = _terms(path)
-            for src in (py_sources if imp else []):
-                if src != path and imp.search(read(src)):
-                    for t in referencing(src):
-                        add(t, f"names {src}, which imports {path}")
-                        covered = True
+            covered = covered or exact
+        if is_code(path) and path not in test_set:
+            # one hop: a code file (Python or not, imported or loaded by path) that names the changed file is a
+            # consumer, and the tests that name the consumer run too
+            for src, text in sources().items():
+                if src != path and names(text, path)[0]:
+                    refs = referencing(src)
+                    if len(refs) > HUB_TESTS and not _loads(text, path):
+                        hubs.setdefault(src, len(refs))   # it lists the file; its tests are not this file's tests
+                        continue
+                    for t, exact in refs:
+                        add(t, f"names {src}, which uses {path}")
+                        covered = covered or exact
         for glob, mapped in rules:
             if fnmatch.fnmatch(path, glob):
-                covered = True  # the repo's owner mapped it, even to an empty list
+                stale = [t for t in mapped if t not in test_set]
+                if stale:
+                    full.append(f"{path}: {MAP_FILE} maps it ({glob}) to {', '.join(stale)}, which is not a test file here")
+                else:
+                    covered = True  # the repo's owner mapped it, even to an empty list
                 for t in mapped:
                     if t in test_set:
                         add(t, f"{MAP_FILE}: {glob}")
@@ -299,6 +373,7 @@ def select(repo: Path, changed: list[str], files: list[str] | None = None,
         "changed": changed,
         "tests": [{"file": t, "reasons": selected[t]} for t in chosen],
         "test_files": chosen,
+        "hubs_not_followed": [{"file": h, "tests": n} for h, n in sorted(hubs.items())],
         "suite_files": len(tests),
         "estimate_s": None if est is None else round(est, 1),
         "suite_estimate_s": None if suite is None else round(suite, 1),
@@ -336,6 +411,9 @@ def render(result: dict) -> str:
                      + (f", estimated {est:.0f} s ({result['lane_hint']} lane)" if est is not None else ""))
     for t in result["tests"]:
         lines.append(f"  {t['file']}  [{'; '.join(t['reasons'][:3])}{' ...' if len(t['reasons']) > 3 else ''}]")
+    for h in result.get("hubs_not_followed", []):
+        lines.append(f"  not followed: {h['file']} mentions a changed file without loading it and is named by "
+                     f"{h['tests']} test files (add a line to {MAP_FILE} if its tests cover the change)")
     if result["verdict"] == "targeted" and not result["tests"]:
         lines.append("  nothing to run: no changed path needs a test")
     return "\n".join(lines)
@@ -360,8 +438,15 @@ def main(argv: list[str] | None = None) -> int:
             problems = check_map(repo)
             print("\n".join(problems) if problems else f"{MAP_FILE}: ok")
             return 1 if problems else 0
-        changed = sorted(set(args.paths)) if args.paths is not None else changed_paths(repo, args.base)
-        result = select(repo, changed)
+        extra = []
+        if args.paths is not None:
+            changed = sorted(set(args.paths))
+        else:
+            changed = changed_paths(repo, args.base)
+            if resolve_base(repo, args.base) is None:
+                extra.append("no base to compare with (none of origin/main, origin/master, main, master exists): "
+                             "the committed changes are unknown; pass --base REF")
+        result = select(repo, changed, extra_full=extra)
     except RuntimeError as exc:
         print(f"test-select: {exc}", file=sys.stderr)
         return 2
