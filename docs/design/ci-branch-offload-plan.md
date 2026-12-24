@@ -1,0 +1,208 @@
+# Plan: run pre-merge test suites on the CI box, not the dev box
+
+Status: **proposal, not built.** Extends [`ci-self-hosted-runner.md`](ci-self-hosted-runner.md).
+
+## Problem
+
+The dev box (10 CPUs) runs many agent sessions at once. While this plan was
+being written its load average read 93 to 99 (`uptime`, seen in the session,
+not recorded anywhere). The full fleet suite is a half-hour job on a quiet
+3-CPU box and competes there with every other repo's tests.
+
+The CI runner on esther now gives a true result for `main`: 7,736 passed,
+0 failed, 168 skipped in 31 minutes (run 51502402617). But it only tests what
+has already landed. Everything before that still runs on the dev box.
+
+## Goal
+
+An agent can get a full-suite result for work that is **not on `main` yet**
+without running the suite on the dev box.
+
+## Not goals
+
+- No runner on the three production servers. Nothing here touches them.
+- No new access for the runner: same user, same caps, same network deny list.
+- No change to what must pass before a push to `main`. The pre-push check
+  (`fleet-dogfood.sh`) verifies the deployed state of *this* host; it cannot
+  move to another box and this plan leaves it alone.
+- No pull-request runs. The gate keeps refusing them.
+
+## What moves and what stays
+
+| Load on the dev box | After this plan |
+|---|---|
+| Full suite run by an agent before committing | Runs on esther |
+| Targeted tests for the files being edited | Stays local (seconds to a few minutes) |
+| Commit hook checks | Stays local |
+| Pre-push check, about 7 minutes, twice per push | Stays local (see Not goals) |
+
+So this removes the longest job, not all of the load. A session working in
+`steadfaste-fleet-wt-test-lanes` is changing how local test runs queue
+(`heavy-slot.py`, `pytest.ini`, `fleet-dogfood.sh`). That work covers the rows
+that stay local; this plan covers the row that moves. The two must agree on one
+sentence in `AGENTS.md` and the `change-test-loop` skill; see step 5.
+
+## Design
+
+### 1. A branch namespace the runner accepts: `ci/<agent>/<slug>`
+
+An agent pushes its commits to `refs/heads/ci/<agent>/<slug>` in the same
+repository. That is a `push` event, which the runner already handles.
+
+The root-owned job gate on the box today accepts exactly one ref,
+`refs/heads/main`. It would accept two patterns:
+
+- `refs/heads/main`
+- `refs/heads/ci/*` (anything under the `ci/` prefix, at least one character)
+
+Everything else is refused as now: other branches, tags, pull requests, other
+repositories, other events.
+
+**Why this does not widen who can run code on the box.** A `push` event on a
+branch of this repository can only be made by an account with write access.
+That is the same set of accounts that can push to `main` today. A fork cannot
+create a branch here; its pull request arrives as a `pull_request` event, which
+the gate refuses whatever the branch is called.
+
+**What it does weaken, stated plainly.** The second guard in the runner design
+is a test that checks the workflow file on `main` (read-only token, no secrets,
+pinned actions). On a `ci/*` branch the workflow file is whatever the pusher
+committed, so that test does not protect those runs. What still holds there is
+the box itself: no secrets on it, no route to the tailnet or private ranges,
+CPU and memory caps, a user with no shell and no sudo. A `ci/*` run can do no
+more than a `main` run by a careless committer could.
+
+Three things the box does not settle, and what each rests on:
+
+- **Token permissions.** A workflow on a `ci/*` branch can ask for a write
+  token. The pusher already has write access, so this gives them nothing new;
+  it does mean the code under test could hold a write token for that run.
+- **Repository secrets.** A workflow on a `ci/*` branch can name any Actions
+  secret the repository holds. This plan relies on the repository holding
+  none. Step 1 records the count; a test cannot see it, so it joins the
+  "do these by hand" list.
+- **Leftovers between jobs.** The checkout step cleans the work folder, but
+  the runner user's home and tool folders persist. A `ci/*` run could leave
+  something that changes a later `main` result. It cannot change what lands
+  on `main`, only what the box reports about it. Not prevented in this plan.
+
+### 2. Workflow
+
+- `on.push.branches` gains `ci/**`.
+- Concurrency is already grouped per branch, so a `ci/*` run never cancels a
+  `main` run and the reverse. A newer push to the same `ci/*` branch cancels
+  the older run, which is what an agent wants.
+- `continue-on-error: true` is removed. The suite is green now, so the run's
+  own status becomes the answer. Until this is done every run says "success"
+  and the helper below has to read the log.
+
+### 3. One command for agents: `ops/scripts/ci-offload.sh`
+
+```
+ci-offload.sh            # push HEAD, wait, report
+ci-offload.sh --no-wait  # push and print the run's address
+ci-offload.sh --result   # report on the last run for this branch
+```
+
+It does four things:
+
+1. Refuses if the working tree has uncommitted changes (the box tests commits).
+2. Pushes `HEAD` to `ci/<agent>/<slug>`, where `<agent>` is `AGENT_NAME` and
+   `<slug>` is the current governance task id.
+3. Waits for the run and prints one line (passed / failed / skipped counts)
+   plus the failing test ids. Exit status 0 only when all of these hold: the
+   run is for the exact commit pushed, it completed with conclusion `success`,
+   and a passed count above zero was read from its log. Anything else is not a
+   pass and says which: failed tests, cancelled (a newer push to the same
+   branch does this), refused by the gate, timed out, or no tests collected.
+4. Deletes the `ci/*` branch once its run has finished. After `--no-wait` the
+   helper has already exited, so `--result` does the delete when it finds the
+   run finished.
+
+It uses `gh` with the agent's existing login. It stores no token.
+
+### 4. Capacity
+
+One run at a time on esther, 3 CPUs, about 31 minutes per full suite: roughly
+two results an hour, shared between `main` and every agent. Runs queue; they do
+not overload the box, because the cap is on the service, not per job.
+
+Two ways to get more, in the order I would take them:
+
+- **moses as a second runner** (already planned, `--cpus 4 --memory 5G`):
+  doubles throughput with no new design.
+- **Targeted runs on `ci/*`**: the helper passes a list of test files and the
+  workflow runs only those on a `ci/*` branch. Minutes instead of half an hour.
+  Left out of the first version: it needs a way to carry the list in the push,
+  and a rule for when a targeted run is enough.
+
+Memory: an earlier full run peaked at 2.5 GB of esther's 3 GB cap (read from
+`systemctl status` during that run, not recorded anywhere). Not a
+problem with one job at a time; it would be with two.
+
+### 5. The rule agents follow
+
+One sentence in `AGENTS.md` and the `change-test-loop` skill:
+
+> Run the tests for the files you changed locally. For the full suite, use
+> `ci-offload.sh`; do not run the full suite on the dev box.
+
+Not enforced by a gate in the first version. See Open decisions.
+
+## Steps, each with its own proof
+
+| # | Step | Who | Proof it worked |
+|---|---|---|---|
+| 0 | Prove the existing gate on esther: open a test pull request and see it refused. Still unproven from the runner build. | operator opens the PR; agent reads the journal | Journal line "ci job gate: refused (event pull_request)" and no test step ran |
+| 1 | Find out what the push hook does for a branch that is not `main` (review receipt, pre-push check). Record how many Actions secrets the repository holds. | agent, read-only plus one trial push of a doc-only commit | Written result. If the hook runs the 7-minute check for `ci/*`, or the repository holds any secret, stop and bring the choice to the operator |
+| 2 | Installer: gate takes `main` and `ci/*`. Tests first, with known-bad cases: `refs/heads/cix`, `refs/heads/ci/` (empty), `refs/tags/ci/x`, `refs/pull/1/merge`, a `pull_request` event on a `ci/x` ref. | agent | New cases in `tests/test_ci_self_hosted_runner.py` fail before, pass after |
+| 3 | Re-run the installer on esther to replace the gate. Both probe commits carry a workflow file whose trigger names their own branch; without that no job reaches the runner and "nothing ran" would look like "refused". | operator (root); agent pushes the probes | Installer's own `--check` probes pass; the `ci/probe` job runs its test step; for the `probe` branch the journal shows "ci job gate: refused (ref refs/heads/probe)" |
+| 4 | Workflow: add `ci/**`, drop `continue-on-error`. | agent | A deliberately failing commit on `ci/probe` shows the run as failed |
+| 5 | `ci-offload.sh` with tests: dirty tree refused; exit 0 only for a completed, successful run of the pushed commit with tests counted; non-zero for failed, cancelled, gate-refused, timed-out and nothing-collected runs; branch deleted afterwards, also by `--result` after `--no-wait`. Add the rule sentence; agree its wording with the test-lanes session. | agent | Tests pass; one real round trip from the dev box |
+| 6 | moses as second runner. | operator (root), agent prepares | Two runs in progress at once |
+
+Steps 2 to 5 are one governed change each. Step 3 is the only root step for
+esther; step 6 is the same script on moses.
+
+## Checks that stay in the repo
+
+- Gate accepts and refuses the right refs (step 2), run on every commit that
+  touches the installer and on every CI run.
+- Workflow rules test extended: a job that can land on the runner may start
+  only on `main` or `ci/**`.
+- `ci-offload.sh` tests (step 5).
+
+Not enforced: the rule in section 5; the repository settings in the runner
+design's "do these by hand" list, which this plan relies on unchanged.
+
+## Risks and limits
+
+- **Work becomes public earlier.** The repository is public, so a `ci/*`
+  branch is public the moment it is pushed. Commits already pass the PII guard
+  at commit time, and the same content would reach `main` anyway, but
+  unfinished work is visible sooner. Deleting the branch does not unpublish it.
+- **`main` results arrive later** when agents queue runs ahead of it. A `main`
+  push waits behind at most the one run in progress plus whatever is queued.
+- **168 tests do not run on the box** (need a deployed fleet, Hermes or node).
+  A green run on esther is not proof for those; they still run on agent hosts.
+- **A half-hour wait per result.** Fine for a final check before landing, poor
+  for iterating. Targeted runs (section 4) are the fix if this bites.
+- **Stale branches** if the helper is killed before it deletes its branch, or
+  `--no-wait` is never followed by `--result`. A
+  sweep for `ci/*` branches older than a day belongs in the helper's
+  `--result` path or a scheduled job; not designed here.
+
+## Open decisions for the operator
+
+1. **Accept that `ci/*` runs are guarded by the box alone**, not by the
+   workflow-rules test (section 1)? Recommended: yes. The alternative is to
+   run only the workflow file from `main` against the pushed commit, which
+   needs a manual run with an input and a second gate rule.
+2. **If the push hook runs the pre-push check for `ci/*` branches** (step 1
+   will tell), exempting `ci/*` means changing an enforcement file. Recommended:
+   exempt it, since nothing lands on `main` from that push, but it is your call.
+3. **Should the rule in section 5 become a gate later**, for example the local
+   test limiter refusing a full-suite run when the CI box is reachable?
+   Recommended: not yet; see whether agents follow the sentence first.
+4. **moses now or later?** Recommended: after one week on esther alone, with
+   the queue lengths from that week.
