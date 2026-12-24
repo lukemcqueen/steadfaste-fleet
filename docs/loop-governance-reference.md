@@ -116,6 +116,14 @@ mcp__review__feedback_override(cycle_id=N, correct_decision='…', note='…',
     unscored_reason='why nothing could be measured')
 ```
 
+**Closing on test evidence instead of scores.** `end_change(task_id=…, note='…',
+tests_run='pytest tests/test_x.py → 48 passed')` records `unscored_reason = "derived:
+tests_run=…"` — the unscored path above, so every review gate and the push receipt are
+unchanged. It is refused when the text shows a failed/error count, no pass count, or is
+under 8 characters; explicit scores or `unscored_reason` win over it. Stats can tell these
+closes apart by the `derived:` prefix. (`tests/test_derived_close.py`.) It states what you
+ran; it does not prove it ran — the close review is still the check on the diff.
+
 **The numbers are still self-reported.** `composite` comes from your components and the
 configured weights; the pre-commit hook (`pre-commit-score`) is what measures real commits,
 and it writes its own cycle (`task_id=precommit-<repo>-<branch>-<slug>`) rather than

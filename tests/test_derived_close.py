@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""end_change(tests_run='<cmd> → N passed') closes without invented self-scores (F4, narrow).
+
+WHY. All 108 reviewed closes were MOVE_ON with near-identical hand-typed scores (8/8/8 most common):
+the numbers carried no signal, only a choice to make. `tests_run` lets a close that has real test
+evidence say so instead. It records `unscored_reason = "derived: tests_run=<evidence>"` — the
+existing, already-gated unscored path — so every review gate and the push receipt are unchanged and
+the stats can tell derived closes from scored ones. It is NOT a new trust grant: scores stay the way
+to be measured, and the close review still runs.
+
+PINNED: accepts evidence naming a pass count (`48 passed`, `ok`/`rc=0` forms); REFUSES empty, too
+short, any `failed`/`error` count > 0, and text with no pass signal; explicit scores or an explicit
+unscored_reason win over tests_run (no silent override); the schema declares `tests_run`.
+Known-bad cases are asserted rejected (proves the check can fail).
+
+Run: python3 tests/test_derived_close.py
+"""
+import importlib.util
+import os
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+SERVER = Path(os.environ.get("SERVER_UNDER_TEST") or (REPO / "mcp-servers" / "loop-gov-mcp.py"))
+FAILS = []
+
+
+def check(name, ok, detail=""):
+    print(("PASS " if ok else "FAIL ") + name + (f" — {detail}" if detail and not ok else ""))
+    if not ok:
+        FAILS.append(name)
+
+
+spec = importlib.util.spec_from_file_location("loop_gov_derived_under_test", SERVER)
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+
+fn = getattr(m, "_derived_unscored_reason", None)
+check("helper _derived_unscored_reason exists", callable(fn))
+assert callable(fn), "RED: helper _derived_unscored_reason missing"
+
+# accepted evidence
+for good in ("pytest tests/test_x.py → 48 passed", "python3 tests/test_a.py rc=0, 22 checks pass",
+             "pytest -q: 6 passed, 1 skipped"):
+    r, e = fn(good)
+    check(f"accepts {good!r}", e is None and r == f"derived: tests_run={good}", f"{r!r} {e!r}")
+
+# refused: nothing / too little / a failure count / no pass signal
+for bad, why in (("", "empty"), ("   ", "blank"), ("ok", "too short"), (None, "None"),
+                 ("pytest → 3 passed, 2 failed", "failures present"),
+                 ("pytest → 1 error, 5 passed", "errors present"),
+                 ("ran the tests, looked fine", "no pass signal"),
+                 ("0 passed", "zero passed")):
+    r, e = fn(bad)
+    check(f"refuses {why}: {bad!r}", r is None and bool(e), f"{r!r} {e!r}")
+
+# zero failures reported explicitly is fine
+r, e = fn("pytest → 12 passed, 0 failed")
+check("accepts an explicit 0 failed", e is None and r is not None, f"{r!r} {e!r}")
+
+# precedence: explicit scores / unscored_reason win, tests_run is then ignored
+apply = getattr(m, "_apply_tests_run", None)
+check("helper _apply_tests_run exists", callable(apply))
+assert callable(apply), "RED: helper _apply_tests_run missing"
+a, err = apply({"task_id": "t", "tests_run": "pytest → 5 passed"})
+check("tests_run alone becomes unscored_reason", err is None and a["unscored_reason"].startswith("derived: tests_run="), str(a))
+a, err = apply({"task_id": "t", "tests_run": "pytest → 5 passed", "completeness": 8, "quality": 8, "progress": 8})
+check("scores win over tests_run", err is None and not a.get("unscored_reason"), str(a))
+a, err = apply({"task_id": "t", "tests_run": "pytest → 5 passed", "unscored_reason": "read-only audit"})
+check("explicit unscored_reason wins", err is None and a["unscored_reason"] == "read-only audit", str(a))
+a, err = apply({"task_id": "t", "tests_run": "no evidence at all here"})
+check("bad tests_run is an error, not a silent unscored close", bool(err) and a is None, f"{a} {err}")
+a, err = apply({"task_id": "t"})
+check("no tests_run is a no-op", err is None and a == {"task_id": "t"}, str(a))
+
+src = SERVER.read_text(encoding="utf-8")
+check("end_change schema declares tests_run", '"tests_run": {"type": "string"' in src)
+check("_end_change applies it before the one-call close", "_apply_tests_run(args)" in src)
+
+print(f"\n{'ALL PASS' if not FAILS else 'FAILED: ' + ', '.join(FAILS)}")
+assert not FAILS, FAILS

@@ -4194,6 +4194,7 @@ async def _list_all_tools(ctx, params=None) -> ListToolsResult:
                     "quality": {"type": "number", "description": "Self-reported 0-10: was it verified (tests, real output, docs)?"},
                     "progress": {"type": "number", "description": "Self-reported 0-10: how much of the goal advanced?"},
                     "unscored_reason": {"type": "string", "description": "Instead of scores: why nothing could be measured (e.g. 'read-only audit — no diff')."},
+                    "tests_run": {"type": "string", "description": "Instead of scores: the test command and its result, e.g. 'pytest tests/test_x.py → 48 passed'. Recorded as unscored_reason 'derived: tests_run=…'; refused if it shows failures or no pass count. Scores or unscored_reason, if given, win."},
                     "known_limits": {"type": "object", "additionalProperties": {"type": "string"}, "description": "MEDIUM findings you chose not to fix: {finding_id: reason}. Same as `Known limits: <id> — <reason>` note lines; each reason (8+ chars) is mandatory."},
                 },
                 "required": ["task_id"],
@@ -6673,6 +6674,44 @@ def _medium_findings(annotating: list, cycle_id, sha: str = "") -> list:
 KNOWN_LIMIT_MIN_REASON = 8
 
 
+_TESTS_PASSED_RE = re.compile(r"\b([1-9]\d*)\s+(?:checks?\s+)?pass(?:ed)?\b|\bpass(?:ed)?\b.*\b(?:rc|exit)\s*=?\s*0\b"
+                              r"|\b(?:rc|exit)\s*=?\s*0\b.*\bpass(?:ed)?\b", re.I)
+_TESTS_FAILED_RE = re.compile(r"\b([1-9]\d*)\s+(?:failed|failures?|errors?)\b", re.I)
+
+
+def _derived_unscored_reason(tests_run) -> tuple[Optional[str], Optional[str]]:
+    """S10 (F4, narrow): evidence text -> ``unscored_reason`` for a close without self-scores.
+
+    Fail closed: empty/short text, any non-zero failed/error count, or no pass signal is refused
+    with a message; the caller then falls back to scores or an explicit unscored_reason.
+    """
+    text = str(tests_run or "").strip()
+    if len(text) < 8:
+        return None, ("tests_run needs the command and its result, e.g. "
+                      "'pytest tests/test_x.py → 48 passed' (8+ chars)")
+    if _TESTS_FAILED_RE.search(text):
+        return None, "tests_run reports failures/errors — fix them, or close with scores/unscored_reason"
+    if not _TESTS_PASSED_RE.search(text):
+        return None, "tests_run must show a pass count (e.g. '48 passed') — or pass scores/unscored_reason"
+    return f"derived: tests_run={text}", None
+
+
+def _apply_tests_run(args: dict) -> tuple[Optional[dict], Optional[str]]:
+    """Fold ``tests_run`` into ``unscored_reason`` unless the caller already measured the close.
+
+    Explicit scores or an explicit unscored_reason win (never silently overridden); a bad
+    tests_run is an error, never a quiet unscored close.
+    """
+    if not str(args.get("tests_run") or "").strip():
+        return args, None
+    if any(args.get(f) not in (None, "") for f in ("completeness", "quality", "progress", "unscored_reason")):
+        return {k: v for k, v in args.items() if k != "tests_run"}, None
+    reason, err = _derived_unscored_reason(args.get("tests_run"))
+    if err:
+        return None, err
+    return {**{k: v for k, v in args.items() if k != "tests_run"}, "unscored_reason": reason}, None
+
+
 def _known_limits_note(known_limits, note: str) -> tuple[str, Optional[str]]:
     """Fold ``end_change(known_limits={finding_id: reason})`` into the note as the
     ``Known limits: <id> — <reason>`` lines the medium gate parses. Returns ``(note, error)``:
@@ -8712,6 +8751,12 @@ def _end_change(args: dict) -> CallToolResult:
         if _kl_err:
             return CallToolResult(content=[TextContent(type="text", text=f"❌ {_kl_err}")])
         args = {**args, "note": _kl_note}
+
+    # S10 (F4, narrow): test evidence stands in for hand-typed scores (still an unscored close).
+    _applied, _tr_err = _apply_tests_run(args)
+    if _tr_err:
+        return CallToolResult(content=[TextContent(type="text", text=f"❌ {_tr_err}")])
+    args = _applied
 
     # Step 1: Read this session's lock
     session_id = get_session_id(args)
