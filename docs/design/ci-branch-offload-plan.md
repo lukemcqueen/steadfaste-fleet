@@ -191,14 +191,30 @@ refusal and the kill on the real box. It goes through the ref check, not the
 event check; the event check stays covered by the installer's `--check` probe
 only. The runner's journal on esther is readable over SSH for the proof line.
 
-**Steps 2 and 4, gate and workflow: built, not yet on the box.** The installer
+**Steps 2 and 4, gate and workflow: built.** The installer
 writes a gate that takes `refs/heads/main` and `refs/heads/ci/<name>`, and
 probes both plus three refusals before it starts the runner. The workflow
 starts on `ci/**` and no longer reports a failed suite as a pass. The suite
 was fully green on the box when that changed (run 51502402617: 7,736 passed,
-0 failed), so a red run from here on is a real failure. Until the
-installer is run again on esther (step 3), the box still has the old gate and
-kills every `ci/*` job.
+0 failed), so a red run from here on is a real failure.
+
+**Step 3, new gate on esther: installed 14:31 KST.** The operator ran the
+installer again; it kept the registration and its five probes passed. Read
+back from the box afterwards, the root-owned gate answers in its answer-only
+mode: `refs/heads/main` and `refs/heads/ci/x` pass, `refs/heads/ci-x` and
+`refs/heads/gate-probe` are refused. Two things the run showed:
+
+- Running the installer restarts the runner, which ends the job in progress
+  as failed (run 51516018255 on `fd9b24dae` is red for that reason, not for a
+  test). Run it when the box is idle.
+- A `ci/` branch pushed at a commit `main` already has starts nothing: with
+  no new commit there are no changed paths, so the workflow's path filter
+  skips the push. The helper (step 5) must only ever push a branch that has a
+  commit of its own, and must treat "no run appeared" as a failure, not a pass.
+
+Still to prove on the real runner: a refused job being killed. The agent's
+token cannot start a manual run, so that takes either the operator's manual
+run on `gate-probe` or a probe branch whose own workflow file names it.
 
 ## Checks that stay in the repo
 
