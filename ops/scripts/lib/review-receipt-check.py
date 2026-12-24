@@ -6,6 +6,16 @@ so a test cannot pass against logic that differs from what actually gates a push
 
 Usage: review-receipt-check.py <receipt.json> <tip_sha> <base_sha> [--repo DIR]
        review-receipt-check.py --scan <state_dir> <repo_slug> <tip_sha> <base_sha> [--repo DIR]
+       review-receipt-check.py --scan-repo <state_dir> <tip_sha> <base_sha> --repo DIR
+
+`--scan-repo` is `--scan` with the slug worked out here from DIR by `repo_slug`: the
+name of the repo's MAIN checkout, the same from it and from any linked worktree. The
+close files a receipt under that name and the pre-push hook asks for it by that name
+(its `_main_checkout`), so a gate that has only a folder asks this way and cannot ask
+for a different name. (2026-12-24: the write gate and the enforcer passed the current
+folder's own name, so a push from a linked worktree never found its receipt; the
+known-bad cases are in tests/test_write_gate_core.py and
+tests/test_push_receipt_authorises.py.)
 
 `--scan` answers the question the PUSH GATES ask — "is there a receipt in the state
 dir that authorises the range I am about to push?" — with the same rule as the
@@ -101,6 +111,34 @@ def authorises(receipt, tip, base, queried_blobs=None):
     return _covered(receipt.get("reviewed_blobs"), queried_blobs)
 
 
+def repo_slug(repo):
+    """The name receipts for this repo are filed under: its MAIN checkout's folder name.
+
+    Same rule as `_main_checkout` in ops/scripts/pre-push-pull: when the repo's common
+    git dir is `<main>/.git`, the answer is `<main>`'s name, from the main checkout and
+    from every linked worktree alike; otherwise (a bare repo, a separate git dir) it is
+    the name of the checkout's own top folder. Returns "" when `repo` is no git checkout
+    or git cannot be run, and an empty slug authorises nothing in `scan_covering`.
+    Reads only; safe to call from any number of processes at once.
+    """
+    def git(*args):
+        r = subprocess.run(["git", "-C", str(repo), "rev-parse", *args],
+                           capture_output=True, text=True, timeout=30)
+        return r.stdout.strip() if r.returncode == 0 else ""
+
+    try:
+        common = git("--git-common-dir")
+        if not common:
+            return ""
+        common = (Path(str(repo)) / common).resolve()   # git may answer relative to repo
+        if common.name == ".git":
+            return common.parent.name
+        top = git("--show-toplevel")
+        return Path(top).resolve().name if top else ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
 def scan_covering(state_dir, slug, tip, base, repo=None):
     """(ok, receipt_path) for the newest receipt in state_dir that authorises tip/base.
 
@@ -121,6 +159,13 @@ def scan_covering(state_dir, slug, tip, base, repo=None):
     # receipts. An explicit prefix cannot.
     prefix = f".reviewed-{slug}-"
 
+    def _ours(name):
+        # ".reviewed-<slug>-<commit id>.json" and nothing else: what follows the slug must be a
+        # commit id, or repo "proj" would also be handed the receipts of repo "proj-tools".
+        mid = name[len(prefix):-len(".json")]
+        return name.startswith(prefix) and name.endswith(".json") and \
+            bool(mid) and all(c in "0123456789abcdef" for c in mid)
+
     def _mtime(p):
         try:
             return p.stat().st_mtime
@@ -129,7 +174,7 @@ def scan_covering(state_dir, slug, tip, base, repo=None):
 
     try:
         candidates = sorted((p for p in state.iterdir()
-                             if p.name.startswith(prefix) and p.name.endswith(".json")),
+                             if _ours(p.name)),
                             key=_mtime, reverse=True)
     except OSError:
         return False, None
@@ -171,6 +216,14 @@ def main(argv):
             print(0)
             return 0
         ok, path = scan_covering(rest[0], rest[1], rest[2], rest[3], repo=repo)
+        print(f"1 {path}" if ok else "0")
+        return 0
+    if args and args[0] == "--scan-repo":
+        rest = args[1:]
+        if len(rest) != 3 or not repo:
+            print(0)
+            return 0
+        ok, path = scan_covering(rest[0], repo_slug(repo), rest[1], rest[2], repo=repo)
         print(f"1 {path}" if ok else "0")
         return 0
     if len(args) != 3:

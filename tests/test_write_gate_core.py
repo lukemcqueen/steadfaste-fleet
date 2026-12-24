@@ -311,6 +311,41 @@ def pushable(w):
     return repo, receipt
 
 
+@pytest.fixture
+def pushable_worktree(w, pushable):
+    """A linked worktree of that repo, one reviewed commit ahead, with the receipt the close writes:
+    named for the REPO (its main checkout), which is what the close and the pre-push hook both use."""
+    repo, first = pushable
+    first.unlink()
+    tree = w.tmp / "proj-wt-feature"
+    _git(repo, "worktree", "add", "-q", "-b", "feature", str(tree))
+    base = _git(tree, "merge-base", "origin/main", "HEAD")
+    tip = _commit(tree, "c")
+    receipt = w.tmp / "state" / f".reviewed-proj-{tip}.json"
+    receipt.write_text(json.dumps({"verdict": "CLEAN", "tip_sha": tip, "base_sha": base}))
+    return tree, receipt
+
+
+def test_lone_push_from_a_linked_worktree_finds_the_repos_receipt(w, pushable_worktree):
+    """Known-bad case (2026-12-24): the gate looked for a receipt named after the worktree's FOLDER,
+    found none, and asked for a lock on a range its own close had just reviewed."""
+    tree, _ = pushable_worktree
+    assert outcome(w.shell("git push", tree)) == ("allow", "review-receipt")
+
+
+def test_a_worktree_push_without_the_repos_receipt_still_needs_a_lock(w, pushable_worktree):
+    tree, receipt = pushable_worktree
+    receipt.rename(receipt.with_name(receipt.name.replace("-proj-", "-elsewhere-")))
+    assert outcome(w.shell("git push", tree)) == ("deny", "lock-required")
+
+
+def test_a_receipt_named_for_the_worktree_folder_is_not_what_is_asked_for(w, pushable_worktree):
+    """One name per repo: the close files receipts under the repo's name, so that is the only one read."""
+    tree, receipt = pushable_worktree
+    receipt.rename(receipt.with_name(receipt.name.replace("-proj-", "-proj-wt-feature-")))
+    assert outcome(w.shell("git push", tree)) == ("deny", "lock-required")
+
+
 @pytest.mark.parametrize("command", ["git push", "git push origin", "git push origin main",
                                      "git push origin HEAD", "  git  push\torigin  "])
 def test_lone_push_of_a_reviewed_range_needs_no_lock(w, pushable, command):

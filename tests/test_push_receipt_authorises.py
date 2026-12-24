@@ -69,6 +69,11 @@ def _mk_repo(tmp):
     repo = Path(tempfile.mkdtemp(prefix="repo-", dir=str(tmp)))
     (repo / "mcp-servers").mkdir(parents=True)
     _git(repo, "init", "-q", "-b", "main")
+    # This throwaway repo gets no hooks, as in tests/test_write_gate_core.py: the host's global
+    # hooks refuse a fixture commit by "t" inside an agent session (seen 2026-12-24: every check
+    # that needs the two commits failed with "range blobs resolve"). The hook under test is run
+    # by the tests that name it, never through this repo's config.
+    _git(repo, "config", "core.hooksPath", os.path.join(str(repo), ".git", "no-hooks"))
     _git(repo, "config", "user.email", "t@t.t")
     _git(repo, "config", "user.name", "t")
     (repo / "mcp-servers" / "loop-gov-mcp.py").write_text("v1\n")
@@ -246,6 +251,25 @@ def enforcer_checks(tmp):
                     "reviewed_blobs": blobs})
     check("covering receipt → carve-out",
           enf._push_authorised_by_receipt(args, "", state), True)
+    # Known-bad case (2026-12-24): from a linked worktree the enforcer asked for a receipt named
+    # after the worktree's folder. The close files it under the repo's name (its main checkout).
+    tree = Path(tmp) / "enf-worktree"
+    _git(repo, "worktree", "add", "-q", "-b", "enf-feature", str(tree))
+    (tree / "c.txt").write_text("c\n")
+    _git(tree, "add", "-A")
+    _git(tree, "commit", "-q", "-m", "reviewed in the worktree")
+    wt_tip = _git(tree, "rev-parse", "HEAD").stdout.strip()
+    wt_base = _git(tree, "rev-list", "--max-parents=0", "HEAD").stdout.strip()
+    wt_state = Path(tmp) / "enf-state-worktree"
+    _write_receipt(wt_state, Path(repo).name,
+                   {"verdict": "CLEAN", "tip_sha": wt_tip, "base_sha": wt_base,
+                    "reviewed_blobs": _load(CHECK, "rrc_wt").range_blobs(tree, wt_base, wt_tip)})
+    wt_args = {"command": f"git -C {tree} push origin enf-feature"}
+    check("a worktree push finds the receipt filed under the repo's name",
+          enf._push_authorised_by_receipt(wt_args, "", wt_state), True)
+    check("a worktree push with no receipt for its repo → no carve-out",
+          enf._push_authorised_by_receipt(wt_args, "", Path(tmp) / "empty-state-dir"), False)
+
     check("FINDINGS verdict → no carve-out",
           enf._push_authorised_by_receipt(
               args, "", _state_with(tmp, "findings", repo,

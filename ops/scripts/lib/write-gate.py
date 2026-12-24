@@ -272,8 +272,10 @@ def push_covered_by_receipt(command: str, repo: str, tools: Tools, deadline: flo
         base = roots[-1].strip() if roots else ""
     if not tip or not base:
         return False
-    rc, out, _ = _run([tools.python, tools.receipt_cli, "--scan", tools.state_dir,
-                       os.path.basename(repo), tip, base, "--repo", repo], left())
+    # --scan-repo: the checker names the receipt after the repo's MAIN checkout, as the close and
+    # the pre-push hook do, so a push from a linked worktree finds it (not after this folder).
+    rc, out, _ = _run([tools.python, tools.receipt_cli, "--scan-repo", tools.state_dir,
+                       tip, base, "--repo", repo], left())
     return rc == 0 and out.startswith("1 ")
 
 

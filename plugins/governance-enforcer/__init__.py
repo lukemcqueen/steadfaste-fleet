@@ -1765,8 +1765,10 @@ def _push_authorised_by_receipt(args: Dict[str, Any], session_id: str = "",
         checker = _receipt_checker()
         if checker is None:
             return False
+        # The receipt is filed under the repo's MAIN checkout name (checker.repo_slug), which is
+        # not this folder's name when the push comes from a linked worktree.
         ok, _ = checker.scan_covering(state_dir or GOVERNANCE_STATE_DIR,
-                                      root.name, tip, base, repo=root)
+                                      checker.repo_slug(root), tip, base, repo=root)
         if ok:
             log.info("push of %s..%s in %s authorised by a CLEAN review receipt "
                      "without a lock", base[:12], tip[:12], root)
