@@ -91,19 +91,23 @@ no receipt. A repo whose tests are not pytest records a run with
 `test-receipt-check.py run -- <command>`; it counts as a full run only when the command is
 the repo's own `ops/scripts/test-command.sh` with no arguments.
 
-## Uncommitted files the run saw
+## Content the run saw outside the range
 
-A run also sees every uncommitted file outside the range. When the tip does not hold such a
-file in the form the run saw (a helper never committed, a fix left in the tree), the receipt
-does not cover the range, unless the selector says no test reads that file. The reason reads
-`the run saw uncommitted <path>, which the tip does not hold in that form`: commit the file,
-or run the tests again with a clean tree. In a checkout that holds another session's
-uncommitted code, that means a run in a clean worktree of the commit.
+A run also sees content outside the range: every uncommitted file, and what the tested commit
+changed since its base. When the tip does not hold such a file in the form the run saw (a
+helper never committed, a fix left in the tree, a commit dropped or reverted after the run),
+the receipt does not cover the range, unless the selector says no test reads that file. The
+reason reads `the run saw uncommitted <path>` or `the run saw committed <path>`, then
+`which the tip does not hold in that form`: commit the file, or run the tests again on the
+tip with a clean tree. In a checkout that holds another session's uncommitted code, that
+means a run in a clean worktree of the commit. A receipt with no recorded base, or whose base is the
+tested commit itself (a main with no remote), is judged on every file that differs from the tip.
 
 ## Known limits
 
-- Content that differs between the tested commit and the tip outside the range (the base moved
-  under a targeted run) is not compared; the full run after landing is what catches that.
+- A file that differs between the tested commit and the tip only because the base moved (it
+  is not in the range and the tested commit did not change it) is not compared for a targeted
+  run; the full run after landing is what catches that.
 - A run started with pytest-xdist workers writes no receipt from the controller.
 - The always-review list is the fleet repo's; another repo has that rule only if it carries
   its own `ops/scripts/lib/always-review-paths.txt`.

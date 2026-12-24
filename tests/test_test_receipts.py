@@ -259,6 +259,24 @@ def test_known_bad_a_full_run_with_an_uncommitted_fix_outside_the_range_is_not_c
         assert out.startswith("0 ") and "the run saw uncommitted src/b.py" in out, out
 
 
+@pytest.mark.parametrize("on_a_branch", [False, True])
+def test_known_bad_a_helper_fix_tested_then_reverted_is_not_covered(repo, tmp_path, on_a_branch):
+    """The run was on a clean commit that held a helper fix; a later commit takes the fix out again.
+    On a branch the receipt records main as its base; on main itself it has no usable base."""
+    if on_a_branch:
+        _git(repo, "checkout", "-q", "-b", "work")
+    _write(repo, {"src/a.py": "A = 2\n", "src/b.py": "B = 2\n"})
+    _commit(repo, "a with the b fix it needs")
+    assert _pytest(repo, tmp_path, "tests/test_a.py", "tests/test_b.py").returncode == 0
+    _write(repo, {"src/b.py": "B = 1\n"})
+    _commit(repo, "the b fix reverted")
+    out = _scan(tmp_path, repo, "HEAD~2")                    # the range is a.py alone, and its blob matches
+    assert out.startswith("0 ") and "the run saw committed src/b.py" in out, out
+    assert rc.range_paths(repo, "HEAD~2", "HEAD") == ["src/a.py"]
+    (rec,) = _receipts(tmp_path)
+    assert (rec["base"] != rec["head"]) is on_a_branch
+
+
 def test_an_uncommitted_file_no_test_reads_does_not_spoil_the_receipt(repo, tmp_path):
     _write(repo, {"src/a.py": "A = 2\n", "docs/scratch.md": "notes\n"})
     assert _pytest(repo, tmp_path, "tests/test_a.py").returncode == 0

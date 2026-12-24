@@ -225,19 +225,27 @@ def _covers(receipt, repo, base, tip, need_full):
         tested = dirty[p] if p in dirty else _blob(repo, head, p)
         if tested != rng["blobs"][p]:
             return False, f"{p} is not the content the run tested"
-    # The run also saw every uncommitted path OUTSIDE the range. One the tip does not hold in that form (a helper
-    # never committed, a fix left in the tree) means the tests passed on content the tip lacks, unless no test
-    # reads that path at all.
-    strays = sorted(p for p in dirty if p not in rng["blobs"] and dirty[p] != _blob(repo, tip, p))
-    if strays:
-        key = ("strays", tuple(strays))
+    # The run also saw content OUTSIDE the range: every uncommitted path, and what the tested commit itself changed
+    # since its base. Where the tip does not hold such a path in that form (a helper never committed, a fix left
+    # in the tree, a commit dropped or reverted after the run), the tests passed on content the tip lacks, unless
+    # no test reads that path at all. With no recorded base (or one that is the tested commit itself, as on a
+    # main with no remote), every path that differs from the tip is judged.
+    strays = {p for p in dirty if p not in rng["blobs"] and dirty[p] != _blob(repo, tip, p)}
+    differs = set(range_paths(repo, head, tip)) - set(rng["blobs"]) - set(dirty)
+    if differs and receipt.get("base") and _git(repo, "rev-parse", receipt["base"]).strip() != head:
+        differs &= set(range_paths(repo, receipt["base"], head))
+    if strays or differs:
+        both = sorted(strays | differs)
+        key = ("strays", tuple(both))
         if key not in rng:
-            rng[key] = sel.select(repo, strays)
+            rng[key] = sel.select(repo, both)
         v = rng[key]
         if not (v["verdict"] == "targeted" and not v["test_files"]):
-            return False, (f"the run saw uncommitted {strays[0]}"
-                           + (f" and {len(strays) - 1} more" if len(strays) > 1 else "")
-                           + ", which the tip does not hold in that form (commit it, or rerun with a clean tree)")
+            first = sorted(strays)[0] if strays else sorted(differs)[0]
+            return False, (f"the run saw {'uncommitted' if strays else 'committed'} {first}"
+                           + (f" and {len(both) - 1} more" if len(both) > 1 else "")
+                           + ", which the tip does not hold in that form (commit it, or rerun on the tip with a "
+                             "clean tree)")
     ran = set(receipt.get("files_run_fully") or [])
     if verdict["verdict"] == "targeted" and not need_full:
         missing = [t for t in verdict["test_files"] if t not in ran]
