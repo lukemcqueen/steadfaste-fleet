@@ -63,6 +63,10 @@ def test_volume_deletion_is_refused(command):
     "docker compose up -d -V",
     "docker compose logs -f",
     "docker compose down --volumes=false",
+    # -v and rm here belong to the container's command or a mount, not to compose.
+    "docker compose run -v ./src:/app web rm -r build",
+    "docker compose exec app rm -rv build",
+    "docker-compose run --rm -v data:/data web ls",
     "echo 'docker volume rm x' | grep volume",
     "docker run -v data:/data alpine ls",
     "git commit -m 'refuse docker volume rm'",

@@ -105,7 +105,10 @@ def _docker_verdict(tool: str, args: list) -> Optional[str]:
             f.startswith("--volumes") and _removes_volumes(f) for f in flags):
         return f"{tool} system prune with volumes deletes volume data"
     compose = tool == "docker-compose" or "compose" in words
-    if compose and {"down", "rm"}.intersection(words) and removes:
+    # The first of these words is compose's own subcommand; after run/exec, -v and rm are
+    # the container's.
+    verb = next((w for w in words if w in ("down", "rm", "run", "exec")), None)
+    if compose and verb in ("down", "rm") and removes:
         return f"{tool} compose down/rm with -v deletes volume data"
     return None
 
