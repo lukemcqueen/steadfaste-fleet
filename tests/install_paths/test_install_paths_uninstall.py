@@ -1,8 +1,8 @@
 """uninstall.sh (plan X1–X7): the mode matrix, --dry-run, X2 entries, X3 Hermes crons,
 X4 git hooks, X5 exact unit names, the X6 purge guard and X7's Hermes-side lines.
 
-Each scenario installs through the fixture first (stub deploy, stub harness CLIs,
-`fleet install`), then uninstalls with the clone's own uninstall.sh.
+Each scenario starts from an install made through the fixture (stub deploy, stub harness
+CLIs, `fleet install`), then uninstalls with the clone's own uninstall.sh.
 """
 from __future__ import annotations
 
@@ -57,6 +57,42 @@ def global_hp(env):
 PLIST = "Library/LaunchAgents/com.fleet.update.plist"
 
 
+# The install is the same for most scenarios here, so it is built once and each test gets
+# a restored copy (fleet_fixture.prepared_env). A test that prepares the host BEFORE the
+# install (a repo under the scan root) still installs for itself.
+
+@pytest.fixture
+def installed(prepared_env):
+    """(env, clone): a host as `install(env)` leaves it."""
+    return prepared_env("uninstall-claude", install)
+
+
+@pytest.fixture
+def installed_no_harness(prepared_env):
+    return prepared_env("uninstall-no-harness", lambda env: install(env, harnesses=()))
+
+
+@pytest.fixture
+def installed_three_harnesses(prepared_env):
+    return prepared_env("uninstall-three-harnesses", lambda env: install(
+        env, harnesses=("claude", "codex", "hermes"), check=False))
+
+
+def test_a_prepared_install_is_restored_for_every_test(prepared_env):
+    """What one test does to the shared install must not reach the next test."""
+    env, clone = prepared_env("uninstall-claude", install)
+    before = env.snapshot(env.tmp)
+    assert (env.deploy / ".steadfaste-deploy").is_file() and (clone / ".git").is_dir()
+    assert global_hp(env) == str(env.deploy / "hooks")
+    assert un(env, clone, "--all", "--purge", "--yes").returncode == 0
+    (env.home / "left-behind").write_text("x\n")
+    env.gitconfig.write_text("")
+    assert env.snapshot(env.tmp) != before
+    again, clone2 = prepared_env("uninstall-claude", install)
+    assert (again.tmp, clone2) == (env.tmp, clone), "restored at the same path"
+    assert again.snapshot(again.tmp) == before
+
+
 # ── usage ───────────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("args,msg", [(["--purge"], "--purge requires --all"),
@@ -70,8 +106,8 @@ def test_usage_errors_exit_2(fleet_env, args, msg):
     assert fleet_env.snapshot() == before
 
 
-def test_unknown_harness_exit_2_nothing_changed(fleet_env):
-    clone = install(fleet_env)
+def test_unknown_harness_exit_2_nothing_changed(installed):
+    fleet_env, clone = installed
     before = fleet_env.snapshot()
     r = un(fleet_env, clone, "no-such-harness")
     assert r.returncode == 2 and "unknown harness" in r.stderr
@@ -81,8 +117,8 @@ def test_unknown_harness_exit_2_nothing_changed(fleet_env):
 # ── X1 rows ─────────────────────────────────────────────────────────────────
 
 @macos_launchd
-def test_row_named_harness(fleet_env):
-    clone = install(fleet_env)
+def test_row_named_harness(installed):
+    fleet_env, clone = installed
     assert "loop-governance" in claude_servers(fleet_env)
     r = un(fleet_env, clone, "claude-code")
     assert r.returncode == 0, (r.stdout[-2000:], r.stderr[-2000:])
@@ -96,8 +132,8 @@ def test_row_named_harness(fleet_env):
     assert fleet_env.deploy.is_dir()
 
 
-def test_row_no_flag(fleet_env):
-    clone = install(fleet_env)
+def test_row_no_flag(installed):
+    fleet_env, clone = installed
     gw = fleet_env.home / "Library/LaunchAgents/com.hermes.fleet-gateway.plist"
     gw.parent.mkdir(parents=True, exist_ok=True)
     gw.write_text("<plist/>\n")
@@ -113,8 +149,8 @@ def test_row_no_flag(fleet_env):
     assert str(fleet_env.scan_root) in r.stdout
 
 
-def test_row_all_removes_exact_units_only(fleet_env):
-    clone = install(fleet_env)
+def test_row_all_removes_exact_units_only(installed):
+    fleet_env, clone = installed
     la = fleet_env.home / "Library/LaunchAgents"
     la.mkdir(parents=True, exist_ok=True)
     ud = fleet_env.home / ".config/systemd/user"
@@ -140,8 +176,8 @@ def test_row_all_removes_exact_units_only(fleet_env):
     assert fleet_env.deploy.is_dir()
 
 
-def test_row_all_purge_deletes_deploy_last_and_names_the_hermes_key(fleet_env):
-    clone = install(fleet_env)
+def test_row_all_purge_deletes_deploy_last_and_names_the_hermes_key(installed):
+    fleet_env, clone = installed
     d = fleet_env.deploy
     (d / "data").mkdir()
     (d / "data/loop-governance.db").write_text("db\n")
@@ -166,8 +202,8 @@ def test_row_all_purge_deletes_deploy_last_and_names_the_hermes_key(fleet_env):
 
 
 @pytest.mark.parametrize("mode", [["claude-code"], [], ["--all"], ["--all", "--purge"]])
-def test_dry_run_changes_nothing(fleet_env, mode):
-    clone = install(fleet_env)
+def test_dry_run_changes_nothing(installed, mode):
+    fleet_env, clone = installed
     before = fleet_env.snapshot()
     hp = global_hp(fleet_env)
     r = un(fleet_env, clone, *mode, "--dry-run")
@@ -180,8 +216,8 @@ def test_dry_run_changes_nothing(fleet_env, mode):
 
 @needs_bash32
 @pytest.mark.parametrize("mode", [["claude-code"], [], ["--all"], ["--all", "--purge"]])
-def test_dry_run_under_bash32(fleet_env, mode):
-    clone = install(fleet_env)
+def test_dry_run_under_bash32(installed, mode):
+    fleet_env, clone = installed
     before = fleet_env.snapshot()
     r = fleet_env.run([BASH32, clone / UN_REL, *mode, "--dry-run"], timeout=600)
     assert r.returncode == 0, r.stderr[-2000:]
@@ -198,8 +234,8 @@ def _jobs(env):
     return jf
 
 
-def test_named_hermes_removes_hermes_crons_without_the_cli(fleet_env):
-    clone = install(fleet_env, harnesses=())
+def test_named_hermes_removes_hermes_crons_without_the_cli(installed_no_harness):
+    fleet_env, clone = installed_no_harness
     jf = _jobs(fleet_env)
     r = un(fleet_env, clone, "hermes")
     assert r.returncode == 0, (r.stdout[-2000:], r.stderr[-2000:])
@@ -208,8 +244,8 @@ def test_named_hermes_removes_hermes_crons_without_the_cli(fleet_env):
     assert (fleet_env.deploy / "state/harness-optout/hermes").is_file()
 
 
-def test_no_flag_removes_hermes_crons_present_on_disk(fleet_env):
-    clone = install(fleet_env, harnesses=())
+def test_no_flag_removes_hermes_crons_present_on_disk(installed_no_harness):
+    fleet_env, clone = installed_no_harness
     jf = _jobs(fleet_env)
     assert un(fleet_env, clone).returncode == 0
     assert [j["name"] for j in json.loads(jf.read_text())["jobs"]] == ["my-own-job"]
@@ -232,7 +268,7 @@ def _repo_with_pin(env, path, *, worktree=False):
 
 
 @pytest.mark.parametrize("where", ["scan", "worktree", "default-clone"])
-def test_fleet_hooks_and_local_pin_removed_foreign_kept(fleet_env, where):
+def test_fleet_hooks_and_local_pin_removed_foreign_kept(fleet_env, where, request):
     made = {}
     if where == "scan":
         repo = fleet_env.scan_root / "proj"
@@ -240,7 +276,10 @@ def test_fleet_hooks_and_local_pin_removed_foreign_kept(fleet_env, where):
     elif where == "worktree":
         repo = fleet_env.scan_root / "wt"
         made["hooks"] = _repo_with_pin(fleet_env, repo, worktree=True)
-    clone = install(fleet_env)
+    if where == "default-clone":   # nothing precedes the install: the shared one serves
+        fleet_env, clone = request.getfixturevalue("installed")
+    else:
+        clone = install(fleet_env)
     hooks = made.get("hooks")
     if where == "default-clone":   # outside the scan roots: the default clone itself
         repo = clone
@@ -258,8 +297,8 @@ def test_fleet_hooks_and_local_pin_removed_foreign_kept(fleet_env, where):
 
 @pytest.mark.parametrize("value,kept", [
     ("ssh -o ServerAliveInterval=30 -o ServerAliveCountMax=40", False), ("ssh -i /k", True)])
-def test_push_keepalive_removed_but_a_persons_ssh_command_kept(fleet_env, value, kept):
-    clone = install(fleet_env)
+def test_push_keepalive_removed_but_a_persons_ssh_command_kept(installed, value, kept):
+    fleet_env, clone = installed
     fleet_env.git("-C", str(clone), "config", "--local", "core.sshCommand", value)
     r = un(fleet_env, clone)
     assert r.returncode == 0, (r.stdout[-2000:], r.stderr[-2000:])
@@ -287,8 +326,8 @@ def _purge(env, clone, *extra, **kw):
     return un(env, clone, "--all", "--purge", "--yes", *extra, **kw)
 
 
-def test_guard_deploy_is_home_refused(fleet_env):
-    clone = install(fleet_env)
+def test_guard_deploy_is_home_refused(installed):
+    fleet_env, clone = installed
     r = _purge(fleet_env, clone, extra_env={"FLEET_DEPLOY_HOME": str(fleet_env.home)})
     assert r.returncode == 1
     assert f"FLEET_DEPLOY_HOME points at {fleet_env.home}; set it to the deploy dir" in r.stderr
@@ -304,8 +343,8 @@ def test_guard_root_or_home_ancestor_refused_via_stub(fleet_env, deploy):
     assert f"FLEET_DEPLOY_HOME points at {target}; set it to the deploy dir" in r.stderr
 
 
-def test_guard_missing_sentinel_refused_nothing_deleted(fleet_env):
-    clone = install(fleet_env)
+def test_guard_missing_sentinel_refused_nothing_deleted(installed):
+    fleet_env, clone = installed
     (fleet_env.deploy / ".steadfaste-deploy").unlink()
     before = fleet_env.snapshot()
     r = _purge(fleet_env, clone)
@@ -317,8 +356,8 @@ def test_guard_missing_sentinel_refused_nothing_deleted(fleet_env):
 
 @pytest.mark.parametrize("case", ["fleet_repo_relative", "record_inside_deploy",
                                   "fleet_repo_not_clone", "record_not_clone"])
-def test_guard_recorded_candidates(fleet_env, case):
-    clone = install(fleet_env)
+def test_guard_recorded_candidates(installed, case):
+    fleet_env, clone = installed
     rec = fleet_env.deploy / "state" / "source-dir"
     extra = {}
     if case == "fleet_repo_relative":
@@ -343,16 +382,16 @@ def test_guard_recorded_candidates(fleet_env, case):
     assert fleet_env.snapshot() == before
 
 
-def test_guard_absent_recorded_candidates_proceed(fleet_env):
-    clone = install(fleet_env)
+def test_guard_absent_recorded_candidates_proceed(installed):
+    fleet_env, clone = installed
     (fleet_env.deploy / "state" / "source-dir").write_text(f"{fleet_env.home / 'gone'}\n")
     r = _purge(fleet_env, clone)
     assert r.returncode == 0, r.stderr[-2000:]
     assert not fleet_env.deploy.exists()
 
 
-def test_guard_deploy_inside_default_clone_refused(fleet_env):
-    clone = install(fleet_env)
+def test_guard_deploy_inside_default_clone_refused(installed):
+    fleet_env, clone = installed
     (clone / ".deploy").mkdir()
     (clone / ".deploy" / ".steadfaste-deploy").write_text("x\n")
     r = _purge(fleet_env, clone, extra_env={"FLEET_DEPLOY_HOME": str(clone / ".deploy")})
@@ -360,8 +399,8 @@ def test_guard_deploy_inside_default_clone_refused(fleet_env):
     assert clone.is_dir()
 
 
-def test_guard_real_clone_inside_custom_deploy_dir_refused(fleet_env):
-    install(fleet_env)
+def test_guard_real_clone_inside_custom_deploy_dir_refused(installed):
+    fleet_env, _ = installed
     inner = fleet_env.make_clone(fleet_env.deploy / "x" / "steadfaste-fleet", full=True)
     before = fleet_env.snapshot()
     r = _purge(fleet_env, inner)
@@ -370,8 +409,8 @@ def test_guard_real_clone_inside_custom_deploy_dir_refused(fleet_env):
     assert fleet_env.snapshot() == before
 
 
-def test_confirmation_needs_tty_or_yes_assume_yes_never_bypasses(fleet_env):
-    clone = install(fleet_env)
+def test_confirmation_needs_tty_or_yes_assume_yes_never_bypasses(installed):
+    fleet_env, clone = installed
     before = fleet_env.snapshot()
     r = un(fleet_env, clone, "--all", "--purge",
            extra_env={"FLEET_ASSUME_YES": "1", "FLEET_TTY": str(fleet_env.tmp / "no-tty")})
@@ -398,10 +437,10 @@ def _cron_stand_in(env, clone):
 
 
 @macos_launchd
-def test_reconnect_restores_host_and_every_allowed_harness(fleet_env):
+def test_reconnect_restores_host_and_every_allowed_harness(installed_three_harnesses):
     # codex's adapter needs a real `codex mcp` JSON surface, so its wiring may fail
     # here; what is asserted is WHICH harnesses the allowed-gate sends to wiring.
-    clone = install(fleet_env, harnesses=("claude", "codex", "hermes"), check=False)
+    fleet_env, clone = installed_three_harnesses
     assert un(fleet_env, clone).returncode == 0
     assert not (fleet_env.home / PLIST).exists()
     fleet_env.calls.write_text("")
@@ -413,10 +452,10 @@ def test_reconnect_restores_host_and_every_allowed_harness(fleet_env):
         assert f"── {h} (" in r.stdout, h
 
 
-def test_reconnect_respects_opt_outs(fleet_env):
+def test_reconnect_respects_opt_outs(installed_three_harnesses):
     # codex's adapter needs a real `codex mcp` JSON surface, so its wiring may fail
     # here; what is asserted is WHICH harnesses the allowed-gate sends to wiring.
-    clone = install(fleet_env, harnesses=("claude", "codex", "hermes"), check=False)
+    fleet_env, clone = installed_three_harnesses
     assert un(fleet_env, clone, "codex", "hermes").returncode == 0
     assert un(fleet_env, clone).returncode == 0
     r = fleet(fleet_env, clone, "install", "claude-code")
@@ -447,8 +486,8 @@ def test_lookalike_user_hook_kept_fleet_hook_removed(fleet_env):
     assert (hooks / "pre-push").read_text() == user, "a lookalike user hook is never deleted"
 
 
-def test_purge_keeps_the_deploy_dir_when_a_step_failed(fleet_env):
-    clone = install(fleet_env)
+def test_purge_keeps_the_deploy_dir_when_a_step_failed(installed):
+    fleet_env, clone = installed
     (fleet_env.home / ".claude.json").write_text("{ not json")   # claude --remove fails
     r = un(fleet_env, clone, "--all", "--purge", "--yes")
     assert r.returncode == 1
@@ -457,8 +496,8 @@ def test_purge_keeps_the_deploy_dir_when_a_step_failed(fleet_env):
     assert "would: delete the deploy dir" not in r.stdout
 
 
-def test_unit_file_kept_when_the_service_is_still_active(fleet_env):
-    clone = install(fleet_env)
+def test_unit_file_kept_when_the_service_is_still_active(installed):
+    fleet_env, clone = installed
     ud = fleet_env.home / ".config/systemd/user"
     ud.mkdir(parents=True, exist_ok=True)
     unit = ud / "fleet-dashboard.service"
@@ -470,8 +509,8 @@ def test_unit_file_kept_when_the_service_is_still_active(fleet_env):
     assert "still active after stop" in r.stderr
 
 
-def test_invalid_agent_name_skips_per_agent_units(fleet_env):
-    clone = install(fleet_env)
+def test_invalid_agent_name_skips_per_agent_units(installed):
+    fleet_env, clone = installed
     ud = fleet_env.home / ".config/systemd/user"
     ud.mkdir(parents=True, exist_ok=True)
     victim = ud / "fleet-gateway-x.service"
