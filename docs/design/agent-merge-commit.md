@@ -223,6 +223,13 @@ worktree, not who holds it.
   still run on it; the resolution review does not see it.
 - **A receipt-less agent merge is invisible at push.** It can only arise by skipping the
   hook, which the bypass detector and the logged no-verify check already cover.
+- **Human fallback after an agent recorded a receipt (close review ADV-17654-1).** If an
+  agent records a receipt and a human then changes the resolution and commits it by the
+  human path in section C, the commit's parents match a receipt but its tree does not, so
+  the push rule as written refuses a legitimate human merge. Not designed here. Slice 2
+  must settle it before the push rule ships: the proposed remedy is that the commit hook,
+  on seeing a human actor commit a merge, marks every receipt for that parent set void,
+  and the push rule ignores void receipts. Slice 2 carries a test for this mixed case.
 - **Criss-cross and octopus merges** stay human-only.
 - **Cherry-pick and rebase conflicts** hit the same git refusal and are out of scope. A test
   pins today's behaviour for each so a later change is deliberate.
