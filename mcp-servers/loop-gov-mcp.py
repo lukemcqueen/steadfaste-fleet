@@ -6676,7 +6676,12 @@ KNOWN_LIMIT_MIN_REASON = 8
 
 _TESTS_PASSED_RE = re.compile(r"\b([1-9]\d*)\s+(?:checks?\s+)?pass(?:ed)?\b|\bpass(?:ed)?\b.*\b(?:rc|exit)\s*=?\s*0\b"
                               r"|\b(?:rc|exit)\s*=?\s*0\b.*\bpass(?:ed)?\b", re.I)
-_TESTS_FAILED_RE = re.compile(r"\b([1-9]\d*)\s+(?:failed|failures?|errors?)\b", re.I)
+# Any non-zero failure signal refuses, in every spelling seen: "2 failed", "2 checks failed",
+# "failed: 3" / "FAILED=3", and a non-zero "rc=1" / "exit 2" / "exit code: 1". Zero forms pass.
+_TESTS_FAILED_RE = re.compile(
+    r"\b[1-9]\d*\s+(?:\w+\s+){0,2}?(?:failed|failures?|errors?)\b"
+    r"|\b(?:failed|failures?|errors?)\b\s*[:=]?\s*[1-9]\d*"
+    r"|\b(?:rc|exit(?:\s+code)?|returncode)\s*[:=]?\s*[1-9]\d*", re.I)
 
 
 def _derived_unscored_reason(tests_run) -> tuple[Optional[str], Optional[str]]:

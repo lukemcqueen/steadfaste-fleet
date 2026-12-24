@@ -49,13 +49,22 @@ for bad, why in (("", "empty"), ("   ", "blank"), ("ok", "too short"), (None, "N
                  ("pytest → 3 passed, 2 failed", "failures present"),
                  ("pytest → 1 error, 5 passed", "errors present"),
                  ("ran the tests, looked fine", "no pass signal"),
-                 ("0 passed", "zero passed")):
+                 ("0 passed", "zero passed"),
+                 ("bash tests/x.sh → 46 checks passed, 2 checks failed", "noun between count and failed"),
+                 ("3 tests failed, 45 passed", "count then noun then failed"),
+                 ("failed: 3, 45 passed", "label-first failure count"),
+                 ("FAILED=3 passed=45", "label=count form"),
+                 ("48 passed, rc=1", "non-zero rc"),
+                 ("48 passed, exit 2", "non-zero exit"),
+                 ("48 passed; exit code: 1", "exit code label")):
     r, e = fn(bad)
     check(f"refuses {why}: {bad!r}", r is None and bool(e), f"{r!r} {e!r}")
 
-# zero failures reported explicitly is fine
-r, e = fn("pytest → 12 passed, 0 failed")
-check("accepts an explicit 0 failed", e is None and r is not None, f"{r!r} {e!r}")
+# zero failures / zero exit reported explicitly is fine
+for ok_text in ("pytest → 12 passed, 0 failed", "12 passed, failed: 0", "12 passed, 0 errors, rc=0",
+                "bash t.sh → 46 checks passed, 0 checks failed", "22 checks pass, exit code: 0"):
+    r, e = fn(ok_text)
+    check(f"accepts {ok_text!r}", e is None and r is not None, f"{r!r} {e!r}")
 
 # precedence: explicit scores / unscored_reason win, tests_run is then ignored
 apply = getattr(m, "_apply_tests_run", None)
