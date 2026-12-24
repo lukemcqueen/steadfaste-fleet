@@ -595,6 +595,52 @@ def test_pytest_takes_the_long_lane_without_history_and_the_quick_lane_with_it(t
     assert lanes == ["long", "quick", "long"], lanes
 
 
+# What a pytest-xdist controller does, without needing xdist installed: with -n it answers pytest_collection itself,
+# so the controller collects nothing and pytest_collection_finish never fires there.
+_XDIST_LIKE_CONFTEST = (
+    "def pytest_addoption(parser):\n"
+    "    parser.addoption('--numprocesses', dest='numprocesses', default=None)   # xdist's long name for -n\n"
+    "def pytest_collection(session):\n"
+    "    if session.config.getoption('numprocesses'):\n"
+    "        return True\n"
+    "def pytest_runtestloop(session):\n"
+    "    if session.config.getoption('numprocesses'):\n"
+    "        return True\n")
+
+
+def test_a_parallel_run_whose_controller_never_collects_still_takes_one_long_slot(tmp_path):
+    """Known-bad case (ADV-17422-1): the slot was taken only after collection, so a `-n` run took none at all."""
+    root = _mini_repo(tmp_path)
+    (root / "conftest.py").write_text(_XDIST_LIKE_CONFTEST)
+    plain = _pytest(root, tmp_path)                 # control: the stand-in changes nothing without -n
+    assert plain.returncode == 0 and "1 tests, long lane" in plain.out, plain.out
+    assert [e["lane"] for e in _ledger(tmp_path)] == ["long"]
+    parallel = _pytest(root, tmp_path, "--numprocesses", "2")
+    assert "1 passed" not in parallel.out, parallel.out          # the stand-in really did suppress collection
+    assert "parallel run, long lane" in parallel.out, parallel.out
+    assert [e["lane"] for e in _ledger(tmp_path)] == ["long", "long"], _ledger(tmp_path)
+
+
+def test_a_parallel_worker_takes_no_slot_of_its_own():
+    pp = _load(PLUGIN, "progress_plugin_parallel_probe")
+
+    class Opt:
+        def __init__(self, **kw):
+            self.__dict__.update(kw)
+
+    class Cfg:
+        def __init__(self, worker=False, **kw):
+            self.option = Opt(**kw)
+            if worker:
+                self.workerinput = {}
+
+    assert pp.is_parallel_controller(Cfg(numprocesses=2)) is True
+    assert pp.is_parallel_controller(Cfg(numprocesses=None, dist="load")) is True
+    assert pp.is_parallel_controller(Cfg(numprocesses=2, worker=True)) is False
+    assert pp.is_parallel_controller(Cfg(numprocesses=0, dist="no")) is False
+    assert pp.is_parallel_controller(Cfg()) is False
+
+
 def test_pytest_queues_behind_a_full_lane_and_then_runs(tmp_path):
     """Known-bad case (the operator's complaint): the old plugin exited 75 here and the tests never ran."""
     root = _mini_repo(tmp_path)
