@@ -15,6 +15,9 @@ Mechanism:
 3. Warn when test infra exists but measurement fails — never silent 100.
 4. Fail-open (100) only when NO test infra exists.
 
+Since 2026-12-24 the measurement is READ from a test receipt and no test runs inside a commit; (1) and
+(2) now only answer "does this repo have tests at all". See measure_passes.
+
 Imported by tests/; pre-commit-score sources the bash equivalents.
 """
 from __future__ import annotations
@@ -130,59 +133,42 @@ def classify_measurement(pass_pct: int, found_infra: bool,
     return {"pass_pct": pass_pct, "warned": warned}
 
 
-def measure_passes(repo_root: str) -> dict:
-    """Run the full measurement: test-command → discovery → per-dir pytest.
+def _receipts():
+    """The receipt validator, loaded from beside this file (ops/scripts/lib in the repo, scripts/lib deployed)."""
+    import importlib.util
+    path = Path(__file__).resolve().parent / "lib" / "test-receipt-check.py"
+    spec = importlib.util.spec_from_file_location("fleet_test_receipt_check", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
-    Returns {"pass_pct": int, "warned": bool, "dirs_measured": [str]}.
+
+def measure_passes(repo_root: str, staged=None) -> dict:
+    """The pass rate of the staged change, READ from a test receipt. Runs no test (operator 2026-12-24).
+
+    Until 2026-12-24 this ran the repo's test command, or pytest in every discovered directory, inside
+    every commit, 300 s each: a commit in a large repo waited five minutes for a run that then timed out
+    and scored 100 unmeasured anyway. A pytest run (or `test-receipt-check.py run -- <cmd>`) now leaves a
+    receipt bound to the content it tested, and the commit asks whether one covers the staged tree:
+
+      a covering receipt                  -> 100, measured
+      a failed run of exactly this content -> its real pass rate, measured
+      neither, and the repo has tests      -> 100, WARNED with the reason (never a silent 100)
+      neither, and the repo has no tests   -> 100, no warning (nothing could have measured it)
+
+    `staged`: the lookup, injectable for tests. Returns
+    {"pass_pct": int, "warned": bool, "dirs_measured": [str], "reason": str}.
     """
-    root = Path(repo_root)
-    cmd = resolve_test_command(repo_root)
-
-    if cmd:
-        try:
-            out = subprocess.run(
-                [cmd], cwd=root, capture_output=True, text=True, timeout=300,
-            ).stdout
-        except (subprocess.TimeoutExpired, OSError):
-            return {"pass_pct": 100, "warned": True,
-                    "dirs_measured": [f"{cmd} (failed to run)"]}
-        pct = parse_pass_pct(out)
-        if pct is not None:
-            return {"pass_pct": pct, "warned": False,
-                    "dirs_measured": [cmd]}
-        return {"pass_pct": 100, "warned": True,
-                "dirs_measured": [f"{cmd} (unparseable output)"]}
-
-    dirs = discover_test_dirs(repo_root)
-    if not dirs:
-        return {"pass_pct": 100, "warned": False, "dirs_measured": []}
-
-    measured: list[str] = []
-    pcts: list[int] = []
-    warned = False
-    for d in dirs:
-        try:
-            out = subprocess.run(
-                ["python3", "-m", "pytest", "-q", "--tb=no"],
-                cwd=d, capture_output=True, text=True, timeout=300,
-            ).stdout
-        except (subprocess.TimeoutExpired, OSError):
-            warned = True
-            measured.append(f"{d.name} (failed to run)")
-            continue
-        pct = parse_pass_pct(out)
-        if pct is None:
-            warned = True
-            measured.append(f"{d.name} (unparseable output)")
-            continue
-        pcts.append(pct)
-        measured.append(f"{d.name} ({pct}%)")
-
-    if not pcts:
-        return {"pass_pct": 100, "warned": True, "dirs_measured": measured}
-
-    return {"pass_pct": min(pcts), "warned": warned,
-            "dirs_measured": measured}
+    try:
+        res = (staged or _receipts().staged)(repo_root)
+    except Exception as exc:  # a missing or broken validator must not block the commit, and must not be silent
+        res = {"pass_pct": 100, "measured": False, "reason": f"test receipts could not be read: {exc}"}
+    reason = " ".join(str(res.get("reason") or "").split())
+    if res.get("measured"):
+        return {"pass_pct": int(res["pass_pct"]), "warned": False, "dirs_measured": ["test receipt"],
+                "reason": reason}
+    has_tests = bool(resolve_test_command(repo_root) or discover_test_dirs(repo_root))
+    return {"pass_pct": 100, "warned": has_tests, "dirs_measured": [], "reason": reason if has_tests else ""}
 
 
 def main() -> int:
@@ -190,18 +176,19 @@ def main() -> int:
 
     Output format (parsed by pre-commit-score bash):
         PASS_PCT=<int>
-        MEASURE_WARN=<string or empty>
-        DIRS=<comma-separated dirs measured>
+        MEASURE_WARN=<1 or 0>
+        DIRS=<comma-separated sources>
+        REASON=<one line: why nothing covers the staged change, or which receipt does>
 
     Exit 0 always — fail-open (never block the commit on measurement).
     """
-    import json
     import os
     repo_root = os.environ.get("REPO_ROOT") or os.getcwd()
     result = measure_passes(repo_root)
     print(f"PASS_PCT={result['pass_pct']}")
     print(f"MEASURE_WARN={'1' if result['warned'] else '0'}")
     print(f"DIRS={','.join(result['dirs_measured'])}")
+    print(f"REASON={result['reason']}")
     return 0
 
 

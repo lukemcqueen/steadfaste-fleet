@@ -1,0 +1,95 @@
+# Test receipts: gates read a record of a test run and run nothing
+
+Operator request, 2026-12-24: sessions waited up to 30 minutes for a test slot and some then
+stopped without running. One cause was that the gates ran tests themselves: every commit ran
+the repo's test command, and a push or a close asked for a whole-suite run. With ten sessions
+on one host that is a queue of full suites.
+
+A test run now leaves a **receipt**. The commit, push and close gates read receipts; none of
+them starts a test.
+
+## Parts
+
+| Part | File | What it does |
+|---|---|---|
+| Selector | `ops/scripts/lib/test-select.py` | Says which test files a set of changed paths needs, or `full-required` |
+| Runner | `ops/scripts/fleet-test.sh` | Runs what the selector says, through the lanes scheduler |
+| Writer | `tests/plugins/fleet_pytest_progress.py` | Writes a receipt at the end of each pytest run |
+| Validator | `ops/scripts/lib/test-receipt-check.py` | Says whether a receipt covers a range; holds the gate modes |
+| Commit gate | `ops/scripts/precommit_test_discovery.py`, `ops/scripts/pre-commit-score` | Scores the staged tree from a receipt |
+| Push gate | `ops/scripts/pre-push-pull` ("Test receipt gate") | Asks the validator about each pushed tip |
+| Close gate | `mcp-servers/loop-gov-mcp.py` (`_test_receipt_gate`) | Asks the validator at `end_change` |
+
+Receipts live in `<state>/test-receipts/<repo_slug>/`, one JSON file per run, so each repo on
+the host has its own and any number of sessions in one repo can write at once. The rules for
+"covers" are in the validator's module text and are not repeated here.
+
+## What each gate does
+
+**Commit.** The hook calls `test-receipt-check.py staged`. The staged tree is compared with
+receipts by content:
+
+- a passing run covers it: pass rate 100, measured;
+- a run of this same content failed: the real pass rate of that run, measured;
+- the change needs no test (nothing a test reads, or the repo has no test file): 100, measured;
+- anything else: 100, marked **unmeasured**, with the reason printed and the command to run.
+
+A commit is never refused for a missing receipt. Commits are local and cheap to redo; the
+push and the close are where an untested change is stopped.
+
+**Push and close.** Both call `test-receipt-check.py gate --gate push|close --base B --tip T`.
+The base is the merge base with `origin/main` (push) or the cycle's push base (close). The
+range needs a **full** run when it touches an always-review path
+(`ops/scripts/lib/always-review-paths.txt`) or when the selector says `full-required`;
+otherwise the selected test files must have run completely on this content.
+
+Every call appends one line to `<state>/test-receipts/gate-log.jsonl` with the gate, mode,
+repo, range, outcome (`covered`, `would-refuse`, `refused`, `waived`) and reason.
+
+**Waiver.** A close whose note holds the line `Known limits: tests — <reason>` passes and is
+logged as `waived` with the reason. There is no waiver for a push.
+
+## Modes
+
+`ENFORCE` in the validator holds one switch per gate. In **observe** mode the gate exits 0
+whatever it finds, prints `[observe] no test receipt covers this range: …` and logs
+`would-refuse`. In **enforce** mode an uncovered range exits 1 and the push or close is
+refused with the reason and the command that produces a covering receipt.
+
+The gates shipped in observe mode. Changing a switch is a reviewed change:
+`tests/test_test_receipts.py::test_the_gates_ship_in_the_mode_the_design_says` pins the
+shipped values and has to be edited with it. The current values are in that test, not here.
+
+## Failure behaviour
+
+| Case | Commit | Push / close |
+|---|---|---|
+| Validator file missing | unmeasured, warned | skipped, nothing printed |
+| Validator crashes or times out | unmeasured, warned | warning printed, not refused |
+| Range cannot be resolved (bad base) | unmeasured | observe: reported; enforce: refused |
+| No state directory | unmeasured | skipped |
+
+A validator that cannot run does not refuse a push or a close: a broken checker must not
+hold every session's lock. The doctor checks that the deployed validator runs.
+
+## Which copy of the validator a gate uses
+
+The push hook prefers the deployed copy (`~/.steadfaste-fleet/scripts/lib/`), then the fleet
+checkout, then the pushed repo's own. A repo therefore cannot switch its gate off by editing
+its copy. `end_change` uses the fleet repo's copy, then the deployed one.
+
+## Other repos and non-pytest commands
+
+The push gate runs in every repo that uses the fleet hooks. A repo with no test file needs
+no receipt. A repo whose tests are not pytest records a run with
+`test-receipt-check.py run -- <command>`; it counts as a full run only when the command is
+the repo's own `ops/scripts/test-command.sh` with no arguments.
+
+## Known limits
+
+- A run started with pytest-xdist workers writes no receipt from the controller.
+- The always-review list is the fleet repo's; another repo has that rule only if it carries
+  its own `ops/scripts/lib/always-review-paths.txt`.
+- The selector decides by file names in test text; a test that reaches code only through an
+  import chain two files deep is covered by one hop, not more. Missed tests are recorded in
+  `<state>/test-select/escapes.jsonl` when a later run fails on them.

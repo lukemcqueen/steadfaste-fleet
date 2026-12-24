@@ -1623,31 +1623,26 @@ MEASURE_OUT=""
 # repo automatically. The repo declares ONLY its test runner via
 # ops/scripts/test-command.sh (a per-repo VALUE the measurer reads, not an
 # override of the measurer itself).
+# 2026-12-24 (operator: "doesn't always require a full test run to commit"): the commit RUNS NO
+# TEST. The measurer reads a test receipt, written by the pytest plugin when the tests ran, and
+# says whether one covers the staged tree. No covering receipt in a repo that has tests scores 100
+# and SAYS it is unmeasured, with the reason and the command that would measure it.
 _DISCOVERY="$HOME/.steadfaste-fleet/scripts/precommit_test_discovery.py"
 if [[ -f "$_DISCOVERY" ]]; then
-  # Run the discovery module with REPO_ROOT set; parse its PASS_PCT output.
   MEASURE_OUT=$(REPO_ROOT="$REPO_ROOT" python3 "$_DISCOVERY" 2>/dev/null || true)
   _MEASURED_PCT=$(echo "$MEASURE_OUT" | sed -n 's/^PASS_PCT=//p' | head -1)
   _MEASURE_WARNED=$(echo "$MEASURE_OUT" | sed -n 's/^MEASURE_WARN=//p' | head -1)
+  _MEASURE_REASON=$(echo "$MEASURE_OUT" | sed -n 's/^REASON=//p' | head -1)
   if [[ -n "$_MEASURED_PCT" ]]; then
     PASS_PCT="$_MEASURED_PCT"
     if [[ "$_MEASURE_WARNED" == "1" ]]; then
-      MEASURE_WARN="test infra present but measurement incomplete — scored ${PASS_PCT} unmeasured"
+      MEASURE_WARN="no test receipt covers the staged change — scored ${PASS_PCT} unmeasured (${_MEASURE_REASON:-no reason given}). Run ops/scripts/fleet-test.sh (or ~/.steadfaste-fleet/scripts/fleet-test.sh) to measure it"
     fi
   fi
 fi
 if [[ -z "$MEASURE_OUT" ]]; then
-  if [[ -f "pytest.ini" ]] || ls pytest.ini setup.cfg pyproject.toml 2>/dev/null | grep -q .; then
-    PYTEST_OUTPUT=$(python3 -m pytest tests/ -q --tb=no 2>/dev/null || true)
-    if echo "$PYTEST_OUTPUT" | grep -qE "^[0-9]+ passed"; then
-      TOTAL=$(echo "$PYTEST_OUTPUT" | grep -oE '^[0-9]+' | head -1)
-      FAILED=$(echo "$PYTEST_OUTPUT" | grep -oE '[0-9]+ failed' | grep -oE '^[0-9]+' || echo "0")
-      if [[ "$TOTAL" -gt 0 ]]; then
-        PASS_PCT=$(( (TOTAL - FAILED) * 100 / TOTAL ))
-      fi
-    else
-      MEASURE_WARN="test infra present but no pass-rate measured — scored 100 unmeasured"
-    fi
+  if ls pytest.ini setup.cfg pyproject.toml 2>/dev/null | grep -q .; then
+    MEASURE_WARN="the pass-rate measurer did not run — scored 100 unmeasured"
   fi
 fi
 

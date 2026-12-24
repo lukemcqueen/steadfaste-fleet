@@ -320,6 +320,47 @@ if [[ "$_IS_FLEET" == 1 && -f "$ALWAYS_REVIEW_LIST" ]]; then
   done <<< "$( { git rev-parse HEAD 2>/dev/null; printf '%s' "$PUSH_TIPS"; } | awk 'NF && !seen[$0]++' )"
 fi
 
+# ── Test receipt gate ─────────────────────────────────────
+# No gate runs the suite for the pusher (that queue is what made pushes wait 30 minutes). A pytest
+# run leaves a receipt bound to the content it tested; this asks the one validator, shared with
+# end_change, whether a receipt covers each pushed range. Whether an uncovered range is refused is
+# decided inside the validator (ENFORCE in test-receipt-check.py): in observe mode it prints what
+# it would refuse, logs it to <state>/test-receipts/gate-log.jsonl and exits 0.
+# Every repo this hook runs in is checked, not only the fleet repo: receipts are kept per repo, and a
+# repo with no test file at all needs none. The DEPLOYED validator is preferred (the reviewed copy,
+# and one a repo cannot edit to switch its own gate off), then the fleet checkout, then the repo's.
+if true; then
+  _TR_CHECK="${HOME}/.steadfaste-fleet/scripts/lib/test-receipt-check.py"
+  [[ -f "$_TR_CHECK" ]] || _TR_CHECK="$GOVERNANCE_STATE_REPO/ops/scripts/lib/test-receipt-check.py"
+  [[ -f "$_TR_CHECK" ]] || _TR_CHECK="$_REPO_TOP/ops/scripts/lib/test-receipt-check.py"
+  if [[ -f "$_TR_CHECK" && -d "$GOVERNANCE_STATE_DIR" ]]; then
+    while IFS= read -r _TIP; do
+      [[ -n "$_TIP" ]] || continue
+      _BASE=$(git merge-base origin/main "$_TIP" 2>/dev/null || true)
+      [[ -n "$_BASE" && "$_BASE" != "$_TIP" ]] || continue
+      _TR_RC=0
+      _TR_OUT=$(STEADFASTE_STATE_DIR="$GOVERNANCE_STATE_DIR" python3 "$_TR_CHECK" gate --gate push \
+                  --repo "$_REPO_TOP" --base "$_BASE" --tip "$_TIP" \
+                  2>>"$GOVERNANCE_STATE_DIR/.receipt-check.err") || _TR_RC=$?
+      if [[ "$_TR_RC" -eq 1 ]]; then
+        echo ""
+        echo "❌  Push blocked: ${_TR_OUT}"
+        echo "    Tip:  $_TIP"
+        echo "    Base: $_BASE"
+        echo ""
+        exit 1
+      fi
+      # Any other status (a checker that failed to run) is reported and does not block: this gate
+      # refuses only on the validator's own verdict.
+      if [[ "$_TR_RC" -ne 0 ]]; then
+        echo "⚠️  test receipt: the check did not run (exit $_TR_RC); see $GOVERNANCE_STATE_DIR/.receipt-check.err"
+      elif [[ -n "$_TR_OUT" ]]; then
+        echo "🧪 ${_TR_OUT}"
+      fi
+    done <<< "$( { git rev-parse HEAD 2>/dev/null; printf '%s' "$PUSH_TIPS"; } | awk 'NF && !seen[$0]++' )"
+  fi
+fi
+
 # ── Changed-files syntax check ────────────────────────────
 # Structural verification: parse every changed file at push time.
 # Unlike a marker file, this cannot be skipped or faked — the hook

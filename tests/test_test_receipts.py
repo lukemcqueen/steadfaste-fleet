@@ -346,3 +346,231 @@ def test_a_scan_asks_the_selector_once_however_many_receipts_there_are(repo, tmp
     rc._RANGE.clear()
     found, why = rc.scan(tmp_path / "state", "proj", repo, "HEAD~1", "HEAD")
     assert found is None and "did not run completely" in why and len(calls) == 1
+
+
+# ── the gates: commit (staged), push and close ───────────────────────────────────────────────────────────────────────
+
+def _state(tmp_path):
+    return tmp_path / "state"
+
+
+def _log(tmp_path):
+    f = _state(tmp_path) / "test-receipts" / "gate-log.jsonl"
+    return [json.loads(ln) for ln in f.read_text().splitlines()] if f.exists() else []
+
+
+def test_staged_reads_a_covering_receipt_and_runs_nothing(repo, tmp_path):
+    _write(repo, {"src/a.py": "A = 2\n"})
+    assert _pytest(repo, tmp_path, "tests/test_a.py").returncode == 0
+    _git(repo, "add", "-A")
+    res = rc.staged(repo, _state(tmp_path))
+    assert res["measured"] is True and res["pass_pct"] == 100, res
+
+
+def test_known_bad_staged_without_a_receipt_is_unmeasured_and_says_why(repo, tmp_path):
+    _write(repo, {"src/a.py": "A = 2\n"})
+    _git(repo, "add", "-A")
+    res = rc.staged(repo, _state(tmp_path))
+    assert res["pass_pct"] == 100 and res["measured"] is False and "no test receipt" in res["reason"], res
+    assert _pytest(repo, tmp_path, "tests/test_b.py").returncode == 0     # the wrong test file
+    res = rc.staged(repo, _state(tmp_path))
+    assert res["measured"] is False and "tests/test_a.py" in res["reason"], res
+
+
+def test_known_bad_staged_content_that_failed_its_tests_scores_the_real_pass_rate(repo, tmp_path):
+    _write(repo, {"src/a.py": "A = 2\n", "tests/test_a.py": TEST_A.replace("assert True", "assert False", 1)})
+    assert _pytest(repo, tmp_path, "tests/test_a.py").returncode == 1
+    _git(repo, "add", "-A")
+    res = rc.staged(repo, _state(tmp_path))
+    assert res["measured"] is True and res["pass_pct"] == 50 and "failed 1 of 2" in res["reason"], res
+    _write(repo, {"src/a.py": "A = 3\n"})                                  # other content: that failure is not its
+    _git(repo, "add", "-A")
+    assert rc.staged(repo, _state(tmp_path))["measured"] is False
+
+
+def test_staged_docs_no_test_reads_need_no_receipt(repo, tmp_path):
+    _write(repo, {"docs/x.md": "y\n"})
+    _git(repo, "add", "-A")
+    res = rc.staged(repo, _state(tmp_path))
+    assert res["measured"] is True and "nothing a test reads" in res["reason"], res
+
+
+def test_known_bad_observe_mode_logs_a_would_be_refusal_and_refuses_nothing(repo, tmp_path):
+    base = _git(repo, "rev-parse", "HEAD")
+    _write(repo, {"src/a.py": "A = 2\n"})
+    _commit(repo)
+    status, msg = rc.gate("push", repo, base, "HEAD", state=_state(tmp_path))
+    assert status == 0 and msg.startswith("[observe] no test receipt covers this range"), msg
+    (entry,) = _log(tmp_path)
+    assert entry["outcome"] == "would-refuse" and entry["mode"] == "observe" and entry["gate"] == "push"
+    assert entry["repo_slug"] == "proj" and entry["tip"] == _git(repo, "rev-parse", "HEAD")
+
+
+def test_known_bad_enforce_mode_refuses_an_uncovered_range_and_passes_a_covered_one(repo, tmp_path, monkeypatch):
+    monkeypatch.setitem(rc.ENFORCE, "push", True)
+    base = _git(repo, "rev-parse", "HEAD")
+    _write(repo, {"src/a.py": "A = 2\n"})
+    _commit(repo)
+    status, msg = rc.gate("push", repo, base, "HEAD", state=_state(tmp_path))
+    assert status == 1 and "fleet-test.sh" in msg and "[observe]" not in msg, msg
+    assert _pytest(repo, tmp_path, "tests/test_a.py").returncode == 0
+    status, msg = rc.gate("push", repo, base, "HEAD", state=_state(tmp_path))
+    assert status == 0 and msg.startswith("test receipt: targeted"), msg
+    assert [e["outcome"] for e in _log(tmp_path)] == ["refused", "covered"]
+
+
+def test_known_bad_an_always_review_range_needs_a_full_run_at_the_gate(repo, tmp_path, monkeypatch):
+    monkeypatch.setitem(rc.ENFORCE, "close", True)
+    base = _git(repo, "rev-parse", "HEAD")
+    _write(repo, {"gates/g.py": "G = 2\n"})
+    _commit(repo)
+    assert _pytest(repo, tmp_path, "tests/test_gates.py").returncode == 0     # what the selector alone would accept
+    status, msg = rc.gate("close", repo, base, "HEAD", state=_state(tmp_path))
+    assert status == 1 and "always-review path" in msg and "--full" in msg, msg
+    assert _pytest(repo, tmp_path).returncode == 0
+    status, msg = rc.gate("close", repo, base, "HEAD", state=_state(tmp_path))
+    assert status == 0 and "full run of this exact tree" in msg, msg
+
+
+def test_a_stated_waiver_passes_the_gate_and_is_logged_as_a_waiver(repo, tmp_path, monkeypatch):
+    monkeypatch.setitem(rc.ENFORCE, "close", True)
+    base = _git(repo, "rev-parse", "HEAD")
+    _write(repo, {"src/a.py": "A = 2\n"})
+    _commit(repo)
+    status, msg = rc.gate("close", repo, base, "HEAD", waived="needs a GPU host", state=_state(tmp_path))
+    assert status == 0 and "waived: needs a GPU host" in msg
+    assert _log(tmp_path)[-1]["outcome"] == "waived" and _log(tmp_path)[-1]["waived"] == "needs a GPU host"
+    status, _ = rc.gate("close", repo, base, "HEAD", waived="   ", state=_state(tmp_path))
+    assert status == 1                                                      # an empty reason is no waiver
+
+
+def test_known_bad_a_gate_that_cannot_verify_refuses_in_enforce_mode(repo, tmp_path, monkeypatch):
+    monkeypatch.setitem(rc.ENFORCE, "push", True)
+    status, msg = rc.gate("push", repo, "no-such-base", "HEAD", state=_state(tmp_path))
+    assert status == 1 and "could not verify" in msg, msg
+    monkeypatch.setitem(rc.ENFORCE, "push", False)
+    status, msg = rc.gate("push", repo, "no-such-base", "HEAD", state=_state(tmp_path))
+    assert status == 0 and "[observe]" in msg
+
+
+def test_the_gates_ship_in_the_mode_the_design_says():
+    """Flipping a gate to enforce is a reviewed change that edits this test with it."""
+    assert rc.ENFORCE == {"push": False, "close": False}
+
+
+def test_the_gate_cli_prints_the_message_and_exits_with_the_verdict(repo, tmp_path):
+    base = _git(repo, "rev-parse", "HEAD")
+    _write(repo, {"docs/x.md": "y\n"})
+    _commit(repo)
+    env = dict(os.environ, STEADFASTE_STATE_DIR=str(_state(tmp_path)))
+    r = subprocess.run([PY, str(LIB), "gate", "--gate", "push", "--repo", str(repo), "--base", base, "--tip", "HEAD"],
+                       capture_output=True, text=True, env=env, timeout=60)
+    assert r.returncode == 0 and "nothing a test reads" in r.stdout, r.stdout + r.stderr
+    r = subprocess.run([PY, str(LIB), "gate", "--gate", "nope", "--base", base], capture_output=True, text=True, env=env)
+    assert r.returncode == 2
+    r = subprocess.run([PY, str(LIB), "staged", "--repo", str(repo)], capture_output=True, text=True, env=env)
+    assert r.stdout.splitlines()[:2] == ["PASS_PCT=100", "MEASURED=1"], r.stdout
+
+
+def test_a_test_command_that_is_not_pytest_leaves_a_receipt(repo, tmp_path, monkeypatch):
+    monkeypatch.setitem(rc.ENFORCE, "push", True)
+    base = _git(repo, "rev-parse", "HEAD")
+    _write(repo, {"ops/scripts/test-command.sh": "#!/bin/sh\nexit 0\n", "src/a.py": "A = 2\n"})
+    (repo / "ops/scripts/test-command.sh").chmod(0o755)
+    _commit(repo)
+    assert rc.run_command(repo, ["ops/scripts/test-command.sh"], _state(tmp_path)) == 0
+    status, msg = rc.gate("push", repo, base, "HEAD", state=_state(tmp_path))
+    assert status == 0 and "full run of this exact tree" in msg, msg
+
+
+def test_known_bad_another_command_or_a_failing_one_is_not_a_full_run(repo, tmp_path, monkeypatch):
+    monkeypatch.setitem(rc.ENFORCE, "push", True)
+    base = _git(repo, "rev-parse", "HEAD")
+    _write(repo, {"ops/scripts/test-command.sh": "#!/bin/sh\nexit 3\n", "src/a.py": "A = 2\n"})
+    (repo / "ops/scripts/test-command.sh").chmod(0o755)
+    _commit(repo)
+    assert rc.run_command(repo, ["sh", "-c", "exit 0"], _state(tmp_path)) == 0          # not the repo's command
+    assert rc.gate("push", repo, base, "HEAD", state=_state(tmp_path))[0] == 1
+    assert rc.run_command(repo, ["ops/scripts/test-command.sh", "--fast"], _state(tmp_path)) == 3   # args, and fails
+    status, msg = rc.gate("push", repo, base, "HEAD", state=_state(tmp_path))
+    assert status == 1 and "did not pass" in msg, msg
+
+
+def test_a_repo_with_no_test_file_needs_no_receipt(tmp_path, monkeypatch):
+    monkeypatch.setitem(rc.ENFORCE, "push", True)
+    root = tmp_path / "bare"
+    _write(root, {"tool.py": "X = 1\n"})
+    _git(root, "init", "-q", "-b", "main")
+    base = _commit(root, "base")
+    _write(root, {"tool.py": "X = 2\n"})
+    _commit(root)
+    status, msg = rc.gate("push", root, base, "HEAD", state=_state(tmp_path))
+    assert status == 0 and "nothing a test reads" in msg, msg
+
+
+# ── end_change asks the same validator ───────────────────────────────────────────────────────────────────────────────
+
+@pytest.fixture
+def gov(tmp_path):
+    pytest.importorskip("mcp")
+    spec = importlib.util.spec_from_file_location("loop_gov_test_receipts", REPO / "mcp-servers" / "loop-gov-mcp.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod.HOME = tmp_path / "home"
+    return mod
+
+
+def _unpushed_change(repo):
+    _git(repo, "update-ref", "refs/remotes/origin/main", _commit(repo, "second"))
+    _write(repo, {"src/a.py": "A = 2\n"})
+    return _commit(repo, "work")
+
+
+def _enforcing_copy(tmp_path):
+    """The validator with the close gate switched to enforce, as slice 6 will ship it."""
+    lib = tmp_path / "enforcing"
+    lib.mkdir()
+    text = LIB.read_text()
+    assert text.count('"close": False') == 1
+    (lib / LIB.name).write_text(text.replace('"close": False', '"close": True'))
+    (lib / "test-select.py").write_text((LIB.parent / "test-select.py").read_text())
+    return lib / LIB.name
+
+
+def test_known_bad_the_close_reports_an_uncovered_range_and_refuses_nothing_in_observe_mode(repo, tmp_path, gov):
+    _write(repo, {"docs/x.md": "second\n"})
+    _unpushed_change(repo)
+    refuse, text = gov._test_receipt_gate(repo, "done")
+    assert refuse is False and text.startswith("[observe] no test receipt covers this range"), text
+    log = tmp_path / "home" / ".steadfaste-fleet" / "state" / "test-receipts" / "gate-log.jsonl"
+    entry = json.loads(log.read_text().splitlines()[-1])
+    assert entry["gate"] == "close" and entry["outcome"] == "would-refuse"
+
+
+def test_known_bad_the_close_refuses_an_uncovered_range_once_the_gate_enforces(repo, tmp_path, gov):
+    _write(repo, {"docs/x.md": "second\n"})
+    _unpushed_change(repo)
+    gov._TEST_RECEIPT_CHECK = _enforcing_copy(tmp_path)
+    refuse, text = gov._test_receipt_gate(repo, "done")
+    assert refuse is True and "fleet-test.sh" in text, text
+    refuse, text = gov._test_receipt_gate(repo, "done\nKnown limits: tests — the suite needs the lab host\n")
+    assert refuse is False and "waived: the suite needs the lab host" in text, text
+    refuse, _ = gov._test_receipt_gate(repo, "Known limits: testing is hard")       # not the waiver line
+    assert refuse is True
+
+
+def test_the_close_gate_never_holds_a_lock_for_its_own_failure(repo, tmp_path, gov):
+    _write(repo, {"docs/x.md": "second\n"})
+    _unpushed_change(repo)
+    broken = tmp_path / "broken.py"
+    broken.write_text("raise SystemExit(7)\n")
+    gov._TEST_RECEIPT_CHECK = broken
+    refuse, text = gov._test_receipt_gate(repo, "done")
+    assert refuse is False and "did not run (exit 7)" in text, text
+    assert gov._test_receipt_gate(tmp_path / "missing", "x") == (False, "")
+    assert gov._test_receipt_gate(None, "x") == (False, "")
+
+
+def test_a_repo_with_nothing_to_push_is_not_asked_for_a_receipt(repo, tmp_path, gov):
+    _git(repo, "update-ref", "refs/remotes/origin/main", _git(repo, "rev-parse", "HEAD"))
+    assert gov._test_receipt_gate(repo, "done") == (False, "")

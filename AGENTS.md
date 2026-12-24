@@ -379,6 +379,16 @@ temporary clean worktree of HEAD), and stops with exit 3 when it is not: commit 
 recorded as an escape (`~/.steadfaste-fleet/state/test-select/escapes.jsonl`): fix the
 selector's input (name the file in a test, or map it), not just the failure.
 
+**The gates run no tests; they read the receipt your run left.** Every pytest run writes a
+test receipt (`~/.steadfaste-fleet/state/test-receipts/<repo>/`). The commit hook scores the
+staged change from it and says `unmeasured` when no run covers it (it never runs the suite).
+The push hook and `end_change` ask whether a receipt covers the range, and report it when
+none does. So run `fleet-test.sh` on the content you will commit, before you close or push.
+A close that cannot be tested says so in its note: `Known limits: tests — <reason>`.
+A test command that is not pytest records itself with
+`python3 ~/.steadfaste-fleet/scripts/lib/test-receipt-check.py run -- <command>`.
+Rules, modes and failure behaviour: [`docs/design/test-receipts.md`](docs/design/test-receipts.md).
+
 ## Slice Discipline — Small, Pro-Reviewed, Verified (Luke 2026-11-04)
 
 For ANY non-trivial task (a feature, a pipeline, a harness wiring, or a change the plan-review gate counts as a slice — more than 3 source files or more than 200 changed lines):

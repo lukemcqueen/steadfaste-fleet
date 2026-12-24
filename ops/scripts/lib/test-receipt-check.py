@@ -10,11 +10,23 @@ WRITING (the pytest heartbeat plugin calls `snapshot` before collection and `wri
   counts, exit status, narrowing flags, interpreter, selector rules hash and times. The tree is read before
   collection and again at the end; if a tested path changed in between the receipt says `valid: false`.
 
+  A test command that is not pytest records itself with
+  test-receipt-check.py run [--repo DIR] -- <command...>      (exit status of the command)
+  It is a FULL run only when the command is the repo's own ops/scripts/test-command.sh without arguments.
+
 READING:
   test-receipt-check.py --scan <state_dir> <repo_slug> <tip> <base> [--repo DIR] [--need-full] [--explain]
   test-receipt-check.py <receipt.json> <tip> <base> [--repo DIR] [--need-full]
-Prints `1 <receipt path>` when a receipt covers base..tip, else `0 <why the best candidate did not>`. Exit 0 both
-ways (the answer is the output), 2 on a usage error.
+Prints `1 <receipt path>` when a receipt covers base..tip (`1 none-needed` when the range needs no test), else
+`0 <why the best candidate did not>`. Exit 0 both ways (the answer is the output), 2 on a usage error.
+
+  test-receipt-check.py staged [--repo DIR]
+For the commit gate, which runs no tests: PASS_PCT=, MEASURED=1|0 and REASON= lines for the staged tree.
+
+  test-receipt-check.py gate --gate push|close [--repo DIR] --base B --tip T [--waived REASON]
+For the push and close gates. Appends one line to <state>/test-receipts/gate-log.jsonl and prints what it found.
+A range that touches an always-review path needs a full run. While the gate is in OBSERVE mode (ENFORCE below) it
+exits 0 whatever it found and says what it would have refused; in enforce mode an uncovered range exits 1.
 
 A receipt covers a range when ALL hold:
   1. it is valid, exited 0 and counted no failure;
@@ -42,6 +54,9 @@ DELETED = "deleted"
 KEEP = 300                      # receipts kept per repo; older ones are removed at write time
 SCAN = 300                      # newest receipts a scan reads
 HERE = Path(__file__).resolve().parent
+# Which gates refuse. False = observe: log and say what would be refused, refuse nothing. Flipped in the repo, by a
+# reviewed change, once the gate log shows the refusals are right (docs/design/test-receipts.md).
+ENFORCE = {"push": False, "close": False}
 
 
 def _git(repo, *args, stdin=None):
@@ -153,7 +168,8 @@ def _blob(repo, rev, path):
 
 
 def range_paths(repo, base, tip) -> list[str]:
-    return [p for p in _git(repo, "diff", "--no-renames", "--name-only", f"{base}..{tip}").splitlines() if p]
+    # Two arguments, not `base..tip`: the tip may be a tree (the staged tree of a commit in the making).
+    return [p for p in _git(repo, "diff", "--no-renames", "--name-only", base, tip).splitlines() if p]
 
 
 def always_review(repo) -> list[str] | None:
@@ -212,10 +228,13 @@ def _covers(receipt, repo, base, tip, need_full):
     ran = set(receipt.get("files_run_fully") or [])
     if verdict["verdict"] == "targeted" and not need_full:
         missing = [t for t in verdict["test_files"] if t not in ran]
-        if missing:
+        if not missing:
+            return True, f"targeted: {len(verdict['test_files'])} required test file(s) ran"
+        if receipt.get("kind") != "full":
             return False, f"{len(missing)} required test file(s) did not run completely, e.g. {missing[0]}"
-        return True, f"targeted: {len(verdict['test_files'])} required test file(s) ran"
-    why_full = "the gate asked for a full run" if need_full else verdict["full_reasons"][0]
+        # a full run lists no file when the command was not pytest; it covers under the full-run rules below
+    why_full = ("the gate asked for a full run" if need_full else
+                (verdict["full_reasons"] or ["the required test files are not listed in this receipt"])[0])
     if receipt.get("kind") != "full":
         return False, f"a full run is needed ({why_full}) and this receipt is a targeted run"
     if not dirty and receipt.get("tree") == rng["tree"]:
@@ -223,7 +242,7 @@ def _covers(receipt, repo, base, tip, need_full):
     old_base = receipt.get("base")
     if not old_base:
         return False, "full run of another tree, and it recorded no base to compare the move with"
-    gained = [p for p in _git(repo, "diff", "--no-renames", "--name-only", f"{old_base}..{base}").splitlines() if p]
+    gained = range_paths(repo, old_base, base)
     review = always_review(repo)
     if review is None:
         return False, "full run of another tree, and this repo has no always-review list to judge the base move"
@@ -237,8 +256,28 @@ def _covers(receipt, repo, base, tip, need_full):
     return True, f"full run before a base move of {len(gained)} unrelated path(s)"
 
 
-def scan(state: Path, slug: str, repo, base, tip, need_full=False) -> tuple[Path | None, str]:
-    """(covering receipt or None, reason). Newest first; the reason of the newest candidate explains a no."""
+NONE_NEEDED = "none-needed"
+
+
+def needs_no_test(repo, base, tip) -> bool:
+    """The selector requires no test file for this range and no full run (a docs change no test reads), or the
+    repo has no test file at all (nothing could have been run)."""
+    try:
+        v = _range(Path(repo), base, tip)["verdict"]
+        return v is None or v.get("suite_files") == 0 or (v["verdict"] == "targeted" and not v["test_files"])
+    except Exception:
+        return False
+
+
+def touches_always_review(repo, base, tip) -> bool:
+    review = always_review(repo) or []
+    return any(frag in p for p in _range(Path(repo), base, tip)["paths"] for frag in review)
+
+
+def scan(state: Path, slug: str, repo, base, tip, need_full=False) -> tuple[Path | str | None, str]:
+    """(covering receipt, NONE_NEEDED or None; reason). Newest first; the newest candidate's reason explains a no."""
+    if not need_full and needs_no_test(repo, base, tip):
+        return NONE_NEEDED, "the range changes nothing a test reads"
     files = sorted(receipts_dir(slug, state).glob("*.json"), key=lambda p: p.name, reverse=True)[:SCAN]
     first_reason = ""
     for f in files:
@@ -253,8 +292,119 @@ def scan(state: Path, slug: str, repo, base, tip, need_full=False) -> tuple[Path
     return None, first_reason or "no test receipt for this repo"
 
 
+def staged(repo, state: Path | None = None) -> dict:
+    """What the commit gate scores: {"pass_pct", "measured", "reason"}. Runs no test. A covering receipt is 100; a
+    failed run of exactly this content is its real pass rate; anything else is 100 UNMEASURED, said out loud."""
+    state = state or state_dir()
+    try:
+        repo = Path(repo)
+        tree = _git(repo, "write-tree").strip()
+        found, reason = scan(state, repo_slug(repo), repo, "HEAD", tree)
+        if found:
+            return {"pass_pct": 100, "measured": True, "reason": f"{reason} ({found})"}
+        rng = _range(repo, "HEAD", tree)
+        for f in sorted(receipts_dir(repo_slug(repo), state).glob("*.json"), key=lambda p: p.name, reverse=True)[:SCAN]:
+            try:
+                rec = json.loads(f.read_text())
+                dirty, counts = rec.get("dirty") or {}, rec.get("counts") or {}
+                same = rec.get("valid") is True and all(
+                    (dirty[p] if p in dirty else _blob(repo, rec["head"], p)) == rng["blobs"][p] for p in rng["paths"])
+                ran = int(counts.get("pass", 0)) + int(counts.get("fail", 0))
+                if same and rec.get("exit_status") != 0 and ran:
+                    return {"pass_pct": int(counts.get("pass", 0)) * 100 // ran, "measured": True,
+                            "reason": f"a run of this content failed {counts.get('fail')} of {ran} tests ({f})"}
+            except Exception:
+                continue
+        return {"pass_pct": 100, "measured": False, "reason": reason}
+    except Exception as exc:
+        return {"pass_pct": 100, "measured": False, "reason": f"could not read test receipts: {exc}"}
+
+
+def gate(name: str, repo, base, tip, waived: str = "", state: Path | None = None) -> tuple[int, str]:
+    """(exit status, message) for the push or close gate, and one line in the gate log."""
+    state = state or state_dir()
+    repo = Path(repo)
+    entry = {"ts": round(time.time()), "gate": name, "mode": "enforce" if ENFORCE.get(name) else "observe",
+             "repo": str(repo), "base": base, "tip": tip}
+    try:
+        entry["repo_slug"] = slug = repo_slug(repo)
+        entry["base"], entry["tip"] = _git(repo, "rev-parse", base).strip(), _git(repo, "rev-parse", tip).strip()
+        need_full = touches_always_review(repo, base, tip)
+        found, reason = scan(state, slug, repo, base, tip, need_full)
+        if not found and need_full and "the gate asked for a full run" in reason:
+            reason = reason.replace("the gate asked for a full run", "the range touches an always-review path")
+    except Exception as exc:
+        found, reason, need_full = None, f"could not verify: {exc}", False
+    covered = bool(found)
+    if not covered and waived.strip():
+        outcome = "waived"
+    else:
+        outcome = "covered" if covered else ("refused" if ENFORCE.get(name) else "would-refuse")
+    entry.update(outcome=outcome, need_full=need_full, receipt=str(found) if found else None, reason=reason,
+                 waived=waived.strip() or None)
+    try:
+        log = state / "test-receipts" / "gate-log.jsonl"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with log.open("a") as fh:
+            fh.write(json.dumps(entry, sort_keys=True) + "\n")
+    except OSError:
+        pass
+    how = "ops/scripts/fleet-test.sh" + (" --full" if need_full or "full run" in reason else "")
+    if outcome == "covered":
+        return 0, f"test receipt: {reason}" + ("" if found == NONE_NEEDED else f" ({found})")
+    if outcome == "waived":
+        return 0, f"test receipt: none covers this range ({reason}); waived: {waived.strip()}"
+    if outcome == "refused":
+        return 1, (f"no test receipt covers this range: {reason}.\n"
+                   f"    Run {how} on the committed tree, then retry. Nothing else needs to change.")
+    return 0, (f"[observe] no test receipt covers this range: {reason}.\n"
+               f"    Nothing is refused yet. Once this gate enforces, the {name} would stop here; "
+               f"run {how} first to see it pass.")
+
+
+def run_command(repo, cmd: list[str], state: Path | None = None) -> int:
+    """Run a test command that is not pytest and leave a receipt for it."""
+    repo = Path(_git(repo, "rev-parse", "--show-toplevel").strip())
+    before, started = snapshot(repo), time.time()
+    status = subprocess.run(cmd, cwd=repo).returncode
+    own = (repo / "ops/scripts/test-command.sh").resolve()
+    full = len(cmd) == 1 and (repo / cmd[0]).resolve() == own and own.is_file()
+    path = write_receipt(repo, before, snapshot(repo), {
+        "kind": "full" if full else "targeted", "declared_kind": None, "files_run_fully": [], "files_partial": [],
+        "counts": {"pass": 0 if status else 1, "fail": 1 if status else 0, "skip": 0}, "exit_status": status,
+        "narrowing": [], "args": cmd, "started": round(started), "finished": round(time.time())}, state)
+    print(f"[test-receipt] {path}", file=sys.stderr)
+    return status
+
+
+def _opt(argv: list[str], name: str, default=None):
+    if name in argv:
+        i = argv.index(name)
+        value = argv[i + 1]
+        del argv[i:i + 2]
+        return value
+    return default
+
+
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["run"] and "--" in argv:
+        cut = argv.index("--")
+        head, cmd = argv[1:cut], argv[cut + 1:]
+        if cmd:
+            return run_command(_opt(head, "--repo", "."), cmd)
+    if argv[:1] == ["staged"]:
+        res = staged(_opt(argv, "--repo", "."))
+        print(f"PASS_PCT={res['pass_pct']}\nMEASURED={1 if res['measured'] else 0}\nREASON={res['reason']}")
+        return 0
+    if argv[:1] == ["gate"]:
+        name, base, tip = _opt(argv, "--gate"), _opt(argv, "--base"), _opt(argv, "--tip", "HEAD")
+        if name in ENFORCE and base:
+            status, message = gate(name, _opt(argv, "--repo", "."), base, tip, _opt(argv, "--waived", "") or "")
+            print(message)
+            return status
+        print(__doc__, file=sys.stderr)
+        return 2
     need_full = "--need-full" in argv
     explain = "--explain" in argv
     argv = [a for a in argv if a not in ("--need-full", "--explain")]

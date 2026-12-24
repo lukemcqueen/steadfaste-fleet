@@ -8972,6 +8972,16 @@ def _end_change(args: dict) -> CallToolResult:
         return medium_block
     _record_known_limits(task_id, cycle_data)
 
+    # Step 3b'': does a test receipt cover the range? A refusal (enforce mode only) HOLDS the lock:
+    # run the tests it names and close again; the reviews above are cached and do not run twice.
+    _tests_refuse, _tests_text = _test_receipt_gate(_lock_repo(lock), str(args.get("note") or ""))
+    if _tests_refuse:
+        return CallToolResult(content=[TextContent(type="text", text=(
+            f"🚫 Cannot close '{task_id}': {_tests_text}\n\n"
+            "    The lock is still held. Or, when the tests truly cannot run, say why in the close note:\n"
+            "      Known limits: tests — <reason>\n"))], isError=True)
+    tests_note = f"\n🧪 {_tests_text}\n" if _tests_text else ""
+
     # Step 3c: write the push receipt.
     #
     # WHY IT GOES HERE and not only in _clear_close_refused(): the pre-push gate
@@ -9007,9 +9017,57 @@ def _end_change(args: dict) -> CallToolResult:
             f"🔓 Governance session '{task_id}' closed.\n"
             f"{cycle_info}\n"
             f"Lock released. You can start a new change with begin_change()."
-            f"{receipt_note}{cleanup_note}"
+            f"{receipt_note}{tests_note}{cleanup_note}"
         )
     )])
+
+
+# ── Test receipt gate at close (docs/design/test-receipts.md) ────────────────────────────────────
+# A close no longer takes "the tests pass" on trust and no gate runs the suite for the agent: a
+# pytest run leaves a receipt bound to the content it tested, and the close asks ONE validator
+# (ops/scripts/lib/test-receipt-check.py, the same file the push hook calls) whether a receipt
+# covers the range a push would carry. Whether an uncovered range is refused is decided in that
+# file (ENFORCE), not here, so the hook and the close can never disagree. In observe mode the
+# answer is printed and logged and nothing is refused.
+# Shared state: the validator only appends one line to the gate log (O_APPEND) and reads receipt
+# files that are written once and never edited, so two closes at once do not disturb each other.
+_TEST_RECEIPT_CHECK = Path(__file__).resolve().parent.parent / "ops/scripts/lib/test-receipt-check.py"
+_TESTS_WAIVER = re.compile(r"^\s*(?:[-*]\s*)?Known limits\s*:\s*tests\s*[—–-]\s*(\S.*)$", re.M | re.I)
+TEST_RECEIPT_TIMEOUT_S = 120
+
+
+def _test_receipt_gate(repo: Optional[Path], note: str) -> tuple[bool, str]:
+    """(refuse, text to show). Never raises. A range with nothing to push, a repo whose push base
+    is unknown, a missing validator and a validator that fails to run all answer (False, ...):
+    only the validator's own exit status 1 (enforce mode, uncovered range, no waiver) refuses."""
+    try:
+        if not repo or not Path(repo).is_dir():
+            return False, ""
+        repo = Path(repo)
+        check = _TEST_RECEIPT_CHECK
+        if not check.is_file():
+            check = HOME / ".steadfaste-fleet" / "scripts" / "lib" / "test-receipt-check.py"
+        if not check.is_file():
+            return False, ""
+        head = _git_capture(repo, "rev-parse", "HEAD").strip()
+        base = _push_base(repo)
+        if not head or not base or base == head or _push_base_is_root_fallback(repo):
+            return False, ""
+        waiver = _TESTS_WAIVER.search(note or "")
+        cmd = [sys.executable, str(check), "gate", "--gate", "close", "--repo", str(repo),
+               "--base", base, "--tip", head]
+        if waiver:
+            cmd += ["--waived", waiver.group(1).strip()]
+        env = dict(os.environ, STEADFASTE_STATE_DIR=str(HOME / ".steadfaste-fleet" / "state"))
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=TEST_RECEIPT_TIMEOUT_S, env=env)
+        text = (res.stdout or "").strip()
+        if res.returncode == 1 and text:
+            return True, text
+        if res.returncode != 0:
+            return False, f"test receipt: the check did not run (exit {res.returncode}): {(res.stderr or '').strip()[-200:]}"
+        return False, text
+    except Exception as e:  # noqa: BLE001 — a broken check must never hold a lock
+        return False, f"test receipt: the check did not run: {e}"
 
 
 def _receipt_close_note(receipt_fail: str | None) -> str:

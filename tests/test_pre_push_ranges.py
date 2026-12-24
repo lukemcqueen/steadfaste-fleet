@@ -103,3 +103,61 @@ def test_the_receipt_gate_reads_the_pushed_ref_not_head(tmp_path):
     (box.state / ".governance-s.json").write_text(json.dumps({"repo_slug": "steadfaste-fleet"}))
     rc, out = box.push("refs/heads/side", side)
     assert rc == 1 and "review receipt" in out, out
+
+
+# ── the test receipt gate (observe mode: says what it would refuse, refuses nothing) ──
+
+LIB = HOOK.parent / "lib"
+
+
+def _deploy_validator(box, enforce=False):
+    lib = box.home / ".steadfaste-fleet" / "scripts" / "lib"
+    lib.mkdir(parents=True)
+    text = (LIB / "test-receipt-check.py").read_text()
+    if enforce:
+        assert text.count('"push": False') == 1
+        text = text.replace('"push": False', '"push": True')
+    (lib / "test-receipt-check.py").write_text(text)
+    (lib / "test-select.py").write_text((LIB / "test-select.py").read_text())
+
+
+def _code_with_a_test(box):
+    box.base = box.commit("tests/test_tool.py", "P = 'tool.py'\n\ndef test_t():\n    assert True\n")
+    box.git("push", "-q", "--no-verify", "origin", "main")
+    return box.commit("tool.py", "x = 1\n")
+
+
+def test_known_bad_an_untested_push_is_reported_and_passes_in_observe_mode(box):
+    _deploy_validator(box)
+    tip = _code_with_a_test(box)
+    rc, out = box.push("refs/heads/main", tip)
+    assert rc == 0 and "[observe] no test receipt covers this range" in out, out
+    log = box.state / "test-receipts" / "gate-log.jsonl"
+    entry = json.loads(log.read_text().splitlines()[-1])
+    assert entry["gate"] == "push" and entry["outcome"] == "would-refuse" and entry["tip"] == tip
+
+
+def test_known_bad_an_untested_push_is_refused_once_the_gate_enforces(box):
+    _deploy_validator(box, enforce=True)
+    tip = _code_with_a_test(box)
+    rc, out = box.push("refs/heads/main", tip)
+    assert rc == 1 and "Push blocked: no test receipt covers this range" in out, out
+
+
+def test_a_push_that_changes_nothing_a_test_reads_passes_an_enforcing_gate(box):
+    _deploy_validator(box, enforce=True)
+    _code_with_a_test(box)
+    box.base = box.git("rev-parse", "HEAD")
+    box.git("push", "-q", "--no-verify", "origin", "main")
+    tip = box.commit("NOTES.md", "note\n")
+    rc, out = box.push("refs/heads/main", tip)
+    assert rc == 0 and "nothing a test reads" in out, out
+
+
+def test_a_validator_that_cannot_run_is_reported_and_does_not_block(box):
+    lib = box.home / ".steadfaste-fleet" / "scripts" / "lib"
+    lib.mkdir(parents=True)
+    (lib / "test-receipt-check.py").write_text("raise SystemExit(7)\n")
+    tip = _code_with_a_test(box)
+    rc, out = box.push("refs/heads/main", tip)
+    assert rc == 0 and "the check did not run (exit 7)" in out, out

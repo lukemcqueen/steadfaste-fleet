@@ -155,6 +155,15 @@ def _terms(path: str, shared_name: bool = False) -> tuple[list[re.Pattern], re.P
     return text, imp
 
 
+def _key(path: str) -> str:
+    """A plain string every pattern that names `path` contains: the stem of a Python file (an import has no `.py`),
+    the package directory of an __init__.py, else the basename."""
+    name = path.rsplit("/", 1)[-1]
+    if name == "__init__.py":
+        return path.rsplit("/", 2)[-2] if "/" in path else name
+    return name[:-3] if name.endswith(".py") else name
+
+
 def _names(text: str, path: str, shared_name: bool = False) -> bool:
     pats, imp = _terms(path, shared_name)
     return any(p.search(text) for p in pats) or bool(imp and imp.search(text))
@@ -316,13 +325,22 @@ def select(repo: Path, changed: list[str], files: list[str] | None = None,
     def names(text: str, path: str) -> tuple[bool, bool]:
         """(text names `path`, and it is certain which file is meant). With a/utils.py and b/utils.py a bare
         `utils.py` or `import utils` still selects the test, but does not prove that b/utils.py is covered."""
+        if _key(path) not in text:      # no pattern below can match without it; skips the regexes for most files
+            return False, False
         if _names_exactly(text, path, same_name(path)):
             return True, True
         if _names(text, path, shared(path)):
             return True, not shared(path)
         return False, False
 
+    ref_cache: dict[str, list[tuple[str, bool]]] = {}
+
     def referencing(path: str) -> list[tuple[str, bool]]:
+        if path not in ref_cache:
+            ref_cache[path] = _referencing(path)
+        return ref_cache[path]
+
+    def _referencing(path: str) -> list[tuple[str, bool]]:
         out = []
         for t, text in test_text.items():
             if t != path:

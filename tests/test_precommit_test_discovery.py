@@ -120,3 +120,57 @@ def test_infra_present_but_measurement_failed_warns():
     result = ptd.classify_measurement(100, found_infra=True, warned=True)
     assert result["warned"] is True
     assert result["pass_pct"] == 100  # fail-open but flagged
+
+
+# ── The commit reads a test receipt and runs no test (operator 2026-12-24) ──
+
+def _repo_with_tests(tmp_path):
+    (tmp_path / "pytest.ini").write_text("[pytest]\n")
+    scripts = tmp_path / "ops" / "scripts"
+    scripts.mkdir(parents=True)
+    tc = scripts / "test-command.sh"
+    marker = tmp_path / "TESTS-RAN"
+    tc.write_text(f"#!/usr/bin/env bash\ntouch '{marker}'\necho '7 passed'\n")
+    tc.chmod(0o755)
+    return tmp_path
+
+
+def test_known_bad_a_commit_runs_no_test(tmp_path):
+    """The old measurer ran the repo's test command inside every commit; it must not run any more."""
+    root = _repo_with_tests(tmp_path)
+    result = ptd.measure_passes(str(root), staged=lambda _r: {"pass_pct": 100, "measured": False, "reason": "none"})
+    assert not (root / "TESTS-RAN").exists()
+    assert result["pass_pct"] == 100 and result["warned"] is True and result["reason"] == "none"
+
+
+def test_a_covering_receipt_is_a_measured_100_without_a_warning(tmp_path):
+    root = _repo_with_tests(tmp_path)
+    result = ptd.measure_passes(str(root), staged=lambda _r: {"pass_pct": 100, "measured": True, "reason": "ok"})
+    assert result["pass_pct"] == 100 and result["warned"] is False
+
+
+def test_known_bad_a_failed_run_of_the_staged_content_lowers_the_score(tmp_path):
+    root = _repo_with_tests(tmp_path)
+    result = ptd.measure_passes(str(root), staged=lambda _r: {"pass_pct": 50, "measured": True, "reason": "1 of 2"})
+    assert result["pass_pct"] == 50 and result["warned"] is False
+
+
+def test_no_receipt_in_a_repo_without_tests_is_100_without_a_warning(tmp_path):
+    result = ptd.measure_passes(str(tmp_path), staged=lambda _r: {"pass_pct": 100, "measured": False, "reason": "x"})
+    assert result == {"pass_pct": 100, "warned": False, "dirs_measured": [], "reason": ""}
+
+
+def test_known_bad_a_broken_receipt_reader_warns_instead_of_a_silent_100(tmp_path):
+    root = _repo_with_tests(tmp_path)
+
+    def boom(_r):
+        raise RuntimeError("no validator")
+    result = ptd.measure_passes(str(root), staged=boom)
+    assert result["warned"] is True and "no validator" in result["reason"]
+
+
+def test_the_real_reader_loads_from_beside_the_module_and_the_hook_prints_the_reason():
+    assert callable(ptd._receipts().staged)
+    hook = (_REPO / "ops" / "scripts" / "pre-commit-score").read_text()
+    assert "python3 -m pytest" not in hook, "the commit hook must not run tests"
+    assert "no test receipt covers the staged change" in hook and "_MEASURE_REASON" in hook
