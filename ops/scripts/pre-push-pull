@@ -337,12 +337,19 @@ if true; then
     while IFS= read -r _TIP; do
       [[ -n "$_TIP" ]] || continue
       _BASE=$(git merge-base origin/main "$_TIP" 2>/dev/null || true)
-      [[ -n "$_BASE" && "$_BASE" != "$_TIP" ]] || continue
+      if [[ -z "$_BASE" ]]; then
+        # Said, not skipped in silence: a repo whose main is not origin/main is not checked here.
+        echo "⚠️  test receipt: not checked for ${_TIP:0:12} (no merge base with origin/main)"
+        continue
+      fi
+      [[ "$_BASE" != "$_TIP" ]] || continue
       _TR_RC=0
       _TR_OUT=$(STEADFASTE_STATE_DIR="$GOVERNANCE_STATE_DIR" python3 "$_TR_CHECK" gate --gate push \
                   --repo "$_REPO_TOP" --base "$_BASE" --tip "$_TIP" \
                   2>>"$GOVERNANCE_STATE_DIR/.receipt-check.err") || _TR_RC=$?
-      if [[ "$_TR_RC" -eq 1 ]]; then
+      # A refusal is exit 1 WITH the validator's reason on stdout. Exit 1 with nothing printed is a
+      # crashed interpreter (uncaught exception, failed import, syntax error), not a verdict.
+      if [[ "$_TR_RC" -eq 1 && -n "$_TR_OUT" ]]; then
         echo ""
         echo "❌  Push blocked: ${_TR_OUT}"
         echo "    Tip:  $_TIP"

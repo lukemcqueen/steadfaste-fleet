@@ -161,3 +161,22 @@ def test_a_validator_that_cannot_run_is_reported_and_does_not_block(box):
     tip = _code_with_a_test(box)
     rc, out = box.push("refs/heads/main", tip)
     assert rc == 0 and "the check did not run (exit 7)" in out, out
+
+
+def test_known_bad_a_validator_that_crashes_with_exit_1_is_not_read_as_a_refusal(box):
+    """Exit 1 is also what Python returns for an uncaught exception: no reason printed, so no verdict."""
+    lib = box.home / ".steadfaste-fleet" / "scripts" / "lib"
+    lib.mkdir(parents=True)
+    (lib / "test-receipt-check.py").write_text("raise RuntimeError('broken validator')\n")
+    tip = _code_with_a_test(box)
+    rc, out = box.push("refs/heads/main", tip)
+    assert rc == 0 and "the check did not run (exit 1)" in out and "Push blocked" not in out, out
+
+
+def test_known_bad_a_tip_with_no_merge_base_is_said_not_skipped_in_silence(box):
+    _deploy_validator(box, enforce=True)
+    _code_with_a_test(box)
+    box.git("checkout", "-q", "--orphan", "island")
+    tip = box.commit("island.py", "x = 1\n")
+    rc, out = box.push("refs/heads/island", tip)
+    assert "test receipt: not checked for " + tip[:12] in out, out
