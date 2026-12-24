@@ -17,6 +17,7 @@ in a tmp file.
 """
 from __future__ import annotations
 
+import ctypes
 import os
 import shutil
 import stat
@@ -113,7 +114,9 @@ class FleetEnv:
         "codex": 'if [ "${1:-} ${2:-}" = "mcp list" ]; then echo "[]"; exit 0; fi',
     }
 
-    def __init__(self, tmp: Path, template_factory):
+    def __init__(self, tmp: Path, template_factory, *, create: bool = True):
+        """create=False describes a tree that is already there (a restored copy of one a
+        create=True env built): same paths, same environment, nothing written."""
         self.tmp = tmp
         self.home = tmp / "home"
         self.deploy = self.home / ".steadfaste-fleet"
@@ -124,28 +127,10 @@ class FleetEnv:
         self.calls = tmp / "stub-calls.log"
         self.crontab_file = tmp / "crontab.txt"
         self._template_factory = template_factory
-        for d in (self.home, self.scan_root, self.stubs, self.sysbin):
-            d.mkdir(parents=True)
-        self.gitconfig.write_text("[user]\n\tname = t\n\temail = t@example.com\n"
-                                  "[init]\n\tdefaultBranch = main\n")
-        # The tools the scripts need, and nothing harness-shaped.
-        # python3 is a wrapper, not a symlink: a symlinked venv interpreter loses its
-        # venv (pyvenv.cfg is looked up beside the link), and the fleet tools need yaml.
-        _write_exec(self.sysbin / "python3", f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
-        (self.sysbin / "git").symlink_to(shutil.which("git", path="/usr/bin:/bin")
-                                         or shutil.which("git"))
-        for name in STUB_ALWAYS:
-            self.stub(name, rc=1 if name == "sudo" else 0)
-        # The fleet-context CLI `fleet harness verify` calls: a stub, so no test reaches
-        # a real memory store.
-        self.context_cli = _write_exec(tmp / "fleet-context-stub.py",
-                                       '#!/usr/bin/env python3\nprint(\'{"card": {}}\')\n')
-        # Copies of the sourced helpers OUTSIDE any clone, so the script-relative
-        # walk-up cannot land on this worktree.
+        self.context_cli = tmp / "fleet-context-stub.py"
         self.inc = tmp / "inc"
-        self.inc.mkdir()
-        for n in ("paths.inc.sh", "prereqs.inc.sh", "repo-scan.inc.sh", "mcp-surface.inc.sh"):
-            shutil.copy2(INSTALL / n, self.inc / n)
+        if create:
+            self._create()
         self.env = {
             "PATH": f"{self.stubs}:{self.sysbin}:/usr/bin:/bin:/usr/sbin:/sbin",
             "HOME": str(self.home),
@@ -168,6 +153,29 @@ class FleetEnv:
             if keep in os.environ:
                 self.env[keep] = os.environ[keep]
         self.assert_contained()
+
+    def _create(self):
+        tmp = self.tmp
+        for d in (self.home, self.scan_root, self.stubs, self.sysbin):
+            d.mkdir(parents=True)
+        self.gitconfig.write_text("[user]\n\tname = t\n\temail = t@example.com\n"
+                                  "[init]\n\tdefaultBranch = main\n")
+        # The tools the scripts need, and nothing harness-shaped.
+        # python3 is a wrapper, not a symlink: a symlinked venv interpreter loses its
+        # venv (pyvenv.cfg is looked up beside the link), and the fleet tools need yaml.
+        _write_exec(self.sysbin / "python3", f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+        (self.sysbin / "git").symlink_to(shutil.which("git", path="/usr/bin:/bin")
+                                         or shutil.which("git"))
+        for name in STUB_ALWAYS:
+            self.stub(name, rc=1 if name == "sudo" else 0)
+        # The fleet-context CLI `fleet harness verify` calls: a stub, so no test reaches
+        # a real memory store.
+        _write_exec(self.context_cli, '#!/usr/bin/env python3\nprint(\'{"card": {}}\')\n')
+        # Copies of the sourced helpers OUTSIDE any clone, so the script-relative
+        # walk-up cannot land on this worktree.
+        self.inc.mkdir()
+        for n in ("paths.inc.sh", "prereqs.inc.sh", "repo-scan.inc.sh", "mcp-surface.inc.sh"):
+            shutil.copy2(INSTALL / n, self.inc / n)
 
     # ── safety ──────────────────────────────────────────────
     def _under_tmp(self, p: str | Path) -> bool:
@@ -312,3 +320,79 @@ def fleet_env(tmp_path, request):
     env = FleetEnv(tmp_path, template)
     yield env
     env.assert_contained()
+
+
+# ── a prepared env, built once and restored for each test ──────────────────────
+# Building one (a full clone + `fleet install`) took about 10 s of a 12 s uninstall test,
+# and 33 cases built one of the same three. A restored copy stands at the SAME path as the env
+# that was built, because an install records absolute paths (the global hooksPath, the
+# launchd plist, state/source-dir).
+
+def _copy_tree(src: Path, dst: Path) -> None:
+    """A faithful copy (modes, times, links). On APFS one clonefile(2) call copies the whole
+    tree without copying a byte: 0.1 s, where `cp -a` took 3 s. Elsewhere, or if the clone is
+    refused (another volume), a plain archive copy."""
+    if sys.platform == "darwin":
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.clonefile.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32]
+        if libc.clonefile(os.fsencode(src), os.fsencode(dst), 0) == 0:
+            return
+        if dst.exists():
+            raise OSError(f"clonefile left a partial copy at {dst}")
+    subprocess.run(["cp", "-a", str(src), str(dst)], check=True, capture_output=True)
+
+
+class PreparedEnvs:
+    def __init__(self, base: Path, template_factory):
+        self.base = base
+        self._template_factory = template_factory
+        self._built: dict[str, object] = {}
+        self._n = 0
+
+    def get(self, key: str, build):
+        """(env, what `build(env)` returned). `build` runs once per key; every call —
+        the first too — gets a fresh copy of the tree it left, so nothing a test did
+        to its env reaches the next one."""
+        work = self.base / key / "t"
+        pristine = self.base / key / "pristine"
+        if key not in self._built:
+            try:
+                self._built[key] = build(FleetEnv(work, self._template_factory))
+            except BaseException:
+                if work.exists():      # a failed build is rebuilt by the next test, not reused
+                    self._discard(work)
+                raise
+            work.rename(pristine)
+        elif work.exists():
+            self._discard(work)
+        _copy_tree(pristine, work)
+        return FleetEnv(work, self._template_factory, create=False), self._built[key]
+
+    def _discard(self, tree: Path) -> None:
+        # Moved aside, not deleted: like every tmp_path it sits under pytest's base temp
+        # directory, which pytest removes with the session's (deleting 40 trees here cost a minute).
+        self._n += 1
+        tree.rename(self.base / f"discarded-{self._n}")
+
+
+@pytest.fixture(scope="session")
+def _prepared_envs(tmp_path_factory, request):
+    envs = PreparedEnvs(tmp_path_factory.mktemp("prepared-envs"),
+                        lambda: request.getfixturevalue("source_template"))
+    return envs
+
+
+@pytest.fixture
+def prepared_env(_prepared_envs):
+    """prepared_env(key, build) -> (FleetEnv, build's result): the env `build` prepared,
+    restored from a copy. Use it when a test's FIRST step is the same expensive setup as
+    other tests'; a test that prepares the host BEFORE that step builds its own."""
+    handed = []
+
+    def get(key: str, build):
+        env, built = _prepared_envs.get(key, build)
+        handed.append(env)
+        return env, built
+    yield get
+    for env in handed:
+        env.assert_contained()

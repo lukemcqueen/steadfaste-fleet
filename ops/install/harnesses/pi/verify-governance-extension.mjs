@@ -226,6 +226,10 @@ const bash = (command, cwd) => call("bash", { command }, cwd);
 
 // The one check that needs the full time limit runs beside all the others. The gate's environment
 // is fixed at the spawn, inside this first synchronous step.
+// The limit is the shipped extension's 30 s. PI_GOV_LIMIT_MS names another one only for a COPY whose
+// limit was shortened to match (the mutant runs of tests/test_pi_governance_gate.py, which would
+// otherwise each wait 30 s for this one check); given with the shipped extension the check fails.
+const LIMIT_MS = Number(process.env.PI_GOV_LIMIT_MS ?? 30_000);
 const hangStart = Date.now();
 const hanging = withEnv({ FLEET_WRITE_GATE_CLI: fakeCore, GOV_FAKE_CORE: "hang" }, () => {
   const pending = call("write", { path: inRepo }).then((r) => ({ ...r, ms: Date.now() - hangStart }));
@@ -482,7 +486,7 @@ for (const [what, tool, input, cwd] of [
 }
 
 const hang = await hangResult;
-note(hang.blocked && hang.reason.includes("no verdict in 30 s") && hang.ms < 45_000,
+note(hang.blocked && hang.reason.includes(`no verdict in ${LIMIT_MS / 1000} s`) && hang.ms < LIMIT_MS + 15_000,
      `the gate hangs => write BLOCKED at the extension's own limit (${(hang.ms / 1000).toFixed(1)} s)`);
 let survivor = true;
 if (fs.existsSync(hangPid)) {
