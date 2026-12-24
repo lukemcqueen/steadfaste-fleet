@@ -33,6 +33,20 @@ sudo bash ~/.steadfaste-fleet/scripts/install-ci-runner.sh uninstall --repo OWNE
 
 One more repository on the same box: run `install` again with its `--repo`.
 
+## Testing a commit before it lands
+
+From an agent host, with the work committed:
+
+```bash
+bash ~/.steadfaste-fleet/scripts/ci-offload.sh
+```
+
+It pushes the commit to `ci/<agent>/<commit>`, waits for the box, prints the
+counts and any failing tests, and deletes the branch. Exit status 0 only for a
+finished, successful run of that exact commit with tests counted. `--no-wait`
+returns after the push; `--result` reports later. The other exit statuses are
+listed at the top of `ops/scripts/ci-offload.sh`.
+
 ## What a job can and cannot do
 
 The job runs as the system user `ci` inside a confined systemd service.

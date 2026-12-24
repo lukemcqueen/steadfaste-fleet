@@ -557,6 +557,7 @@ register "ops/scripts/install/install-ollama.sh"          "${FLEET_DEPLOY_HOME}/
 register "ops/scripts/install/install-nginx.sh"           "${FLEET_DEPLOY_HOME}/scripts/install-nginx.sh"
 register "ops/scripts/install/install-fail2ban.sh"         "${FLEET_DEPLOY_HOME}/scripts/install-fail2ban.sh"
 register "ops/scripts/install/install-ci-runner.sh"        "${FLEET_DEPLOY_HOME}/scripts/install-ci-runner.sh"
+register "ops/scripts/ci-offload.sh"                       "${FLEET_DEPLOY_HOME}/scripts/ci-offload.sh"
 register "ops/scripts/install/install-fleet-update-cron.sh" "${FLEET_DEPLOY_HOME}/scripts/install-fleet-update-cron.sh"
 register "ops/scripts/install-crons.sh"       "${FLEET_DEPLOY_HOME}/scripts/install-crons.sh"
 register_orch "ops/scripts/orch-bus/orch-bus-confirmation-poller.py"     "${FLEET_DEPLOY_HOME}/scripts/orch-bus-confirmation-poller.py"

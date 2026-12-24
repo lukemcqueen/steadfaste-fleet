@@ -217,6 +217,35 @@ commit not yet on `main` (`74fbc8b35`), was taken by the runner at 14:48 KST
 and finished at 15:21 KST: run 51518983658, 7,759 passed, 168 skipped, 0
 failed, 32m55s. The commit was pushed to `main` only after that.
 
+**Step 5, the helper: built.** `ops/scripts/ci-offload.sh`, deployed as
+`~/.steadfaste-fleet/scripts/ci-offload.sh`. Where it differs from section 3:
+
+- The branch is `ci/<agent>/<first 12 characters of the commit id>` unless
+  `--name` is given. A script cannot see which governance task its caller
+  holds, and a name made from the commit lets `--result` find the branch again
+  with no state kept anywhere.
+- It refuses a commit `main` already has, since that starts no run.
+- Each outcome has its own exit status (listed at the top of the script):
+  1 failed, 3 cancelled, 4 refused by the gate, 5 timed out, 6 success with no
+  passed count read, 7 no run started, 8 run is for another commit, 9
+  `--result` asked before the run finished, 10 `--result` could not reach the
+  remote or GitHub.
+- Trying the same commit again starts a new run: runs listed before the push
+  are never read as its result.
+- The branch is deleted only while it still holds the commit that call tested,
+  so a second commit pushed under the same `--name` keeps its branch.
+- A run marked success whose log shows failed tests is a fail.
+- If the branch cannot be deleted (the push hook can refuse a delete when the
+  doctor fails), it says so and names the command; the result is unchanged.
+
+`tests/test_ci_offload.py` drives every one of those outcomes against a real
+git repository with a local remote and a stand-in `gh`. What the tests cannot
+show is that the real `gh` answers in the shape the stand-in gives; a real
+round trip with the helper covers that and has not been made yet.
+
+The rule sentence (section 5) is not added yet: its wording is to be agreed
+with the test-lanes work first.
+
 Still to prove on the real runner: a refused job being killed. The agent's
 token cannot start a manual run, so that takes either the operator's manual
 run on `gate-probe` or a probe branch whose own workflow file names it.
