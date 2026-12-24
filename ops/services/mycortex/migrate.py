@@ -34,26 +34,42 @@ from pathlib import Path
 DEFAULT_DB = "mycortex"
 
 
-def _in_docker_group() -> bool:
-    """True if this process would benefit from the `sg docker` wrapper.
+def _sg_docker_helps() -> bool:
+    """True only when `sg docker` can add the docker group WITHOUT a prompt.
 
-    Only used on Linux: returns True when the docker group exists AND the
-    current user is NOT in it (the Debian-family case where `sg docker`
-    elevates). Returns False when the user can already talk to the daemon
-    directly (docker group member, rootless, or no docker group at all).
+    That is one case: the user is LISTED in the docker group (so sg asks for
+    no password) but this process does not carry the gid yet (a login session
+    older than the `usermod -aG`). Everything else uses plain docker:
+      - the process already has the gid, or is root: sg adds nothing;
+      - no docker group (rootless, Docker Desktop): nothing to switch to;
+      - the user is not listed in the group: sg would stop on a `Password:`
+        prompt for a group password that does not exist and hang an
+        unattended fleet-update. Plain docker fails at once with the
+        daemon's own permission error instead.
+    Group ids are compared as numbers: os.getgroups() returns gids, so the
+    earlier check looked for the name "docker" among those numbers, so it was always true and forced sg
+    on every non-root Linux run. Pinned for all four migrate.py runners by
+    tests/test_migrate_docker_transport.py.
     """
     if platform.system() != "Linux":
         return False
     try:
         import grp
         import os
+        import pwd
     except ImportError:
         return False
     try:
-        grp.getgrnam("docker")  # raises KeyError if no docker group
+        docker = grp.getgrnam("docker")
     except KeyError:
         return False
-    return "docker" not in os.getgroups() and os.geteuid() != 0
+    if os.geteuid() == 0 or os.getegid() == docker.gr_gid or docker.gr_gid in os.getgroups():
+        return False
+    try:
+        user = pwd.getpwuid(os.geteuid()).pw_name
+    except KeyError:
+        return False
+    return user in docker.gr_mem
 
 
 def _docker_bin() -> str:
@@ -104,8 +120,9 @@ def _psql_base(db_name: str) -> list[str]:
     # Linux — docker exec: prefer plain docker when the user can already
     # talk to the daemon (docker group, rootless, or Arch/Omarchy where the
     # `sg` binary ships in no default package). Fall back to `sg docker`
-    # only when the group exists but this user isn't in it (Debian-family).
-    if shutil.which("sg") and _in_docker_group():
+    # only when the user is listed in the group but this process lacks the
+    # gid (stale login session) — the one case sg works without a prompt.
+    if shutil.which("sg") and _sg_docker_helps():
         return [
             "sg", "docker", "-c",
             f"{_docker_bin()} exec -i mycortex-postgres psql -U mycortex -d {db_name} -v ON_ERROR_STOP=1 -t -A",
