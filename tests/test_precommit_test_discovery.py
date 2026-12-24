@@ -174,3 +174,23 @@ def test_the_real_reader_loads_from_beside_the_module_and_the_hook_prints_the_re
     hook = (_REPO / "ops" / "scripts" / "pre-commit-score").read_text()
     assert "python3 -m pytest" not in hook, "the commit hook must not run tests"
     assert "no test receipt covers the staged change" in hook and "_MEASURE_REASON" in hook
+
+
+def test_known_bad_the_unmeasured_warning_does_not_depend_on_ls_under_pipefail():
+    """A pipe from ls into grep is false under pipefail whenever one of the files is missing, so a repo with only
+    pytest.ini lost the 'measurer did not run' warning. The hook tests each file instead."""
+    import subprocess
+    from pathlib import Path
+    repo = Path(__file__).resolve().parent.parent          # holds pytest.ini, no setup.cfg
+    hook = (repo / "ops/scripts/pre-commit-score").read_text()
+    assert "set -euo pipefail" in hook
+    assert "ls pytest.ini setup.cfg pyproject.toml" not in hook
+    line = "[[ -f pytest.ini || -f setup.cfg || -f pyproject.toml ]]"
+    assert line in hook
+
+    def warns(condition):
+        script = "set -euo pipefail; if " + condition + "; then echo warn; fi"
+        return subprocess.run(["bash", "-c", script], cwd=repo, capture_output=True, text=True).stdout.strip()
+
+    assert warns("ls pytest.ini no-such-file.cfg 2>/dev/null | grep -q .") == ""
+    assert warns(line.replace("setup.cfg", "no-such-file.cfg")) == "warn"

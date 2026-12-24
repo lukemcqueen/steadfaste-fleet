@@ -48,6 +48,7 @@ RUN_TIMEOUT_S = 3 * 3600      # queue wait + the long lane's own 3,600 s cap; pa
 HISTORY_KEEP = 200
 ERROR_RETRY_S = 1800          # a run that gave no verdict is tried again this long after it ended ...
 ERROR_ATTEMPTS = 3            # ... up to this many runs for one tip; after that the doctor's WARN stands
+ISSUE_ATTEMPTS = 6            # a red main's issue that could not be recorded is tried on this many ticks
 TASK_ID = "post-landing-suite"
 
 
@@ -136,10 +137,11 @@ def current_tip(fetch=True) -> str:
 
 # ── alert and issue ──────────────────────────────────────────────────────────────────────────────────────────────
 
-def record_issue(text: str) -> bool:
+def record_issue(text: str) -> str:
+    """'' when the issue is recorded, else why it is not."""
     db = DEPLOY / "data" / "loop-governance.db"
     if not db.exists():
-        return False
+        return f"no governance database at {db}"
     try:
         conn = sqlite3.connect(str(db), timeout=10)
         conn.execute("INSERT INTO task_events (task_id, agent, event_type, detail) VALUES (?, ?, 'issue_recorded', ?)",
@@ -147,24 +149,35 @@ def record_issue(text: str) -> bool:
                       f"(tests) [high] {text}"))
         conn.commit()
         conn.close()
-        return True
-    except sqlite3.Error:
-        return False
+        return ""
+    except sqlite3.Error as exc:
+        return f"{type(exc).__name__}: {exc}"
 
 
 def announce_red() -> str:
     """The alert text for a red result nobody was told about yet ('' otherwise). Marks it as told."""
     result = read_json(state() / "result.json")
-    if result.get("status") != "red" or result.get("announced"):
+    if result.get("status") != "red":
         return ""
     failing = result.get("failing") or []
+    headline = (f"🔴 main is red: the full suite failed on origin/main {result.get('tip', '')[:9]} "
+                f"({result.get('failed', len(failing))} failing; {result.get('summary', '')}).")
+    if result.get("announced"):
+        # The alert went out; an issue that could not be recorded then is tried again, a bounded number of times.
+        tries = int(result.get("issue_attempts") or 1)
+        if result.get("issue_recorded") or tries >= ISSUE_ATTEMPTS:
+            return ""
+        problem = record_issue(headline + " " + ", ".join(failing[:5]))
+        result.update(issue_recorded=not problem, issue_error=problem, issue_attempts=tries + 1)
+        write_json(state() / "result.json", result)
+        return ""
     shown = "\n".join(f"  {t}" for t in failing[:10])
     more = f"\n  … and {len(failing) - 10} more" if len(failing) > 10 else ""
-    text = (f"🔴 main is red: the full suite failed on origin/main {result.get('tip', '')[:9]} "
-            f"({result.get('failed', len(failing))} failing; {result.get('summary', '')}).\n{shown}{more}\n"
-            f"Evidence: {result.get('evidence', '')}")
-    result["announced"] = True
-    result["issue_recorded"] = record_issue(text.splitlines()[0] + " " + ", ".join(failing[:5]))
+    text = f"{headline}\n{shown}{more}\nEvidence: {result.get('evidence', '')}"
+    problem = record_issue(headline + " " + ", ".join(failing[:5]))
+    if problem:
+        text += f"\nNo issue was recorded for this ({problem}); it is tried again on later ticks."
+    result.update(announced=True, issue_recorded=not problem, issue_error=problem, issue_attempts=1)
     write_json(state() / "result.json", result)
     return text
 
@@ -258,8 +271,10 @@ def classify(rc: int | None, evidence_text: str) -> dict:
     """green only on exit 0 with a measured result; red only when the evidence names failing tests; everything else
     is `error`."""
     summary = (re.search(r"^measured: (.*)$", evidence_text, re.M) or [None, ""])[1].strip()
-    failing = [ln[len("FAILED "):].split(" - ")[0].strip()
-               for ln in evidence_text.split("Failing tests:", 1)[-1].splitlines() if ln.startswith("FAILED ")]
+    # pytest names a test that failed `FAILED <id>` and a file or fixture that broke `ERROR <id>`: both are red.
+    failing = [ln.split(" ", 1)[1].split(" - ")[0].strip()
+               for ln in evidence_text.split("Failing tests:", 1)[-1].splitlines()
+               if ln.startswith(("FAILED ", "ERROR ")) and ln.split(" ", 1)[1].strip()]
     failing = list(dict.fromkeys(failing))
     if rc == 0 and not failing and summary:
         return {"status": "green", "summary": summary, "failed": 0, "failing": []}
@@ -304,10 +319,14 @@ def run() -> int:
             evidence.unlink(missing_ok=True)
             rc = _suite(wt, evidence)
             try:
-                text = evidence.read_text()
+                text = evidence.read_text(errors="replace")
             except OSError:
                 text = ""
             result.update(classify(rc, text), rc=rc)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        # A run that broke is still written down: with no result the same tip would be started on every tick.
+        result.update(status="error", error=f"the run broke: {type(exc).__name__}: {exc}"[:300], failed=0, failing=[],
+                      summary="")
     finally:
         _remove_worktree(wt)
     result.update(finished=int(time.time()), duration_s=int(time.time() - started))

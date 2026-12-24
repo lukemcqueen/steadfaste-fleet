@@ -227,6 +227,61 @@ def test_classify_calls_a_run_green_only_with_exit_0_and_no_failing_test():
     assert mod.classify(0, "Failing tests:\nFAILED tests/a.py::t\n")["status"] == "red"
 
 
+def test_known_bad_a_file_that_cannot_be_collected_makes_main_red():
+    """pytest reports a test file that does not import as `ERROR <path>`, with no FAILED line."""
+    mod = _module()
+    red = mod.classify(2, "measured: 1 error in 1s\n\nFailing tests:\nERROR tests/a.py - ImportError: x\n"
+                          "FAILED tests/b.py::u - y\n")
+    assert red["status"] == "red" and red["failing"] == ["tests/a.py", "tests/b.py::u"]
+    assert mod.classify(0, "measured: 1 error\n\nFailing tests:\nERROR tests/a.py\n")["status"] == "red"
+
+
+def test_known_bad_an_issue_that_could_not_be_recorded_is_said_and_tried_again(box):
+    db = box.deploy / "data" / "loop-governance.db"
+    aside = db.with_name("aside.db")
+    db.rename(aside)
+    box.call("run", FLEET_POST_LANDING_COMMAND=RED)
+    out = box.call("tick")
+    assert "main is red" in out and "No issue was recorded" in out and "no governance database" in out, out
+    assert box.result["issue_recorded"] is False
+    assert box.call("tick") == "", "the alert itself goes out once"
+    aside.rename(db)
+    assert box.call("tick") == ""
+    assert len(box.issues()) == 1 and box.result["issue_recorded"] is True
+    box.call("tick")
+    assert len(box.issues()) == 1, "recorded once"
+
+
+def test_known_bad_an_issue_that_never_records_is_not_tried_for_ever(box):
+    (box.deploy / "data" / "loop-governance.db").unlink()
+    box.call("run", FLEET_POST_LANDING_COMMAND=RED)
+    mod = _module()
+    for _ in range(mod.ISSUE_ATTEMPTS + 3):
+        box.call("tick")
+    assert box.result["issue_attempts"] == mod.ISSUE_ATTEMPTS and box.result["issue_recorded"] is False
+
+
+def test_known_bad_evidence_that_is_not_text_still_leaves_a_result(box):
+    """Without a result the same tip would be started again on every tick."""
+    tip = box.git("rev-parse", "HEAD")
+    box.call("run", FLEET_POST_LANDING_COMMAND="printf '\\377\\376 measured\\n' > \"$FLEET_POST_LANDING_EVIDENCE\"; exit 1")
+    assert box.result["tip"] == tip and box.result["status"] == "error", box.result
+
+
+def test_known_bad_a_run_that_breaks_still_leaves_a_result(box, monkeypatch):
+    for key, value in box.env.items():
+        monkeypatch.setenv(key, value)
+    mod = _module()
+    monkeypatch.setattr(mod, "DEPLOY", box.deploy)
+
+    def broken(wt, evidence):
+        raise OSError("cannot start the suite")
+    monkeypatch.setattr(mod, "_suite", broken)
+    assert mod.run() == 0
+    assert box.result["status"] == "error" and "cannot start the suite" in box.result["error"], box.result
+    assert not (box.state / "post-landing" / "worktree").exists()
+
+
 def test_the_job_is_scheduled_and_deployed():
     manifest = (REPO / "ops" / "install" / "cron-manifest.yaml").read_text()
     block = manifest.split("- name: agent-post-landing-suite\n", 1)[1].split("\n- name: ", 1)[0]

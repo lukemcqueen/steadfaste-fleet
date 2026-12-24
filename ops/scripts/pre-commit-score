@@ -1641,7 +1641,7 @@ if [[ -f "$_DISCOVERY" ]]; then
   fi
 fi
 if [[ -z "$MEASURE_OUT" ]]; then
-  if ls pytest.ini setup.cfg pyproject.toml 2>/dev/null | grep -q .; then
+  if [[ -f pytest.ini || -f setup.cfg || -f pyproject.toml ]]; then
     MEASURE_WARN="the pass-rate measurer did not run — scored 100 unmeasured"
   fi
 fi
