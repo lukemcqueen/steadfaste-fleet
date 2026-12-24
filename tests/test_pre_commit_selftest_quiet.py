@@ -9,6 +9,21 @@ import pytest
 
 HOOK = Path(__file__).resolve().parents[1] / "ops" / "scripts" / "pre-commit-score"
 GIT_ID = ["-c", "user.name=titus-agent", "-c", "user.email=titus@fleet.local"]
+# In a throwaway repo the hook takes its gate scripts from the deployed fleet and
+# fails closed without them, so on a host with no deployment (the CI runner)
+# these tests cannot reach the self-tests they are about.
+_DEPLOYED_GATE = Path.home() / ".steadfaste-fleet" / "scripts" / "reflexion-check.py"
+pytestmark = pytest.mark.skipif(
+    not (Path.home() / ".steadfaste-fleet" / "agent.env").is_file(),
+    reason="no fleet deployment on this host: the hook fails closed before its self-tests",
+)
+
+
+def test_a_deployed_host_has_the_gate_script_the_hook_needs():
+    """A deployment that lost the script is broken, not a reason to skip."""
+    assert _DEPLOYED_GATE.is_file(), _DEPLOYED_GATE
+
+
 BREAK = "_detect_orch() { [[ \"${AGENT_ID:-}\" == moses ]]; }  # test: env-influenced identity\n"
 
 

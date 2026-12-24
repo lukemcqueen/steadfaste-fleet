@@ -33,6 +33,8 @@ prefix (already committed in the enforcer), never the identifier.
 """
 import base64
 import hashlib
+
+import pytest
 import importlib.util
 import os
 import subprocess
@@ -56,6 +58,11 @@ OPERATOR_OK_RE = wc._PII_SENSITIVE_OK_RE
 
 _SHA = hashlib.sha256
 _SCAN_CACHE = []
+
+# The sweep reads every tracked file. ~40 s on a free machine, but past the
+# suite's 120 s default on a CPU-capped CI runner, where it then never fills
+# the cache and every test that needs it times out in turn.
+pytestmark = pytest.mark.timeout(900)
 
 
 def _scan_once():

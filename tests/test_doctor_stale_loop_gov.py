@@ -264,3 +264,24 @@ def test_owned_by_gateway_recognises_the_desktop_app_whose_path_has_a_space(monk
     monkeypatch.setattr(subprocess, "run", fake_run)
     assert chk._owned_by_gateway("60") is False
     assert chk._owned_by_gateway("70") is None
+
+
+def test_a_daemon_whose_module_this_user_may_not_stat_is_skipped_not_a_crash(tmp_path, monkeypatch):
+    """Another user's daemon (seen on the CI box): stat() of its module raises
+    PermissionError. The check has nothing to compare and must say so."""
+    mod = tmp_path / "loop-gov-mcp.py"
+    mod.write_text("# other user's module\n")
+    real_is_file = Path.is_file
+
+    def denied(self):
+        if self == mod:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_is_file(self)
+
+    monkeypatch.setattr(Path, "is_file", denied)
+    restore = _patch_ps_path(4444, mod, time.time() - 60, exists=True)
+    try:
+        hit = _run_check()
+    finally:
+        restore()
+    assert hit and hit[0]["status"] == "SKIP", hit

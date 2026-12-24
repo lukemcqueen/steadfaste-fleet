@@ -611,7 +611,15 @@ def check_stale_loop_gov_daemon(res: "Results") -> None:
         # The module that process LOADS is the .py path in its argv.
         mod_path = None
         for tok in args.split():
-            if tok.endswith("loop-gov-mcp.py") and Path(tok).is_file():
+            if not tok.endswith("loop-gov-mcp.py"):
+                continue
+            try:
+                # Another user's daemon can name a module this user may not
+                # stat (PermissionError): nothing to compare, never a crash.
+                readable = Path(tok).is_file()
+            except OSError:
+                readable = False
+            if readable:
                 mod_path = Path(tok)
                 break
         if mod_path is None:
