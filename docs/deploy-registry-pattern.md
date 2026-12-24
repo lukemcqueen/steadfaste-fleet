@@ -31,14 +31,14 @@ no `brain-*` branches, no `legacy-brain/` directory, and no `private-data/`.
 ## The register() map
 
 `ops/scripts/fleet-update.sh` holds the deployment as data: a list of
-`register "<repo path>" "<deployed path>"` calls — **463** matching the
+`register "<repo path>" "<deployed path>"` calls — **467** matching the
 `${FLEET_DEPLOY_HOME}/` deployed shape (the count the doc test parses). There are
 also registrations to `${HOME}/…` paths; they are outside this calculation. Reconcile on
-**463** when editing: the test derives the exact total and mapping classes. The one-release `cortex_*` rename shims (`lib/cortex_bus.py`, `manage/cortex_doctor/`, `cortex_gateway/`) have been retired and are no longer registered. (Count re-measured 2026-12-23;
+**467** when editing: the test derives the exact total and mapping classes. The one-release `cortex_*` rename shims (`lib/cortex_bus.py`, `manage/cortex_doctor/`, `cortex_gateway/`) have been retired and are no longer registered. (Count re-measured 2026-12-23;
 `tests/test_repo_resource_paths.py` computes the map numbers, so change the doc in the same commit as any `register()` edit.)
 
-**The deployed path cannot be derived from the repo path.** Only 172 of the 463
-follow the obvious "strip the leading `ops/`" rule. **291 follow no rule at all**
+**The deployed path cannot be derived from the repo path.** Only 174 of the 467
+follow the obvious "strip the leading `ops/`" rule. **293 follow no rule at all**
 and every one of those also drops a subdirectory:
 
 | repo | deployed |
@@ -168,7 +168,7 @@ to `${FLEET_DEPLOY_HOME}` (normally `~/.steadfaste-fleet`) and the mapping is
 | `ops/scripts/judgment.py` | `scripts/judgment.py` |
 | `ops/scripts/hermes_paths.py` | `offline/hermes_paths.py` |
 
-Of the same 463 `${FLEET_DEPLOY_HOME}/` `register()` calls, **291 follow no rule at all** — the first two rows
+Of the same 467 `${FLEET_DEPLOY_HOME}/` `register()` calls, **293 follow no rule at all** — the first two rows
 above both live under `ops/scripts/manage/` and deploy to different depths.
 
 So a component that *guesses* — strip `ops/`, strip a subdir, try a short list of
