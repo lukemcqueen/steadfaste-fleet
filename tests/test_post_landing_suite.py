@@ -274,12 +274,36 @@ def test_known_bad_a_run_that_breaks_still_leaves_a_result(box, monkeypatch):
     mod = _module()
     monkeypatch.setattr(mod, "DEPLOY", box.deploy)
 
-    def broken(wt, evidence):
+    def broken(wt, evidence, lock=None):
         raise OSError("cannot start the suite")
     monkeypatch.setattr(mod, "_suite", broken)
     assert mod.run() == 0
     assert box.result["status"] == "error" and "cannot start the suite" in box.result["error"], box.result
     assert not (box.state / "post-landing" / "worktree").exists()
+
+
+def test_known_bad_a_suite_that_outlives_its_killed_runner_keeps_the_run_lock(box, monkeypatch):
+    """Otherwise the next tick starts a second run, which removes the worktree the first suite is still using."""
+    for key, value in box.env.items():
+        monkeypatch.setenv(key, value)
+    mod = _module()
+    marker = box.tmp / "suite-started"
+    env = dict(box.env, FLEET_POST_LANDING_COMMAND=f"touch {marker}; sleep 6")
+    runner = subprocess.Popen([sys.executable, str(SCRIPT), "run"], env=env, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL)
+    deadline = time.time() + 30
+    while not marker.exists() and time.time() < deadline:
+        time.sleep(0.1)
+    assert marker.exists(), "the stand-in suite never started"
+    runner.kill()
+    runner.wait()
+    assert mod.run_in_progress(), "the suite is still running, so the lock must still be held"
+    box.call("tick")
+    assert not (box.state / "post-landing" / "result.json").exists(), "no second run while the first suite lives"
+    deadline = time.time() + 30
+    while mod.run_in_progress() and time.time() < deadline:
+        time.sleep(0.2)
+    assert not mod.run_in_progress(), "the lock is free once the suite has ended"
 
 
 def test_the_job_is_scheduled_and_deployed():

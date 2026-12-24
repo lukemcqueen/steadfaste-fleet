@@ -242,15 +242,19 @@ def _checkout(wt: Path, tip: str) -> str:
     return ""
 
 
-def _suite(wt: Path, evidence: Path) -> int | None:
-    """Exit status of the evidence script, None when it had to be stopped at RUN_TIMEOUT_S."""
+def _suite(wt: Path, evidence: Path, lock=None) -> int | None:
+    """Exit status of the evidence script, None when it had to be stopped at RUN_TIMEOUT_S.
+
+    The suite inherits the run lock: it runs in its own session, so it can outlive a killed runner, and while it
+    lives no second run may remove the worktree under it."""
     env = dict(os.environ, PATH=f"{venv_python().parent}{os.pathsep}{os.environ.get('PATH', '')}")
     for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "STEADFASTE_HEAVY_PRIORITY"):
         env.pop(key, None)
     env["FLEET_POST_LANDING_EVIDENCE"] = str(evidence)
     cmd = os.environ.get("FLEET_POST_LANDING_COMMAND")        # tests only: a stand-in for the suite
     argv = ["bash", "-c", cmd] if cmd else ["bash", "ops/scripts/quality/full-suite-evidence.sh", str(evidence)]
-    proc = subprocess.Popen(argv, cwd=str(wt), env=env, stdin=subprocess.DEVNULL, start_new_session=True)
+    proc = subprocess.Popen(argv, cwd=str(wt), env=env, stdin=subprocess.DEVNULL, start_new_session=True,
+                            pass_fds=(lock.fileno(),) if lock is not None else ())
     try:
         return proc.wait(timeout=float(os.environ.get("FLEET_POST_LANDING_TIMEOUT_S", RUN_TIMEOUT_S)))
     except subprocess.TimeoutExpired:
@@ -317,7 +321,7 @@ def run() -> int:
                           failing=[], summary="")
         else:
             evidence.unlink(missing_ok=True)
-            rc = _suite(wt, evidence)
+            rc = _suite(wt, evidence, lock)
             try:
                 text = evidence.read_text(errors="replace")
             except OSError:
