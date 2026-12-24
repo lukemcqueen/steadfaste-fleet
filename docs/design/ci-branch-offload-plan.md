@@ -212,6 +212,11 @@ mode: `refs/heads/main` and `refs/heads/ci/x` pass, `refs/heads/ci-x` and
   skips the push. The helper (step 5) must only ever push a branch that has a
   commit of its own, and must treat "no run appeared" as a failure, not a pass.
 
+**First `ci/` round trip: passed.** Branch `ci/titus/gate-probe`, holding one
+commit not yet on `main` (`74fbc8b35`), was taken by the runner at 14:48 KST
+and finished at 15:21 KST: run 51518983658, 7,759 passed, 168 skipped, 0
+failed, 32m55s. The commit was pushed to `main` only after that.
+
 Still to prove on the real runner: a refused job being killed. The agent's
 token cannot start a manual run, so that takes either the operator's manual
 run on `gate-probe` or a probe branch whose own workflow file names it.
