@@ -80,6 +80,9 @@ def _uses(job: dict) -> list[str]:
     return found
 
 
+ALLOWED_PUSH_BRANCHES = {"main", "ci/**"}
+
+
 def workflow_violations(text: str) -> list[str]:
     """Rule ids broken by one workflow file; empty when it has no self-hosted job."""
     doc = yaml.safe_load(text) or {}
@@ -91,8 +94,11 @@ def workflow_violations(text: str) -> list[str]:
     triggers = _triggers(doc)
     for name in sorted(set(triggers) - ALLOWED_TRIGGERS):
         out.append(f"trigger:{name}")
-    if "push" in triggers and (triggers["push"] or {}).get("branches") != ["main"]:
-        out.append("push-branches")
+    if "push" in triggers:
+        # The job gate on the box takes main and ci/<anything>; a workflow may name no other branch.
+        branches = (triggers["push"] or {}).get("branches")
+        if not isinstance(branches, list) or not branches or not set(branches) <= ALLOWED_PUSH_BRANCHES:
+            out.append("push-branches")
     # Any use of the secrets context or a `secrets:` key, in any spelling; comments do not count.
     code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
     if SECRETS_WORD.search(code):
@@ -128,6 +134,10 @@ BAD = {
     "trigger:pull_request_target": GOOD.replace("  workflow_dispatch:", "  pull_request_target:"),
     "trigger:issue_comment": GOOD.replace("  workflow_dispatch:", "  issue_comment:"),
     "push-branches": GOOD.replace("    branches: [main]\n", ""),
+    "push-branches ": GOOD.replace("branches: [main]", "branches: [main, 'feature/**']"),
+    "push-branches  ": GOOD.replace("branches: [main]", "branches: ['**']"),
+    "push-branches   ": GOOD.replace("branches: [main]", "branches: [main, 'ci*']"),
+    "push-branches    ": GOOD.replace("branches: [main]", "branches: []"),
     "permissions:t": GOOD.replace("permissions:\n  contents: read\n", ""),
     "permissions:t ": GOOD.replace("contents: read", "contents: write"),
     "secrets": GOOD.replace("echo ok", "echo ${{ secrets.TOKEN }}"),
@@ -145,6 +155,10 @@ def test_good_fixture_is_clean():
 @pytest.mark.parametrize("rule", sorted(BAD))
 def test_each_rule_can_fail(rule):
     assert rule.strip() in workflow_violations(BAD[rule])
+
+
+def test_a_push_to_a_ci_branch_may_start_a_self_hosted_job():
+    assert workflow_violations(GOOD.replace("branches: [main]", "branches: [main, 'ci/**']")) == []
 
 
 def test_pull_request_is_fine_on_github_hosted_jobs():
@@ -291,6 +305,19 @@ def test_job_gate_lets_a_push_and_a_manual_run_on_main_through(tmp_path):
     {"GITHUB_REF": "refs/heads/feature"},
     {"GITHUB_REF": "refs/heads/main2"},
     {"GITHUB_REF": "refs/tags/main"},
+    # Only refs/heads/ci/<something> is the second accepted ref; each of these is near it.
+    {"GITHUB_REF": "refs/heads/ci"},
+    {"GITHUB_REF": "refs/heads/ci/"},
+    {"GITHUB_REF": "refs/heads/cix"},
+    {"GITHUB_REF": "refs/heads/ci-x"},
+    {"GITHUB_REF": "refs/heads/xci/y"},
+    {"GITHUB_REF": "refs/heads/feature/ci/x"},
+    {"GITHUB_REF": "refs/tags/ci/x"},
+    {"GITHUB_REF": "refs/pull/ci/x"},
+    {"GITHUB_REF": "ci/x"},
+    {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_REF": "refs/heads/ci/x"},
+    {"GITHUB_EVENT_NAME": "pull_request_target", "GITHUB_REF": "refs/heads/ci/x"},
+    {"GITHUB_REPOSITORY": "someone/fork", "GITHUB_REF": "refs/heads/ci/x"},
     {"GITHUB_REPOSITORY": "someone/fork"},
     {"GITHUB_REPOSITORY": ""},
 ])
@@ -298,6 +325,12 @@ def test_job_gate_refuses_everything_else(change, tmp_path):
     res = gate(tmp_path, **{**PUSH, **change})
     assert res.returncode == 1
     assert "refused" in res.stderr
+
+
+@pytest.mark.parametrize("ref", ["refs/heads/ci/x", "refs/heads/ci/titus/some-task", "refs/heads/ci/a.b_c-d"])
+def test_job_gate_lets_a_push_and_a_manual_run_on_a_ci_branch_through(ref, tmp_path):
+    assert gate(tmp_path, **{**PUSH, "GITHUB_REF": ref}).returncode == 0
+    assert gate(tmp_path, **{**PUSH, "GITHUB_REF": ref, "GITHUB_EVENT_NAME": "workflow_dispatch"}).returncode == 0
 
 
 def test_job_gate_refuses_when_github_sets_nothing(tmp_path):
@@ -308,6 +341,24 @@ def test_job_gate_follows_the_branch_option(tmp_path):
     render(tmp_path, "--branch", "trunk")
     assert gate(tmp_path, **{**PUSH, "GITHUB_REF": "refs/heads/trunk"}).returncode == 0
     assert gate(tmp_path, **PUSH).returncode == 1
+    # The ci/ prefix is fixed: it does not follow the branch option.
+    assert gate(tmp_path, **{**PUSH, "GITHUB_REF": "refs/heads/ci/x"}).returncode == 0
+    assert gate(tmp_path, **{**PUSH, "GITHUB_REF": "refs/heads/trunk/x"}).returncode == 1
+
+
+def test_the_self_hosted_workflow_starts_on_ci_branches_and_reports_failure():
+    doc = yaml.safe_load((REPO / ".github" / "workflows" / "ci-self-hosted.yml").read_text())
+    assert _triggers(doc)["push"]["branches"] == ["main", "ci/**"]
+    # A failed suite must show as a failed run: nothing may turn it into a pass.
+    for name, job in doc["jobs"].items():
+        assert "continue-on-error" not in job, name
+        for step in job.get("steps", []):
+            assert "continue-on-error" not in step, (name, step.get("name"))
+            script = step.get("run", "")
+            if "pytest" in script and "tee" in script:
+                # The suite's exit status must survive the pipe to tee and not be discarded.
+                assert "set -o pipefail" in script, script
+                assert "|| true" not in script and "|| :" not in script, script
 
 
 # A failed job-started hook only fails one step: the runner still runs later steps marked

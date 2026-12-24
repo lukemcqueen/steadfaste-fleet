@@ -191,6 +191,15 @@ refusal and the kill on the real box. It goes through the ref check, not the
 event check; the event check stays covered by the installer's `--check` probe
 only. The runner's journal on esther is readable over SSH for the proof line.
 
+**Steps 2 and 4, gate and workflow: built, not yet on the box.** The installer
+writes a gate that takes `refs/heads/main` and `refs/heads/ci/<name>`, and
+probes both plus three refusals before it starts the runner. The workflow
+starts on `ci/**` and no longer reports a failed suite as a pass. The suite
+was fully green on the box when that changed (run 51502402617: 7,736 passed,
+0 failed), so a red run from here on is a real failure. Until the
+installer is run again on esther (step 3), the box still has the old gate and
+kills every `ci/*` job.
+
 ## Checks that stay in the repo
 
 - Gate accepts and refuses the right refs (step 2), run on every commit that

@@ -53,7 +53,8 @@ so the workflow files on `main` cannot be the guard. Two guards, in this order:
 
 1. **The job gate (enforced on the box).** The runner runs a root-owned script
    before every job (`ACTIONS_RUNNER_HOOK_JOB_STARTED`, set in the unit).
-   Unless the job is a push or a manual run on `main` of the one repository,
+   Unless the job is a push or a manual run on `main`, or on a branch under
+   `ci/` (work pushed to be tested before it lands), of the one repository,
    the gate kills the process that runs the job (its parent, `Runner.Worker`).
    Failing the hook is not enough: the runner treats the hook as one more step
    (`Runner.Worker/JobExtension.cs`, release 2.339.1), so the job's
@@ -62,7 +63,7 @@ so the workflow files on `main` cannot be the guard. Two guards, in this order:
    event (`--check`: answer only, kill nothing) and does not start the runner
    if it gets through.
 2. **The workflow rules (enforced by the test, for `main`).** A workflow with a
-   job that can land on the runner must: start only on a push to `main` or a
+   job that can land on the runner must: start only on a push to `main` or `ci/**`, or a
    manual run; hold a read-only token; reference no secret; pin every action to
    a commit. A job counts unless all its labels are GitHub-hosted ones.
 
@@ -94,7 +95,11 @@ runner is registered, so no outside pull request reaches the runner at all.
 ## Known limits
 
 - Services that listen on loopback on the box stay reachable by a job. The job
-  gate limits jobs to code already on `main`.
+  gate limits jobs to code already on `main`, or pushed to a `ci/` branch by
+  an account with write access.
+- On a `ci/` branch the workflow file is whatever was pushed, so the workflow
+  rules above do not cover those runs; only the box's own limits do. See
+  [`ci-branch-offload-plan.md`](ci-branch-offload-plan.md).
 - A refused job's actions are downloaded (not run) before the gate fails it.
 - After the first, checksummed install the runner updates itself from GitHub.
   A new release could change how the hook is run; the gate kills its parent

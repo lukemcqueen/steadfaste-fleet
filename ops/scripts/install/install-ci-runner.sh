@@ -224,7 +224,7 @@ render_units() {  # $1 = directory to write into
     printf '%s\n' '  if [ "$(id -un)" = "$runner_user" ]; then kill -KILL "$PPID" 2>/dev/null || true; fi'
     printf '%s\n' '}'
     printf '%s\n' 'refuse() {'
-    printf '%s\n' '  echo "ci job gate: refused ($1). This runner takes only a push or a manual run on ${want_ref} of ${want_repo}." >&2'
+    printf '%s\n' '  echo "ci job gate: refused ($1). This runner takes only a push or a manual run on ${want_ref} or refs/heads/ci/<name> of ${want_repo}." >&2'
     printf '%s\n' '  [ "$mode" = "--check" ] || stop_job'
     printf '%s\n' '  exit 1'
     printf '%s\n' '}'
@@ -233,7 +233,13 @@ render_units() {  # $1 = directory to write into
     printf '%s\n' '  push|workflow_dispatch) ;;'
     printf '%s\n' '  *) refuse "event ${GITHUB_EVENT_NAME:-unset}" ;;'
     printf '%s\n' 'esac'
-    printf '%s\n' '[ "${GITHUB_REF:-}" = "$want_ref" ] || refuse "ref ${GITHUB_REF:-unset}"'
+    # Two refs pass: the branch, and any branch under ci/ (work pushed to be tested before
+    # it lands). Only an account with write access can make a push event on either.
+    printf '%s\n' 'case "${GITHUB_REF:-}" in'
+    printf '%s\n' '  "$want_ref") ;;'
+    printf '%s\n' '  refs/heads/ci/?*) ;;'
+    printf '%s\n' '  *) refuse "ref ${GITHUB_REF:-unset}" ;;'
+    printf '%s\n' 'esac'
     printf '%s\n' 'exit 0'
   } > "${dir}/${GATE_NAME}"
 }
@@ -334,10 +340,18 @@ check_gate() {  # the installed gate must pass a push to the branch and refuse a
   local gate="${GATE_DIR}/${GATE_NAME}"
   as_ci env "GITHUB_REPOSITORY=${REPO}" GITHUB_EVENT_NAME=push "GITHUB_REF=refs/heads/${BRANCH}" "$gate" --check \
     || die 1 "job gate refused a push to ${BRANCH}: not starting the runner"
+  as_ci env "GITHUB_REPOSITORY=${REPO}" GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/ci/probe "$gate" --check \
+    || die 1 "job gate refused a push to a ci/ branch: not starting the runner"
   if as_ci env "GITHUB_REPOSITORY=${REPO}" GITHUB_EVENT_NAME=pull_request GITHUB_REF=refs/pull/1/merge "$gate" --check 2>/dev/null; then
     die 1 "job gate let a pull request through: not starting the runner"
   fi
-  ok "job gate installed: only a push or a manual run on ${BRANCH} of ${REPO} can run"
+  if as_ci env "GITHUB_REPOSITORY=${REPO}" GITHUB_EVENT_NAME=pull_request GITHUB_REF=refs/heads/ci/probe "$gate" --check 2>/dev/null; then
+    die 1 "job gate let a pull request on a ci/ branch through: not starting the runner"
+  fi
+  if as_ci env "GITHUB_REPOSITORY=${REPO}" GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/ci-probe "$gate" --check 2>/dev/null; then
+    die 1 "job gate let a push to another branch through: not starting the runner"
+  fi
+  ok "job gate installed: only a push or a manual run on ${BRANCH} or a ci/ branch of ${REPO} can run"
   note "the gate's kill of a refused job is not yet proven against the real runner:"
   note "set 'Require approval for all external contributors' in the repository's Actions"
   note "settings, and run the proof in docs/design/ci-self-hosted-runner.md"

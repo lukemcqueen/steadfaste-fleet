@@ -4,18 +4,20 @@ name: CI — full suite (self-hosted)
 # no longer competes for the dev box.
 #
 # This repository is public. The runner itself refuses every job that is not
-# a push or a manual run on main (a root-owned job gate on the box), because a
-# pull request can bring its own workflow file. On top of that, the rules
-# below are enforced by tests/test_ci_self_hosted_runner.py for any workflow
-# on main whose job can land on a self-hosted runner:
-#   * never started by a pull request: only a push to main, or a manual run;
+# a push or a manual run on main or on a ci/ branch (a root-owned job gate on
+# the box), because a pull request can bring its own workflow file. A ci/
+# branch holds work pushed to be tested before it lands; only an account with
+# write access can make one. On top of that, the rules below are enforced by
+# tests/test_ci_self_hosted_runner.py for any workflow on main whose job can
+# land on a self-hosted runner:
+#   * never started by a pull request: only a push to main or ci/**, or a manual run;
 #   * a read-only token and no credential from the repository's store;
 #   * every action pinned to a commit.
 # Runner setup and what it can reach: docs/design/ci-self-hosted-runner.md
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'ci/**']
     paths-ignore:
       - 'docs/evidence/**'
       - 'avatar.png'
@@ -33,8 +35,6 @@ jobs:
     name: pytest — full suite
     runs-on: [self-hosted, linux, fleet-ci]
     timeout-minutes: 90
-    # Not gating yet: some tests read host state the confined runner does not have.
-    continue-on-error: true
     env:
       # No GIT_AUTHOR_* / GIT_COMMITTER_* here: they override the identity a test gives
       # its own throwaway repo, so tests that tell two authors apart see one. Tests that
