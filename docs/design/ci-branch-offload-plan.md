@@ -256,7 +256,25 @@ Real use so far (2026-12-24, dev box to esther):
   branch had nothing new and GitHub started no run. The helper checks this
   before pushing but cannot hold `main` still while the hook runs. The answer
   was right (not a pass); the message does not name this cause.
-- A full pass through the helper: see the next entry once made.
+- 16:52 KST, commit `376080f3c`: `--no-wait` pushed `ci/titus/376080f3ce8b` and
+  found run 51539887491 with the real `gh`. At 17:45 KST
+  `--result --name 376080f3ce8b` read it back: **exit 1, "FAIL: 7851 passed, 3
+  failed, 0 errors, 168 skipped"**, the same counts as the run's own log
+  (46m44s on esther). So the whole path works against the real runner and the
+  real `gh`; a green run read back through the helper has not happened yet.
+- One of the three failures came from the helper's own change: the new deploy
+  line made the register count 463 and `docs/deploy-registry-pattern.md` still
+  said 462. Fixed in the next commit. The other two
+  (`test_gateway_names.py::test_the_job_file_is_written_when_no_old_name_is_installed`,
+  `test_loop_gov_classify.py::test_cli_is_fast_enough` at 167 ms against 150 ms)
+  are not from this work and are not looked into here.
+- Found in that use and fixed: after `--no-wait` the helper said to run a bare
+  `--result`, which names the branch after the current commit and so finds
+  nothing once `main` has moved. It now prints `--result --name <name>`.
+- The branch delete at the end was refused by this box's push hook (the
+  deployed helper was out of step with the edited source), so the helper said
+  "delete it by hand" and kept its answer. A push hook that runs the deploy
+  check on every `ci/` push and delete is the cost recorded under decision 2.
 
 The rule sentence (section 5) is not added yet: its wording is to be agreed
 with the test-lanes work first.

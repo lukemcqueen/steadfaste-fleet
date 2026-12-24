@@ -309,6 +309,9 @@ def test_a_name_that_could_leave_the_ci_namespace_is_refused(box: Box, name: str
 def test_no_wait_pushes_and_prints_the_run_then_result_reports_and_deletes(box: Box):
     box.scenario(list=[[], [box.run_json("queued", "")]])
     r = box.helper("--no-wait")
+    # Known-bad case from real use: main moved on before the result was asked for, and a bare
+    # "--result" then looked for a branch named after the new HEAD. The message names the branch.
+    assert "--result --name " + box.branch.rsplit("/", 1)[1] in r.stdout + r.stderr, r.stdout + r.stderr
     assert r.returncode == 0, r.stdout + r.stderr
     assert "https://example.invalid/runs/41" in r.stdout
     assert "--result" in r.stdout

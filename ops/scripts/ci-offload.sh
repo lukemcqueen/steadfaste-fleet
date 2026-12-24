@@ -269,7 +269,7 @@ wait_and_report() {
     fi
     if [ "$(date +%s)" -ge "$deadline" ]; then
       warn "TIMED OUT after ${timeout_min} min; run ${run_id} is ${run_status}. Branch ${branch} is kept."
-      warn "When it has finished: $(basename "$0") --result"
+      warn "When it has finished: $(basename "$0") --result --name ${name}"
       exit 5
     fi
     sleep "$POLL"
@@ -342,7 +342,7 @@ if [ -z "$run_line" ] && [ -e "$tmp/list.failed" ]; then
   # The last look did not get an answer, so "no run" was never observed. A run for this push may be
   # going: say nothing is known and keep the branch, which --result needs to find that run.
   warn "NOTHING KNOWN: gh could not list runs for ${branch}, so whether a run started is not known: $(tail -n 1 "$tmp/list.err")"
-  warn "The branch ${branch} is kept on ${REMOTE}. Ask again (same commit, same --name if one was given): $(basename "$0") --result"
+  warn "The branch ${branch} is kept on ${REMOTE}. Ask again (the name finds the branch even after HEAD has moved): $(basename "$0") --result --name ${name}"
   exit 10
 fi
 if [ -z "$run_line" ]; then
@@ -356,7 +356,7 @@ run_id="$1"; run_url="${4:--}"
 say "run ${run_id}: ${run_url}"
 
 if [ "$mode" = "nowait" ]; then
-  say "not waiting. For the result (and to delete the branch): $(basename "$0") --result"
+  say "not waiting. For the result (and to delete the branch): $(basename "$0") --result --name ${name}"
   exit 0
 fi
 
