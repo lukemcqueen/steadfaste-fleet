@@ -164,6 +164,33 @@ Not enforced by a gate in the first version. See Open decisions.
 Steps 2 to 5 are one governed change each. Step 3 is the only root step for
 esther; step 6 is the same script on moses.
 
+## Results so far (2026-12-24)
+
+**Step 1, push hook: done.** Read from `ops/scripts/pre-push-pull`:
+
+- The "behind the remote" check is the only part scoped to `main`.
+- The lock or review-receipt check, the always-review receipt gate, the doctor
+  and the mandatory pre-push check apply to **every** ref pushed from this
+  repository. The pre-push check runs when the pushed range holds any file
+  that is not documentation.
+- Seen once: pushing a branch that holds no new commits (`gate-probe`, at the
+  commit `main` was on) ran none of them and finished in seconds.
+
+So a `ci/*` push of real work would run the 7-minute pre-push check on the dev
+box each time. Open decision 2 is a real decision, not a maybe.
+
+**Step 1, secrets: not answered.** The agent's GitHub token is refused when it
+asks for the list of Actions secrets and variables (HTTP 403). The repository
+has no environments. The operator reads the count in the repository settings.
+
+**Step 0, gate proof: waiting on the operator.** The agent's token is also
+refused when it starts a manual run (HTTP 403). The branch `gate-probe` exists
+for this. A manual run of the workflow on that branch reaches the runner with
+the ref `refs/heads/gate-probe`, which the gate must refuse. This proves the
+refusal and the kill on the real box. It goes through the ref check, not the
+event check; the event check stays covered by the installer's `--check` probe
+only. The runner's journal on esther is readable over SSH for the proof line.
+
 ## Checks that stay in the repo
 
 - Gate accepts and refuses the right refs (step 2), run on every commit that
@@ -198,9 +225,11 @@ design's "do these by hand" list, which this plan relies on unchanged.
    workflow-rules test (section 1)? Recommended: yes. The alternative is to
    run only the workflow file from `main` against the pushed commit, which
    needs a manual run with an input and a second gate rule.
-2. **If the push hook runs the pre-push check for `ci/*` branches** (step 1
-   will tell), exempting `ci/*` means changing an enforcement file. Recommended:
-   exempt it, since nothing lands on `main` from that push, but it is your call.
+2. **The push hook runs the pre-push check for `ci/*` branches too** (step 1
+   confirmed it). Exempting `ci/*` means changing an enforcement file.
+   Recommended: exempt it, since nothing lands on `main` from that push, but it
+   is your call. Without the exemption each offload costs 7 minutes of dev-box
+   work instead of 30.
 3. **Should the rule in section 5 become a gate later**, for example the local
    test limiter refusing a full-suite run when the CI box is reachable?
    Recommended: not yet; see whether agents follow the sentence first.
