@@ -9017,7 +9017,7 @@ def _end_change(args: dict) -> CallToolResult:
             f"🔓 Governance session '{task_id}' closed.\n"
             f"{cycle_info}\n"
             f"Lock released. You can start a new change with begin_change()."
-            f"{receipt_note}{tests_note}{cleanup_note}"
+            f"{tests_note}{receipt_note}{cleanup_note}"
         )
     )])
 
