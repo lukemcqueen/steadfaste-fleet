@@ -24,7 +24,10 @@
 #      or the workflow is not on this commit)
 #   8  the run found is not for the commit pushed
 #   9  --result: the run has not finished yet
-#  10  --result: the remote or gh could not answer, so nothing is known
+#  10  the remote or gh could not answer, so nothing is known: with --result,
+#      or after a push when gh could not list runs at the last look for one
+#      (the ci/ branch is then kept, so --result can ask again; 7 is given
+#      only when gh answered and listed no run)
 # After --no-wait, 0 only means "pushed and a run exists"; ask --result.
 #
 # Preconditions it states and checks: a git checkout whose remote
@@ -335,10 +338,16 @@ while :; do
   sleep 5
   waited=$(( waited + 5 ))
 done
+if [ -z "$run_line" ] && [ -e "$tmp/list.failed" ]; then
+  # The last look did not get an answer, so "no run" was never observed. A run for this push may be
+  # going: say nothing is known and keep the branch, which --result needs to find that run.
+  warn "NOTHING KNOWN: gh could not list runs for ${branch}, so whether a run started is not known: $(tail -n 1 "$tmp/list.err")"
+  warn "The branch ${branch} is kept on ${REMOTE}. Ask again (same commit, same --name if one was given): $(basename "$0") --result"
+  exit 10
+fi
 if [ -z "$run_line" ]; then
   warn "NOT A PASS: no run started for ${sha} on ${branch} within ${START_WAIT}s."
   warn "Likely the workflow's path filter skipped this push, or ${WORKFLOW} on this commit does not start on ci/ branches."
-  if [ -e "$tmp/list.failed" ]; then warn "gh could not list runs: $(tail -n 1 "$tmp/list.err")"; fi
   delete_branch
   exit 7
 fi

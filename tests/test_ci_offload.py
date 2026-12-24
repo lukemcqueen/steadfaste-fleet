@@ -47,7 +47,10 @@ FAKE_GH = textwrap.dedent(
             return None
         return seq[min(n, len(seq) - 1)]
     if args[:2] == ["run", "list"]:
-        if sc.get("list_fails"):
+        cfile = os.path.join(d, "list_calls.count")
+        calls = int(open(cfile).read()) if os.path.exists(cfile) else 0
+        open(cfile, "w").write(str(calls + 1))
+        if sc.get("list_fails") or calls >= sc.get("list_fails_from", 10 ** 9):
             sys.stderr.write("HTTP 401: bad credentials\\n"); sys.exit(1)
         print(json.dumps(nth("list") or []))
     elif args[:2] == ["run", "view"] and "--log" in args:
@@ -244,6 +247,26 @@ def test_no_run_for_the_pushed_commit_is_not_a_pass(box: Box):
     r = box.helper()
     assert r.returncode == 7, r.stdout + r.stderr
     assert box.remote_branches() == ["main"], "with no run to wait for, the branch goes"
+
+
+def test_gh_going_silent_after_the_push_is_not_read_as_no_run(box: Box):
+    """Known-bad case (review finding ADV-17575-1): the look before the push worked, then gh stopped
+    answering. The helper said "no run started", deleted the branch and left with 7, while a run for
+    the push may well have been going. Not knowing is its own answer, and the branch stays so that
+    --result can still ask."""
+    box.scenario(list=[[]], list_fails_from=1)
+    r = box.helper()
+    assert r.returncode == 10, r.stdout + r.stderr
+    assert "NOTHING KNOWN" in r.stderr and "bad credentials" in r.stderr, r.stderr
+    assert "no run started" not in r.stderr, r.stderr
+    assert box.branch in box.remote_branches(), "the branch is the only handle on a run that may exist"
+    assert "--result" in r.stderr, "say how to ask again"
+    # Asking again once gh answers reports that run and then removes the branch.
+    box.scenario(list=[[box.run_json("completed", "success")]],
+                 view=[box.run_json("completed", "success")], log=GREEN_LOG)
+    r = box.helper("--result")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert box.remote_branches() == ["main"]
 
 
 def test_a_run_that_turns_out_to_be_another_commit_is_not_a_pass(box: Box):

@@ -228,8 +228,9 @@ failed, 32m55s. The commit was pushed to `main` only after that.
 - Each outcome has its own exit status (listed at the top of the script):
   1 failed, 3 cancelled, 4 refused by the gate, 5 timed out, 6 success with no
   passed count read, 7 no run started, 8 run is for another commit, 9
-  `--result` asked before the run finished, 10 `--result` could not reach the
-  remote or GitHub.
+  `--result` asked before the run finished, 10 the remote or GitHub could not
+  be reached, so nothing is known (with `--result`, and after a push when the
+  last look for its run got no answer; the branch is then kept).
 - Trying the same commit again starts a new run: runs listed before the push
   are never read as its result.
 - The branch is deleted only while it still holds the commit that call tested,
