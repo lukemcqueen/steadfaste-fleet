@@ -22,15 +22,16 @@ set -uo pipefail
 REPO="${HOME}/steadfaste-fleet"
 
 # Heavy-job slot (operator 2026-12-18): a dogfood run is minutes of deploy + doctor + tests on a dev host shared by
-# many agents, so take one of the few host-wide slots first (lib/heavy-slot.py: queues, runs at low priority, exits
-# 75 "host busy" instead of piling on). Re-exec once under the slot; the marker keeps nested pytest from taking a second.
+# many agents, so it takes the host's one deploy slot first (lib/heavy-slot.py: queues in turn with no time limit,
+# runs at low priority, is stopped after an hour). Test runs use other lanes, so a dogfood never waits behind a test
+# run nor the reverse. Re-exec once under the slot; the marker keeps nested pytest from taking a second.
 _HS="${REPO}/ops/scripts/lib/heavy-slot.py"
 [[ -f "$_HS" ]] || _HS="${HOME}/.steadfaste-fleet/scripts/lib/heavy-slot.py"
 if [[ -f "$_HS" ]] && command -v python3 >/dev/null 2>&1; then
   # `held` is true only when an ancestor really holds a slot (marker = slot path + live pid + locked file), so a
   # forged or inherited variable cannot skip the limit.
   if ! python3 "$_HS" held; then
-    exec python3 "$_HS" run --label dogfood -- bash "$0" "$@"
+    exec python3 "$_HS" run --lane deploy --label dogfood -- bash "$0" "$@"
   fi
 else
   echo "⚠️  heavy-slot.py not found: running dogfood without the host-wide slot limit" >&2

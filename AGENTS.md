@@ -305,13 +305,32 @@ reads across sessions server-side (residuals r1–r5 in the module docstring).
 ## Heavy Jobs Share the Host (Luke 2026-12-18)
 
 The dev host is shared by many agents and repos, so heavy work is metered, not left to
-good manners. `ops/scripts/lib/heavy-slot.py` keeps a host-wide set of slots (default
-`max(1, cpus/4)`); a pytest run (through the heartbeat plugin) and `fleet-dogfood.sh`
-each take one automatically, run at low priority, and wait their turn. Exit **75** means
-"host busy, not a test failure": wait and retry, never loop on it or work around it.
-Wrap any other heavy command yourself: `python3 ~/.steadfaste-fleet/scripts/lib/heavy-slot.py run --label <what> -- <cmd>`;
-`heavy-slot.py status` shows who holds the slots. Never raise `STEADFASTE_HEAVY_SLOTS` or
-set `STEADFASTE_HEAVY_SLOT_OFF` to get past a busy host. A leftover marker variable
+good manners. `ops/scripts/lib/heavy-slot.py` keeps three host-wide lanes, shared by every
+repo: **quick** (a pytest selection whose recorded durations add up to at most 120 s; 3
+slots on 10 CPUs; stopped after 300 s), **long** (full suites and everything else; 2 slots;
+stopped after 3,600 s) and **deploy** (`fleet-dogfood.sh`; 1 slot). A pytest run (through
+the heartbeat plugin, after collection) and `fleet-dogfood.sh` take their slot
+automatically and run at low priority. A full suite never delays a targeted run.
+
+**A queued job always runs (Luke 2026-12-24).** There is no wait timeout and no "host busy"
+exit: the job prints its position and the latest time it can start (KST) and starts in
+turn. Do not retry it, cancel it or work around it. Exit **124** means the job held its slot
+for the whole cap and was stopped (not a test failure): nothing reruns it for you. Run
+the same command again: an unchanged quick pytest selection then takes the long lane without
+being told to; a long job that needs more takes `--cap <seconds>` (at most 7,200).
+Exit 75 now comes only from `run --no-wait`.
+
+**Priority is the operator's call.** Use it only when the operator asks for it in the
+session; every use is written to the ledger. `--priority next` (pytest:
+`STEADFASTE_HEAVY_PRIORITY=next`) puts the job at the front of its lane's queue. `top` also
+bumps the most recently started running job when no slot is free: that job is stopped, goes
+back to the front and runs again by itself. `heavy-slot.py promote <pid> [--top]` does the
+same for a job already queued. Deploys are never bumped, and no job is bumped twice.
+
+Wrap any other heavy command yourself: `python3 ~/.steadfaste-fleet/scripts/lib/heavy-slot.py run [--lane quick|long] --label <what> -- <cmd>`;
+`heavy-slot.py status` shows holders, queues and the waits of the last 24 h. Never raise the
+slot counts or caps (`STEADFASTE_*_SLOTS`, `STEADFASTE_*_CAP`) or set
+`STEADFASTE_HEAVY_SLOT_OFF` to get past a busy host. A leftover marker variable
 bypasses nothing (it is honoured only while its slot is held by its live pid). Not covered:
 commands that avoid pytest and dogfood (a bare `make -j`, docker builds) — wrap them.
 

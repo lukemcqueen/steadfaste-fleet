@@ -3,7 +3,8 @@
 - Per test: pytest.ini `timeout`. pytest-timeout enforces it where installed.
   Without the plugin pytest only warned and ran unbounded, so it is enforced
   here with SIGALRM (not on Windows, which has no SIGALRM).
-- Whole run: pytest.ini `fleet_run_timeout`. On expiry the stacks are printed
+- Whole run: pytest.ini `fleet_run_timeout`, counted from the end of collection (queueing for a host slot does
+  not count; collection has the same limit of its own). On expiry the stacks are printed
   and the process exits 124. A thread, not faulthandler.dump_traceback_later:
   pytest cancels that timer on the first failing test.
 """
@@ -36,10 +37,39 @@ def pytest_configure(config):
         faulthandler.dump_traceback(file=out, all_threads=True)
         os._exit(124)
 
-    limit = threading.Timer(seconds, expire)
-    limit.daemon = True
-    limit.start()
-    config.add_cleanup(limit.cancel)
+    state = {}
+
+    def start():
+        if "limit" in state:
+            state["limit"].cancel()
+        state["limit"] = threading.Timer(seconds, expire)
+        state["limit"].daemon = True
+        state["limit"].start()
+
+    def pause():
+        state["limit"].cancel()
+
+    start()
+    config._fleet_run_limit_restart = start
+    config._fleet_run_limit_pause = pause
+    config.add_cleanup(lambda: state["limit"].cancel())
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_collection_finish(session):
+    # The progress plugin queues for a host slot in this hook, for as long as that takes. The limit is on running
+    # the tests, so it stops here and starts again once every implementation has returned: time spent queued must
+    # never end a run that has not started
+    # (tests/test_heavy_slot.py::test_time_spent_queued_does_not_count_against_the_run_limit).
+    pause = getattr(session.config, "_fleet_run_limit_pause", None)
+    restart = getattr(session.config, "_fleet_run_limit_restart", None)
+    if pause:
+        pause()
+    try:
+        yield
+    finally:
+        if restart:
+            restart()
 
 
 @pytest.hookimpl(hookwrapper=True)

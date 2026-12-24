@@ -16,7 +16,7 @@ and rewrites `.pytest_progress.json` with the same numbers so a monitor can read
 
 1. Copy `../templates/fleet_pytest_progress.py` to `tests/plugins/` and `../templates/test_pytest_progress.py` to `tests/`.
 2. In `pytest.ini` (or `[tool.pytest.ini_options]`): `addopts = ... -p fleet_pytest_progress` and `pythonpath = tests/plugins`. `-p` is resolved before conftest loads, so `pythonpath` is what lets a bare `pytest` find it with PYTHONPATH unset.
-3. Git-ignore `.pytest_progress.json` and `.pytest_durations.json`.
+3. Git-ignore `.pytest_progress.json`, `.pytest_progress.*.json` (each run's own copy while it runs, so two runs in one checkout do not overwrite each other), `.pytest_durations.json`, `.pytest_durations.json.lock` and `.pytest_durations.caps.json`.
 4. Run `pytest tests/test_pytest_progress.py`, then break each guarded thing once (drop the addopts line, set the interval above 60, trust a <80% history) and confirm the matching test fails.
 5. Other runners (jest, go test -json, cargo nextest): same contract through that runner's hooks, and say which.
 
