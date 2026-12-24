@@ -234,6 +234,14 @@ class ProgressPlugin:
             partial = {f for f in by_file if f in self.partial_files
                        or any(f == q or f.endswith("/" + q) or q.endswith("/" + f) for q in picked)
                        or any(i not in self.finished for i in by_file[f])}
+            # --lf and --sw drop tests that passed last time while COLLECTING, with no deselect report, so the
+            # plugin cannot tell which files lost tests: under them no file counts as run fully. Read from the
+            # parsed options, which also sees them in the ini file's addopts.
+            rerun = [name for name, opt in (("--lf", "lf"), ("--sw", "stepwise"), ("--sw", "stepwise_skip"))
+                     if self.config.getoption(opt, False)]
+            if rerun:
+                partial = set(by_file)
+                narrowing = sorted(set(narrowing) | set(rerun))
             # A FULL run: the whole configured suite, nothing narrowed, nothing left out. Decided from what ran,
             # not from what the caller says it is. pytest itself says where its file arguments came from: only
             # a run started in the root directory with none given (so the configured testpaths, or the root)
@@ -400,8 +408,8 @@ GUARD_OFF_ENV = "STEADFASTE_HEAVY_SLOT_OFF"  # tests of the plugin itself; never
 
 
 RECEIPT_OFF_ENV = "STEADFASTE_TEST_RECEIPT_OFF"   # tests of the plugin itself; a run without a receipt gates nothing
-# Options after which a file's tests may not all have run. A file a narrowed run did finish still counts; the
-# receipt lists the flags so a reader sees how the run was shaped.
+# Options after which a file's tests may not all have run. A file a narrowed run did finish still counts (except
+# under --lf and --sw, where no file does); the receipt lists the flags so a reader sees how the run was shaped.
 NARROWING = {"-k": "-k", "-m": "-m", "--deselect": "--deselect", "--lf": "--lf", "--last-failed": "--lf",
              "-x": "-x", "--exitfirst": "-x", "--maxfail": "--maxfail", "--sw": "--sw", "--stepwise": "--sw",
              "--sw-skip": "--sw", "--stepwise-skip": "--sw",

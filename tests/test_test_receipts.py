@@ -74,7 +74,8 @@ def _pytest(root, tmp_path, *args, **extra):
                STEADFASTE_HEAVY_SLOT_DIR=str(tmp_path / "slots"),
                STEADFASTE_PROGRESS_FILE=str(tmp_path / "p.json"), STEADFASTE_PROGRESS_HISTORY=str(tmp_path / "h.json"),
                **extra)
-    r = subprocess.run([PY, "-m", "pytest", "-q", "-p", "no:cacheprovider", *args], env=env, capture_output=True,
+    cache = [] if env.pop("WITH_CACHE", None) else ["-p", "no:cacheprovider"]
+    r = subprocess.run([PY, "-m", "pytest", "-q", *cache, *args], env=env, capture_output=True,
                        text=True, timeout=110, cwd=root)
     r.out = r.stdout + r.stderr
     return r
@@ -121,6 +122,18 @@ def test_known_bad_saying_full_does_not_make_a_narrowed_run_full(repo, tmp_path)
     assert _pytest(repo, tmp_path, "-k", "test_b", FLEET_TEST_KIND="full").returncode == 0
     (rec,) = _receipts(tmp_path)
     assert rec["kind"] == "targeted" and rec["declared_kind"] == "full"
+
+
+def test_known_bad_a_rerun_of_the_failed_tests_does_not_count_the_file_as_run(repo, tmp_path):
+    """Fail, fix, `--lf`: only the test that failed runs again, and pytest reports no deselection for the rest."""
+    _write(repo, {"tests/test_a.py": TEST_A.replace("def test_a2():\n    assert True", "def test_a2():\n    assert False")})
+    assert _pytest(repo, tmp_path, "tests/test_a.py", WITH_CACHE="1").returncode == 1
+    _write(repo, {"tests/test_a.py": TEST_A})
+    r = _pytest(repo, tmp_path, "tests/test_a.py", "--lf", WITH_CACHE="1")
+    assert r.returncode == 0 and "1 passed" in r.out, r.out
+    rec = _receipts(tmp_path)[-1]
+    assert rec["counts"]["pass"] == 1 and "--lf" in rec["narrowing"], rec
+    assert rec["files_partial"] == ["tests/test_a.py"] and rec["files_run_fully"] == [] and rec["kind"] == "targeted"
 
 
 def test_known_bad_a_run_that_leaves_files_out_is_not_a_full_run(repo, tmp_path):
