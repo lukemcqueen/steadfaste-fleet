@@ -1495,6 +1495,32 @@ needs_update() {
   return 1
 }
 
+# Put file $1 at $2 without writing into the file already there (operator 2026-12-24).
+# `cp` writes in place: a shell still running the old file reads on from its old byte
+# offset in the new text. That broke a dogfood run, whose deploy step replaced
+# fleet-dogfood.sh under it (syntax error after 1,313 s). A rename swaps the directory
+# entry instead, so a running script keeps the file it opened and the next run gets the
+# new one. The staging file is a dotfile in the same directory (same filesystem, and no
+# *.py / *.sh / *.plist scan picks it up).
+# Still written in place: a symlinked destination (a rename would replace the link; no
+# warning, the link's target is not a deployed script) and a destination whose rename
+# fails (warned; a file locked with chflags uchg refuses both the rename and the write).
+# Two deploys at once are kept out by the fleet-update mutex; the staging name carries
+# the pid, so even without it two writers never share a staging file.
+# Proof: tests/test_deploy_run_guard.py.
+_install_over() {
+  local from="$1" dest="$2" stage
+  if [[ ! -L "$dest" ]]; then
+    stage="$(dirname "$dest")/.$(basename "$dest").fleet-new.$$"
+    if cp "$from" "$stage" 2>/dev/null && mv -f "$stage" "$dest" 2>/dev/null; then
+      return 0
+    fi
+    rm -f "$stage" 2>/dev/null || true
+    [[ -e "$dest" ]] && warn "  ${dest/$HOME/~}: could not be replaced by rename — written in place (a running copy of it may break)"
+  fi
+  cp "$from" "$dest"
+}
+
 copy_file() {
   local src="$1" dest="$2"
   local src_rel="${src/#$REPO_DIR\//}"
@@ -1600,7 +1626,7 @@ copy_file() {
         ;;
     esac
 
-    cp "$tmp_src" "$dest"
+    _install_over "$tmp_src" "$dest"
     [[ "$tmp_src" != "$src" ]] && rm -f "$tmp_src"
     chmod 644 "$dest"
     # Preserve executable bit

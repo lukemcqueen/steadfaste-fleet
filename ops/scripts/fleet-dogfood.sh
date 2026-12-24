@@ -19,6 +19,14 @@
 # ─────────────────────────────────────────────────────────────
 set -uo pipefail
 
+# One brace group, closed on the last line: bash reads ALL of this file before it runs any
+# of it. Read line by line, a script that is replaced while it runs carries on at its old
+# byte offset in the new text (2026-12-24: the deploy step replaced this file under a
+# running dogfood, which then died on a syntax error). fleet-update.sh no longer writes
+# deployed files in place; this covers any other writer. Every path below ends in `exit`.
+# Proof: tests/test_deploy_run_guard.py.
+{
+
 REPO="${HOME}/steadfaste-fleet"
 
 # Heavy-job slot (operator 2026-12-18): a dogfood run is minutes of deploy + doctor + tests on a dev host shared by
@@ -100,6 +108,67 @@ done
 echo "━━━ fleet-dogfood ━━━"
 _TOT0=$SECONDS
 
+# ── Run record and time limit (operator 2026-12-24) ──────────
+# A run took 1,313 s and nothing said so. Every run now leaves its start, each phase and
+# its end (exit code, total seconds) in dogfood-runs.jsonl, says on stderr when it passes
+# its limit and which phase it is in, and says so again at the end. The limit never stops
+# a run (a half-finished deploy is worse than a slow one; heavy-slot.py stops a deploy at
+# its lane cap). fleet-doctor's "Deploy run time" check reads the record, so a slow run,
+# and one that started and never finished, are reported by the next doctor run on its own.
+# Time spent queued for the deploy slot is not counted: that is heavy-slot's ledger.
+# Limit: 900 s; runs on this host took 437-652 s when the bad one took 1,313 s.
+# Two runs at once: the deploy lane allows one; without it each event is still one short
+# appended line carrying its run id, and the reader groups by that id.
+_RUNS="${HOME}/.steadfaste-fleet/state/dogfood-runs.jsonl"
+_LIMIT="${FLEET_DOGFOOD_LIMIT_S:-900}"
+[[ "$_LIMIT" =~ ^[0-9]+$ ]] || _LIMIT=900
+_LIMIT=$((10#$_LIMIT))               # "0900" is 900, not a bad octal number and not bad JSON
+_MODE="$([[ -z "$DOCTOR_ONLY" ]] && echo full || echo doctor-only)"
+_RUN_ID="$(date +%s)-$$"
+_PHASE="start"
+_WATCH_PID=""
+_run_ev() {
+  printf '{"run":"%s","t":%s,"pid":%s,"limit":%s,"mode":"%s",%s}\n' \
+    "$_RUN_ID" "$(date +%s)" "$$" "$_LIMIT" "$_MODE" "$1" >> "$_RUNS" 2>/dev/null
+}
+_phase() { _PHASE="$1"; _run_ev "\"ev\":\"phase\",\"name\":\"$1\""; }
+_dogfood_finish() {
+  local _rc="$1" _tot=$((SECONDS - _TOT0))
+  [[ -n "$_WATCH_PID" ]] && kill "$_WATCH_PID" 2>/dev/null
+  _WATCH_PID=""
+  _run_ev "\"ev\":\"end\",\"rc\":${_rc},\"total\":${_tot}"
+  if (( _tot > _LIMIT )); then
+    echo "⏱  SLOW: this dogfood run took ${_tot}s (limit ${_LIMIT}s; last phase: ${_PHASE})." \
+         "fleet-doctor reports it under 'Deploy run time'; phase times: ${_RUNS/$HOME/~}"
+  fi
+}
+mkdir -p "$(dirname "$_RUNS")" 2>/dev/null || true
+if [[ -f "$_RUNS" ]] && (( $(wc -l < "$_RUNS") > 600 )); then
+  tail -n 300 "$_RUNS" > "${_RUNS}.tmp.$$" 2>/dev/null && mv -f "${_RUNS}.tmp.$$" "$_RUNS"
+fi
+_run_ev '"ev":"start"' \
+  || echo "⚠️  this run cannot be recorded in ${_RUNS/$HOME/~} — fleet-doctor's 'Deploy run time' will not see it" >&2
+trap '_dogfood_finish $?' EXIT
+# The notice while it runs. It stops with this script: on TERM from _dogfood_finish, and on
+# its own once this script's pid is gone (a killed run must not leave it talking).
+(
+  _sp=""
+  trap '[[ -n "$_sp" ]] && kill "$_sp" 2>/dev/null; exit 0' TERM
+  _nap=$_LIMIT
+  while :; do
+    sleep "$_nap" &
+    _sp=$!
+    wait "$_sp"
+    kill -0 $$ 2>/dev/null || exit 0
+    _now=$(grep -F "\"run\":\"${_RUN_ID}\"" "$_RUNS" 2>/dev/null | grep -F '"ev":"phase"' | tail -1 \
+             | sed 's/.*"name":"\([^"]*\)".*/\1/')
+    echo "⏱  dogfood has run $((SECONDS - _TOT0))s — over its ${_LIMIT}s limit, now in: ${_now:-start}." \
+         "It is not stopped. What else is running: python3 ~/.steadfaste-fleet/scripts/lib/heavy-slot.py status" >&2
+    _nap=300
+  done
+) >/dev/null &
+_WATCH_PID=$!
+
 # Capture the current governance session's task_id BEFORE deploy: the
 # deploy step (fleet-update.sh) purges governance locks (known
 # side-effect), which would make THIS session's own cycle look "leaked"
@@ -118,6 +187,7 @@ if [[ -z "$DOCTOR_ONLY" ]]; then
   #    hardcoding 'main' pulls the stale pre-rewrite history, re-triggering a
   #    stuck interactive rebase (unmerged files) that breaks the deploy sync.
   echo "▶ 1/4 pull latest"
+  _phase pull
   _P0=$SECONDS
   _DEFAULT_BRANCH=$(git -C "$REPO" symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's#refs/remotes/origin/##' || echo "main")
   # ── Fail-closed relock (Luke 2026-10-02) ──
@@ -129,6 +199,7 @@ if [[ -z "$DOCTOR_ONLY" ]]; then
   # idempotent, so a run that never unlocked is a harmless no-op.
   _dogfood_relock() {
     local _rc=$?
+    _dogfood_finish "$_rc"
     bash -c 'hermes-plugin-lock lock 2>/dev/null || sudo -n hermes-plugin-lock lock' >/dev/null 2>&1 || true
     if [[ $_rc -ne 0 ]]; then
       echo "   (relock ran on a failed exit rc=$_rc — enforcement files re-secured)"
@@ -163,6 +234,7 @@ if [[ -z "$DOCTOR_ONLY" ]]; then
   # 2. Deploy — sync deployed files to repo source
   if [[ -f "$UPDATE" ]]; then
     echo "▶ 2/4 deploy"
+    _phase deploy
     _P0=$SECONDS
     bash "$UPDATE" ${FORCE:-} 2>&1 | awk '{ print "   " $0; fflush() }'
     echo "   ✓ deploy: $((SECONDS - _P0))s"
@@ -175,6 +247,7 @@ fi
 
 # 3. Doctor — full state verification
 echo "▶ $([ -z "$DOCTOR_ONLY" ] && echo 3/4 || echo 2/2) doctor"
+_phase doctor
 _DOCTOR0=$SECONDS
 if [[ -n "$QUIET" ]]; then
   DOCTOR_OUT=$(cd "$(dirname "$DOCTOR")" && python3 "$(basename "$DOCTOR")" --quiet 2>&1)
@@ -213,3 +286,4 @@ echo ""
 echo "   (total dogfood: $((SECONDS - _TOT0))s — pull/deploy/doctor above)"
 echo "✅  DOGFOOD PASSED — deployed state verified clean."
 exit 0
+}

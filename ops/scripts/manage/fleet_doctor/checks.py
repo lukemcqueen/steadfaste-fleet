@@ -1203,6 +1203,100 @@ def check_heavy_slot_guard(res: "Results") -> None:
   res.add(name, "PASS", "slot module deployed; pytest plugin and dogfood take a slot; lane waits within limits")
 
 
+def _pid_alive(pid) -> bool:
+  try:
+    os.kill(int(pid), 0)
+  except PermissionError:
+    return True
+  except (OSError, ValueError, TypeError, OverflowError):
+    return False
+  return True
+
+
+def check_deploy_run_time(res: "Results") -> None:
+  """A deploy (fleet-dogfood.sh) that runs too long, or starts and never finishes, is reported (operator
+  2026-12-24: a run took 1,313 s and died on a syntax error, and nothing said so). fleet-dogfood.sh writes
+  each run's start, phases and end to dogfood-runs.jsonl, one JSON line per event, each carrying its run id,
+  pid, limit and mode; this check reads them. It walks back from the newest run to the first one that
+  settles the question. A run over its limit, still going past it, or with no end and no live process is a
+  problem: WARN. A full run (pull, deploy, doctor) that reached the doctor and ended within its limit clears
+  it: PASS, whatever its exit code, which is shown. Everything else settles nothing and the walk goes on: a
+  run still under way within its limit (the doctor runs inside every dogfood, so the current run must not
+  hide a slow one before it), a --doctor-only run, and a run that ended before its doctor phase. WARN, never
+  FAIL: a slow deploy must not also block every push. With no record yet it reports INFO.
+  Proof: tests/test_deploy_run_guard.py."""
+  name = "Deploy run time"
+  log = HOME / ".steadfaste-fleet" / "state" / "dogfood-runs.jsonl"
+  fix = (f"Phase times: {log}. What else is running: python3 ~/.steadfaste-fleet/scripts/lib/heavy-slot.py status. "
+         "The warning clears when a later full fleet-dogfood.sh run reaches its doctor and ends within its limit")
+  try:
+    lines = log.read_text(errors="replace").splitlines()[-600:]
+  except FileNotFoundError:
+    res.add(name, "INFO", "no deploy run recorded on this host yet")
+    return
+  except OSError as exc:
+    res.add(name, "WARN", f"cannot read the deploy run record: {exc}", fix)
+    return
+  runs: dict = {}
+  for line in lines:
+    try:
+      ev = json.loads(line)
+      runs.setdefault(str(ev["run"]), []).append(ev)
+    except (ValueError, KeyError, TypeError):
+      continue                       # a damaged line is not a run
+  # A run whose "start" line was trimmed off the record cannot be timed: leave it out.
+  ordered = [evs for evs in runs.values() if evs[0].get("ev") == "start"]
+  if not ordered:
+    res.add(name, "INFO", "no deploy run recorded on this host yet")
+    return
+  now = time.time()
+
+  def judge(evs):
+    """("problem" | "clear" | "open", text) for one run."""
+    try:
+      start = float(evs[0]["t"])
+      limit = int(evs[0].get("limit", 900))
+    except (KeyError, ValueError, TypeError):
+      return "open", "unreadable run"
+    began = datetime.fromtimestamp(start).strftime("%m-%d %H:%M")
+    full = evs[0].get("mode", "full") == "full"        # records written before the mode field were full runs
+    kind = "run" if full else "doctor-only run"
+    end = next((e for e in evs if e.get("ev") == "end"), None)
+    marks = [(str(e.get("name", "?")), float(e.get("t", start))) for e in evs if e.get("ev") == "phase"]
+    stop = float(end["t"]) if end else now
+    split = ", ".join(f"{n} {int((marks[i + 1][1] if i + 1 < len(marks) else stop) - t)}s"
+                      for i, (n, t) in enumerate(marks))
+    last = marks[-1][0] if marks else "start"
+    if end is not None:
+      total = int(end.get("total", stop - start))
+      rc = end.get("rc", 0)
+      text = (f"{kind} of {began} took {total}s (limit {limit}s" + (f"; {split}" if split else "")
+              + (f"; exit {rc}" if rc else "") + ")")
+      if total > limit:
+        return "problem", text
+      seen = {n for n, _ in marks}
+      return ("clear" if full and {"deploy", "doctor"} <= seen else "open"), text
+    # No end. Past twice the hour a deploy slot may be held, the pid is someone else's by now.
+    if now - start < 7200 and _pid_alive(evs[0].get("pid")):
+      so_far = int(now - start)
+      text = f"{kind} of {began} is still running after {so_far}s (limit {limit}s), now in: {last}"
+      return ("problem" if so_far > limit else "open"), text
+    return "problem", f"{kind} of {began} did not finish: it stopped in phase '{last}' with no end recorded"
+
+  newest = None
+  for evs in reversed(ordered[-20:]):
+    verdict, text = judge(evs)
+    newest = newest or text
+    if verdict == "problem":
+      res.add(name, "WARN", "deploy ran too long or was cut short: " + text
+              + ("" if text == newest else f" (since then: {newest})"), fix)
+      return
+    if verdict == "clear":
+      res.add(name, "PASS", newest if text == newest else f"{newest}; last full deploy: {text}")
+      return
+  res.add(name, "PASS", f"{newest}; no full deploy on record to time yet")
+
+
 def check_session_store_guard(res: "Results") -> None:
   """The cross-project session-store guard (operator 2026-12-17): policy deployed, Claude hook
   registered with the `|| exit 2` shim, Hermes enforcer wired to the same policy — and every

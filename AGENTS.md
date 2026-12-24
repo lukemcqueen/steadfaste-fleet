@@ -320,6 +320,13 @@ the same command again: an unchanged quick pytest selection then takes the long 
 being told to; a long job that needs more takes `--cap <seconds>` (at most 7,200).
 Exit 75 now comes only from `run --no-wait`.
 
+**A slow deploy is reported, not left to be noticed (Luke 2026-12-24).** `fleet-dogfood.sh`
+records every run (start, each phase, end) in `~/.steadfaste-fleet/state/dogfood-runs.jsonl`.
+Past 900 s (`FLEET_DOGFOOD_LIMIT_S`) it says so on stderr with the phase it is in, and again
+at the end; it is not stopped. The doctor's **Deploy run time** check warns on a run over its
+limit and on one that started and never finished, until a later run ends in time. The deploy
+replaces deployed files by rename, so it never rewrites a script that is still running.
+
 **Priority is the operator's call.** Use it only when the operator asks for it in the
 session; every use is written to the ledger. `--priority next` (pytest:
 `STEADFASTE_HEAVY_PRIORITY=next`) puts the job at the front of its lane's queue. `top` also
