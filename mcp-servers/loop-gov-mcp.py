@@ -6680,7 +6680,7 @@ _TESTS_PASSED_RE = re.compile(r"\b[1-9]\d*\s+(?:\w+\s+){0,2}?pass(?:ed|es)?\b"
 # Fail closed by INVERSION: only an explicit zero ("0 failed", "0 checks failed", "failed: 0",
 # "0 errors") is let through; any other fail/error word refuses, whatever the spelling ("3 fail",
 # "FAILED tests/x.py::t", "failed: 3"). Any non-zero exit/rc/returncode/"exit status" refuses.
-_ZERO_FAIL_RE = re.compile(r"\b0\s+(?:\w+\s+){0,2}?(?:fail\w*|errors?)\b"
+_ZERO_FAIL_RE = re.compile(r"(?<![\w.])0\s+(?:(?!(?:pass\w*|skipp?\w*|fail\w*|errors?|xfail\w*|rc|exit)\b)[A-Za-z_]+\s+)?(?:fail\w*|errors?)\b"
                            r"|\b(?:fail\w*|errors?)\b\s*[:=]\s*0\b", re.I)
 _ANY_FAIL_RE = re.compile(r"\b(?:fail\w*|errors?)\b", re.I)
 _EXIT_CODE_RE = re.compile(r"\b(?:rc|exit(?:\s+(?:code|status))?|returncode)\s*[:=]?\s*(\d+)", re.I)

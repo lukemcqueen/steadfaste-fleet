@@ -62,7 +62,11 @@ for bad, why in (("", "empty"), ("   ", "blank"), ("ok", "too short"), (None, "N
                  ("48 passed, exit status 1", "exit status"),
                  ("47 passed, FAILED tests/test_x.py::test_y", "uncounted FAILED line"),
                  ("12 passed, 0 failed, rc=1", "zero failed but non-zero rc"),
-                 ("12 passed, 0 failed, 1 error", "zero failed hides an error")):
+                 ("12 passed, 0 failed, 1 error", "zero failed hides an error"),
+                 ("pytest tests/ → 48 passed 0 skipped 3 failed", "another count's zero absorbs a failure"),
+                 ("48 passed rc=0 3 failed", "rc=0 then a failure"),
+                 ("48 passed 0 xfailed 2 failed", "zero xfailed absorbs a failure"),
+                 ("48 passed 0 errors 0 failed 1 failed", "zeros then a real failure")):
     r, e = fn(bad)
     check(f"refuses {why}: {bad!r}", r is None and bool(e), f"{r!r} {e!r}")
 
