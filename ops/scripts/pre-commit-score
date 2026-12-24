@@ -1254,7 +1254,7 @@ fi
 # Structural blocker for code-before-test. Prevents a commit from
 # introducing NEW production code without a test file in the SAME commit,
 # but ONLY in repos that have test infrastructure (tests/ dir or any
-# test_*.py/*_test.py at HEAD) — otherwise the TDD skill's own exception
+# test file at HEAD, see tdd-test-path below) — otherwise the TDD skill's own exception
 # applies ("projects with zero test infrastructure — ask once").
 #
 # Scope: fires on ADDED code files only (--diff-filter=A). Modified files
@@ -1264,18 +1264,40 @@ fi
 # functionality in a test-capable repo is the unambiguous violation.
 # Fail-closed: no bypass flag (same policy as SKIP_SCORE). A --no-verify
 # commit is caught by the pre-commit sentinel, logged, and its push refused.
-_TDD_CODE_EXTS_RE="\\.(py|ts|tsx|js|jsx|mjs|cjs|go|rs|rb|java|kt|swift|c|cpp|php)$"
+# BEGIN tdd-test-path
+# One question, asked three times below: is this path a test file? (2026-12-24: the gate used to hold
+# three patterns that disagreed. A commit adding apps/web/tests_unit/editor-loss.test.tsx beside new
+# code was refused as untested: the staged-test pattern knew neither a `tests_unit/` folder nor a
+# `*.test.tsx` name, though the new-code filter already took `*.test.*` for a test.)
+# A path is a test file when, case ignored, EITHER
+#   - one of its folders is tests, test, spec, specs, __tests__, __test__, or is joined to "test(s)"
+#     by _ or - at its start or end (tests_unit, tests-e2e, integration_tests, unit-tests). "test"
+#     inside a word (contest, latest, protest_utils) names no test folder. Any file there counts,
+#     whatever its extension, as before;
+#   - or its file name is a code file (the extensions below) that starts with test_, test- or spec.,
+#     or holds _test. _spec. .test. or .spec. (store_test.go, a.test.tsx, user_spec.rb).
+# Pure bash, no subprocess for a lower-case path (bash 3.2 on macOS and bash 5 on Linux).
+# Proof: tests/test_tdd_gate_test_paths.py runs this block as it stands here.
+_TDD_CODE_EXTS_RE='\.(py|ts|tsx|js|jsx|mjs|cjs|go|rs|rb|java|kt|swift|c|cpp|php)$'
+_TDD_TEST_DIR_RE='(^|/)(tests?|specs?|__tests?__|tests?[_-][a-z0-9_-]+|[a-z0-9_-]+[_-]tests?)/'
+_TDD_TEST_NAME_RE='^(test_|test-|spec\.)|(_test|_spec)\.|\.test\.|\.spec\.'
+_tdd_is_test_path() {
+  local p="$1" base
+  if [[ "$p" == *[A-Z]* ]]; then p=$(printf '%s' "$p" | tr '[:upper:]' '[:lower:]'); fi
+  if [[ "$p" =~ $_TDD_TEST_DIR_RE ]]; then return 0; fi
+  base="${p##*/}"
+  [[ "$base" =~ $_TDD_TEST_NAME_RE && "$base" =~ $_TDD_CODE_EXTS_RE ]]
+}
+# END tdd-test-path
 _TDD_ADDED=$(git -c core.quotePath=false diff --cached --no-renames --name-only --diff-filter=A 2>/dev/null || true)
 _TDD_NEW_CODE=""
 if [[ -n "$_TDD_ADDED" ]]; then
   while IFS= read -r _f; do
     [[ -z "$_f" ]] && continue
     # Skip test files and test paths — they ARE the RED step
+    _tdd_is_test_path "$_f" && continue
     _lowf=$(echo "$_f" | tr '[:upper:]' '[:lower:]')
-    echo "$_lowf" | grep -qE "(^|/)(tests?|spec|__test__)/" && continue
-    _base=$(basename "$_lowf")
-    echo "$_base" | grep -qE "^(test_|test-|spec\\.)|(_test|_spec|_test)\\.|\\.test\\.|\\.spec\\." && continue
-    echo "$_lowf" | grep -qE "$_TDD_CODE_EXTS_RE" && _TDD_NEW_CODE="${_TDD_NEW_CODE}${_f}\n"
+    [[ "$_lowf" =~ $_TDD_CODE_EXTS_RE ]] && _TDD_NEW_CODE="${_TDD_NEW_CODE}${_f}\n"
   done <<< "$_TDD_ADDED"
 fi
 if [[ -n "$_TDD_NEW_CODE" ]]; then
@@ -1283,12 +1305,17 @@ if [[ -n "$_TDD_NEW_CODE" ]]; then
   _HAS_TEST_INFRA=0
   if [[ -d "$REPO_ROOT/tests" ]] || [[ -d "$REPO_ROOT/test" ]] || [[ -d "$REPO_ROOT/spec" ]]; then
     _HAS_TEST_INFRA=1
-  elif git ls-tree -r --name-only HEAD 2>/dev/null | grep -qE "(^|/)(tests?|spec)/|(^|/)(test_|.*_test)\\.(py|ts|js|go|rb|java)$"; then
-    _HAS_TEST_INFRA=1
+  else
+    while IFS= read -r _f; do
+      if _tdd_is_test_path "$_f"; then _HAS_TEST_INFRA=1; break; fi
+    done < <(git -c core.quotePath=false ls-tree -r --name-only HEAD 2>/dev/null || true)
   fi
   if [[ "$_HAS_TEST_INFRA" -eq 1 ]]; then
     # Any test file staged in this commit?
-    _STAGED_TEST=$(git -c core.quotePath=false diff --cached --no-renames --name-only 2>/dev/null | grep -E "(^|/)(tests?|spec|__test__)/|(^|/)(test_|.*_test)\\.(py|ts|js|go|rb|java)$" | head -1 || true)
+    _STAGED_TEST=""
+    while IFS= read -r _f; do
+      if [[ -n "$_f" ]] && _tdd_is_test_path "$_f"; then _STAGED_TEST="$_f"; break; fi
+    done < <(git -c core.quotePath=false diff --cached --no-renames --name-only 2>/dev/null || true)
     if [[ -z "$_STAGED_TEST" ]]; then
       echo ""
       echo "❌  TDD IRON LAW VIOLATION — new production code without a test"
