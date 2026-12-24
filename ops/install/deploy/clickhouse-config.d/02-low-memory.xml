@@ -88,63 +88,81 @@
     <mark_cache_size>67108864</mark_cache_size>                          <!-- 64 MB (default 5 GB, was 128 MB) -->
     <cache_size_to_ram_max_ratio>0.3</cache_size_to_ram_max_ratio>       <!-- max 30% RAM for all caches -->
 
-    <!-- ── Disable verbose system log tables ── -->
+    <!-- ── System logs: throttled, partitioned by day, expired by TTL ──
+         Retention is set PER LOG with <ttl>. There is no server-wide
+         "<database_system><x_log_ttl>" setting: ClickHouse ignores unknown
+         top-level elements without an error, so a block like that expires
+         nothing (cisnet02, 2026-12: 118 GiB of system.trace_log in 38 days).
+         Daily partitions let the TTL drop a whole day at once instead of
+         rewriting a monthly part, which is what a low-memory merge needs.
+
+         Changing <partition_by> or <ttl> changes the table definition: at the
+         next restart ClickHouse renames the old table to <name>_N and creates
+         a new one. The renamed tables keep their data on disk until dropped
+         (see README-langfuse-clickhouse.md, "Old system log tables").
+         tests/ops-scripts/test_clickhouse_system_log_config.py guards this. -->
     <text_log>
         <database>system</database>
         <table>text_log</table>
-        <partition_by>toYYYYMM(event_date)</partition_by>
+        <partition_by>event_date</partition_by>
+        <ttl>event_date + INTERVAL 14 DAY DELETE</ttl>
         <flush_interval_milliseconds>7500</flush_interval_milliseconds>
         <level>error</level>
     </text_log>
     <metric_log>
         <database>system</database>
         <table>metric_log</table>
+        <partition_by>event_date</partition_by>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
         <flush_interval_milliseconds>60000</flush_interval_milliseconds>
         <collect_interval_milliseconds>60000</collect_interval_milliseconds>
     </metric_log>
     <asynchronous_metric_log>
         <database>system</database>
         <table>asynchronous_metric_log</table>
+        <partition_by>event_date</partition_by>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
         <flush_interval_milliseconds>60000</flush_interval_milliseconds>
         <collect_interval_milliseconds>60000</collect_interval_milliseconds>
     </asynchronous_metric_log>
     <query_log>
         <database>system</database>
         <table>query_log</table>
-        <partition_by>toYYYYMM(event_date)</partition_by>
+        <partition_by>event_date</partition_by>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
         <flush_interval_milliseconds>30000</flush_interval_milliseconds>
     </query_log>
     <query_thread_log>
         <database>system</database>
         <table>query_thread_log</table>
+        <partition_by>event_date</partition_by>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
         <flush_interval_milliseconds>30000</flush_interval_milliseconds>
-        <level>error</level>
     </query_thread_log>
     <query_views_log>
         <database>system</database>
         <table>query_views_log</table>
+        <partition_by>event_date</partition_by>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
         <flush_interval_milliseconds>30000</flush_interval_milliseconds>
-        <level>error</level>
     </query_views_log>
-    <trace_log>
-        <database>system</database>
-        <table>trace_log</table>
-        <flush_interval_milliseconds>30000</flush_interval_milliseconds>
-        <level>error</level>
-    </trace_log>
     <part_log>
         <database>system</database>
         <table>part_log</table>
+        <partition_by>event_date</partition_by>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
         <flush_interval_milliseconds>60000</flush_interval_milliseconds>
     </part_log>
 
-    <!-- ── System log TTL: auto-expire old data to prevent merge memory pressure ── -->
-    <database_system>
-        <trace_log_ttl>7</trace_log_ttl>           <!-- 7 days -->
-        <metric_log_ttl>7</metric_log_ttl>          <!-- 7 days -->
-        <asynchronous_metric_log_ttl>7</asynchronous_metric_log_ttl>  <!-- 7 days -->
-        <query_log_ttl>7</query_log_ttl>            <!-- 7 days -->
-        <text_log_ttl>14</text_log_ttl>             <!-- 14 days -->
-    </database_system>
+    <!-- ── trace_log: off ──
+         Nothing here reads stack-trace samples. Removing the table is the only
+         setting that holds whatever profiler a query or a later image turns on. -->
+    <trace_log remove="1"/>
+
+    <!-- ── Memory profiler: off ──
+         Default 4 MiB: the server records a stack trace to trace_log each time
+         total memory moves by that step, independent of the query profilers
+         (those are off in 03-profile-defaults.xml). 0 disables it. -->
+    <total_memory_profiler_step>0</total_memory_profiler_step>
 
 </clickhouse>

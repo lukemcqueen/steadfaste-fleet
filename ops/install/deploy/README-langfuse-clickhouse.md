@@ -30,7 +30,7 @@ deploy/
 | File | Mount Target | Purpose |
 |------|-------------|---------|
 | `01-log-level.xml` | `config.d/` | Server-level: reduce ClickHouse logging |
-| `02-low-memory.xml` | `config.d/` | **Default low-memory config** — thread pools, merge size caps, cache caps, system log TTL. Designed to run stably in a **2 GiB container**. See "Configuration Reference" below for all settings. |
+| `02-low-memory.xml` | `config.d/` | **Default low-memory config** — thread pools, merge size caps, cache caps, system log retention. Designed to run stably in a **2 GiB container**. See "Configuration Reference" below for all settings. |
 | `03-profile-defaults.xml` | `users.d/` | Profile-level: per-query memory, threads, block size |
 
 ---
@@ -431,15 +431,25 @@ All settings in `02-low-memory.xml` — this is the **default low-memory configu
 | `mark_cache_size` | **128 MB** (5 GB) | Cache for index marks (sparse index lookups). |
 | `cache_size_to_ram_max_ratio` | **0.4** (0.5) | Max fraction of RAM usable by all caches combined. |
 
-#### System Log TTL (prevent part accumulation)
+#### System log retention (prevent part accumulation)
+
+Retention is set **per log**, inside each `<x_log>` element. There is no
+server-wide `<database_system><x_log_ttl>` setting: ClickHouse ignores unknown
+top-level elements without an error, so the block this file used to carry
+expired nothing.
+
+| Log | `partition_by` | `ttl` | Why |
+|-----|----------------|-------|-----|
+| `metric_log`, `asynchronous_metric_log`, `query_log`, `query_thread_log`, `query_views_log`, `part_log` | `event_date` | `event_date + INTERVAL 7 DAY DELETE` | Daily partitions let the TTL drop a whole day instead of rewriting a monthly part. |
+| `text_log` | `event_date` | `event_date + INTERVAL 14 DAY DELETE` | Error logs kept longer for debugging. |
+| `trace_log` | — | — | Removed (`<trace_log remove="1"/>`). Nothing reads it. |
 
 | Setting | Value | Why |
 |---------|-------|-----|
-| `trace_log_ttl` | 7 days | Auto-expire log entries. Without TTL, system tables accumulate parts forever, causing more merges. |
-| `metric_log_ttl` | 7 days | Same. |
-| `asynchronous_metric_log_ttl` | 7 days | Same. |
-| `query_log_ttl` | 7 days | Same. |
-| `text_log_ttl` | 14 days | Error logs kept longer for debugging. |
+| `total_memory_profiler_step` (server, `02-low-memory.xml`) | 0 (default 4 MiB) | The memory profiler writes a stack trace to `trace_log` on each step, independent of the query profilers. |
+| `memory_profiler_step` (profile, `03-profile-defaults.xml`) | 0 (default 4 MiB) | Same, per query. |
+
+Guarded by `tests/ops-scripts/test_clickhouse_system_log_config.py`.
 
 #### What NOT to Change (CH 25.5-alpine crash risk)
 
@@ -690,6 +700,14 @@ python3 ~/steadfaste-fleet/deploy/extract_langfuse_env.py > ~/steadfaste-fleet/.
 system tables, this causes unbounded growth. On cisnet02: 55G volume, of which
 system.trace_log = 48G / 3.2B rows while the Langfuse default DB was 232 MiB.
 
+**Second cause (2026-12):** with both query profilers at 0, the *memory*
+profiler (`total_memory_profiler_step` on the server, `memory_profiler_step` in
+the profile, both default 4 MiB) kept writing to `system.trace_log`: 118 GiB in
+38 days on cisnet02. The `<database_system>` `*_ttl` block that was meant to
+expire it is not a ClickHouse setting and did nothing. The shipped config now
+removes `trace_log`, sets both memory profiler steps to 0, and gives the other
+system logs a real per-log `<ttl>` (see "System log retention" above).
+
 **Fix — disable the profiler:**
 
 Add to `~/langfuse/clickhouse-config.d/03-profile-defaults.xml` (the profile for
@@ -702,6 +720,35 @@ the `default` user, mounted to `/etc/clickhouse-server/users.d/`):
 
 Then restart ClickHouse (`docker compose stop clickhouse && docker compose up -d clickhouse`).
 `SYSTEM RELOAD USERS` alone is NOT sufficient — verified stale values pre-restart on CH 25.12.11.
+
+**Rolling the config out to a host:** copying the files is not enough.
+ClickHouse reads these settings at start, so restart it:
+
+```bash
+cd ~/langfuse && docker compose restart clickhouse
+```
+
+**Old system log tables:** the restart changes the definition of the seven
+logs, so ClickHouse renames each old table to `<name>_N` (`query_log_0`, …) and
+starts a new one. The renamed tables and the old `system.trace_log` are no
+longer written to, but their data stays on disk. List them with their sizes:
+
+```bash
+docker exec langfuse-clickhouse-1 clickhouse-client -q "
+  SELECT table, formatReadableSize(sum(bytes_on_disk)) AS size, sum(rows) AS rows
+  FROM system.parts
+  WHERE database = 'system' AND active
+    AND (table = 'trace_log' OR match(table, '_log_[0-9]+\$'))
+  GROUP BY table ORDER BY sum(bytes_on_disk) DESC"
+```
+
+Dropping is permanent: report the sizes and get the operator's approval first.
+Then, per table:
+
+```bash
+docker exec langfuse-clickhouse-1 clickhouse-client -q \
+  "DROP TABLE system.<table> SYNC SETTINGS max_table_size_to_drop = 0"
+```
 
 **Fix — truncate oversized system tables:**
 
@@ -729,6 +776,19 @@ auto-targets only oversized tables. Silent when healthy.
 docker exec langfuse-clickhouse-1 clickhouse-client \
   -q "SELECT name, value FROM system.settings WHERE name LIKE '%query_profiler%'"
 # Expected: query_profiler_real_time_period_ns = 0
+
+# Memory profiler disabled, trace_log gone
+docker exec langfuse-clickhouse-1 clickhouse-client \
+  -q "SELECT name, value FROM system.settings WHERE name = 'memory_profiler_step'
+      UNION ALL SELECT name, value FROM system.server_settings WHERE name = 'total_memory_profiler_step'"
+# Expected: both 0
+
+# Retention applied
+docker exec langfuse-clickhouse-1 clickhouse-client \
+  -q "SELECT name, partition_key, extract(create_table_query, 'TTL [^S]+') FROM system.tables
+      WHERE database = 'system' AND name IN ('text_log','metric_log','asynchronous_metric_log',
+        'query_log','query_thread_log','query_views_log','part_log')"
+# Expected: partition_key = event_date and a TTL on every row
 
 # System db small
 docker exec langfuse-clickhouse-1 clickhouse-client \

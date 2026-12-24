@@ -72,12 +72,11 @@ Drop these into `<compose-dir>/clickhouse-config.d/` and mount as volumes in doc
         <table>query_log</table>
         <flush_interval_milliseconds>30000</flush_interval_milliseconds>
     </query_log>
-    <trace_log>
-        <database>system</database>
-        <table>trace_log</table>
-        <flush_interval_milliseconds>30000</flush_interval_milliseconds>
-        <level>error</level>
-    </trace_log>
+    <!-- trace_log off, and the memory profiler that feeds it (default step
+         4 MiB) off: 118 GiB in 38 days on cisnet02 with the query profilers
+         already disabled. Also set memory_profiler_step=0 in the profile. -->
+    <trace_log remove="1"/>
+    <total_memory_profiler_step>0</total_memory_profiler_step>
     <part_log>
         <database>system</database>
         <table>part_log</table>
@@ -128,6 +127,18 @@ services:
 | Processor profile log | on | disabled | Langfuse never reads it |
 | Session log | on | disabled | Not used by Langfuse |
 | Error log | on | disabled | Errors already go to text_log at error level |
+
+## System log retention
+
+Retention is per log: add `<partition_by>event_date</partition_by>` and
+`<ttl>event_date + INTERVAL 7 DAY DELETE</ttl>` inside each `<x_log>` element.
+A `<database_system><x_log_ttl>7</x_log_ttl></database_system>` block is **not**
+a ClickHouse setting; the server ignores it silently and nothing expires. The
+fleet's shipped file (`ops/install/deploy/clickhouse-config.d/02-low-memory.xml`)
+is the reference, and `tests/ops-scripts/test_clickhouse_system_log_config.py`
+guards it. ClickHouse must be restarted to apply; the restart renames the old
+log tables to `<name>_N`, which keep their data until dropped (commands in
+`ops/install/deploy/README-langfuse-clickhouse.md`).
 
 ## Initial cleanup
 

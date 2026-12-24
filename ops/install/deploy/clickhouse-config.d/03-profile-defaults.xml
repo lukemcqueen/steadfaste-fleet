@@ -25,6 +25,10 @@
                  Must be in users.d profile AND container restarted. -->
             <query_profiler_real_time_period_ns>0</query_profiler_real_time_period_ns>
             <query_profiler_cpu_time_period_ns>0</query_profiler_cpu_time_period_ns>
+            <!-- Per-query memory profiler (default step 4 MiB) also writes stack
+                 traces to trace_log, separately from the two samplers above:
+                 118 GiB in 38 days on cisnet02 with those already at 0. -->
+            <memory_profiler_step>0</memory_profiler_step>
         </default>
     </profiles>
 </clickhouse>
