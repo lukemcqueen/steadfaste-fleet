@@ -382,8 +382,9 @@ selector's input (name the file in a test, or map it), not just the failure.
 **The gates run no tests; they read the receipt your run left.** Every pytest run writes a
 test receipt (`~/.steadfaste-fleet/state/test-receipts/<repo>/`). The commit hook scores the
 staged change from it and says `unmeasured` when no run covers it (it never runs the suite).
-The push hook and `end_change` ask whether a receipt covers the range, and report it when
-none does. So run `fleet-test.sh` on the content you will commit, before you close or push.
+The push hook and `end_change` ask whether a receipt covers the range. `end_change` refuses
+the close when none does (the lock stays held; run the tests it names and close again); the
+push hook reports it. So run `fleet-test.sh` on the committed content before you close or push.
 A close that cannot be tested says so in its note: `Known limits: tests — <reason>`.
 A test command that is not pytest records itself with
 `python3 ~/.steadfaste-fleet/scripts/lib/test-receipt-check.py run -- <command>`.

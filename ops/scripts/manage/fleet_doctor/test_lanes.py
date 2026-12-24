@@ -10,7 +10,8 @@ A stdlib-only leaf module (no relative imports), so a test can load it alone. Fo
                              no longer fits its hour; raising the cap is not the fix), WARN on one.
   Test receipt gates         FAIL when the validator or selector is not deployed, the validator does not run, or
                              a deployed gate (pre-push, close) does not call it. The detail shows the mode and
-                             what the gates decided over 7 days.
+                             what the gates decided over 7 days. WARN when a gate has logged 20 decisions in
+                             observe mode: read them and enforce it, or fix what they show.
   Private test slot pools    WARN when a repo on this host still starts tests behind its own load guard or slot
                              pool instead of the host scheduler (heavy-slot.py). A heuristic: see PRIVATE_POOL.
 
@@ -28,6 +29,7 @@ from pathlib import Path
 
 DAY = 86400
 BEHIND_COMMITS = 20
+OBSERVE_ENOUGH = 20        # observe-mode decisions after which a gate that still refuses nothing is a WARN
 SCAN_BUDGET_S = 20
 SCAN_DEPTH = 3
 SKIP_DIRS = {"Library", "Applications", "Desktop", "Documents", "Downloads", "Movies", "Music", "Pictures",
@@ -188,13 +190,24 @@ def check_test_receipt_gates(res) -> None:
     modes = {g: ("enforce" if re.search(rf'"{g}":\s*True', text) else "observe") for g in ("push", "close")}
     since = time.time() - 7 * DAY
     counts: dict = {}
-    for row in _jsonl(state() / "test-receipts" / "gate-log.jsonl"):
+    log = state() / "test-receipts" / "gate-log.jsonl"
+    rows = _jsonl(log)
+    for row in rows:
         if _epoch(row.get("ts")) >= since:
             key = f"{row.get('gate')} {row.get('outcome')}"
             counts[key] = counts.get(key, 0) + 1
     seen = ", ".join(f"{k} {v}" for k, v in sorted(counts.items())) or "no gate decision logged"
-    res.add(name, "PASS", f"validator and selector deployed and wired; push: {modes['push']}, close: "
-                          f"{modes['close']}; 7 days: {seen}")
+    detail = (f"validator and selector deployed and wired; push: {modes['push']}, close: {modes['close']}; "
+              f"7 days: {seen}")
+    for gate, mode in modes.items():
+        observed = sum(1 for r in rows if r.get("gate") == gate and r.get("mode") == "observe")
+        if mode == "observe" and observed >= OBSERVE_ENOUGH:
+            res.add(name, "WARN", f"the {gate} gate has logged {observed} decisions in observe mode and still "
+                                  f"refuses nothing; {detail}",
+                    f"Read {log}: when its would-refuse lines are right, enforce the gate (ENFORCE in "
+                    "ops/scripts/lib/test-receipt-check.py, a reviewed change); when one is wrong, fix that first.")
+            return
+    res.add(name, "PASS", detail)
 
 
 def _epoch(ts) -> float:

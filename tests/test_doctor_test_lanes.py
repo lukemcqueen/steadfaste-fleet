@@ -181,6 +181,12 @@ def test_receipt_gates_fail_until_validator_selector_and_both_gates_are_deployed
          str(LIB / "test-receipt-check.py")], capture_output=True, text=True, check=True).stdout)
     for gate, on in modes.items():
         assert f"{gate}: {'enforce' if on else 'observe'}" in detail, "the doctor must show the mode the code is in"
+    observing = [g for g, on in modes.items() if not on]
+    if observing:
+        log.write_text("".join(json.dumps({"ts": int(time.time()), "gate": observing[0], "mode": "observe",
+                                           "outcome": "covered"}) + "\n" for _ in range(20)))
+        name, status, detail, fix = host.one(check)
+        assert status == "WARN" and "20 decisions in observe mode" in detail and "gate-log.jsonl" in fix
 
 
 def test_a_repo_with_its_own_load_guard_is_reported_and_a_caller_of_the_scheduler_is_not(host):

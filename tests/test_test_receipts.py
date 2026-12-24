@@ -5,6 +5,7 @@ to the one that is accepted, so a validator that says yes to everything fails th
 """
 import importlib.util
 import json
+import re
 import os
 import subprocess
 import sys
@@ -454,8 +455,12 @@ def test_known_bad_a_gate_that_cannot_verify_refuses_in_enforce_mode(repo, tmp_p
 
 
 def test_the_gates_ship_in_the_mode_the_design_says():
-    """Flipping a gate to enforce is a reviewed change that edits this test with it."""
-    assert rc.ENFORCE == {"push": False, "close": False}
+    """Flipping a gate to enforce is a reviewed change that edits this test with it.
+
+    close enforces: a refusal there can be waived in the close note (`Known limits: tests — <reason>`), so a
+    wrong refusal costs one logged line. push observes: it has no waiver, so a wrong refusal would strand a
+    push, and it stays off until the gate log shows its refusals are right (the doctor counts them)."""
+    assert rc.ENFORCE == {"push": False, "close": True}
 
 
 def test_the_gate_cli_prints_the_message_and_exits_with_the_verdict(repo, tmp_path):
@@ -526,13 +531,13 @@ def _unpushed_change(repo):
     return _commit(repo, "work")
 
 
-def _enforcing_copy(tmp_path):
-    """The validator with the close gate switched to enforce, as slice 6 will ship it."""
-    lib = tmp_path / "enforcing"
+def _copy_with_close(tmp_path, enforce):
+    """The validator with the close gate in the given mode, whatever mode it ships in."""
+    lib = tmp_path / ("enforcing" if enforce else "observing")
     lib.mkdir()
-    text = LIB.read_text()
-    assert text.count('"close": False') == 1
-    (lib / LIB.name).write_text(text.replace('"close": False', '"close": True'))
+    text, n = re.subn(r'"close": (True|False)', f'"close": {enforce}', LIB.read_text())
+    assert n == 1
+    (lib / LIB.name).write_text(text)
     (lib / "test-select.py").write_text((LIB.parent / "test-select.py").read_text())
     return lib / LIB.name
 
@@ -540,6 +545,7 @@ def _enforcing_copy(tmp_path):
 def test_known_bad_the_close_reports_an_uncovered_range_and_refuses_nothing_in_observe_mode(repo, tmp_path, gov):
     _write(repo, {"docs/x.md": "second\n"})
     _unpushed_change(repo)
+    gov._TEST_RECEIPT_CHECK = _copy_with_close(tmp_path, False)
     refuse, text = gov._test_receipt_gate(repo, "done")
     assert refuse is False and text.startswith("[observe] no test receipt covers this range"), text
     log = tmp_path / "home" / ".steadfaste-fleet" / "state" / "test-receipts" / "gate-log.jsonl"
@@ -550,7 +556,7 @@ def test_known_bad_the_close_reports_an_uncovered_range_and_refuses_nothing_in_o
 def test_known_bad_the_close_refuses_an_uncovered_range_once_the_gate_enforces(repo, tmp_path, gov):
     _write(repo, {"docs/x.md": "second\n"})
     _unpushed_change(repo)
-    gov._TEST_RECEIPT_CHECK = _enforcing_copy(tmp_path)
+    gov._TEST_RECEIPT_CHECK = _copy_with_close(tmp_path, True)
     refuse, text = gov._test_receipt_gate(repo, "done")
     assert refuse is True and "fleet-test.sh" in text, text
     refuse, text = gov._test_receipt_gate(repo, "done\nKnown limits: tests — the suite needs the lab host\n")

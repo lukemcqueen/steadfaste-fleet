@@ -56,9 +56,15 @@ whatever it finds, prints `[observe] no test receipt covers this range: …` and
 `would-refuse`. In **enforce** mode an uncovered range exits 1 and the push or close is
 refused with the reason and the command that produces a covering receipt.
 
-The gates shipped in observe mode. Changing a switch is a reviewed change:
+Changing a switch is a reviewed change:
 `tests/test_test_receipts.py::test_the_gates_ship_in_the_mode_the_design_says` pins the
 shipped values and has to be edited with it. The current values are in that test, not here.
+
+Why the two gates differ: a close refusal can be waived in the close note, so a wrong refusal
+costs one logged line; that gate enforces. A push refusal has no waiver, so that gate stays in
+observe mode until its log shows the refusals are right. The doctor (`Test receipt gates`) shows
+each gate's mode and its decisions over 7 days, and warns once the push gate has logged
+20 observe-mode decisions: read them, then enforce it or fix what they show.
 
 ## Failure behaviour
 

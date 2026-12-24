@@ -56,7 +56,7 @@ SCAN = 300                      # newest receipts a scan reads
 HERE = Path(__file__).resolve().parent
 # Which gates refuse. False = observe: log and say what would be refused, refuse nothing. Flipped in the repo, by a
 # reviewed change, once the gate log shows the refusals are right (docs/design/test-receipts.md).
-ENFORCE = {"push": False, "close": False}
+ENFORCE = {"push": False, "close": True}
 
 
 def _git(repo, *args, stdin=None):
@@ -349,14 +349,18 @@ def gate(name: str, repo, base, tip, waived: str = "", state: Path | None = None
             fh.write(json.dumps(entry, sort_keys=True) + "\n")
     except OSError:
         pass
-    how = "ops/scripts/fleet-test.sh" + (" --full" if need_full or "full run" in reason else "")
+    runner = "ops/scripts/fleet-test.sh" if (repo / "ops/scripts/fleet-test.sh").is_file() \
+        else "~/.steadfaste-fleet/scripts/fleet-test.sh"
+    how = runner + (" --full" if need_full or "full run" in reason else "")
+    other = ("\n    Tests that are not pytest leave a receipt with: python3 "
+             "~/.steadfaste-fleet/scripts/lib/test-receipt-check.py run -- <test command>")
     if outcome == "covered":
         return 0, f"test receipt: {reason}" + ("" if found == NONE_NEEDED else f" ({found})")
     if outcome == "waived":
         return 0, f"test receipt: none covers this range ({reason}); waived: {waived.strip()}"
     if outcome == "refused":
         return 1, (f"no test receipt covers this range: {reason}.\n"
-                   f"    Run {how} on the committed tree, then retry. Nothing else needs to change.")
+                   f"    Run {how} on the committed tree, then retry. Nothing else needs to change.{other}")
     return 0, (f"[observe] no test receipt covers this range: {reason}.\n"
                f"    Nothing is refused yet. Once this gate enforces, the {name} would stop here; "
                f"run {how} first to see it pass.")
