@@ -235,6 +235,38 @@ def test_known_bad_a_targeted_run_never_covers_a_change_that_needs_the_full_suit
     assert "the gate asked for a full run" in _scan(tmp_path, repo, "HEAD~1", "HEAD", "--need-full")
 
 
+def test_known_bad_a_helper_the_run_saw_but_the_commit_lacks_is_not_covered(repo, tmp_path):
+    """The tests passed with an uncommitted helper in the tree; the commit holds only the caller."""
+    _write(repo, {"src/a.py": "A = 2\n", "src/helper.py": "H = 1\n",
+                  "tests/test_a.py": TEST_A + "\nP2 = 'src/helper.py'\n"})
+    assert _pytest(repo, tmp_path, "tests/test_a.py").returncode == 0
+    _git(repo, "add", "src/a.py", "tests/test_a.py")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "a without its helper")
+    out = _scan(tmp_path, repo, "HEAD~1")
+    assert out.startswith("0 ") and "the run saw uncommitted src/helper.py" in out, out
+    _git(repo, "add", "src/helper.py")                       # committed as tested: the same receipt covers it
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "the helper")
+    assert _scan(tmp_path, repo, "HEAD~2").startswith("1 ")
+
+
+def test_known_bad_a_full_run_with_an_uncommitted_fix_outside_the_range_is_not_covered(repo, tmp_path):
+    _write(repo, {"src/a.py": "A = 2\n", "src/b.py": "B = 2\n"})
+    assert _pytest(repo, tmp_path).returncode == 0           # full run; b.py's fix is never committed
+    _git(repo, "add", "src/a.py")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "a only")
+    for flags in ((), ("HEAD", "--need-full")):
+        out = _scan(tmp_path, repo, "HEAD~1", *flags)
+        assert out.startswith("0 ") and "the run saw uncommitted src/b.py" in out, out
+
+
+def test_an_uncommitted_file_no_test_reads_does_not_spoil_the_receipt(repo, tmp_path):
+    _write(repo, {"src/a.py": "A = 2\n", "docs/scratch.md": "notes\n"})
+    assert _pytest(repo, tmp_path, "tests/test_a.py").returncode == 0
+    _git(repo, "add", "src/a.py")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "a")
+    assert _scan(tmp_path, repo, "HEAD~1").startswith("1 ")
+
+
 def test_a_full_run_of_the_exact_tree_covers_it(repo, tmp_path):
     _write(repo, {"conftest.py": "# test infrastructure\n"})
     _commit(repo, "infra")

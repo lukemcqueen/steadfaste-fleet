@@ -225,6 +225,19 @@ def _covers(receipt, repo, base, tip, need_full):
         tested = dirty[p] if p in dirty else _blob(repo, head, p)
         if tested != rng["blobs"][p]:
             return False, f"{p} is not the content the run tested"
+    # The run also saw every uncommitted path OUTSIDE the range. One the tip does not hold in that form (a helper
+    # never committed, a fix left in the tree) means the tests passed on content the tip lacks, unless no test
+    # reads that path at all.
+    strays = sorted(p for p in dirty if p not in rng["blobs"] and dirty[p] != _blob(repo, tip, p))
+    if strays:
+        key = ("strays", tuple(strays))
+        if key not in rng:
+            rng[key] = sel.select(repo, strays)
+        v = rng[key]
+        if not (v["verdict"] == "targeted" and not v["test_files"]):
+            return False, (f"the run saw uncommitted {strays[0]}"
+                           + (f" and {len(strays) - 1} more" if len(strays) > 1 else "")
+                           + ", which the tip does not hold in that form (commit it, or rerun with a clean tree)")
     ran = set(receipt.get("files_run_fully") or [])
     if verdict["verdict"] == "targeted" and not need_full:
         missing = [t for t in verdict["test_files"] if t not in ran]

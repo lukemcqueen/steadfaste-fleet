@@ -91,8 +91,19 @@ no receipt. A repo whose tests are not pytest records a run with
 `test-receipt-check.py run -- <command>`; it counts as a full run only when the command is
 the repo's own `ops/scripts/test-command.sh` with no arguments.
 
+## Uncommitted files the run saw
+
+A run also sees every uncommitted file outside the range. When the tip does not hold such a
+file in the form the run saw (a helper never committed, a fix left in the tree), the receipt
+does not cover the range, unless the selector says no test reads that file. The reason reads
+`the run saw uncommitted <path>, which the tip does not hold in that form`: commit the file,
+or run the tests again with a clean tree. In a checkout that holds another session's
+uncommitted code, that means a run in a clean worktree of the commit.
+
 ## Known limits
 
+- Content that differs between the tested commit and the tip outside the range (the base moved
+  under a targeted run) is not compared; the full run after landing is what catches that.
 - A run started with pytest-xdist workers writes no receipt from the controller.
 - The always-review list is the fleet repo's; another repo has that rule only if it carries
   its own `ops/scripts/lib/always-review-paths.txt`.
