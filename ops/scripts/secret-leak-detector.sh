@@ -84,21 +84,23 @@ if ! git rev-parse --git-dir >/dev/null 2>&1; then
   exit 0
 fi
 
-REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || true)
 # The public repo is the same repo from any of its linked worktrees or a symlink.
-# git exports GIT_DIR (and friends) to a hook run from a linked worktree, and an inherited GIT_DIR
-# overrides the current folder: without the unset, both calls below answer for the COMMITTING repo, they
-# match, and every linked worktree of a private project reads as the public repo. Cleared ONLY in this
-# subshell: the scan of staged files further down needs the inherited GIT_INDEX_FILE (`git commit -- <path>`).
+# Two lookups, two different rules about the git variables a hook inherits (GIT_DIR and friends):
+#   - PII_PUBLIC_REPO is ANOTHER repo: an inherited GIT_DIR overrides the current folder, so the variables
+#     are cleared in that subshell, or the answer is the COMMITTING repo's and every linked worktree of a
+#     private project reads as the public repo (git exports GIT_DIR to hooks run from a linked worktree).
+#   - The committing repo is whatever git says it is WITH those variables: on
+#     `git --git-dir=<repo>/.git --work-tree=<elsewhere> commit` they are the only thing that names it.
+# Nothing is cleared outside the one subshell: the scan of staged files further down needs the inherited
+# GIT_INDEX_FILE (`git commit -- <path>`).
 # Proof: tests/test_leak_detector_worktree_scope.py (real commits through a real pre-commit hook).
-_git_dir_of() {
-  (
-    unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX
-    cd "$1" 2>/dev/null && cd "$(git rev-parse --git-common-dir 2>/dev/null)" 2>/dev/null && pwd -P
-  ) || true
-}
-_PUBLIC_GIT=$(_git_dir_of "$PII_PUBLIC_REPO")
-if [[ -n "$_PUBLIC_GIT" && "$(_git_dir_of "$REPO_ROOT")" == "$_PUBLIC_GIT" ]]; then
+_common_dir_here() { cd "$(git rev-parse --git-common-dir 2>/dev/null)" 2>/dev/null && pwd -P; }
+_PUBLIC_GIT=$(
+  unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX
+  cd "$PII_PUBLIC_REPO" 2>/dev/null && _common_dir_here
+) || true
+_OWN_GIT=$(_common_dir_here) || true
+if [[ -n "$_PUBLIC_GIT" && "$_OWN_GIT" == "$_PUBLIC_GIT" ]]; then
   IS_PUBLIC_REPO=1
 fi
 

@@ -101,11 +101,38 @@ def test_real_credential_blocks_everywhere(repos, kind, checkout):
 
 
 def test_partial_commit_by_path_is_still_scanned_in_a_linked_worktree(repos):
-    """`git commit -- <path>` hands the hook a temporary GIT_INDEX_FILE; the scan must keep reading it."""
+    """`git commit -- <path>` hands the hook a temporary GIT_INDEX_FILE; the scan must keep reading it.
+
+    The address is NEVER `git add`ed, so it exists only in that temporary index: a script that dropped the
+    inherited GIT_INDEX_FILE would read the regular index, see the clean copy and let the commit through.
+    """
     tree = repos["public"]["linked"]
-    (tree / "partial.txt").write_text(EMAIL_LINE)
     env = _clean_env(PII_PUBLIC_REPO=str(repos["public"]["main"]))
+    (tree / "partial.txt").write_text("nothing to see\n")
     _git(tree, "add", "partial.txt", env=env)
+    _git(tree, "commit", "-q", "-m", "clean partial", env=env)
+    (tree / "partial.txt").write_text(EMAIL_LINE)
+    assert "real-corp.io" not in _git(tree, "show", ":partial.txt", env=env).stdout  # regular index is clean
     r = _git(tree, "commit", "-m", "partial", "--", "partial.txt", env=env, check=False)
-    _git(tree, "rm", "-q", "--cached", "partial.txt")
+    _git(tree, "checkout", "-q", "--", "partial.txt")
+    assert r.returncode != 0 and "BLOCKED" in r.stdout + r.stderr, r.stdout + r.stderr
+
+
+def test_public_repo_committed_through_an_explicit_git_dir_still_blocks(repos, tmp_path):
+    """`git --git-dir=<public>/.git --work-tree=<elsewhere> commit`: the work tree has no .git entry, so the
+    committing repo can only be identified by the GIT_DIR git hands the hook. That inherited value is the
+    truth about the COMMITTING repo; only the lookup of PII_PUBLIC_REPO must ignore it."""
+    tree = tmp_path / "detached-tree"
+    tree.mkdir()
+    (tree / "README").write_text("seed\n")
+    (tree / "explicit.txt").write_text(EMAIL_LINE)
+    env = _clean_env(PII_PUBLIC_REPO=str(repos["public"]["main"]))
+    base = ["git", f"--git-dir={repos['public']['main'] / '.git'}", f"--work-tree={tree}"]
+
+    def run(*args):
+        return subprocess.run([*base, *args], cwd=tree, env=env, capture_output=True, text=True, timeout=120)
+
+    assert run("add", "explicit.txt").returncode == 0
+    r = run("commit", "-m", "explicit")
+    run("rm", "-q", "--cached", "explicit.txt")
     assert r.returncode != 0 and "BLOCKED" in r.stdout + r.stderr, r.stdout + r.stderr
