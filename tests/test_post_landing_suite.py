@@ -129,6 +129,58 @@ def test_known_bad_a_run_without_a_verdict_is_an_error_not_green_and_not_red(box
     assert box.result["status"] == "error" and "timeout" in box.result["error"]
 
 
+def test_known_bad_exit_0_without_a_measured_result_is_not_green(box):
+    for command in ("true", ': > "$FLEET_POST_LANDING_EVIDENCE"',
+                    "printf 'Failing tests: none\\n' > \"$FLEET_POST_LANDING_EVIDENCE\""):
+        box.call("run", FLEET_POST_LANDING_COMMAND=command)
+        assert box.result["status"] == "error" and "no measured result" in box.result["error"], (command, box.result)
+
+
+def test_known_bad_a_tip_that_cannot_be_checked_out_whole_is_not_tested(box):
+    """A worktree missing a file would turn into failing tests, so the suite must not start on one."""
+    marker = box.tmp / "suite-ran"
+    hook = box.repo / ".git" / "hooks" / "post-checkout"
+    hook.write_text("#!/bin/sh\nrm -f README.md\n")              # the checkout ends with a file missing
+    hook.chmod(0o755)
+    box.call("run", FLEET_POST_LANDING_COMMAND=f"touch {marker}; {GREEN}")
+    assert box.result["status"] == "error" and "does not match the tip" in box.result["error"], box.result
+    assert not marker.exists(), "the suite ran on a partial tree"
+    hook.write_text("#!/bin/sh\nexit 1\n")                       # and one git itself reports as failed
+    box.call("run", FLEET_POST_LANDING_COMMAND=f"touch {marker}; {GREEN}")
+    assert box.result["status"] == "error" and "worktree add exited" in box.result["error"], box.result
+    assert not marker.exists()
+    hook.unlink()
+    box.call("run", FLEET_POST_LANDING_COMMAND=f"touch {marker}; {GREEN}")
+    assert box.result["status"] == "green" and marker.exists()
+
+
+def test_known_bad_a_run_without_a_verdict_is_tried_again_but_not_for_ever(box):
+    mod = _module()
+    tip, now = "a" * 40, 10_000_000.0
+    error = {"tip": tip, "status": "error", "finished": now - mod.ERROR_RETRY_S, "attempts": 1}
+    assert mod.due("b" * 40, error, now), "a new tip is always due"
+    assert mod.due(tip, error, now), "an error is retried once the wait is over"
+    assert not mod.due(tip, dict(error, finished=now - mod.ERROR_RETRY_S + 60), now), "not before the wait is over"
+    assert not mod.due(tip, dict(error, attempts=mod.ERROR_ATTEMPTS), now), "and not past the attempt limit"
+    for verdict in ("green", "red"):
+        assert not mod.due(tip, dict(error, status=verdict), now), "a tip with a verdict is never run again"
+    # End to end: the error is recorded with its attempt number, and a tick after the wait runs the tip again.
+    real = box.git("rev-parse", "HEAD")
+    box.call("run", FLEET_POST_LANDING_COMMAND="exit 124")
+    assert box.result["status"] == "error" and box.result["attempts"] == 1
+    box.call("tick")
+    time.sleep(1)
+    assert len(box.history) == 1, "no retry before the wait is over"
+    f = box.state / "post-landing" / "result.json"
+    f.write_text(json.dumps(dict(box.result, finished=int(time.time()) - mod.ERROR_RETRY_S - 5)))
+    box.call("tick")
+    end = time.time() + 60
+    while time.time() < end and len(box.history) < 2:
+        time.sleep(0.2)
+    assert len(box.history) == 2 and box.result["tip"] == real and box.result["status"] == "green"
+    assert box.result["attempts"] == 2
+
+
 def test_pushes_that_land_during_a_run_are_covered_by_one_later_run(box):
     lock = box.state / "post-landing" / "run.lock"
     lock.parent.mkdir(parents=True)
@@ -156,13 +208,18 @@ def test_the_off_switch_and_a_host_without_the_repo_do_nothing(box):
     assert box.call("status").startswith("off: switched off")
 
 
-def test_classify_calls_a_run_green_only_with_exit_0_and_no_failing_test():
+def _module():
     spec = importlib.util.spec_from_file_location("post_landing", SCRIPT)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    return mod
+
+
+def test_classify_calls_a_run_green_only_with_exit_0_and_no_failing_test():
+    mod = _module()
+    assert mod.classify(0, "")["status"] == "error" and mod.classify(0, "Failing tests: none\n")["status"] == "error"
     assert mod.classify(0, "measured: 9 passed\n\nFailing tests: none\n")["status"] == "green"
     assert mod.classify(1, "measured: 9 passed\n\nFailing tests: none\n")["status"] == "error"
-    assert mod.classify(0, "")["status"] == "green"
     assert mod.classify(None, "")["status"] == "error"
     red = mod.classify(1, "Tail of the run:\nFAILED tests/a.py::t - x\n\nFailing tests:\nFAILED tests/a.py::t - x\n"
                           "FAILED tests/b.py::u\n")

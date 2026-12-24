@@ -46,6 +46,8 @@ HOME = Path(os.environ.get("HOME", str(Path.home())))
 DEPLOY = Path(os.environ.get("FLEET_DEPLOY_HOME", str(HOME / ".steadfaste-fleet")))
 RUN_TIMEOUT_S = 3 * 3600      # queue wait + the long lane's own 3,600 s cap; past this the run is stopped as `error`
 HISTORY_KEEP = 200
+ERROR_RETRY_S = 1800          # a run that gave no verdict is tried again this long after it ended ...
+ERROR_ATTEMPTS = 3            # ... up to this many runs for one tip; after that the doctor's WARN stands
 TASK_ID = "post-landing-suite"
 
 
@@ -167,6 +169,14 @@ def announce_red() -> str:
     return text
 
 
+def due(tip: str, last: dict, now: float) -> bool:
+    """A tip is run once. One whose run gave no verdict (`error`) is run again, a bounded number of times."""
+    if tip != last.get("tip"):
+        return True
+    return (last.get("status") == "error" and int(last.get("attempts") or 1) < ERROR_ATTEMPTS
+            and now - float(last.get("finished") or 0) >= ERROR_RETRY_S)
+
+
 # ── tick ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 def tick() -> int:
@@ -179,7 +189,7 @@ def tick() -> int:
     if run_in_progress():
         return 0
     tip = current_tip()
-    if not tip or tip == read_json(state() / "result.json").get("tip"):
+    if not tip or not due(tip, read_json(state() / "result.json"), time.time()):
         return 0
     state().mkdir(parents=True, exist_ok=True)
     log = open(state() / "run.log", "ab")
@@ -196,6 +206,27 @@ def _remove_worktree(wt: Path) -> None:
         git("worktree", "remove", "--force", str(wt))
         shutil.rmtree(wt, ignore_errors=True)
     git("worktree", "prune")
+
+
+def _checkout(wt: Path, tip: str) -> str:
+    """'' when the worktree holds exactly the tip's files; otherwise why not. A half-made worktree is never tested:
+    its missing files would read as failing tests."""
+    try:
+        r = subprocess.run(["git", "worktree", "add", "--detach", str(wt), tip], cwd=str(repo()), capture_output=True,
+                           text=True, timeout=600)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"git worktree add did not finish ({type(exc).__name__})"
+    if r.returncode != 0:
+        return f"git worktree add exited {r.returncode}: {r.stderr.strip()[-200:]}"
+    if git("rev-parse", "HEAD", cwd=wt) != tip:
+        return "the worktree is not at the tip"
+    try:
+        r = subprocess.run(["git", "status", "--porcelain"], cwd=str(wt), capture_output=True, text=True, timeout=300)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"git status in the worktree did not finish ({type(exc).__name__})"
+    if r.returncode != 0 or r.stdout.strip():
+        return "the worktree does not match the tip: " + (r.stdout.strip().splitlines() or [r.stderr.strip()])[0][:200]
+    return ""
 
 
 def _suite(wt: Path, evidence: Path) -> int | None:
@@ -224,13 +255,17 @@ def _suite(wt: Path, evidence: Path) -> int | None:
 
 
 def classify(rc: int | None, evidence_text: str) -> dict:
-    """green only on exit 0; red only when the evidence names failing tests; everything else is `error`."""
+    """green only on exit 0 with a measured result; red only when the evidence names failing tests; everything else
+    is `error`."""
     summary = (re.search(r"^measured: (.*)$", evidence_text, re.M) or [None, ""])[1].strip()
     failing = [ln[len("FAILED "):].split(" - ")[0].strip()
                for ln in evidence_text.split("Failing tests:", 1)[-1].splitlines() if ln.startswith("FAILED ")]
     failing = list(dict.fromkeys(failing))
-    if rc == 0 and not failing:
+    if rc == 0 and not failing and summary:
         return {"status": "green", "summary": summary, "failed": 0, "failing": []}
+    if rc == 0 and not failing:
+        return {"status": "error", "summary": "", "failed": 0, "failing": [],
+                "error": "the suite exited 0 but left no measured result (evidence missing or empty)"}
     if failing:
         return {"status": "red", "summary": summary, "failed": len(failing), "failing": failing}
     why = "stopped after the run timeout" if rc is None else f"the suite exited {rc} without naming a failing test"
@@ -257,11 +292,14 @@ def run() -> int:
     wt = state() / "worktree"
     evidence = state() / f"evidence-{tip[:12]}.txt"
     _remove_worktree(wt)
-    result = {"tip": tip, "started": int(started), "host": os.uname().nodename, "evidence": str(evidence)}
+    last = read_json(state() / "result.json")
+    result = {"tip": tip, "started": int(started), "host": os.uname().nodename, "evidence": str(evidence),
+              "attempts": int(last.get("attempts") or 1) + 1 if last.get("tip") == tip else 1}
     try:
-        if not git("worktree", "add", "--detach", str(wt), tip) and not (wt / ".git").exists():
-            result.update(status="error", error="could not check out the tip in a worktree", failed=0, failing=[],
-                          summary="")
+        problem = _checkout(wt, tip)
+        if problem:
+            result.update(status="error", error=f"could not check out the tip in a worktree: {problem}", failed=0,
+                          failing=[], summary="")
         else:
             evidence.unlink(missing_ok=True)
             rc = _suite(wt, evidence)

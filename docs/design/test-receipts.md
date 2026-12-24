@@ -126,7 +126,9 @@ Sessions run the tests their change needs; nobody runs the full suite to push. T
 - the tick returns in seconds (the run is detached), and prints only when main is red: one alert per red tip,
   delivered to the operator, plus one `issue_recorded` event in the governance DB;
 - results: `<state>/post-landing/result.json`, `history.jsonl`, `evidence-<tip>.txt`. Nothing is written into the repo;
-- a run that gives no verdict (stopped at the cap, crashed) is `error`: not green, and not an alert;
+- a run that gives no verdict is `error`: not green, and not an alert. That covers a run stopped at the cap, a
+  crash, an exit 0 that left no `measured:` line, and a worktree that does not hold exactly the tip's files (the
+  suite is not started on one). The job runs such a tip again 30 minutes later, three runs at most;
 - `FLEET_POST_LANDING_SUITE=off` in `agent.env` switches it off for a host.
 
 The doctor reports it (`ops/scripts/manage/fleet_doctor/test_lanes.py`, full run only):
