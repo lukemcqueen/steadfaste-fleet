@@ -16,6 +16,14 @@ NON-blocking error and runs the command anyway. Two layers map every failure to 
      missing interpreter (127).
 If the detector cannot be loaded or raises, the coarse pattern below decides (refuse on match).
 
+VOLUME GUARD (operator 2026-12-24, after volumes holding project data were proposed for deletion
+as "unused"; loop-governance cycle 17543): this hook also refuses Docker volume removal and prune, system prune with volumes,
+and compose down/rm with -v. A volume with no container attached is not thereby unused. The
+approval path is the operator typing the command with `!`, which an agent cannot do for them. It
+uses the detector's shell lexer. A typed-command guard, not a sandbox: scripts, Makefiles, the
+Docker API and the Desktop UI are not seen, nor are
+anonymous volumes removed with a container (`rm -v`).
+
 Install (idempotent; other hooks kept):
     python3 no-verify-hook.py --install ~/.claude/settings.json "python3 <deployed path> || exit 2"
 Wired by ops/scripts/install/install-claude-governance.sh; deployed by fleet-update.sh to
@@ -70,6 +78,88 @@ def judge(command: str, cwd: str, detector: Any = None,
         return None
 
 
+_SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "eval", "ssh", "su", "watch"}
+VOLUME_FALLBACK = re.compile(
+    r"(?:docker|podman)[\s\S]*?(?:\bvolume\s+(?:rm|remove|prune)\b|--volumes\b"
+    r"|\b(?:down|rm)\b[^;&|\n]*\s-[a-z]*v)")
+
+
+def _removes_volumes(flag: str) -> bool:
+    name, _, value = flag.partition("=")
+    if value.lower() in ("false", "0"):
+        return False
+    return name == "--volumes" or bool(re.fullmatch(r"-[a-z]*v[a-z]*", name))
+
+
+def _docker_verdict(tool: str, args: list) -> Optional[str]:
+    # The subcommand is matched wherever it sits among the non-option words, so no list of
+    # value-taking global options has to be complete.
+    words = [a for a in args if not a.startswith("-")]
+    flags = [a for a in args if a.startswith("-")]
+    pairs = set(zip(words, words[1:]))
+    for verb in ("rm", "remove", "prune"):
+        if ("volume", verb) in pairs:
+            return f"{tool} volume {verb} deletes volume data"
+    removes = any(_removes_volumes(f) for f in flags)
+    if ("system", "prune") in pairs and any(
+            f.startswith("--volumes") and _removes_volumes(f) for f in flags):
+        return f"{tool} system prune with volumes deletes volume data"
+    compose = tool == "docker-compose" or "compose" in words
+    if compose and {"down", "rm"}.intersection(words) and removes:
+        return f"{tool} compose down/rm with -v deletes volume data"
+    return None
+
+
+def find_volume_delete(command: str, lex: Any, depth: int = 0) -> Optional[str]:
+    if depth > 8:
+        return "command nests too deeply to verify"
+    for seg in lex(command):
+        values = [w.value for w in seg.words]
+        names = [v.rsplit("/", 1)[-1] for v in values]
+        nested = [inner for w in seg.words for inner in w.subst]
+        for i, name in enumerate(names):
+            if name in ("docker", "podman", "docker-compose"):
+                reason = _docker_verdict(name, values[i + 1:])
+                if reason:
+                    return reason
+        if _SHELLS.intersection(names):  # their strings and heredocs are commands
+            source: Any = seg
+            while source is not None:  # text piped into the shell is run by it too
+                nested += [w.value for w in source.words if " " in w.value]
+                nested += list(source.heredocs)
+                source = source.piped_from
+        for inner in nested:
+            reason = find_volume_delete(inner, lex, depth + 1)
+            if reason:
+                return reason
+    return None
+
+
+def judge_volume(command: str, detector: Any = None,
+                 detector_path: Path = DETECTOR) -> Optional[str]:
+    """Reason to refuse a volume deletion, or None. Falls back closed like judge()."""
+    try:
+        mod = detector if detector is not None else load_detector(detector_path)
+        return find_volume_delete(command, mod.lex)
+    except Exception as exc:  # noqa: BLE001 — a broken lexer must not open the gate
+        if VOLUME_FALLBACK.search(command):
+            return ("command resembles a Docker volume deletion and the precise check failed "
+                    f"({type(exc).__name__}: {exc})")
+        return None
+
+
+def volume_payload(reason: str) -> dict:
+    return {"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "deny",
+        "permissionDecisionReason": (
+            "DOCKER VOLUME DELETION REFUSED — " + reason + ". An unattached volume is not "
+            "proof the data is unused. Name each volume, its owning project and what you "
+            "checked, and ask the operator to run the command themselves by typing "
+            "`! <command>`. Do not delete the data another way."),
+    }}
+
+
 def deny_payload(reason: str) -> dict:
     return {"hookSpecificOutput": {
         "hookEventName": "PreToolUse",
@@ -91,6 +181,10 @@ def handle(payload: dict, out: TextIO, detector: Any = None,
     reason = judge(command, str(payload.get("cwd") or ""), detector, detector_path)
     if reason:
         out.write(json.dumps(deny_payload(reason)) + "\n")
+        return 0
+    reason = judge_volume(command, detector_path=detector_path)
+    if reason:
+        out.write(json.dumps(volume_payload(reason)) + "\n")
     return 0
 
 
