@@ -28,6 +28,7 @@ import fcntl
 import hashlib
 import json
 import os
+import shlex
 import resource
 import signal
 import statistics
@@ -211,10 +212,18 @@ class ProgressPlugin:
             return
         try:
             args = [str(a) for a in self.config.invocation_params.args]
-            narrowing = sorted({NARROWING[a.split("=", 1)[0]] for a in args if a.split("=", 1)[0] in NARROWING}
-                               | {"-k" for a in args if a.startswith("-k") and a != "-k"}
-                               | {"-m" for a in args if a.startswith("-m") and a != "-m"}
-                               | {"node id" for a in args if "::" in a and not a.startswith("-")})
+            # What the caller added: the command line and PYTEST_ADDOPTS. The ini file's own addopts are the
+            # configured suite, not a narrowing of it.
+            try:
+                asked = args + shlex.split(os.environ.get("PYTEST_ADDOPTS", ""))
+            except ValueError:
+                asked = args + ["-k"]                # unreadable options: never a full run
+            narrowing = sorted({NARROWING[a.split("=", 1)[0]] for a in asked if a.split("=", 1)[0] in NARROWING}
+                               | {"-k" for a in asked if a.startswith("-k") and a != "-k"}
+                               | {"-m" for a in asked if a.startswith("-m") and a != "-m"}
+                               | {"-c" for a in asked if a.startswith("-c") and not a.startswith("--") and a != "-c"}
+                               | {"-o" for a in asked if a.startswith("-o") and not a.startswith("--") and a != "-o"}
+                               | {"node id" for a in asked if "::" in a and not a.startswith("-")})
             picked = {a.split("::", 1)[0] for a in args if "::" in a and not a.startswith("-")}
             by_file: dict = {}
             for nodeid in self.all_ids:
@@ -226,8 +235,14 @@ class ProgressPlugin:
                        or any(f == q or f.endswith("/" + q) or q.endswith("/" + f) for q in picked)
                        or any(i not in self.finished for i in by_file[f])}
             # A FULL run: the whole configured suite, nothing narrowed, nothing left out. Decided from what ran,
-            # not from what the caller says it is.
-            positional = [a for a in args if not a.startswith("-") and (self.root / a.split("::", 1)[0]).exists()]
+            # not from what the caller says it is. pytest itself says where its file arguments came from: only
+            # a run started in the root directory with none given (so the configured testpaths, or the root)
+            # is the suite. A run from a subdirectory collects that subdirectory.
+            source = getattr(getattr(self.config, "args_source", None), "name", None)
+            started_in = Path(str(self.config.invocation_params.dir)).resolve()
+            given = [a for a in asked if not a.startswith("-") and any(
+                (d / a.split("::", 1)[0]).exists() for d in (self.root, started_in))]
+            positional = source == "ARGS" or (source is None and bool(given)) or started_in != self.root.resolve()
             full = not narrowing and not positional and not partial and not self.partial_files
             path = self.receipts.write_receipt(top, self.tree_before, self.receipts.snapshot(self.root), {
                 "kind": "full" if full else "targeted", "declared_kind": os.environ.get("FLEET_TEST_KIND"),
@@ -388,7 +403,12 @@ RECEIPT_OFF_ENV = "STEADFASTE_TEST_RECEIPT_OFF"   # tests of the plugin itself; 
 # Options after which a file's tests may not all have run. A file a narrowed run did finish still counts; the
 # receipt lists the flags so a reader sees how the run was shaped.
 NARROWING = {"-k": "-k", "-m": "-m", "--deselect": "--deselect", "--lf": "--lf", "--last-failed": "--lf",
-             "-x": "-x", "--exitfirst": "-x", "--maxfail": "--maxfail", "--sw": "--sw", "--stepwise": "--sw"}
+             "-x": "-x", "--exitfirst": "-x", "--maxfail": "--maxfail", "--sw": "--sw", "--stepwise": "--sw",
+             "--sw-skip": "--sw", "--stepwise-skip": "--sw",
+             # files the run never collects, and options that swap the configured suite for another one
+             "--ignore": "--ignore", "--ignore-glob": "--ignore", "--pyargs": "--pyargs",
+             "-c": "-c", "--config-file": "-c", "--rootdir": "--rootdir", "--confcutdir": "--confcutdir",
+             "-o": "-o", "--override-ini": "-o"}
 
 
 def _load_lib(rootpath: Path, name: str, module: str):

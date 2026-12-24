@@ -123,6 +123,22 @@ def test_known_bad_saying_full_does_not_make_a_narrowed_run_full(repo, tmp_path)
     assert rec["kind"] == "targeted" and rec["declared_kind"] == "full"
 
 
+def test_known_bad_a_run_that_leaves_files_out_is_not_a_full_run(repo, tmp_path):
+    """No file is named, so the arguments alone look like the whole suite."""
+    asks = (dict(args=["--ignore=tests/test_b.py"]), dict(args=["--ignore-glob=*test_b*"]),
+            dict(args=["test_a.py"], cwd="tests"), dict(args=[], cwd="tests"),
+            dict(args=[], PYTEST_ADDOPTS="--ignore=tests/test_b.py"), dict(args=[], PYTEST_ADDOPTS="tests/test_a.py"),
+            dict(args=["-o", "testpaths=tests/test_a.py"]))
+    for n, ask in enumerate(asks, 1):
+        extra = {k: v for k, v in ask.items() if k == "PYTEST_ADDOPTS"}
+        r = _pytest(repo / ask.get("cwd", "."), tmp_path, *ask["args"], **extra)
+        assert r.returncode == 0, r.out
+        recs = _receipts(tmp_path)
+        assert len(recs) == n and recs[-1]["kind"] == "targeted", (ask, recs[-1])
+    assert _pytest(repo, tmp_path).returncode == 0           # the same tree with nothing left out is a full run
+    assert _receipts(tmp_path)[-1]["kind"] == "full"
+
+
 def test_known_bad_a_file_edited_while_the_tests_ran_makes_the_receipt_invalid(repo, tmp_path):
     _write(repo, {"src/a.py": "A = 2\n",
                   "tests/test_edit.py": "import pathlib\n\ndef test_edit():\n"
