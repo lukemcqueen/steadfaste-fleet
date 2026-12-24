@@ -348,9 +348,18 @@ def _restart_after_bump() -> None:
     os.execve(sys.executable, [sys.executable] + sys.orig_argv[1:], env)
 
 
-def _heavy_slot_guard(config, plugin) -> None:
+def is_parallel_controller(config) -> bool:
+    """True for the controller of a pytest-xdist run (`-n N` or `--dist ...`), False for its workers and plain runs."""
+    if hasattr(config, "workerinput"):
+        return False
+    option = getattr(config, "option", None)
+    return bool(getattr(option, "numprocesses", None)) or getattr(option, "dist", "no") not in ("no", None)
+
+
+def _heavy_slot_guard(config, plugin, parallel=False) -> None:
     global _HEAVY_SLOT
-    if os.environ.get(GUARD_OFF_ENV) or hasattr(config, "workerinput"):  # xdist workers ride the controller's slot
+    # A parallel run's workers take no slot: the controller holds one long-lane slot for the whole run (below).
+    if os.environ.get(GUARD_OFF_ENV) or hasattr(config, "workerinput") or _HEAVY_SLOT is not None:
         return
     try:
         hs = _load_heavy_slot(config.rootpath)
@@ -365,8 +374,11 @@ def _heavy_slot_guard(config, plugin) -> None:
              "running unguarded")
         return
     if not hs.held_by_parent():
-        lane, why = choose_lane(plugin.all_ids, plugin.history, config.getoption("fleet_lane", None),
-                                plugin.capped_recently())
+        if parallel:
+            lane, why = "long", "pytest-xdist: one slot for the controller, taken before its workers start"
+        else:
+            lane, why = choose_lane(plugin.all_ids, plugin.history, config.getoption("fleet_lane", None),
+                                    plugin.capped_recently())
 
         def on_cap():
             if lane == "quick":
@@ -380,7 +392,8 @@ def _heavy_slot_guard(config, plugin) -> None:
                             priority=hs.env_priority())
         if _REAL_FDS:
             slot.out_fd = _REAL_FDS[2]   # its cap and bump notices go to the real stderr, not pytest's capture file
-        _say(f"[heavy-slot] {len(plugin.all_ids)} tests, {lane} lane ({why})")
+        what = "parallel run" if parallel else f"{len(plugin.all_ids)} tests"
+        _say(f"[heavy-slot] {what}, {lane} lane ({why})")
         slot.acquire(say=_say)
         _HEAVY_SLOT = slot
         os.environ[hs.MARK] = slot.marker()
@@ -390,8 +403,8 @@ def _heavy_slot_guard(config, plugin) -> None:
         os.nice(10)  # be a good neighbour on a shared host
     except OSError:
         pass
-    # Not handled: pytest-xdist workers. It is not installed or used here; if it is adopted, a slot must be charged
-    # per worker (xdist fixes its worker count before pytest_configure, so clamping here would be dead code).
+    # pytest-xdist is not installed or used here. If someone runs with it, the whole run holds ONE long-lane slot
+    # whatever its worker count (pytest_configure below); charging a slot per worker is not done.
 
 
 def pytest_addoption(parser):
@@ -405,4 +418,19 @@ def pytest_configure(config):
     if os.environ.get(ACTIVE_ENV):
         return
     os.environ[ACTIVE_ENV] = "1"
-    config.pluginmanager.register(ProgressPlugin(config.rootpath, config), "steadfaste-progress")
+    plugin = ProgressPlugin(config.rootpath, config)
+    config.pluginmanager.register(plugin, "steadfaste-progress")
+    if is_parallel_controller(config) and not config.getoption("collectonly", False):
+        # A pytest-xdist controller answers pytest_collection itself, so pytest_collection_finish never fires in it
+        # and the slot would never be taken. It queues here instead, before the workers start, in the long lane
+        # (nothing is collected yet to estimate from). The run limit of conftest.py does not count the queue time
+        # (tests/test_heavy_slot.py::test_a_parallel_run_whose_controller_never_collects_still_takes_one_long_slot).
+        pause = getattr(config, "_fleet_run_limit_pause", None)
+        restart = getattr(config, "_fleet_run_limit_restart", None)
+        if pause:
+            pause()
+        try:
+            _heavy_slot_guard(config, plugin, parallel=True)
+        finally:
+            if restart:
+                restart()
