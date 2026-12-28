@@ -48,7 +48,7 @@ class Bus:
     def __init__(self):
         self.accepted, self.refused, self.calls, self.gets = [], [], 0, 0
         self.refuse_call = None
-        self.redirect = self.login_page = self.echo_auth = False
+        self.redirect = self.login_page = self.echo_auth = self.cut_reply = False
         self.auth = "Bearer stub"
         bus = self
 
@@ -60,6 +60,12 @@ class Bus:
                     self.send_response(302)
                     self.send_header("Location", "/login")
                     self.end_headers()
+                    return
+                if bus.cut_reply:
+                    self.send_response(400)
+                    self.send_header("Content-Length", "500")
+                    self.end_headers()
+                    self.wfile.write(b"abc")
                     return
                 if bus.login_page:
                     return self.do_GET()
@@ -237,16 +243,26 @@ def test_a_redirect_is_refused_and_not_followed(home, bus):
     ("FLEET_BUS_TOKEN=stub   # note", "stub"),
     ("FLEET_BUS_TOKEN=ab;SECRET$SECRET", "ab;SECRET$SECRET"),
     ("FLEET_BUS_TOKEN=abc SECRET", "abc SECRET"),
+    (r'FLEET_BUS_TOKEN="a\$b\"c\\d" # "note"', r'a$b"c\d'),
+    ("FLEET_BUS_TOKEN=stub # \udcff", "stub"),  # not UTF-8
 ])
 @pytest.mark.parametrize("eol", ["\n", "\r\n"])
 def test_the_env_file_is_read_and_never_run(home, bus, line, token, eol):
     _skill(home, "a", "text")
     text = f"# settings\n\nFLEET_BUS_URL={bus.url}\n{line}\n"
-    (home / "steadfaste-fleet" / ".env").write_bytes(text.replace("\n", eol).encode())
+    (home / "steadfaste-fleet" / ".env").write_bytes(text.replace("\n", eol).encode("utf-8", "surrogateescape"))
     bus.auth = f"Bearer {token}"
     r = _run(home, None, FLEET_BUS_TOKEN="old")
     assert r.returncode == 0 and r.stderr == ""
     assert _contents(bus.texts()) == {"a": "text"}
+
+
+def test_a_refusal_with_an_unreadable_reason_is_still_a_refusal(home, bus):
+    _skill(home, "a", "text")
+    bus.cut_reply = True
+    r = _run(home, bus.url)
+    assert r.returncode == 1 and "part 1/1 refused: HTTP 400" in r.stderr
+    assert "Traceback" not in r.stderr
 
 
 def test_a_remote_bus_gets_basic_auth(home, bus):
@@ -317,7 +333,9 @@ MARK = "Full content (truncated)"
     (FULL, f"--- {MARK} ---\nfull te".encode(), True),
     (FULL, b"now short", False),
     (FULL, b"", False),
-    (FULL, FULL[:20].encode(), False),                  # its author kept the first lines
+    (FULL, FULL[:20].encode(), False),                  # its author deleted the end
+    (FULL, FULL[:950].encode(), False),
+    (FULL, FULL[:1200].encode(), False),
     (FULL, f"new text on '{MARK}' ".encode() * 60, False),
 ])
 def test_the_cache_restores_a_cut_off_copy_and_nothing_else(home, bus, full, now, restored):
@@ -342,6 +360,19 @@ def test_the_cache_is_not_shared_by_skills_of_the_same_name(home, bus):
     assert bus.texts()[0].count(FULL) == 1
 
 
+def test_a_skill_the_repo_holds_only_cut_off_stays_in_the_report_and_the_cache(home, bus):
+    """The cache is where fleet-doctor sends the operator for the full text."""
+    _skill(home, "s", FULL)
+    assert _run(home, bus.url).returncode == 0
+    _skill(home, "s", FULL[:1000], root="steadfaste-fleet/skills")
+    (home / ".steadfaste-fleet" / "skills" / "devops" / "s" / "SKILL.md").write_text(FULL[:1000])
+    for _ in range(2):
+        bus.accepted.clear()
+        assert _run(home, bus.url).returncode == 0
+        assert _contents(bus.texts()) == {"s": FULL}
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a file without permissions")
 def test_a_run_that_fails_half_way_does_not_mix_up_the_cache(home, bus):
     _skill(home, "a", "A" * 2000)
     _skill(home, "b", "B" * 2000)

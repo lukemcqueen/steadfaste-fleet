@@ -33,12 +33,15 @@ MANIFEST_FILE="$STATE_DIR/skills-manifest.json"
 # ── Source config ───────────────────────────────────────────
 # Read as text, never sourced: the shell prints pieces of a value it cannot
 # parse ("SECRET: command not found"), and the caller logs stderr.
-env_value() {  # NAME FILE → the last NAME= line, without quotes, \r or # comment
-  # "t v" only clears the flag the first s sets, so each later t tests its own s
+# Not supported, unlike in a shell: "${VAR}" and quotes in the middle of a value.
+env_value() (  # NAME FILE → the last NAME= line, without quotes, \r or # comment
+  export LC_ALL=C  # an invalid UTF-8 byte must not stop tr and sed
   { grep -E "^[[:space:]]*(export[[:space:]]+)?$1=" "$2" 2>/dev/null || true; } | tail -1 | tr -d '\r' |
-    sed -E -e 's/^[^=]*=//' -e 't v' -e ':v' -e 's/^"([^"]*)".*$/\1/;t' -e "s/^'([^']*)'.*\$/\1/;t" \
+    sed -E -e 's/^[^=]*=//' \
+      -e '/^"([^"\\]|\\.)*"/{s/^"(([^"\\]|\\.)*)".*$/\1/;s/\\([$`"\\])/\1/g;b' -e '}' \
+      -e "/^'[^']*'/{s/^'([^']*)'.*\$/\1/;b" -e '}' \
       -e 's/[[:space:]]+#.*$//' -e 's/[[:space:]]+$//'
-}
+)
 for var in AGENT_NAME FLEET_BUS_URL FLEET_BUS_FALLBACK_URL FLEET_INBOX_URL \
            FLEET_BUS_TOKEN FLEET_BASIC_AUTH FLEET_BUS_AUTH; do
   value=$(env_value "$var" "${HOME}/steadfaste-fleet/.env")
@@ -93,16 +96,20 @@ def sha(text):
 def is_stub(text, full):
     """Is text what the 1000-char truncation left of full?
 
-    Only a file of about 1 KB can be: a longer one that quotes the marker, or a
-    skill its author shortened or emptied, is reported as it is now. The cut can
-    fall inside a character, and older caches hold LF for CRLF.
+    Without the marker only a text of the length that cut leaves can be. Any
+    other was shortened by its author and is reported as it is now: what they
+    deleted must not come back. The cut can fall inside a character, and older
+    caches hold LF for CRLF.
     """
-    if len(text) > 1500:
+    if len(text) >= len(full):
         return False
     if MARKER in text:
-        return True
+        return len(text) <= 1500
+    if not (990 <= len(text) <= 1000 or 990 <= len(text.encode("utf-8")) <= 1003):
+        return False
     start = text.replace("\r\n", "\n").rstrip("\ufffd \r\n")
-    return len(text.encode("utf-8")) >= 900 and full.replace("\r\n", "\n").startswith(start)
+    return full.replace("\r\n", "\n").startswith(start)
+
 
 state_dir = Path(os.environ["STATE_DIR"])
 hermes_skills = Path(os.environ["HERMES_SKILLS_DIR"])
@@ -162,11 +169,6 @@ def scan_dir(search_dir):
             continue
         seen_paths.add(rel_path)
 
-        # Skip if this skill exists in the upstream repo
-        repo_path = repo_skills / rel_path
-        if repo_path.exists():
-            continue
-
         # Skip if this skill exists in the Hermes Agent bundle
         if bundled_skills.is_dir():
             bundled_path = bundled_skills / rel_path
@@ -185,8 +187,15 @@ def scan_dir(search_dir):
         # full copy in the previous run's cache, send the FULL content — never
         # let a stub overwrite the surviving full version.
         cached_full = existing_full_cache.get((category, name), "")
-        if cached_full and is_stub(text, cached_full):
+        if is_stub(text, cached_full):
             text = cached_full
+
+        # Skip if this skill exists in the upstream repo, unless the repo holds
+        # only a cut-off copy: then this text is what repairs it (fleet-doctor
+        # "Skill stubs"), so it stays in the report and the cache.
+        repo_path = repo_skills / rel_path
+        if repo_path.exists() and not is_stub(read_exact(repo_path), text):
+            continue
 
         # Skip if in the ignore list (personal/private skills)
         if name.lower() in ignored_skills:
@@ -458,7 +467,10 @@ for ci, chunk in enumerate(chunks, 1):
         print(f"Sent part {ci}/{len(chunks)} to the orchestrator inbox", flush=True)
     except urllib.error.HTTPError as e:
         failed += 1
-        reason = redact(e.read().decode(errors="replace"))[:500]
+        try:
+            reason = redact(e.read().decode(errors="replace"))[:500]
+        except Exception:
+            reason = "(the reason could not be read)"
         print(f"ERR: part {ci}/{len(chunks)} refused: HTTP {e.code} {reason}", file=sys.stderr, flush=True)
     except OSError as e:  # URLError, timeout, reset: the later parts would fail too
         print(f"ERR: no connection at part {ci}/{len(chunks)}: {redact(str(e))}", file=sys.stderr, flush=True)
