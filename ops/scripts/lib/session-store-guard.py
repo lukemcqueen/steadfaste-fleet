@@ -382,6 +382,8 @@ def _data_heredoc_spans(command: str) -> list:
                     line = command[pos:end]
                     if (line.lstrip("\t") if h["strip"] else line) == h["delim"]:
                         break
+                    if not h["quoted"] and line.endswith("\\"):
+                        return []                      # the shell joins this line with the next
                     pos = end + 1
                 body = command[start:pos]
                 if h["ok"] and (h["quoted"] or not re.search(r"[$`\\]", body)):

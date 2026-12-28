@@ -439,6 +439,8 @@ STILL_CHECKED = [
     "cat ${{x:- <<EOF y}}\necho hi; rg x /\nEOF",
     "cat $[ 1 <<EOF ]\necho hi; rg x /\nEOF",
     "cat \"${{x:-$(cat <<'EOF'\necho hi; rg x /\nEOF\n)}}\" ; rg x /",
+    # unquoted heredoc: a body line ending in a backslash joins the next, so that EOF is not the end
+    "cat <<EOF\na\\\nEOF\ncat <<'X'\nEOF\nrg x /\nX",
     # a message value that holds a command substitution is run by the shell, so it stays judged
     "git commit -m \"$(cat {o})\" -- README.md",
     "git commit -m \"$(cat ~/.claude/projects/*/memory/MEMORY.md)\" -- README.md",
