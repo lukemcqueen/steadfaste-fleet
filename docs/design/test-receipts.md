@@ -136,7 +136,7 @@ The doctor reports it (`ops/scripts/manage/fleet_doctor/test_lanes.py`, full run
 | Check | FAIL | WARN |
 |---|---|---|
 | Main suite after landing | newest result is red; job not deployed | no verdict; never ran; more than 20 commits, or more than 24 h and a commit, behind |
-| Capped full runs | two or more long-lane jobs of THIS repo (or of no known repo) stopped at the cap in 24 h; another repo's capped jobs only warn | one |
+| Capped full runs | two or more long-lane jobs of THIS repo (or of no known repo) stopped at the cap in 24 h, or one job stopped in two separate runs; another repo's capped jobs only warn. A burst of caps that the same job (same label and repo) later finished within 80% of its cap is one cleared episode and does not fail: the ledger shows the suite fits. A finished run ends an episode, so cap, ran, cap, ran is two episodes and fails; rows that cannot be read never clear | one |
 | Test receipt gates | validator or selector missing or not running; a deployed gate does not call it | |
 | Private test slot pools | | a repo under the home directory still gates tests on its own load guard or pool |
 

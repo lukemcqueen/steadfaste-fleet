@@ -163,13 +163,53 @@ def _repo_identity(path: str) -> str:
     return (p.parent.name if p.name == ".git" else p.name.removesuffix(".git")) or ""
 
 
+IN_TIME = 0.8   # a rerun that held its slot for at most this share of its cap shows the job fits
+
+
+def _in_time(row) -> bool:
+    """A finished long-lane run that fit well inside its cap. Anything unreadable does not count (fail closed)."""
+    held, cap = row.get("held_s"), row.get("cap")
+    ok = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+    return bool(row.get("lane") == "long" and row.get("outcome") == "ran" and ok(held) and ok(cap)
+                and cap > 0 and held <= IN_TIME * cap)
+
+
+def _cap_episodes(rows, caps):
+    """Group this repo's capped rows into episodes per job (label + repo): a run of caps with no finished run of
+    that job between them. Each episode is (job, [capped rows], bounding run or None). A finished run ends an episode,
+    so cap, ran, cap, ran is two episodes however well the reruns went."""
+    jobs: dict = {}
+    for i, e in enumerate(rows):
+        if e.get("lane") == "long" and e.get("outcome") in ("capped", "ran"):
+            jobs.setdefault((str(e.get("label")), e.get("repo") or ""), []).append((e.get("ts", 0), i, e))
+    wanted = {id(e) for e in caps}
+    episodes = []
+    for job, items in jobs.items():
+        current = None
+        for _ts, _i, e in sorted(items, key=lambda t: t[:2]):
+            if e.get("outcome") == "capped":
+                if id(e) in wanted:
+                    if current is None:
+                        current = (job, [], None)
+                        episodes.append(current)
+                    current[1].append(e)
+            elif current is not None:
+                episodes[-1] = (job, current[1], e)
+                current = None
+    return episodes
+
+
 def check_capped_full_runs(res) -> None:
     """A capped suite blocks the push only when it is this repo's, or when nobody can say whose it is (a row with no
-    repo, or a blank one, still counts: fail closed). A row that names another repo is reported but only warns."""
+    repo, or a blank one, still counts: fail closed). A row that names another repo is reported but only warns.
+    A burst of caps that the same job later finished inside its cap (a finished run held at most IN_TIME of the cap,
+    same label and repo) is one cleared episode and does not fail. Two or more episodes of one job in 24 h always
+    fail, cleared or not, so a suite that caps every other run cannot pass."""
     name = "Capped full runs"
     slot_dir = Path(os.environ.get("STEADFASTE_HEAVY_SLOT_DIR", str(state() / "heavy-slots")))
     since = time.time() - DAY
-    capped = [e for e in _jsonl(slot_dir / "ledger.jsonl")
+    rows = _jsonl(slot_dir / "ledger.jsonl")
+    capped = [e for e in rows
               if e.get("lane") == "long" and e.get("outcome") == "capped" and e.get("ts", 0) >= since]
     if not capped:
         res.add(name, "PASS", "no long-lane job was stopped at the cap in 24 h")
@@ -177,18 +217,38 @@ def check_capped_full_runs(res) -> None:
     mine = _repo_identity(str(fleet_repo()))
     counting = [e for e in capped if not e.get("repo") or not mine or e.get("repo") == mine]
     foreign = [e for e in capped if e not in counting]
+    episodes = _cap_episodes(rows, counting)
+    cleared = [x for x in episodes if x[2] is not None and _in_time(x[2])]
+    uncleared = [e for x in episodes if x not in cleared for e in x[1]]
+    per_job: dict = {}
+    for job, _caps, _bound in episodes:
+        per_job[job] = per_job.get(job, 0) + 1
+    repeating = sorted(job[0] for job, n in per_job.items() if n >= 2)
     labels = ", ".join(sorted({str(e.get("label", "?")) for e in counting}))
     other = ""
     if foreign:
         repos = ", ".join(sorted({str(e.get("repo")) for e in foreign}))
         other = f"; {len(foreign)} more belong to another repo ({repos}) and do not block this one"
-    if len(counting) >= 2:
-        res.add(name, "FAIL", f"{len(counting)} long-lane job(s) stopped at the lane cap in 24 h ({labels}){other}",
-                "The suite no longer fits its cap: make the tests faster or split them. Do not raise the cap.")
-    else:
-        who = labels if counting else ", ".join(sorted({str(e.get("repo")) for e in foreign}))
-        res.add(name, "WARN", f"{len(capped)} long-lane job(s) stopped at the lane cap in 24 h ({who}){other}",
+    later = "; ".join(f"{len(c)} stopped at the cap; the same job ({b.get('label')}) later finished in time "
+                      f"(held {b.get('held_s'):g} s of {b.get('cap'):g} s)" for _j, c, b in cleared)
+    if len(uncleared) >= 2 or repeating:
+        why = (f"{len(uncleared)} long-lane job(s) stopped at the lane cap in 24 h ({labels})" if len(uncleared) >= 2
+               else f"{', '.join(repeating)} was stopped at the lane cap in {max(per_job.values())} separate runs in 24 h")
+        res.add(name, "FAIL", f"{why}{other}",
+                "First check whether the host was overloaded (python3 ~/.steadfaste-fleet/scripts/lib/heavy-slot.py "
+                "status shows load and the last waits) and re-run the job. If it is stopped again on a quiet host, "
+                "the suite no longer fits its cap: make the tests faster or split them. Do not raise the cap.")
+    elif uncleared:
+        res.add(name, "WARN", f"{len(capped)} long-lane job(s) stopped at the lane cap in 24 h ({labels}){other}",
+                "Check whether the host was overloaded and re-run. If it is stopped again, the owner of that suite "
+                "should make it faster or split it. Do not raise the cap.")
+    elif foreign:
+        repos = ", ".join(sorted({str(e.get("repo")) for e in foreign}))
+        res.add(name, "WARN", f"{len(capped)} long-lane job(s) stopped at the lane cap in 24 h ({repos}){other}"
+                              + (f"; {later}" if later else ""),
                 "The owner of that suite should make it faster or split it. Do not raise the cap.")
+    else:
+        res.add(name, "PASS", later or "no capped job counts")
 
 
 # ── receipt gates ────────────────────────────────────────────────────────────────────────────────────────────────

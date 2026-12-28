@@ -277,3 +277,74 @@ def test_doctor_and_heavy_slot_agree_on_the_repo_identity(host, tmp_path):
     for where in (host.fleet, wt, tmp_path):
         assert host.mod._repo_identity(str(where)) == hs.repo_identity(str(where)), where
     assert host.mod._repo_identity(str(wt)) == "steadfaste-fleet"
+
+
+# Stall-aware cap check (cycle 17909, review ADV-17909-1/2/3): a burst of caps that the same job later outran is one
+# episode, not proof the suite no longer fits; repeated episodes, slow or foreign-repo reruns and unclear rows still fail.
+MINE = "steadfaste-fleet"
+
+
+def _seq(host, *items):
+    """items: (outcome, minutes_ago[, overrides]) written oldest first, as ledger rows of one long-lane job."""
+    ledger = host.state / "heavy-slots" / "ledger.jsonl"
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for outcome, ago, *extra in items:
+        row = {"lane": "long", "label": "s", "repo": MINE, "cap": 3600, "outcome": outcome,
+               "held_s": 3600 if outcome == "capped" else 200, "ts": time.time() - ago * 60}
+        row.update(extra[0] if extra else {})
+        rows.append({k: v for k, v in row.items() if v is not None})
+    ledger.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    return host.one(host.mod.check_capped_full_runs)
+
+
+def test_a_burst_of_caps_that_the_same_job_later_outran_is_not_a_failure(host):
+    name, status, detail, _ = _seq(host, *[("capped", 600 - i) for i in range(7)], ("ran", 100))
+    assert status == "PASS" and "later finished in time" in detail and "200" in detail and "3600" in detail
+    assert "slow spell" not in detail and "stall" not in detail, "the ledger shows no cause: do not claim one"
+
+
+@pytest.mark.parametrize("seq", [
+    pytest.param([("capped", 90), ("capped", 80)], id="two caps and nothing after"),
+    pytest.param([("capped", 90), ("ran", 80), ("capped", 70), ("ran", 60)], id="cap ran cap ran: flaky, two episodes"),
+    pytest.param([("capped", 90), ("ran", 80), ("capped", 70)], id="cap ran cap"),
+    pytest.param([("ran", 90), ("capped", 80), ("capped", 70)], id="the good run came BEFORE the caps"),
+    pytest.param([("capped", 90), ("capped", 80), ("ran", 70, {"held_s": 3400})], id="rerun at 94% of the cap"),
+    pytest.param([("capped", 90), ("capped", 80), ("ran", 70, {"label": "other"})], id="other label"),
+    pytest.param([("capped", 90), ("capped", 80), ("ran", 70, {"lane": "quick"})], id="quick lane run"),
+    pytest.param([("capped", 90), ("capped", 80), ("ran", 70, {"repo": "kjvm"})], id="rerun of another repo"),
+    pytest.param([("capped", 90), ("capped", 80), ("ran", 70, {"repo": None})], id="blank repo on the ran side"),
+    pytest.param([("capped", 90, {"repo": None}), ("capped", 80, {"repo": None}), ("ran", 70)], id="blank repo on the cap side"),
+    pytest.param([("capped", 90), ("capped", 80), ("ran", 70, {"held_s": None})], id="ran row without held_s"),
+    pytest.param([("capped", 90), ("capped", 80), ("ran", 70, {"held_s": "fast"})], id="held_s not a number"),
+    pytest.param([("capped", 90), ("capped", 80), ("ran", 70, {"cap": 0})], id="cap of zero"),
+    pytest.param([("capped", 90), ("capped", 80), ("ran", 70, {"cap": None})], id="ran row without a cap"),
+    pytest.param([("capped", 90), ("capped", 80), ("ran", 70, {"held_s": 3400}), ("ran", 60)], id="slow rerun then a fast one"),
+])
+def test_known_bad_sequences_still_fail_the_push(host, seq):
+    assert _seq(host, *seq)[1] == "FAIL", f"known-bad: {seq} must still fail the push"
+
+
+def test_blank_on_both_sides_is_the_same_unknown_and_may_clear(host):
+    legacy = {"repo": None}
+    assert _seq(host, ("capped", 90, legacy), ("capped", 80, legacy), ("ran", 70, legacy))[1] == "PASS"
+
+
+def test_a_single_uncleared_cap_only_warns_and_a_slow_rerun_does_not_clear_it(host):
+    assert _seq(host, ("capped", 90))[1] == "WARN"
+    assert _seq(host, ("capped", 90), ("ran", 80, {"held_s": 3400}), ("ran", 70))[1] == "WARN"
+
+
+def test_each_job_is_judged_on_its_own_history(host):
+    other = {"label": "t"}
+    two_cleared = [("capped", 90), ("ran", 80), ("capped", 90, other), ("ran", 80, other)]
+    assert _seq(host, *two_cleared)[1] == "PASS", "one cleared episode per job is fine"
+    one_flaky = [("capped", 95), ("ran", 94), ("capped", 93), ("ran", 92), ("ran", 80, other)]
+    assert _seq(host, *one_flaky)[1] == "FAIL", "a clean sibling does not hide a job that keeps capping"
+    stuck = [("capped", 90), ("ran", 80), ("capped", 70, other)]
+    assert _seq(host, *stuck)[1] == "WARN", "a cleared job and one uncleared cap: the uncleared one warns"
+
+
+def test_the_advice_asks_for_a_load_check_and_rerun_before_blaming_the_suite(host):
+    advice = _seq(host, ("capped", 90), ("capped", 80))[3]
+    assert "overload" in advice and "re-run" in advice and "Do not raise the cap" in advice
