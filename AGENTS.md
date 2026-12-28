@@ -348,8 +348,12 @@ commands that avoid pytest and dogfood (a bare `make -j`, docker builds) — wra
 **This repo's full suite runs on the CI box, not here (Luke 2026-12-24).** On this host run
 only the tests for the files you changed. For the full suite, commit and run
 `bash ~/.steadfaste-fleet/scripts/ci-offload.sh`: it pushes the commit to a
-`ci/<agent>/<name>` branch, the CI box runs the suite, and the exit status is the answer
-(0 pass; anything else is not a pass and says why). For a long wait use `--no-wait`, then
+`ci/<agent>/<name>` branch, the CI box runs it, and the exit status is the answer
+(0 pass; anything else is not a pass and says why). The CI box runs the test files the
+commit's change from main needs, and the full suite only when the selector requires it; the
+result says which. `--full` asks for the full suite: use it when the change needs one, not by
+habit. A push to main gets the same targeted run, then one full run for the newest main tip
+(operator 2026-12-28). For a long wait use `--no-wait`, then
 the `--result --name <name>` command it prints. A push of `ci/` branches alone skips the
 push hook's doctor and dogfood; the lock or receipt and the leak checks still apply. Run the
 full suite here only when the CI box cannot answer, and say so in your report. Other repos

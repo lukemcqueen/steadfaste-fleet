@@ -1,8 +1,11 @@
 # Self-hosted CI runner
 
-The full test suite runs on the fleet's two non-production Linux boxes (esther,
-moses) instead of the dev box. GitHub Actions sends the job; a small runner on
-the box picks it up.
+This repo's tests run on the fleet's non-production Linux boxes (esther;
+moses is not set up) instead of the dev box. GitHub Actions sends the job; a
+small runner on the box picks it up. A push is tested with the test files its
+change needs; the full suite runs when the selector requires it and once for
+the newest main tip (see "Targeted runs on the CI box" in
+[`ci-branch-offload-plan.md`](ci-branch-offload-plan.md)).
 
 ## Parts
 
@@ -10,6 +13,7 @@ the box picks it up.
 |---|---|
 | Installer (run by the operator with sudo) | `ops/scripts/install/install-ci-runner.sh` |
 | Workflow | `.github/workflows/ci-self-hosted.yml` |
+| What a job runs | `ops/scripts/ci-run-tests.sh` (`tests/test_ci_run_tests.py`) |
 | Guards | `tests/test_ci_self_hosted_runner.py` |
 
 ## Install
@@ -50,7 +54,8 @@ bash ~/.steadfaste-fleet/scripts/ci-offload.sh
 It pushes the commit to `ci/<agent>/<commit>`, waits for the box, prints the
 counts and any failing tests, and deletes the branch. Exit status 0 only for a
 finished, successful run of that exact commit with tests counted. `--no-wait`
-returns after the push; `--result` reports later. The other exit statuses are
+returns after the push; `--result` reports later; `--full` asks for the full
+suite. The other exit statuses are
 listed at the top of `ops/scripts/ci-offload.sh`.
 
 ## What a job can and cannot do
@@ -127,7 +132,5 @@ runner is registered, so no outside pull request reaches the runner at all.
   shows it still holds.
 - A refused job shows at GitHub as failed with a lost worker, not with the
   gate's message; the message is in the unit's journal.
-- The job is not gating yet (`continue-on-error`): tests that read host state
-  fail inside the confined runner until they are sorted out.
 - `uninstall` does not deregister the runner at GitHub; it shows as Offline
   until removed there.
