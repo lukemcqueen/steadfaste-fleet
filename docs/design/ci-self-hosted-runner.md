@@ -17,13 +17,19 @@ the box picks it up.
 On the box, esther first:
 
 ```bash
-sudo bash ~/.steadfaste-fleet/scripts/install-ci-runner.sh install --repo OWNER/NAME --cpus 3 --memory 3G
+sudo bash ~/.steadfaste-fleet/scripts/install-ci-runner.sh install --repo OWNER/NAME --cpus 6 --memory 3G
 ```
 
 The script asks for a registration token (hidden input). Get it from the
 repository's Settings → Actions → Runners → New self-hosted runner; it is valid
-for one hour. Suggested caps: esther `--cpus 3 --memory 3G`, moses
+for one hour. Suggested caps: esther `--cpus 6 --memory 3G`, moses
 `--cpus 4 --memory 5G`. All runners on one box share the one cap.
+
+Esther's cap was 3 CPUs until 2026-12-28 (operator decision). Its processor has 4
+cores shown as 8, each about 2.7 times slower than a core of the dev host, so 3 CPUs
+was about 1.5 cores and the suite took 30 minutes or more. The installer's default
+is still 3: always pass `--cpus 6` on esther, or a re-run puts the old cap back. A
+re-run keeps the registration (no token is asked for) and restarts the runner.
 
 Remove everything:
 
