@@ -3,15 +3,15 @@
 from the PGMQ bus into a digest for Moses to review.
 
 Reads messages from the inbox_orchestrator PGMQ queue, filters for skill-report
-messages (topic: reports, subject: "Skill Report:"), extracts skill data,
-and produces a formatted digest.
+messages (topic: reports, subject: SKILL_REPORT), adds the parts already staged
+by agent-message-handler.py, and produces a digest per agent.
 
 Replaced the retired v1 HTTP /api/inbox with direct PGMQ queue reads.
 
 Usage:
     python3 orch-skill-report-process.py              # show pending reports
     python3 orch-skill-report-process.py --all        # show ALL reports (not just new)
-    python3 orch-skill-report-process.py --mark-read  # archive processed reports
+    python3 orch-skill-report-process.py --mark-read  # record as processed, archive bus copies
 """
 
 import json
@@ -52,7 +52,11 @@ if not FLEET_BUS_TOKEN:
 
 BUS_URL = FLEET_BUS_URL.rstrip("/")
 STATE_DIR = Path(os.environ.get("FLEET_DEPLOY_HOME", Path.home() / ".steadfaste-fleet")) / "state"
-PROCESSED_MARKER = STATE_DIR / "last-skill-report-processed.txt"
+# Names of processed staged files. A list, not a high-water mark: names start with
+# the agent, so "greater than the last one" hid every agent sorting before it.
+PROCESSED_LIST = STATE_DIR / "skill-reports-processed.json"
+# A report still missing parts after this long is treated as abandoned.
+INCOMPLETE_GRACE_SECONDS = 48 * 3600
 QUEUE = "inbox_orchestrator"
 
 
@@ -92,35 +96,50 @@ def read_queue_messages(queue: str, vt: int = 30, limit: int = 10) -> list[dict]
     return []
 
 
-def read_staged_reports() -> list[dict]:
-    """Read Skill Reports staged by the agent-message-handler.
+def unwrap_text(body) -> str:
+    """Report text of a body: plain text, a {"topic","text"} dict, or that dict as JSON."""
+    if isinstance(body, str):
+        try:
+            decoded = json.loads(body)
+        except ValueError:
+            return body
+        if not isinstance(decoded, dict):
+            return body
+        body = decoded
+    if isinstance(body, dict):
+        text = body.get("text")
+        return text if isinstance(text, str) else json.dumps(body, ensure_ascii=False)
+    return ""
 
-    Since 2026-08-14 the handler stages Skill Report parts to
-    ~/.steadfaste-fleet/state/skill-reports/ (mirroring Learning Reports) and
-    early-archives the bus message — the live queue is no longer a reliable
-    source (the handler consumed esther's 41-part report as "Unknown subject"
-    before this branch existed). The staged files are the authoritative input:
-    each is "<agent>-<ts>-partXofY.md" (or "<agent>-<ts>.md" for single-part).
+
+def read_staged_reports() -> list[dict]:
+    """Read the report parts staged by agent-message-handler.py.
+
+    Since 2026-08-14 the handler stages every part to state/skill-reports/ and
+    archives the bus message, so these files are the authoritative input. Names
+    are "<agent>-<ts>[-partXofY]-<msg_id>.md"; files staged before 2026-12-28
+    have no msg_id and may hold the body as undecoded JSON.
     """
-    state_dir = Path(os.environ.get("FLEET_DEPLOY_HOME", Path.home() / ".steadfaste-fleet")) / "state" / "skill-reports"
+    state_dir = STATE_DIR / "skill-reports"
     reports = []
     if not state_dir.is_dir():
         return reports
     for f in sorted(state_dir.glob("*.md")):
         try:
             text = f.read_text()
-        except OSError:
+            received = f.stat().st_mtime
+        except (OSError, UnicodeDecodeError) as e:
+            print(f"WARN: skipping staged report {f.name}: {e}", file=sys.stderr)
             continue
-        # Agent name is the file prefix before the first "-"
-        agent = f.name.split("-", 1)[0]
-        # Body for the digest parser: strip the "# Skill Report —" title line
-        body = "\n".join(line for line in text.splitlines() if not line.startswith("# Skill Report"))
+        if text.startswith("# Skill Report"):  # the handler's title line
+            text = text.partition("\n")[2]
         reports.append({
-            "from": agent,
-            "subject": "Skill Report (staged)",
-            "body": body,
+            "from": f.name.split("-", 1)[0],
+            "subject": "SKILL_REPORT",
+            "body": unwrap_text(text.strip("\n")),
             "timestamp": f.stem,
             "msg_id": f"staged:{f.name}",
+            "received": received,
         })
     return reports
 
@@ -152,7 +171,8 @@ def extract_skill_report(msg: dict) -> dict | None:
     topic = inner.get("topic", "") or ""
 
     # Only process skill report messages
-    if "skill report" not in subject.lower() and topic.lower() != "reports":
+    if (subject != "SKILL_REPORT" and "skill report" not in subject.lower()
+            and topic.lower() != "reports"):
         return None
 
     # Sender whitelist (2026-08-10): only registered fleet agents report.
@@ -172,26 +192,90 @@ def extract_skill_report(msg: dict) -> dict | None:
     return {
         "from": sender,
         "subject": subject,
-        "body": inner.get("body", ""),
+        "body": unwrap_text(inner.get("body", "")),
         "timestamp": msg.get("enqueued_at", ""),
         "msg_id": msg.get("msg_id", ""),
+        "received": time.time(),
     }
 
 
 def parse_skills_from_body(body: str) -> list[dict]:
-    """Parse skill entries from the report body text."""
+    """Parse skill entries from the report body text.
+
+    A skill's own text may contain "== Skill:" or the end marker, so it is
+    skipped by the block's "Content lines: N". Reports without that line (old
+    senders) are skipped up to the end marker.
+    """
     skills = []
-    for line in body.split("\n"):
-        line = line.strip()
-        if line.startswith("==") and "Skill:" in line:
-            # Format: == Skill: name (category) ==
-            match = re.match(r"==\s+Skill:\s+(.+?)(?:\s+\((.+?)\))?\s+==", line)
-            if match:
-                skills.append({
-                    "name": match.group(1).strip(),
-                    "category": match.group(2).strip() if match.group(2) else "",
-                })
+    lines = body.split("\n")
+    count = None
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        i += 1
+        # Format: == Skill: name (category) ==
+        match = re.match(r"==\s+Skill:\s+(.+?)(?:\s+\((.+?)\))?\s+==\s*$", line)
+        if match:
+            skills.append({
+                "name": match.group(1).strip(),
+                "category": match.group(2).strip() if match.group(2) else "",
+            })
+            count = None
+        elif re.fullmatch(r"Content lines: \d+", line):
+            count = int(line.rsplit(" ", 1)[1])
+        elif line == "--- Full content ---":
+            if count is not None:
+                i += count
+            else:
+                while i < len(lines) and lines[i] != "--- End skill ---":
+                    i += 1
+            count = None
     return skills
+
+
+def _header(body: str, pattern: str):
+    """Match a header line — never one inside a skill's text."""
+    return re.search(pattern, body.split("== Skill:", 1)[0], re.M)
+
+
+def group_reports(parts: list[dict]) -> list[dict]:
+    """Join the parts of each report: same agent and same "Generated:" time."""
+    groups: dict[tuple, dict] = {}
+    for p in parts:
+        body = p["body"]
+        generated = _header(body, r"^Generated:\s*(\S+)")
+        when = generated.group(1) if generated else ""
+        # Without that line nothing says which parts belong together: it stands alone.
+        g = groups.setdefault((p["from"], when or p["msg_id"]), {
+            "from": p["from"], "generated": when, "timestamp": when or p["timestamp"],
+            "custom": extract_custom_count(body), "total": extract_total_count(body),
+            "skills": [], "ids": [], "have": set(), "parts": 0, "received": 0.0})
+        g["ids"].append(p["msg_id"])
+        g["received"] = max(g["received"], p["received"])
+        part = _header(body, r"^Part: (\d{1,4})/(\d{1,4})$")
+        if part:
+            g["have"].add(int(part.group(1)))
+            g["parts"] = max(g["parts"], int(part.group(2)))
+        for skill in parse_skills_from_body(body):
+            if skill not in g["skills"]:  # a split skill has one block per piece
+                g["skills"].append(skill)
+    for g in groups.values():
+        g["missing"] = [n for n in range(1, g["parts"] + 1) if n not in g["have"]]
+    return list(groups.values())
+
+
+def select_reports(groups: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Return (shown, superseded). Shown per agent: the newest complete report,
+    plus the newest incomplete one if it is newer or no complete one exists."""
+    shown, superseded = [], []
+    for agent in sorted({g["from"] for g in groups}):
+        mine = sorted((g for g in groups if g["from"] == agent),
+                      key=lambda g: (g["generated"], g["received"]), reverse=True)
+        complete = next((g for g in mine if not g["missing"]), None)
+        for i, g in enumerate(mine):
+            keep = g is complete or (i == 0 and g["missing"])
+            (shown if keep else superseded).append(g)
+    return shown, superseded
 
 
 def extract_custom_count(body: str) -> int:
@@ -207,26 +291,21 @@ def extract_total_count(body: str) -> int:
 
 
 def format_digest(reports: list[dict]) -> str:
-    """Format skill reports into a Telegram-friendly digest."""
+    """Format grouped skill reports into a Telegram-friendly digest."""
     if not reports:
         return ""
 
     lines = []
     lines.append("## 🧠 Skill Reports Received\n")
-    lines.append(f"*{len(reports)} agent(s) reported custom skills*\n")
+    lines.append(f"*{len({r['from'] for r in reports})} agent(s) reported custom skills*\n")
 
     for report in reports:
-        sender = report.get("from", "?")
-        subject = report.get("subject", "")
-        body = report.get("body", "")
-        timestamp = report.get("timestamp", "")
-
-        custom_count = extract_custom_count(body)
-        total_count = extract_total_count(body)
-        skills = parse_skills_from_body(body)
-
-        lines.append(f"### {sender}")
-        lines.append(f"`{timestamp}` | {total_count} total, **{custom_count} custom**\n")
+        skills = report["skills"]
+        lines.append(f"### {report['from']}")
+        lines.append(f"`{report['timestamp']}` | {report['total']} total, **{report['custom']} custom**\n")
+        if report["missing"]:
+            missing = ", ".join(str(n) for n in report["missing"])
+            lines.append(f"⚠️ incomplete: missing part(s) {missing} of {report['parts']}\n")
 
         if skills:
             lines.append("| Skill | Category |")
@@ -281,38 +360,42 @@ def main():
     if not all_reports:
         return  # Silent — no skill reports found
 
-    # Filter out already-processed reports
-    last_processed = ""
-    if PROCESSED_MARKER.exists():
-        last_processed = PROCESSED_MARKER.read_text().strip()
+    # Group first, filter after: a part that is already recorded still counts
+    # towards the report that its late siblings complete.
+    processed = load_processed()
+    shown, superseded = select_reports(group_reports(all_reports))
+    if not show_all:
+        shown = [g for g in shown if any(i not in processed for i in g["ids"])]
+    if shown:
+        print(format_digest(shown))
 
-    if last_processed and not show_all:
-        new_reports = [r for r in all_reports if r.get("msg_id", "") > last_processed]
-        if not new_reports:
-            return  # All already processed
-        all_reports = new_reports
-
-    # Sort by sender
-    all_reports.sort(key=lambda r: r.get("from", ""))
-
-    # Format digest
-    digest = format_digest(all_reports)
-    print(digest)
-
-    # Archive messages if --mark-read
     if mark_read_flag:
-        archived_count = 0
-        for report in all_reports:
-            msg_id = report.get("msg_id", "")
-            if msg_id:
-                if archive_message(QUEUE, msg_id):
-                    archived_count += 1
-
-        # Record latest processed message ID
-        latest_id = max(r.get("msg_id", "") for r in all_reports)
+        # An incomplete report stays unrecorded while its parts may still arrive.
+        cutoff = time.time() - INCOMPLETE_GRACE_SECONDS
+        done = {i for g in shown if not g["missing"] or g["received"] < cutoff for i in g["ids"]}
+        done.update(i for g in superseded for i in g["ids"])
+        bus_ids = sorted(i for i in done if not i.startswith("staged:"))
+        archived = sum(1 for i in bus_ids if archive_message(QUEUE, i))
+        # Keep only names that still exist, so the list cannot grow for ever.
+        staged = {r["msg_id"] for r in all_reports if r["msg_id"].startswith("staged:")}
         STATE_DIR.mkdir(parents=True, exist_ok=True)
-        PROCESSED_MARKER.write_text(latest_id)
-        print(f"\n*Archived {archived_count}/{len(all_reports)} report(s) from bus queue*")
+        tmp = PROCESSED_LIST.with_suffix(".tmp")
+        tmp.write_text(json.dumps(sorted((processed | done) & staged), indent=1))
+        tmp.replace(PROCESSED_LIST)
+        if shown:
+            print(f"\n*Recorded {len(done)} report part(s); archived {archived}/{len(bus_ids)} on the bus*")
+
+
+def load_processed() -> set[str]:
+    """Names already processed. Unreadable → none: a report shown twice beats one lost."""
+    try:
+        names = json.loads(PROCESSED_LIST.read_text())
+    except FileNotFoundError:
+        return set()
+    except (OSError, ValueError) as e:
+        print(f"WARN: {PROCESSED_LIST.name} unreadable, showing all reports: {e}", file=sys.stderr)
+        return set()
+    return {n for n in names if isinstance(n, str)} if isinstance(names, list) else set()
 
 
 if __name__ == "__main__":
