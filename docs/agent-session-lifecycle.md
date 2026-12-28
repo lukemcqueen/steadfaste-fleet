@@ -110,7 +110,7 @@ The pre-push gate runs the doctor. If deployed state ≠ repo source (i.e. you c
 anything `fleet-update.sh` deploys), the push is **rejected** until you run:
 
 ```bash
-bash ~/.steadfaste-fleet/scripts/fleet-dogfood.sh --force   # pull → deploy → doctor → verify
+bash ~/.steadfaste-fleet/scripts/fleet-dogfood.sh   # pull → deploy → doctor → verify (delta deploy; --force re-deploys all files and is only for a known-stale deploy)
 ```
 
 Then push, and verify the **deployed** copy afterwards — a committed file is not a
@@ -176,5 +176,5 @@ matches its diff cannot converge, and a lock description must never be hand-edit
 | Score + close | `feedback_accept(…scores…)` → `end_change(task_id=…)` |
 | Re-judge a fixed change | `rereview_change(task_id=…, note=<NEW note + evidence>)` |
 | Commit-hook gate | automatic (`core.hooksPath`) |
-| Deploy + verify | `bash ~/.steadfaste-fleet/scripts/fleet-dogfood.sh --force` |
+| Deploy + verify | `bash ~/.steadfaste-fleet/scripts/fleet-dogfood.sh` |
 | Full health | `python3 ops/scripts/manage/fleet-doctor.py` |

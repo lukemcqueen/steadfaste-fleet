@@ -593,3 +593,17 @@ def test_default_clis_are_the_ones_beside_the_core():
     tools = GATE.Tools({})
     assert Path(tools.lock_cli) == REPO / "ops/scripts/loop-gov.py"
     assert Path(tools.classify_cli) == REPO / "ops/scripts/loop-gov-classify.py"
+
+
+# Friction fix (cycle 17890): the refusal text agents read must send them to the quick delta deploy; `--force` is a
+# full 426-file redeploy that was stopped at the 3600 s cap on a loaded host (state/dogfood-runs.jsonl, 2026-12-28).
+def test_refusal_hint_recommends_the_plain_dogfood_not_force():
+    text = GATE.refused_message("claude", "/r", "no lock", GATE.Tools({}))
+    assert "fleet-dogfood.sh" in text
+    flat = " ".join(text.split())
+    assert "fleet-dogfood.sh --force" not in flat and "scripts/fleet-dogfood.sh`" in flat, \
+        "known-bad: the command the hint names must be the plain one"
+    assert "only for a deploy known to be stale" in flat, "--force may be mentioned only as the exception"
+
+    doc = (Path(__file__).resolve().parent.parent / "docs" / "agent-session-lifecycle.md").read_text()
+    assert "fleet-dogfood.sh --force" not in doc, "known-bad: the lifecycle doc must not tell agents to run --force"

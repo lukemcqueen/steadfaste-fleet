@@ -146,7 +146,19 @@ def check_post_landing_suite(res) -> None:
 
 # ── capped full runs ─────────────────────────────────────────────────────────────────────────────────────────────
 
+def _repo_identity(path: str) -> str:
+    """Same rule as heavy-slot.py repo_identity (a test pins that the two agree): the directory holding the git dir."""
+    ran = _run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=path)
+    common = ran.stdout.strip() if ran is not None and ran.returncode == 0 else ""
+    if not common:
+        return ""
+    p = Path(common)
+    return (p.parent.name if p.name == ".git" else p.name.removesuffix(".git")) or ""
+
+
 def check_capped_full_runs(res) -> None:
+    """A capped suite blocks the push only when it is this repo's, or when nobody can say whose it is (a row with no
+    repo, or a blank one, still counts: fail closed). A row that names another repo is reported but only warns."""
     name = "Capped full runs"
     slot_dir = Path(os.environ.get("STEADFASTE_HEAVY_SLOT_DIR", str(state() / "heavy-slots")))
     since = time.time() - DAY
@@ -155,10 +167,21 @@ def check_capped_full_runs(res) -> None:
     if not capped:
         res.add(name, "PASS", "no long-lane job was stopped at the cap in 24 h")
         return
-    labels = ", ".join(sorted({str(e.get("label", "?")) for e in capped}))
-    res.add(name, "FAIL" if len(capped) >= 2 else "WARN",
-            f"{len(capped)} long-lane job(s) stopped at the lane cap in 24 h ({labels})",
-            "The suite no longer fits its cap: make the tests faster or split them. Do not raise the cap.")
+    mine = _repo_identity(str(fleet_repo()))
+    counting = [e for e in capped if not e.get("repo") or not mine or e.get("repo") == mine]
+    foreign = [e for e in capped if e not in counting]
+    labels = ", ".join(sorted({str(e.get("label", "?")) for e in counting}))
+    other = ""
+    if foreign:
+        repos = ", ".join(sorted({str(e.get("repo")) for e in foreign}))
+        other = f"; {len(foreign)} more belong to another repo ({repos}) and do not block this one"
+    if len(counting) >= 2:
+        res.add(name, "FAIL", f"{len(counting)} long-lane job(s) stopped at the lane cap in 24 h ({labels}){other}",
+                "The suite no longer fits its cap: make the tests faster or split them. Do not raise the cap.")
+    else:
+        who = labels if counting else ", ".join(sorted({str(e.get("repo")) for e in foreign}))
+        res.add(name, "WARN", f"{len(capped)} long-lane job(s) stopped at the lane cap in 24 h ({who}){other}",
+                "The owner of that suite should make it faster or split it. Do not raise the cap.")
 
 
 # ── receipt gates ────────────────────────────────────────────────────────────────────────────────────────────────

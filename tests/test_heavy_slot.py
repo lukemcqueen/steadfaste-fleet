@@ -852,3 +852,35 @@ def test_doctor_fails_without_the_module_and_warns_when_jobs_wait_too_long(monke
         json.dumps({"ts": round(time.time()), "lane": "quick", "label": "x", "waited_s": 400, "outcome": "ran"}) + "\n"
         for _ in range(5)))
     assert status() == "WARN"                                          # known-bad: quick jobs waiting minutes
+
+
+# Friction fix (cycle 17890): every ledger row names the repo it ran for, so the doctor can tell whose suite capped.
+def _git_run(path, *args):
+    env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="t",
+               GIT_COMMITTER_NAME="t", GIT_AUTHOR_EMAIL="t@e.x", GIT_COMMITTER_EMAIL="t@e.x")
+    subprocess.run(["git", *args], cwd=path, env=env, check=True, capture_output=True)
+
+
+def test_repo_identity_is_stable_across_worktrees_and_empty_outside_git(tmp_path):
+    hs = _load()
+    main = tmp_path / "myrepo"
+    main.mkdir()
+    _git_run(main, "init", "-q", "-b", "main")
+    (main / "f").write_text("x")
+    _git_run(main, "add", "f")
+    _git_run(main, "commit", "-q", "-m", "one")
+    wt = tmp_path / "some-other-dirname"
+    _git_run(main, "worktree", "add", "-q", str(wt))
+    assert hs.repo_identity(str(main)) == "myrepo"
+    assert hs.repo_identity(str(wt)) == "myrepo", "a linked worktree has the same identity as its repo"
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert hs.repo_identity(str(plain)) == "", "known-bad: outside git the identity is empty, never a guess"
+
+
+def test_ledger_rows_carry_the_repo(tmp_path, monkeypatch):
+    hs = _load()
+    monkeypatch.setattr(hs, "repo_identity", lambda cwd=None: "myrepo")
+    hs._ledger({"lane": "long", "outcome": "ran"}, base=tmp_path)
+    row = json.loads((tmp_path / "ledger.jsonl").read_text().splitlines()[-1])
+    assert row["repo"] == "myrepo"

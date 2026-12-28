@@ -349,8 +349,25 @@ def promote(pid: int, top: bool = False) -> str | None:
 
 # ── ledger ───────────────────────────────────────────────────────────────────────────────────────────────────────────
 
+def repo_identity(cwd: str | None = None) -> str:
+    """The repo a job runs for: the directory name that holds the repo's git dir, so a linked worktree or a clone
+    under another name still counts as the same repo. "" outside git or when git fails: never a guess."""
+    try:
+        out = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                             cwd=cwd or os.getcwd(), capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    common = out.stdout.strip()
+    if out.returncode != 0 or not common:
+        return ""
+    path = Path(common)
+    return (path.parent.name if path.name == ".git" else path.name.removesuffix(".git")) or ""
+
+
 def _ledger(entry: dict, base: Path | None = None) -> None:
-    """Append one line; never let bookkeeping break a run."""
+    """Append one line; never let bookkeeping break a run. Each row names its repo (see repo_identity)."""
+    entry = dict(entry)
+    entry.setdefault("repo", repo_identity())
     try:
         path = (base or slot_dir()) / "ledger.jsonl"
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)

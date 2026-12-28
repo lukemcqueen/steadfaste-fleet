@@ -233,3 +233,47 @@ def test_one_crashing_check_does_not_hide_the_others(host, monkeypatch):
     host.mod.check_test_lanes(res)
     statuses = {name: status for name, status, _, _ in res.checks}
     assert len(res.checks) == 4 and "WARN" in statuses.values()
+
+
+# Friction fix (cycle 17890, review ADV-0-1): another repo's capped suite must not block this repo's push, but an
+# unknown or blank repo still counts (fail closed), and this repo's own caps still FAIL.
+def _capped_rows(host, *repos):
+    ledger = host.state / "heavy-slots" / "ledger.jsonl"
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for repo in repos:
+        row = {"lane": "long", "outcome": "capped", "label": "x", "ts": time.time() - 60}
+        if repo is not None:
+            row["repo"] = repo
+        rows.append(row)
+    ledger.write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+
+def test_other_repos_capped_runs_warn_instead_of_failing_the_push(host):
+    _capped_rows(host, *["kjvm"] * 7)
+    name, status, detail, _ = host.one(host.mod.check_capped_full_runs)
+    assert status == "WARN" and "kjvm" in detail
+
+
+@pytest.mark.parametrize("repos", [(None, None), ("", ""), ("steadfaste-fleet", "steadfaste-fleet"),
+                                   ("kjvm", "steadfaste-fleet", "steadfaste-fleet"), (None, "kjvm", "")])
+def test_own_blank_or_legacy_capped_runs_still_fail(host, repos):
+    _capped_rows(host, *repos)
+    assert host.one(host.mod.check_capped_full_runs)[1] == "FAIL", f"known-bad: {repos} must still fail the push"
+
+
+def test_one_own_cap_among_many_foreign_ones_only_warns(host):
+    _capped_rows(host, "steadfaste-fleet", *["kjvm"] * 6)
+    name, status, detail, _ = host.one(host.mod.check_capped_full_runs)
+    assert status == "WARN" and "kjvm" in detail
+
+
+def test_doctor_and_heavy_slot_agree_on_the_repo_identity(host, tmp_path):
+    lib = importlib.util.spec_from_file_location("hs_parity", Path(__file__).resolve().parent.parent / "ops/scripts/lib/heavy-slot.py")
+    hs = importlib.util.module_from_spec(lib)
+    lib.loader.exec_module(hs)
+    wt = tmp_path / "other-name"
+    git(host.fleet, "worktree", "add", "-q", str(wt))
+    for where in (host.fleet, wt, tmp_path):
+        assert host.mod._repo_identity(str(where)) == hs.repo_identity(str(where)), where
+    assert host.mod._repo_identity(str(wt)) == "steadfaste-fleet"
