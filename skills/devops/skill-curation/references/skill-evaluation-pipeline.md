@@ -28,9 +28,9 @@ Skill contents: `skill-contents/idx_{N}.txt`
 ## Known Issues & Pitfalls
 
 ### 401 on orch-skill-report-process.py
-- **Symptom:** `WARN: Could not fetch inbox: HTTP Error 401: Unauthorized`
-- **Cause:** `FLEET_INBOX_AUTH` not set in agent's `.env` (at `~/steadfaste-fleet/.env` or `~/.hermes/hermes-inbox.conf`)
-- **Fix:** Add `FLEET_INBOX_AUTH=username:password` to `.env`. The `FLEET_INBOX_URL` alone is insufficient.
+- **Symptom:** `WARN: HTTP 401 on /api/pgmq/read`
+- **Cause:** `FLEET_BUS_TOKEN` missing or wrong in the environment, `~/steadfaste-fleet/.env` or `~/.hermes/.env`
+- **Fix:** Set `FLEET_BUS_TOKEN` there. Reports already staged by the handler are still shown.
 - **Who sets it:** The orchestrator (Moses) typically has auth. Leaf agents may not — they rely on the orchestrator to collect.
 
 ### Missing YAML descriptions

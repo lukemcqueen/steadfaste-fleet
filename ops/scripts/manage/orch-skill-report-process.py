@@ -126,15 +126,19 @@ def read_staged_reports() -> list[dict]:
         return reports
     for f in sorted(state_dir.glob("*.md")):
         try:
-            text = f.read_text()
+            with open(f, encoding="utf-8", newline="") as fh:
+                text = fh.read()
             received = f.stat().st_mtime
         except (OSError, UnicodeDecodeError) as e:
             print(f"WARN: skipping staged report {f.name}: {e}", file=sys.stderr)
             continue
-        if text.startswith("# Skill Report"):  # the handler's title line
-            text = text.partition("\n")[2]
+        agent = f.name.split("-", 1)[0]
+        title = re.match(r"# Skill Report — (.+)\n", text)  # the handler's title line
+        if title:
+            agent = title.group(1).strip()  # whole name: "lab-a" is not "lab"
+            text = text[title.end():]
         reports.append({
-            "from": f.name.split("-", 1)[0],
+            "from": agent,
             "subject": "SKILL_REPORT",
             "body": unwrap_text(text.strip("\n")),
             "timestamp": f.stem,
@@ -238,6 +242,17 @@ def _header(body: str, pattern: str):
     return re.search(pattern, body.split("== Skill:", 1)[0], re.M)
 
 
+def _part_of(p: dict) -> tuple[int, int] | None:
+    """(X, Y) from the "Part: X/Y" header, else from an old "(part X/Y)" subject,
+    which the handler keeps in the staged file's name. Out of range → None."""
+    part = (_header(p["body"], r"^Part: (\d{1,4})/(\d{1,4})$")
+            or re.search(r"\(part (\d{1,4})/(\d{1,4})\)", p["subject"])
+            or re.search(r"-part(\d{1,4})of(\d{1,4})\b", p["timestamp"]))
+    if part and 1 <= int(part.group(1)) <= int(part.group(2)):
+        return int(part.group(1)), int(part.group(2))
+    return None
+
+
 def group_reports(parts: list[dict]) -> list[dict]:
     """Join the parts of each report: same agent and same "Generated:" time."""
     groups: dict[tuple, dict] = {}
@@ -252,10 +267,10 @@ def group_reports(parts: list[dict]) -> list[dict]:
             "skills": [], "ids": [], "have": set(), "parts": 0, "received": 0.0})
         g["ids"].append(p["msg_id"])
         g["received"] = max(g["received"], p["received"])
-        part = _header(body, r"^Part: (\d{1,4})/(\d{1,4})$")
+        part = _part_of(p)
         if part:
-            g["have"].add(int(part.group(1)))
-            g["parts"] = max(g["parts"], int(part.group(2)))
+            g["have"].add(part[0])
+            g["parts"] = max(g["parts"], part[1])
         for skill in parse_skills_from_body(body):
             if skill not in g["skills"]:  # a split skill has one block per piece
                 g["skills"].append(skill)
@@ -265,17 +280,23 @@ def group_reports(parts: list[dict]) -> list[dict]:
 
 
 def select_reports(groups: list[dict]) -> tuple[list[dict], list[dict]]:
-    """Return (shown, superseded). Shown per agent: the newest complete report,
-    plus the newest incomplete one if it is newer or no complete one exists."""
+    """Return (shown, superseded).
+
+    A report is superseded by one of the same agent that was both generated and
+    received later, unless only the later one is incomplete. Both times, because
+    "Generated:" is the sender's clock: one report dated a year ahead must not
+    hide every report after it. A report without that line is always shown.
+    """
+    def replaces(new, old):
+        return (new["from"] == old["from"] and old["generated"]
+                and new["generated"] > old["generated"]
+                and new["received"] >= old["received"]
+                and (old["missing"] or not new["missing"]))
+
     shown, superseded = [], []
-    for agent in sorted({g["from"] for g in groups}):
-        mine = sorted((g for g in groups if g["from"] == agent),
-                      key=lambda g: (g["generated"], g["received"]), reverse=True)
-        complete = next((g for g in mine if not g["missing"]), None)
-        for i, g in enumerate(mine):
-            keep = g is complete or (i == 0 and g["missing"])
-            (shown if keep else superseded).append(g)
-    return shown, superseded
+    for g in sorted(groups, key=lambda g: g["received"], reverse=True):
+        (superseded if any(replaces(n, g) for n in groups) else shown).append(g)
+    return sorted(shown, key=lambda g: g["from"]), superseded
 
 
 def extract_custom_count(body: str) -> int:
@@ -367,7 +388,7 @@ def main():
     if not show_all:
         shown = [g for g in shown if any(i not in processed for i in g["ids"])]
     if shown:
-        print(format_digest(shown))
+        print(format_digest(shown), flush=True)  # out before it is recorded as shown
 
     if mark_read_flag:
         # An incomplete report stays unrecorded while its parts may still arrive.

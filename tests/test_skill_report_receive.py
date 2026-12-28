@@ -128,10 +128,24 @@ def test_poll_stages_the_report_and_sends_no_error(handler, home, monkeypatch):
 
 
 def test_two_parts_in_one_second_are_both_kept(handler, home):
+    """Same second and same part number: only msg_id keeps the names apart."""
+    class Frozen(handler.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 28, 6, 0, 0, tzinfo=tz)
+    handler.datetime = Frozen
     a = _stage(handler, "titus", _text("titus", [_block("a")], "1/2"), "m-1")
-    b = _stage(handler, "titus", _text("titus", [_block("b")], "2/2"), "m-2")
+    b = _stage(handler, "titus", _text("titus", [_block("b")], "1/2", gen=GEN_OLD), "m-2")
     assert a != b and a.exists() and b.exists()
     assert "part1of2" in a.name
+
+
+def test_a_failed_write_leaves_no_part_behind(handler, home, monkeypatch):
+    """A truncated file would count as a received part and hide its lost skills."""
+    monkeypatch.setattr(Path, "replace", lambda *a: (_ for _ in ()).throw(OSError("disk full")))
+    with pytest.raises(OSError):
+        _stage(handler, "titus", _text("titus", [_block("a")], "1/1"), "m-1")
+    assert not list((home / "state" / "skill-reports").glob("*.md"))
 
 
 def test_staged_text_is_decoded(handler):
@@ -147,6 +161,7 @@ def test_hostile_values_stay_in_the_staging_folder(handler, home, sender, part, 
     f = _stage(handler, sender, _text("titus", [_block("a")], part), mid)
     assert f.parent.resolve() == (home / "state" / "skill-reports").resolve()
     assert f.exists() and not f.name.startswith(".")
+    assert ("-part" in f.name) == (part == "1/1")
 
 
 # ── digest ────────────────────────────────────────────────────
@@ -164,6 +179,46 @@ def test_skill_text_that_quotes_the_markers_is_not_a_skill(handler, digest, monk
     _stage(handler, "titus", _text("titus", [_block("real", text), _block("next")], "1/1"), "m1")
     out = _run(digest, monkeypatch, capsys)
     assert "`fake`" not in out and "`real`" in out and "`next`" in out
+
+
+def test_a_carriage_return_does_not_start_a_new_line(handler, digest, monkeypatch, capsys):
+    _stage(handler, "titus", _text("titus", [_block("real", "a\r== Skill: fake (x) ==\rb")], "1/1"), "m1")
+    out = _run(digest, monkeypatch, capsys)
+    assert "`real`" in out and "`fake`" not in out
+
+
+def test_a_report_with_a_wrong_future_date_does_not_hide_later_ones(handler, digest, monkeypatch, capsys):
+    _stage(handler, "titus", _text("titus", [_block("future")], "1/1", gen="2027-12-28T21:00:00Z"), "m1")
+    _run(digest, monkeypatch, capsys, "--mark-read")
+    _stage(handler, "titus", _text("titus", [_block("now")], "1/1", gen=GEN_NEW), "m2")
+    out = _run(digest, monkeypatch, capsys, "--mark-read")
+    assert "`now`" in out and "`future`" not in out
+
+
+def test_parts_without_a_date_are_all_shown(handler, digest, monkeypatch, capsys):
+    for n in (1, 2):
+        text = _text("titus", [_block(f"s{n}")], f"{n}/2").replace(f"Generated: {GEN_NEW}\n", "")
+        _stage(handler, "titus", text, f"m{n}")
+    out = _run(digest, monkeypatch, capsys, "--mark-read")
+    assert "`s1`" in out and "`s2`" in out
+
+
+def test_part_number_of_an_old_subject_is_used(handler, digest, monkeypatch, capsys):
+    _stage(handler, "titus", _text("titus", [_block("a")]), "m1", "Skill Report: 3 custom skills (part 1/2)")
+    assert "missing part(s) 2 of 2" in _run(digest, monkeypatch, capsys)
+
+
+def test_a_part_number_out_of_range_is_ignored(handler, digest, monkeypatch, capsys):
+    _stage(handler, "titus", _text("titus", [_block("a")], "5/2"), "m1")
+    out = _run(digest, monkeypatch, capsys)
+    assert "`a`" in out and "missing" not in out
+
+
+def test_agents_whose_names_share_a_start_stay_apart(handler, digest, monkeypatch, capsys):
+    _stage(handler, "lab-a", _text("lab-a", [_block("a")], "1/1", gen=GEN_OLD), "m1")
+    _stage(handler, "lab-b", _text("lab-b", [_block("b")], "1/1"), "m2")
+    out = _run(digest, monkeypatch, capsys)
+    assert "### lab-a" in out and "### lab-b" in out
 
 
 def test_already_staged_json_body_is_read(home, digest, monkeypatch, capsys):
@@ -202,6 +257,8 @@ def test_mark_read_between_two_batches_loses_nothing(handler, digest, monkeypatc
     _stage(handler, "titus", _text("titus", [_block("a")], "1/3"), "m1")
     out = _run(digest, monkeypatch, capsys, "--mark-read")
     assert "missing part(s) 2, 3 of 3" in out
+    assert "missing part(s) 2, 3 of 3" in _run(digest, monkeypatch, capsys), \
+        "a fresh incomplete report must not be recorded"
     _stage(handler, "titus", _text("titus", [_block("b")], "2/3"), "m2")
     _stage(handler, "titus", _text("titus", [_block("c")], "3/3"), "m3")
     out = _run(digest, monkeypatch, capsys, "--mark-read")
@@ -211,8 +268,12 @@ def test_mark_read_between_two_batches_loses_nothing(handler, digest, monkeypatc
 
 def test_an_abandoned_incomplete_report_stops_after_48_hours(handler, digest, monkeypatch, capsys):
     f = _stage(handler, "titus", _text("titus", [_block("a")], "1/2"), "m1")
-    old = time.time() - 49 * 3600
-    os.utime(f, (old, old))
+    for hours, recorded in ((47, False), (49, True)):
+        old = time.time() - hours * 3600
+        os.utime(f, (old, old))
+        _run(digest, monkeypatch, capsys, "--mark-read")
+        assert (_run(digest, monkeypatch, capsys) == "") is recorded, hours
+    digest.PROCESSED_LIST.unlink()
     assert "missing part(s) 2 of 2" in _run(digest, monkeypatch, capsys, "--mark-read")
     assert _run(digest, monkeypatch, capsys) == ""
 

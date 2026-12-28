@@ -227,7 +227,12 @@ def _stage_skill_report(body: dict, subject: str, msg_id) -> Path:
     agent = _safe_name(body.get("from"), "unknown")
     ts = datetime.now().strftime("%Y%m%d-%H%M%S")
     out_file = stage_dir / f"{agent}-{ts}{part_tag}-{_safe_name(msg_id, uuid.uuid4().hex)}.md"
-    out_file.write_text(f"# Skill Report — {agent}\n\n{content}\n")
+    # Renamed into place: a half-written part would count as received.
+    # newline="": a lone \r in a skill must not become a line of its own.
+    tmp_file = out_file.with_suffix(".tmp")
+    with open(tmp_file, "w", encoding="utf-8", newline="") as fh:
+        fh.write(f"# Skill Report — {agent}\n\n{content}\n")
+    tmp_file.replace(out_file)
     log(f"📦 Staged Skill Report from {agent}{part_tag} ({len(content)} chars) → {out_file.name}")
     return out_file
 
