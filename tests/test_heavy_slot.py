@@ -632,10 +632,12 @@ def test_a_parallel_run_whose_controller_never_collects_still_takes_one_long_slo
     """Known-bad case (ADV-17422-1): the slot was taken only after collection, so a `-n` run took none at all."""
     root = _mini_repo(tmp_path)
     (root / "conftest.py").write_text(_XDIST_LIKE_CONFTEST)
-    plain = _pytest(root, tmp_path)                 # control: the stand-in changes nothing without -n
+    # Where pytest-xdist is installed (the CI box) it owns --numprocesses and the stand-in could not register it:
+    # the real plugin is kept out of these two runs. Without xdist the flag does nothing.
+    plain = _pytest(root, tmp_path, "-p", "no:xdist")   # control: the stand-in changes nothing without -n
     assert plain.returncode == 0 and "1 tests, quick lane" in plain.out, plain.out
     assert [e["lane"] for e in _ledger(tmp_path)] == ["quick"]
-    parallel = _pytest(root, tmp_path, "--numprocesses", "2")
+    parallel = _pytest(root, tmp_path, "-p", "no:xdist", "--numprocesses", "2")
     assert "1 passed" not in parallel.out, parallel.out          # the stand-in really did suppress collection
     assert "parallel run, long lane" in parallel.out, parallel.out
     assert [e["lane"] for e in _ledger(tmp_path)] == ["quick", "long"], _ledger(tmp_path)

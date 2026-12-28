@@ -31,6 +31,11 @@ REPO = Path(__file__).resolve().parents[1]
 SERVER = Path(os.environ.get("SERVER_UNDER_TEST") or (REPO / "mcp-servers" / "loop-gov-mcp.py"))
 
 
+# How long the two writers may take to start and line up. It is a wait, not a limit under test: on a busy
+# CI box an interpreter start plus the server import took more than the former 5 s (2026-12-28).
+_BARRIER_S = 60.0
+
+
 def _mod():
     spec = importlib.util.spec_from_file_location("loop_gov_stamp_under_test", SERVER)
     assert spec is not None and spec.loader is not None, f"cannot load {SERVER}"
@@ -123,7 +128,7 @@ go_file = Path({str(go)!r})
 ready_dir.mkdir(parents=True, exist_ok=True)
 (ready_dir / str(os.getpid())).touch()
 # Wait for the parent to release both children with the go sentinel.
-deadline = time.time() + 5.0
+deadline = time.time() + {_BARRIER_S}
 while not go_file.exists():
     if time.time() > deadline:
         raise SystemExit('go sentinel never arrived')
@@ -135,7 +140,7 @@ print('WROTE', m.DAEMON_STAMP)
                                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
                for _ in range(2)]
     # Release both only once both have signalled ready.
-    dl = time.time() + 5.0
+    dl = time.time() + _BARRIER_S
     while len(list(ready.glob("*"))) < 2:
         if time.time() > dl:
             for w in workers:
@@ -143,7 +148,7 @@ print('WROTE', m.DAEMON_STAMP)
             raise AssertionError("workers never reached the ready barrier")
         time.sleep(0.002)
     go.touch()
-    outs = [w.communicate(timeout=15)[1].decode() for w in workers]
+    outs = [w.communicate(timeout=_BARRIER_S)[1].decode() for w in workers]
     for (w, o) in zip([w for w in workers], outs):
         assert w.returncode == 0, (w.returncode, o)  # DEBUG logs to stderr are benign; rc is the verdict
     # The crucial assertions, run this repeated iteration count:
