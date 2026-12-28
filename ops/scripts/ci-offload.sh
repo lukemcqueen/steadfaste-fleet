@@ -29,9 +29,10 @@
 #      (the ci/ branch is then kept, so --result can ask again; 7 is given
 #      only when gh answered and listed no run)
 #  11  the suite was stopped at its own time limit on the CI box before it
-#      finished (pytest's fleet_run_timeout, exit 124 there): not a test
-#      failure and not a pass. The tests counted before the stop are printed.
-#      If a test had already failed by then, the answer is 1 and says both.
+#      finished (pytest's fleet_run_timeout, exit 124 there): not a pass, and
+#      no failed test is shown in the log. The tests counted at the last
+#      progress line (at most a minute before the stop) are printed. If the
+#      log shows a failed test, the answer is 1 and says both.
 # After --no-wait, 0 only means "pushed and a run exists"; ask --result.
 #
 # Preconditions it states and checks: a git checkout whose remote
@@ -250,7 +251,7 @@ if limit:
         for t in failing[:50]:
             print("  " + t)
         sys.exit(1)
-    print("ci-offload: SUITE TIMED OUT: %s. Not a test failure and not a pass (run conclusion: %s)" % (stopped, conclusion))
+    print("ci-offload: SUITE TIMED OUT: %s. Not a pass; the log shows no failed test before the stop (run conclusion: %s)" % (stopped, conclusion))
     sys.exit(11)
 if failed or errors or failing:
     out(1, "FAIL")
