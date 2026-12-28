@@ -218,7 +218,7 @@ def parse_skills_from_body(body: str) -> list[dict]:
         line = lines[i]
         i += 1
         # Format: == Skill: name (category) ==
-        match = re.match(r"==\s+Skill:\s+(.+?)(?:\s+\((.+?)\))?\s+==\s*$", line)
+        match = re.match(r"==\s+Skill:\s+(.+?)(?:\s+\(([^()]*)\))?\s+==\s*$", line)
         if match:
             skills.append({
                 "name": match.group(1).strip(),
