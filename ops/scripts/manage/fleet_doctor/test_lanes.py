@@ -147,9 +147,16 @@ def check_post_landing_suite(res) -> None:
 # ── capped full runs ─────────────────────────────────────────────────────────────────────────────────────────────
 
 def _repo_identity(path: str) -> str:
-    """Same rule as heavy-slot.py repo_identity (a test pins that the two agree): the directory holding the git dir."""
-    ran = _run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=path)
-    common = ran.stdout.strip() if ran is not None and ran.returncode == 0 else ""
+    """Same rule as heavy-slot.py repo_identity (a test pins that the two agree): the origin URL's last part, else
+    the directory holding the git dir."""
+    def git(*args: str) -> str:
+        ran = _run(["git", *args], cwd=path)
+        return ran.stdout.strip() if ran is not None and ran.returncode == 0 else ""
+    url = git("config", "--get", "remote.origin.url").rstrip("/")
+    name = url.replace(":", "/").rsplit("/", 1)[-1].removesuffix(".git") if url else ""
+    if name:
+        return name
+    common = git("rev-parse", "--path-format=absolute", "--git-common-dir")
     if not common:
         return ""
     p = Path(common)

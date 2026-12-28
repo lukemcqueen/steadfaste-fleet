@@ -350,15 +350,23 @@ def promote(pid: int, top: bool = False) -> str | None:
 # ── ledger ───────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 def repo_identity(cwd: str | None = None) -> str:
-    """The repo a job runs for: the directory name that holds the repo's git dir, so a linked worktree or a clone
-    under another name still counts as the same repo. "" outside git or when git fails: never a guess."""
-    try:
-        out = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
-                             cwd=cwd or os.getcwd(), capture_output=True, text=True, timeout=5)
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    common = out.stdout.strip()
-    if out.returncode != 0 or not common:
+    """The repo a job runs for: the last path part of its origin URL (so a clone or a linked worktree under any
+    directory name is the same repo), else the directory that holds the git dir. "" outside git or when git fails:
+    never a guess. The doctor's _repo_identity must stay identical (a test pins it)."""
+    where = cwd or os.getcwd()
+
+    def git(*args: str) -> str:
+        try:
+            out = subprocess.run(["git", *args], cwd=where, capture_output=True, text=True, timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        return out.stdout.strip() if out.returncode == 0 else ""
+    url = git("config", "--get", "remote.origin.url").rstrip("/")
+    name = url.replace(":", "/").rsplit("/", 1)[-1].removesuffix(".git") if url else ""
+    if name:
+        return name
+    common = git("rev-parse", "--path-format=absolute", "--git-common-dir")
+    if not common:
         return ""
     path = Path(common)
     return (path.parent.name if path.name == ".git" else path.name.removesuffix(".git")) or ""

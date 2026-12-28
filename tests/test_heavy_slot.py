@@ -884,3 +884,13 @@ def test_ledger_rows_carry_the_repo(tmp_path, monkeypatch):
     hs._ledger({"lane": "long", "outcome": "ran"}, base=tmp_path)
     row = json.loads((tmp_path / "ledger.jsonl").read_text().splitlines()[-1])
     assert row["repo"] == "myrepo"
+
+
+def test_a_clone_under_another_name_has_the_same_identity(tmp_path):
+    hs = _load()
+    origin = tmp_path / "foo.git"
+    origin.mkdir()
+    _git_run(origin, "init", "-q", "--bare", "-b", "main")
+    clone = tmp_path / "foo-2"
+    _git_run(tmp_path, "clone", "-q", str(origin), str(clone))
+    assert hs.repo_identity(str(clone)) == "foo", "known-bad: a renamed clone must not look like another repo"
