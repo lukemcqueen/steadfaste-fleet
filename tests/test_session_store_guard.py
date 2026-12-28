@@ -376,3 +376,110 @@ def test_metadata_only_scans_allowed(g, cmd):
                                  "find {h} -exec grep x {{}} ;"])
 def test_metadata_commands_with_content_hooks_refused(g, cmd):
     assert call(g, "Bash", {"command": cmd.format(h=g.home)}), cmd
+
+
+# ── heredoc bodies and message text that are only data (operator report 2026-12-28) ──────────
+DATA_ONLY = [
+    # the reported refusal: a `;` in the body started a "command" and a bare / became its scan root
+    "cat > notes.md <<'EOF'\nRelease notes\n\nPick one style; tabs / spaces are both fine.\n"
+    "The ratio is 3 / 4 of the total.\nEOF",
+    "cat <<EOF > notes.md\nBefore; after / done | more & less\nEOF",       # unquoted, no expansion
+    "cat > notes.md <<'EOF'\nIt's a note; the root is / and that's all\nEOF",   # apostrophe
+    "tee notes.md <<-'EOF'\n\tone; two / three\n\tEOF",
+    "cd {h}/repoA && cat >> notes.md <<\\EOF\nstep one; then / or $(nothing runs here)\nEOF",
+    "git commit -m \"$(cat <<'EOF'\nfix(x): handle it\n\nBefore; a / in the text was a path.\n"
+    "EOF\n)\" -- README.md",
+    "git add README.md && git commit -F - <<'EOF'\nsubject\n\nbody; with / and it's fine\nEOF",
+    "gh pr create --title t --body-file - <<'EOF'\nSummary; reads / as text\nEOF",
+    "cat <<'EOF'\nfirst; a / b\nEOF\necho done",
+    "git commit -F - <<'EOF'\nfix `x`; ${{y}} and $'z' stay text / here\nEOF",   # markdown body
+    # quoted message text
+    "git commit -m \"subject\n\nroot:/ is text; so is this\" -- README.md",
+    "git commit -m \"root:/\" -- README.md",
+    "git commit --message=path=/ -- README.md",
+    "git tag -a v1 -m \"ratio=3,/\"",
+    "gh pr create --title \"a:/\" --body \"x=/\"",
+]
+
+STILL_CHECKED = [
+    # a heredoc fed to a shell or interpreter is code
+    "bash <<'EOF'\nrg secret /\nEOF",
+    "bash <<EOF\ncat {o}\nEOF",
+    "python3 - <<'EOF'\nimport os\nfor r in os.walk( '/' ): print(r)\nEOF",
+    "python3 - <<'EOF'\nprint(open('{o}').read())\nEOF",
+    "sh -s <<'EOF'\necho hi; rg x /\nEOF",
+    "cat <<'EOF' | bash\necho hi; rg x /\nEOF",
+    "(cat <<'EOF'\necho hi; rg x /\nEOF\n) | sh",
+    "sudo tee /dev/null <<'EOF' | sh\necho hi; rg x /\nEOF",
+    "xargs rg x <<'EOF'\n/\nEOF",
+    "while read d; do rg x $d; done <<'EOF'\n/\nEOF",
+    "bash -c \"$(cat <<'EOF'\necho hi; cat {o}\nEOF\n)\"",
+    "eval \"$(cat <<'EOF'\necho hi; cat {o}\nEOF\n)\"",
+    "rg x $(cat <<'EOF'\n/\nEOF\n)",
+    # an unquoted delimiter still expands the body
+    "cat <<EOF\nsee; $(rg x /)\nEOF",
+    "cat <<EOF\nsee; `cat {o}`\nEOF",
+    # text the shell does not read as a heredoc at all
+    "cat \"<<'EOF'\" ; rg x /\nEOF",
+    "cat # <<'EOF'\nrg x /\nEOF",
+    "cat $'\\' <<EOF\n' ; rg x /\nEOF",
+    "cat \\<<EOF ; rg x /\nEOF",
+    "cat <<<'EOF' ; rg x /\nEOF",
+    "cat <<'EOF' \\\n; rg x /\nEOF",
+    # compound commands, redefinitions and continuations the scanner does not model
+    "{{\ncat <<'EOF'\necho hi; rg x /\nEOF\n}} | bash",
+    "{{ :; cat <<'EOF'\necho hi; rg x /\nEOF\n}} | bash",
+    "if true; then\ncat <<'EOF'\necho hi; rg x /\nEOF\nfi | sh",
+    "for i in 1; do\ncat <<'EOF'\necho hi; rg x /\nEOF\ndone | bash",
+    "repeat 1 {{\ncat <<'EOF'\necho hi; rg x /\nEOF\n}} | sh",
+    "cat \\\n# <<'EOF'\nrg x /\nEOF",
+    "function cat {{ bash; }}\ncat <<'EOF'\necho hi; rg x /\nEOF",
+    "alias cat=bash\ncat <<'EOF'\necho hi; rg x /\nEOF",
+    "eval 'cat() {{ bash; }}'\ncat <<'EOF'\necho hi; rg x /\nEOF",
+    "cat ${{x:- <<EOF y}}\necho hi; rg x /\nEOF",
+    "cat $[ 1 <<EOF ]\necho hi; rg x /\nEOF",
+    "cat \"${{x:-$(cat <<'EOF'\necho hi; rg x /\nEOF\n)}}\" ; rg x /",
+    # a message flag of a LATER command on another line is not message text
+    "gh pr view 5\nrg foo -b /",
+    "gh pr list\ntar -t /",
+    "git commit -m msg -- README.md\nrg foo -m /",
+    "cat <<'EOF'\njust text\nEOF\ngh pr view 5\nrg foo -b /",
+    # real commands around a data heredoc
+    "cat <<'EOF'\njust text; a / b\nEOF\nrg x /",
+    "cat <<'EOF' && rg x /\njust text\nEOF",
+    "cat {o} <<'EOF'\njust text\nEOF",
+    "cat > {o} <<'EOF'\nplanted\nEOF",
+    # a data body naming another project's store stays refused (fingerprint on the raw text)
+    "cat > notes.md <<'EOF'\nsee; {o}\nEOF",
+    # real scans and reads, and git/gh words that are not message text
+    "rg foo /",
+    "grep -r foo /",
+    "cat {o}",
+    "git grep -m 5 pat /",
+    "git commit -m msg -- README.md ; rg x /",
+    "git commit -F {o}",
+    "git log -m ; rg x /",
+]
+
+
+@pytest.mark.parametrize("cmd", DATA_ONLY)
+def test_data_only_heredoc_and_message_text_allowed(g, cmd):
+    """Text written to a file or used as a commit/PR message is not a path to judge."""
+    assert call(g, "Bash", {"command": cmd.format(o=other(g), h=g.home)}) is None, cmd
+
+
+@pytest.mark.parametrize("cmd", STILL_CHECKED)
+def test_heredoc_code_and_real_access_still_refused(g, cmd):
+    """Known-bad cases: code in a heredoc, text that is no heredoc, real scans and reads."""
+    assert call(g, "Bash", {"command": cmd.format(o=other(g), h=g.home)}), cmd
+
+
+def test_hook_allows_reported_heredoc_and_refuses_shell_heredoc(g):
+    """End to end through the Claude Code hook, with the operator's sample command."""
+    def run(command):
+        out = io.StringIO()
+        HOOK.handle({"tool_name": "Bash", "tool_input": {"command": command},
+                     "cwd": g.cwd, "transcript_path": g.tp}, out, guard=g)
+        return out.getvalue()
+    assert run(DATA_ONLY[0]) == ""
+    assert "SESSION STORE ACCESS REFUSED" in run(STILL_CHECKED[0])

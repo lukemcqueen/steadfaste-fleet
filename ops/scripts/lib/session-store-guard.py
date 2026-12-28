@@ -44,6 +44,11 @@ Residuals (a lane guard, NOT a security boundary — same uid can always run a p
       show names and sizes of another project's files, never their content.
   r5  Hermes terminal cwd is not in the call; relative paths after an earlier cd are covered only
       by the store fingerprint (_FINGERPRINT), not by cwd resolution.
+  r7  text that is only data is not read as paths: a heredoc body that is the stdin of cat/tee
+      or of a git/gh message command, and the -m/--message/--body/--title values of those git/gh
+      commands (_data_heredoc_spans, _message_words). A script written this way and run later
+      is r1. The store fingerprint still runs on the whole command text, so a data body that
+      names another project's store path is still refused.
 """
 from __future__ import annotations
 
@@ -222,11 +227,234 @@ def metadata_only(command: str) -> bool:
         for x in segs)
 
 
+# ── text that is only data: heredoc bodies and commit/PR message text ─────────────────────────
+_STDIN_IS_DATA = {"cat", "tee"}          # copy stdin to a file or stdout, never run or open it
+_GIT_MESSAGE_SUBCMDS = {"commit", "tag", "notes", "merge", "stash"}
+_GH_MESSAGE_SUBCMDS = {"pr", "issue", "release", "gist", "api"}
+_MESSAGE_FLAGS = {"git": ("-m", "--message"), "gh": ("-b", "--body", "-t", "--title")}
+# Words that open a compound command or change what a command name runs. The scanner does not
+# model them, so their presence means nothing in the command is treated as data.
+_NOT_MODELLED_FIRST = {"{", "}", "if", "then", "else", "elif", "fi", "do", "done", "while", "until",
+                       "for", "foreach", "repeat", "end", "case", "esac", "select", "coproc",
+                       "function", "!", "time", "[[", "alias", "unalias", "eval", "exec", "source",
+                       ".", "hash", "enable", "builtin", "command", "trap"}
+_NOT_MODELLED_ANYWHERE = {"{", "}", "do", "then", "else"}
+_HEREDOC_DELIM = re.compile(
+    r"""(?:'([^'\n]+)'|"([^"\n$`\\]+)"|(\\?)([A-Za-z0-9_.-]+))(?=[\s;&|<>)]|$)""")
+
+
+def _message_command(words) -> str:
+    """'git' or 'gh' when the simple command `words` is one whose stdin and -m/--body values are
+    message text (git commit/tag/notes/merge/stash, gh pr/issue/release/gist/api); else ''."""
+    if len(words) < 2:
+        return ""
+    if words[0] == "gh":
+        return "gh" if words[1] in _GH_MESSAGE_SUBCMDS else ""
+    if words[0] != "git":
+        return ""
+    i = 1
+    while i < len(words) and words[i].startswith("-"):
+        if words[i] == "-c" or words[i].startswith("--exec-path"):
+            return ""                    # command-valued config: not a plain message command
+        i += 2 if words[i] == "-C" else 1
+    return "git" if i < len(words) and words[i] in _GIT_MESSAGE_SUBCMDS else ""
+
+
+def _message_words(seg, one_line: bool) -> set:
+    """Indexes of the words in `seg` that are message text of a git/gh message command. Only for
+    a command with no unquoted newline: a segment is not split on newlines, so on a multi-line
+    command a flag of a LATER command (`gh pr view 5` newline `rg foo -b /`) must not be skipped."""
+    kind = _message_command(seg) if one_line else ""
+    skip = set()
+    for i, w in enumerate(seg):
+        for flag in _MESSAGE_FLAGS.get(kind, ()):
+            if w == flag and i + 1 < len(seg):
+                skip.add(i + 1)
+            elif flag.startswith("--") and w.startswith(flag + "="):
+                skip.add(i)
+    return skip
+
+
+def _data_heredoc_spans(command: str) -> list:
+    """(start, end) of every heredoc body (with its terminator line) that is provably data.
+
+    A body is data only when its heredoc is the stdin of `cat`/`tee` or of a git/gh message
+    command, written as the first word of its simple command at the top level, with no pipe after
+    it on that line; or of `cat` inside "$( )" that is an argument of a git/gh message command
+    (the `git commit -m "$(cat <<'EOF' ...)"` idiom). The delimiter must be quoted, or the body
+    free of $, backtick and backslash, so nothing in it is expanded. A heredoc fed to anything
+    else (bash, python3, xargs, a loop, a subshell, a pipe to a shell) is not data and stays
+    judged. Fails closed: on any construct this scanner does not model (backticks, $'..', a
+    comment, a subshell, `{ }` group, loop, conditional or function, alias/eval/source,
+    arithmetic, an escaped newline, an unterminated quote or heredoc) NOTHING is data and the
+    whole command is judged as before."""
+    if "<<" not in command:
+        return []
+    n, i = len(command), 0
+    spans, pending = [], []
+    ctx = []            # open '"' and '$(' — innermost last
+    frames = [[]]       # words of the simple command being read: top level, then one per '$('
+    cur = [None]        # the word being read in each frame (None between words)
+    bad = []            # set when a word the scanner does not model was read
+
+    def add(text):
+        cur[-1] = (cur[-1] or "") + text
+
+    def end_word():
+        if cur[-1] is not None:
+            if cur[-1] in _NOT_MODELLED_ANYWHERE or (
+                    not frames[-1] and cur[-1] in _NOT_MODELLED_FIRST):
+                bad.append(cur[-1])
+            frames[-1].append(cur[-1])
+            cur[-1] = None
+
+    while i < n:
+        c = command[i]
+        nxt = command[i + 1:i + 2]
+        if bad or c == "`" or (c == "$" and nxt and nxt in "{['"):
+            return []                # backticks, ${..}, $[..], $'..': not modelled (bodies and
+        if c == "\\":                # '..' text never reach this line)
+            if nxt == "\n":
+                return []                              # line continuation: not modelled
+            add(nxt)
+            i += 2
+            continue
+        if ctx and ctx[-1] == '"':
+            if c == '"':
+                ctx.pop()
+            elif c == "$" and nxt == "(":
+                if command[i + 2:i + 3] == "(":
+                    return []
+                ctx.append("$(")
+                frames.append([])
+                cur.append(None)
+                i += 1
+            elif c == "\n" and pending:
+                return []
+            else:
+                add(c)
+            i += 1
+            continue
+        if c == "'":
+            j = command.find("'", i + 1)
+            if j < 0 or (pending and "\n" in command[i:j]):
+                return []
+            add(command[i + 1:j])
+            i = j + 1
+        elif c == '"' or (c == "$" and nxt == '"'):
+            ctx.append('"')
+            add("")
+            i += 1 if c == '"' else 2
+        elif c == "$" and nxt == "(":
+            if command[i + 2:i + 3] == "(":
+                return []
+            ctx.append("$(")
+            frames.append([])
+            cur.append(None)
+            i += 2
+        elif c == "(":
+            return []
+        elif c == ")":
+            if not ctx or ctx[-1] != "$(" or pending:
+                return []
+            ctx.pop()
+            frames.pop()
+            cur.pop()
+            add("$()")
+            i += 1
+        elif c == "#" and cur[-1] is None:
+            return []
+        elif c in " \t":
+            end_word()
+            i += 1
+        elif c == "\n":
+            end_word()
+            frames[-1] = []
+            pos = i + 1
+            for h in pending:
+                start = pos
+                while True:
+                    if pos >= n:
+                        return []                      # no terminator line
+                    end = command.find("\n", pos)
+                    end = n if end < 0 else end
+                    line = command[pos:end]
+                    if (line.lstrip("\t") if h["strip"] else line) == h["delim"]:
+                        break
+                    pos = end + 1
+                body = command[start:pos]
+                if h["ok"] and (h["quoted"] or not re.search(r"[$`\\]", body)):
+                    spans.append((start, end))
+                pos = end + 1
+            if pending:
+                pending = []
+                i = min(pos, n)
+            else:
+                i += 1
+        elif c in ";&|":
+            if c == "&" and (command[i - 1:i] in "<>" and i > 0 or nxt == ">"):
+                add(c)                                 # part of a redirection (>&2, &>file)
+                i += 1
+                continue
+            end_word()
+            j = i
+            while j < n and command[j] in ";&|":
+                j += 1
+            if command[i:j] in ("|", "|&"):
+                for h in pending:
+                    if h["depth"] == len(frames):
+                        h["ok"] = False                # the body is piped into another command
+            frames[-1] = []
+            i = j
+        elif command.startswith("<<<", i):
+            add("<<<")
+            i += 3
+        elif command.startswith("<<", i):
+            attached = cur[-1] is not None            # `2<<EOF`: not the command's stdin
+            end_word()
+            j = i + 2
+            strip = command[j:j + 1] == "-"
+            j += 1 if strip else 0
+            while command[j:j + 1] in (" ", "\t") and j < n:
+                j += 1
+            m = _HEREDOC_DELIM.match(command, j)
+            if not m:
+                return []
+            words = frames[-1]
+            if attached or not words:
+                ok = False
+            elif not ctx:
+                ok = words[0] in _STDIN_IS_DATA or bool(_message_command(words))
+            elif ctx == ['"', "$("]:
+                ok = words[0] == "cat" and bool(_message_command(frames[0]))
+            else:
+                ok = False
+            pending.append({"delim": m.group(1) or m.group(2) or m.group(4), "strip": strip,
+                            "quoted": m.group(4) is None or bool(m.group(3)), "ok": ok,
+                            "depth": len(frames)})
+            i = m.end()
+        else:
+            add(c)
+            i += 1
+    end_word()
+    if pending or ctx or bad:
+        return []
+    return spans
+
+
+def _without_data_heredocs(command: str) -> str:
+    for start, end in reversed(_data_heredoc_spans(command)):
+        command = command[:start] + command[end:]
+    return command
+
+
 def shell_paths(command: str, cwd: str):
     """Yield (path, recursive_scan) for each path-like word, following simple `cd` and pipelines."""
     cur = cwd
     recursive = False
-    words = _words(command)
+    text = _without_data_heredocs(command).strip()
+    words = _words(text)
+    one_line = text.count("\n") == sum(w.count("\n") for w in words)   # newlines only in quotes
     segment_words: list = []
     segments = []
     for w in words:
@@ -251,7 +479,10 @@ def shell_paths(command: str, cwd: str):
             (cmd in {"grep", "egrep", "fgrep"} and re.search(r"-[A-Za-z]*[rR]|--recursive", flags)
              is not None) or (cmd == "ls" and re.search(r"-[A-Za-z]*R", flags) is not None)
         paths = []
-        for s in seg[1:]:
+        message = _message_words(seg, one_line)  # -m/--body values of git/gh are message text, not paths
+        for n, s in enumerate(seg[1:], 1):
+            if n in message:
+                continue
             for piece in re.split(r"[=:,]", s) if not s.startswith("/") and "~" not in s else [s]:
                 paths.extend(_expand(piece, cur))
         if head == "cd" and len(seg) > 1:
