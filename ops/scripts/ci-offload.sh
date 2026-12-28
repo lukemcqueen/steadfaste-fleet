@@ -28,6 +28,10 @@
 #      or after a push when gh could not list runs at the last look for one
 #      (the ci/ branch is then kept, so --result can ask again; 7 is given
 #      only when gh answered and listed no run)
+#  11  the suite was stopped at its own time limit on the CI box before it
+#      finished (pytest's fleet_run_timeout, exit 124 there): not a test
+#      failure and not a pass. The tests counted before the stop are printed.
+#      If a test had already failed by then, the answer is 1 and says both.
 # After --no-wait, 0 only means "pushed and a run exists"; ask --result.
 #
 # Preconditions it states and checks: a git checkout whose remote
@@ -232,6 +236,22 @@ if "ci job gate: refused" in text:
 if conclusion == "cancelled":
     print("ci-offload: CANCELLED: the run was cancelled before it finished (a newer push to the same branch does this)")
     sys.exit(3)
+# The suite's own limit (conftest.py prints this line, then exits 124) leaves no
+# summary line, so without this the stop read as "FAIL: no test counts".
+limit = re.search(r"test run exceeded (\d+)s \(fleet_run_timeout\)", text)
+if limit:
+    done = None
+    for m in re.finditer(r"\[progress [^\]]*\] (\d+)/(\d+) [^|]*\| pass (\d+) fail (\d+) skip (\d+)", text):
+        done = m.groups()
+    where = ("%s of %s tests done (%s passed, %s failed, %s skipped)" % done) if done else "no progress line in the log"
+    stopped = "the suite was stopped at its %s s limit on the CI box; at the last progress line: %s" % (limit.group(1), where)
+    if failing or (done and int(done[3]) > 0):
+        print("ci-offload: FAIL, and %s (run conclusion: %s)" % (stopped, conclusion))
+        for t in failing[:50]:
+            print("  " + t)
+        sys.exit(1)
+    print("ci-offload: SUITE TIMED OUT: %s. Not a test failure and not a pass (run conclusion: %s)" % (stopped, conclusion))
+    sys.exit(11)
 if failed or errors or failing:
     out(1, "FAIL")
 if conclusion == "timed_out":

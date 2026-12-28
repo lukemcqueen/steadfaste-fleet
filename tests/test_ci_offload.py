@@ -220,6 +220,47 @@ def test_a_job_the_gate_refused_is_not_a_pass(box: Box):
     assert "refused" in (r.stdout + r.stderr).lower()
 
 
+LIMIT_TAIL = "\n*** test run exceeded 3600s (fleet_run_timeout) ***\nError: Process completed with exit code 124.\n"
+PROGRESS = "[progress 01:33:25 KST] 7649/8300 92.2% | pass 7482 fail {fail} skip 165 | 59m01s elapsed\n"
+
+
+def test_a_suite_stopped_at_its_time_limit_says_so_and_is_not_a_pass(box: Box):
+    # Seen on the real runner (run 51607084192): no summary line, so this read
+    # as "FAIL: no test counts in the log".
+    box.finished("failure", "tests/test_a.py ....\n" + PROGRESS.format(fail=0) + LIMIT_TAIL)
+    r = box.helper()
+    assert r.returncode == 11, r.stdout + r.stderr
+    assert "3600 s limit" in r.stdout and "7649 of 8300" in r.stdout
+    assert "no test counts" not in r.stdout
+    assert box.remote_branches() == ["main"]
+
+
+def test_a_suite_stopped_at_its_limit_with_no_progress_line_still_says_so(box: Box):
+    box.finished("failure", LIMIT_TAIL)
+    r = box.helper()
+    assert r.returncode == 11, r.stdout + r.stderr
+    assert "no progress line" in r.stdout
+
+
+@pytest.mark.parametrize("log", [
+    "FAILED tests/test_a.py::test_one - boom\n" + PROGRESS.format(fail=1) + LIMIT_TAIL,
+    PROGRESS.format(fail=2) + LIMIT_TAIL,
+])
+def test_a_test_that_failed_before_the_time_limit_keeps_the_answer_a_failure(box: Box, log: str):
+    box.finished("failure", log)
+    r = box.helper()
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "FAIL" in r.stdout and "3600 s limit" in r.stdout
+
+
+def test_a_plain_failure_is_not_read_as_a_time_limit(box: Box):
+    # Known-bad case for the check above: the limit line is absent.
+    box.finished("failure", RED_LOG + PROGRESS.format(fail=2))
+    r = box.helper()
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "limit" not in r.stdout
+
+
 def test_a_run_that_never_finishes_times_out_and_keeps_its_branch(box: Box):
     box.scenario(list=[[], [box.run_json("queued", "")]], view=[box.run_json("in_progress", "")])
     r = box.helper("--timeout", "0")
