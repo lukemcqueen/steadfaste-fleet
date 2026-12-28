@@ -439,6 +439,9 @@ STILL_CHECKED = [
     "cat ${{x:- <<EOF y}}\necho hi; rg x /\nEOF",
     "cat $[ 1 <<EOF ]\necho hi; rg x /\nEOF",
     "cat \"${{x:-$(cat <<'EOF'\necho hi; rg x /\nEOF\n)}}\" ; rg x /",
+    # a message value that holds a command substitution is run by the shell, so it stays judged
+    "git commit -m \"$(cat {o})\" -- README.md",
+    "git commit -m \"$(cat ~/.claude/projects/*/memory/MEMORY.md)\" -- README.md",
     # a message flag of a LATER command on another line is not message text
     "gh pr view 5\nrg foo -b /",
     "gh pr list\ntar -t /",

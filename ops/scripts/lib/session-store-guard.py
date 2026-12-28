@@ -272,7 +272,8 @@ def _message_words(seg, one_line: bool) -> set:
                 skip.add(i + 1)
             elif flag.startswith("--") and w.startswith(flag + "="):
                 skip.add(i)
-    return skip
+    # a value with $ or a backtick may hold a command substitution the shell runs: keep judging it
+    return {i for i in skip if "$" not in seg[i] and "`" not in seg[i]}
 
 
 def _data_heredoc_spans(command: str) -> list:
