@@ -3819,10 +3819,13 @@ main() {
   # leaking a never-awaited coroutine per MCP call. On Titus this broke
   # loop-governance MCP calls (empty results) so the enforcer blocked all
   # write tools. Every `hermes update` wipes the fix — re-apply here.
-  # Idempotent: SKIPs when already applied.
+  # Idempotent: SKIPs when already applied. A failure is a warning, never a
+  # stop: under `set -e` it would end the deploy here, half done, over a file
+  # Hermes owns (esther 2026-12-29, after an update moved mcp_tool.py).
   if [[ -f "${FLEET_DEPLOY_HOME}/scripts/apply-mcp-tool-watch-fix.py" ]]; then
     python3 "${FLEET_DEPLOY_HOME}/scripts/apply-mcp-tool-watch-fix.py" 2>&1 \
-      | sed 's/^/    [mcp-watch-fix] /'
+      | sed 's/^/    [mcp-watch-fix] /' \
+      || warn "  MCP watch-probe fix not applied (see above) — MCP calls may return empty results on this host"
   else
     warn "  apply-mcp-tool-watch-fix.py missing — mcp_tool.py watch probe may be buggy"
   fi

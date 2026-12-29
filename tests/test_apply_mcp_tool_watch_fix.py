@@ -10,6 +10,7 @@ Run:
 """
 
 import importlib.util
+import subprocess
 import sys
 from pathlib import Path
 
@@ -39,6 +40,12 @@ FIXED_BLOCK = (
     "                    )\n"
 )
 ANCHOR = "                    _call_coro = server.session.call_tool(tool_name, arguments=args)\n"
+
+
+@pytest.fixture(autouse=True)
+def _no_real_package_handlers(monkeypatch, tmp_path):
+    """The real host's tools/mcp/handlers.py must never leak into a test."""
+    monkeypatch.setattr(_mod, "MCP_PACKAGE_HANDLERS", tmp_path / "nope" / "mcp" / "handlers.py")
 
 
 @pytest.fixture()
@@ -144,3 +151,61 @@ def test_moved_handlers_without_native_fix_still_fails(monkeypatch, tmp_path):
     monkeypatch.setattr(_mod, "MCP_TOOL_HANDLERS", sibling)
     assert _mod._apply() is False
     assert _mod._status() == 2
+
+
+NATIVE = (
+    '    _watch_children = getattr(server, "_watch_stdio_children", None)\n'
+    "    if not inspect.iscoroutinefunction(_watch_children):\n"
+)
+STILL_BUGGY = (
+    '    _watch_children = getattr(server, "_watch_stdio_children", None)\n'
+    "    if not inspect.isawaitable(_watch_children()):\n"
+)
+
+
+@pytest.mark.parametrize(
+    "package_src, old_sibling_src, ok",
+    [
+        (NATIVE, None, True),
+        (STILL_BUGGY, None, False),
+        (NATIVE, STILL_BUGGY, False),
+        (None, None, False),
+    ],
+)
+def test_mcp_tool_gone_needs_a_fixed_replacement(
+    monkeypatch, tmp_path, package_src, old_sibling_src, ok
+):
+    """Hermes dropped mcp_tool.py for the tools/mcp/ package. That is fine only
+    when the replacement is there and fixed; otherwise it must be reported."""
+    package = tmp_path / "handlers.py"
+    sibling = tmp_path / "mcp_tool_handlers.py"
+    if package_src:
+        package.write_text(package_src, encoding="utf-8")
+    if old_sibling_src:
+        sibling.write_text(old_sibling_src, encoding="utf-8")
+    monkeypatch.setattr(_mod, "MCP_TOOL", tmp_path / "mcp_tool.py")
+    monkeypatch.setattr(_mod, "MCP_TOOL_HANDLERS", sibling)
+    monkeypatch.setattr(_mod, "MCP_PACKAGE_HANDLERS", package)
+    assert _mod._apply() is ok
+    assert (_mod._status() == 0) is ok
+
+
+@pytest.mark.parametrize("rc, warned", [(0, False), (1, True)])
+def test_a_failed_watch_fix_never_stops_the_deploy(tmp_path, rc, warned):
+    """Run fleet-update.sh's own step under its own shell options."""
+    text = (_SCRIPT.parents[1] / "fleet-update.sh").read_text(encoding="utf-8")
+    start = text.index('  if [[ -f "${FLEET_DEPLOY_HOME}/scripts/apply-mcp-tool-watch-fix.py" ]]')
+    step = text[start : text.index("\n  fi\n", start) + 6]
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "apply-mcp-tool-watch-fix.py").write_text(f"raise SystemExit({rc})\n", encoding="utf-8")
+    proc = subprocess.run(
+        ["bash", "-c", f'set -euo pipefail\nwarn() {{ echo "WARN $1"; }}\n{step}echo REACHED\n'],
+        env={"PATH": "/usr/bin:/bin", "FLEET_DEPLOY_HOME": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "REACHED" in proc.stdout
+    assert ("WARN" in proc.stdout) is warned
