@@ -50,7 +50,8 @@ Residuals (a lane guard, NOT a security boundary — same uid can always run a p
       new assignment surely ran; a loop is followed for four rounds. A file list written and read
       back inside one command is followed; a script or list saved by one call and used by a later one is r1. The fingerprint still runs
       on the whole text, so a body naming another project's store path is refused.
-  r8  a command over a limit (MAX_WORK, MAX_PATHS, MAX_DEPTH, MAX_DIRS, MAX_WALK) is refused, as is one the
+  r8  a command over a limit (MAX_WORK, MAX_PATHS, MAX_DEPTH, MAX_DIRS, MAX_WALK,
+      MAX_SECONDS) is refused, as is one the
       evaluator fails on: this module never lets a command through because it could not judge it.
   r9  program text (python -c, a heredoc fed to node, ...) is judged by its string literals: a call
       that walks or copies next to a literal naming an ancestor. A path assembled any other way is
@@ -199,7 +200,10 @@ def _log(event: dict) -> None:
 
 
 # ── limits: a command that cannot be judged within them is refused, never skipped ───────────────
-# They count work, not time, so the answer is the same on a busy host. Read at call time (tests).
+# The counts give the same answer on every host. MAX_SECONDS is the backstop for a slow or busy one:
+# the Claude hook is cut off after 10 s, and a cut-off hook blocks nothing, so the guard must refuse
+# well before that, by the wall clock. Read at call time (tests).
+MAX_SECONDS = 5.0
 MAX_WORK = 1_000_000   # characters parsed plus evaluation steps
 MAX_PATHS = 20_000     # distinct paths
 MAX_DEPTH = 60         # nesting of substitutions, groups and calls
@@ -212,12 +216,18 @@ class _Limit(Exception):
 
 
 class _Budget:
-    __slots__ = ("work", "depth")
+    __slots__ = ("work", "depth", "start")
 
     def __init__(self) -> None:
         self.work = self.depth = 0
+        self.start = time.monotonic()
+
+    def tick(self) -> None:
+        if time.monotonic() - self.start > MAX_SECONDS:
+            raise _Limit(f"more than {MAX_SECONDS:g} seconds")
 
     def spend(self, n: int = 1) -> None:
+        self.tick()
         self.work += n
         if self.work > MAX_WORK:
             raise _Limit(f"more than {MAX_WORK} steps")
@@ -863,7 +873,7 @@ def _runs_code(x) -> bool:
     return isinstance(x, (list, tuple)) and any(_runs_code(y) for y in x)
 
 
-def metadata_only(command: str, tree: Optional[list] = None) -> bool:
+def metadata_only(command: str, tree: Optional[list] = None, start: Optional[float] = None) -> bool:
     """True when every command is a metadata command (du, ls, find -name ...) with no content hook:
     it shows names and sizes, so the store-name fingerprint need not refuse it."""
     def plain(items) -> bool:
@@ -885,7 +895,9 @@ def metadata_only(command: str, tree: Optional[list] = None) -> bool:
                     return False
         return True
     try:
-        tree = _Parser(command, _Budget()).script() if tree is None else tree
+        budget = _Budget()
+        budget.start = budget.start if start is None else start
+        tree = _Parser(command, budget).script() if tree is None else tree
         return bool(tree) and plain(tree)
     except (_Limit, RecursionError):
         return False
@@ -2876,13 +2888,14 @@ def _decide(tool_name: str, tool_input: dict, cwd: str, harness: str, transcript
         # it); a match is accounted for when it is own/granted or a resolved path already judged it.
         resolved_comps, resolved_roots = set(), set()
         for p, _ in cands:
+            budget.tick()
             for name, (r, _, per) in STORES.items():
                 rr = _fold(_real(str(r)))
                 if _under(p, rr):
                     resolved_roots.add(name)
                     if per:
                         resolved_comps.add(p[len(rr):].lstrip("/").split("/", 1)[0])
-        for m in ([] if metadata_only(command) else _FINGERPRINT.finditer(command)):  # backstop (r5)
+        for m in ([] if metadata_only(command, start=budget.start) else _FINGERPRINT.finditer(command)):  # backstop (r5)
             seg = m.group(1)
             if seg is not None:
                 ok = _fold(seg) in own or _fold(seg) in resolved_comps or granted(seg, requester, now)
@@ -2913,6 +2926,7 @@ def _decide(tool_name: str, tool_input: dict, cwd: str, harness: str, transcript
                     cands.extend((p, True) for p in tool_paths(pat, cwd, budget))
             cands = [(p, True) for p, _ in cands]
     for p, rec in cands:
+        budget.tick()
         why = _judge_path(p, rec, write, harness, own, requester, now)
         if why:
             _log({"decision": "refuse", "tool": tool_name, "harness": harness,

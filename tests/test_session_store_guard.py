@@ -798,8 +798,10 @@ def test_odd_input_never_raises(g):
     assert shell(g, "\0rg x /") and shell(g, "rg x /\0")
 
 
-# Worst-case shapes at 120 KB and more. The hook has 10 s; measured as CPU time so that a busy
-# machine cannot fail it. Known-bad: the guards this one replaces needed over 4 s at 32 KB.
+# Worst-case shapes at 120 KB and more. The hook has 10 s, and one cut off blocks nothing. The
+# guard's own deadline (MAX_SECONDS) keeps a slow host inside that: without it, 19 of these took 5
+# to 16 s on the fleet's Linux box. TIME_LIMIT is that deadline plus the time to notice it.
+TIME_LIMIT = 8
 SLOW_SHAPES = {
     "parens": "(", "arith": "((", "dsub": "$(", "darith": "$((", "dq-sub": '"$(', "backtick": '"`',
     "heredoc": "cat <<A\n", "words": "a/b ", "assign": "a=1 ", "env": "env ", "segments": "x;",
@@ -817,7 +819,7 @@ def test_worst_case_time(g, shape):
     start = time.process_time()
     shell(g, "foo " + unit * (120_000 // len(unit)))
     took = time.process_time() - start
-    assert took < 5, f"{shape}: {took:.1f}s"
+    assert took < TIME_LIMIT, f"{shape}: {took:.1f}s"
 
 
 # Just inside the limits: the most work an accepted command can ask for.
@@ -847,13 +849,40 @@ def test_time_near_the_limits(g, shape):
     start = time.process_time()
     shell(g, NEAR_LIMIT[shape])
     took = time.process_time() - start
-    assert took < 5, f"{shape}: {took:.1f}s"
+    assert took < TIME_LIMIT, f"{shape}: {took:.1f}s"
 
 
 def test_many_distinct_paths_time(g):
     start = time.process_time()
     shell(g, "cp " + " ".join(f"d{n}/e{n}" for n in range(15_000)) + " out")
-    assert time.process_time() - start < 5
+    assert time.process_time() - start < TIME_LIMIT
+
+
+@pytest.mark.parametrize("cmd", [
+    *(pytest.param("foo " + u * (120_000 // len(u)), id="worst " + k) for k, u in SLOW_SHAPES.items()),
+    *(pytest.param(c, id="near " + k) for k, c in sorted(NEAR_LIMIT.items())),
+    pytest.param("cp " + " ".join(f"d{n}/e{n}" for n in range(15_000)) + " out", id="paths"),
+])
+def test_deadline_is_noticed_everywhere(g, monkeypatch, cmd):
+    """No stretch of the guard may run long without looking at the clock: with a deadline of 0.1 s
+    every slow command must end soon after it, whatever the host's speed."""
+    monkeypatch.setattr(g, "MAX_SECONDS", 0.1)
+    start = time.process_time()
+    shell(g, cmd)
+    assert time.process_time() - start < 3
+
+
+def test_past_the_deadline_is_a_refusal(g, monkeypatch):
+    assert shell(g, "ls src") is None
+    assert g.find_cross_access("Read", {"file_path": "a.txt"}, g.cwd, "claude", g.tp) is None
+    monkeypatch.setattr(g, "MAX_SECONDS", -1)
+    assert "seconds" in shell(g, "ls src")
+    assert "seconds" in g.find_cross_access("Read", {"file_path": "a.txt"}, g.cwd, "claude", g.tp)
+
+
+def test_deadline_fits_inside_the_hook_timeout(g):
+    entry = HOOK.merge_settings({}, "x")["hooks"]["PreToolUse"][-1]["hooks"][0]
+    assert g.MAX_SECONDS <= entry["timeout"] / 2
 
 
 PIECES = list("'\"`\\$(){}[]<>|&;\n #!~/*?=-,.:a1") + [
