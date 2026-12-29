@@ -10,15 +10,15 @@ esther.
 
 | | Before | After |
 |---|---|---|
-| Full suite, wall time | 18 min 28 s (one process) | 4 min 25 s (three workers) |
+| Full suite, wall time | 18 min 28 s (one process) | 4 min 30 s (three workers, through `ci-run-tests.sh`) |
 | Sum of all test times | 1,097 s | 724 s, on three workers that compete for the CPUs |
 | Tests of 1 s or more | 211 | 165 |
 | Tests of 5 s or more | 30 | 11 |
 | Slowest test | 30.1 s | 14.9 s |
-| `test_*.py` files whose checks never ran | 29 | 7, each listed with its reason |
+| `test_*.py` files in which pytest finds no test | 29 | 7, each listed with its reason |
 | Shell test files that nothing ran | 20 | 10 |
-| A 0.2 s test file right after a full run | 54 s | 4 s, before the last clean-up was added |
-| Tests | 8,610 | 8,662 |
+| A 0.2 s test file right after a full run | 54 s | 0.4 s |
+| Tests | 8,610 | 8,677 |
 
 The suite did not get smaller. The test bodies are almost all distinct; the waste was in waiting, in setup and in
 running on one process.
@@ -42,9 +42,10 @@ running on one process.
 
 ## Tests that never ran
 
-29 `test_*.py` files were scripts with their own `check()` and `main()`. pytest imported them and ran no check. 22 now
+29 `test_*.py` files were scripts with their own `check()`. pytest collected no test in them; 28 ran no check at all,
+one ran its checks while being imported. 22 now
 run through `tests/plugins/script_checks.py`, in a throwaway home; two of them took 32 s and 17 s of plain waiting and
-take 1 to 2 s now. Ten shell suites run through `tests/test_shell_suites.py`.
+take 1 to 2 s now. A check that such a script skips on a host is shown as a pytest warning. Ten shell suites run through `tests/test_shell_suites.py`.
 
 The 7 that are left are in `ops/test-audit-allow.txt` with the reason. A new file of this kind fails
 `tests/test_test_suite_audit.py`.
@@ -73,6 +74,13 @@ Nothing in this list was deleted, because each needs a decision or a live host.
 5. **`test_dogfood_landing_evidence.py` fails**: the evidence file it checks lacks `Checksum: fleet-update.sh`.
 6. **Copied helpers.** `_load` is defined in 75 test files. Merging them saves no run time and touches 75 files, so it
    was left; the skill says not to add another copy.
+
+## Independent review
+
+A fresh reviewer read the change: 0 critical, 0 high, 4 medium, 7 low. All 11 were fixed, among them receipts of
+parallel runs that covered no file, and push-receipt checks that were skipped without saying so. The fixes themselves
+had no second review. The recorded reviewer and the loop-governance server were not reachable, so there is no
+governance record.
 
 ## Failures seen here that this change did not cause
 

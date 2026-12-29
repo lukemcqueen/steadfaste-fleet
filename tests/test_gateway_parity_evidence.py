@@ -109,6 +109,7 @@ def test_gateway_suites_pass_and_the_count_is_reproducible():
     m = re.search(r"(\d+) passed", r.stdout)
     assert m and int(m.group(1)) == surface_passed, \
         f"the report counts {surface_passed} passed, pytest printed: {tail}"
+    # A suite that skips every test on this host would leave the claim about it unproved.
     assert not [s for s in _SURFACE if not by_file.get(s)], \
         f"no test passed in: {[s for s in _SURFACE if not by_file.get(s)]}"
     assert passed >= 111, (

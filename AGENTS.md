@@ -396,7 +396,7 @@ A test command that is not pytest records itself with
 Rules, modes and failure behaviour: [`docs/design/test-receipts.md`](docs/design/test-receipts.md).
 
 **Adding, changing or reviewing tests: load the skill `writing-tests`** (where a test goes, what it may cost,
-the periodic review). `test-suite-audit.py --check` fails on a test file that pytest cannot see.
+the periodic review). `test-suite-audit.py --check` fails on a test file in which pytest finds no test.
 
 ## Slice Discipline — Small, Pro-Reviewed, Verified (Luke 2026-11-04)
 

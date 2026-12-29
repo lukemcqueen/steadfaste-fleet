@@ -153,7 +153,7 @@ Tests must pass in any order and beside other runs, or the suite can never be ru
 ```bash
 python -m pytest <your test file> --durations=10        # passes; nothing unexpectedly slow
 python -m pytest <your test file> -p no:randomly -q     # and passes when run alone
-python3 ~/.steadfaste-fleet/scripts/quality/test-suite-audit.py --check    # nothing uncollectable, nothing over 60 s unmarked
+python3 ~/.steadfaste-fleet/scripts/quality/test-suite-audit.py --check    # no file without a test; nothing over 60 s unmarked, if durations were recorded
 bash ~/.steadfaste-fleet/scripts/fleet-test.sh          # the tests your change needs (change-test-loop)
 ```
 

@@ -58,7 +58,10 @@ def prune_content(args):
         print(f"COULD NOT VERIFY: DB not found: {args.db}", file=sys.stderr)
         return 3
     # How long to wait for another writer before giving up with exit 4 (tests set a short one).
-    busy_ms = int(os.environ.get("LOOP_RETENTION_BUSY_MS", "30000"))
+    try:
+        busy_ms = max(0, int(os.environ.get("LOOP_RETENTION_BUSY_MS", "")))
+    except ValueError:
+        busy_ms = 30000
     conn = sqlite3.connect(args.db, timeout=busy_ms / 1000)
     conn.execute(f"PRAGMA busy_timeout={busy_ms}")
     try:

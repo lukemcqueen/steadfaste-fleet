@@ -72,7 +72,8 @@ REMOTE="${CI_OFFLOAD_REMOTE:-origin}"
 BASE="${CI_OFFLOAD_BASE:-main}"
 POLL="${CI_OFFLOAD_POLL_SECONDS:-30}"
 START_WAIT="${CI_OFFLOAD_START_SECONDS:-180}"
-START_POLL="${CI_OFFLOAD_START_POLL_SECONDS:-5}"   # whole seconds between looks for the new run
+START_POLL="${CI_OFFLOAD_START_POLL_SECONDS:-5}"   # whole seconds between looks for the new run; 0 would never end
+case "$START_POLL" in ''|0*|*[!0-9]*) START_POLL=5 ;; esac
 PY="${FLEET_PYTHON:-python3}"
 command -v "$PY" >/dev/null 2>&1 || PY=python3
 

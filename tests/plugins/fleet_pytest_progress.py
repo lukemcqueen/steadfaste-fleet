@@ -39,6 +39,8 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import pytest
+
 KST = ZoneInfo("Asia/Seoul")
 # pytest's fd-level capture redirects fd 2 for the duration of every test, so a heartbeat printed to sys.__stderr__ is
 # swallowed exactly while a slow test runs (found 2026-12-17: ticks only appeared between tests). Duplicate the REAL stderr
@@ -184,6 +186,7 @@ class ProgressPlugin:
         self.history: dict = {}
         self.durations: dict = {}
         self.all_ids: list = []
+        self.parallel = False                  # True once a pytest-xdist worker has reported its collection
         self.finished: set = set()
         self.counts = {"pass": 0, "fail": 0, "skip": 0}
         self.current = None
@@ -239,6 +242,10 @@ class ProgressPlugin:
             # parsed options, which also sees them in the ini file's addopts.
             rerun = [name for name, opt in (("--lf", "lf"), ("--sw", "stepwise"), ("--sw", "stepwise_skip"))
                      if self.config.getoption(opt, False)]
+            # In a parallel run the workers deselect, and this process hears nothing of it: the same rule.
+            if self.parallel:
+                rerun += [name for name, opt in (("-k", "keyword"), ("-m", "markexpr"), ("--deselect", "deselect"))
+                          if self.config.getoption(opt, None)]
             if rerun:
                 partial = set(by_file)
                 narrowing = sorted(set(narrowing) | set(rerun))
@@ -262,20 +269,35 @@ class ProgressPlugin:
         except Exception as exc:
             _say(f"[test-receipt] not written: {exc}")
 
+    @pytest.hookimpl(optionalhook=True)
+    def pytest_xdist_node_collection_finished(self, node, ids):
+        """A pytest-xdist controller collects nothing itself: every worker reports the same list, the first counts.
+        Without it the receipt of a parallel run covered no file and the progress line had no total."""
+        if not self.parallel:
+            self.parallel = True
+            self.all_ids = list(ids)
+            self._load_history()
+            self._prune_run_files()
+            self._emit(note="collected")
+            threading.Thread(target=self._loop, daemon=True).start()
+
     def pytest_collection_finish(self, session):
         self.all_ids = [i.nodeid for i in session.items]
-        try:
-            loaded = json.loads(self.history_file.read_text())
-            # Only a {test id: seconds} mapping is history; null, a list or non-numbers are not.
-            self.history = ({k: float(v) for k, v in loaded.items()} if isinstance(loaded, dict) else {})
-        except Exception:
-            self.history = {}
+        self._load_history()
         self._prune_run_files()
         if self.config is not None and self.all_ids and not self.config.getoption("collectonly", False):
             _heavy_slot_guard(self.config, self)   # queues here for as long as it takes; the clock starts after
         self.started = time.time()
         self._emit(note="collected")
         threading.Thread(target=self._loop, daemon=True).start()
+
+    def _load_history(self):
+        try:
+            loaded = json.loads(self.history_file.read_text())
+            # Only a {test id: seconds} mapping is history; null, a list or non-numbers are not.
+            self.history = ({k: float(v) for k, v in loaded.items()} if isinstance(loaded, dict) else {})
+        except Exception:
+            self.history = {}
 
     def _prune_run_files(self):
         """Per-run status files of runs that were killed: nobody else removes them."""
@@ -522,7 +544,7 @@ def _heavy_slot_guard(config, plugin, parallel=False) -> None:
         os.nice(10)  # be a good neighbour on a shared host
     except OSError:
         pass
-    # pytest-xdist is not installed or used here. If someone runs with it, the whole run holds ONE long-lane slot
+    # A pytest-xdist run (ci-run-tests.sh uses it on the CI box) holds ONE long-lane slot
     # whatever its worker count (pytest_configure below); charging a slot per worker is not done.
 
 

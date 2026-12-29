@@ -77,6 +77,32 @@ def test_a_script_style_file_is_a_zero_test_finding(tool, tmp_path):
     assert tool.hard_findings(result, {("zero-test", "tests/test_script.py")}) == []
 
 
+@pytest.mark.parametrize("source, never_runs", [
+    ("def test_a(:\n    pass\n", True),
+    ("class TestBuilt:\n    def __init__(self):\n        pass\n    def test_a(self):\n        assert 1\n", True),
+    ("import pytest\npytest.skip('later', allow_module_level=True)\ndef test_a():\n    assert 1\n", True),
+    ("__test__ = False\ndef test_a():\n    assert 1\n", True),
+    ("import sys\nif sys.platform:\n    def test_a():\n        assert 1\n", False),
+    ("from base import Shared\nclass TestHere(Shared):\n    kind = 'x'\n", False),
+], ids=["does-not-parse", "class-with-constructor", "module-skip", "switched-off", "under-if", "inherited-tests"])
+def test_what_pytest_never_runs_is_found_and_what_it_runs_is_not(tool, tmp_path, source, never_runs):
+    repo = _tree(tmp_path, {"tests/test_x.py": source})
+    assert bool(tool.audit(repo, {}, with_git=False)["zero_test_files"]) is never_runs
+
+
+def test_old_durations_of_deleted_tests_and_odd_parameter_ids(tool, tmp_path):
+    repo = _tree(tmp_path, {"tests/test_s.py": """
+        import pytest
+        @pytest.mark.slow("why")
+        @pytest.mark.parametrize("x", ["a::b"])
+        def test_marked(x):
+            assert x
+    """})
+    durations = {"tests/test_s.py::test_marked[a::b]": 90.0, "tests/test_s.py::test_deleted": 90.0,
+                 "tests/test_gone.py::test_y": 90.0}
+    assert tool.audit(repo, durations, with_git=False)["slow_unmarked"] == []
+
+
 def test_an_allow_entry_for_a_fixed_file_is_itself_a_finding(tool, tmp_path):
     repo = _tree(tmp_path, {"tests/test_real.py": "def test_one():\n    assert True\n"})
     result = tool.audit(repo, {}, with_git=False)

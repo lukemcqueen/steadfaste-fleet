@@ -37,6 +37,8 @@ REPO = Path(__file__).resolve().parents[1]
 CHECK = REPO / "ops/scripts/lib/review-receipt-check.py"
 HOOK = REPO / "ops/scripts/pre-push-pull"
 ENFORCER = REPO / "plugins/governance-enforcer/__init__.py"
+sys.path.insert(0, str(REPO / "tests" / "plugins"))
+from hook_home import HookHome  # noqa: E402
 
 failures = []
 
@@ -178,51 +180,12 @@ def hook_wiring_checks():
 
 
 def hook_live_range_check():
-    """The one dynamic hook check — and it REPORTS when it cannot run.
-
-    The lock carve-out is only reachable for a NON-EMPTY unpushed range, and the
-    hook gates only $HOME/steadfaste-fleet, so this cannot be made ambient-state free.
-    It is a real end-to-end assertion when the repo is ahead of origin/main (the
-    normal condition while work is being pushed) and an explicit SKIP when it is
-    level — never a silent pass.
-    """
-    def git(*args):
-        return _git(REPO, *args).stdout.strip()
-
-    tip = git("rev-parse", "HEAD")
-    base = git("merge-base", "origin/main", "HEAD") or git("rev-list", "--max-parents=0", "HEAD")
-    if not tip or not base or tip == base:
-        print(f"SKIP  hook live range: nothing unpushed (HEAD {tip[:8]} is level with "
-              f"origin/main) — the carve-out is unreachable by construction")
-        return
-
-    state = Path(tempfile.mkdtemp(prefix="push-receipt-live-"))
-    hookdir = Path(tempfile.mkdtemp(prefix="hook-under-test-"))
-    try:
-        dst = hookdir / "pre-push"
-        shutil.copy2(HOOK, dst)
-        dst.chmod(0o755)
-        env = dict(os.environ)
-        env["GOVERNANCE_STATE_DIR"] = str(state)   # no lock, no receipt
-        # A home where the fleet hooks are installed and this checkout is the fleet repo; without one the hook
-        # refuses earlier, for a host that has no hooks, and says nothing about the lock.
-        hooks = hookdir / ".steadfaste-fleet" / "hooks"
-        hooks.mkdir(parents=True)
-        for name in ("pre-commit", "post-commit", "post-merge"):
-            (hooks / name).write_text("# Git hook stand-in\n")
-        common = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=REPO,
-                                capture_output=True, text=True, check=True).stdout.strip()
-        (hookdir / "steadfaste-fleet").symlink_to(Path(common).parent)
-        env.update(HOME=str(hookdir), GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.hooksPath",
-                   GIT_CONFIG_VALUE_0=str(hooks))
-        r = subprocess.run(["bash", str(dst)], cwd=REPO, env=env,
-                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300)
-        combined = r.stdout + r.stderr
+    """The one dynamic hook check: the shipped hook, on a throwaway repo with one unpushed commit."""
+    with tempfile.TemporaryDirectory(prefix="push-receipt-hook-") as tmp:
+        box = HookHome(tmp)                        # no lock, no receipt
+        r = box.run_hook()
         check("hook still refuses when neither a lock nor a receipt exists",
-              r.returncode != 0 and "no active governance lock" in combined, True)
-    finally:
-        shutil.rmtree(state, ignore_errors=True)
-        shutil.rmtree(hookdir, ignore_errors=True)
+              r.returncode != 0 and "no active governance lock" in r.stdout + r.stderr, True)
 
 
 # ── 3. the enforcer ────────────────────────────────────────────────────────

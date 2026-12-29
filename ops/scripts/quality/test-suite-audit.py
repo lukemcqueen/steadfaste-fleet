@@ -25,7 +25,9 @@ USAGE
   test-suite-audit.py --check [--repo DIR]     exit 1 on a hard finding that ops/test-audit-allow.txt does not list
 
 HARD FINDINGS (--check; the static ones are also a test, tests/test_test_suite_audit.py)
-  zero-test     a test_*.py file with no collectable test: its checks never run in a pytest run
+  zero-test     a test_*.py file with no collectable test: its checks never run in a pytest run. Also a file that
+                does not parse, or that is switched off as a whole. Read from the source, so not seen: a file in a
+                conftest's collect_ignore, or a skip decided at run time
   slow-unmarked a test recorded over SLOW_SECONDS without @pytest.mark.slow (only when durations are present)
 The allow file lists `<class> <path or nodeid>  # reason`, one per line. It only shrinks: an entry whose finding
 is gone is itself a finding (stale-allow), so a fixed file cannot quietly regress.
@@ -97,7 +99,7 @@ def test_files(repo: Path, dirs: tuple[str, ...] = TEST_DIRS) -> list[Path]:
 def scan_file(path: Path, rel: str) -> dict:
     src = path.read_text(errors="ignore")
     info = {"path": rel, "lines": src.count("\n") + 1, "tests": [], "helpers": [], "no_assert": [],
-            "slow_marked": [], "syntax_error": None,
+            "slow_marked": [], "syntax_error": None, "inherits": False, "off": False,
             "sleeps": len(re.findall(r"\b(?:time|asyncio)\.sleep\(", src)),
             "subprocess": len(re.findall(r"\bsubprocess\.(?:run|Popen|check_output|check_call|call)\(", src))}
     try:
@@ -110,11 +112,28 @@ def scan_file(path: Path, rel: str) -> dict:
     module_slow = any(isinstance(n, ast.Assign) and any(_name(t) == "pytestmark" for t in n.targets)
                       and "slow" in ast.dump(n.value) for n in tree.body)
 
+    # Switched off as a whole: `__test__ = False`, or an unconditional pytest.skip(..., allow_module_level=True).
+    info["off"] = any(
+        (isinstance(n, ast.Assign) and any(_name(t) == "__test__" for t in n.targets)
+         and isinstance(n.value, ast.Constant) and not n.value.value)
+        or (isinstance(n, ast.Expr) and isinstance(n.value, ast.Call) and _name(n.value.func) == "skip"
+            and any(k.arg == "allow_module_level" for k in n.value.keywords))
+        for n in tree.body)
+
     def visit(body, in_test_class):
         for node in body:
             if isinstance(node, ast.ClassDef):
-                # pytest collects Test* classes and every unittest.TestCase subclass whatever its name
-                visit(node.body, node.name.startswith("Test") or any("TestCase" in ast.dump(b) for b in node.bases))
+                # pytest collects every unittest.TestCase subclass, and a Test* class unless it has a constructor
+                case = any("TestCase" in ast.dump(b) for b in node.bases)
+                built = any(isinstance(n, ast.FunctionDef) and n.name in ("__init__", "__new__") for n in node.body)
+                collected = case or (node.name.startswith("Test") and not built)
+                info["inherits"] |= collected and any(_name(b) not in ("object", "TestCase") for b in node.bases)
+                visit(node.body, collected)
+            elif isinstance(node, (ast.If, ast.Try, ast.With)) and in_test_class is None:
+                for part in ("body", "orelse", "finalbody"):
+                    visit(getattr(node, part, []), None)
+                for handler in getattr(node, "handlers", []):
+                    visit(handler.body, None)
             elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 is_test = node.name.startswith("test_") and (in_test_class is not False)
                 if is_test:
@@ -215,6 +234,7 @@ def audit(repo: Path, durations: dict[str, float], with_git: bool = True,
             helper_names[name] += 1
         slow_marked |= {(f["path"], n) for n in f["slow_marked"]}
 
+    existing = {(f["path"], t["name"]) for f in files for t in f["tests"]}
     per_file: dict[str, float] = collections.defaultdict(float)
     for nodeid, secs in durations.items():
         per_file[nodeid.split("::", 1)[0]] += secs
@@ -222,11 +242,13 @@ def audit(repo: Path, durations: dict[str, float], with_git: bool = True,
 
     def unmarked(nodeid: str) -> bool:
         path, _, rest = nodeid.partition("::")
-        func = rest.split("::")[-1].split("[", 1)[0]
-        return (path, func) not in slow_marked
+        func = rest.split("[", 1)[0].split("::")[-1]          # a parameter id may itself contain "::"
+        # the history keeps tests that were since renamed or deleted: only a test that exists can lack the mark
+        return (path, func) in existing and (path, func) not in slow_marked
 
     slow_unmarked = sorted(n for n, s in durations.items() if s > SLOW_SECONDS and unmarked(n))
-    zero = sorted(f["path"] for f in files if not f["tests"] and not f["syntax_error"])
+    zero = sorted(f["path"] for f in files
+                  if f["off"] or f["syntax_error"] or not (f["tests"] or f["inherits"]))
     ranked = sorted(per_file.items(), key=lambda kv: -kv[1])
     acc, files_for_half = 0.0, 0
     for _, secs in ranked:
@@ -359,7 +381,8 @@ def main(argv: list[str] | None = None) -> int:
         bad = hard_findings(result, load_allow(repo))
         for line in bad:
             print(line)
-        print(f"test-suite-audit --check: {len(bad)} finding(s)" + ("" if bad else ", clean"))
+        print(f"test-suite-audit --check: {len(bad)} finding(s)" + ("" if bad else ", clean")
+              + ("" if durations else " (no recorded durations: speed was not judged)"))
         return 1 if bad else 0
     text = render(result, basis, args.top)
     if args.out:

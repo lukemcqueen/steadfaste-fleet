@@ -60,8 +60,8 @@ Usage
   Library: HeavySlot(label, lane="long").acquire() / .release(); held_by_parent().
 
 Residual limits: a holder that ignores its own cap (SIGSTOP, a library user with enforce=False) is reported by
-`status --check` and not stopped by others; pytest-xdist workers are not charged individually (xdist is not used
-here); heavy commands that bypass pytest and fleet-dogfood are not metered unless wrapped; the printed latest start
+`status --check` and not stopped by others; pytest-xdist workers are not charged individually (the
+run holds one slot); heavy commands that bypass pytest and fleet-dogfood are not metered unless wrapped; the printed latest start
 is exact only while nobody is promoted ahead afterwards and no --exclusive job arrives; order between lanes for one
 exclusive NAME is not kept; priority is not authenticated (any local process can ask), it is logged.
 """

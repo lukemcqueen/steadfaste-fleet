@@ -106,6 +106,13 @@ def test_backup_is_pruned_to_one(tmp_path):
     assert len(names) == 1 and "19990101" not in names[0]
 
 
+@pytest.mark.parametrize("value", ["30s", ""])
+def test_an_unusable_wait_setting_falls_back_instead_of_stopping_retention(tmp_path, value):
+    r = subprocess.run([sys.executable, str(SCRIPT), "--content", "--apply", "--db", str(_mk(tmp_path))],
+                       env={**os.environ, "LOOP_RETENTION_BUSY_MS": value}, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+
+
 def test_locked_db_aborts_loudly_and_changes_nothing(tmp_path):
     p = _mk(tmp_path)
     holder = sqlite3.connect(p, isolation_level=None)

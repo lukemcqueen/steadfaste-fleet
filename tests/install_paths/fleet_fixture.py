@@ -249,7 +249,10 @@ class FleetEnv:
             # (origin included). So it is cloned once, beside the template, and copied from there.
             first = template.parent / "pristine-clone"
             if not first.exists():
-                self.git("clone", "-q", "--no-local", str(template), str(first))
+                half = first.with_name("clone-in-progress")      # a clone that died is never the one reused
+                shutil.rmtree(half, ignore_errors=True)
+                self.git("clone", "-q", "--no-local", str(template), str(half))
+                half.rename(first)
             if path.exists():               # `cp -a src dst` would nest inside an existing dst
                 self.git("clone", "-q", "--no-local", str(template), str(path))
             else:

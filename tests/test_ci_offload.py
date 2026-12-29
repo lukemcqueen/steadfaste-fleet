@@ -415,6 +415,14 @@ def test_trying_the_same_commit_again_reads_the_new_run_not_the_old_one(box: Box
     assert "run view 41" not in box.calls(), "a run listed before the push is never this push's result"
 
 
+@pytest.mark.parametrize("poll", ["0", "x", "0.5", "08"])
+def test_known_bad_a_start_poll_that_is_no_whole_number_does_not_hang_or_abort(box: Box, poll):
+    """0 polled gh for ever (the wait never grew); the others ended the script after the push."""
+    box.scenario(list=[[]], log=GREEN_LOG)
+    r = box.helper(env={"CI_OFFLOAD_START_SECONDS": "1", "CI_OFFLOAD_START_POLL_SECONDS": poll})
+    assert r.returncode == 7 and "syntax" not in r.stderr and "octal" not in r.stderr, r.stdout + r.stderr
+
+
 def test_an_old_run_alone_is_no_run_for_this_push(box: Box):
     box.scenario(list=[[box.run_json("completed", "success", run_id=41)]], log=GREEN_LOG)
     r = box.helper()
