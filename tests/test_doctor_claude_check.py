@@ -5,9 +5,9 @@ Luke 2026-08-24: claude-agent (Claude Code) must have the same governance as
 Hermes agents, and the doctor must check CLAUDE.md like it checks AGENTS.md —
 especially on NON-steadfaste-fleet repos where Claude usually works.
 
-Covers check_dev_repo_claude: scans dev repos, warns when CLAUDE.md is
-missing while a Claude agent is configured, passes when all have it, and
-skips when no Claude agent is configured.
+Covers check_dev_repo_claude: scans dev repos that have a CLAUDE.md, warns
+when one is stale or never loads the repo's AGENTS.md, passes when all are
+current, and skips repos without CLAUDE.md and hosts with no Claude agent.
 
 Run: python3 -m pytest tests/test_doctor_claude_check.py -q
 """
@@ -59,6 +59,14 @@ def fake_home(tmp_path, monkeypatch):
     return tmp_path
 
 
+def _git_repo(path: Path, claude_md=None) -> Path:
+    path.mkdir(parents=True)
+    subprocess.run(["git", "-C", str(path), "init", "-q"], check=True, capture_output=True)
+    if claude_md is not None:
+        (path / "CLAUDE.md").write_text(claude_md)
+    return path
+
+
 def _make_results() -> Results:
     return Results()
 
@@ -70,14 +78,23 @@ def test_skips_when_no_claude_configured(fake_home):
     assert len(res.checks) == 0
 
 
-def test_warns_when_claude_configured_but_repo_missing_claude_md(fake_home):
-    """Claude configured + dev repo without CLAUDE.md → WARN."""
+def test_repo_without_claude_md_is_not_flagged(fake_home):
+    """No CLAUDE.md means Claude is not set up there: nothing to check (Luke 2026-12-26)."""
     (fake_home / ".mcp.json").write_text("{}")
+    (fake_home / "client-repo" / "AGENTS.md").write_text("# rules\n")
     res = _make_results()
     checks.check_dev_repo_claude(res)
-    warns = [e for e in res.checks if e['status'] == "WARN"]
-    assert any("CLAUDE.md" in e["name"] for e in warns), (
-        f"expected a CLAUDE.md WARN, got: {[e['name'] for e in res.checks]}")
+    assert _claude_entries(res) == []
+
+
+def test_repo_without_claude_md_is_not_counted(fake_home):
+    """Only repos with a CLAUDE.md count toward the PASS total."""
+    (fake_home / ".mcp.json").write_text("{}")
+    _git_repo(fake_home / "other-repo", claude_md=_EXCELLENCE)
+    res = _make_results()
+    checks.check_dev_repo_claude(res)
+    entries = _claude_entries(res)
+    assert [e["status"] for e in entries] == ["PASS"] and "all 1 dev repo(s)" in entries[0]["detail"]
 
 
 def test_passes_when_all_repos_have_claude_md(fake_home):
@@ -135,6 +152,167 @@ def test_claude_md_imports_count_as_its_content(fake_home, claude_md, agents_md,
     res = _make_results()
     checks.check_dev_repo_claude(res)
     assert [e["status"] for e in res.checks if "CLAUDE.md" in e["name"]] == [status]
+
+
+# § CLAUDE.md must load the repo's AGENTS.md -----------------------------------
+# Luke 2026-12-26: 24 dev repos carried the governance contract in CLAUDE.md
+# but never imported AGENTS.md, so Claude ran without the project's commands,
+# stack and layout. Claude Code reads only CLAUDE.md; AGENTS.md reaches it
+# only through an `@AGENTS.md` import (direct or nested).
+
+def _claude_entries(res):
+    return [e for e in res.checks if "CLAUDE.md" in e["name"]]
+
+
+def _write_repo_files(fake_home, claude_md, agents_md="# Project\n\nRun ./run test.\n"):
+    repo = fake_home / "client-repo"
+    (repo / "CLAUDE.md").write_text(claude_md)
+    if agents_md is not None:
+        (repo / "AGENTS.md").write_text(agents_md)
+    return repo
+
+
+@pytest.mark.parametrize("claude_md", [
+    _EXCELLENCE,                                         # no import at all
+    _EXCELLENCE + "\nRead [AGENTS.md](AGENTS.md) first.\n",  # a link is not an import
+    _EXCELLENCE + "\nSee `@AGENTS.md`.\n",               # code span: not an import
+    _EXCELLENCE + "\n```\n@AGENTS.md\n```\n",            # fenced: not an import
+    _EXCELLENCE + "\ndocs/@AGENTS.md\n",                 # mid-word @: not an import
+    _EXCELLENCE + "\n@agents.md\n",                      # other file (case-sensitive FS)
+])
+def test_warns_when_claude_md_does_not_load_agents_md(fake_home, claude_md):
+    (fake_home / ".mcp.json").write_text("{}")
+    repo = _write_repo_files(fake_home, claude_md)
+    if (repo / "agents.md").exists():  # case-insensitive filesystem: same file
+        pytest.skip("case-insensitive filesystem")
+    res = _make_results()
+    checks.check_dev_repo_claude(res)
+    entries = _claude_entries(res)
+    assert [e["status"] for e in entries] == ["WARN"], entries
+    assert "AGENTS.md" in entries[0]["detail"] and "client-repo" in entries[0]["detail"]
+    assert "@AGENTS.md" in entries[0]["fix"]
+
+
+@pytest.mark.parametrize("claude_md, extra", [
+    (_EXCELLENCE + "\n@AGENTS.md\n", {}),
+    (_EXCELLENCE + "\n@./AGENTS.md\n", {}),
+    (_EXCELLENCE + "\nProject rules: @AGENTS.md\n", {}),
+    # nested: CLAUDE.md -> docs/claude.md -> ../AGENTS.md
+    (_EXCELLENCE + "\n@docs/claude.md\n", {"docs/claude.md": "@../AGENTS.md\n"}),
+])
+def test_passes_when_claude_md_loads_agents_md(fake_home, claude_md, extra):
+    (fake_home / ".mcp.json").write_text("{}")
+    repo = _write_repo_files(fake_home, claude_md)
+    for rel, text in extra.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text)
+    res = _make_results()
+    checks.check_dev_repo_claude(res)
+    assert [e["status"] for e in _claude_entries(res)] == ["PASS"]
+
+
+def test_no_agents_md_needs_no_import(fake_home):
+    """A repo without AGENTS.md has nothing to import."""
+    (fake_home / ".mcp.json").write_text("{}")
+    _write_repo_files(fake_home, _EXCELLENCE, agents_md=None)
+    res = _make_results()
+    checks.check_dev_repo_claude(res)
+    assert [e["status"] for e in _claude_entries(res)] == ["PASS"]
+
+
+def test_agents_md_directory_is_not_a_file_to_import(fake_home):
+    (fake_home / ".mcp.json").write_text("{}")
+    repo = _write_repo_files(fake_home, _EXCELLENCE, agents_md=None)
+    (repo / "AGENTS.md").mkdir()
+    res = _make_results()
+    checks.check_dev_repo_claude(res)
+    assert [e["status"] for e in _claude_entries(res)] == ["PASS"]
+
+
+def test_one_entry_names_every_problem(fake_home):
+    """Stale and not-loading repos are both reported, in one entry."""
+    (fake_home / ".mcp.json").write_text("{}")
+    _write_repo_files(fake_home, "# old rules\n")           # stale AND not loading
+    other = fake_home / "other-repo"
+    other.mkdir()
+    subprocess.run(["git", "-C", str(other), "init", "-q"], check=True, capture_output=True)
+    (other / "CLAUDE.md").write_text(_EXCELLENCE)           # current, not loading
+    (other / "AGENTS.md").write_text("# other\n")
+    res = _make_results()
+    checks.check_dev_repo_claude(res)
+    entries = _claude_entries(res)
+    assert [e["status"] for e in entries] == ["WARN"], entries
+    detail = entries[0]["detail"]
+    assert "Excellence" in detail and "client-repo" in detail and "other-repo" in detail
+
+
+# § ~/Developer is scanned deeper ----------------------------------------------
+# Luke 2026-12-26: repos live at ~/Developer/<group>/<repo> and deeper, below the
+# home scan's depth of 3, so the doctor never saw them.
+
+def _current(fake_home):
+    (fake_home / ".mcp.json").write_text("{}")
+    (fake_home / "client-repo" / "CLAUDE.md").write_text(_EXCELLENCE)
+
+
+@pytest.mark.parametrize("rel", [
+    "Developer/KOSCAP/koscap-av",                 # .git 4 deep from home
+    "Developer/PERSONAL/rgm/rgm-website",         # 5 deep
+    "Developer/AI/unsloth studio/unsloth",        # space in the path
+    "Developer/a/b/c/d/repo",                     # 6 below ~/Developer
+])
+def test_repos_deep_under_developer_are_scanned(fake_home, rel):
+    _current(fake_home)
+    _git_repo(fake_home / rel, claude_md="# old rules\n")   # stale CLAUDE.md
+    res = _make_results()
+    checks.check_dev_repo_claude(res)
+    entries = _claude_entries(res)
+    assert [e["status"] for e in entries] == ["WARN"], entries
+    assert Path(rel).name in entries[0]["detail"]
+
+
+@pytest.mark.parametrize("rel", [
+    "Developer/_examples/rails-todo",             # `_` folders are not active work
+    "Developer/PERSONAL/_sandbox/thing",
+    "Developer/app/node_modules/pkg",             # dependencies
+    "Developer/app/.venv/src/pkg",
+    "Developer/a/b/c/d/e/repo",                   # deeper than the limit
+    "Developer/app/.hermes-cortex/.seed-backups/20260709_045252-15061",  # fleet seed copies
+    "Developer/AI/agents/bot/backups/timely",     # backups are not active work
+])
+def test_developer_scan_skips_inactive_and_vendored(fake_home, rel):
+    _current(fake_home)
+    _git_repo(fake_home / rel, claude_md="# old rules\n")
+    res = _make_results()
+    checks.check_dev_repo_claude(res)
+    assert [e["status"] for e in _claude_entries(res)] == ["PASS"]
+
+
+def test_repo_found_by_both_scans_counts_once(fake_home):
+    """~/Developer/x is within depth 3 of home too; it is one repo, not two."""
+    _current(fake_home)
+    _git_repo(fake_home / "Developer" / "x", claude_md=_EXCELLENCE)
+    res = _make_results()
+    checks.check_dev_repo_claude(res)
+    entries = _claude_entries(res)
+    assert [e["status"] for e in entries] == ["PASS"]
+    assert "all 2 dev repo(s)" in entries[0]["detail"]
+
+
+def test_home_scan_still_finds_repos_outside_developer(fake_home):
+    (fake_home / ".mcp.json").write_text("{}")
+    (fake_home / "client-repo" / "CLAUDE.md").write_text("# old rules\n")
+    (fake_home / "Developer").mkdir()
+    res = _make_results()
+    checks.check_dev_repo_claude(res)
+    entries = _claude_entries(res)
+    assert [e["status"] for e in entries] == ["WARN"] and "client-repo" in entries[0]["detail"]
+
+
+def test_fleet_claude_md_loads_fleet_agents_md():
+    """The fleet's own CLAUDE.md, the template every repo copies, imports AGENTS.md."""
+    loaded = checks._claude_md_files(_REPO / "CLAUDE.md")
+    assert (_REPO / "AGENTS.md").resolve() in loaded
 
 
 # § check_user_template --------------------------------------------------------

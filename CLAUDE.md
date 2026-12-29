@@ -6,7 +6,10 @@
 > checklist, and the repo layout ("Where Things Live"). This file adds only
 > what is specific to this Claude agent; the shared sections (Scope,
 > Excellence, Core Operating Rules) live in AGENTS.md and are not duplicated
-> here.
+> here. The import below loads it; a repo's CLAUDE.md keeps the same line so
+> Claude also gets that repo's AGENTS.md.
+
+@AGENTS.md
 
 ## Identity
 
