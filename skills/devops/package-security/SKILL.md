@@ -154,7 +154,7 @@ When asked to install any package:
 
 ```bash
 # Find the latest version that passes the age gate
-python3 ~/.hermes/scripts/check-package-age.py pip package==X.Y.Z
+python3 ~/.steadfaste-fleet/scripts/health/check-package-age.py pip package==X.Y.Z
 
 # Install the older version
 pip-safe install package==X.Y.Z
@@ -236,14 +236,14 @@ brew-unsafe install formula-name
 
 ```bash
 # Check that the checker exists and responds
-python3 ~/.hermes/scripts/check-package-age.py --help
+python3 ~/.steadfaste-fleet/scripts/health/check-package-age.py --help
 
 # Check a known-old package
-python3 ~/.hermes/scripts/check-package-age.py pip requests
+python3 ~/.steadfaste-fleet/scripts/health/check-package-age.py pip requests
 # → ✅ OK: requests==X.Y.Z is NNN.Nd old (≥14d)
 
 # Check a non-existent package
-python3 ~/.hermes/scripts/check-package-age.py pip nonexistent-pkg
+python3 ~/.steadfaste-fleet/scripts/health/check-package-age.py pip nonexistent-pkg
 # → ❌ none...: PyPI package 'nonexistent-pkg' not found
 ```
 

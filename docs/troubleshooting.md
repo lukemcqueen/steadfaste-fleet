@@ -1121,7 +1121,7 @@ ones as a note; if it does not warn, no restart is needed.
 
 ```python
 # In ~/steadfaste-fleet/mcp-servers/loop-gov-mcp.py
-# AND deployed: ~/.steadfaste-fleet/scripts/loop-gov-mcp.py
+# AND deployed: ~/.steadfaste-fleet/tools/loop-governance/loop-gov-mcp.py
 
 # Ensure hermes_models.py is importable from any Hermes deployment
 _HERMES_HOME = Path.home() / ".hermes"

@@ -16,7 +16,7 @@
 #  - Hermes CLI (hermes cron create)
 #  - ~/steadfaste-fleet/.env with FLEET_INBOX_AUTH
 #  - curl (for API calls)
-#  - Pulled steadfaste-fleet (for bus-watch.sh)
+#  - Pulled steadfaste-fleet (for orch-bus-watch.sh)
 #
 # After setup:
 #  hermes cron list | grep -E 'bus-watch|fleet-bus'
@@ -83,10 +83,10 @@ if [ -z "$HERMES_CMD" ]; then
  exit 1
 fi
 
-# Check bus-watch.sh exists
-WATCH_SCRIPT="${HOME}/.steadfaste-fleet/scripts/bus-watch.sh"
+# Check orch-bus-watch.sh exists
+WATCH_SCRIPT="${HOME}/.steadfaste-fleet/scripts/orch-bus-watch.sh"
 if [ ! -f "$WATCH_SCRIPT" ]; then
- warn "bus-watch.sh not found — running fleet-update.sh..."
+ warn "orch-bus-watch.sh not found — running fleet-update.sh..."
  if [ -f "${HOME}/steadfaste-fleet/ops/scripts/fleet-update.sh" ]; then
   bash "${HOME}/steadfaste-fleet/ops/scripts/fleet-update.sh" 2>/dev/null || true
  fi
@@ -159,7 +159,7 @@ else
  "$HERMES_CMD" cron create \
   name=bus-watch \
   schedule="*/10 * * * *" \
-  script=bus-watch.sh \
+  script=orch-bus-watch.sh \
   no_agent=true \
   deliver=local 2>&1 | sed 's/^/  /'
  info "bus-watch cron created (every 10 minutes)"

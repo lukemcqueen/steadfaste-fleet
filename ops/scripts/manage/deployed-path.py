@@ -3,9 +3,9 @@
 
 WHY THIS EXISTS
 ---------------
-The deployed path of a repo file CANNOT be derived from the repo path: 192 of the ~289
-register() entries in fleet-update.sh follow no rule (fleet_lib/paths.py documents this in
-its own header, and the repo's deploy skill repeats it). A probe that mirrors the repo
+The deployed path of a repo file CANNOT be derived from the repo path: many register()
+entries in fleet-update.sh follow no rule (fleet_lib/paths.py documents this in its own
+header, and the repo's deploy skill repeats it). A probe that mirrors the repo
 layout under the deploy home therefore checks NOTHING, and pairing it with
 ``2>/dev/null || echo "<conclusion>"`` prints that failure AS a finding. That is exactly how
 the sentence "0 (deployed copy predates this commit)" reached a committed evidence file
@@ -17,13 +17,14 @@ can ask instead of assume.
 
 USAGE
     deployed-path.py <repo-relative-source> [--manifest PATH]
+    deployed-path.py --reverse <deployed path> [--manifest PATH]     which repo file is this?
 
 EXIT CODES (a probe can, and should, branch on these)
-    0  resolved, and the destination file exists there
-    2  COULD NOT RESOLVE — the source has no entry in the deploy map
+    0  resolved, and the destination file exists there (with --reverse: the map names it)
+    2  COULD NOT RESOLVE — the path has no entry in the deploy map
     3  COULD NOT VERIFY  — the entry exists but nothing is at the destination
 
-stdout carries the destination path ONLY on success. Every failure prints an explicit
+stdout carries the answer ONLY on success. Every failure prints an explicit
 COULD NOT RESOLVE / COULD NOT VERIFY line, names the map it inspected, and prints NO path —
 there is deliberately no fallback value to mistake for an answer.
 """
@@ -75,9 +76,32 @@ def _repo_copy(rel):
     return None
 
 
+def _reverse(mapping, manifest, deployed):
+    """Print the repo source of a deployed path. Relative paths are taken from the deploy
+    home (the manifest's directory), so `scripts/task-db.py` works as typed in a log."""
+    wanted = Path(deployed).expanduser()
+    if not wanted.is_absolute():
+        wanted = manifest.parent / wanted
+    wanted = os.path.normpath(wanted)
+    sources = sorted(src for src, dest in mapping.items() if os.path.normpath(dest) == wanted)
+    if len(sources) == 1:
+        print(sources[0])
+        return 0
+    if sources:
+        print(f"COULD NOT RESOLVE: {wanted} has several sources in {manifest}: "
+              + ", ".join(sources))
+        return 2
+    print(f"COULD NOT RESOLVE: nothing in {manifest} deploys to {wanted} "
+          f"({len(mapping)} entries). Nothing was checked.")
+    return 2
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("source", help="repo-relative path, e.g. mcp-servers/loop-gov-mcp.py")
+    ap.add_argument("source", help="repo-relative path, e.g. mcp-servers/loop-gov-mcp.py "
+                                   "(with --reverse: a deployed path)")
+    ap.add_argument("--reverse", action="store_true",
+                    help="take a deployed path and print the repo file it comes from")
     ap.add_argument("--manifest", default=None, help="explicit deploy-manifest.tsv")
     args = ap.parse_args()
 
@@ -95,6 +119,8 @@ def main() -> int:
         return 2
 
     mapping = read_manifest(manifest)
+    if args.reverse:
+        return _reverse(mapping, manifest, args.source)
     destination = mapping.get(args.source)
     if not destination:
         print(f"COULD NOT RESOLVE: {args.source!r} has no entry in {manifest} "

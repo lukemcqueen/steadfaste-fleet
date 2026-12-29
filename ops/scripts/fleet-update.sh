@@ -391,8 +391,11 @@ SKIPPED=0
 #
 # ⚠️  RENAME HAZARD: When you rename or move source files in the repo,
 #    you MUST update the corresponding register() entry here. The sync
-#    silently skips entries whose source_path doesn't exist, leaving
-#    stale files in the deploy directory. After any rename:
+#    skips entries whose source_path doesn't exist, leaving stale files in
+#    the deploy directory; tests/test_deploy_registry_rules.py fails on such
+#    an entry, on a runtime file with no entry, and on shipped code that names
+#    a deployed path no entry creates. A new entry deploys to its repo path
+#    without the leading `ops/`. After any rename:
 #      1. Update this register entry
 #      2. Run fleet-update.sh
 #      3. Delete the stale deploy file (it won't be cleaned up automatically)
@@ -885,6 +888,8 @@ register "ops/scripts/health/agent-deploy-drift-audit.py"  "${FLEET_DEPLOY_HOME}
 # v2026.8.19 until it lands). Cron lives on esther; deployed to orch hosts only.
 register_orch "ops/scripts/health/check-hermes-upstream-fix.py" "${FLEET_DEPLOY_HOME}/scripts/check-hermes-upstream-fix.py"
 register "ops/scripts/state_tracker.py"             "${FLEET_DEPLOY_HOME}/scripts/state_tracker.py"
+# package-install.sh (pip-safe, npm-safe, …) refuses every install when this checker is absent.
+register "ops/scripts/health/check-package-age.py"         "${FLEET_DEPLOY_HOME}/scripts/health/check-package-age.py"
 register "ops/scripts/health/check-certs.py"               "${FLEET_DEPLOY_HOME}/scripts/check-certs.py"
 # daily-bible-reading.sh was deleted from repo — replaced by agent-daily-bible-reading.py
 # (2026-08-09: register was missing → script never deployed → LLM-cron fallback produced
@@ -1152,6 +1157,7 @@ register "ops/services/mycortex/schema/mycortex.sql"  "${FLEET_DEPLOY_HOME}/serv
 register "ops/services/mycortex/schema/v002__rls-admin-reader-grants.sql" "${FLEET_DEPLOY_HOME}/services/mycortex/schema/v002__rls-admin-reader-grants.sql"
 register "ops/services/mycortex/schema/v003__admin-schema-version-grant.sql" "${FLEET_DEPLOY_HOME}/services/mycortex/schema/v003__admin-schema-version-grant.sql"
 register "ops/services/mycortex/schema/v004__embeddings.sql" "${FLEET_DEPLOY_HOME}/services/mycortex/schema/v004__embeddings.sql"
+register "ops/services/mycortex/schema/v005__answers.sql" "${FLEET_DEPLOY_HOME}/services/mycortex/schema/v005__answers.sql"
 
 # mycortex-mem — persistent memory provider
 register "ops/services/mycortex-mem/migrate.py"            "${FLEET_DEPLOY_HOME}/services/mycortex-mem/migrate.py"

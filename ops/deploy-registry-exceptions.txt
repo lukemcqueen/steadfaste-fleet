@@ -1,0 +1,350 @@
+# Accepted exceptions to the deploy register() map in ops/scripts/fleet-update.sh.
+# Read by tests/test_deploy_registry_rules.py; explained in docs/deploy-registry-pattern.md.
+#
+#   path <repo path> -> <deployed path>        older destination that breaks the path rule; add no new ones
+#   repo-only <file or directory/>  # reason   runs from the checkout, never deployed
+#   reference <deployed path>  # reason        named in shipped code, created by something else
+#
+# Keep the lines sorted. A line that excuses nothing any more fails the test: remove it.
+path core/fleet_bus/queue.py -> queue.py
+path core/governance/__init__.py -> tools/loop-governance/__init__.py
+path docs/templates/adversarial-reviewer-prompt.md -> templates/adversarial-reviewer-prompt.md
+path docs/templates/com.fleet.gateway-agent.plist -> templates/com.fleet.gateway-agent.plist
+path docs/templates/fleet-gateway-agent.service -> templates/fleet-gateway-agent.service
+path docs/templates/memory-readme.seed.md -> memory/README.md
+path docs/templates/repo-efficiency-block.md -> templates/repo-efficiency-block.md
+path mcp-servers/deepseek-review-mcp.py -> scripts/deepseek-review-mcp.py
+path mcp-servers/executor-mcp.py -> scripts/executor-mcp.py
+path mcp-servers/fleet-bus-mcp.py -> scripts/fleet-bus-mcp.py
+path mcp-servers/fleet-context-mcp.py -> scripts/fleet-context-mcp.py
+path mcp-servers/fleet-sandbox-mcp.py -> scripts/fleet-sandbox-mcp.py
+path mcp-servers/loop-gov-mcp.py -> tools/loop-governance/loop-gov-mcp.py
+path mcp-servers/task-mcp.py -> scripts/task-mcp.py
+path ops/install/deploy/docker-compose.mycortex.yml -> docker-compose.mycortex.yml
+path ops/install/deploy/nginx/hermes-plugin-lock -> scripts/hermes-plugin-lock
+path ops/install/harnesses/README.md -> harnesses/README.md
+path ops/install/harnesses/claude-code/no-verify-hook.py -> harnesses/claude-code/no-verify-hook.py
+path ops/install/harnesses/claude-code/session-store-hook.py -> harnesses/claude-code/session-store-hook.py
+path ops/install/harnesses/claude-code/skill-load-hook.py -> harnesses/claude-code/skill-load-hook.py
+path ops/install/harnesses/claude-code/write-gate-hook.py -> harnesses/claude-code/write-gate-hook.py
+path ops/install/harnesses/codex/write-gate-hook.py -> harnesses/codex/write-gate-hook.py
+path ops/install/harnesses/generate-harnesses.py -> harnesses/generate-harnesses.py
+path ops/install/harnesses/opencode/fleet-write-gate.js -> harnesses/opencode/fleet-write-gate.js
+path ops/install/harnesses/pi/IMPLEMENT.md -> harnesses/pi/IMPLEMENT.md
+path ops/install/harnesses/pi/extensions/fleet-context.ts -> harnesses/pi/extensions/fleet-context.ts
+path ops/install/harnesses/pi/extensions/fleet-governance.ts -> harnesses/pi/extensions/fleet-governance.ts
+path ops/install/harnesses/registry.yaml -> harnesses/registry.yaml
+path ops/install/hooks/post-merge -> hooks/post-merge
+path ops/scripts/agent/agent-cron-failure-scanner.py -> scripts/agent-cron-failure-scanner.py
+path ops/scripts/agent/agent-cron-status.py -> scripts/agent-cron-status.py
+path ops/scripts/agent/agent-diagnostic.py -> scripts/agent-diagnostic.py
+path ops/scripts/agent/agent-ip-submission.sh -> scripts/agent-ip-submission.sh
+path ops/scripts/agent/agent-md-prune-scan.py -> scripts/agent-md-prune-scan.py
+path ops/scripts/agent/agent-message-handler.py -> scripts/agent-message-handler.py
+path ops/scripts/agent/agent-post-landing-suite.py -> scripts/agent-post-landing-suite.py
+path ops/scripts/agent/agent-remediate-apply.py -> scripts/agent-remediate-apply.py
+path ops/scripts/agent/agent-unannounced-probe.py -> scripts/agent-unannounced-probe.py
+path ops/scripts/agent/agent-worker.py -> scripts/agent-worker.py
+path ops/scripts/agent/agent-worktree-cleanup.sh -> scripts/agent-worktree-cleanup.sh
+path ops/scripts/agent/agents-doc-audit.py -> scripts/agents-doc-audit.py
+path ops/scripts/agent/commands.py -> scripts/commands.py
+path ops/scripts/agent/contact-orchestrator.sh -> scripts/contact-orchestrator.sh
+path ops/scripts/agent/fleet-bus-failover-watchdog.py -> scripts/fleet-bus-failover-watchdog.py
+path ops/scripts/agent/install-worker.sh -> scripts/install-worker.sh
+path ops/scripts/agent/orch-fleet-watchdog.py -> scripts/orch-fleet-watchdog.py
+path ops/scripts/agent/orch-health-report.py -> scripts/orch-health-report.py
+path ops/scripts/agent/orch-restic-backup.py -> scripts/orch-restic-backup.py
+path ops/scripts/agent/orch-weekly-auto-fix.py -> scripts/orch-weekly-auto-fix.py
+path ops/scripts/bus/bus-inbox-survey.sh -> scripts/bus-inbox-survey.sh
+path ops/scripts/bus/fleet-bus-processor.py -> scripts/fleet-bus-processor.py
+path ops/scripts/bus/fleet-bus-remediate.sh -> scripts/fleet-bus-remediate.sh
+path ops/scripts/bus/generate-bus-wrappers.py -> scripts/generate-bus-wrappers.py
+path ops/scripts/fleet/bin/fleet -> scripts/fleet
+path ops/scripts/fleet/fleet.py -> scripts/fleet.py
+path ops/scripts/fleet/harness.py -> scripts/fleet-harness.py
+path ops/scripts/fleet/local-orch-fleet-command-verifier.py -> scripts/local-orch-fleet-command-verifier.py
+path ops/scripts/fleet/mcp_manifest.py -> scripts/mcp_manifest.py
+path ops/scripts/gateway-claude.example.yaml -> gateway-claude.example.yaml
+path ops/scripts/gateway-hermes-bus.example.yaml -> gateway-hermes-bus.example.yaml
+path ops/scripts/gateway-hermes.example.yaml -> gateway-hermes.example.yaml
+path ops/scripts/gateway-pi.example.yaml -> gateway-pi.example.yaml
+path ops/scripts/health/agent-cron-failure-watchdog.py -> scripts/agent-cron-failure-watchdog.py
+path ops/scripts/health/agent-cron-quality-watchdog.py -> scripts/agent-cron-quality-watchdog.py
+path ops/scripts/health/agent-deploy-drift-audit.py -> scripts/agent-deploy-drift-audit.py
+path ops/scripts/health/agent-langfuse-health-watchdog.py -> scripts/agent-langfuse-health-watchdog.py
+path ops/scripts/health/agent-loop-gov-lock-watchdog.py -> scripts/agent-loop-gov-lock-watchdog.py
+path ops/scripts/health/agent-mcp-health-watchdog.py -> scripts/agent-mcp-health-watchdog.py
+path ops/scripts/health/agent-model-health-watchdog.py -> scripts/agent-model-health-watchdog.py
+path ops/scripts/health/agent-pending-cycle-watchdog.py -> scripts/agent-pending-cycle-watchdog.py
+path ops/scripts/health/agent-remediation-sensor.py -> scripts/agent-remediation-sensor.py
+path ops/scripts/health/agent-scoring-activity-watchdog.py -> scripts/agent-scoring-activity-watchdog.py
+path ops/scripts/health/agent-service-recovery.py -> scripts/agent-service-recovery.py
+path ops/scripts/health/agent-stale-ref-watchdog.sh -> scripts/manage/agent-stale-ref-watchdog.sh
+path ops/scripts/health/agent-swap-refresh.py -> scripts/agent-swap-refresh.py
+path ops/scripts/health/agent-system-alert-watchdog.py -> scripts/agent-system-alert-watchdog.py
+path ops/scripts/health/ch-truncate-system-logs.sh -> scripts/ch-truncate-system-logs.sh
+path ops/scripts/health/check-certs.py -> scripts/check-certs.py
+path ops/scripts/health/check-external-services.sh -> scripts/check-external-services.sh
+path ops/scripts/health/check-hermes-upstream-fix.py -> scripts/check-hermes-upstream-fix.py
+path ops/scripts/health/check-memory-budget.sh -> scripts/check-memory-budget.sh
+path ops/scripts/health/cron-auto-remediate.sh -> scripts/cron-auto-remediate.sh
+path ops/scripts/health/docker-volume-safety.sh -> scripts/docker-volume-safety.sh
+path ops/scripts/health/health-vector-push.sh -> scripts/health-vector-push.sh
+path ops/scripts/health/health-vector.py -> scripts/health-vector.py
+path ops/scripts/health/heartbeat.py -> scripts/heartbeat.py
+path ops/scripts/health/prod-watchdog.sh -> scripts/prod-watchdog.sh
+path ops/scripts/health/report-agent-health.py -> scripts/report-agent-health.py
+path ops/scripts/hermes_paths.py -> offline/hermes_paths.py
+path ops/scripts/install/bootstrap-brain.sh -> scripts/bootstrap-brain.sh
+path ops/scripts/install/check-system.sh -> scripts/check-system.sh
+path ops/scripts/install/fleet-profile.sh -> scripts/fleet-profile.sh
+path ops/scripts/install/fleet-setup-langfuse.sh -> scripts/fleet-setup-langfuse.sh
+path ops/scripts/install/install-bridge-killmode.sh -> scripts/install-bridge-killmode.sh
+path ops/scripts/install/install-ci-runner.sh -> scripts/install-ci-runner.sh
+path ops/scripts/install/install-claude-governance.sh -> scripts/install-claude-governance.sh
+path ops/scripts/install/install-claude-mcp.sh -> scripts/install-claude-mcp.sh
+path ops/scripts/install/install-claude-usage-defaults.sh -> scripts/install-claude-usage-defaults.sh
+path ops/scripts/install/install-codex-governance.sh -> scripts/install-codex-governance.sh
+path ops/scripts/install/install-codex-mcp.sh -> scripts/install-codex-mcp.sh
+path ops/scripts/install/install-dream-crons.sh -> scripts/install-dream-crons.sh
+path ops/scripts/install/install-fail2ban.sh -> scripts/install-fail2ban.sh
+path ops/scripts/install/install-fleet-mcp.sh -> scripts/install-fleet-mcp.sh
+path ops/scripts/install/install-fleet-update-cron.sh -> scripts/install-fleet-update-cron.sh
+path ops/scripts/install/install-gateway-agent.sh -> scripts/install-gateway-agent.sh
+path ops/scripts/install/install-gateway-cron-timeout.sh -> scripts/install-gateway-cron-timeout.sh
+path ops/scripts/install/install-gateway-timezone.sh -> scripts/install-gateway-timezone.sh
+path ops/scripts/install/install-hermes-mcp.sh -> scripts/install-hermes-mcp.sh
+path ops/scripts/install/install-kilo-governance.sh -> scripts/install-kilo-governance.sh
+path ops/scripts/install/install-lean-index.py -> scripts/install-lean-index.py
+path ops/scripts/install/install-nginx.sh -> scripts/install-nginx.sh
+path ops/scripts/install/install-ollama.sh -> scripts/install-ollama.sh
+path ops/scripts/install/install-opencode-governance.sh -> scripts/install-opencode-governance.sh
+path ops/scripts/install/install-opencode-mcp.sh -> scripts/install-opencode-mcp.sh
+path ops/scripts/install/install-orch-crons.sh -> scripts/install-orch-crons.sh
+path ops/scripts/install/install-pi-integration.sh -> scripts/install-pi-integration.sh
+path ops/scripts/install/install-pi-mcp.sh -> scripts/install-pi-mcp.sh
+path ops/scripts/install/install-post-commit-hook.sh -> scripts/install-post-commit-hook.sh
+path ops/scripts/install/install-profile-reader-role.sh -> scripts/install-profile-reader-role.sh
+path ops/scripts/install/install-provider-timeouts.sh -> scripts/install-provider-timeouts.sh
+path ops/scripts/install/install-score-hook.sh -> scripts/install-score-hook.sh
+path ops/scripts/install/install-soft-session-cap.sh -> scripts/install-soft-session-cap.sh
+path ops/scripts/install/mcp-surface.inc.sh -> scripts/mcp-surface.inc.sh
+path ops/scripts/install/merge-agents-md.py -> scripts/merge-agents-md.py
+path ops/scripts/install/paths.inc.sh -> scripts/paths.inc.sh
+path ops/scripts/install/prereqs.inc.sh -> scripts/prereqs.inc.sh
+path ops/scripts/install/repo-scan.inc.sh -> scripts/repo-scan.inc.sh
+path ops/scripts/install/seed-project-brain.sh -> scripts/seed-project-brain.sh
+path ops/scripts/install/seed-project.sh -> scripts/seed-project.sh
+path ops/scripts/install/service-writer.sh -> scripts/service-writer.sh
+path ops/scripts/install/setup-fleet-bus.sh -> scripts/setup-fleet-bus.sh
+path ops/scripts/manage/agent-auto-save-sessions.py -> scripts/agent-auto-save-sessions.py
+path ops/scripts/manage/agent-collect-skills.sh -> scripts/agent-collect-skills.sh
+path ops/scripts/manage/agent-governance-auditor.py -> scripts/agent-governance-auditor.py
+path ops/scripts/manage/agent-hermes-update.sh -> scripts/agent-hermes-update.sh
+path ops/scripts/manage/agent-janitor.py -> scripts/agent-janitor.py
+path ops/scripts/manage/agent-learning-collector.py -> scripts/agent-learning-collector.py
+path ops/scripts/manage/agent-llm-judge-scorer.py -> scripts/agent-llm-judge-scorer.py
+path ops/scripts/manage/agent-memory-to-brain-sync.py -> scripts/agent-memory-to-brain-sync.py
+path ops/scripts/manage/agent-mycortex-retention.py -> scripts/agent-mycortex-retention.py
+path ops/scripts/manage/agent-mycortex-sync.sh -> scripts/agent-mycortex-sync.sh
+path ops/scripts/manage/agent-nginx-threat-pipeline.sh -> scripts/agent-nginx-threat-pipeline.sh
+path ops/scripts/manage/agent-offline-code-index.sh -> scripts/agent-offline-code-index.sh
+path ops/scripts/manage/agent-push-metrics.sh -> scripts/agent-push-metrics.sh
+path ops/scripts/manage/agent-review-queue-sweep.py -> scripts/agent-review-queue-sweep.py
+path ops/scripts/manage/agent-session-mine-cron.py -> scripts/agent-session-mine-cron.py
+path ops/scripts/manage/agent-session_cache.py -> scripts/agent-session_cache.py
+path ops/scripts/manage/agent-setup-metrics.sh -> scripts/agent-setup-metrics.sh
+path ops/scripts/manage/agent-skill-stub-audit.py -> scripts/agent-skill-stub-audit.py
+path ops/scripts/manage/agent-steadfaste-fleet-sync.sh -> scripts/agent-steadfaste-fleet-sync.sh
+path ops/scripts/manage/analyze-failures.py -> scripts/analyze-failures.py
+path ops/scripts/manage/apply-mcp-tool-watch-fix.py -> scripts/apply-mcp-tool-watch-fix.py
+path ops/scripts/manage/apply-repo-efficiency.py -> scripts/apply-repo-efficiency.py
+path ops/scripts/manage/audit-pi-integration.sh -> scripts/audit-pi-integration.sh
+path ops/scripts/manage/backfill-legacy-reaper-cycles.py -> scripts/backfill-legacy-reaper-cycles.py
+path ops/scripts/manage/classify-blocked-ips.sh -> scripts/classify-blocked-ips.sh
+path ops/scripts/manage/consolidate-env.sh -> scripts/consolidate-env.sh
+path ops/scripts/manage/cron-cost-metrics.py -> scripts/cron-cost-metrics.py
+path ops/scripts/manage/daily-lesson-mine.sh -> scripts/daily-lesson-mine.sh
+path ops/scripts/manage/deploy-blocked-ips.sh -> scripts/deploy-blocked-ips.sh
+path ops/scripts/manage/disk-cleanup.py -> scripts/disk-cleanup.py
+path ops/scripts/manage/dream-task-bridge.py -> scripts/dream-task-bridge.py
+path ops/scripts/manage/ek-session-snapshot.py -> scripts/ek-session-snapshot.py
+path ops/scripts/manage/env-value.sh -> scripts/env-value.sh
+path ops/scripts/manage/escalate-to-human.py -> scripts/escalate-to-human.py
+path ops/scripts/manage/fact-retention-eval.py -> scripts/fact-retention-eval.py
+path ops/scripts/manage/fix-fleet-venv.py -> scripts/fix-fleet-venv.py
+path ops/scripts/manage/fleet-agent-manager.py -> scripts/fleet-agent-manager.py
+path ops/scripts/manage/fleet-audit.py -> scripts/fleet-audit.py
+path ops/scripts/manage/fleet-doctor.py -> scripts/fleet-doctor.py
+path ops/scripts/manage/fleet-git-reset.py -> scripts/fleet-git-reset.py
+path ops/scripts/manage/fleet-health.sh -> scripts/fleet-health.sh
+path ops/scripts/manage/fleet-hygiene.py -> scripts/fleet-hygiene.py
+path ops/scripts/manage/fleet-set-origin.sh -> scripts/fleet-set-origin.sh
+path ops/scripts/manage/fleet-stop-switch.py -> scripts/fleet-stop-switch.py
+path ops/scripts/manage/fleet-update-check.py -> scripts/fleet-update-check.py
+path ops/scripts/manage/fleet_doctor/__init__.py -> scripts/fleet_doctor/__init__.py
+path ops/scripts/manage/fleet_security_lib.py -> scripts/fleet_security_lib.py
+path ops/scripts/manage/gateway-model-list.py -> scripts/gateway-model-list.py
+path ops/scripts/manage/gen-skills-manifest.py -> scripts/gen-skills-manifest.py
+path ops/scripts/manage/gen-skills-manifest.sh -> scripts/gen-skills-manifest.sh
+path ops/scripts/manage/git-main-sync.sh -> scripts/git-main-sync.sh
+path ops/scripts/manage/land-when-clean-probe.sh -> scripts/land-when-clean-probe.sh
+path ops/scripts/manage/lane-outcomes.py -> scripts/lane-outcomes.py
+path ops/scripts/manage/learning-collect.py -> scripts/learning-collect.py
+path ops/scripts/manage/learning-ledger.py -> scripts/learning-ledger.py
+path ops/scripts/manage/lesson-compound-stats.py -> scripts/lesson-compound-stats.py
+path ops/scripts/manage/lesson-hit.sh -> scripts/lesson-hit.sh
+path ops/scripts/manage/loop-gov-mcp.sh -> scripts/loop-gov-mcp.sh
+path ops/scripts/manage/materialize-fleet-model.sh -> scripts/materialize-fleet-model.sh
+path ops/scripts/manage/mcp_wiring.py -> scripts/mcp_wiring.py
+path ops/scripts/manage/migrate-home-dirs.sh -> scripts/migrate-home-dirs.sh
+path ops/scripts/manage/migrate-orch-bus-names.sh -> scripts/migrate-orch-bus-names.sh
+path ops/scripts/manage/migrate-skills-ownership.py -> scripts/migrate-skills-ownership.py
+path ops/scripts/manage/mycortex -> scripts/mycortex
+path ops/scripts/manage/mycortex-parity.py -> scripts/mycortex-parity.py
+path ops/scripts/manage/nginx-security-scanner.sh -> scripts/nginx-security-scanner.sh
+path ops/scripts/manage/normalize-precommit-task-ids.py -> scripts/normalize-precommit-task-ids.py
+path ops/scripts/manage/orch-skill-evaluate.sh -> scripts/orch-skill-evaluate.sh
+path ops/scripts/manage/orch-skill-report-process.py -> scripts/orch-skill-report-process.py
+path ops/scripts/manage/orch-skill-report-request.sh -> scripts/orch-skill-report-request.sh
+path ops/scripts/manage/orch-task-board-digest.py -> scripts/orch-task-board-digest.py
+path ops/scripts/manage/orch-weekly-cost-report.py -> scripts/orch-weekly-cost-report.py
+path ops/scripts/manage/outerloop.py -> scripts/outerloop.py
+path ops/scripts/manage/post-commit-notify.sh -> scripts/post-commit-notify.sh
+path ops/scripts/manage/publish-agent-skills.py -> scripts/publish-agent-skills.py
+path ops/scripts/manage/purge-stale-governance-locks.py -> scripts/purge-stale-governance-locks.py
+path ops/scripts/manage/record-review.py -> scripts/record-review.py
+path ops/scripts/manage/review-volume-metrics.py -> scripts/review-volume-metrics.py
+path ops/scripts/manage/reviewer-agent-pi.sh -> scripts/reviewer-agent-pi.sh
+path ops/scripts/manage/run-evals.py -> scripts/run-evals.py
+path ops/scripts/manage/run-task-queue-evidence.sh -> scripts/run-task-queue-evidence.sh
+path ops/scripts/manage/send-agent-learning.sh -> scripts/send-agent-learning.sh
+path ops/scripts/manage/send-skill-report.py -> scripts/send-skill-report.py
+path ops/scripts/manage/session-active-guard.py -> scripts/session-active-guard.py
+path ops/scripts/manage/session-identity.sh -> scripts/session-identity.sh
+path ops/scripts/manage/setup-push-metrics-cron.sh -> scripts/setup-push-metrics-cron.sh
+path ops/scripts/manage/sync-allow-ips-to-fail2ban.sh -> scripts/sync-allow-ips-to-fail2ban.sh
+path ops/scripts/manage/sync-worktree-rule.py -> scripts/sync-worktree-rule.py
+path ops/scripts/manage/task-db.py -> scripts/task-db.py
+path ops/scripts/manage/task-queue-evidence.py -> scripts/task-queue-evidence.py
+path ops/scripts/manage/test-verify-orch-skill-lifecycle.sh -> scripts/test-verify-orch-skill-lifecycle.sh
+path ops/scripts/manage/update-session-state.sh -> scripts/update-session-state.sh
+path ops/scripts/manage/verify-orch-skill-lifecycle.sh -> scripts/verify-orch-skill-lifecycle.sh
+path ops/scripts/manage/verify-rename-local.sh -> scripts/verify-rename-local.sh
+path ops/scripts/manage/wave-orchestrate.py -> scripts/wave-orchestrate.py
+path ops/scripts/orch-bus/adversarial-review.py -> scripts/adversarial-review.py
+path ops/scripts/orch-bus/bus-inbox-inspect.py -> scripts/bus-inbox-inspect.py
+path ops/scripts/orch-bus/orch-bus-audit-watchdog.py -> scripts/orch-bus-audit-watchdog.py
+path ops/scripts/orch-bus/orch-bus-confirmation-alert.sh -> scripts/orch-bus-confirmation-alert.sh
+path ops/scripts/orch-bus/orch-bus-confirmation-poller.py -> scripts/orch-bus-confirmation-poller.py
+path ops/scripts/orch-bus/orch-bus-depth-watchdog.sh -> scripts/orch-bus-depth-watchdog.sh
+path ops/scripts/orch-bus/orch-bus-fleet-dispatch.py -> scripts/orch-bus-fleet-dispatch.py
+path ops/scripts/orch-bus/orch-bus-forwarder.py -> scripts/orch-bus-forwarder.py
+path ops/scripts/orch-bus/orch-bus-generate-wrappers.py -> scripts/orch-bus-generate-wrappers.py
+path ops/scripts/orch-bus/orch-bus-git-auth-check.py -> scripts/orch-bus-git-auth-check.py
+path ops/scripts/orch-bus/orch-bus-health-check.py -> scripts/orch-bus-health-check.py
+path ops/scripts/orch-bus/orch-bus-inbox-relay.py -> scripts/orch-bus-inbox-relay.py
+path ops/scripts/orch-bus/orch-bus-mcp.py -> scripts/orch-bus-mcp.py
+path ops/scripts/orch-bus/orch-bus-readiness-check.py -> scripts/orch-bus-readiness-check.py
+path ops/scripts/orch-bus/orch-bus-recover-timeouts.sh -> scripts/orch-bus-recover-timeouts.sh
+path ops/scripts/orch-bus/orch-bus-test.py -> scripts/orch-bus-test.py
+path ops/scripts/orch-bus/orch-bus-watch.py -> scripts/orch-bus-watch.py
+path ops/scripts/orch-bus/orch-bus-watch.sh -> scripts/orch-bus-watch.sh
+path ops/scripts/orch-bus/orch-clean-health-queue.py -> scripts/orch-clean-health-queue.py
+path ops/scripts/quality/adversarial-verify.py -> scripts/adversarial-verify.py
+path ops/scripts/quality/full-suite-evidence.sh -> scripts/full-suite-evidence.sh
+path ops/scripts/quality/probe-gate-logic.py -> scripts/probe-gate-logic.py
+path ops/scripts/quality/review-provenance-check.py -> scripts/review-provenance-check.py
+path ops/scripts/sustainability/capture_evidence.py -> scripts/manage/capture_evidence.py
+path ops/scripts/sustainability/check-latest-briefing.py -> scripts/manage/check-latest-briefing.py
+path ops/scripts/sustainability/gen_briefing.py -> scripts/manage/gen_briefing.py
+path ops/scripts/sustainability/verify_briefing.py -> scripts/manage/verify_briefing.py
+path ops/scripts/sustainability/write_closure_note.py -> scripts/manage/write_closure_note.py
+path ops/scripts/sustainability/write_cycle_evidence.py -> scripts/manage/write_cycle_evidence.py
+path ops/scripts/sustainability/write_test_results.py -> scripts/manage/write_test_results.py
+path ops/services/bus/agent-card/agent-card.json -> bus/agent-card.json
+path ops/services/bus/agent-card/generate-agent-card.py -> scripts/generate-agent-card.py
+path ops/services/dashboard/server.py -> dashboard/server.py
+path ops/services/dashboard/static/index.html -> dashboard/static/index.html
+reference ops/services/fleet-governance/write_class.py  # last fallback in governance-enforcer after the checkout copy; never present
+reference scripts/fleet/harness.py  # last fallback in generate-harnesses.py after the deployed fleet-harness.py
+reference scripts/install-nginx-full.sh  # placed by another function of fleet-update.sh
+reference web-cache/web_cache.py  # installed by ops/install/install.sh
+reference web-cache/web_cache.sh  # installed by ops/install/install.sh
+repo-only core/fleet_bus/__init__.py  # the bus service runs from the checkout
+repo-only core/fleet_bus/auth.py  # the bus service runs from the checkout
+repo-only core/fleet_bus/circuit_breaker.py  # the bus service runs from the checkout
+repo-only core/fleet_bus/ratelimit.py  # the bus service runs from the checkout
+repo-only core/fleet_bus/schema/  # the bus service runs from the checkout
+repo-only core/fleet_bus/server.py  # the bus service runs from the checkout
+repo-only core/fleet_bus/validate.py  # the bus service runs from the checkout
+repo-only core/fleet_bus/workflow/  # the bus service runs from the checkout
+repo-only ops/offline/bible-parse.py  # KNOWN GAP: auto-update.sh skips its parse step without it; that step stops the script after one file, fix it before registering
+repo-only ops/offline/code-corpus/  # copied as a directory by fleet-update.sh
+repo-only ops/offline/offline-reader.py  # run by hand from the checkout
+repo-only ops/offline/opencode_lesson_mine.py  # run by hand from the checkout
+repo-only ops/offline/prep-bible.sh  # run by hand from the checkout
+repo-only ops/offline/prep-code.sh  # run by hand from the checkout
+repo-only ops/offline/prep-hymns.sh  # KNOWN GAP: do not register; auto-update.sh would then overwrite the hymns corpus with a placeholder
+repo-only ops/offline/session_mine.sh  # run by hand from the checkout
+repo-only ops/scripts/agent/agents-doc-broadcast.py  # maintenance tool, run from the checkout
+repo-only ops/scripts/bus/workflow-inspector.py  # maintenance tool, run from the checkout
+repo-only ops/scripts/cron_format.py  # maintenance tool, run from the checkout
+repo-only ops/scripts/cron_format.sh  # maintenance tool, run from the checkout
+repo-only ops/scripts/evidence/  # one-time evidence captures
+repo-only ops/scripts/fleet/poll-bus-inbox_titus.sh  # maintenance tool, run from the checkout
+repo-only ops/scripts/fleet_gateway/run-cutover-evidence.sh  # evidence capture, run from the checkout
+repo-only ops/scripts/fleet_gateway/run-new-command-evidence.sh  # evidence capture, run from the checkout
+repo-only ops/scripts/install/local-install.inc.sh  # maintenance tool, run from the checkout
+repo-only ops/scripts/install/package-install.sh  # maintenance tool, run from the checkout
+repo-only ops/scripts/install/setup-agent-registry.sh  # maintenance tool, run from the checkout
+repo-only ops/scripts/install/setup-langfuse-sample-data.py  # maintenance tool, run from the checkout
+repo-only ops/scripts/lib/review-receipt-check.py  # write-gate.py reads it from the checkout on purpose
+repo-only ops/scripts/make-evidence.sh  # evidence or test helper, run from the checkout
+repo-only ops/scripts/manage/analyze-briefings.py  # maintenance tool, run from the checkout
+repo-only ops/scripts/manage/bump-version.sh  # maintenance tool, run from the checkout
+repo-only ops/scripts/manage/bus-grant-sweep.py  # maintenance tool, run from the checkout
+repo-only ops/scripts/manage/capture-crons-receipt-evidence.py  # evidence or test helper, run from the checkout
+repo-only ops/scripts/manage/capture-soul-refine-evidence.sh  # evidence or test helper, run from the checkout
+repo-only ops/scripts/manage/check-deepseek-mcp-tls.sh  # maintenance tool, run from the checkout
+repo-only ops/scripts/manage/check-remediation-state.py  # maintenance tool, run from the checkout
+repo-only ops/scripts/manage/check-restraint-registry.py  # maintenance tool, run from the checkout
+repo-only ops/scripts/manage/check-skill-drift-parity.py  # maintenance tool, run from the checkout
+repo-only ops/scripts/manage/deployed-path.py  # maintenance tool, run from the checkout
+repo-only ops/scripts/manage/dogfood-reviewer-tiering.py  # evidence or test helper, run from the checkout
+repo-only ops/scripts/manage/emit-skills-ownership-evidence.sh  # evidence or test helper, run from the checkout
+repo-only ops/scripts/manage/emit-skills-ownership-tests.sh  # maintenance tool, run from the checkout
+repo-only ops/scripts/manage/evidence-fleet-deployment-sync-claims.sh  # evidence or test helper, run from the checkout
+repo-only ops/scripts/manage/migrate-bus-todos.py  # maintenance tool, run from the checkout
+repo-only ops/scripts/manage/migrate-victoria-data.sh  # maintenance tool, run from the checkout
+repo-only ops/scripts/manage/orch-compete-run.py  # maintenance tool, run from the checkout
+repo-only ops/scripts/manage/pii-gate-evidence.py  # evidence or test helper, run from the checkout
+repo-only ops/scripts/manage/reclaim-orphaned-deploys.py  # maintenance tool, run from the checkout
+repo-only ops/scripts/manage/reconcile-stranded-skills.py  # maintenance tool, run from the checkout
+repo-only ops/scripts/manage/refusal-log.py  # maintenance tool, run from the checkout
+repo-only ops/scripts/manage/review-material.py  # maintenance tool, run from the checkout
+repo-only ops/scripts/manage/run-pii-gate-evidence.sh  # evidence or test helper, run from the checkout
+repo-only ops/scripts/manage/run-skill-parity-verify.sh  # maintenance tool, run from the checkout
+repo-only ops/scripts/manage/symlink-audit.sh  # maintenance tool, run from the checkout
+repo-only ops/scripts/manage/test-dashboard.py  # evidence or test helper, run from the checkout
+repo-only ops/scripts/manage/test-orch-skill-evaluate.sh  # evidence or test helper, run from the checkout
+repo-only ops/scripts/manage/test-verify-skill-drift-parity.sh  # evidence or test helper, run from the checkout
+repo-only ops/scripts/manage/test-verify-stranded-skill-sync.sh  # evidence or test helper, run from the checkout
+repo-only ops/scripts/manage/verify-landed.py  # maintenance tool, run from the checkout
+repo-only ops/scripts/manage/verify-learning-system-hardening.sh  # maintenance tool, run from the checkout
+repo-only ops/scripts/manage/verify-skill-drift-parity.sh  # maintenance tool, run from the checkout
+repo-only ops/scripts/manage/verify-skill-lifecycle-run.py  # maintenance tool, run from the checkout
+repo-only ops/scripts/manage/verify-stranded-skill-sync.sh  # maintenance tool, run from the checkout
+repo-only ops/scripts/orch-bus/orch-bus-fleet-rollback.py  # maintenance tool, run from the checkout
+repo-only ops/scripts/project-map/  # installed by ops/install/install.sh
+repo-only ops/scripts/quality/classify-drift-supersede.sh  # maintenance tool, run from the checkout
+repo-only ops/scripts/quality/evidence-orch-skill-lifecycle-20261007.sh  # evidence or test helper, run from the checkout
+repo-only ops/scripts/quality/evidence-review-material-per-file.sh  # evidence or test helper, run from the checkout
+repo-only ops/scripts/quality/probe-review-cost-ledger.py  # evidence or test helper, run from the checkout
+repo-only ops/scripts/quality/skill-parity-check.sh  # maintenance tool, run from the checkout
+repo-only ops/scripts/security/capture_container_socket_evidence.py  # evidence or test helper, run from the checkout
+repo-only ops/scripts/security/docker_callers.py  # maintenance tool, run from the checkout
+repo-only ops/scripts/security/pg_role_access.py  # maintenance tool, run from the checkout
+repo-only ops/scripts/verify-fleet-htpasswd-deploy.sh  # maintenance tool, run from the checkout
+repo-only ops/services/mycortex-mem/run-evidence.sh  # evidence capture, run from the checkout
+repo-only ops/web-cache/  # installed by ops/install/install.sh

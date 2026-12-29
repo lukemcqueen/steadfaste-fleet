@@ -371,7 +371,7 @@ def sweep_repo(repo: Path, apply: bool, branches: bool = True,
 
 def _task_db():
     for cand in (Path(__file__).resolve().parent / "task-db.py",
-                 HOME / ".steadfaste-fleet" / "scripts" / "manage" / "task-db.py",
+                 HOME / ".steadfaste-fleet" / "scripts" / "task-db.py",
                  HOME / "steadfaste-fleet" / "ops" / "scripts" / "manage" / "task-db.py"):
         if cand.is_file():
             spec = importlib.util.spec_from_file_location("task_db_janitor", cand)

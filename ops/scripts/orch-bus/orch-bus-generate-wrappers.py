@@ -22,7 +22,7 @@ Registry format:
   }
 }
 
-Each wrapper sets CONFIG and execs bus-watch.sh.
+Each wrapper sets CONFIG and execs orch-bus-watch.sh.
 Each cron job runs the wrapper on schedule.
 """
 import json
@@ -34,7 +34,7 @@ from pathlib import Path
 HOME = Path.home()
 SCRIPTS_DIR = HOME / ".steadfaste-fleet" / "scripts"
 REGISTRY_PATH = HOME / ".steadfaste-fleet" / "state" / "agent-registry.json"
-WATCH_SCRIPT = SCRIPTS_DIR / "bus-watch.sh"
+WATCH_SCRIPT = SCRIPTS_DIR / "orch-bus-watch.sh"
 STATE_DIR = HOME / ".steadfaste-fleet" / "state"
 
 
@@ -56,7 +56,7 @@ def generate_wrapper(agent_name, agent_data, dry_run=False):
     wrapper_path = SCRIPTS_DIR / f"fleet-bus-{agent_name}.sh"
     wrapper_content = f"""#!/bin/bash
 # Auto-generated from agent-registry.json
-CONFIG="${{HOME}}/.hermes/fleet-bus-{agent_name}.conf" exec "${{HOME}}/.steadfaste-fleet/scripts/bus-watch.sh"
+CONFIG="${{HOME}}/.hermes/fleet-bus-{agent_name}.conf" exec "${{HOME}}/.steadfaste-fleet/scripts/orch-bus-watch.sh"
 """
     if dry_run:
         print(f"[DRY RUN] Would create: {wrapper_path}")

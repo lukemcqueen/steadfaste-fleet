@@ -31,15 +31,14 @@ no `brain-*` branches, no `legacy-brain/` directory, and no `private-data/`.
 ## The register() map
 
 `ops/scripts/fleet-update.sh` holds the deployment as data: a list of
-`register "<repo path>" "<deployed path>"` calls — **468** matching the
-`${FLEET_DEPLOY_HOME}/` deployed shape (the count the doc test parses). There are
-also registrations to `${HOME}/…` paths; they are outside this calculation. Reconcile on
-**468** when editing: the test derives the exact total and mapping classes. The one-release `cortex_*` rename shims (`lib/cortex_bus.py`, `manage/cortex_doctor/`, `cortex_gateway/`) have been retired and are no longer registered. (Count re-measured 2026-12-23;
-`tests/test_repo_resource_paths.py` computes the map numbers, so change the doc in the same commit as any `register()` edit.)
+`register "<repo path>" "<deployed path>"` calls (`register_orch` for files only the
+orchestrators receive). Most deploy under `${FLEET_DEPLOY_HOME}/`; a few go to other
+`${HOME}/…` paths. Do not write the number of entries here: it is wrong after the next
+line and conflicts in every merge, and `tests/test_deploy_registry_rules.py` refuses it.
 
-**The deployed path cannot be derived from the repo path.** Only 175 of the 468
-follow the obvious "strip the leading `ops/`" rule. **293 follow no rule at all**
-and every one of those also drops a subdirectory:
+**A new file deploys to its repo path without the leading `ops/`**, or, inside a package,
+beside that package's `__init__.py`. **The older entries often break that rule**, so an
+existing deployed path still cannot be derived:
 
 | repo | deployed |
 |---|---|
@@ -78,9 +77,39 @@ under `scripts/`, so the orphan sweep does not remove it. Read it with
 
 Step 2 is not optional. The deploy syncs an explicit list, so a file that is
 imported but never registered ships as an `ImportError` on the host **while the
-repo tests stay green** — the repo tests import the repo tree, which always has
-the file. `tests/test_gateway_modules_are_deployed.py` fails the build when the
-register list and a package directory disagree.
+repo tests stay green**: they import the repo tree, which always has the file.
+
+`tests/test_deploy_registry_rules.py` runs with every targeted test selection
+(`always:` in `ops/test-map.txt`) and fails when:
+
+- a runtime `.py`, `.sh` or `.sql` file has no `register` line and is not listed as repo-only;
+- shipped Python imports a repo module that is not shipped;
+- code names a `~/.steadfaste-fleet/…` path that no `register` line creates (an old name after a rename);
+- a registered source is missing from git, or two files share a destination;
+- a new destination breaks the path rule above.
+
+It does not read prose: a wrong path in a doc or a skill is still found by hand. It also
+does not see a file that is reached only through a path built at run time.
+
+Accepted exceptions live in `ops/deploy-registry-exceptions.txt`, one sorted line each:
+
+```
+path <repo path> -> <deployed path>        an older destination that breaks the rule
+repo-only <file or directory/>  # reason   runs from the checkout, never deployed
+reference <deployed path>  # reason        named in code, created by something else
+```
+
+Do not add `path` lines for new files. When an exception no longer applies the test asks
+for its line to be removed. Nothing stops a new `path` line except review, so question one in a diff.
+
+## Looking up a path
+
+```bash
+# where is this repo file deployed?
+python3 ops/scripts/manage/deployed-path.py ops/scripts/manage/task-db.py
+# which repo file is this deployed file?
+python3 ops/scripts/manage/deployed-path.py --reverse ~/.steadfaste-fleet/scripts/task-db.py
+```
 
 ## Environment
 
@@ -168,7 +197,7 @@ to `${FLEET_DEPLOY_HOME}` (normally `~/.steadfaste-fleet`) and the mapping is
 | `ops/scripts/judgment.py` | `scripts/judgment.py` |
 | `ops/scripts/hermes_paths.py` | `offline/hermes_paths.py` |
 
-Of the same 468 `${FLEET_DEPLOY_HOME}/` `register()` calls, **293 follow no rule at all** — the first two rows
+Many of the older `register()` lines follow no rule: the first two rows
 above both live under `ops/scripts/manage/` and deploy to different depths.
 
 So a component that *guesses* — strip `ops/`, strip a subdir, try a short list of
