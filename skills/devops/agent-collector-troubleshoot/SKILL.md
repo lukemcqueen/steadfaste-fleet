@@ -18,7 +18,7 @@ out first — every one of them costs an hour if skipped, and none of them is a 
 
 - **Two staging dirs, two report kinds.** `agent-learning-collector` reports stage to
   `~/.steadfaste-fleet/state/learning-reports/<agent>-<ts>.md`; the older chunked
-  `Skill Report:` messages stage to `state/skill-reports/`. Look at the dir named for the
+  `SKILL_REPORT` messages stage to `state/skill-reports/`. Look at the dir named for the
   SUBJECT you are chasing, and read the newest file per agent instead of counting files.
 - **Which host staged it is a race, not a property.** BOTH orchestrators poll the shared
   `inbox_orchestrator`, so whichever ticks first consumes the report and stages it on ITS OWN

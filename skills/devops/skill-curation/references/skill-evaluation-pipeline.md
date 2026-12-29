@@ -15,21 +15,22 @@ The skill evaluation pipeline collects, evaluates, and upstreams custom skills a
 ### Orchestrator-side (Moses / evaluator)
 | Script | Schedule | Purpose |
 |--------|----------|---------|
-| `process-skill-reports.py` | Every 6h | Reads inbox `reports` topic for skill-report messages. Compiles digest. Accepts `--all`, `--mark-read`. |
+| `orch-skill-report-process.py` | Weekly | Reads inbox `reports` topic for skill-report messages. Compiles digest. Accepts `--all`, `--mark-read`. |
 
 ### File locations
 All scripts: `~/steadfaste-fleet/ops/scripts/manage/`
 State dir: `~/.steadfaste-fleet/state/`
 Manifest: `skills-manifest.json`
-Last-processed marker: `last-skill-report-processed.txt`
+Processed list: `skill-reports-processed.json`
+Staged reports (orchestrator): `skill-reports/`
 Skill contents: `skill-contents/idx_{N}.txt`
 
 ## Known Issues & Pitfalls
 
-### 401 on process-skill-reports.py
-- **Symptom:** `WARN: Could not fetch inbox: HTTP Error 401: Unauthorized`
-- **Cause:** `FLEET_INBOX_AUTH` not set in agent's `.env` (at `~/steadfaste-fleet/.env` or `~/.hermes/hermes-inbox.conf`)
-- **Fix:** Add `FLEET_INBOX_AUTH=username:password` to `.env`. The `FLEET_INBOX_URL` alone is insufficient.
+### 401 on orch-skill-report-process.py
+- **Symptom:** `WARN: HTTP 401 on /api/pgmq/read`
+- **Cause:** `FLEET_BUS_TOKEN` missing or wrong in the environment, `~/steadfaste-fleet/.env` or `~/.hermes/.env`
+- **Fix:** Set `FLEET_BUS_TOKEN` there. Reports already staged by the handler are still shown.
 - **Who sets it:** The orchestrator (Moses) typically has auth. Leaf agents may not — they rely on the orchestrator to collect.
 
 ### Missing YAML descriptions
@@ -43,25 +44,26 @@ Skill contents: `skill-contents/idx_{N}.txt`
 - Skills that exist under two different category paths (e.g., `software-development/` and `skills/software-development/`) appear as separate custom entries.
 - De-duplication happens at the file level, not the skill level. A skill name appearing N times = N paths scanned.
 
-### State marker missing on first deployment
-- **Symptom:** `process-skill-reports.py` shows ALL historical reports (15+ agents) every run, even though they were already processed.
-- **Cause:** `~/.steadfaste-fleet/state/last-skill-report-processed.txt` doesn't exist. The dedup guard that filters `msg_id > last_processed` has no reference point.
-- **Fix:** After confirming no new content was missed, run:
-  ```bash
-  python3 ~/steadfaste-fleet/ops/scripts/manage/process-skill-reports.py --mark-read
-  ```
-  This archives the messages and writes the marker file. Future runs will only show truly new reports.
+### Reports shown again, or an incomplete report
+- State file: `~/.steadfaste-fleet/state/skill-reports-processed.json`, the names of the
+  staged report files already processed. Missing or unreadable means "nothing processed yet",
+  so every staged report is shown once more. `--mark-read` writes it.
+- The digest shows each agent's newest complete report, plus a newer incomplete one with its
+  missing part numbers. `--mark-read` leaves an incomplete report open until its newest part is
+  48 hours old, so late parts still complete it.
+- Both orchestrators drain `inbox_orchestrator`, so the parts of one report can be split between
+  the two hosts. Compare `state/skill-reports/` on both before calling a part lost.
 
 ### PGMQ visibility timeout gaps
-- **Symptom:** `process-skill-reports.py` returns nothing (`[SILENT]`), but you know agents should have sent reports.
+- **Symptom:** `orch-skill-report-process.py` returns nothing (`[SILENT]`), but you know agents should have sent reports.
 - **Cause:** PGMQ read consumes the message with a visibility timeout (VT). If a prior call read messages but never archived them (no `--mark-read`), they're hidden by VT. After VT expiry they reappear — but may be misattributed as "new" on re-read.
 - **Fix:** Cross-check by probing the queue directly (see "Manual PGMQ Bus Probing" below).
 
 ### Learning Reports vs Skill Reports
 - The bus carries two distinct message types:
-  - **Skill Report** (subject: `Skill Report: N custom skills`) — full inventory of installed custom skills. Handled by `process-skill-reports.py`.
-  - **Learning Report** (subject: `Learning Report: N skills, M lessons`) — delta of skills changed / lessons learned. Handled by `orch-skill-lifecycle` Phase 1 directly.
-- Don't confuse them. `process-skill-reports.py` only catches Skill Reports. If you see Learning Reports but no Skill Reports, that's expected.
+  - **Skill Report** (subject: `SKILL_REPORT`, `Part: X/Y` in the text) — full inventory of installed custom skills. Handled by `orch-skill-report-process.py`.
+  - **Learning Report** (subject: `LEARNING_REPORT`) — delta of skills changed / lessons learned. Handled by `orch-skill-lifecycle` Phase 1 directly.
+- Don't confuse them. `orch-skill-report-process.py` only catches Skill Reports. If you see Learning Reports but no Skill Reports, that's expected.
 
 ## Evaluation Criteria for Upstreaming
 
@@ -86,7 +88,7 @@ When evaluating a custom skill for upstreaming into `runtime/skills/`:
 
 ## Manual PGMQ Bus Probing
 
-When `process-skill-reports.py` returns unexpected results (empty, stale, or no new reports), probe the PGMQ queue directly:
+When `orch-skill-report-process.py` returns unexpected results (empty, stale, or no new reports), probe the PGMQ queue directly:
 
 ```python
 # Read pending messages from inbox_moses to check for Skill Reports
@@ -127,7 +129,7 @@ for i in range(5):
 ```
 
 Key things to check when probing:
-- **Subject line** — starts with "Skill Report:" (skill inventory) vs "Learning Report:" (lesson delta)
+- **Subject line** — `SKILL_REPORT` (skill inventory) vs `LEARNING_REPORT` (lesson delta)
 - **From agent** — which agent sent it, to correlate with expected report cadence
 - **Body format** — Skill Reports start with `━━━ Skill Report — {hostname} ━━━`, Learning Reports with `━━━ Learning Report`
 
@@ -160,7 +162,7 @@ bash ~/steadfaste-fleet/ops/scripts/manage/collect-agent-skills.sh
 python3 ~/steadfaste-fleet/ops/scripts/manage/send-skill-report.py
 
 # Process reports (orchestrator-side)
-python3 ~/steadfaste-fleet/ops/scripts/manage/process-skill-reports.py --mark-read
+python3 ~/steadfaste-fleet/ops/scripts/manage/orch-skill-report-process.py --mark-read
 
 # Check which skills are truly custom vs already upstreamed
 cd ~/steadfaste-fleet

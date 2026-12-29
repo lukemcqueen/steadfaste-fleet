@@ -933,7 +933,7 @@ lets any agent find the tools regardless of which Hermes profile or project it's
 
 ~/steadfaste-fleet/               ← DEPRECATED: core/governance/ removed July 2026
                               ← Current governance is MCP-based:
-                              ←   ~/.steadfaste-fleet/scripts/loop-gov-mcp.py
+                              ←   ~/.steadfaste-fleet/tools/loop-governance/loop-gov-mcp.py
                               ←   MCP tools: begin_change, cycle_query, feedback_accept/override, end_change
                               ←   Plugin: ~/.hermes/plugins/governance-enforcer/
                               ←   DB: ~/.steadfaste-fleet/data/loop-governance.db

@@ -9,7 +9,7 @@ The deployed and in-repo copies are not both present on every host, so resolve t
 first candidate that EXISTS rather than assuming one:
 
 ```
-~/.steadfaste-fleet/scripts/orch-bus/adversarial-review.py
+~/.steadfaste-fleet/scripts/adversarial-review.py
 <repo>/ops/scripts/orch-bus/adversarial-review.py
 ```
 

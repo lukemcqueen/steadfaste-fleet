@@ -15,8 +15,13 @@ time, not baked into either source, so the two literals must be equal.
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
+
+import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 MANIFEST = REPO / "ops" / "install" / "cron-manifest.yaml"
@@ -228,3 +233,32 @@ def test_the_parsers_return_the_full_surface():
     failure, not as a green 'no drift' over an empty set."""
     assert len(_manifest_schedules()) >= 50, "manifest parser returned a suspiciously small set"
     assert _create_cron_line_count() >= 50, "installer parser returned a suspiciously small set"
+
+def _installer_minute(line: str, host: str, name: str, tmp_path: Path) -> str:
+    """Run the installer's own stagger line on a host called `host`."""
+    fake = tmp_path / "hostname"
+    fake.write_text(f"#!/bin/sh\necho {host}\n")
+    fake.chmod(0o755)
+    env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"}
+    out = subprocess.run(["bash", "-c", f'name="$1"; {line}; printf %s "$_minute"', "_", name],
+                         env=env, capture_output=True, text=True, timeout=20, check=True)
+    return out.stdout
+
+
+@pytest.mark.parametrize("host", ["LAM2", "esther"])
+def test_installer_and_manifest_pick_the_same_minute(host, tmp_path, monkeypatch):
+    """The installer hashed the hostname with its capitals, the checker without, so a host
+    named LAM2 got four crons the doctor called drifted and refused every push."""
+    sys.path.insert(0, str(REPO / "ops" / "scripts" / "manage"))
+    import cron_manifest
+    # Both sides read the same fake `hostname`, so either one changing its rule fails here.
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    lines = [ln.strip() for ln in INSTALLERS[0].read_text().splitlines()
+             if ln.strip().startswith("_minute=")]
+    assert len(lines) == 1, lines
+    for name in ("agent-fixer-workday", "fleet-bus-workday", "agent-memory-pruning"):
+        assert _installer_minute(lines[0], host, name, tmp_path) == cron_manifest._stagger_minute(name)
+    raw = lines[0].replace(" | tr '[:upper:]' '[:lower:]'", "")
+    assert raw != lines[0], "known-bad control: the lowercase step is gone"
+    if host != host.lower():
+        assert _installer_minute(raw, host, name, tmp_path) != cron_manifest._stagger_minute(name)

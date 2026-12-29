@@ -25,8 +25,8 @@ metadata:
 
 ## Phase 1 — Tests
 
-- [ ] Run full test suite (`pytest tests/ -x --tb=short`)
-- [ ] All tests pass (report exact count)
+- [ ] Run the tests the change needs (`bash ~/.steadfaste-fleet/scripts/fleet-test.sh`); a full run only when it says `full-required`
+- [ ] All selected tests pass (report exact count)
 - [ ] If tests fail: fix before closing cycle. Never close with failing tests unless user explicitly waives.
 
 ## Phase 1.5 — Adversarial Verification (MANDATORY — no bypass)

@@ -198,10 +198,11 @@ create_cron() {
   # LLM-driven cron (no_agent != true) a stable per-host minute derived from
   # hostname:cron-name hash % 60: same hour, different minute per host, stable
   # across re-installs (a re-run of this installer produces the same minute).
+  # Lowercase, as cron_manifest.py hashes it; otherwise each undoes the other's minute.
   # no_agent scripts keep exact schedules (they make no model calls).
   if [[ "$no_agent" != "true" ]] && [[ "$schedule" =~ ^[0-9]+([[:space:]]+[^ ]+){4}$ ]]; then
     local _minute
-    _minute="$(printf '%s:%s' "$(hostname -s)" "$name" | cksum | awk '{print $1 % 60}')"
+    _minute="$(printf '%s:%s' "$(hostname -s | tr '[:upper:]' '[:lower:]')" "$name" | cksum | awk '{print $1 % 60}')"
     schedule="${_minute} ${schedule#* }"
     info "Staggered LLM cron '${name}' minute → ${_minute} (schedule: ${schedule})"
   fi

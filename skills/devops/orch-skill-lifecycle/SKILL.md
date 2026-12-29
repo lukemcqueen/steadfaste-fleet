@@ -294,8 +294,9 @@ Result: 3 skills updated, 1 upstreamed, 1 SOUL.md entry.
   them, drowning real agent proposals (all 78 archived). When a legitimate fleet
   report seems missing, check the sender is in the whitelist (Gisu, Titus, Esther,
   Joseph, Kustos, Moses) and that no retired host-side cron is still pushing the
-  legacy Skill Report format. The pipeline consumes **Learning Report** messages,
-  not legacy Skill Reports.
+  legacy Skill Report format. The Mon/Wed/Fri pipeline consumes **Learning
+  Report** messages; the weekly digest consumes `SKILL_REPORT` parts, which the
+  message handler stages to `state/skill-reports/` (2026-12-28).
   **Hostname aliases (2026-08-13):** `agent-learning-collector` sends
   `from = AGENT_NAME or OS hostname` — kustos's host is `cisnet02`, so his
   reports arrive as `cisnet02` and were silently rejected until the whitelist
@@ -371,15 +372,12 @@ Result: 3 skills updated, 1 upstreamed, 1 SOUL.md entry.
   guard: AC5 in `tests/test-reflexion-gate-e2e.sh`. If a commit is refused
   with NOT-LOADED for a skill you DID load, check the recorded form
   (`mycortex_mem.tool_events.content`) — a `category/` prefix is the tell.
-- **Processor is blind to the fleet's current subject (2026-10-06)** →
-  `orch-skill-report-process.py` filters `extract_skill_report()` on subject
-  containing "skill report" or `topic == reports`. The fleet now sends
-  `LEARNING_REPORT` (handler matches both), so Phase 1 prints nothing even
-  though `agent-learning-collector` is reporting every 6h. Do NOT read that
-  silence as "no reports": read the staged bodies directly from
+- **The digest script does not cover learning reports (2026-10-06)** →
+  `orch-skill-report-process.py` reads `SKILL_REPORT` parts only. The 6-hourly
+  `LEARNING_REPORT` from `agent-learning-collector` is a different message, so an
+  empty digest does NOT mean "no reports": read the staged bodies directly from
   `~/.steadfaste-fleet/state/learning-reports/` (newest per agent), which is the
-  authoritative input. The processor's queue path is effectively dead for
-  current-format reports.
+  authoritative input for Phase 1.
 - **Staged-file union inflates over time (2026-10-06)** → the
   `learning-reports/` dir accumulates ~770 files; a naive union of all
   `[NEW]` entries lists every skill ever seen (500+) and is useless. Scope to

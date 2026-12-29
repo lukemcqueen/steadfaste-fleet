@@ -30,6 +30,7 @@ Exit codes:
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -170,14 +171,70 @@ def _should_skip_pickup_notify(subject) -> bool:
         fallback '<subject>_RESULT' error echo included)
       - TASK_CREATING_SUBJECTS (R-14: task-db.py's entry notify replaces
         the pickup notify — one EXEC = 1 entry message, not 5)
+      - skill report parts (one report is 45+ messages; the digest announces it)
     Everything else (GIT_AUTH_CHECK, FIX_REQUEST, plain-text probes) still
     notifies.
     """
     if not isinstance(subject, str):
         return False
-    if subject in TASK_CREATING_SUBJECTS:
+    if subject in TASK_CREATING_SUBJECTS or _is_skill_report_subject(subject):
         return True
     return subject.endswith("_RESULT")
+
+
+def _is_skill_report_subject(subject) -> bool:
+    """True for a skill report part. ``SKILL_REPORT`` is matched exactly, so its
+    ``_RESULT``/``_REQUEST`` relatives never reach the staging branch. The bus
+    refuses the old free-text form, but one already queued is still read here."""
+    return isinstance(subject, str) and (
+        subject == "SKILL_REPORT" or subject.startswith("Skill Report:"))
+
+
+def _safe_name(value, default: str) -> str:
+    """Message data → one file-name component: no separator, no leading dot."""
+    text = re.sub(r"[^A-Za-z0-9_.-]", "_", value) if isinstance(value, str) else ""
+    return text.lstrip(".")[:64] or default
+
+
+def _stage_skill_report(body: dict, subject: str, msg_id) -> Path:
+    """Write one skill report part where orch-skill-report-process.py reads it.
+
+    The body is ``{"topic": "reports", "text": ...}``, usually as a JSON string;
+    only the text is staged. The part number comes from the ``Part: X/Y`` header
+    line, else from an old "(part X/Y)" subject. msg_id keeps parts received in
+    the same second apart. Every name component is message data, so sanitise it.
+    """
+    stage_dir = Path(fleet_env_get("DEPLOY_HOME", Path.home() / ".steadfaste-fleet")) / "state" / "skill-reports"
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    content = body.get("body", body)
+    if isinstance(content, str):
+        try:
+            decoded = json.loads(content)
+        except ValueError:
+            decoded = None  # plain-text body (old senders)
+        if isinstance(decoded, dict):
+            content = decoded
+    if isinstance(content, dict) and isinstance(content.get("text"), str):
+        content = content["text"]
+    elif not isinstance(content, str):
+        content = json.dumps(content, ensure_ascii=False, indent=2)
+    header = content.split("== Skill:", 1)[0]
+    part = re.search(r"^Part: (\d{1,4})/(\d{1,4})$", header, re.M) \
+        or re.search(r"\(part (\d{1,4})/(\d{1,4})\)", subject)
+    part_tag = ""
+    if part and 1 <= int(part.group(1)) <= int(part.group(2)):
+        part_tag = f"-part{int(part.group(1))}of{int(part.group(2))}"
+    agent = _safe_name(body.get("from"), "unknown")
+    ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+    out_file = stage_dir / f"{agent}-{ts}{part_tag}-{_safe_name(msg_id, uuid.uuid4().hex)}.md"
+    # Renamed into place: a half-written part would count as received.
+    # newline="": a lone \r in a skill must not become a line of its own.
+    tmp_file = out_file.with_suffix(".tmp")
+    with open(tmp_file, "w", encoding="utf-8", newline="") as fh:
+        fh.write(f"# Skill Report — {agent}\n\n{content}\n")
+    tmp_file.replace(out_file)
+    log(f"📦 Staged Skill Report from {agent}{part_tag} ({len(content)} chars) → {out_file.name}")
+    return out_file
 
 
 # Report subjects — agents pushing findings TO the orchestrator. The report
@@ -1686,35 +1743,18 @@ def main():
         return True
 
       # ── Skill Report — stage payload for orch-skill-evaluate pipeline ──
-      # Fleet agents' agent-collect-skills.sh / send-skill-report.py send
-      # chunked Skill Reports ("Skill Report: N custom skills (part X/Y)")
-      # to inbox_orchestrator for the orch-skill-report-process.py digest.
+      # agent-collect-skills.sh sends chunked SKILL_REPORT messages to
+      # inbox_orchestrator for the orch-skill-report-process.py digest.
       # These are DATA for the orchestrator's skill-evaluation pipeline, not
-      # commands. Without this branch the report hits "Unknown subject" — the
-      # early-archive destroys the live-queue copy the processor reads, an
-      # error _RESULT fires to inbox_moses, and Telegram warns. Mirror the
-      # Learning Report pattern: stage the full body to a state dir so the
-      # weekly orch-skill-evaluate cron can compile the digest (esther's
-      # 41-part / 310-skill report eaten part-by-part at 5-min cadence,
-      # parts 2-31 archived 2026-08-14 01:00-02:15, verified same day).
-      if subject.startswith("Skill Report:"):
+      # commands. Without this branch each part hits "Unknown subject": the
+      # early archive has already taken it off the queue, an error _RESULT
+      # fires to inbox_moses, and Telegram warns (esther's 41-part report,
+      # parts 2-31 lost 2026-08-14 01:00-02:15).
+      if _is_skill_report_subject(subject):
         try:
-          stage_dir = Path(fleet_env_get("DEPLOY_HOME", Path.home() / ".steadfaste-fleet")) / "state" / "skill-reports"
-          stage_dir.mkdir(parents=True, exist_ok=True)
-          src_agent = body.get("from", "unknown") if isinstance(body, dict) else "unknown"
-          ts = datetime.now().strftime("%Y%m%d-%H%M%S")
-          content = body.get("body", body) if isinstance(body, dict) else str(body)
-          if isinstance(content, (dict, list)):
-            content = json.dumps(content, ensure_ascii=False, indent=2)
-          part_tag = ""
-          for m_part in subject.split(" "):
-            if m_part.startswith("(part"):
-              part_tag = "-" + m_part.strip("()").replace("/", "of")
-          out_file = stage_dir / f"{src_agent}-{ts}{part_tag}.md"
-          out_file.write_text(f"# Skill Report — {src_agent}\n\n{content}\n")
-          log(f"📦 Staged Skill Report from {src_agent}{part_tag} ({len(str(content))} chars) → {out_file.name}")
+          staged = _stage_skill_report(body, subject, msg_id)
           state.setdefault("last_staged", []).append(
-            {"subject": subject, "from": src_agent, "t": time.time()}
+            {"subject": subject, "from": body.get("from", "unknown"), "file": staged.name, "t": time.time()}
           )
           state["last_staged"] = state["last_staged"][-20:]
           save_state(state)

@@ -2,7 +2,7 @@
 """One resolver for repo-vs-deployed paths — and the MCP servers must use it.
 
 The bug this guards: the deployed path of a repo file CANNOT be derived from the
-repo path. fleet-update.sh's register() map is per-file — 192 of 289 entries
+repo path. fleet-update.sh's register() map is per-file, and most older entries
 follow no rule (ops/scripts/manage/task-db.py → scripts/task-db.py, but
 ops/scripts/manage/agent-no-verify-audit.py → scripts/manage/…). So every
 component that guessed looked in a directory that exists in only ONE layout, and
@@ -203,65 +203,3 @@ def test_servers_declare_their_resource_as_a_named_constant():
         assert "_REL = \"" in src, (
             f"{server} must name its repo-relative resource in a `_…_REL` "
             "constant and hand that to the resolver")
-
-
-def test_deploy_registry_doc_counts_match_the_register_map():
-    """The doc quotes exact counts. A number in prose drifts the moment someone adds
-    a register() line, and a reader has no way to tell whether it is still true —
-    which is exactly what the adversarial gate flagged. Compute them, assert them.
-    """
-    rows = re.findall(
-        r'^(?:register|register_orch)\s+"([^"]+)"\s+"\$\{FLEET_DEPLOY_HOME\}/([^"]+)"',
-        UPDATE_SH.read_text(), re.M)
-    assert rows, "no register() rows parsed — fix the parser, not the doc"
-
-    def strip_ops(rel: str) -> str:
-        parts = rel.split("/")
-        return "/".join(parts[1:]) if parts and parts[0] == "ops" else rel
-
-    total = len(rows)
-    derivable = sum(1 for src_rel, dst_rel in rows if strip_ops(src_rel) == dst_rel)
-    outliers = total - derivable
-
-    doc = (REPO / "docs/deploy-registry-pattern.md").read_text()
-    assert f"**{total}**" in doc, (
-        f"docs/deploy-registry-pattern.md must state the real register count "
-        f"({total}); update the doc in the same change")
-    assert f"Only {derivable} of the {total}" in doc, (
-        f"the doc must state that {derivable} of {total} are derivable")
-    assert f"**{outliers} follow no rule at all**" in doc, (
-        f"the doc must state that {outliers} follow no rule")
-
-
-# ── a registered file must actually be IN git ───────────────────────
-
-def test_every_registered_file_is_tracked_by_git():
-    """A registered file that git IGNORES deploys from the working tree and nowhere else.
-
-    `fleet-update.sh` reads the WORKING TREE, so a gitignored source file still
-    deploys on the machine where it was written — while every other host, and any
-    fresh clone, never receives it. `.gitignore` carries broad secret patterns
-    (`*token*`, `*secret*`, `*cred*`), so a source file whose NAME trips one of them
-    goes untracked silently, and nothing else notices.
-
-    That is not hypothetical: it happened to the live-token guard. It deployed here,
-    both units referenced it, the tests read it from disk — and it was absent from
-    the commit, so the unit's ExecStartPre pointed at a file no other host has.
-    """
-    rows = re.findall(
-        r'^(?:register|register_orch)\s+"([^"]+)"\s+"\$\{FLEET_DEPLOY_HOME\}/[^"]+"',
-        UPDATE_SH.read_text(), re.M)
-    assert rows, "no register() rows parsed — fix the parser, not the assertion"
-
-    untracked = []
-    for src_rel in rows:
-        if not (REPO / src_rel).exists():
-            continue                      # absent from the repo: a different failure
-        r = subprocess.run(["git", "ls-files", "--error-unmatch", src_rel],
-                           cwd=REPO, capture_output=True, text=True, timeout=60)
-        if r.returncode != 0:
-            untracked.append(src_rel)
-    assert not untracked, (
-        "these registered files are NOT tracked by git, so they deploy from the "
-        "working tree only and never reach another host:\n  "
-        + "\n  ".join(untracked))

@@ -113,9 +113,10 @@ reports what is left (it changes nothing without `--apply`). The same hourly job
 `disk-cleanup.py`: old test and session temp directories, dangling docker images and week-old
 build cache — never containers, volumes or tagged images.
 
-**Run the tests with the fleet interpreter** (the bare `python3` lacks `mcp`; without it the
-MCP-server tests are skipped and named in the report header):
-`~/.steadfaste-fleet/venv/bin/python -m pytest tests/ -q`. CI runs the same suite on every push.
+**Run only the tests the change needs:** `bash ~/.steadfaste-fleet/scripts/fleet-test.sh` (rules:
+[Run the Tests the Change Needs](#run-the-tests-the-change-needs-luke-2026-12-24)). To run one file
+by hand, use the fleet interpreter (the bare `python3` lacks `mcp`, so the MCP-server tests are
+skipped): `~/.steadfaste-fleet/venv/bin/python -m pytest tests/<file> -q`.
 
 ### If you are blocked — the most common refusals and the one fix
 
@@ -183,7 +184,7 @@ Every session: read the skills manifest at `~/.steadfaste-fleet/skills.yaml` —
 16. **Never print secrets** — `$(cat <file>)` subshell only; no inline `printf`/`echo`/`-u "user:pass"`.
 17. **No cut corners** — every skip compounds; test deployed path, check siblings, update docs.
 18. **Be thorough** — every claim tool-verified; doctor clean before done.
-19. **Test before release** — suite runs 0 failures before `end_change()`; `LOW` ships blocked.
+19. **Test before release** — the tests the change needs (`fleet-test.sh`, not the full suite by habit) run with 0 failures before `end_change()`; `LOW` ships blocked.
 20. **Push before telling anyone to pull** — a fix on local disk is not in the repo.
 21. **Identity host-derived, not env** — orchestrator = hostname (`moses`/`esther`) + home dir, never `AGENT_ID`/`AGENT_TYPE` (spoofable). Git authorship from `~/.steadfaste-fleet/agent.env` (per-host, gitignored); missing it blocks commit.
 22. **Cross-session tasks** — `task-db.py` (see `task-persistence` skill). v2 lifecycle: `update <id> --status in_progress` before `begin_change`; `switch <target>` to change active task; `--status completed` after `end_change`. Bus-created tasks (S4): transition by correlation on ISSUES/PROPOSAL/IMPROVEMENTS processing — `task-db.py update --by-correlation <corr> --status completed` (see `fleet-bus-automation` skill). Entry/completion events notify Telegram.

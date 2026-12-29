@@ -41,6 +41,9 @@ MCP_TOOL = HERMES_AGENT / "tools" / "mcp_tool.py"
 # Upstream refactored the stdio watchdog out of mcp_tool.py into
 # mcp_tool_handlers.py (2026-09-02) — the probe code now lives there.
 MCP_TOOL_HANDLERS = HERMES_AGENT / "tools" / "mcp_tool_handlers.py"
+# Later upstream moved it again, into the tools/mcp/ package, and dropped
+# mcp_tool.py altogether (seen on esther 2026-12-29).
+MCP_PACKAGE_HANDLERS = HERMES_AGENT / "tools" / "mcp" / "handlers.py"
 
 # The buggy probe (as shipped upstream) and the fixed probe.
 BUGGY = (
@@ -92,17 +95,27 @@ def _is_natively_fixed_upstream() -> bool:
     The 2026-09-02 refactor moved the probe into mcp_tool_handlers.py, where
     upstream lands the native fix as ``inspect.iscoroutinefunction(_watch_children)``
     (probe the FUNCTION, never invoke it). Require BOTH the moved symbol and
-    the native probe spelling — a buggy sibling is NOT evidence of a fix.
+    the native probe spelling — a buggy sibling is NOT evidence of a fix, and
+    a buggy copy in either known location outweighs a fixed one in the other.
     """
-    if not MCP_TOOL_HANDLERS.exists():
-        return False
-    src = MCP_TOOL_HANDLERS.read_text(encoding="utf-8", errors="replace")
-    return "_watch_stdio_children" in src and "iscoroutinefunction(_watch_children)" in src
+    fixed = False
+    for path in (MCP_TOOL_HANDLERS, MCP_PACKAGE_HANDLERS):
+        if not path.exists():
+            continue
+        src = path.read_text(encoding="utf-8", errors="replace")
+        if "isawaitable(_watch_children())" in src:
+            return False
+        if "_watch_stdio_children" in src and "iscoroutinefunction(_watch_children)" in src:
+            fixed = True
+    return fixed
 
 
 def _apply() -> bool:
     if not MCP_TOOL.exists():
-        print(f"SKIP: {MCP_TOOL} not found", file=sys.stderr)
+        if _is_natively_fixed_upstream():
+            print("SKIP: mcp_tool.py is gone upstream and its replacement is natively fixed — nothing to patch")
+            return True
+        print(f"FAIL: {MCP_TOOL} not found, and no natively fixed replacement either", file=sys.stderr)
         return False
     src = MCP_TOOL.read_text(encoding="utf-8", errors="replace")
     if _is_fixed(src):
@@ -139,6 +152,9 @@ def _apply() -> bool:
 
 def _status() -> int:
     if not MCP_TOOL.exists():
+        if _is_natively_fixed_upstream():
+            print("STATUS: mcp_tool.py is gone upstream and its replacement is natively fixed — nothing to fix")
+            return 0
         print("STATUS: mcp_tool.py not found")
         return 2
     src = MCP_TOOL.read_text(encoding="utf-8", errors="replace")

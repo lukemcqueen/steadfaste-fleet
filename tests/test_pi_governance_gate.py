@@ -48,8 +48,26 @@ export default function (pi: any) {
 """
 
 
+# The extension gives a gate 30 s to answer, and the verifier's hang check waits that limit out in
+# every run. Only test_the_gate_is_executed_and_correct needs the shipped limit; the runs below, which
+# show that the verifier FAILS on a faulty copy, give the copy a shorter one and tell the verifier.
+SHIPPED_LIMIT = "const GATE_TIMEOUT_MS = 30_000;"
+FAST_LIMIT_MS = 8_000
+
+
+def _fast_limit(source: str) -> str:
+    """The extension source with only its gate time limit shortened to FAST_LIMIT_MS."""
+    assert source.count(SHIPPED_LIMIT) == 1, (
+        f"the extension's time limit moved, update this test: {SHIPPED_LIMIT}")
+    return source.replace(SHIPPED_LIMIT, f"const GATE_TIMEOUT_MS = {FAST_LIMIT_MS};")
+
+
+FAST = {"PI_GOV_LIMIT_MS": str(FAST_LIMIT_MS)}
+
+
 def _run(node: str, env_extra: dict) -> subprocess.CompletedProcess:
     env = dict(os.environ)
+    env.pop("PI_GOV_LIMIT_MS", None)   # only a test that shortened its copy may name another limit
     env.update(env_extra)
     return subprocess.run(
         [node, str(VERIFIER)],
@@ -161,8 +179,8 @@ def test_the_verifier_catches_a_faulty_adapter(tmp_path, fault):
     source = EXTENSION.read_text()
     assert source.count(old) == 1, f"the mutation target is gone, update this test: {old}"
     mutant = tmp_path / "mutant.ts"
-    mutant.write_text(source.replace(old, new))
-    proc = _run(node, {"PI_GOV_EXT": str(mutant)})
+    mutant.write_text(_fast_limit(source.replace(old, new)))
+    proc = _run(node, {"PI_GOV_EXT": str(mutant), **FAST})
     out = proc.stdout + proc.stderr
     if "EXTENSION SKIPPED" in out:
         pytest.skip("this host's pi ships no jiti loader")
@@ -189,7 +207,10 @@ def test_the_verifier_discriminates_on_the_named_lock_section(tmp_path):
     )
     mutant = tmp_path / "no-named-locks.py"
     mutant.write_text(source.replace(spread, ""))
-    proc = _run(node, {"PI_GOV_CORE": str(mutant)})
+    # The extension is the real one with only its time limit shortened; the fault is in the gate.
+    adapter = tmp_path / "fleet-governance-fast.ts"
+    adapter.write_text(_fast_limit(EXTENSION.read_text()))
+    proc = _run(node, {"PI_GOV_CORE": str(mutant), "PI_GOV_EXT": str(adapter), **FAST})
     out = proc.stdout + proc.stderr
     if "EXTENSION SKIPPED" in out:
         print("SKIP: this host's pi ships no jiti loader")
@@ -199,6 +220,45 @@ def test_the_verifier_discriminates_on_the_named_lock_section(tmp_path):
         f"check is a happy path:\n{out}"
     )
     assert "❌ the refusal names the locks that do NOT cover this repo" in out, out
+
+
+def test_a_shortened_copy_of_the_real_extension_passes_every_check(tmp_path):
+    """The control for every test here that shortens the limit: nothing but the limit differs, so all pass.
+
+    Without it a shortened limit that broke ordinary gate calls would make each mutant "caught" for
+    the wrong reason, and a hang check that failed for every named limit would go unseen.
+    """
+    node = _node()
+    if node is None:
+        pytest.skip("node is not installed")
+    copy = tmp_path / "fleet-governance-fast.ts"
+    copy.write_text(_fast_limit(EXTENSION.read_text()))
+    proc = _run(node, {"PI_GOV_EXT": str(copy), **FAST})
+    out = proc.stdout + proc.stderr
+    if "EXTENSION SKIPPED" in out:
+        pytest.skip("this host's pi ships no jiti loader")
+    assert proc.returncode == 0, f"verifier failed on a copy that differs only in its limit:\n{out}"
+    assert "❌" not in out, out
+
+
+def test_the_hang_check_measures_the_limit_it_was_told(tmp_path):
+    """Naming a limit to the verifier must not let an extension with ANOTHER limit pass.
+
+    The copy gives up after half the limit the verifier is told, so the hang check has to fail. (The
+    same holds for the shipped 30 s extension run with a limit named; this is the quick form of it.)
+    """
+    node = _node()
+    if node is None:
+        pytest.skip("node is not installed")
+    other = tmp_path / "fleet-governance-other-limit.ts"
+    other.write_text(_fast_limit(EXTENSION.read_text()).replace(
+        f"const GATE_TIMEOUT_MS = {FAST_LIMIT_MS};", f"const GATE_TIMEOUT_MS = {FAST_LIMIT_MS // 2};"))
+    proc = _run(node, {"PI_GOV_EXT": str(other), **FAST})
+    out = proc.stdout + proc.stderr
+    if "EXTENSION SKIPPED" in out:
+        pytest.skip("this host's pi ships no jiti loader")
+    assert "failed to LOAD" not in out, out
+    assert proc.returncode != 0 and "❌ the gate hangs => write BLOCKED" in out, out
 
 
 def test_the_verifier_discriminates(tmp_path):

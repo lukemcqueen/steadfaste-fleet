@@ -64,6 +64,27 @@ def test_it_returns_the_destination_never_the_repo_copy():
         print(f"  destination returned: {result.stdout.strip()} (not the repo copy) ✓")
 
 
+def test_reverse_names_the_repo_file_for_absolute_and_relative_paths():
+    with tempfile.TemporaryDirectory() as td:
+        dest = Path(td) / "scripts" / "task-db.py"
+        manifest = _fixture(td, {"ops/scripts/manage/task-db.py": str(dest)})
+        for asked in (str(dest), "scripts/task-db.py"):
+            result = _run("--reverse", asked, "--manifest", str(manifest))
+            assert result.returncode == 0, result
+            assert result.stdout.strip() == "ops/scripts/manage/task-db.py", result.stdout
+
+
+def test_reverse_of_an_unknown_path_is_could_not_resolve():
+    """Including a path that EXISTS on disk: only the map can say where it came from."""
+    with tempfile.TemporaryDirectory() as td:
+        manifest = _fixture(td, {"a/b.py": str(Path(td) / "scripts" / "b.py")})
+        stray = Path(td) / "scripts" / "stray.py"
+        stray.write_text("")
+        result = _run("--reverse", str(stray), "--manifest", str(manifest))
+        assert result.returncode == 2, result
+        assert result.stdout.startswith("COULD NOT RESOLVE"), result.stdout
+
+
 def test_an_unregistered_source_is_could_not_resolve_and_prints_no_path():
     with tempfile.TemporaryDirectory() as td:
         manifest = _fixture(td, {"some/other.py": str(Path(td) / "x" / "other.py")})

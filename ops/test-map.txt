@@ -7,3 +7,6 @@
 #
 # Use it only for what the reference index cannot see: a file no test names but some test does cover.
 # A change to this file makes the next run a full run.
+
+# Registering a file is part of adding it, and nothing in a new file's name selects this test.
+always: tests/test_deploy_registry_rules.py

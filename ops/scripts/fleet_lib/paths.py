@@ -45,8 +45,8 @@ def ensure_scripts_path() -> None:
 # ── Resolving a REPO-RELATIVE resource, in-repo or deployed ──────────────
 #
 # The deployed path of a repo file CANNOT be derived from the repo path. The
-# deploy map is per-file: of 289 register() calls in fleet-update.sh, 192 follow
-# no rule —
+# deploy map is per-file, and most of the older register() lines in
+# fleet-update.sh follow no rule —
 #
 #     ops/scripts/manage/task-db.py            -> scripts/task-db.py
 #     ops/scripts/manage/agent-no-verify-audit.py -> scripts/manage/agent-...

@@ -359,8 +359,8 @@ test? Delete it. Start over. If you didn't watch the test fail, you don't know
 it tests the right thing.
 
 RED → verify it fails for the RIGHT reason → GREEN (minimal code, cheating is
-OK — refactor cleans it) → verify GREEN (specific test + full suite, no
-regressions) → REFACTOR (green only, no behaviour added). One behavior per
+OK — refactor cleans it) → verify GREEN (specific test + the tests the
+change needs, `fleet-test.sh`; full suite only when it says so) → REFACTOR (green only, no behaviour added). One behavior per
 test, one vertical tracer-bullet slice per cycle — never all tests then all
 implementation. Exceptions (ask first): throwaway prototypes, generated code,
 config files. "Just this once" is rationalization.

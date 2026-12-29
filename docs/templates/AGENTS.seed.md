@@ -89,6 +89,7 @@ with extra steps — it fixes one place and hides the defect from the rest.
 4. **Touch only what the task needs** — no drive-by refactors; see rule 6 for worktrees.
 5. **Fix the finding, never the gate** — when a hook or check blocks you, fix the underlying issue; never edit enforcement files to silence them.
 6. **Worktrees** — Work in the checkout you were started in. Create a git worktree only when another session holds a governance lock on that checkout (`check_repo_lock`) or it holds uncommitted changes that are not yours; then pass the worktree as `repo_path` to `begin_change`. Remove a worktree you created as soon as its work is committed, pushed and the tree is clean; the branch stays, so do not wait for it to land. First keep or move any ignored file that exists only there (data, logs, results). Never remove another session's worktree without asking. An uncommitted instruction-file update left by fleet-update counts as yours: commit it.
+7. **Run only the tests the change needs** — `bash ~/.steadfaste-fleet/scripts/fleet-test.sh` picks and runs them (`--dry-run` only lists them); in a repo it cannot select for, run the test files that cover what you changed. Do not run the full suite per commit, as a baseline, or by habit: only when the selector says `full-required`, the change touches shared test infrastructure, or the operator asks.
 
 ---
 
@@ -108,7 +109,7 @@ with extra steps — it fixes one place and hides the defect from the rest.
 <!-- Replace with actual project commands -->
 ```bash
 ./run build       # Build the project
-./run test        # Run test suite
+./run test        # Full test suite: only when a change needs it (Core Rule 7)
 ./run dev         # Start development server
 ./run lint        # Run linters and formatters
 ```
@@ -178,8 +179,8 @@ of instruction loaded into the same system prompt.
 
 When behavioral principles and project rules address different concerns, they
 both apply fully — no conflict, no need to choose. SOUL.md says "be thorough";
-AGENTS.md says "run `./run test`". Both apply: thoroughness means running
-`./run test`.
+AGENTS.md says "run the tests the change needs". Both apply: thoroughness means
+running those tests and reading the result, not running every test.
 
 **2. AGENTS.md is senior for project-specific technical decisions.**
 
