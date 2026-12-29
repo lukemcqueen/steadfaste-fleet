@@ -9,6 +9,8 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 PROBE = (
     REPO_ROOT
@@ -24,6 +26,7 @@ PROBE = (
 # git SHA, not PII). 610e356e4 is the sweep commit that last touched the
 # forwarder — its tree matches the current file's shape, so no deletions.
 ANCHOR = "610" + "e356e4"
+FORWARDER = "ops/scripts/orch-bus/orch-bus-forwarder.py"
 
 
 def _load_probe():
@@ -54,30 +57,56 @@ def test_detector_flags_single_function_deletion():
     assert deleted == {"_resolve_var"}
 
 
-def test_probe_runs_against_known_regression_commit():
-    """610e356e4 (latest orch-bus-forwarder change) must report no function
-    deletions against the current tree.
-
-    History: 362cf70f restored the 5 functions stripped by adversarial-fix
-    commit 84272894, but 318e8c27 later RENAMED _read_bus → _peek_bus
-    (role-aware mirror fix), so the old anchor 362cf70f now correctly
-    reports _read_bus as deleted — a stale anchor, not a regression.
-    ANCHOR reflects the current shape of the file."""
-    result = subprocess.run(
-        [
-            "python3",
-            str(PROBE),
-            ANCHOR,
-            "--path-filter",
-            "ops/scripts",
-            "--repo",
-            str(REPO_ROOT),
-        ],
+def _run_probe(commit, path_filter, repo):
+    return subprocess.run(
+        ["python3", str(PROBE), commit, "--path-filter", path_filter, "--repo", str(repo)],
         capture_output=True,
         text=True,
     )
-    assert result.returncode == 0, result.stderr
+
+
+def test_forwarder_kept_its_functions_since_the_anchor():
+    """The forwarder must still have every function it had before ANCHOR.
+
+    History: 362cf70f restored the 5 functions stripped by adversarial-fix
+    commit 84272894. Only that file is checked: ANCHOR touched 63 files, and
+    comparing all of them with today's tree failed on any later, intended
+    removal (19c3aa421 turned send-skill-report.py into a wrapper). If a
+    forwarder function is renamed or removed on purpose, move ANCHOR."""
+    result = _run_probe(ANCHOR, FORWARDER, REPO_ROOT)
+    assert "scanning 1 files" in result.stdout, result.stdout + result.stderr
+    assert result.returncode == 0, result.stdout + result.stderr
     assert "no function deletions detected" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "after, code, said",
+    [
+        ("def keep():\n    return 2\ndef helper():\n    return 1\n", 0, "no function deletions detected"),
+        ("def keep():\n    return 2\n", 1, "DELETED FUNCS: ['helper']"),
+    ],
+    ids=["edit-keeps-functions", "known-bad-function-stripped"],
+)
+def test_probe_verdict_on_a_commit(tmp_path, after, code, said):
+    """The whole probe, on a repo of its own: a clean commit passes, a stripped function fails."""
+    env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
+        env.pop(key, None)
+
+    def git(*args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t", *args],
+                       cwd=tmp_path, env=env, check=True, capture_output=True)
+
+    target = tmp_path / "ops" / "scripts" / "tool.py"
+    target.parent.mkdir(parents=True)
+    git("init", "-q")
+    for text in ("def keep():\n    return 1\ndef helper():\n    return 1\n", after):
+        target.write_text(text)
+        git("add", "ops/scripts/tool.py")
+        git("commit", "-q", "-m", "step")
+    result = _run_probe("HEAD", "ops/scripts", tmp_path)
+    assert result.returncode == code, result.stdout + result.stderr
+    assert said in result.stdout
 
 
 def test_repo_default_is_portable():
