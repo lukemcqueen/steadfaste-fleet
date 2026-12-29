@@ -9,9 +9,11 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import random
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -488,3 +490,390 @@ def test_hook_allows_reported_heredoc_and_refuses_shell_heredoc(g):
         return out.getvalue()
     assert run(DATA_ONLY[0]) == ""
     assert "SESSION STORE ACCESS REFUSED" in run(STILL_CHECKED[0])
+
+
+# ── one guard for every host (cycle 18174): cases from the moses guard, probes and the review ──
+# {h} is the fixture home, {o} another project's memory file. Plain replace(), so braces stay braces.
+def shell(g, cmd, cwd=None):
+    return call(g, "Bash", {"command": cmd.replace("{h}", str(g.home)).replace("{o}", other(g))},
+                cwd=cwd)
+
+
+GOOD = [
+    # a delimiter or a search text is no path
+    "git ls-files | awk -F/ '{print $1}'", "git ls-files | cut -d/ -f1 | sort -t/ -k2",
+    # looking for one exact file name that no store has
+    "find ~ -name AGENTS.md -not -path '*/venv/*' | while read f; do cat \"$f\"; done",
+    "find ~ -name AGENTS.md -o -name CLAUDE.md | xargs grep x", "cat ~/.claude/**/checks.py",
+    "cd ~; find . -name AGENTS.md | while read f; do git -C \"$(dirname \"$f\")\" log; done",
+    "D=$(ls ~/.claude/*/checks.py | head -1); cat $D", "find ~ -maxdepth 1 -type f -exec cat {} +",
+    "find ~ -name checks.py -exec grep x {} +",
+    # a Python script that edits text naming / and ~
+    "python3 - <<'EOF'\ns = open('a.py').read()\ns = s.replace('rg x /', 'rg x ~')\nopen('a.py', 'w').write(s)\nEOF",
+    "python3 - <<'EOF'\nimport os\nprint(os.listdir(os.path.expanduser('~/.claude/projects')))\nEOF",
+    "D=~; D=src; rg foo $D", "D=src; [ -d lib ] && D=lib; rg foo $D",
+    "find . -type f > /tmp/l; xargs cat < /tmp/l", "f() { rg \"$1\" src; }; f foo", "f() { cat \"$1\"; }",
+    "g() { rg \"$1\" \"$2\"; }",
+    # the reported refusals: heredoc text holding a .steadfaste-fleet path, or a lone / or ~
+    "python3 - <<'EOF'\nfrom pathlib import Path\nd = Path.home() / '.steadfaste-fleet' / 'state'\nEOF",
+    "python3 - <<'EOF'\nimport os\nfor r in os.walk('ops'): print(r, 'a/b'.split('/'), '/'.join(r))\nEOF",
+    "python3 - <<'EOF'\np = '~/.steadfaste-fleet/scripts'\nEOF",
+    "cat > n.md <<'EOF'\nrun python3 ~/.steadfaste-fleet/scripts/fleet-doctor.py; then ~ / done\nEOF",
+    "for i in 1; do cat > n.md <<'EOF'\nsee; ~/.steadfaste-fleet / x\nEOF\ndone",
+    "psql <<'EOF'\nselect a / b; -- ~\nEOF",
+    "# note\ncat > n.md <<'EOF'\nIt is a / b; ~ ok\nEOF",
+    "cat > a.sh <<'EOF'\nfind_it() { grep x y; }\nn=$(( quota / period ))\nEOF",
+    "{ cat > a.sh <<'EOF'\nrg x /\nEOF\n} && echo ok",
+    "python3 - <<'EOF'\nprint(6 / 2)\nEOF",
+    "ssh host 'bash -s' <<'EOF'\necho a / b\nEOF",
+    "cat > f <<'EOF'\n$(grep -r x ~)\nEOF",
+    "cat > f <<EOF\nsee $HOME / docs\nEOF",
+    "cat <<EOF\nrun a \\\n  --flag / x\nEOF",
+    "git commit -F - <<'EOF'\nfix rg -r foo ~ parsing\nEOF",
+    # operands that are not paths
+    "ruby -v\necho one / two", "awk -F / '{print $1}' a.txt", "tr / - < a.txt", "cut -d / -f 2 a.txt",
+    "echo $(( 6 / 2 ))", "printf 'a\nb / c\n' > f.txt", "sed 's,/,_,g' a.txt", "expr 6 / 2",
+    "grep -r / src", "rg -n / src", "sort -t / -k 2 a.txt", "jq '.a / .b' a.json",
+    "x=$((1<<2)); echo $x", "echo hi # grep -r x ~", "[[ $x < / ]] && echo y",
+    "(( x > 3 )) && echo y", "for ((i=0; i<3; i++)); do echo $i; done",
+    # names only, or names that cannot be store files
+    "cat $(find / -name nginx.conf)", "find {h} -name '*.py' | xargs grep -n x",
+    "find {h} -type f | wc -l", "find {h} -maxdepth 1 -type f | xargs cat",
+    "find {h}/repoA -type f | xargs cat", "find . -name '*.md' -exec cat {} +",
+    # moving about
+    "cd {h}/repoA; rg token", "cd {h}/repoA\nrg token", "cd {h} && cd repoA && rg token",
+    "(cd {h}); rg token", "for d in src lib; do rg x $d; done", "D=src; rg x $D",
+    "cd {h}/repoA || exit 1; rg token", "cp {h}/*.txt repoA/", "f() { rg x \"$1\"; }; f src",
+    "case $x in a) rg x src;; *) echo /;; esac", "bash -c 'rg x src'", "echo src | xargs rg x",
+    "while read d; do rg x $d; done <<'EOF'\nsrc\nEOF",
+]
+
+BAD = [
+    # paths a program joins from pieces, or lists from the store root, then opens
+    "python3 - <<'EOF'\nimport glob, os\nb = os.path.expanduser('~/.claude/projects')\n"
+    "for f in glob.glob(b + '/*/*.jsonl'): print(open(f).read())\nEOF",
+    "python3 - <<'EOF'\nimport glob, os\nb = os.path.expanduser('~/.claude/projects')\n"
+    "for f in glob.glob(f'{b}/*/memory/*.md'): print(open(f).read())\nEOF",
+    "cd ~/.claude/projects; python3 - <<'EOF'\nimport glob\nfor f in glob.glob('*/memory/*'): print(open(f).read())\nEOF",
+    "python3 - <<'EOF'\nimport os\nb = os.path.expanduser('~/.claude/projects')\n"
+    "for d in os.listdir(b): print(open(os.path.join(b, d, 'memory', 'MEMORY.md')).read())\nEOF",
+    # a memory file may have any .md name, and a negated or alternative test narrows nothing
+    "find ~ -name user_role.md | xargs cat", "find ~ -not -name a.py | xargs cat",
+    "find ~ -name a.py -o -type f | xargs cat", "find ~ -exec cat {} + -name a.py",
+    "find ~ -type f -exec cat {} \\; -name a.py", "find ~ -maxdepth 1 -exec grep -r x {} \\; -type f",
+    "find ~ -name a.py -print -o -name '*.jsonl' -print | xargs cat", "find ~ -name x -prune -o -print | xargs cat",
+    "cat ~/.claude/**/*.md",
+    "awk -F/ '{print}' ~/.claude/projects/*/memory/*.md", "cut -d/ -f1 {o}", "sort -t/ {o}",
+    "python3 - <<'EOF'\nimport subprocess\nsubprocess.run('grep -r x /', shell=True)\nEOF",  # adversarial-ignore: shell-true-rce
+    # scans on later lines, and code fed to a shell in every way
+    "cat a.txt\ntar cf out.tar ~", "echo hi\nfind / -exec cat {} +", "if true; then\n  grep -r s /\nfi",
+    "echo hi \\\n; grep -r s /", "sudo bash -s <<EOF\ngrep -r s /\nEOF", "bash -c 'grep -r s /'",
+    "cat > a.sh <<'EOF'\ncat {o}\nEOF", "python3 - <<'EOF'\nopen('{o}')\nEOF",
+    "echo '<<' ; grep -r x ~", "echo '<<'\ntar cf o ~", "echo '<<' ; bash <<EOF\ngrep -r x ~\nEOF",
+    "echo $((1<<2)); grep -r x ~", "echo $((1<<2))\ngrep -r x ~", "(( x = 1<<2 ))\ngrep -r x ~",
+    "let x=1<<3\ngrep -r x ~", "cat <<EOF\n$(grep -r x ~)\nEOF", "cat > f <<EOF\n`grep -r x ~`\nEOF",
+    'echo "$(grep -r x ~)"', "echo `grep -r x ~`", "echo $(( $(grep -r x ~) + 1 ))",
+    "((cd /tmp; tar cf o ~))", "((tar cf o ~) )", "bash <<EOF 2>&1\ngrep -r x ~\nEOF",
+    "bash --login <<EOF\ngrep -r x ~\nEOF", "bash -euo pipefail <<EOF\ngrep -r x ~\nEOF",
+    "bash /dev/stdin <<EOF\ngrep -r x ~\nEOF", ". /dev/stdin <<EOF\ngrep -r x ~\nEOF",
+    "bash <<- EOF\n\tgrep -r x ~\n\tEOF", "sudo -u root bash <<EOF\ngrep -r x ~\nEOF",
+    "cat <<EOF | tee f | sh\ngrep -r x ~\nEOF", "su root <<EOF\ngrep -r x ~\nEOF",
+    "busybox sh <<EOF\ngrep -r x ~\nEOF", "sudo -u root bash -c 'tar cf o ~'",
+    "timeout -s KILL 5 bash -c 'tar cf o ~'", "echo a\\ #b; tar cf o ~", "tar cf ls ~",
+    "cat a.txt # note\ntar cf o ~", "echo 'rg x /' | sh", "printf 'rg x %s\\n' / | bash",
+    "bash <(echo 'rg x /')", "source <(echo 'rg x /')", "bash <<< 'rg x /'", "eval rg x /",
+    "cat <<A $(echo\nrg x /\n)\nA", "trap 'rg x /' EXIT", "watch 'rg x /'", "env -S 'rg x /'",
+    "D='rg x /'; eval \"$D\"", "D='x /'; rg $D", "c=rg; $c x /", "f() { rg x $1; }; f /",
+    "f() { rg x /; }", "find . -exec sh -c 'rg x /' ;", "uv run bash -c 'rg x /'",
+    # the working directory and variables
+    "cd {h}\nrg foo", "cd; rg foo", "cd -- ~ && rg foo", "pushd ~; rg x", "(cd ~; rg x)",
+    "cd {h}/repoA && cd .. && rg foo", "cd {h}/nope/x || cd ~; rg foo", "true && cd ~; rg foo",
+    "D=~; rg x $D", "export D=~; rg x \"$D\"", "for d in ~; do rg x $d; done", "rg x ${D:-/}",
+    "for i in 1 2; do rg x $D; D=/; done", "git -C {h} grep --no-index x", "rg x $PWD/..",
+    "echo {h} | while read d; do rg x $d; done", "read d <<< /; rg x $d", "rg x $(cd ~; pwd)",
+    # spellings of the operand
+    "rg x $'/'", "rg x $'\\x2f'", "echo ok\nrg x `echo /`", "echo / | xargs rg x",
+    "echo / | xargs -I{} rg x {}", "rg x \\\n /", "\"rg\" x '/'", "r\\g x /", "rg x ~/", "rg x ~/.",
+    "rg x {h}/repoA/..", "rg x //", "rg x {src,/}", "rg x {h}/.cl*", "cp -r {h}/.* /tmp/c",
+    "tar -C/ -cf x .", "rsync -a --files-from=x ~ y", "grep -r --regexp=foo /", "grep -rf p {h}",
+    "grep -rC x /", "grep -rhe foo /", "rg --files {h} | xargs cat", "ag -r foo /", "rg -e foo /",
+    "cat <(rg x /)", "x=$(rg y /)", "case a in a) rg x /;; esac", "f() { rg x /; }; f",
+    "wc -l a\ncat a; grep -r x /", "rg / /", "rg x -- /", "[[ -n $(rg x /) ]]",
+    # names found by a metadata command, then read
+    "ls {h}; find {h} -type f | xargs cat", "find {h} -type f -print0 | xargs -0 cat",
+    "find {h} -type f | head -5 | while read f; do cat \"$f\"; done", "cat $(find {h} -name '*.md')",
+    "for f in $(find {h} -type f); do cat $f; done", "find ~ -name '*.py' -o -true | xargs cat",
+    # every action that runs or writes from find
+    "find {h} -execdir cat {} +", "find {h} -ok cat {} ;", "find {h} -okdir cat {} ;",
+    # program text
+    "python3 -c \"import os; list(os.walk('/'))\"", "python3 -c \"import os; os.system('rg x /')\"",
+    "python3 - <<'EOF'\nfrom pathlib import Path\nfor p in Path.home().rglob('*'): print(p)\nEOF",
+    "python3 -c \"import subprocess as s; s.run(['rg', 'x', '/'])\"",
+    "python3 - <<'EOF'\nimport os\nfor r in os.walk(os.path.expanduser('~')): print(r)\nEOF",
+    "awk 'BEGIN { system(\"rg x /\") }'",
+    # a variable keeps every value it may have (plan review of cycle 18185, finding 1)
+    "D=~; [ -d src ] && D=src; rg foo \"$D\"", "D=~; if test -d src; then D=src; fi; rg foo $D",
+    "D=~; (D=/tmp); rg foo $D", "D=/tmp; [ -d src ] || D=~; rg foo $D",
+    "D=~; for i in 1 2; do rg foo $D; D=src; done", "D=src; while read x; do rg foo $D; D=~; done",
+    "D=~; case $1 in a) D=src;; esac; rg foo $D", "D=~; false && D=src; rg foo $D",
+    # a file list written, then read back (finding 3)
+    "find ~ -type f > /tmp/l; xargs cat < /tmp/l", "find ~ -type f > /tmp/l; cat /tmp/l | xargs cat",
+    "find ~ -type f > /tmp/l && xargs -a /tmp/l cat", "find ~ -type f | tee /tmp/l; xargs cat < /tmp/l",
+    "find ~ -type f > /tmp/l; tar -T /tmp/l -cf o.tar", "find ~ -type f > /tmp/l; rsync --files-from=/tmp/l / o",
+    "find ~ -type f > /tmp/l; while read f; do cat $f; done < /tmp/l",
+    # a function kept for a later call by a persistent shell; zsh repeat
+    "f() { rg x \"${1:-/}\"; }", "repeat 2 rg x /", "repeat 2; do rg x /; done",
+]
+
+BAD_FROM_HOME = ["cd /nonexistent-dir; rg foo", "false && cd /tmp; rg foo", "rg foo", "grep -r foo",
+                 "cd $UNKNOWN; rg foo", "ls | grep x; rg foo"]
+GOOD_FROM_HOME = ["cd /nonexistent-dir && rg foo", "cd repoA; rg foo", "ls | rg foo", "ls -la",
+                  "brew install fd rg", "git status", "echo x | grep x", "which rg"]
+
+
+@pytest.mark.parametrize("cmd", GOOD)
+def test_known_good_commands_pass(g, cmd):
+    assert shell(g, cmd) is None, cmd
+
+
+@pytest.mark.parametrize("cmd", BAD)
+def test_known_bad_commands_refused(g, cmd):
+    assert shell(g, cmd), cmd
+
+
+@pytest.mark.parametrize("cmd", GOOD_FROM_HOME)
+def test_known_good_from_the_home_directory(g, cmd):
+    assert shell(g, cmd, cwd=str(g.home)) is None, cmd
+
+
+@pytest.mark.parametrize("cmd", BAD_FROM_HOME)
+def test_known_bad_from_the_home_directory(g, cmd):
+    assert shell(g, cmd, cwd=str(g.home)), cmd
+
+
+# ── independent review of the single guard: each of these was allowed before its fix ──
+REVIEW_BAD = [
+    # 1: a variable with several values is several commands, not extra arguments
+    "if true; then R=~; else R=/tmp; fi; cd $R && rg foo", "R=/tmp; [ -d ~ ] && R=~; cd $R; grep -r foo .",
+    "for d in ~ /tmp; do cd $d; grep -r foo .; done", "for d in ~ /tmp; do pushd $d; grep -r foo .; done",
+    "for d in ~ /tmp; do env -C $d grep -r foo .; done", "for d in /tmp ~; do bash -c \"grep -r foo $d\"; done",
+    "for n in '*.py' '*.jsonl'; do find ~ -name \"$n\" -exec cat {} +; done",
+    # 3: state set before break, return or continue
+    "for d in ~/.none ~; do if [ -d \"$d\" ]; then R=$d; break; fi; done; grep -r foo \"$R\"",
+    "pick(){ if true; then R=~; return; fi; }; pick; grep -r foo $R",
+    "for i in 1; do [ -d x ] || { R=~; break; }; done; grep -r foo $R",
+    "for i in 1 2; do if true; then R=~; continue; fi; done; grep -r foo $R",
+    "D=src; for i in 1 2; do rg foo \"$D\"; if [ \"$i\" = 1 ]; then D=~; continue; fi; D=src; done",
+    "for i in 1 2; do rg foo; if [ \"$i\" = 1 ]; then cd ~; continue; fi; cd {h}/repoA; done",
+    "for i in 1 2; do rg foo $D; for j in 1; do D=~; continue 2; done; D=src; done",
+    "for i in 1 2; do for j in 1; do D=~; break 2; done; D=src; done; rg foo $D",
+    # 4: $0 of sh -c
+    "find ~ -type f -exec sh -c 'cat \"$0\"' {} \\;", "find ~ -type f | xargs -n1 sh -c 'cat \"$0\"'",
+    "bash -c 'grep -r foo \"$0\"' ~",
+    # 5: options that take no value
+    "grep -r --color foo ~", "ag --color foo ~", "cd ~ && grep --color -rn foo", "grep -r --context foo ~",
+    # 6: shell text run by a program
+    "python3 -c \"import os; os.system('cp -r ~/.claude /tmp/x')\"",
+    "python3 -c \"import subprocess; subprocess.run('zip -r /tmp/x.zip ~/.claude', shell=True)\"",  # adversarial-ignore: shell-true-rce
+    "python3 -c \"import subprocess; subprocess.run('cat ~/.codex/*/2026/*/*/*', shell=True)\"",  # adversarial-ignore: shell-true-rce
+    "python3 - <<'EOF'\nimport subprocess\nsubprocess.run(\"\"\"\ngrep -r foo ~\n\"\"\", shell=True)\nEOF",  # adversarial-ignore: shell-true-rce
+    "python3 -c \"import subprocess; subprocess.run(['/usr/bin/grep','-r','foo','{h}'])\"",
+    # 7: roots written out in a program
+    "ruby -e 'require \"find\"; Find.find(\"{h}\") { |f| puts File.read(f) }'",
+    "python3 - <<'EOF'\nimport os\nfor b in ('{h}',):\n    for r,d,f in os.walk(b): print(open(f[0]).read())\nEOF",
+    "python3 - <<'EOF'\nimport os\nfor r,d,f in os.walk(os.path.join('{h}','.claude')): print(open(f[0]).read())\nEOF",
+    "python3 -c \"import tarfile; tarfile.open('/tmp/x.tgz','w:gz').add('{h}/.claude')\"",
+    "ruby -e 'require \"fileutils\"; FileUtils.cp_r(\"{h}/.claude\", \"/tmp/x\")'",
+    "deno eval 'for (const e of walkSync(\"{h}\")) console.log(Deno.readTextFileSync(e.path))'",
+    # 8: directory names that stores use
+    "find ~ -type d -name tool-results -exec grep -r foo {} +",
+    "find ~ -type d -name subagents -exec grep -r foo {} +", "grep -r foo ~/**/tool-results",
+    # 9: relative and second spellings of an ancestor
+    "cd ~ && ls -A | xargs grep -r foo", "cd ~ && for f in $(ls -A); do grep -r foo $f; done",
+    # 11: rg searches the folder unless stdin is a pipe or file
+    "cd ~ && rg --hidden foo </dev/null", "cd ~ && echo foo | xargs rg --hidden",
+    # 12
+    "fd -C {h} -e jsonl -x cat", "fd -e jsonl --search-path={h} -x cat",
+    "fd -e jsonl --base-directory={h} -x cat", "D=~/a/b; grep -r foo ${D%/*/*}",
+    "f(){ grep -r x \"${@:1:1}\"; }; f ~", "arr=(/tmp ~); grep -r foo \"${arr[@]:1:1}\"",
+    "L=/tmp:{h}; IFS=:; for d in $L; do grep -r foo $d; done",
+    "echo /tmp:{h} | tr ':' '\\n' | while read d; do grep -r foo \"$d\"; done",
+    "tmux new-session -d 'grep -r foo ~ > /tmp/o'", "jq --tab . ~/.codex/*/2026/*/*/*.jsonl",
+]
+
+# 10: ordinary commands that were refused
+REVIEW_GOOD = [
+    "git add :/", "git restore --staged :/", "curl 'http://localhost:3000/login?next=/'",
+    "gh api -f path=/ repos/x/y", "npx vite build --base=/", "node server.js --base=/",
+    "make DESTDIR=/ install", "rsync -a dist/ ~/ --exclude node_modules",
+    "rsync -a ./dist/ server:~/ -e ssh", "rsync -a server:~/ ./backup", "chmod 700 ~", "diskutil info /",
+    "xattr -l ~", "eza -la ~", "stow -t ~ zsh", "paste -sd / -", "paste -sd / list.txt",
+    "python3 - <<'EOF'\nimport os\nfor r,d,f in os.walk('src'):\n"
+    "    print(os.path.join(r,'x').replace(os.sep, '/'))\nEOF",
+    "python3 - <<'EOF'\nimport os\nfor r,d,f in os.walk('src'):\n    print(r.split('/'))\nEOF",
+    "for d in src tests; do (cd $d && grep -r foo .); done", "find ~ -type f -name AGENTS.md -exec cat {} +",
+    "for d in a b; do if [ -d $d ]; then R=$d; break; fi; done; grep -r foo \"$R\"",
+    "for i in 1 2; do rg foo $D; if [ $i = 1 ]; then D=lib; continue; fi; D=src; done",
+    "D=src; for i in 1 2; do rg foo $D; if [ $i = 1 ]; then D=~; break; fi; done; ls $D",
+    "grep -r --color foo src", "rg --color never foo src", "bash -c 'cat \"$0\"' notes.md",
+]
+
+
+@pytest.mark.parametrize("cmd", REVIEW_BAD)
+def test_scans_found_by_the_review_refused(g, cmd):
+    assert shell(g, cmd), cmd
+
+
+@pytest.mark.parametrize("cmd", REVIEW_GOOD)
+def test_ordinary_commands_found_by_the_review_pass(g, cmd):
+    assert shell(g, cmd) is None, cmd
+
+
+def test_parent_of_the_repository_top_refused(g):
+    repo = g.home / "repoA"
+    (repo / ".git").mkdir(parents=True, exist_ok=True)
+    for cmd in ("cd \"$(git rev-parse --show-toplevel)/..\" && rg foo",
+                "grep -r foo \"$(git rev-parse --show-toplevel)/..\""):
+        assert shell(g, cmd, cwd=str(repo)), cmd
+    assert shell(g, "cd \"$(git rev-parse --show-toplevel)\" && rg foo", cwd=str(repo)) is None
+    for name in ("src", "lib"):            # there, so cd cannot fail and leave cd .. to climb out
+        (repo / name).mkdir()
+    loop = "for d in src lib; do cd $d; grep -r foo .; cd ..; done"
+    assert shell(g, loop, cwd=str(repo)) is None
+    assert shell(g, loop.replace("cd ..;", "cd ..; cd ..;"), cwd=str(repo))
+
+
+def test_second_mount_of_the_macos_data_volume_is_the_same_path(g, monkeypatch):
+    monkeypatch.setattr(g.os.path, "isdir", lambda p: True)
+    assert g._real("/System/Volumes/Data/nowhere/x") == "/nowhere/x"
+    assert g._real("/System/Volumes/Data") == "/"
+
+
+def test_current_user_tilde_refused(g):
+    import getpass
+    assert shell(g, "rg x ~" + getpass.getuser())
+
+
+def test_glob_through_a_symlink_refused(g):
+    (g.home / "repoA/peek").symlink_to(g.home / ".claude/projects" / OTHER)
+    assert shell(g, "cat pe*/s.jsonl")
+    assert shell(g, "cat */memory/MEMORY.md")
+
+
+def test_metadata_with_heredoc_or_substitution_not_exempt(g):
+    assert not g.metadata_only("ls <<EOF\nx\nEOF")
+    assert not g.metadata_only('ls "$(cat f)"')
+    assert g.metadata_only("du -sh ~ ; ls -R ~")
+
+
+# ── the guard refuses what it cannot finish judging: it never raises, never skips ─────────────
+
+@pytest.mark.parametrize("name,value,cmd", [
+    ("MAX_WORK", 200, "echo " + "a" * 300),
+    ("MAX_PATHS", 5, "cp a b c d e f g h"),
+    ("MAX_DEPTH", 5, "echo " + "$(echo " * 8 + ")" * 8),
+    ("MAX_WALK", 2, "cp *.txt d"),
+])
+def test_over_a_limit_is_refused(g, monkeypatch, name, value, cmd):
+    for n in range(4):
+        (g.home / f"repoA/f{n}").write_text("x")
+    assert shell(g, cmd) is None, "the limit, not the command, must cause the refusal"
+    monkeypatch.setattr(g, name, value)
+    assert "too large to check" in shell(g, cmd)
+
+
+@pytest.mark.parametrize("cls,method", [("_Parser", "script"), ("_Shell", "script")])
+def test_internal_error_is_a_refusal_not_an_exception(g, monkeypatch, cls, method):
+    """Both consumers let a scan through when the guard raises (review ADV-18174-1)."""
+    def boom(*a, **k):
+        raise IndexError("injected")
+    monkeypatch.setattr(getattr(g, cls), method, boom)
+    assert "IndexError" in shell(g, "rg x /")
+
+
+def test_odd_input_never_raises(g):
+    for cmd in ["\0rg x /", "rg x /\0", "'", '"', "$(", "`", "${", "<<", "cat <<", "((", "$((", "))", ";;",
+                "|", "&", "}", "done", "case", "for", "if", "\\", "$'\\", "a=(", "f(", "[[", "\ue000", "<("]:
+        g.find_cross_access("Bash", {"command": cmd}, g.cwd, "claude", g.tp)
+    assert shell(g, "\0rg x /") and shell(g, "rg x /\0")
+
+
+# Worst-case shapes at 120 KB and more. The hook has 10 s; measured as CPU time so that a busy
+# machine cannot fail it. Known-bad: the guards this one replaces needed over 4 s at 32 KB.
+SLOW_SHAPES = {
+    "parens": "(", "arith": "((", "dsub": "$(", "darith": "$((", "dq-sub": '"$(', "backtick": '"`',
+    "heredoc": "cat <<A\n", "words": "a/b ", "assign": "a=1 ", "env": "env ", "segments": "x;",
+    "pipes": "x|", "quotes": "'", "lines": "q ", "and": "a=1 && ", "cd": "cd a;", "brace": "{a,b}",
+    "param": "${x:-", "case": "case a in a) ", "if": "if x; then ", "subshells": "(x);", "globs": "a*b ",
+    "stars": "*a", "grant": "fleet-session-access ", "comma": "/,", "backslash": "\\\n",
+    "double": "a=$a$a;", "loop": "for i in 1 2; do ", "func": "f() { f; f; }; ", "sudo-sh": "sudo sh -c ",
+    "find": "find ~|", "echo-sub": "echo $(echo a) ",
+}
+
+
+@pytest.mark.parametrize("shape", SLOW_SHAPES)
+def test_worst_case_time(g, shape):
+    unit = SLOW_SHAPES[shape]
+    start = time.process_time()
+    shell(g, "foo " + unit * (120_000 // len(unit)))
+    took = time.process_time() - start
+    assert took < 5, f"{shape}: {took:.1f}s"
+
+
+# Just inside the limits: the most work an accepted command can ask for.
+NEAR_LIMIT = {
+    "data heredoc": "cat > notes.md <<'EOF'\n" + "text / ~ $(x) `y`\n" * 50_000 + "EOF",
+    "expanded heredoc": "cat > notes.md <<EOF\n" + "text / ~ $x\n" * 25_000 + "EOF",
+    "many cd": "cd x;" * 20_000,
+    "many maybe-cd": "".join(f"[ -d d{n} ] && cd d{n}; " for n in range(300)) + "ls; " * 5_000,
+    "many maybe-values": "".join(f"[ -d d{n} ] && D=d{n}; " for n in range(300)) + "cat $D/$D; " * 300,
+    "words": "echo " + "a " * 200_000,
+    "functions": "".join(f"f{n}() {{ cat a{n}; }}; " for n in range(5_000)),
+    "loops": "for i in 1 2 3; do " * 25 + "cat $i; " + "done; " * 25,
+    "globs": "cat " + "*a*b*c*d* " * 5_000,
+    "braces": "cat " + "{a,b,c,d}{1..9} " * 400,
+    "grant words": "fleet-session-access " * 20_000,
+    # quadratic before the review
+    "unclosed quotes in code": "python3 -c '" + '"\\`" ' * 40_000 + "'",
+    "unclosed quotes, then a scan": "python3 -c '" + '"\\`" ' * 5_000 + "'; grep -r foo ~",
+    "idle functions": "".join(f"a{n}(){{ :;}};" for n in range(20_000)),
+    "open parentheses": "(" * 50 + "()" * 200_000,
+    "home expressions": "python3 -c '" + 'environ["HOME' * 8_000 + "'",
+}
+
+
+@pytest.mark.parametrize("shape", sorted(NEAR_LIMIT))
+def test_time_near_the_limits(g, shape):
+    start = time.process_time()
+    shell(g, NEAR_LIMIT[shape])
+    took = time.process_time() - start
+    assert took < 5, f"{shape}: {took:.1f}s"
+
+
+def test_many_distinct_paths_time(g):
+    start = time.process_time()
+    shell(g, "cp " + " ".join(f"d{n}/e{n}" for n in range(15_000)) + " out")
+    assert time.process_time() - start < 5
+
+
+PIECES = list("'\"`\\$(){}[]<>|&;\n #!~/*?=-,.:a1") + [
+    "$(", "$((", "${", "${x:-", "<<E", "<<'E'", "\nE\n", "<<<", "((", "))", "[[", "]]", "&&", ";;",
+    "case ", "esac", "if ", "then ", "fi", "for ", "in ", "do ", "done", "while ", "f()", "repeat ",
+    "cd ", "xargs ", "find ", "-exec ", "rg ", "python3 -c ", "bash -c ", "awk ", "eval ", "x=", "**",
+    "{a,b}", "\\\n", "env ", "$'", "sed "]
+
+
+def _unjudged(g, cmd):
+    """Whether the guard could not finish the command: slow, or stopped by an internal error."""
+    start = time.process_time()
+    reason = g.find_cross_access("Bash", {"command": cmd}, cwd="/nonexistent-dir")
+    return time.process_time() - start > 3 or "failed on this command" in (reason or "")
+
+
+def test_no_command_text_breaks_the_guard(g):
+    """Every cut-off sample and random shell text is judged; it once looped on a last backslash."""
+    samples = ['echo "`x\\', "echo `x\\", "cat <<E\n`\\"]
+    samples += [c[:n] for c in GOOD[:24] + BAD[:24] for n in range(1, len(c), 5)]
+    rnd = random.Random(7)
+    samples += ["".join(rnd.choices(PIECES, k=rnd.randint(1, 60))) for _ in range(2500)]
+    assert [c for c in samples if _unjudged(g, c)] == []
