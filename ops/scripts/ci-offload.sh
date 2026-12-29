@@ -72,6 +72,7 @@ REMOTE="${CI_OFFLOAD_REMOTE:-origin}"
 BASE="${CI_OFFLOAD_BASE:-main}"
 POLL="${CI_OFFLOAD_POLL_SECONDS:-30}"
 START_WAIT="${CI_OFFLOAD_START_SECONDS:-180}"
+START_POLL="${CI_OFFLOAD_START_POLL_SECONDS:-5}"   # whole seconds between looks for the new run
 PY="${FLEET_PYTHON:-python3}"
 command -v "$PY" >/dev/null 2>&1 || PY=python3
 
@@ -382,8 +383,8 @@ while :; do
   run_line="$(find_run "$sha" "$tmp/before.ids")"
   [ -n "$run_line" ] && break
   [ "$waited" -ge "$START_WAIT" ] && break
-  sleep 5
-  waited=$(( waited + 5 ))
+  sleep "$START_POLL"
+  waited=$(( waited + START_POLL ))
 done
 if [ -z "$run_line" ] && [ -e "$tmp/list.failed" ]; then
   # The last look did not get an answer, so "no run" was never observed. A run for this push may be

@@ -4,6 +4,7 @@ Covers the writer cap (core/governance/loop_db.py) and the retention job's
 --content mode, with negative controls so each check is shown able to fail.
 """
 import glob
+import os
 import sqlite3
 import subprocess
 import sys
@@ -109,11 +110,8 @@ def test_locked_db_aborts_loudly_and_changes_nothing(tmp_path):
     p = _mk(tmp_path)
     holder = sqlite3.connect(p, isolation_level=None)
     holder.execute("BEGIN IMMEDIATE")
-    r = subprocess.run([sys.executable, "-c",
-        "import sys,runpy;sys.argv=['x','--content','--apply','--db',%r];"
-        "import sqlite3;_c=sqlite3.connect;sqlite3.connect=lambda *a,**k:_c(*a,**{**k,'timeout':0.2});"
-        "runpy.run_path(%r,run_name='__main__')" % (str(p), str(SCRIPT))],
-        capture_output=True, text=True)
+    r = subprocess.run([sys.executable, str(SCRIPT), "--content", "--apply", "--db", str(p)],
+                       env={**os.environ, "LOOP_RETENTION_BUSY_MS": "200"}, capture_output=True, text=True)
     holder.execute("ROLLBACK")
     assert r.returncode == 4 and "busy or locked" in r.stderr
     assert sqlite3.connect(p).execute("select max(length(content)) from content_assets").fetchone()[0] == 500_000

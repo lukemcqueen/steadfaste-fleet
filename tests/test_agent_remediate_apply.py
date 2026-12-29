@@ -223,5 +223,10 @@ class _FakeSubprocess:
         return _real.CompletedProcess(cmd, 0, stdout="resumed", stderr="")
 
 
+def test_every_check_passes():
+    from script_checks import assert_script_passes
+    assert_script_passes(__file__)
+
+
 if __name__ == "__main__":
     sys.exit(main())

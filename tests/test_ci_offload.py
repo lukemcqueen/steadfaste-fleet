@@ -409,7 +409,7 @@ def test_trying_the_same_commit_again_reads_the_new_run_not_the_old_one(box: Box
     new_queued = box.run_json("queued", "", run_id=42)
     box.scenario(list=[[old], [old], [new_queued, old]],
                  view=[box.run_json("completed", "success", run_id=42)], log=GREEN_LOG)
-    r = box.helper(env={"CI_OFFLOAD_START_SECONDS": "5"})
+    r = box.helper(env={"CI_OFFLOAD_START_SECONDS": "5", "CI_OFFLOAD_START_POLL_SECONDS": "1"})
     assert r.returncode == 0, r.stdout + r.stderr
     assert "run view 42 " in box.calls()
     assert "run view 41" not in box.calls(), "a run listed before the push is never this push's result"

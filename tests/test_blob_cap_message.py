@@ -61,5 +61,10 @@ def main():
     print(f"ok: budget sentence states cap={cap}, window={int(win)}s for 8 edge cases; known-bad rejected")
 
 
+def test_every_check_passes():
+    from script_checks import assert_script_passes
+    assert_script_passes(__file__)
+
+
 if __name__ == "__main__":
     main()

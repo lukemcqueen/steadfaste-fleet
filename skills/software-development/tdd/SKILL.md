@@ -1,6 +1,6 @@
 ---
 
-version: 1.0.0
+version: 1.1.0
 name: tdd
 description: Test-driven development. Use when the user wants to build features or fix bugs test-first, mentions "red-green-refactor", or wants integration tests.
 ---
@@ -27,11 +27,17 @@ Ask: "What's the public interface, and which seams should we test?" Give each pr
 
 When the shape of that interface is itself in question (how deep the module is, where the seam belongs, what the interface should expose), call the Skill tool with "codebase-design" for the vocabulary. It is the shared source of the module, interface, depth, seam, adapter, leverage and locality terms, and it is a reference to consult, not a session to run.
 
+## What a test costs
+
+A test is run on every change by every agent for as long as it exists, so adding one is not free. Before writing it, find the file that already tests the subject and add it there; check that no existing test already makes the claim; and write it at the cheapest level that can still fail for the right reason (an in-process call before a subprocess, a subprocess before a real repository or installer). Call the Skill tool with "writing-tests" for the rules: pytest must collect it, the time budget per test, no real sleeps, shared setup, one table instead of copies, and deleting the tests a change makes obsolete.
+
 ## Anti-patterns
 
 - **Implementation-coupled**: mocks internal collaborators, tests private methods, or verifies through a side channel (querying the database instead of using the interface). The tell: the test breaks when you refactor but behavior hasn't changed.
 - **Tautological**: the assertion recomputes the expected value the way the code does (`expect(add(a, b)).toBe(a + b)`, a snapshot derived by hand the same way, a constant asserted equal to itself), so it passes by construction and can never disagree with the code. Expected values must come from an independent source of truth: a known-good literal, a worked example, the spec.
   **Look for it at the INDIRECTION, not only in the formula.** When a guard compares A against B, trace whether A and B can reach the same implementation: a wrapper that delegates through a subprocess, a CLI hop, or an import is `assert impl == impl`, and the hop hides that from a plain reading — the test stays green through a refactor that moves the shared implementation, which is precisely when drift protection mattered. The test is independent only if a change to ONE side alone can fail it, so name the mutation that would turn the guard red BEFORE citing it as coverage. Ship the re-pinned form alongside: drive the CALLER's own observable decision over a HAND-STATED corpus (literals, a worked example, the spec) rather than against either implementation, and say in the docstring that the old comparison now proves wiring only — otherwise a green tautology is read as coverage the change does not have.
+- **Never collected**: a `test_*.py` file written as a script (`main()` and `check()` calls, an exit code) instead of `def test_...` functions. pytest imports it and runs none of its checks, so the suite is green without it. Write pytest tests; a one-time proof or reproduction is evidence, not a test, and does not live in the test directory.
+- **The duplicate**: a new test file for a claim an existing test already makes, or a copy of a test with one value changed. Extend the existing test or add a row to its parameter table, and delete the test your change replaces.
 - **Horizontal slicing**: writing all tests first, then all implementation. Bulk tests verify _imagined_ behavior: you test the _shape_ of things rather than user-facing behavior, the tests go insensitive to real changes, and you commit to test structure before understanding the implementation. Work in **vertical slices** instead: one test → one implementation → repeat, each test a **tracer bullet** that responds to what the last cycle taught you.
 
 ## Rules of the loop

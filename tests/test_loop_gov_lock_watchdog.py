@@ -28,10 +28,10 @@ import tempfile
 import time
 from pathlib import Path
 
-HOME = Path.home()
+HOME = Path(tempfile.mkdtemp(prefix="lock-watchdog-"))  # never the live database: this test blocks its writers
 DB = HOME / ".steadfaste-fleet" / "data" / "loop-governance.db"
-WATCHDOG = HOME / "steadfaste-fleet" / "ops" / "scripts" / "health" / "agent-loop-gov-lock-watchdog.py"
-PY = str(HOME / ".hermes" / "hermes-agent" / "venv" / "bin" / "python3")
+WATCHDOG = Path(__file__).resolve().parents[1] / "ops" / "scripts" / "health" / "agent-loop-gov-lock-watchdog.py"
+PY = sys.executable
 
 PASS = "  PASS"
 FAIL = "  FAIL"
@@ -44,9 +44,10 @@ def _checks() -> list[str]:
         out.append(f"{PASS if cond else FAIL} {msg}")
 
     # ---- 0. confirm DB starts writable
-    def db_state(timeout=3):
+    DB.parent.mkdir(parents=True)
+    def db_state(timeout=0.3):
         c = sqlite3.connect(str(DB), timeout=timeout)
-        c.execute("PRAGMA busy_timeout=%d" % (timeout * 1000))
+        c.execute("PRAGMA busy_timeout=%d" % int(timeout * 1000))
         try:
             c.execute("BEGIN IMMEDIATE")
             c.rollback()
@@ -90,7 +91,11 @@ def _checks() -> list[str]:
         check(still_blocked, "DB still write-blocked after alert-only watchdog (no kill)")
 
         # ---- 4. the watchdog must NAME the holder pid in its report
-        wd = subprocess.run([PY, str(WATCHDOG)], capture_output=True, text=True, timeout=90)
+        # Its own probe waits 10 s before it calls the database stuck; 0.5 s shows the same thing here.
+        quick = ("import importlib.util as u, sys; s = u.spec_from_file_location('wd', sys.argv[1]); "
+                 "m = u.module_from_spec(s); s.loader.exec_module(m); m.PROBE_TIMEOUT_MS = 500; sys.exit(m.main())")
+        wd = subprocess.run([PY, "-c", quick, str(WATCHDOG)], capture_output=True, text=True, timeout=90,
+                            env={**os.environ, "HOME": str(HOME)})
         wd_out = (wd.stdout + wd.stderr).strip()
         check(
             str(hp.pid) in wd_out,
@@ -106,6 +111,11 @@ def _checks() -> list[str]:
         hp.kill()
 
     return out
+
+
+def test_every_check_passes():
+    from script_checks import assert_script_passes
+    assert_script_passes(__file__)
 
 
 if __name__ == "__main__":

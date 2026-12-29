@@ -62,7 +62,7 @@ jobs:
         id: pytest
         run: |
           set -o pipefail
-          python -m pytest tests/ core/governance/tests/ -q -rf --tb=short 2>&1 | tee pytest.log
+          python -m pytest tests/ core/governance/tests/ -n 3 --dist loadfile -q -rf --tb=short 2>&1 | tee pytest.log
       - name: Failure summary (visible even though the job does not gate)
         if: always()
         run: |

@@ -32,7 +32,8 @@ def _load_auditor():
 
 
 aud = _load_auditor()
-import fleet_doctor.immutability as imm  # noqa: E402
+# By name, looked up when the test runs: the auditor imports it at call time, and other test files reload fleet_doctor.
+PROBE = "fleet_doctor.immutability.is_file_immutable"
 
 
 @pytest.fixture
@@ -50,7 +51,7 @@ def hook_layout(tmp_path, monkeypatch):
 def test_probes_realpath_not_symlink(monkeypatch, hook_layout):
     hooks, target = hook_layout
     probed = []
-    monkeypatch.setattr(imm, "is_file_immutable",
+    monkeypatch.setattr(PROBE,
                         lambda p: probed.append(str(p)) or True)
     issues = aud._check_infrastructure()
     assert probed, "probe never called"
@@ -60,7 +61,7 @@ def test_probes_realpath_not_symlink(monkeypatch, hook_layout):
 
 def test_unprotected_target_still_flagged(monkeypatch, hook_layout):
     hooks, target = hook_layout
-    monkeypatch.setattr(imm, "is_file_immutable", lambda p: False)
+    monkeypatch.setattr(PROBE, lambda p: False)
     issues = aud._check_infrastructure()
     assert any("Immutable flag MISSING" in i for i in issues), issues
     hit = next(i for i in issues if "Immutable flag MISSING" in i)
@@ -72,7 +73,7 @@ def test_broken_symlink_skipped_gracefully(monkeypatch, tmp_path):
     hooks.mkdir(parents=True)
     (hooks / "pre-commit").symlink_to(tmp_path / "nonexistent")
     monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setattr(imm, "is_file_immutable",
+    monkeypatch.setattr(PROBE,
                         lambda p: (_ for _ in ()).throw(OSError("boom")))
     issues = aud._check_infrastructure()  # must not raise
     assert isinstance(issues, list)

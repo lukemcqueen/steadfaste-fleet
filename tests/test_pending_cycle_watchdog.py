@@ -28,7 +28,8 @@ WATCHDOG = Path(_env) if _env else (
     REPO / "ops" / "scripts" / "health" / "agent-pending-cycle-watchdog.py"
 )
 # The watchdog imports state_tracker + hermes_tz from the scripts dir
-SCRIPTS_DIR = Path.home() / ".steadfaste-fleet" / "scripts"
+SCRIPTS_DIR = REPO / "ops" / "scripts"
+STATES = Path(tempfile.mkdtemp(prefix="pc-watchdog-state-"))  # one per run: a fixed /tmp path was shared by every run
 
 SCHEMA = """
 CREATE TABLE loop_cycles (
@@ -94,21 +95,21 @@ def main() -> int:
 
     # A: fresh leak -> alert
     db = _mkdb([("leaky-task", 1, "sess-leak01")])
-    rc, out = _run(db, "/tmp/pc-watchdog-state-a")
+    rc, out = _run(db, str(STATES / "a" / "s"))
     if rc != 1 or "LEAK: leaky-task" not in out:
         failures.append(f"A leak alert: rc={rc} out={out!r}")
 
     # B: stale -> auto-resolve (decision flips, note attached)
     db = _mkdb([("abandoned-task", 30, "sess-stale01")])
-    rc, out = _run(db, "/tmp/pc-watchdog-state-b")
+    rc, out = _run(db, str(STATES / "b" / "s"))
     dec = _decision(db, "abandoned-task")
     if not dec.startswith("MOVE_ON|") or "auto-resolved" not in dec:
         failures.append(f"B stale auto-resolve: rc={rc} out={out!r} dec={dec!r}")
 
     # C: duplicate leak state -> silent on second run
     db = _mkdb([("leaky-task", 1, "sess-leak01")])
-    rc1, _ = _run(db, "/tmp/pc-watchdog-state-c")
-    rc2, out2 = _run(db, "/tmp/pc-watchdog-state-c")
+    rc1, _ = _run(db, str(STATES / "c" / "s"))
+    rc2, out2 = _run(db, str(STATES / "c" / "s"))
     if rc1 != 1 or rc2 != 0 or out2 != "":
         failures.append(f"C dedup: rc1={rc1} rc2={rc2} out2={out2!r}")
 
@@ -129,7 +130,7 @@ def main() -> int:
 
     # E: clean DB -> silent
     db = _mkdb([])
-    rc, out = _run(db, "/tmp/pc-watchdog-state-e")
+    rc, out = _run(db, str(STATES / "e" / "s"))
     if rc != 0 or out != "":
         failures.append(f"E clean silent: rc={rc} out={out!r}")
 
@@ -140,6 +141,11 @@ def main() -> int:
         return 1
     print(f"PASS — {WATCHDOG.name}: 5/5 scenarios (A leak, B stale, C dedup, D current, E clean)")
     return 0
+
+
+def test_every_check_passes():
+    from script_checks import assert_script_passes
+    assert_script_passes(__file__)
 
 
 if __name__ == "__main__":

@@ -76,7 +76,7 @@ def _handler(bus):
 def bus_env():
     bus = MockBus()
     srv = HTTPServer((LOOPBACK, 0), _handler(bus))
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(target=srv.serve_forever, args=(0.01,), daemon=True).start()
     yield {"bus": bus, "url": f"http://{LOOPBACK}:{srv.server_port}"}
     srv.shutdown()
 

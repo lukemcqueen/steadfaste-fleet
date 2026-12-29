@@ -5,7 +5,7 @@ description: |
   One change at a time. Never batch. Never skip verification.
 
   Triggers: 'fix tests', 'make tests pass', 'refactor', 'change-test loop', 'debug failing test'
-version: 1.2.0
+version: 1.3.0
 author: Titus (Steadfaste)
 ---
 
@@ -39,7 +39,7 @@ For multi-layer features: test each layer before moving to the next.
 
 **Testing is not optional.** You must never pause to ask the user "do you want tests?" or "should I run E2E?" or "shall I write unit tests for this?" — the answer is always yes, and asking wastes their time.
 
-Instead, use the Test Decision Matrix below to automatically determine what kind of test to write and run. If you aren't sure which test type applies, pick the most thorough option — never punt to the user.
+Instead, use the Test Decision Matrix below to automatically determine what kind of test to write and run. If you aren't sure which test type applies, pick the one that proves the claim (see `writing-tests` for the cost of each level) — never punt to the user.
 
 **Exception:** Only ask if the project literally has zero tests and no test infrastructure (no pytest.ini, no jest.config, no Playwright config, no ./run test target). Even then, ask once, then apply the answer to all future changes in that session.
 
@@ -64,7 +64,7 @@ When you finish writing code, determine the change type and execute the correspo
 | UI-only change (no data flow) | Component test + visual check | `pnpm test -- -t "component"` |
 | Script / CLI tool change | Run the script with test inputs | `bash script.sh --test` |
 
-**When in doubt, do both:** unit test + E2E. Over-testing costs a few seconds. Under-testing wastes trust.
+**When in doubt about the type, pick the level that can fail for the right reason, then the cheapest one that does.** A cross-layer change gets its unit tests plus one E2E test; it does not get every case repeated at the E2E level. A test is paid for on every later run by every agent, so "a few seconds" of over-testing is a permanent cost. Under-testing wastes trust. Load `writing-tests` before adding the test: it says where the test goes, what it may cost, and what to delete.
 
 ### E2E Decision Rule
 
@@ -149,6 +149,10 @@ Do not run the full suite before a change to "capture the current state": the ho
 ### 8. If a failure appeared, diagnose and fix it before declaring done
 ### 9. Report
 
+### Adding or changing a test in the loop
+
+Load `writing-tests` first. In short: the test goes in the file that already tests the subject; pytest must collect it (`def test_...`, not a `main()` script); no `time.sleep`; setup that tests only read is a module or session fixture; cases are rows of one `parametrize` table at the cheap level; the tests your change makes obsolete are deleted in the same change. Before committing run `python -m pytest <file> --durations=10` and look at what your test costs.
+
 ## Silent runs are defects: progress by default
 
 Any test run longer than a minute must print a progress line at least every 60 s (KST clock, done/total, %, pass/fail/skip, elapsed, ETA from the previous run, the running test, the slowest so far) and write `.pytest_progress.json`. Wire it in every repo you touch by default, not by flag:
@@ -221,7 +225,7 @@ Do not rely solely on `curl` or E2E tests for interactive flows — they don't r
 
 ## Anti-Patterns
 
-Infinite retries | guessing fixes | batching changes | skipping narrow tests | jumping to full suite | hiding failures | simulating outputs | E2E-only verification for auth flows
+Infinite retries | guessing fixes | batching changes | skipping narrow tests | jumping to full suite | hiding failures | simulating outputs | E2E-only verification for auth flows | a new test file per fix | a script-style test pytest never collects | a test that sleeps | repeating every case at the E2E level
 
 ## Report Format
 

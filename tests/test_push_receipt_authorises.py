@@ -204,8 +204,19 @@ def hook_live_range_check():
         dst.chmod(0o755)
         env = dict(os.environ)
         env["GOVERNANCE_STATE_DIR"] = str(state)   # no lock, no receipt
+        # A home where the fleet hooks are installed and this checkout is the fleet repo; without one the hook
+        # refuses earlier, for a host that has no hooks, and says nothing about the lock.
+        hooks = hookdir / ".steadfaste-fleet" / "hooks"
+        hooks.mkdir(parents=True)
+        for name in ("pre-commit", "post-commit", "post-merge"):
+            (hooks / name).write_text("# Git hook stand-in\n")
+        common = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=REPO,
+                                capture_output=True, text=True, check=True).stdout.strip()
+        (hookdir / "steadfaste-fleet").symlink_to(Path(common).parent)
+        env.update(HOME=str(hookdir), GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.hooksPath",
+                   GIT_CONFIG_VALUE_0=str(hooks))
         r = subprocess.run(["bash", str(dst)], cwd=REPO, env=env,
-                           capture_output=True, text=True, timeout=300)
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300)
         combined = r.stdout + r.stderr
         check("hook still refuses when neither a lock nor a receipt exists",
               r.returncode != 0 and "no active governance lock" in combined, True)
@@ -320,6 +331,11 @@ def main():
     print("RESULT: ALL PASS — a CLEAN receipt authorises a lock-free push at all three "
           "layers, and every uncovered/compound/--no-verify shape still refuses")
     return 0
+
+
+def test_every_check_passes():
+    from script_checks import assert_script_passes
+    assert_script_passes(__file__)
 
 
 if __name__ == "__main__":

@@ -17,6 +17,7 @@ import sys
 
 import pytest
 import tempfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 _REPO = Path(__file__).resolve().parent.parent
@@ -68,9 +69,19 @@ _SURFACE = [
 ]
 
 
-# Runs two nested pytest sessions that it allows 600 s and 900 s; the suite's
+def _passed_by_file(report: Path) -> dict:
+    """{test file: tests that passed} from a pytest --junitxml report."""
+    out: dict = {}
+    for case in ET.parse(report).getroot().iter("testcase"):
+        if not any(case.find(k) is not None for k in ("failure", "error", "skipped")):
+            parts = case.get("classname", "").split(".")
+            out[f"{parts[0]}/{parts[1]}.py"] = out.get(f"{parts[0]}/{parts[1]}.py", 0) + 1
+    return out
+
+
+# Runs a nested pytest session that it allows 900 s; the suite's
 # 120 s default cut it off first on a CPU-capped host.
-@pytest.mark.timeout(1600)
+@pytest.mark.timeout(1300)
 def test_gateway_suites_pass_and_the_count_is_reproducible():
     """The committed proof for 'N gateway tests pass': run them, assert the number.
 
@@ -81,35 +92,30 @@ def test_gateway_suites_pass_and_the_count_is_reproducible():
     whose only support is a terminal transcript is unverifiable the moment the
     transcript is gone, and a truncated review material cannot carry it either.
     """
-    r = subprocess.run([sys.executable, "-m", "pytest", *_SUITES, "-q"],
-                       cwd=_REPO, capture_output=True, text=True, timeout=600)
+    # One run gives both numbers: the parity suites are part of the surface, so running them on their own
+    # first (as this did until 2026-12-29) executed the same tests twice.
+    assert set(_SUITES) <= set(_SURFACE), f"not in _SURFACE: {sorted(set(_SUITES) - set(_SURFACE))}"
+    evidence = Path(tempfile.mkdtemp(prefix="gateway-parity-evidence-"))
+    report = evidence / "junit.xml"
+    r = subprocess.run([sys.executable, "-m", "pytest", *_SURFACE, "-q", f"--junitxml={report}"],
+                       cwd=_REPO, capture_output=True, text=True, timeout=900)
     tail = r.stdout.strip().splitlines()[-1] if r.stdout.strip() else "(no output)"
-    print(f"  re-executed: {' '.join(_SUITES)}")
+    print(f"  re-executed: {' '.join(_SURFACE)}")
     print(f"  pytest says: {tail}")
+    assert r.returncode == 0, \
+        f"the gateway surface failed (rc={r.returncode}):\n{r.stdout[-900:]}\n{r.stderr[-400:]}"
+    by_file = _passed_by_file(report)
+    surface_passed, passed = sum(by_file.values()), sum(by_file.get(s, 0) for s in _SUITES)
     m = re.search(r"(\d+) passed", r.stdout)
-    assert m, f"no pytest summary in the output:\n{r.stdout[-800:]}\n{r.stderr[-400:]}"
-    passed = int(m.group(1))
+    assert m and int(m.group(1)) == surface_passed, \
+        f"the report counts {surface_passed} passed, pytest printed: {tail}"
+    assert not [s for s in _SURFACE if not by_file.get(s)], \
+        f"no test passed in: {[s for s in _SURFACE if not by_file.get(s)]}"
     assert passed >= 111, (
         f"the parity claim is >= 111 passing gateway tests; this run shows {passed}. "
         "If suites were removed, the claim in docs/design/fleet-gateway-parity.md must "
         "be corrected to the measured number.")
-    assert r.returncode == 0, f"suites failed (rc={r.returncode}):\n{r.stdout[-800:]}"
     print(f"  VERIFIED: {passed} gateway tests pass (claim >= 111) ✓")
-
-    # The FULL gateway surface, measured here too. Two different numbers serve two
-    # different claims, and a reader cannot tell them apart from the figure alone.
-    rs = subprocess.run([sys.executable, "-m", "pytest", *_SURFACE, "-q"],
-                        cwd=_REPO, capture_output=True, text=True, timeout=900)
-    assert rs.returncode == 0, \
-        f"the full gateway surface failed (rc={rs.returncode}):\n{rs.stdout[-900:]}"
-    ms = re.search(r"(\d+) passed", rs.stdout)
-    assert ms, f"the full-surface run produced no pytest summary:\n{rs.stdout[-900:]}"
-    surface_passed = int(ms.group(1))
-    surface_tail = (rs.stdout.strip().splitlines()[-1]
-                    if rs.stdout.strip() else "(no output)")
-    assert surface_passed >= passed, (
-        f"the parity suites report {passed} tests but the whole surface reports "
-        f"{surface_passed} — the two lists have drifted apart; fix _SURFACE/_SUITES")
     print(f"  VERIFIED: whole gateway surface {surface_passed} passed "
           f"(parity suites {passed}) ✓")
 
@@ -122,7 +128,6 @@ def test_gateway_suites_pass_and_the_count_is_reproducible():
     committed = _REPO / "docs" / "evidence" / "gateway-suite-results.txt"
     _committed_before = (committed.exists(),
                          committed.stat().st_mtime_ns if committed.exists() else None)
-    evidence = Path(tempfile.mkdtemp(prefix="gateway-parity-evidence-"))
     out = evidence / "gateway-suite-results.txt"
     # Host paths are scrubbed: this file is committed to a PUBLIC repo, and a captured
     # pytest `rootdir: /home/<user>/...` line is a PII finding in the pre-commit scan.
@@ -138,13 +143,12 @@ def test_gateway_suites_pass_and_the_count_is_reproducible():
         f"{surface_passed} tests: cite THAT number for gateway coverage, and this one for\n"
         "the parity claim. Both are measured in the same run of this file.\n\n"
         f"parity suites ({len(_SUITES)}):\n" + "\n".join(f"  {s}" for s in _SUITES) + "\n\n"
-        f"measured: {passed} passed (parity claim, not the surface total)\n"
-        f"pytest summary: {_scrub(tail)}\n\n"
+        f"measured: {passed} passed (parity claim, not the surface total)\n\n"
         f"whole gateway surface ({len(_SURFACE)} files):\n"
         + "\n".join(f"  {s}" for s in _SURFACE) + "\n\n"
         f"measured: {surface_passed} passed (whole gateway surface)\n"
-        f"pytest summary: {_scrub(surface_tail)}\n\n"
-        "Tail of the parity run (host paths scrubbed):\n" + _scrub(r.stdout[-1500:]) + "\n")
+        f"pytest summary: {_scrub(tail)}\n\n"
+        "Tail of the run (host paths scrubbed):\n" + _scrub(r.stdout[-1500:]) + "\n")
     body = out.read_text()
     assert f"{passed} passed" in body and f"{surface_passed} passed" in body, \
         "both measured numbers must appear in the evidence file"

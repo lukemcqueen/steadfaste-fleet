@@ -216,5 +216,10 @@ def main() -> int:
     return 0 if not FAILURES else 1
 
 
+def test_every_check_passes():
+    from script_checks import assert_script_passes
+    assert_script_passes(__file__)
+
+
 if __name__ == "__main__":
     sys.exit(main())

@@ -30,12 +30,14 @@ import os
 import shutil
 import sqlite3
 import sys
+import tempfile
 
 SCRIPT = os.environ.get(
     "NVA_AUDIT_PATH",
-    os.path.expanduser("~/steadfaste-fleet/ops/scripts/manage/agent-no-verify-audit.py"),
+    os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                 "ops", "scripts", "manage", "agent-no-verify-audit.py"),
 )
-SANDBOX = "/tmp/nva-dedup-test"
+SANDBOX = tempfile.mkdtemp(prefix="nva-dedup-test-")
 
 STATE = f"{SANDBOX}/state.json"
 DEBT = f"{SANDBOX}/debt.json"
@@ -197,6 +199,11 @@ def main():
     print()
     print(f"RESULT: {sum(results)}/{len(results)} passed")
     return 0 if all(results) else 1
+
+
+def test_every_check_passes():
+    from script_checks import assert_script_passes
+    assert_script_passes(__file__)
 
 
 if __name__ == "__main__":

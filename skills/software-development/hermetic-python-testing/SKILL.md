@@ -1,7 +1,7 @@
 ---
 name: hermetic-python-testing
 description: "Write Python modules with hermetic unit-test seams. Covers sandboxed inputs AND live-side-effect output defaults (telegram/webhook/mail routes)."
-version: 1.0.0
+version: 1.1.0
 category: software-development
 author: Steadfaste Fleet
 license: MIT
@@ -9,7 +9,7 @@ platforms: [linux, macos]
 metadata:
   hermes:
     tags: [testing, python, isolation, hermetic, unit-test, seams]
-    related_skills: [test-driven-development, codebase-design, survey-before-action]
+    related_skills: [writing-tests, tdd, codebase-design, execute-right]
 ---
 
 # Hermetic Python Testing
@@ -18,6 +18,11 @@ Write Python modules so their unit tests never touch real state, real
 credentials, or real network — and prove it. Born from telegram_notify S2
 (2026-08-08): tests silently wrote to `~/.steadfaste-fleet/state/` and read the
 real `~/.hermes/.env` until the module was restructured.
+
+This skill is about isolation. Where a test goes, what it may cost, and how to
+keep the suite small and fast are in `writing-tests`; load both when you add a
+test. The seams below also make tests fast: an injected clock replaces a real
+sleep, and an in-process call with a patched send replaces a subprocess.
 
 ## When to Use
 

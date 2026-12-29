@@ -235,12 +235,21 @@ def test_consecutive_failures_still_mean_the_reviewer_is_DOWN():
 
 
 def test_the_live_store_is_untouched():
-    mod = _mod()
-    _sandbox(mod)
-    before = LIVE_DB.stat().st_mtime if LIVE_DB.exists() else None
-    _run(mod, 2, workers=2, cap=2, responder=_clean)
-    after = LIVE_DB.stat().st_mtime if LIVE_DB.exists() else None
-    assert before == after, "a sandboxed test wrote the live store"
+    """The home here is a stand-in: on the real one any other session or test may write at the same moment."""
+    home, real = tempfile.mkdtemp(prefix="blob-conc-home-"), os.environ.get("HOME")
+    live = Path(home) / LIVE_DB.relative_to(Path.home())
+    live.parent.mkdir(parents=True)
+    os.environ["HOME"] = home
+    try:
+        mod = _mod()
+        assert Path(mod.LOOP_DB) == live, "the server does not look for its store where this test watches"
+        mod._db().close()
+        before = (live.read_bytes(), live.stat().st_mtime_ns)
+        _sandbox(mod)
+        _run(mod, 2, workers=2, cap=2, responder=_clean)
+        assert before == (live.read_bytes(), live.stat().st_mtime_ns), "a sandboxed test wrote the live store"
+    finally:
+        os.environ.pop("HOME") if real is None else os.environ.update(HOME=real)
     print("  live store untouched ✓")
 
 

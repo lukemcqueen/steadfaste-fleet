@@ -33,11 +33,14 @@ prefix (already committed in the enforcer), never the identifier.
 """
 import base64
 import hashlib
+import inspect
+import json
 
 import pytest
 import importlib.util
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -65,11 +68,55 @@ _SCAN_CACHE = []
 pytestmark = pytest.mark.timeout(900)
 
 
-def _scan_once():
+def _scan_once(cache_dir=None):
     """The sweep is deterministic and costs ~40 s; run it once per session."""
     if not _SCAN_CACHE:
-        _SCAN_CACHE.append(_scan())
+        _SCAN_CACHE.append(_scan(cache_dir))
     return _SCAN_CACHE[0]
+
+
+# Between sessions, a file whose bytes were swept CLEAN by these same rules is not swept again: a run after an
+# edit costs the edited files only. The rules key covers everything the verdict depends on (deny-list, lengths,
+# allow rules, this scanner's code), so a change to any of them sweeps the whole surface again. Only clean
+# verdicts are kept; a finding or an unreadable file is always looked at afresh.
+def _rules_key():
+    parts = [repr(sorted(LENGTHS)), repr(sorted(DIGESTS)), repr(sorted(URL_ALLOWED)),
+             REPO_URL_RE.pattern, str(REPO_URL_RE.flags), OPERATOR_OK_RE.pattern, str(OPERATOR_OK_RE.flags),
+             inspect.getsource(_scan_file)]
+    return hashlib.sha256("\0".join(parts).encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _content_key(rel):
+    try:
+        return _SHA((REPO / rel).read_bytes()).hexdigest()
+    except OSError:
+        return None                          # _scan_file decides what a missing or unreadable file means
+
+
+def _read_clean(cache_dir):
+    """{content hash: sanctioned hits} of the files these rules found clean, or {} when nothing usable is kept."""
+    try:
+        kept = json.loads((cache_dir / "clean.json").read_text())
+        if kept["rules"] == _rules_key():
+            return {str(k): int(v) for k, v in kept["clean"].items()}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return {}
+
+
+def _write_clean(cache_dir, clean):
+    tmp = cache_dir / f"clean.{os.getpid()}.tmp"
+    try:
+        tmp.write_text(json.dumps({"rules": _rules_key(), "clean": clean}))
+        os.replace(tmp, cache_dir / "clean.json")
+    except OSError:
+        pass                                 # the next session sweeps everything again
+
+
+@pytest.fixture(scope="module")
+def surface(request):
+    cache = getattr(request.config, "cache", None)     # absent under -p no:cacheprovider
+    return _scan_once(cache.mkdir("pii-surface") if cache else None)
 
 
 def _class_key(digest):
@@ -134,11 +181,15 @@ def _scan_file(rel):
     return unsanctioned, sanctioned, 1
 
 
-def _scan():
-    files = _tracked_files()
+def _scan(cache_dir=None):
+    tracked = _tracked_files()
+    known = _read_clean(cache_dir) if cache_dir else {}
+    keys = {rel: _content_key(rel) for rel in tracked} if cache_dir else {}
     unsanctioned = []
-    sanctioned = 0
-    visited = 0
+    files = [rel for rel in tracked if keys.get(rel) not in known]
+    skipped = [rel for rel in tracked if keys.get(rel) in known]
+    sanctioned = sum(known[keys[rel]] for rel in skipped)
+    visited = len(skipped)
     results = None
     try:
         from concurrent.futures import ProcessPoolExecutor
@@ -154,11 +205,15 @@ def _scan():
         unsanctioned.extend(u)
         sanctioned += s
         visited += v
+    if cache_dir:
+        clean = {keys[rel]: known[keys[rel]] for rel in skipped}
+        clean.update({keys[rel]: s for rel, (u, s, _v) in zip(files, results) if not u and keys[rel]})
+        _write_clean(cache_dir, clean)
     unsanctioned.sort()
     return unsanctioned, sanctioned, visited
 
 
-def test_scanner_sees_the_sanctioned_repo_url_context():
+def test_scanner_sees_the_sanctioned_repo_url_context(surface):
     """Probe the probe: the scanner must FIND the sanctioned hits.
 
     The repo's own public URL (README, install one-liners) embeds the
@@ -166,7 +221,7 @@ def test_scanner_sees_the_sanctioned_repo_url_context():
     parse, a wrong path, an empty file list — would report a clean surface. So a
     zero here is a FAILURE of the scanner, not a clean tree.
     """
-    unsanctioned, sanctioned, visited = _scan_once()
+    unsanctioned, sanctioned, visited = surface
     total = len(_tracked_files())
     assert visited == total, (
         f"scanned {visited}/{total} tracked files — a file was excluded by a "
@@ -179,9 +234,52 @@ def test_scanner_sees_the_sanctioned_repo_url_context():
     assert isinstance(unsanctioned, list)
 
 
-def test_no_unsanctioned_denylisted_identifier_in_tracked_surface():
-    unsanctioned, _sanctioned, _visited = _scan_once()
+def test_no_unsanctioned_denylisted_identifier_in_tracked_surface(surface):
+    unsanctioned, _sanctioned, _visited = surface
     assert unsanctioned == [], (
         "deny-listed identifier in a tracked file (path, line, class, length): "
         + repr(unsanctioned)
     )
+
+
+def test_known_bad_kept_verdicts_never_hide_a_finding(tmp_path, monkeypatch):
+    """The kept verdicts skip only bytes these exact rules found clean: an edit, a new deny-listed term and a
+    damaged store are each swept again, and a finding is never kept."""
+    repo, kept = tmp_path / "repo", tmp_path / "kept"
+    repo.mkdir()
+    kept.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    (repo / "a.txt").write_text("nothing here\n")
+    (repo / "b.txt").write_text("also zebrafish\n")
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    here = sys.modules[__name__]
+    swept = []
+    real = _scan_file
+    monkeypatch.setattr(here, "REPO", repo)
+    monkeypatch.setattr(here, "LENGTHS", (6, 9))
+    monkeypatch.setattr(here, "DIGESTS", {_SHA(b"walrus").digest()})
+    monkeypatch.setattr(here, "_rules_key", lambda: repr((sorted(LENGTHS), sorted(DIGESTS))))
+    monkeypatch.setattr(here, "_scan_file", lambda rel: (swept.append(rel), real(rel))[1])
+
+    def scan():
+        swept.clear()
+        found, _sanctioned, visited = _scan(kept)
+        assert visited == 2, "a skipped file still counts as visited"
+        return [f[0] for f in found], sorted(swept)
+
+    assert scan() == ([], ["a.txt", "b.txt"])
+    assert scan() == ([], [])                                      # unchanged bytes: nothing to sweep
+    (repo / "a.txt").write_text("a walrus\n")
+    assert scan() == (["a.txt"], ["a.txt"])                        # the edited file only, and it is found
+    assert scan() == (["a.txt"], ["a.txt"])                        # a finding is not kept: still reported
+    monkeypatch.setattr(here, "DIGESTS", {_SHA(b"zebrafish").digest()})
+    assert scan() == (["b.txt"], ["a.txt", "b.txt"])               # new rules: everything is swept again
+    (kept / "clean.json").write_text("{not json")
+    assert scan() == (["b.txt"], ["a.txt", "b.txt"])
+
+
+def test_the_rules_key_follows_the_deny_list(monkeypatch):
+    here, before = sys.modules[__name__], _rules_key()
+    assert _rules_key() == before
+    monkeypatch.setattr(here, "DIGESTS", set(DIGESTS) | {b"one more"})
+    assert _rules_key() != before

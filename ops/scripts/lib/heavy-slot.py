@@ -108,6 +108,11 @@ def _env_num(name: str, default: float) -> float:
         return float(default)
 
 
+def _tick() -> float:
+    """Seconds between two looks at a queue or a held slot. Only this module's own tests set it (shorter)."""
+    return min(1.0, max(0.02, _env_num("STEADFASTE_HEAVY_TICK", 1.0)))
+
+
 def env_priority() -> str | None:
     value = os.environ.get(PRIORITY_ENV, "")
     return value if value in PRIORITIES else None
@@ -594,7 +599,7 @@ class HeavySlot:
                 if time.monotonic() - last >= 30:
                     say(self._wait_line())
                     last = time.monotonic()
-                time.sleep(0.3 + 0.7 * random.random())
+                time.sleep(_tick() * (0.3 + 0.7 * random.random()))
         finally:
             self._dequeue()
             if not got and not no_wait:     # interrupted or killed while queued: the caller gave up, not the queue
@@ -644,7 +649,7 @@ class HeavySlot:
     def _watch(self) -> None:
         """Library holders: end this process at the cap; hand the slot over when bumped."""
         deadline = self.acquired_at + self.cap
-        while not self._stop.wait(1.0):
+        while not self._stop.wait(_tick()):
             if self.enforce and time.time() >= deadline:
                 try:
                     if self.on_cap:

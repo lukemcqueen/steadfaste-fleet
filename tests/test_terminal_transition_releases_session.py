@@ -128,5 +128,10 @@ def main():
     return 0
 
 
+def test_every_check_passes():
+    from script_checks import assert_script_passes
+    assert_script_passes(__file__)
+
+
 if __name__ == "__main__":
     sys.exit(main())

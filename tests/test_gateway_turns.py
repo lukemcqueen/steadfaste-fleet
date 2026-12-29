@@ -2,6 +2,7 @@
 
 Agents are stand-in Python scripts, so no model is called.
 """
+import subprocess
 import sys
 import threading
 import time
@@ -73,18 +74,40 @@ def until(check, seconds=15):
         time.sleep(0.05)
 
 
-# The agent starts a child that would write a file after /stop should have killed it.
+# The agent starts a child that writes to a file for as long as it lives; /stop must kill it.
 SLOW = """
 import subprocess, sys, time
 from pathlib import Path
 here = Path(__file__).parent
 if sys.argv[-1] == "slow":
     subprocess.Popen([sys.executable, "-c",
-        "import time,sys; time.sleep(3); open(sys.argv[1],'w').write('x')", str(here / "late")])
+        "import time,sys\\nfor _ in range(1200):\\n open(sys.argv[1],'a').write('x'); time.sleep(0.05)", str(here / "late")])
+    while not (here / "late").exists():
+        time.sleep(0.02)
     (here / "started").write_text("x")
     time.sleep(60)
 print("answer to " + sys.argv[-1])
 """
+
+
+def child_is_dead(tmp_path):
+    """The child writes every 50 ms while it lives: a file that stays the same for 0.6 s has no writer."""
+    size = (tmp_path / "late").stat().st_size
+    assert size > 0, "the child never ran, so its death proves nothing"
+    time.sleep(0.6)
+    return (tmp_path / "late").stat().st_size == size
+
+
+def test_known_bad_a_child_that_is_still_alive_is_seen(tmp_path):
+    child = subprocess.Popen([sys.executable, "-c",
+        "import time,sys\nwhile True:\n open(sys.argv[1],'a').write('x'); time.sleep(0.05)", str(tmp_path / "late")])
+    try:
+        until(lambda: (tmp_path / "late").exists() and (tmp_path / "late").stat().st_size)
+        assert not child_is_dead(tmp_path)
+    finally:
+        child.kill()
+        child.wait()
+    assert child_is_dead(tmp_path)
 
 
 @pytest.mark.parametrize("stream", [False, True])
@@ -95,8 +118,7 @@ def test_stop_ends_the_turn_and_its_children(tmp_path, stream):
     gw._turn(msg("next"))                      # queued behind the running turn
     gw._turn(msg("/stop"))
     until(lambda: not gw.inflight)
-    time.sleep(3.5)
-    assert not (tmp_path / "late").exists(), "the agent's child outlived /stop"
+    assert child_is_dead(tmp_path), "the agent's child outlived /stop"
     assert any("Stopped" in s and "1 queued" in s for s in tr.sent), tr.sent
     assert not any("answer to" in s or "could not answer" in s for s in tr.sent), tr.sent
     gw._turn(msg("again"))                     # the chat is usable afterwards
@@ -114,8 +136,7 @@ def test_stop_reaches_a_child_that_left_the_group(tmp_path):
     until(lambda: (tmp_path / "started").exists())
     gw._turn(msg("/stop"))
     until(lambda: not gw.inflight)
-    time.sleep(3.5)
-    assert not (tmp_path / "late").exists()
+    assert child_is_dead(tmp_path)
 
 
 @pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="Linux /proc only")
@@ -172,8 +193,7 @@ def test_stop_all_ends_every_running_turn(tmp_path):
     until(lambda: (tmp_path / "started").exists())
     gw.stop_all()
     until(lambda: not gw.inflight)
-    time.sleep(3.5)
-    assert not (tmp_path / "late").exists()
+    assert child_is_dead(tmp_path)
 
 
 STEPS = """

@@ -28,10 +28,11 @@ import importlib.util
 import json
 import os
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
-import time
+import types
 from pathlib import Path
 
 _MCP_PATH = Path(__file__).resolve().parents[1] / "mcp-servers" / "loop-gov-mcp.py"
@@ -55,6 +56,29 @@ def _load_module(state_dir, loop_db):
     mod.GOVERNANCE_STATE_DIR = Path(state_dir)
     mod.LOOP_DB = Path(loop_db)
     return mod
+
+
+class _Impatient(sqlite3.Connection):
+    """The server's connection, giving up after 0.3 s instead of its 30 s: the refusal is the same, only sooner."""
+
+    def execute(self, sql, *args):
+        if sql.replace(" ", "").upper().startswith("PRAGMABUSY_TIMEOUT="):
+            sql = "PRAGMA busy_timeout=300"
+        return super().execute(sql, *args)
+
+
+class _impatient:
+    def __init__(self, mod):
+        self.mod = mod
+
+    def __enter__(self):
+        shim = types.ModuleType("sqlite3")
+        shim.__dict__.update(sqlite3.__dict__)
+        shim.connect = lambda path, **kw: sqlite3.connect(path, **{**kw, "timeout": 0.3, "factory": _Impatient})
+        self.mod.sqlite3 = shim
+
+    def __exit__(self, *exc):
+        self.mod.sqlite3 = sqlite3
 
 
 def _hold_begin_immediate(db_path):
@@ -94,9 +118,10 @@ def main():
         # 2) Stale holder present: begin_change must REFUSE (fail closed).
         holder = _hold_begin_immediate(db)
         try:
-            r = mod._begin_change({"task_id": "t1",
-                                   "description": "should be blocked by holder",
-                                   "session_id": "sess_blocked"})
+            with _impatient(mod):
+                r = mod._begin_change({"task_id": "t1",
+                                       "description": "should be blocked by holder",
+                                       "session_id": "sess_blocked"})
             t = r.content[0].text
             check("begin_change REFUSED while holder active", "database is locked" in t,
                   t[:120])
@@ -134,6 +159,11 @@ def main():
         print(f"{len(_FAIL)} FAILED: {', '.join(_FAIL)}")
         sys.exit(1)
     print("ALL PASS")
+
+
+def test_every_check_passes():
+    from script_checks import assert_script_passes
+    assert_script_passes(__file__)
 
 
 if __name__ == "__main__":
