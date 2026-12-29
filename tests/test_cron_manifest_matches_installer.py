@@ -251,7 +251,8 @@ def test_installer_and_manifest_pick_the_same_minute(host, tmp_path, monkeypatch
     named LAM2 got four crons the doctor called drifted and refused every push."""
     sys.path.insert(0, str(REPO / "ops" / "scripts" / "manage"))
     import cron_manifest
-    monkeypatch.setattr(cron_manifest, "_hostname", lambda: host.lower())
+    # Both sides read the same fake `hostname`, so either one changing its rule fails here.
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
     lines = [ln.strip() for ln in INSTALLERS[0].read_text().splitlines()
              if ln.strip().startswith("_minute=")]
     assert len(lines) == 1, lines
