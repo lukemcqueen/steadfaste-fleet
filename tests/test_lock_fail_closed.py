@@ -1,21 +1,30 @@
 #!/usr/bin/env python3
-"""Fail-closed lock check (AC-5) - runnable WITHOUT pytest.
+"""Fail-closed lock check (AC-5): which governance lock authorises a write.
 
-pytest is not installed on every fleet host, which left the core safety
-property unverified on this one. This is a plain script: exit 0 = pass,
-1 = fail. Run it directly:
+    python3 tests/test_lock_fail_closed.py     # exit 0 = pass, 1 = fail; needs no pytest
 
-    python3 tests/test_lock_fail_closed.py
+Two callers, one set of checks:
 
-It imports the DEPLOYED enforcer (the code that actually runs) rather than a
-repo copy, so a deploy that failed to propagate is caught here.
+  pytest           judges the REPO's enforcer, so a change is tested before it is deployed.
+  run directly     judges the repo's enforcer AND the DEPLOYED one (the code that actually
+                   runs on this host), so a deploy that failed to propagate is caught here.
+
+Hermetic: every lock is written to a temp state dir. It used to borrow a live lock of the host, so
+the result depended on which sessions were open: with the last one held on another repo the
+enforcer rightly refused it and this test failed (2026-12-28).
 """
-import importlib.util, json, shutil, sys, tempfile
+import importlib.util
+import json
+import shutil
+import sys
+import tempfile
 from pathlib import Path
 
-DEPLOY = Path.home() / ".hermes/plugins/governance-enforcer/__init__.py"
-STATE = Path.home() / ".steadfaste-fleet/state"
-REPO = Path(__file__).resolve().parents[1]  # repo root under test
+REPO = Path(__file__).resolve().parents[1]
+ENFORCER = REPO / "plugins/governance-enforcer/__init__.py"
+DEPLOYED = Path.home() / ".hermes/plugins/governance-enforcer/__init__.py"
+
+SID = "20260101_000000_deadbeef"
 
 failures = []
 
@@ -27,73 +36,87 @@ def check(name, got, want):
         failures.append(name)
 
 
-def load():
-    spec = importlib.util.spec_from_file_location("enf_under_test", str(DEPLOY))
+def load(path):
+    spec = importlib.util.spec_from_file_location("enf_under_test", str(path))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
 
 
-def main():
-    if not DEPLOY.exists():
-        print(f"FAIL  deployed enforcer missing at {DEPLOY}")
-        return 1
-    m = load()
-    fn = m._has_governance_lock
+def lock_naming(repo, **changes):
+    """A live lock on `repo`. The purge deletes a lock without ttl_seconds or timestamps as stale
+    before any phase sees it, so every one of these fields is needed. The slug matches no real
+    repo: only the path can grant."""
+    lock = {"task_id": "lock-fail-closed-fixture", "session_id": SID,
+            "repo_slug": "slug-that-does-not-match", "repo_path": str(repo),
+            "ttl_seconds": 7200, "started_at": "2099-01-01T00:00:00Z",
+            "heartbeat_at": "2099-01-01T00:00:00Z"}
+    lock.update(changes)
+    return lock
 
-    # 1. THE property: no lock -> refuse. A regression here means writes proceed
-    #    ungated, which is the one outcome the whole mechanism exists to prevent.
-    check("missing lock refuses (fail-closed)", fn("no-such-session-xyz"), False)
 
-    # 2. an exact session-id lock is honoured (Phase 1, the normal path)
-    locks = sorted(STATE.glob(".governance-*.json"))
-    if not locks:
-        print("FAIL  no live lock present to exercise the positive case")
-        failures.append("positive-case")
-    else:
-        sid = locks[-1].name[len(".governance-"):-len(".json")]
-        check("exact session id honoured", fn(sid), True)
-        # 3. a foreign/partial id must NOT be honoured (no cross-session bleed)
-        check("foreign id refused", fn(sid.split("_")[-1]), False)
-
-    # 4. Phase 2 OR: a lock whose repo_path IS the target repo is honoured even
-    #    when its slug disagrees - the false block this cycle set out to fix.
+def lock_checks(enforcer):
+    """Every property, against one enforcer. Each case has its own state dir: the enforcer deletes
+    locks it judges stale, so a shared dir would let one case change the next."""
+    m = load(enforcer)
     tmp = Path(tempfile.mkdtemp(prefix="lockfc-"))
     try:
-        # Clone a REAL lock and mutate it: the purge pass treats a lock missing
-        # ttl_seconds / started_at as stale, so an invented fixture is deleted
-        # before Phase 2 ever sees it (a probe bug, not a code bug - it cost me
-        # three attempts to notice).
-        seed = json.loads(sorted(STATE.glob(".governance-*.json"))[0].read_text())
-        seed.update({
-            "session_id": "20260101_000000_deadbeef",
-            "repo_slug": "slug-that-does-not-match",
-            "repo_path": str(REPO),
-            "heartbeat_at": "2099-01-01T00:00:00Z",
-        })
-        (tmp / ".governance-20260101_000000_deadbeef.json").write_text(json.dumps(seed))
-        m.GOVERNANCE_STATE_DIR = tmp
-        # Use an UNRELATED session id so Phase 1 (exact filename) cannot match
-        # and Phase 2 is genuinely exercised. Passing the lock's own id here
-        # would pass Phase 1 and test nothing about the OR.
-        # MEASURED, and it corrected an earlier claim of mine: with session ids
-        # present on BOTH sides and different, the cross-session guard refuses
-        # FIRST, so the repo_path OR is never reached. The OR is therefore NOT
-        # the fix for a same-session slug mismatch - Phase 1 (exact session-id
-        # filename) already covers that case. The OR's only reachable benefit is
-        # legacy locks that carry NO session_id - which is exactly what the
-        # docstring calls "backward compat with old MCP locks".
-        check("Phase 2 refuses a different session in the same repo (guard holds)",
-              fn("unrelated-session-id", str(REPO)), False)
+        target, other = tmp / "target", tmp / "other"
+        target.mkdir()
+        other.mkdir()
 
-        seed.pop("session_id", None)          # legacy lock: no session identity
-        (tmp / ".governance-20260101_000000_deadbeef.json").write_text(json.dumps(seed))
+        def ask(session, repo, lock=None):
+            state = Path(tempfile.mkdtemp(prefix="state-", dir=tmp))
+            if lock is not None:
+                (state / f".governance-{SID}.json").write_text(json.dumps(lock))
+            m.GOVERNANCE_STATE_DIR = state
+            return m._has_governance_lock(session, str(repo))
+
+        # 1. THE property: no lock -> refuse. A regression here means writes proceed
+        #    ungated, which is the one outcome the whole mechanism exists to prevent.
+        check("missing lock refuses (fail-closed)", ask("no-such-session-xyz", target), False)
+
+        # 2. Phase 1, the normal path: this session's lock, on this repo.
+        check("exact session id honoured", ask(SID, target, lock_naming(target)), True)
+        # The same session's lock on ANOTHER repo proves the session, not the scope.
+        check("exact session id refused when its lock names another repo",
+              ask(SID, target, lock_naming(other)), False)
+        check("an expired lock refuses",
+              ask(SID, target, lock_naming(target, started_at="2020-01-01T00:00:00Z",
+                                           heartbeat_at="2020-01-01T00:00:00Z")), False)
+        # 3. a foreign/partial id must NOT be honoured (no cross-session bleed)
+        check("foreign id refused", ask(SID.split("_")[-1], target, lock_naming(target)), False)
+
+        # 4. Phase 2 is reached with an UNRELATED session id, which Phase 1 (exact filename)
+        #    cannot match. With a session id on both sides the cross-session guard refuses first;
+        #    the repo_path match grants only a legacy lock that carries NO session id.
+        check("Phase 2 refuses a different session in the same repo (guard holds)",
+              ask("unrelated-session-id", target, lock_naming(target)), False)
+        legacy = lock_naming(target)
+        del legacy["session_id"]
         check("Phase 2 OR grants a session-less legacy lock on repo_path match",
-              fn("unrelated-session-id", str(REPO)), True)
+              ask("unrelated-session-id", target, legacy), True)
         check("Phase 2 OR still refuses a different repo",
-              fn("unrelated-session-id", str(tmp)), False)
+              ask("unrelated-session-id", other, legacy), False)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_the_lock_check_fails_closed():
+    failures.clear()
+    lock_checks(ENFORCER)
+    assert failures == []
+
+
+def main():
+    print(f"── repo copy: {ENFORCER}")
+    lock_checks(ENFORCER)
+    print(f"── deployed copy: {DEPLOYED}")
+    if DEPLOYED.exists():
+        lock_checks(DEPLOYED)
+    else:
+        print("FAIL  deployed enforcer missing")
+        failures.append("deployed enforcer missing")
 
     print()
     if failures:

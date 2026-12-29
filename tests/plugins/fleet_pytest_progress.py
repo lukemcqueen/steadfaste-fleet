@@ -191,6 +191,10 @@ class ProgressPlugin:
         self.started = time.time()
         self.stop = threading.Event()
         self.lock = threading.Lock()
+        # One line and one file write at a time. The ticker and the main thread share a pid, hence a temp file name:
+        # written together, the status file came out as two JSON texts run into each other (2026-12-28). Always taken
+        # before self.lock.
+        self.emit_lock = threading.Lock()
         # Test receipt (ops/scripts/lib/test-receipt-check.py): what this run tested, read by the commit, close and
         # push gates so that they run no tests themselves. The tree is read here, before collection imports anything.
         self.receipts = None
@@ -348,9 +352,20 @@ class ProgressPlugin:
 
     def _loop(self):
         while not self.stop.wait(INTERVAL):
-            self._emit()
+            self._tick()
+
+    def _tick(self):
+        """A periodic line, unless the run has finished meanwhile: "finished" is the last thing written."""
+        with self.emit_lock:
+            if not self.stop.is_set():
+                self._write_status()
 
     def _emit(self, note=""):
+        with self.emit_lock:
+            self._write_status(note)
+
+    def _write_status(self, note=""):
+        """Callers hold emit_lock."""
         with self.lock:
             total, done = len(self.all_ids), len(self.finished)
             elapsed = time.time() - self.started

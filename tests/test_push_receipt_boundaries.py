@@ -3,7 +3,8 @@
 
     python3 tests/test_push_receipt_boundaries.py     # exit 0 = pass
 
-TWO halves, both hermetic:
+THREE parts. pytest runs 1 and 2, which read only this repo; the direct run adds 3, which reads
+this host's deployed copy and so would refuse any wanted change until it is deployed:
 
   1. BOUNDARIES — drives the NEW paths (`scan_covering`, `_git_push_repo_hint`,
      `_push_authorised_by_receipt`) with hostile inputs: a state dir that is a
@@ -12,7 +13,10 @@ TWO halves, both hermetic:
      null verdict, several covering receipts, and twenty matcher shapes. It
      EXECUTES the code — a static scan passing says nothing (adversarial-verifier).
 
-  2. DIFFERENTIAL (Rule 23) — the DEPLOYED enforcer is the behaviour in force, so
+  2. DECISIONS — the readonly / write-tool verdict for a fixed table of calls, against the
+     verdicts written here. A wanted change edits the table, in the same diff.
+
+  3. DIFFERENTIAL (Rule 23) — the DEPLOYED enforcer is the behaviour in force, so
      the change must decide IDENTICALLY to it everywhere except the new carve-out.
      Skips (loudly) when there is no deployed copy to compare against.
 
@@ -64,6 +68,9 @@ def mk_repo(tmp, name="steadfaste-fleet", commits=2):
     repo = Path(tempfile.mkdtemp(prefix=f"{name}-", dir=str(tmp)))
     (repo / "plugins").mkdir(parents=True)
     git(repo, "init", "-q", "-b", "main")
+    # No hooks here, as in tests/test_push_receipt_authorises.py: the host's global hooks refuse a
+    # fixture commit by "t" inside an agent session, and every range check then failed.
+    git(repo, "config", "core.hooksPath", str(repo / ".git" / "no-hooks"))
     git(repo, "config", "user.email", "t@t.t")
     git(repo, "config", "user.name", "t")
     (repo / "plugins" / "a.py").write_text("v1\n")
@@ -71,11 +78,14 @@ def mk_repo(tmp, name="steadfaste-fleet", commits=2):
     git(repo, "commit", "-q", "-m", "seed")
     base = git(repo, "rev-parse", "HEAD").stdout.strip()
     if commits == 1:
+        assert base, "the fixture commit was refused"
         return repo, base, base
     (repo / "plugins" / "a.py").write_text("v2\n")
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "change")
-    return repo, base, git(repo, "rev-parse", "HEAD").stdout.strip()
+    tip = git(repo, "rev-parse", "HEAD").stdout.strip()
+    assert base and tip and base != tip, "a fixture commit was refused"
+    return repo, base, tip
 
 
 def put(state, slug, tip, obj):
@@ -93,6 +103,9 @@ def receipt_for(rrc, repo, base, tip, verdict="CLEAN"):
 def boundary_checks(tmp):
     rrc = load("rrc_boundaries", CHECK)
     enf = load("enf_boundaries", ENFORCER)
+    # Judge THIS repo's receipt rule. Left to itself the enforcer looks in ~/steadfaste-fleet, so it
+    # used another checkout's rule on a fleet host and found none anywhere else.
+    enf._RECEIPT_CHECK_MOD = rrc
     repo, base, tip = mk_repo(tmp)
     good = receipt_for(rrc, repo, base, tip)
     state = tmp / "state"
@@ -221,6 +234,31 @@ def boundary_checks(tmp):
           enf._push_authorised_by_receipt({"command": f"git -C {repo} push"}, "", st), True)
 
 
+READONLY = ["git status", "git log --oneline -5", "ls -l", "ls | grep foo",
+            "git status && git log", "echo hi; ls"]
+WRITING = ["git push", "git push origin main", "cd /tmp && git push", "python3 -c 'print(1)'",
+           "rm -rf /tmp/x", "git commit -m x", "find . -exec rm {} ;", "sort -o /tmp/f /tmp/g",
+           "curl -d x https://example.com", "date -s now", "cat f > g"]
+# (tool, args, is it a write?)
+CALLS = [("terminal", {"command": c}, False) for c in READONLY] + [
+    ("terminal", {"command": c}, True) for c in WRITING] + [
+    ("write_file", {"path": "/tmp/x", "content": "a"}, True),
+    ("read_file", {"path": "/tmp/x"}, False),
+    ("search_files", {"pattern": "x"}, False),
+    ("skill_view", {"name": "x"}, False),
+    ("cronjob", {"action": "list"}, False),
+    ("patch", {"path": "/tmp/x", "old_string": "a", "new_string": "b"}, True),
+]
+
+
+def decision_checks():
+    enf = load("enf_decisions", ENFORCER)
+    for cmd in READONLY + WRITING:
+        check(f"readonly({cmd[:22]!r})", enf._is_readonly_terminal_command(cmd), cmd in READONLY)
+    for tool, args, writes in CALLS:
+        check(f"write_tool({tool}, {str(args)[:34]})", bool(enf._is_write_tool(tool, args)), writes)
+
+
 def differential_checks():
     """Rule 23: the DEPLOYED enforcer is the oracle."""
     if not DEPLOYED.is_file():
@@ -229,28 +267,27 @@ def differential_checks():
     old = load("enf_deployed_oracle", DEPLOYED)
     new = load("enf_repo_under_test", ENFORCER)
 
-    commands = ["git push", "git push origin main", "git status", "git log --oneline -5",
-                "ls -l", "ls | grep foo", "git status && git log", "echo hi; ls",
-                "cd /tmp && git push", "python3 -c 'print(1)'", "rm -rf /tmp/x",
-                "git commit -m x", "find . -exec rm {} ;", "sort -o /tmp/f /tmp/g",
-                "curl -d x https://example.com", "date -s now", "cat f > g"]
-    calls = [("terminal", {"command": c}) for c in commands] + [
-        ("write_file", {"path": "/tmp/x", "content": "a"}),
-        ("read_file", {"path": "/tmp/x"}),
-        ("search_files", {"pattern": "x"}),
-        ("skill_view", {"name": "x"}),
-        ("cronjob", {"action": "list"}),
-        ("patch", {"path": "/tmp/x", "old_string": "a", "new_string": "b"}),
-    ]
-    for cmd in commands:
+    for cmd in READONLY + WRITING:
         check(f"differential readonly({cmd[:22]!r})",
               old._is_readonly_terminal_command(cmd), new._is_readonly_terminal_command(cmd))
-    for tool, args in calls:
+    for tool, args, _ in CALLS:
         check(f"differential write_tool({tool})", old._is_write_tool(tool, args),
               new._is_write_tool(tool, args))
     lost = [n for n in dir(old) if not n.startswith("__") and not hasattr(new, n)]
     check("differential: no symbol the deployed enforcer exposes is lost", lost, [])
     print(f"      (deployed exposes {len([n for n in dir(old) if not n.startswith('__')])} symbols)")
+
+
+def test_boundaries(tmp_path):
+    failures.clear()
+    boundary_checks(tmp_path)
+    assert failures == []
+
+
+def test_readonly_and_write_decisions():
+    failures.clear()
+    decision_checks()
+    assert failures == []
 
 
 def main():
@@ -259,6 +296,7 @@ def main():
     tmp = Path(tempfile.mkdtemp(prefix="receipt-boundaries-"))
     try:
         boundary_checks(tmp)
+        decision_checks()
         differential_checks()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
