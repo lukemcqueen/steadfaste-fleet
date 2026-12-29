@@ -2,10 +2,13 @@
 # Read by tests/test_deploy_registry_rules.py; explained in docs/deploy-registry-pattern.md.
 #
 #   path <repo path> -> <deployed path>        older destination that breaks the path rule; add no new ones
+#   import <importer> -> <module>  # reason    import that works without the module being deployed
 #   repo-only <file or directory/>  # reason   runs from the checkout, never deployed
 #   reference <deployed path>  # reason        named in shipped code, created by something else
 #
 # Keep the lines sorted. A line that excuses nothing any more fails the test: remove it.
+import ops/scripts/fleet/fleet.py -> core/fleet_bus/__init__.py  # resolves to scripts/lib/fleet_bus.py on the host
+import ops/scripts/orch-bus/orch-bus-health-check.py -> core/fleet_bus/circuit_breaker.py  # loaded from the checkout on purpose
 path core/fleet_bus/queue.py -> queue.py
 path core/governance/__init__.py -> tools/loop-governance/__init__.py
 path docs/templates/adversarial-reviewer-prompt.md -> templates/adversarial-reviewer-prompt.md

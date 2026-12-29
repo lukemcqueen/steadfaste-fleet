@@ -64,11 +64,16 @@ class Registry:
         self.home_rows = [(src, dest[len(HOME_PREFIX):]) for _, src, dest in self.rows
                           if dest.startswith(HOME_PREFIX)]
         self.dests = {dest for _, dest in self.home_rows}
+        # What every host has: `register_orch` files reach the orchestrators only.
+        self.everywhere = {src for kind, src, _ in self.rows if kind == "register"}
+        self.dests_everywhere = {dest[len(HOME_PREFIX):] for kind, _, dest in self.rows
+                                 if kind == "register" and dest.startswith(HOME_PREFIX)}
         self.lines = [ln for ln in (root / EXCEPTIONS).read_text().splitlines()
                       if ln.strip() and not ln.startswith("#")]
         self.paths: set[tuple[str, str]] = set()
         self.repo_only: dict[str, str] = {}
         self.references: dict[str, str] = {}
+        self.imports: dict[str, str] = {}
         self.malformed: list[str] = []
         for line in self.lines:
             kind, _, rest = line.partition(" ")
@@ -78,6 +83,8 @@ class Registry:
                 self.paths.add((src, dest))
             elif kind == "repo-only" and value and reason:
                 self.repo_only[value] = reason
+            elif kind == "import" and arrow and src and dest and reason:
+                self.imports[f"{src} -> {dest}"] = reason
             elif kind == "reference" and value and reason:
                 self.references[value] = reason
             else:
@@ -164,9 +171,12 @@ def _imports(path: Path, rel: str) -> set[str]:
 
 
 def unregistered_imports(reg: Registry) -> list[str]:
-    """`file <- importer` for each repo module a registered file imports that is not shipped."""
+    """`importer -> module` for each repo module a deployed file imports that its hosts lack.
+
+    A `repo-only` line does not excuse the import: such a file is by definition absent."""
     found = set()
     for src in reg.sources & reg.tracked:
+        available = reg.everywhere if src in reg.everywhere else reg.sources
         if not src.endswith(".py"):
             continue
         for stem in _imports(reg.root / src, src):
@@ -174,14 +184,13 @@ def unregistered_imports(reg: Registry) -> list[str]:
             stems = [f"{r}/{stem[1:]}" for r in roots] if stem.startswith("?") else [stem]
             hits = [f for s in stems for f in (f"{s}.py", f"{s}/__init__.py") if f in reg.tracked]
             # Any registered candidate satisfies it: a module may ship under another root.
-            if hits and not any(h in reg.sources for h in hits):
-                if not any(_covers(e, hits[0]) for e in reg.repo_only):
-                    found.add(f"{hits[0]} <- {src}")
+            if hits and not any(h in available for h in hits):
+                found.add(f"{src} -> {hits[0]}")
     return sorted(found)
 
 
 def dangling_references(reg: Registry) -> dict[str, set[str]]:
-    """Deployed paths that shipped code names but the map never creates."""
+    """Deployed paths that shipped code names but the map never creates on its hosts."""
     found: dict[str, set[str]] = {}
     for rel in reg.tracked:
         if not rel.endswith(_REFERRING) or rel.startswith(_NOT_SHIPPED):
@@ -189,10 +198,24 @@ def dangling_references(reg: Registry) -> dict[str, set[str]]:
         path = reg.root / rel
         if path.is_symlink() or not path.is_file():
             continue
+        # The deploy script holds the whole map, orchestrator-only rows included.
+        known = (reg.dests_everywhere if rel in reg.everywhere and rel != UPDATE_SH else reg.dests)
         for dest in _REFERENCE.findall(_PATH_JOIN.sub("/", path.read_text(errors="ignore"))):
-            if dest not in reg.dests:
+            if dest not in known:
                 found.setdefault(dest, set()).add(rel)
     return found
+
+
+def out_of_order(lines: list[str]) -> list[str]:
+    return [b for a, b in zip(lines, lines[1:]) if a >= b]
+
+
+_COUNT = re.compile(r'\b\d{2,}\*{0,2} [^.\n]{0,40}\b(?:regist\w+|follow|entries|lines|derivable)\b'
+                    r'|\bof (?:the )?(?:same )?[~*]{0,2}\d{2,}\b')
+
+
+def hand_written_count(line: str) -> bool:
+    return bool(_COUNT.search(line))
 
 
 def stale_lines(reg: Registry) -> list[str]:
@@ -203,6 +226,8 @@ def stale_lines(reg: Registry) -> list[str]:
         covered = [f for f in reg.tracked if _covers(entry, f) and f.endswith(CODE)]
         if not covered or any(f in reg.sources for f in covered):
             stale.append(f"repo-only {entry}")
+    imports = set(unregistered_imports(reg))
+    stale += [f"import {i}" for i in reg.imports if i not in imports]
     stale += [f"reference {d}" for d in reg.references if d not in dangling]
     return sorted(stale)
 
@@ -238,9 +263,10 @@ def test_every_runtime_file_is_registered_or_listed_repo_only(registry):
 
 
 def test_everything_shipped_code_imports_is_shipped(registry):
-    assert not unregistered_imports(registry), (
-        "imported by a deployed file but not deployed, so the import fails on the host:\n  "
-        + "\n  ".join(unregistered_imports(registry)))
+    bad = [i for i in unregistered_imports(registry) if i not in registry.imports]
+    assert not bad, (
+        "imported by a deployed file but not deployed to the same hosts, so the import fails "
+        "there (register_orch files reach the orchestrators only):\n  " + "\n  ".join(bad))
 
 
 def test_every_deployed_path_named_in_code_exists_in_the_map(registry):
@@ -259,7 +285,7 @@ def test_new_deployed_paths_follow_the_rule(registry):
 
 def test_exceptions_file_is_well_formed_sorted_and_not_stale(registry):
     assert not registry.malformed, f"unreadable lines (a reason is required): {registry.malformed}"
-    assert registry.lines == sorted(set(registry.lines)), "keep the lines sorted and unique"
+    assert not out_of_order(registry.lines), f"keep the lines sorted and unique: {out_of_order(registry.lines)}"
     assert not stale_lines(registry), (
         f"remove these lines from {EXCEPTIONS}, they excuse nothing:\n  "
         + "\n  ".join(stale_lines(registry)))
@@ -267,13 +293,11 @@ def test_exceptions_file_is_well_formed_sorted_and_not_stale(registry):
 
 def test_registry_docs_carry_no_hand_written_counts():
     """A count in prose is wrong after the next register line and conflicts in every merge."""
-    count = re.compile(r'\b\d{2,}\b[^.\n]{0,40}\b(?:register\(\)|follow|entries|registrations|derivable)'
-                       r'|\bof (?:the )?(?:same )?~?\d{2,}\b')
     bad = []
     for rel in ("docs/deploy-registry-pattern.md", "ops/scripts/fleet_lib/paths.py",
                 "ops/scripts/manage/deployed-path.py", "tests/test_repo_resource_paths.py"):
         for n, line in enumerate((REPO / rel).read_text().splitlines(), 1):
-            if count.search(line):
+            if hand_written_count(line):
                 bad.append(f"{rel}:{n}: {line.strip()}")
     assert not bad, "describe the rule, not the number:\n  " + "\n  ".join(bad)
 
@@ -340,13 +364,43 @@ def test_control_forgotten_file(tmp_path):
 @pytest.mark.parametrize("statement", ["import late", "from late import x"])
 def test_control_forgotten_import(tmp_path, statement):
     reg = _fake(tmp_path, files={"ops/scripts/a.py": statement, "ops/scripts/late.py": ""})
-    assert unregistered_imports(reg) == ["ops/scripts/late.py <- ops/scripts/a.py"]
+    assert unregistered_imports(reg) == ["ops/scripts/a.py -> ops/scripts/late.py"]
+
+
+def test_control_a_repo_only_line_does_not_excuse_the_import(tmp_path):
+    reg = _fake(tmp_path, files={"ops/scripts/a.py": "import late", "ops/scripts/late.py": ""},
+                lines=[*GOOD_LINES, "repo-only ops/scripts/late.py  # silenced"])
+    assert not unlisted_files(reg)
+    assert unregistered_imports(reg) == ["ops/scripts/a.py -> ops/scripts/late.py"]
+
+
+@pytest.mark.parametrize("user_kind, found", [("register", True), ("register_orch", False)])
+def test_control_orchestrator_only_file_used_on_every_host(tmp_path, user_kind, found):
+    files = {"ops/scripts/user.py": "import orch\n# ~/.steadfaste-fleet/scripts/orch.py\n",
+             "ops/scripts/orch.py": ""}
+    extra = (f'{user_kind} "ops/scripts/user.py" "{HOME_PREFIX}scripts/user.py"\n'
+             f'register_orch "ops/scripts/orch.py" "{HOME_PREFIX}scripts/orch.py"\n')
+    reg = _fake(tmp_path, files=files, extra=extra)
+    assert bool(unregistered_imports(reg)) is found
+    assert bool(dangling_references(reg)) is found
+
+
+@pytest.mark.parametrize("line", [
+    "**293 follow no rule at all**", "Only 175 of the 468", "480 register lines today",
+    "of 289 register() calls", "192 of the ~289", "the map has 470 entries"])
+def test_control_hand_written_count(line):
+    assert hand_written_count(line)
+
+
+def test_control_unsorted_or_repeated_lines():
+    assert out_of_order(["b", "a"]) == ["a"] and out_of_order(["a", "a"]) == ["a"]
+    assert not out_of_order(["a", "b"])
 
 
 def test_control_forgotten_relative_import(tmp_path):
     reg = _fake(tmp_path, files={"ops/scripts/pkg/mod.py": "from . import late",
                                  "ops/scripts/pkg/late.py": ""})
-    assert unregistered_imports(reg) == ["ops/scripts/pkg/late.py <- ops/scripts/pkg/mod.py"]
+    assert unregistered_imports(reg) == ["ops/scripts/pkg/mod.py -> ops/scripts/pkg/late.py"]
 
 
 @pytest.mark.parametrize("text", [
@@ -371,6 +425,7 @@ def test_control_unpredictable_path(tmp_path):
     "repo-only ops/scripts/a.py  # registered after all",
     "repo-only ops/scripts/gone/  # directory was removed",
     "reference scripts/a.py  # exists now",
+    "import ops/scripts/a.py -> ops/scripts/gone.py  # import was removed",
 ])
 def test_control_stale_exception(tmp_path, line):
     assert stale_lines(_fake(tmp_path, lines=[*GOOD_LINES, line])) == [line.partition("  #")[0]]

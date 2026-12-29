@@ -83,8 +83,8 @@ repo tests stay green**: they import the repo tree, which always has the file.
 (`always:` in `ops/test-map.txt`) and fails when:
 
 - a runtime `.py`, `.sh` or `.sql` file has no `register` line and is not listed as repo-only;
-- shipped Python imports a repo module that is not shipped;
-- code names a `~/.steadfaste-fleet/…` path that no `register` line creates (an old name after a rename);
+- shipped Python imports a repo module that is not shipped to the same hosts (a `repo-only` line does not excuse it);
+- code names a `~/.steadfaste-fleet/…` path that no `register` line creates on the hosts that run the code (an old name after a rename);
 - a registered source is missing from git, or two files share a destination;
 - a new destination breaks the path rule above.
 
@@ -95,6 +95,7 @@ Accepted exceptions live in `ops/deploy-registry-exceptions.txt`, one sorted lin
 
 ```
 path <repo path> -> <deployed path>        an older destination that breaks the rule
+import <importer> -> <module>  # reason    import that works without the module deployed
 repo-only <file or directory/>  # reason   runs from the checkout, never deployed
 reference <deployed path>  # reason        named in code, created by something else
 ```
