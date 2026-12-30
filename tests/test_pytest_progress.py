@@ -9,6 +9,8 @@ import json
 import os
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -121,6 +123,33 @@ def test_a_real_run_prints_progress_and_writes_status(tmp_path):
     state = json.loads((tmp_path / "status.json").read_text())
     assert state["total"] == 2 and state["done"] == 2 and state["percent"] == 100.0 and state["note"] == "finished"
     assert set(json.loads((tmp_path / "durations.json").read_text())) == {"test_slowish.py::test_a", "test_slowish.py::test_b"}
+
+
+def test_a_tick_that_overlaps_the_end_of_the_run_cannot_damage_the_status_file(tmp_path, monkeypatch):
+    """Known-bad case: the ticker thread and the end of the run wrote through one temporary file at the same time, which
+    left two JSON texts in the status file, or an unfinished state after "finished"."""
+    monkeypatch.setenv(pp.RECEIPT_OFF_ENV, "1")
+    plugin = pp.ProgressPlugin(tmp_path)
+    plugin.status_file, plugin.run_file = tmp_path / "status.json", tmp_path / "run.json"
+    in_tick, real_replace, order = threading.Event(), os.replace, []
+
+    def slow_replace(src, dst):
+        if threading.current_thread() is not threading.main_thread():
+            in_tick.set()
+            time.sleep(0.2)                  # the end of the run arrives while the tick is still writing
+        real_replace(src, dst)
+        order.append((threading.current_thread() is threading.main_thread(), Path(dst).name))
+
+    monkeypatch.setattr(pp.os, "replace", slow_replace)
+    tick = threading.Thread(target=plugin._emit)
+    tick.start()
+    assert in_tick.wait(10)
+    plugin.stop.set()
+    plugin._emit(note="finished")
+    tick.join()
+    plugin._emit()                           # a tick that was waiting its turn: too late, it writes nothing
+    assert order == [(False, "status.json"), (False, "run.json"), (True, "status.json")]
+    assert json.loads((tmp_path / "status.json").read_text())["note"] == "finished"
 
 
 def test_second_run_uses_history_for_the_eta(tmp_path):

@@ -194,6 +194,7 @@ class ProgressPlugin:
         self.started = time.time()
         self.stop = threading.Event()
         self.lock = threading.Lock()
+        self.writing = threading.Lock()        # one progress report at a time: the ticker thread and the end of the run
         # Test receipt (ops/scripts/lib/test-receipt-check.py): what this run tested, read by the commit, close and
         # push gates so that they run no tests themselves. The tree is read here, before collection imports anything.
         self.receipts = None
@@ -373,6 +374,11 @@ class ProgressPlugin:
             self._emit()
 
     def _emit(self, note=""):
+        with self.writing:
+            if note == "finished" or not self.stop.is_set():       # nothing may follow the last report
+                self._report(note)
+
+    def _report(self, note):
         with self.lock:
             total, done = len(self.all_ids), len(self.finished)
             elapsed = time.time() - self.started
