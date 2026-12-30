@@ -107,7 +107,8 @@ def source_template(tmp_path_factory):
                 ["git", "commit", "-q", "-m", "working tree"]):
         subprocess.run(cmd, cwd=dst, env=env, check=True, capture_output=True)
     yield dst
-    subprocess.run(["rm", "-rf", str(dst.parent)], check=False)   # 140 MB; see _prepared_envs
+    # A failed run keeps its base directory; this copy is rebuilt from the working tree, so drop it.
+    shutil.rmtree(dst.parent, ignore_errors=True)
 
 
 class FleetEnv:
@@ -388,6 +389,12 @@ class PreparedEnvs:
         _copy_tree(pristine, work)
         return FleetEnv(work, self._template_factory, create=False), self._built[key]
 
+    def cleanup(self) -> None:
+        """Drop the pristine and discarded trees (most of a run's disk use). The last env of each
+        key stays, for a failed run."""
+        for tree in (*self.base.glob("discarded-*"), *self.base.glob("*/pristine")):
+            shutil.rmtree(tree, ignore_errors=True)
+
     def _discard(self, tree: Path) -> None:
         # Moved aside, not deleted: like every tmp_path it sits under pytest's base temp
         # directory. Deleting 40 trees between the tests cost a minute; _prepared_envs deletes them once, at the end.
@@ -400,8 +407,7 @@ def _prepared_envs(tmp_path_factory, request):
     envs = PreparedEnvs(tmp_path_factory.mktemp("prepared-envs"),
                         lambda: request.getfixturevalue("source_template"))
     yield envs
-    # 2 GB and 200,000 files: left to pytest, some later run pays for deleting them (18 to 54 s, 2026-12-29).
-    subprocess.run(["rm", "-rf", str(envs.base)], check=False)
+    envs.cleanup()
 
 
 @pytest.fixture
