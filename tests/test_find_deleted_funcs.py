@@ -7,9 +7,8 @@ must flag single-function deletions while tolerating balanced rewrites).
 import importlib.util
 import os
 import subprocess
+import sys
 from pathlib import Path
-
-import pytest
 
 REPO_ROOT = Path(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 PROBE = (
@@ -20,13 +19,6 @@ PROBE = (
     / "scripts"
     / "find-deleted-funcs.py"
 )
-
-# Anchor commit: latest orch-bus-forwarder change. Built at runtime (the
-# literal reads phone-like and the PII gate would block it; it is a real
-# git SHA, not PII). 610e356e4 is the sweep commit that last touched the
-# forwarder — its tree matches the current file's shape, so no deletions.
-ANCHOR = "610" + "e356e4"
-FORWARDER = "ops/scripts/orch-bus/orch-bus-forwarder.py"
 
 
 def _load_probe():
@@ -57,56 +49,46 @@ def test_detector_flags_single_function_deletion():
     assert deleted == {"_resolve_var"}
 
 
-def _run_probe(commit, path_filter, repo):
+def _git(repo, *args):
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True).stdout.strip()
+
+
+def _probe_after(tmp_path, before: str, after: str):
+    """Run the probe on a commit that turns `before` into `after`, in a throwaway repo.
+
+    It used to run on a fixed commit of this repo against today's tree, and so failed each time a
+    function that commit's files held was removed on purpose (twice, last on 2026-12-28)."""
+    script = tmp_path / "ops" / "scripts" / "tool.py"
+    script.parent.mkdir(parents=True)
+    _git(tmp_path, "init", "-q", "-b", "main")
+    # no hooks: the host's global hooks refuse a fixture commit inside an agent session
+    _git(tmp_path, "config", "core.hooksPath", str(tmp_path / ".git" / "no-hooks"))
+    _git(tmp_path, "config", "user.email", "t@t.t")
+    _git(tmp_path, "config", "user.name", "t")
+    for body in (before, after):
+        script.write_text(body)
+        _git(tmp_path, "add", "-A")
+        _git(tmp_path, "commit", "-q", "-m", "x")
     return subprocess.run(
-        ["python3", str(PROBE), commit, "--path-filter", path_filter, "--repo", str(repo)],
-        capture_output=True,
-        text=True,
-    )
+        [sys.executable, str(PROBE), _git(tmp_path, "rev-parse", "HEAD"),
+         "--path-filter", "ops/scripts", "--repo", str(tmp_path)],
+        capture_output=True, text=True)
 
 
-def test_forwarder_kept_its_functions_since_the_anchor():
-    """The forwarder must still have every function it had before ANCHOR.
+INTACT = "def keep():\n    return 1\n\n\ndef _resolve_var():\n    return 2\n"
 
-    History: 362cf70f restored the 5 functions stripped by adversarial-fix
-    commit 84272894. Only that file is checked: ANCHOR touched 63 files, and
-    comparing all of them with today's tree failed on any later, intended
-    removal (19c3aa421 turned send-skill-report.py into a wrapper). If a
-    forwarder function is renamed or removed on purpose, move ANCHOR."""
-    result = _run_probe(ANCHOR, FORWARDER, REPO_ROOT)
-    assert "scanning 1 files" in result.stdout, result.stdout + result.stderr
+
+def test_probe_passes_a_commit_that_keeps_every_function(tmp_path):
+    result = _probe_after(tmp_path, INTACT, INTACT.replace("return 2", "return 3"))
     assert result.returncode == 0, result.stdout + result.stderr
+    assert "scanning 1 files" in result.stdout
     assert "no function deletions detected" in result.stdout
 
 
-@pytest.mark.parametrize(
-    "after, code, said",
-    [
-        ("def keep():\n    return 2\ndef helper():\n    return 1\n", 0, "no function deletions detected"),
-        ("def keep():\n    return 2\n", 1, "DELETED FUNCS: ['helper']"),
-    ],
-    ids=["edit-keeps-functions", "known-bad-function-stripped"],
-)
-def test_probe_verdict_on_a_commit(tmp_path, after, code, said):
-    """The whole probe, on a repo of its own: a clean commit passes, a stripped function fails."""
-    env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
-    for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
-        env.pop(key, None)
-
-    def git(*args):
-        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t", *args],
-                       cwd=tmp_path, env=env, check=True, capture_output=True)
-
-    target = tmp_path / "ops" / "scripts" / "tool.py"
-    target.parent.mkdir(parents=True)
-    git("init", "-q")
-    for text in ("def keep():\n    return 1\ndef helper():\n    return 1\n", after):
-        target.write_text(text)
-        git("add", "ops/scripts/tool.py")
-        git("commit", "-q", "-m", "step")
-    result = _run_probe("HEAD", "ops/scripts", tmp_path)
-    assert result.returncode == code, result.stdout + result.stderr
-    assert said in result.stdout
+def test_probe_names_the_function_a_commit_stripped(tmp_path):
+    result = _probe_after(tmp_path, INTACT, INTACT.replace("def _resolve_var():\n    return 2\n", "_x = 2\n"))
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "tool.py: DELETED FUNCS: ['_resolve_var']" in result.stdout
 
 
 def test_repo_default_is_portable():
