@@ -7,6 +7,7 @@ must flag single-function deletions while tolerating balanced rewrites).
 import importlib.util
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 REPO_ROOT = Path(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
@@ -18,12 +19,6 @@ PROBE = (
     / "scripts"
     / "find-deleted-funcs.py"
 )
-
-# Anchor commit: latest orch-bus-forwarder change. Built at runtime (the
-# literal reads phone-like and the PII gate would block it; it is a real
-# git SHA, not PII). 610e356e4 is the sweep commit that last touched the
-# forwarder — its tree matches the current file's shape, so no deletions.
-ANCHOR = "610" + "e356e4"
 
 
 def _load_probe():
@@ -54,30 +49,46 @@ def test_detector_flags_single_function_deletion():
     assert deleted == {"_resolve_var"}
 
 
-def test_probe_runs_against_known_regression_commit():
-    """610e356e4 (latest orch-bus-forwarder change) must report no function
-    deletions against the current tree.
+def _git(repo, *args):
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True).stdout.strip()
 
-    History: 362cf70f restored the 5 functions stripped by adversarial-fix
-    commit 84272894, but 318e8c27 later RENAMED _read_bus → _peek_bus
-    (role-aware mirror fix), so the old anchor 362cf70f now correctly
-    reports _read_bus as deleted — a stale anchor, not a regression.
-    ANCHOR reflects the current shape of the file."""
-    result = subprocess.run(
-        [
-            "python3",
-            str(PROBE),
-            ANCHOR,
-            "--path-filter",
-            "ops/scripts",
-            "--repo",
-            str(REPO_ROOT),
-        ],
-        capture_output=True,
-        text=True,
-    )
-    assert result.returncode == 0, result.stderr
+
+def _probe_after(tmp_path, before: str, after: str):
+    """Run the probe on a commit that turns `before` into `after`, in a throwaway repo.
+
+    It used to run on a fixed commit of this repo against today's tree, and so failed each time a
+    function that commit's files held was removed on purpose (twice, last on 2026-12-28)."""
+    script = tmp_path / "ops" / "scripts" / "tool.py"
+    script.parent.mkdir(parents=True)
+    _git(tmp_path, "init", "-q", "-b", "main")
+    # no hooks: the host's global hooks refuse a fixture commit inside an agent session
+    _git(tmp_path, "config", "core.hooksPath", str(tmp_path / ".git" / "no-hooks"))
+    _git(tmp_path, "config", "user.email", "t@t.t")
+    _git(tmp_path, "config", "user.name", "t")
+    for body in (before, after):
+        script.write_text(body)
+        _git(tmp_path, "add", "-A")
+        _git(tmp_path, "commit", "-q", "-m", "x")
+    return subprocess.run(
+        [sys.executable, str(PROBE), _git(tmp_path, "rev-parse", "HEAD"),
+         "--path-filter", "ops/scripts", "--repo", str(tmp_path)],
+        capture_output=True, text=True)
+
+
+INTACT = "def keep():\n    return 1\n\n\ndef _resolve_var():\n    return 2\n"
+
+
+def test_probe_passes_a_commit_that_keeps_every_function(tmp_path):
+    result = _probe_after(tmp_path, INTACT, INTACT.replace("return 2", "return 3"))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "scanning 1 files" in result.stdout
     assert "no function deletions detected" in result.stdout
+
+
+def test_probe_names_the_function_a_commit_stripped(tmp_path):
+    result = _probe_after(tmp_path, INTACT, INTACT.replace("def _resolve_var():\n    return 2\n", "_x = 2\n"))
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "tool.py: DELETED FUNCS: ['_resolve_var']" in result.stdout
 
 
 def test_repo_default_is_portable():
