@@ -1400,6 +1400,25 @@ def _candor_hook_fault(hook):
     return "registered but does not catch a reply that gives way"
 
 
+def check_shared_rules(res):
+    """Every installed agent's user-level file carries the current shared rules, so they hold in every repo."""
+    name, fix = "Shared rules", "Run: bash ~/steadfaste-fleet/ops/scripts/fleet-update.sh"
+    script = HOME / ".steadfaste-fleet/scripts/sync-worktree-rule.py"
+    try:
+        out = subprocess.run([sys.executable, str(script), "--check", "--home", str(HOME)],
+                             capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as exc:
+        res.add(name, "FAIL", f"could not check: {exc}", fix)
+        return
+    files = out.stdout.split("\n")[:-1]
+    if out.returncode == 0:
+        res.add(name, "PASS", "every installed agent's global instructions carry the current rules")
+    elif out.returncode == 1 and files:
+        res.add(name, "FAIL", "missing or outdated in " + ", ".join(files), fix)
+    else:
+        res.add(name, "FAIL", f"could not check: {out.stderr.strip()[-200:] or 'no output'}", fix)
+
+
 def check_candor_guard(res):
     """Sycophancy guard (cycle 18435): the Claude Code turn-end hook is in place, and each model
     in use has a recent probe result. A model's behaviour is a WARN: only the operator can

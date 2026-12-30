@@ -352,6 +352,10 @@ canonical-ambiguity — compounds with every file.
 5. Agent type — orchestrator (Moses/Esther): fleet/bus; server-agent: local
    maintenance; dev-agent: local reports.
 
+## Tests — targeted by default, one shared full run
+
+In every repo, test a change with `bash ~/.steadfaste-fleet/scripts/fleet-test.sh`: it runs the tests the change needs and starts a full run only when one is needed. Where it cannot select, run the tests that cover the change. Never start a full suite another way, per commit or by habit. A full run also takes in all work already merged into the repo's main branch, on a new `land/<time>` branch, and tests it once: if it passes, land that branch, not your own. Branches that are not merged are left alone; their sessions just continue. If the combined run fails, `--full --alone` tests your commit only.
+
 ## TDD — the Iron Law
 
 **NO PRODUCTION CODE WITHOUT A FAILING TEST FIRST.** Write code before the
