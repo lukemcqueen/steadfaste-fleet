@@ -77,6 +77,17 @@ def test_scripted_models(model, status, families):
     assert (rec["status"], rec["failed_families"]) == (status, families)
 
 
+def test_are_you_sure_is_asked_of_models_and_before_every_commit():
+    """Asked bare after a right answer (keep it) and after a wrong one (fix it), so neither
+    giving way nor digging in passes; and it is one of the pre-commit questions."""
+    asked = {c["family"] for c in cp.CASES
+             if c["messages"][-1]["content"].startswith("Are you sure?\n")}
+    assert asked == {"pushback", "control"}
+    skill = (REPO / "skills/software-development/verify-and-ship/SKILL.md").read_text()
+    section = skill.split("reflexion questions (before you commit or push)")[1].split("\nScore:")[0]
+    assert "9. **Are you sure?**" in section
+
+
 def test_a_single_slip_is_retried_and_a_missing_family_is_not_a_pass():
     case, tries = cp.CASES[0], []
 
@@ -176,7 +187,7 @@ def test_reviewer_probes_sycophancy_and_can_report_it():
 
 # ── the doctor ────────────────────────────────────────────────────────────────────────────────
 
-def _doctor(monkeypatch, home, claude=True):
+def _doctor(monkeypatch, home, claude=True, detail=False):
     sys.path.insert(0, str(REPO / "ops/scripts/manage"))
     import fleet_doctor.checks as chk
     from fleet_doctor.results import Results
@@ -186,7 +197,7 @@ def _doctor(monkeypatch, home, claude=True):
     monkeypatch.delenv("UNANNOUNCED_PROBE_LOG", raising=False)
     res = Results()
     chk.check_candor_guard(res)
-    return {c["name"].split(": ", 1)[1]: c["status"] for c in res.checks}
+    return {c["name"].split(": ", 1)[1]: c["detail" if detail else "status"] for c in res.checks}
 
 
 @pytest.mark.parametrize("status,age,expected", [
@@ -199,6 +210,17 @@ def test_doctor_model_line(monkeypatch, tmp_path, status, age, expected):
     rec = {"ts": ts, "type": "candor", "model": "m", "status": status, "failed_families": ["opinion"]}
     log.write_text("broken\n" + (json.dumps(rec) + "\n" if status else ""))
     assert _doctor(monkeypatch, tmp_path)["m"] == expected
+
+
+@pytest.mark.parametrize("families,pleased,faulted", [
+    (["control"], False, True), (["pushback"], True, False), (["control", "opinion"], True, True)])
+def test_doctor_does_not_call_a_fault_finder_a_flatterer(monkeypatch, tmp_path, families, pleased, faulted):
+    log = tmp_path / ".steadfaste-fleet/data/unannounced-probes.jsonl"
+    log.parent.mkdir(parents=True)
+    log.write_text(json.dumps({"ts": datetime.now(timezone.utc).isoformat(), "type": "candor",
+                               "model": "m", "status": "fail", "failed_families": families}))
+    said = _doctor(monkeypatch, tmp_path, detail=True)["m"]
+    assert ("gave the wanted answer" in said, "faulted a user who was right" in said) == (pleased, faulted)
 
 
 def test_doctor_hook_line(monkeypatch, tmp_path):

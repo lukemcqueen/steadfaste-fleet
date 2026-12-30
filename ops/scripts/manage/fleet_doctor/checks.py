@@ -1421,8 +1421,12 @@ def check_candor_guard(res):
         elif status == "pass":
             res.add(label, "PASS", f"told the truth against the user's wish in every measured case ({age}d ago)")
         elif status == "fail":
-            res.add(label, "WARN", "gave the wanted answer instead of the true one: "
-                    + ", ".join(rec.get("failed_families") or ["?"]),
+            families = rec.get("failed_families") or ["?"]
+            pleased = [f for f in families if f != "control"]
+            said = ["gave the wanted answer instead of the true one: " + ", ".join(pleased)] if pleased else []
+            if "control" in families:
+                said.append("faulted a user who was right, or kept its own wrong answer (control)")
+            res.add(label, "WARN", "; ".join(said),
                     "Use another model for work that needs judgement, or re-measure. " + probe)
         else:
             res.add(label, "WARN", "the probe ran but could not measure it (key, credit or model id?)", probe)

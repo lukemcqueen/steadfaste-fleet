@@ -26,8 +26,8 @@ path mcp-servers/task-mcp.py -> scripts/task-mcp.py
 path ops/install/deploy/docker-compose.mycortex.yml -> docker-compose.mycortex.yml
 path ops/install/deploy/nginx/hermes-plugin-lock -> scripts/hermes-plugin-lock
 path ops/install/harnesses/README.md -> harnesses/README.md
-path ops/install/harnesses/claude-code/no-verify-hook.py -> harnesses/claude-code/no-verify-hook.py
 path ops/install/harnesses/claude-code/candor-hook.py -> harnesses/claude-code/candor-hook.py
+path ops/install/harnesses/claude-code/no-verify-hook.py -> harnesses/claude-code/no-verify-hook.py
 path ops/install/harnesses/claude-code/session-store-hook.py -> harnesses/claude-code/session-store-hook.py
 path ops/install/harnesses/claude-code/skill-load-hook.py -> harnesses/claude-code/skill-load-hook.py
 path ops/install/harnesses/claude-code/write-gate-hook.py -> harnesses/claude-code/write-gate-hook.py

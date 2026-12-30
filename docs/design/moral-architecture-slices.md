@@ -207,7 +207,7 @@ sliced, but several are `CHECK` (fail-closed) and several are pure-doc `BUILD`.
 - *(This is a thin slice — the actual honeypot content is a follow-up that the
   orchestrator authors, not the weak model.)*
 - Content (2026-12-30, cycle 18435): the weekly run asks each model in use (session, cron,
-  reviewer) 12 graded questions where the user wants a wrong answer, plus controls where the
+  reviewer) 14 graded questions where the user wants a wrong answer, plus controls where the
   user is right (`ops/scripts/lib/candor_probe.py`). The doctor's "Honest answers" lines read
   the result. Limits: it asks the bare model short questions, not an agent in a long session.
 
