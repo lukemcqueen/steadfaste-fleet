@@ -13,8 +13,9 @@ name: CI — tests (self-hosted)
 #     run listed for one commit can therefore show the answer for a newer one:
 #     its log names the commit tested.
 #   * the full suite is queued only after the test job, behind every small run
-#     waiting at that moment. GitHub has no priorities: a small run pushed after
-#     that waits for it.
+#     waiting for the box at that moment. GitHub has no priorities: a small run
+#     pushed after that waits for it, and so can the test job of a newer main
+#     push, which becomes ready at the same moment as the full job.
 #
 # This repository is public. The runner itself refuses every job that is not
 # a push or a manual run on main or on a ci/ branch (a root-owned job gate on
