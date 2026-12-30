@@ -47,7 +47,7 @@ PRE_FIX_COMMIT = "9214e4c55"
 # does not match its own scan.
 COMPONENTS = ("qu" + "een", "real" + "gospel")
 
-_ELAPSED_RE = re.compile(r"\s+in \d+\.\d+s")
+_ELAPSED_RE = re.compile(r"\s+in \d+\.\d+s(?: \(\d+:\d\d:\d\d\))?")
 
 
 def _git(*args: str) -> str:
@@ -70,6 +70,16 @@ def _handles(names: list[str]) -> str:
     return ",".join(sorted(hashlib.sha256(n.encode()).hexdigest()[:8] for n in names))
 
 
+def _without_timing(summary: str) -> str:
+    """The summary with nothing left that depends on how long the run took.
+
+    pytest pads the line with "=" to a fixed width, so a longer time text (10 s
+    or more, or the "(0:01:02)" added from 60 s) also changes the "=" count:
+    the padding goes with the time.
+    """
+    return _ELAPSED_RE.sub("", summary).strip("= ")
+
+
 def _pytest_summary() -> tuple[int, str]:
     proc = subprocess.run(
         # no:warnings: a host-dependent warning count is not part of the claim.
@@ -78,7 +88,7 @@ def _pytest_summary() -> tuple[int, str]:
     )
     lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
     summary = lines[-1] if lines else "(no output)"
-    return proc.returncode, _ELAPSED_RE.sub("", summary)
+    return proc.returncode, _without_timing(summary)
 
 
 def build() -> tuple[str, bool]:
