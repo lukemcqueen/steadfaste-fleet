@@ -1,7 +1,10 @@
-name: CI — full suite (self-hosted)
+name: CI — tests (self-hosted)
 
-# Runs the whole test suite on the fleet's own CI boxes (label fleet-ci), so it
-# no longer competes for the dev box.
+# Tests each push on the fleet's own CI boxes (label fleet-ci), so it no longer
+# competes for the dev box. A push is tested with the test files the change
+# needs (ops/scripts/ci-run-tests.sh asks ops/scripts/lib/test-select.py); the
+# full suite runs when the selector requires it, on a manual run, on a branch
+# named ci/**.full, and once for the newest main tip (job full-main).
 #
 # This repository is public. The runner itself refuses every job that is not
 # a push or a manual run on main or on a ci/ branch (a root-owned job gate on
@@ -26,26 +29,31 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: ci-self-hosted-${{ github.ref_name }}
-  cancel-in-progress: true
+env:
+  # No GIT_AUTHOR_* / GIT_COMMITTER_* here: they override the identity a test gives
+  # its own throwaway repo, so tests that tell two authors apart see one. Tests that
+  # commit get an identity from tests/conftest.py.
+  # The runner's user is not a fleet agent (no agent.env). Code that resolves the
+  # agent identity when it is imported exits without one, and an exit during
+  # collection aborts the whole pytest session. A name only: no credential, no role.
+  AGENT_NAME: ci
+  # Nothing listens here. Bus code refuses to load with no address configured; no
+  # test may reach a real bus, and the runner cannot reach the tailnet anyway.
+  FLEET_BUS_URL: http://127.0.0.1:9
 
 jobs:
-  test-full:
-    name: pytest — full suite
+  test:
+    name: pytest — tests the change needs
     runs-on: [self-hosted, linux, fleet-ci]
     timeout-minutes: 90
-    env:
-      # No GIT_AUTHOR_* / GIT_COMMITTER_* here: they override the identity a test gives
-      # its own throwaway repo, so tests that tell two authors apart see one. Tests that
-      # commit get an identity from tests/conftest.py.
-      # The runner's user is not a fleet agent (no agent.env). Code that resolves the
-      # agent identity when it is imported exits without one, and an exit during
-      # collection aborts the whole pytest session. A name only: no credential, no role.
-      AGENT_NAME: ci
-      # Nothing listens here. Bus code refuses to load with no address configured; no
-      # test may reach a real bus, and the runner cannot reach the tailnet anyway.
-      FLEET_BUS_URL: http://127.0.0.1:9
+    # A newer push to a ci/ branch replaces that branch's older run (its base is main, so
+    # nothing goes untested). A push to main is never cancelled: the next push is compared
+    # with this one, so a cancelled run would leave this push's change selected by no run.
+    concurrency:
+      group: ci-self-hosted-test-${{ github.ref_name }}-${{ github.ref == 'refs/heads/main' && github.sha || 'branch' }}
+      cancel-in-progress: true
+    outputs:
+      kind: ${{ steps.run.outputs.kind }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
@@ -65,13 +73,16 @@ jobs:
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
       - name: Run tests
+        id: run
+        env:
+          # The commit this push started from (main), or main itself (a ci/ branch is tested
+          # on everything it adds to main).
+          PUSH_BEFORE: ${{ github.ref == 'refs/heads/main' && github.event.before || 'origin/main' }}
         run: |
-          set -o pipefail
-          # A test file that cannot be imported here (it needs a fleet host's bus or agent
-          # package) is listed as an ERROR and the rest still runs; without the flag
-          # pytest stops before running anything.
-          .venv/bin/python -m pytest tests/ core/governance/tests/ -q -rfE --tb=short \
-            --continue-on-collection-errors 2>&1 | tee pytest.log
+          mode=auto
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then mode=full; fi
+          case "$GITHUB_REF_NAME" in ci/*.full) mode=full ;; esac
+          bash ops/scripts/ci-run-tests.sh --mode "$mode" --base "$PUSH_BEFORE"
 
       - name: Failure summary
         if: always()
@@ -80,7 +91,54 @@ jobs:
             echo '### pytest (self-hosted)'
             echo '```'
             if [ -f pytest.log ]; then
-              grep -E '^(FAILED|ERROR) ' pytest.log | head -100 || true
+              grep -hE '^(ci-run-tests: |FAILED |ERROR )' pytest.log | head -100 || true
+              tail -3 pytest.log
+            else
+              echo 'pytest did not run'
+            fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # The full suite for the newest main tip, after its targeted run passed. It catches what
+  # the selection missed and what only fails on this box. A newer push to main replaces it.
+  full-main:
+    name: pytest — full suite (newest main)
+    needs: test
+    if: github.ref == 'refs/heads/main' && needs.test.outputs.kind != 'full'
+    runs-on: [self-hosted, linux, fleet-ci]
+    timeout-minutes: 90
+    concurrency:
+      group: ci-self-hosted-full-main
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          python-version: "3.12"
+          enable-cache: false
+
+      - name: Install dev requirements
+        run: |
+          uv venv --clear .venv
+          uv pip install --python .venv/bin/python -r requirements-dev.txt
+          # Scripts under test start `python3` from PATH and need the same packages.
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+
+      - name: Run tests
+        run: bash ops/scripts/ci-run-tests.sh --mode full
+
+      - name: Failure summary
+        if: always()
+        run: |
+          {
+            echo '### pytest (self-hosted)'
+            echo '```'
+            if [ -f pytest.log ]; then
+              grep -hE '^(ci-run-tests: |FAILED |ERROR )' pytest.log | head -100 || true
               tail -3 pytest.log
             else
               echo 'pytest did not run'
