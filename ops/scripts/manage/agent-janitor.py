@@ -235,7 +235,7 @@ def stalled_days(path: Path) -> int:
     if not gitdir:
         return 0
     changed = git(path, "--no-optional-locks", "status", "--porcelain", "-z",
-                  "--no-renames").stdout.split("\0")
+                  "--no-renames", "--untracked-files=all").stdout.split("\0")
     marks = [path / ".git", Path(gitdir) / "HEAD", Path(gitdir) / "logs" / "HEAD",
              *(path / item[3:] for item in changed if item)]
     newest = max((m.lstat().st_mtime for m in marks if m.exists()), default=time.time())

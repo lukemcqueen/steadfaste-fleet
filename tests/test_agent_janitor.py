@@ -389,3 +389,15 @@ def test_uncommitted_work_is_stalled_only_when_its_files_are_old(repo, capsys):
     run(repo, "--apply")
     assert "STALLED" in capsys.readouterr().out
     assert (wt / "draft file.txt").exists()
+
+
+def test_edit_inside_a_new_folder_counts_as_activity(repo, capsys):
+    wt = _wt(repo, "newdir")
+    (wt / "pkg").mkdir()
+    (wt / "pkg" / "a.py").write_text("x\n")
+    _age(wt, 3, "pkg")  # the folder looks old; the file in it was just edited
+    run(repo, "--apply")
+    assert "STALLED" not in capsys.readouterr().out
+    _age(wt, 3, "pkg", "pkg/a.py")
+    run(repo, "--apply")
+    assert "STALLED" in capsys.readouterr().out
