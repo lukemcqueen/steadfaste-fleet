@@ -162,7 +162,9 @@ cost, and which test did it replace, if any.
 
 ## Periodic test review
 
-Run it when the full suite's time has grown, and at least once a month in an active repo.
+Run it when the full suite's time has grown, and at least once a month in an active repo. For steadfaste-fleet the
+weekly job `orch-weekly-test-audit` (Mondays 09:20) sends what is new since the last audit and leaves the full report in
+`~/.steadfaste-fleet/state/test-audit/report.md`: start from that at step 3.
 
 1. Get durations: the last full run already wrote `.pytest_durations.json` in the checkout. In steadfaste-fleet
    the full run is on the CI box; do not start one on the dev host for this.

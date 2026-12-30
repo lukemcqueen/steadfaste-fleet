@@ -308,6 +308,16 @@ def test_known_bad_a_suite_that_outlives_its_killed_runner_keeps_the_run_lock(bo
     assert not mod.run_in_progress(), "the lock is free once the suite has ended"
 
 
+def test_the_timings_of_a_run_with_a_verdict_are_kept(box):
+    timings = box.state / "post-landing" / "timings.xml"
+    box.call("run", FLEET_POST_LANDING_COMMAND=RED.replace("exit 1", 'echo first > "$FULL_SUITE_JUNIT"; exit 1'))
+    assert box.result["status"] == "red" and timings.read_text() == "first\n"
+    box.land("a.txt", "a")
+    box.call("run", FLEET_POST_LANDING_COMMAND='echo half > "$FULL_SUITE_JUNIT"; exit 1')
+    assert box.result["status"] == "error" and timings.read_text() == "first\n", "a run cut short does not replace them"
+    assert not list(timings.parent.glob("*.partial.xml"))
+
+
 def test_the_job_is_scheduled_and_deployed():
     manifest = (REPO / "ops" / "install" / "cron-manifest.yaml").read_text()
     block = manifest.split("- name: agent-post-landing-suite\n", 1)[1].split("\n- name: ", 1)[0]
