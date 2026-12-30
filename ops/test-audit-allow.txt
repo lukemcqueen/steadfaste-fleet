@@ -5,12 +5,5 @@
 # This list only shrinks. An entry whose finding is gone fails the check (stale-allow), so delete the line in the
 # change that fixes the file. Do not add a line for a new file: write the test as a pytest test instead.
 #
-# zero-test: test_*.py files that pytest imports without running a check. 29 at the first audit (2026-12-29); 22 now run
-# through tests/plugins/script_checks.py. What is left needs a live fleet host, or is run by another test.
-zero-test tests/test_dogfood_landing_evidence.py  # one-time check of one evidence file, and it fails: the file lacks 'Checksum: fleet-update.sh'
-zero-test tests/test_extract_human_messages.py  # needs this host's ~/.hermes/state.db; run it by hand
-zero-test tests/test_lock_fail_closed.py  # checks the DEPLOYED enforcer against a live lock; run it by hand after a deploy
-zero-test tests/test_mcp_health_watchdog.py  # run by tests/test_mcp_health_watchdog_suite.py
-zero-test tests/test_orch_skill_lifecycle_contracts.py  # runs the live doctor of a fleet host; run it by hand
-zero-test tests/test_push_receipt_hook_live.py  # drives the real hook on the real unpushed range; its refusal case is in test_push_receipt_authorises.py
-zero-test tests/test_review_receipt_writer.py  # checks the DEPLOYED server against a live lock; run it by hand after a deploy
+# zero-test: test_*.py files that pytest imports without running a check. 29 at the first audit (2026-12-29), none
+# since 2026-12-30.

@@ -29,7 +29,7 @@ When the shape of that interface is itself in question (how deep the module is, 
 
 ## What a test costs
 
-A test is run on every change by every agent for as long as it exists, so adding one is not free. Before writing it, find the file that already tests the subject and add it there; check that no existing test already makes the claim; and write it at the cheapest level that can still fail for the right reason (an in-process call before a subprocess, a subprocess before a real repository or installer). Call the Skill tool with "writing-tests" for the rules: pytest must collect it, the time budget per test, no real sleeps, shared setup, one table instead of copies, and deleting the tests a change makes obsolete.
+A test is run on every change by every agent for as long as it exists, so adding one is not free. Before writing it, find the file that already tests the subject and add it there; check that no existing test already makes the claim; and write it at the cheapest level that can still fail for the right reason (an in-process call before a subprocess, a subprocess before a real repository or installer). Call the Skill tool with "test-writing" for the rules: pytest must collect it, the time budget per test, no real sleeps, shared setup, one table instead of copies, and deleting the tests a change makes obsolete.
 
 ## Anti-patterns
 
@@ -39,6 +39,8 @@ A test is run on every change by every agent for as long as it exists, so adding
 - **Never collected**: a `test_*.py` file written as a script (`main()` and `check()` calls, an exit code) instead of `def test_...` functions. pytest imports it and runs none of its checks, so the suite is green without it. Write pytest tests; a one-time proof or reproduction is evidence, not a test, and does not live in the test directory.
 - **The duplicate**: a new test file for a claim an existing test already makes, or a copy of a test with one value changed. Extend the existing test or add a row to its parameter table, and delete the test your change replaces.
 - **Horizontal slicing**: writing all tests first, then all implementation. Bulk tests verify _imagined_ behavior: you test the _shape_ of things rather than user-facing behavior, the tests go insensitive to real changes, and you commit to test structure before understanding the implementation. Work in **vertical slices** instead: one test → one implementation → repeat, each test a **tracer bullet** that responds to what the last cycle taught you.
+
+- **Duplicate**: a new test that fails for exactly the same reasons as an existing one. It adds run time and a second place to edit, and catches nothing new. Search the tests for the behaviour first, then add a case to the existing test. The `test-writing` skill has the steps, and the limits on what a test may cost.
 
 ## Rules of the loop
 

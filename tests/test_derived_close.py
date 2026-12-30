@@ -31,7 +31,7 @@ def check(name, ok, detail=""):
         FAILS.append(name)
 
 
-def main():
+def main() -> int:
     spec = importlib.util.spec_from_file_location("loop_gov_derived_under_test", SERVER)
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
@@ -101,9 +101,9 @@ def main():
     return 1 if FAILS else 0
 
 
-def test_every_check_passes():
-    from script_checks import assert_script_passes
-    assert_script_passes(__file__)
+def test_derived_close(script_sandbox):
+    FAILS.clear()
+    assert main() == 0, "see the FAIL lines in the captured output"
 
 
 if __name__ == "__main__":

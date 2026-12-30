@@ -42,16 +42,23 @@ import time
 from pathlib import Path
 
 _MCP_PATH = Path(__file__).resolve().parents[1] / "mcp-servers" / "loop-gov-mcp.py"
-_spec = importlib.util.spec_from_file_location("loop_gov_mcp", _MCP_PATH)
-mcp = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(mcp)
+
+
+def _load():
+    """Loaded per run, so importing this file runs nothing."""
+    spec = importlib.util.spec_from_file_location("loop_gov_mcp", _MCP_PATH)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
 
 _FAIL = []
 OLD_TIMEOUT_S = 0.3  # stands for the old 5 s: what matters is that the hold outlasts it
 
 
 def _reset(home: Path):
-    """Repoint the module's DB at a fresh temp sandbox."""
+    """Load the server with its DB in a fresh temp sandbox; returns the module."""
+    mcp = _load()
     mcp.LOOP_DB = home / "loop.db"
     mcp.CONFIG_PATH = home / "config.json"
     mcp.CACHE_DB = home / "cache.db"
@@ -59,6 +66,7 @@ def _reset(home: Path):
     mcp.FORCE_AUDIT_PATH = mcp.GOVERNANCE_STATE_DIR / "force-acquire-audit.json"
     mcp.GOVERNANCE_STATE_DIR.mkdir(parents=True, exist_ok=True)
     mcp._require_dogfood = lambda: None
+    return mcp
 
 
 def _setup_db(path: str) -> None:
@@ -129,7 +137,7 @@ def _worker_busy(path: str, task_id: str, timeout_s: float, q) -> None:
 def main() -> int:
     ctx = multiprocessing.get_context("fork")
     home = Path(tempfile.mkdtemp(prefix="gov-multi-session-test-"))
-    _reset(home)
+    mcp = _reset(home)
     db = str(mcp.LOOP_DB)
     _setup_db(db)
 
@@ -224,9 +232,9 @@ def main() -> int:
     return 0
 
 
-def test_every_check_passes():
-    from script_checks import assert_script_passes
-    assert_script_passes(__file__)
+def test_concurrent_sessions_wait_for_the_write_lock(script_sandbox):
+    _FAIL.clear()
+    assert main() == 0, "see the FAIL lines in the captured output"
 
 
 if __name__ == "__main__":

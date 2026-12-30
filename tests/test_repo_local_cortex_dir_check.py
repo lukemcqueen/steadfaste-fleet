@@ -78,9 +78,9 @@ def main():
     return 0
 
 
-def test_every_check_passes():
-    from script_checks import assert_script_passes
-    assert_script_passes(__file__)
+def test_doctor_refuses_a_repo_local_state_dir(script_sandbox):
+    failures.clear()
+    assert main() == 0, "see the FAIL lines in the captured output"
 
 
 if __name__ == "__main__":

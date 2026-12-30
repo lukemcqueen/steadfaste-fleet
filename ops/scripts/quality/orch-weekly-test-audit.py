@@ -4,7 +4,7 @@
 The weekly job of the periodic test review (operator 2026-12-30). It runs test-suite-audit.py (next to this file) on a
 clean checkout of origin/main, compares the result with the last audit and prints a short message, which the scheduler
 delivers. It runs no test, uses no model and changes nothing in the repo; an agent acts on it with the skill
-`writing-tests` ("Periodic test review").
+`test-writing` ("Periodic test review").
 
 Times come from the last full run agent-post-landing-suite.py did on this host (<state>/post-landing/timings.xml). When
 there is none, or it is more than MAX_AGE_DAYS old, the message says so. They are each test's own time: shared setup and
@@ -114,7 +114,7 @@ def message(tip: str, now: dict, before: dict, timing_note: str, report: Path) -
             if len(items) > SHOW:
                 lines.append(f"  - and {len(items) - SHOW} more")
         if found:
-            lines.append("To fix: ask an agent for the periodic test review (skill writing-tests).")
+            lines.append("To fix: ask an agent for the periodic test review (skill test-writing).")
     lines.append(f"Full report: {report}")
     return "\n".join(lines)
 

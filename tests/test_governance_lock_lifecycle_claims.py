@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Hermetic evidence for the skill guidance in governance-lock-lifecycle Pitfall 7.
 
-Each assertion drives the DEPLOYED MCP module (imported, not stubbed) so the
+Each assertion drives this repo's MCP module (imported, not stubbed) so the
 skill's claims are re-executable rather than narrated. No network, no live lock.
 
 Claims under test (2026-10-10):
@@ -21,16 +21,12 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import os
 import sys
 import tempfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-MCP_CANDIDATES = [
-    Path.home() / ".steadfaste-fleet/tools/loop-governance/loop-gov-mcp.py",
-    REPO / "mcp-servers/loop-gov-mcp.py",
-]
+MCP = REPO / "mcp-servers/loop-gov-mcp.py"
 
 results: list[tuple[str, bool, str]] = []
 
@@ -40,10 +36,9 @@ def check(name: str, cond: bool, detail: str = "") -> None:
 
 
 def load_mcp():
-    src = next((p for p in MCP_CANDIDATES if p.exists()), None)
-    if src is None:
+    if not MCP.exists():
         return None
-    spec = importlib.util.spec_from_file_location("loop_gov_under_test", src)
+    spec = importlib.util.spec_from_file_location("loop_gov_under_test", MCP)
     if spec is None or spec.loader is None:
         return None
     mod = importlib.util.module_from_spec(spec)
@@ -55,7 +50,7 @@ def load_mcp():
 def main() -> int:
     mcp = load_mcp()
     if mcp is None:
-        print("COULD NOT VERIFY — no loop-gov-mcp.py found at any candidate path")
+        print(f"COULD NOT VERIFY — no {MCP}")
         return 2
 
     print(f"module: {mcp.__file__}")
@@ -69,22 +64,24 @@ def main() -> int:
             "task_id": "demo", "session_id": "sess_TEST", "status": "executing",
             "heartbeat_at": "2099-01-01T00:00:00Z", "ttl_seconds": 3600,
         }))
-        os.environ["HERMES_FLEET_STATE_DIR"] = str(state_dir)
+        real_state, mcp.GOVERNANCE_STATE_DIR = mcp.GOVERNANCE_STATE_DIR, state_dir
         try:
             read_none = mcp._read_lock(None)
+            read_named = mcp._read_lock({"session_id": "sess_TEST"})
         except Exception as exc:  # noqa: BLE001
-            read_none = f"<raised {exc!r}>"
+            read_none = read_named = f"<raised {exc!r}>"
+        finally:
+            mcp.GOVERNANCE_STATE_DIR = real_state
         check(
             "A. bare _read_lock(None) returns no session (file present on disk)",
             read_none is None,
             f"got={read_none!r}; lock file exists={lock.exists()}",
         )
         check(
-            "A. lock file genuinely present (the false-inactive premise)",
-            lock.exists(),
-            str(lock),
+            "A. the same lock IS found when the session is named",
+            isinstance(read_named, dict) and read_named.get("task_id") == "demo",
+            f"got={read_named!r}",
         )
-        os.environ.pop("HERMES_FLEET_STATE_DIR", None)
 
     # --- B: terminal transition is reachable and releases the lock ---------
     executing = "executing"
@@ -134,9 +131,9 @@ def main() -> int:
     return 0
 
 
-def test_every_check_passes():
-    from script_checks import assert_script_passes
-    assert_script_passes(__file__)
+def test_the_skill_claims_about_the_lock_hold(script_sandbox):
+    results.clear()
+    assert main() == 0, "see the FAIL lines in the captured output"
 
 
 if __name__ == "__main__":

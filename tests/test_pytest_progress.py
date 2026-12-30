@@ -125,33 +125,6 @@ def test_a_real_run_prints_progress_and_writes_status(tmp_path):
     assert set(json.loads((tmp_path / "durations.json").read_text())) == {"test_slowish.py::test_a", "test_slowish.py::test_b"}
 
 
-def test_a_tick_that_overlaps_the_end_of_the_run_cannot_damage_the_status_file(tmp_path, monkeypatch):
-    """Known-bad case: the ticker thread and the end of the run wrote through one temporary file at the same time, which
-    left two JSON texts in the status file, or an unfinished state after "finished"."""
-    monkeypatch.setenv(pp.RECEIPT_OFF_ENV, "1")
-    plugin = pp.ProgressPlugin(tmp_path)
-    plugin.status_file, plugin.run_file = tmp_path / "status.json", tmp_path / "run.json"
-    in_tick, real_replace, order = threading.Event(), os.replace, []
-
-    def slow_replace(src, dst):
-        if threading.current_thread() is not threading.main_thread():
-            in_tick.set()
-            time.sleep(0.2)                  # the end of the run arrives while the tick is still writing
-        real_replace(src, dst)
-        order.append((threading.current_thread() is threading.main_thread(), Path(dst).name))
-
-    monkeypatch.setattr(pp.os, "replace", slow_replace)
-    tick = threading.Thread(target=plugin._emit)
-    tick.start()
-    assert in_tick.wait(10)
-    plugin.stop.set()
-    plugin._emit(note="finished")
-    tick.join()
-    plugin._emit()                           # a tick that was waiting its turn: too late, it writes nothing
-    assert order == [(False, "status.json"), (False, "run.json"), (True, "status.json")]
-    assert json.loads((tmp_path / "status.json").read_text())["note"] == "finished"
-
-
 def test_second_run_uses_history_for_the_eta(tmp_path):
     (tmp_path / "test_two.py").write_text("import time\ndef test_a():\n    time.sleep(2)\ndef test_b():\n    pass\n")
     args = ["test_two.py", "-p", "fleet_pytest_progress", "-o", f"pythonpath={PLUGINS}"]
@@ -218,3 +191,67 @@ def test_odd_history_files_are_ignored_not_fatal(tmp_path, monkeypatch, payload)
     monkeypatch.setattr(mod.threading, "Thread", lambda **k: types.SimpleNamespace(start=lambda: None))
     p.pytest_collection_finish(types.SimpleNamespace(items=[types.SimpleNamespace(nodeid="t::a")]))
     assert p.history == {}
+
+
+def _plugin_with_slow_writes(tmp_path, monkeypatch):
+    """A plugin whose file writes take a moment and record how many of them overlap."""
+    import threading
+    import time
+    monkeypatch.setenv("STEADFASTE_PROGRESS_FILE", str(tmp_path / "status.json"))
+    monkeypatch.setattr(pp, "_OUT", open(os.devnull, "w"))
+    plugin = pp.ProgressPlugin(tmp_path)
+    real, guard, seen = Path.write_text, threading.Lock(), {"now": 0, "most": 0}
+
+    def slow(self, *args, **kwargs):
+        with guard:
+            seen["now"] += 1
+            seen["most"] = max(seen["most"], seen["now"])
+        time.sleep(0.05)
+        try:
+            return real(self, *args, **kwargs)
+        finally:
+            with guard:
+                seen["now"] -= 1
+
+    monkeypatch.setattr(Path, "write_text", slow)
+    return plugin, seen
+
+
+def test_two_threads_never_write_the_status_at_once(tmp_path, monkeypatch):
+    """The ticker and the main thread share one temp file name (seen: 'Extra data: line 21' in status.json)."""
+    import threading
+    plugin, seen = _plugin_with_slow_writes(tmp_path, monkeypatch)
+    threads = [threading.Thread(target=plugin._emit) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert seen["most"] == 1
+    assert json.loads((tmp_path / "status.json").read_text())["total"] == 0
+
+
+def test_a_tick_that_wakes_after_the_end_writes_nothing(tmp_path, monkeypatch):
+    """The ticker has left its wait when the run finishes: 'finished' stays, and this run's own file stays gone."""
+    import threading
+    import types
+    plugin, _ = _plugin_with_slow_writes(tmp_path, monkeypatch)
+    woke, go = threading.Event(), threading.Event()
+
+    def wait_once(_interval):
+        if woke.is_set():
+            return True
+        woke.set()
+        go.wait(10)
+        return False
+
+    flag = threading.Event()
+    plugin.stop = types.SimpleNamespace(wait=wait_once, set=flag.set, is_set=flag.is_set)
+    ticker = threading.Thread(target=plugin._loop)
+    ticker.start()
+    assert woke.wait(10)
+    plugin.pytest_sessionfinish(None, 0)
+    go.set()
+    ticker.join(10)
+    assert not ticker.is_alive()
+    assert json.loads((tmp_path / "status.json").read_text())["note"] == "finished"
+    assert not plugin.run_file.exists()

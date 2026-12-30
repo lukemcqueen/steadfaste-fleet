@@ -247,7 +247,7 @@ resource. This runs after loading always-skills + classifying, but BEFORE
 **Phase 0a — load domain skills (operation × extension):**
 Operation axis: cron → `cron-job-management`; shell/deploy script →
 `shell-scripting`; nginx → `nginx-web-app-deployment`; docker →
-`docker-management`; tests → `writing-tests` (+ `tdd`); debugging →
+`docker-management`; tests → `test-writing` (+ `tdd`); debugging →
 `root-cause-debugging`; install packages → `package-security`; create skill →
 `hermes-agent-skill-authoring` + `pii-scrubbing`; documentation →
 `documentation-auditing` + `doc-freshness`; security change →
@@ -365,6 +365,10 @@ test, one vertical tracer-bullet slice per cycle — never all tests then all
 implementation. Exceptions (ask first): throwaway prototypes, generated code,
 config files. "Just this once" is rationalization.
 
+**Before writing or editing any test, load the `test-writing` skill**: extend or
+parametrize an existing test before adding one, use the cheapest test that can
+fail for this bug, and build expensive setup once.
+
 Test names are CLAIMS, not evidence: a name asserting a COMPARATIVE property
 (worst/best/first/last) needs the discriminating pair in the fixture — run the
 test against the PRE-FIX code and see the assertion FAIL, or the name overclaims.
@@ -394,12 +398,6 @@ items are ACCEPTED, or a validator that refuses everything would satisfy the
 refusal cases while being useless. Two items in ONE collection can also collide
 with EACH OTHER — with no external reference value involved — so validate
 intra-collection uniqueness as its own rule.
-
-A test is paid for on every later run, so before adding one load
-`writing-tests`: put it in the file that already tests the subject, write it as
-a pytest test (a `main()`/`check()` script named `test_*.py` is imported and
-never run), at the cheapest level that fails for the right reason, without
-`time.sleep`, and delete the tests your change makes obsolete.
 
 In repos with gates: assert the RETURN CODE of a process-driven subject, not
 only its output (a content-only assertion stays green across a crash; give

@@ -100,6 +100,8 @@ time.sleep(60)
 
 
 def main():
+    # Without this, begin_change/end_change run the real janitors on this host.
+    os.environ["FLEET_NO_HARNESS_CLEANUP"] = "1"
     with tempfile.TemporaryDirectory() as td:
         td = Path(td)
         state = td / "state"; state.mkdir()
@@ -161,9 +163,10 @@ def main():
     print("ALL PASS")
 
 
-def test_every_check_passes():
-    from script_checks import assert_script_passes
-    assert_script_passes(__file__)
+def test_begin_change_recovers_once_the_lock_holder_dies(script_sandbox):
+    _FAIL.clear()
+    main()  # exits 1 on a failure
+    assert _FAIL == []
 
 
 if __name__ == "__main__":

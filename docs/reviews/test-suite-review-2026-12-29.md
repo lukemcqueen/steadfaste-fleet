@@ -15,7 +15,7 @@ esther.
 | Tests of 1 s or more | 211 | 144 |
 | Tests of 5 s or more | 30 | 3 |
 | Slowest test | 30.1 s | 8.1 s |
-| `test_*.py` files in which pytest finds no test | 29 | 7, each listed with its reason |
+| `test_*.py` files in which pytest finds no test | 29 | 0 |
 | Shell test files that nothing ran | 20 | 10 |
 | A 0.2 s test file right after a full run | 54 s | 0.4 s |
 | Tests | 8,610 | 8,685 |
@@ -48,11 +48,11 @@ installer.
 ## Tests that never ran
 
 29 `test_*.py` files were scripts with their own `check()`. pytest collected no test in them; 28 ran no check at all,
-one ran its checks while being imported. 22 now
-run through `tests/plugins/script_checks.py`, in a throwaway home; two of them took 32 s and 17 s of plain waiting and
-take 1 to 2 s now. A check that such a script skips on a host is shown as a pytest warning. Ten shell suites run through `tests/test_shell_suites.py`.
+one ran its checks while being imported. All
+have a pytest test now, or were removed: `57b6f76d1` on main did the same work in parallel and its version was kept, with
+the waits of two of them (31 s and 16 s) cut to 1 to 2 s. Ten shell suites run through `tests/test_shell_suites.py`.
 
-The 7 that are left are in `ops/test-audit-allow.txt` with the reason. A new file of this kind fails
+`ops/test-audit-allow.txt` is empty. A new file of this kind fails
 `tests/test_test_suite_audit.py`.
 
 ## Tests that broke beside other runs
@@ -102,5 +102,5 @@ network access or the full git history; that was not checked one by one, nor on 
 python3 ~/.steadfaste-fleet/scripts/quality/test-suite-audit.py --repo . --out report.md
 ```
 
-The steps are in the skill `writing-tests`, section "Periodic test review". Every suite run also checks that no new
+The steps are in the skill `test-writing`, section "Periodic test review". Every suite run also checks that no new
 file of tests is invisible to pytest.

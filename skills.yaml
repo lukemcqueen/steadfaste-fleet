@@ -29,13 +29,13 @@ always:
 
 on_task:
   simple-code:
-    - name: writing-tests
+    - name: test-writing
       why: Where a test goes, what it may cost, what to delete; pytest must collect it (load before adding or changing any test)
   debug:
     - name: root-cause-debugging
       why: 6-phase root cause analysis with feedback loop
-    - name: writing-tests
-      why: The regression test goes in the subject's existing file, at the cheapest level that fails for the right reason
+    - name: test-writing
+      why: Regression tests — extend before adding, keep them fast
   review:
     - name: code-review
       why: Two-axis review (standards + spec)
@@ -49,6 +49,8 @@ on_task:
       why: Break large features into verifiable slices
     - name: subagent-driven-development
       why: Execute plans via parallel sub-agents
+    - name: test-writing
+      why: Decide whether a test is needed, its cheapest form and its time limit
   api:
     - name: api-documentation
       why: OpenAPI specs, schemas, auth docs

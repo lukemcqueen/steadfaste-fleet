@@ -201,9 +201,8 @@ def main() -> int:
     return 0
 
 
-def test_every_check_passes():
-    from script_checks import assert_script_passes
-    assert_script_passes(__file__)
+def test_review_queue_sweep(script_sandbox):
+    assert main() == 0, "see the FAIL lines in the captured output"
 
 
 if __name__ == "__main__":
