@@ -83,19 +83,26 @@ def _make(real: Path):
     """An empty, locked directory for this run. Not below /tmp: the enforcer treats that as scratch, which no home is."""
     cache = real / ".cache"
     cache.mkdir(parents=True, exist_ok=True)
-    # A killed run could not remove its own. The lock says whether a run is alive; a pid would not, because a run in a
-    # container that shares this home has pids of its own.
-    for old in cache.glob(PREFIX + "*"):
-        try:
-            lock = _locked(old)
-        except OSError:
-            continue                                # being made right now, or not ours to judge
-        if lock:
-            shutil.rmtree(old, ignore_errors=True)
-            lock.close()
-    home = Path(tempfile.mkdtemp(prefix=PREFIX, dir=cache))
-    (home / LOCK).touch()
-    return home, _locked(home)
+    # One run at a time: a new home has no lock yet when it appears, so a run that starts at the same moment would take
+    # it for a killed run's and delete it.
+    making = os.open(cache, os.O_RDONLY)
+    try:
+        fcntl.flock(making, fcntl.LOCK_EX)
+        # A killed run could not remove its own. The lock says whether a run is alive; a pid would not, because a run
+        # in a container that shares this home has pids of its own.
+        for old in cache.glob(PREFIX + "*"):
+            try:
+                lock = _locked(old)
+            except OSError:
+                continue                            # not ours to judge
+            if lock:
+                shutil.rmtree(old, ignore_errors=True)
+                lock.close()
+        home = Path(tempfile.mkdtemp(prefix=PREFIX, dir=cache))
+        (home / LOCK).touch()
+        return home, _locked(home)
+    finally:
+        os.close(making)
 
 
 def isolate(config) -> None:
