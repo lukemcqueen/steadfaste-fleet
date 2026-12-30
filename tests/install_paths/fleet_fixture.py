@@ -84,7 +84,7 @@ def _working_tree_files() -> list[str]:
 
 
 @pytest.fixture(scope="session")
-def source_template(tmp_path_factory) -> Path:
+def source_template(tmp_path_factory):
     """A git repo of the CURRENT working-tree files (copied and committed)."""
     dst = tmp_path_factory.mktemp("src-template") / "steadfaste-fleet"
     for rel in _working_tree_files():
@@ -99,7 +99,9 @@ def source_template(tmp_path_factory) -> Path:
     for cmd in (["git", "init", "-q", "-b", "main"], ["git", "add", "-A"],
                 ["git", "commit", "-q", "-m", "working tree"]):
         subprocess.run(cmd, cwd=dst, env=env, check=True, capture_output=True)
-    return dst
+    yield dst
+    # A failed run keeps its base directory; this copy is rebuilt from the working tree, so drop it.
+    shutil.rmtree(dst.parent, ignore_errors=True)
 
 
 class FleetEnv:
@@ -368,6 +370,12 @@ class PreparedEnvs:
         _copy_tree(pristine, work)
         return FleetEnv(work, self._template_factory, create=False), self._built[key]
 
+    def cleanup(self) -> None:
+        """Drop the pristine and discarded trees (most of a run's disk use). The last env of each
+        key stays, for a failed run."""
+        for tree in (*self.base.glob("discarded-*"), *self.base.glob("*/pristine")):
+            shutil.rmtree(tree, ignore_errors=True)
+
     def _discard(self, tree: Path) -> None:
         # Moved aside, not deleted: like every tmp_path it sits under pytest's base temp
         # directory, which pytest removes with the session's (deleting 40 trees here cost a minute).
@@ -379,7 +387,8 @@ class PreparedEnvs:
 def _prepared_envs(tmp_path_factory, request):
     envs = PreparedEnvs(tmp_path_factory.mktemp("prepared-envs"),
                         lambda: request.getfixturevalue("source_template"))
-    return envs
+    yield envs
+    envs.cleanup()
 
 
 @pytest.fixture
