@@ -23,7 +23,8 @@ single-receipt form. It prints `1 <receipt-path>` on authorisation, or `0`. Both
 pre-push hook and the enforcer's lock carve-out call THIS, so neither can drift into
 a weaker version of "covered".
 
-Two ways to authorise, in order:
+Three ways to authorise, in order (3 is asked by `scan_covering` only, because it needs
+more than one receipt):
 
   1. EXACT (always honoured): the receipt's tip_sha and base_sha equal the query's.
   2. CONTENT COVERAGE (2026-10-09): the receipt's ``reviewed_blobs`` cover every
@@ -34,6 +35,14 @@ Two ways to authorise, in order:
      been reviewed. Coverage, not equality — a range that GAINED a file the
      receipt does not cover still refuses (fail-closed), and a receipt with no
      ``reviewed_blobs`` is only ever accepted by rule 1.
+  3. UNEDITED MERGE (2026-12-30): the tip is a merge commit that git makes by itself
+     from its two parents (`git merge-tree --write-tree` exits 0 and gives exactly the
+     tip's tree), and each parent is already on the base's side or is itself authorised
+     by rules 1-3 against its own merge-base with the base. This is what lets the last
+     session to finish land several reviewed branches together: a file changed on two
+     branches has a blob no single receipt lists, yet every line of it was reviewed. An
+     edited or conflicted merge, a merge of more than two parents, or one unreviewed
+     parent is a no.
 
 Fail-closed by construction: any missing file, unparseable JSON, wrong verdict,
 missing value, unresolvable revision, or uncovered blob prints 0. Anything that is
@@ -139,7 +148,49 @@ def repo_slug(repo):
         return ""
 
 
-def scan_covering(state_dir, slug, tip, base, repo=None):
+# A landing merges a handful of branches one after another; a longer chain is a no, not a long wait.
+MAX_MERGE_DEPTH = 12
+
+
+def _git_out(repo, *args):
+    """The command's output, or None when it fails or cannot run."""
+    try:
+        r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def unedited_merge_parents(repo, tip):
+    """The two parents of a merge commit whose content is git's own merge of them, else None."""
+    ids = (_git_out(repo, "rev-list", "--parents", "-n", "1", tip) or "").split()
+    if len(ids) != 3:
+        return None
+    tree = _git_out(repo, "rev-parse", "--verify", "--quiet", f"{tip}^{{tree}}")
+    merged = _git_out(repo, "merge-tree", "--write-tree", ids[1], ids[2])   # git < 2.38: an error, so a no
+    return ids[1:] if tree and merged == tree else None
+
+
+def _merge_covered(state_dir, slug, tip, base, repo, depth):
+    """Rule 3. (ok, a receipt that covers one of the parents)."""
+    parents = unedited_merge_parents(repo, tip) if depth < MAX_MERGE_DEPTH else None
+    if not parents:
+        return False, None
+    found = None
+    for parent in parents:
+        parent_base = _git_out(repo, "merge-base", base, parent)
+        if not parent_base:
+            return False, None
+        if parent_base == parent:
+            continue                      # already on the base's side: nothing new comes in through it
+        ok, path = scan_covering(state_dir, slug, parent, parent_base, repo=repo, _depth=depth + 1)
+        if not ok:
+            return False, None
+        found = found or path
+    return bool(found), found
+
+
+def scan_covering(state_dir, slug, tip, base, repo=None, _depth=0):
     """(ok, receipt_path) for the newest receipt in state_dir that authorises tip/base.
 
     The hook and the enforcer both ask exactly this question, so the scan lives here
@@ -192,7 +243,7 @@ def scan_covering(state_dir, slug, tip, base, repo=None):
             continue
         if authorises(receipt, tip, base, queried):
             return True, str(path)
-    return False, None
+    return _merge_covered(state_dir, slug, tip, base, repo, _depth) if repo else (False, None)
 
 
 def _split_args(argv):

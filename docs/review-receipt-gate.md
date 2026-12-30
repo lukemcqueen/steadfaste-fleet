@@ -28,6 +28,11 @@ earned for range A can never authorise range B. That replay is the one failure
 that would make this gate worse than no gate. An **empty range** (`tip == base`,
 nothing to push) never authorises, even when a receipt names it exactly.
 
+**An unedited merge of reviewed branches is covered (2026-12-30).** A two-parent merge commit passes the
+scan when git's own merge of its parents gives exactly its tree, and each parent is already in the base or
+is covered by a receipt itself. A merge somebody edited, a third parent, or any git error is a no.
+`fleet-land.py` relies on this to push several sessions' work at once.
+
 **Runtime-only.** Receipts never live inside a repo.
 
 ## The receipt also stands in for the LOCK (2026-10-10)

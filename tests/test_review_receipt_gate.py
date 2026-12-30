@@ -115,7 +115,7 @@ def hook_checks():
         state.mkdir()
         (state / ".governance-fixture.json").write_text(json.dumps({"repo_slug": "steadfaste-fleet"}))
         if receipt:
-            (state / ".reviewed-steadfaste-fleet-fixture.json").write_text(json.dumps(receipt))
+            (state / f".reviewed-steadfaste-fleet-{tip}.json").write_text(json.dumps(receipt))
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         env.update(HOME=str(home), GOVERNANCE_STATE_DIR=str(state))
         r = subprocess.run(["bash", str(HOOK)], cwd=repo, env=env, capture_output=True, text=True,

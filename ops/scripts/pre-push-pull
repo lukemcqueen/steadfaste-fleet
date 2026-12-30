@@ -284,23 +284,12 @@ if [[ "$_IS_FLEET" == 1 && -f "$ALWAYS_REVIEW_LIST" ]]; then
       _CLEAN=0
       _RECEIPT="$GOVERNANCE_STATE_DIR/.reviewed-${REPO_SLUG}-${_TIP}.json"
       _ERRLOG="$GOVERNANCE_STATE_DIR/.receipt-check.err"
-      if [[ -f "$_RECEIPT" ]]; then
-        # stderr is KEPT (not discarded): a checker that fails to run must be
-        # diagnosable, and `|| echo 0` keeps the gate fail-closed regardless.
-        _CLEAN=$(python3 "$_CHECK" "$_RECEIPT" "$_TIP" "$_BASE" --repo "$_REPO_TOP" 2>>"$_ERRLOG" || echo 0)
-      fi
-      # CONTENT-coverage fallback (2026-10-09): a rebase rewrites the tip, so the
-      # receipt that authorised this content can be named for a tip that no longer
-      # exists. Let the shared validator decide — it accepts a receipt whose
-      # reviewed_blobs cover every blob THIS range changes, and refuses one that
-      # does not (a range that gained an unreviewed file still refuses).
-      if [[ "$_CLEAN" != "1" && -d "$GOVERNANCE_STATE_DIR" ]]; then
-        while IFS= read -r _cand; do
-          [[ -n "$_cand" ]] || continue
-          _CLEAN=$(python3 "$_CHECK" "$_cand" "$_TIP" "$_BASE" --repo "$_REPO_TOP" 2>>"$_ERRLOG" || echo 0)
-          if [[ "$_CLEAN" == "1" ]]; then _RECEIPT="$_cand"; break; fi
-        done < <(ls -t "$GOVERNANCE_STATE_DIR"/.reviewed-"${REPO_SLUG}"-*.json 2>/dev/null)
-      fi
+      # One call to the shared rule: this tip's own receipt, any receipt whose reviewed content covers every
+      # file of the range (a rebase renames the tip), or an unedited merge of covered commits (fleet-land.py).
+      # stderr is KEPT, so a checker that cannot run is diagnosable; `|| echo 0` keeps the gate fail-closed.
+      _SCAN=$(python3 "$_CHECK" --scan "$GOVERNANCE_STATE_DIR" "$REPO_SLUG" "$_TIP" "$_BASE" \
+                --repo "$_REPO_TOP" 2>>"$_ERRLOG" || echo 0)
+      case "$_SCAN" in 1\ *) _CLEAN=1; _RECEIPT="${_SCAN#1 }" ;; esac
       if [[ "$_CLEAN" != "1" ]]; then
         echo ""
         echo "❌  Push blocked: this range touches an always-review path and carries no clean review receipt."
@@ -311,7 +300,8 @@ if [[ "$_IS_FLEET" == 1 && -f "$ALWAYS_REVIEW_LIST" ]]; then
         echo "    The self-adversarial review must run and return CLEAN for THIS range"
         echo "    before it can be pushed — close the cycle, then push."
         echo "    Expected receipt: $_RECEIPT  (or any receipt in $GOVERNANCE_STATE_DIR whose"
-        echo "    reviewed_blobs cover every file this range changes)"
+        echo "    reviewed_blobs cover every file this range changes). A merge nobody edited passes when"
+        echo "    each of its parents has a receipt."
         echo ""
         exit 1
       fi

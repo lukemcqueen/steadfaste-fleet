@@ -314,6 +314,12 @@ def test_the_shared_rule(tmp_path):
     assert failures == []
 
 
+def test_an_unedited_merge_of_reviewed_branches(tmp_path):
+    failures.clear()
+    merge_rule_checks(_load(CHECK, "rrc_merge"), tmp_path)
+    assert failures == []
+
+
 def test_the_hook(tmp_path):
     failures.clear()
     hook_wiring_checks()
@@ -327,6 +333,78 @@ def test_the_enforcer(tmp_path):
     assert failures == []
 
 
+def _commit(repo, name, text, msg):
+    (repo / name).write_text(text)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", msg)
+    return _git(repo, "rev-parse", "HEAD").stdout.strip()
+
+
+def merge_rule_checks(rrc, tmp):
+    """Rule 3: git's own merge of two reviewed branches needs no review of its own; anything else does."""
+    slug, state = "steadfaste-fleet", Path(tmp) / "merge-state"
+    lines = [f"line {i}\n" for i in range(12)]
+    repo, _, _ = _mk_repo(tmp)
+    base = _commit(repo, "shared.py", "".join(lines), "a file both branches change")
+
+    def branch(name, index, extra=None):
+        _git(repo, "checkout", "-q", "-b", name, base)
+        return _commit(repo, "shared.py", "".join([*lines[:index], f"{name}\n", *lines[index + 1:]]), name)
+
+    def receipt(tip, verdict="CLEAN"):
+        return _write_receipt(state, slug, {"verdict": verdict, "tip_sha": tip, "base_sha": base,
+                                            "reviewed_blobs": rrc.range_blobs(repo, base, tip)})
+
+    def merge(name, *refs):
+        _git(repo, "checkout", "-q", "-b", name, base)
+        for ref in refs:
+            _git(repo, "merge", "-q", "--no-ff", "-m", f"merge {ref}", ref)
+        return _git(repo, "rev-parse", "HEAD").stdout.strip()
+
+    def allowed(tip, against=base):
+        return rrc.scan_covering(state, slug, tip, against, repo=repo)[0]
+
+    one, two = branch("one", 1), branch("two", 10)
+    both = merge("both", "one", "two")
+    receipt(one)
+    check("merge: one parent has no receipt", allowed(both), False)
+    receipt(two, "SKIPPED")
+    check("merge: one parent's review was skipped", allowed(both), False)
+    receipt(two)
+    check("merge: a file changed on two reviewed branches", allowed(both), True)
+    depth, rrc.MAX_MERGE_DEPTH = rrc.MAX_MERGE_DEPTH, 0
+    check("merge: rules 1 and 2 alone refuse it", allowed(both), False)
+    rrc.MAX_MERGE_DEPTH = depth
+
+    _git(repo, "checkout", "-q", "-b", "edited", both)
+    (repo / "shared.py").write_text((repo / "shared.py").read_text() + "slipped in\n")
+    _git(repo, "commit", "-q", "-a", "--amend", "-m", "merge two")
+    check("merge: edited by hand", allowed(_git(repo, "rev-parse", "HEAD").stdout.strip()), False)
+    check("merge: a commit after it", allowed(_commit(repo, "later.py", "x\n", "after")), False)
+
+    three = branch("three", 5)
+    receipt(three)
+    octopus = _git(repo, "commit-tree", f"{both}^{{tree}}", "-p", one, "-p", two, "-p", three, "-m", "x").stdout.strip()
+    check("merge: three parents at once", allowed(octopus), False)
+    check("merge: three branches one after another", allowed(merge("chain", "one", "two", "three")), True)
+
+    # main moved on: its commits are on the base's side and need no receipt here.
+    _git(repo, "checkout", "-q", "main")
+    moved = _commit(repo, "other.py", "main\n", "main moved")
+    _git(repo, "checkout", "-q", "-b", "late", moved)
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge one", "one")
+    late = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    check("merge: main moved on", allowed(late, moved), True)
+
+    branch("clash", 1)
+    clash = _commit(repo, "shared.py", (repo / "shared.py").read_text().replace("line 10\n", "clash too\n"), "more")
+    receipt(clash)
+    _git(repo, "checkout", "-q", "-b", "resolved", one)
+    _git(repo, "merge", "-q", "--no-ff", "-X", "ours", "-m", "merge clash", "clash")
+    check("merge: a conflict settled by an option", allowed(_git(repo, "rev-parse", "HEAD").stdout.strip()), False)
+    check("merge: without the repo nothing is assumed", rrc.scan_covering(state, slug, both, base)[0], False)
+
+
 def main():
     check("shared checker exists", CHECK.is_file(), True)
     check("enforcer exists", ENFORCER.is_file(), True)
@@ -336,6 +414,7 @@ def main():
     tmp = Path(tempfile.mkdtemp(prefix="push-receipt-"))
     try:
         rule_checks(_load(CHECK, "rrc_rule"), tmp)
+        merge_rule_checks(_load(CHECK, "rrc_merge"), tmp)
         hook_wiring_checks()
         hook_decision_checks(tmp)
         enforcer_checks(tmp)
