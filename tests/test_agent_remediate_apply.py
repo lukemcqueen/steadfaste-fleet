@@ -223,5 +223,9 @@ class _FakeSubprocess:
         return _real.CompletedProcess(cmd, 0, stdout="resumed", stderr="")
 
 
+def test_remediate_apply_reports_once_and_respects_its_gates(script_sandbox):
+    assert main() == 0, "see the FAIL lines in the captured output"
+
+
 if __name__ == "__main__":
     sys.exit(main())

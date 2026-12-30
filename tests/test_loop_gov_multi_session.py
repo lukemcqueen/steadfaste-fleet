@@ -43,16 +43,23 @@ import time
 from pathlib import Path
 
 _MCP_PATH = Path(__file__).resolve().parents[1] / "mcp-servers" / "loop-gov-mcp.py"
-_spec = importlib.util.spec_from_file_location("loop_gov_mcp", _MCP_PATH)
-mcp = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(mcp)
+
+
+def _load():
+    """Loaded per run, so importing this file runs nothing."""
+    spec = importlib.util.spec_from_file_location("loop_gov_mcp", _MCP_PATH)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
 
 _FAIL = []
 HOLD_S = 8.0  # > old 5s busy_timeout, < new 30s — beats old, fits new
 
 
 def _reset(home: Path):
-    """Repoint the module's DB at a fresh temp sandbox."""
+    """Load the server with its DB in a fresh temp sandbox; returns the module."""
+    mcp = _load()
     mcp.LOOP_DB = home / "loop.db"
     mcp.CONFIG_PATH = home / "config.json"
     mcp.CACHE_DB = home / "cache.db"
@@ -60,6 +67,7 @@ def _reset(home: Path):
     mcp.FORCE_AUDIT_PATH = mcp.GOVERNANCE_STATE_DIR / "force-acquire-audit.json"
     mcp.GOVERNANCE_STATE_DIR.mkdir(parents=True, exist_ok=True)
     mcp._require_dogfood = lambda: None
+    return mcp
 
 
 def _setup_db(path: str) -> None:
@@ -100,10 +108,11 @@ def _insert(conn, task_id: str) -> str:
 # ── Worker processes (each is its own OS process + own connection) ──
 
 
-def _worker_hold(path: str, task_id: str, hold_s: float, q) -> None:
+def _worker_hold(path: str, task_id: str, hold_s: float, q, held) -> None:
     """Take the write lock, hold it hold_s seconds, then commit one row."""
     conn = sqlite3.connect(path, timeout=30.0)
     conn.execute("BEGIN IMMEDIATE")
+    held.set()
     time.sleep(hold_s)
     conn.execute(
         "INSERT INTO loop_cycles (task_id, cycle_num, completeness, quality, "
@@ -129,7 +138,7 @@ def _worker_busy(path: str, task_id: str, timeout_s: float, q) -> None:
 def main() -> int:
     ctx = multiprocessing.get_context("fork")
     home = Path(tempfile.mkdtemp(prefix="gov-multi-session-test-"))
-    _reset(home)
+    mcp = _reset(home)
     db = str(mcp.LOOP_DB)
     _setup_db(db)
 
@@ -147,10 +156,12 @@ def main() -> int:
 
     # ── B: two concurrent PROCESSES; second succeeds under 30s fix ──
     qb = ctx.Queue()
-    hold_p = ctx.Process(target=_worker_hold, args=(db, "held-b", HOLD_S, qb))
+    held_b = ctx.Event()
+    hold_p = ctx.Process(target=_worker_hold, args=(db, "held-b", HOLD_S, qb, held_b))
     busy_p = ctx.Process(target=_worker_busy, args=(db, "writer-b", 30.0, qb))
     hold_p.start()
-    time.sleep(0.3)  # ensure holder acquires write lock before busy writer starts
+    if not held_b.wait(30):  # the writer must start while the lock is held
+        _FAIL.append("B: holder never took the write lock")
     busy_p.start()
     hold_p.join(timeout=40)
     busy_p.join(timeout=120)
@@ -166,10 +177,12 @@ def main() -> int:
 
     # ── C: CONTROL — old 5s default, same hold, MUST fail with 'locked' ──
     qc = ctx.Queue()
-    hold_c = ctx.Process(target=_worker_hold, args=(db, "held-c", HOLD_S, qc))
+    held_c = ctx.Event()
+    hold_c = ctx.Process(target=_worker_hold, args=(db, "held-c", HOLD_S, qc, held_c))
     busy_c = ctx.Process(target=_worker_busy, args=(db, "writer-c", 5.0, qc))
     hold_c.start()
-    time.sleep(0.3)
+    if not held_c.wait(30):
+        _FAIL.append("C: holder never took the write lock")
     busy_c.start()
     hold_c.join(timeout=40)
     busy_c.join(timeout=120)
@@ -219,6 +232,11 @@ def main() -> int:
     print(f"  C: control with OLD 5s timeout FAILED under same hold — "
           f"proves fix required: {results_c['writer-c'][0]!r}")
     return 0
+
+
+def test_concurrent_sessions_wait_for_the_write_lock(script_sandbox):
+    _FAIL.clear()
+    assert main() == 0, "see the FAIL lines in the captured output"
 
 
 if __name__ == "__main__":

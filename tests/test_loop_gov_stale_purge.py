@@ -28,15 +28,23 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 _MCP_PATH = Path(__file__).resolve().parents[1] / "mcp-servers" / "loop-gov-mcp.py"
-_spec = importlib.util.spec_from_file_location("loop_gov_mcp", _MCP_PATH)
-mcp = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(mcp)
+mcp = None  # loaded by _reset(), so importing this file runs nothing
+
+
+def _load():
+    spec = importlib.util.spec_from_file_location("loop_gov_mcp", _MCP_PATH)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
 
 _FAIL = []
 
 
 def _reset(home: Path):
     """Repoint the module's DB + state dir at a fresh temp sandbox."""
+    global mcp
+    mcp = _load()
     mcp.LOOP_DB = home / "loop.db"
     mcp.CONFIG_PATH = home / "config.json"
     mcp.CACHE_DB = home / "cache.db"
@@ -149,6 +157,11 @@ def main() -> int:
         return 1
     print("PASS — loop-gov stale purge: A(time-only) B(naive) C(fresh) D(purge+resolve) E(sweep-all) all green")
     return 0
+
+
+def test_loop_gov_stale_purge(script_sandbox):
+    _FAIL.clear()
+    assert main() == 0, "see the FAIL lines in the captured output"
 
 
 if __name__ == "__main__":
