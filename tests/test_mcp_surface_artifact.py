@@ -165,7 +165,7 @@ def test_planned_harnesses_remain_visible_as_unwired_gaps():
         assert re.search(r"^\s+why:\s*\S", block, re.M), (
             f"planned harness {name} needs a reason for its unwired state")
         # A planned harness has no MCP surface yet, so it may not claim one. It may carry a
-        # capability that IS wired (kilo's write gate): that one must name a real script.
+        # capability that IS wired (a write gate): that one must name a real script.
         caps = re.findall(r"^      ([a-z-]+):\n(?:        .*\n|\s*\n)*?        register:\s*(\S+)",
                           block, re.M)
         for cap, script in caps:

@@ -83,12 +83,11 @@ TEST_BLOCK = f"""{TEST_BEGIN}
 {TEST_END}
 """
 
-# agent home directory -> its user-level instruction file. Kilo is built on opencode and takes the same
-# file name; that it reads it is not proven. Cursor has no such file (user rules live in its settings).
+# agent home directory -> its user-level instruction file. Cursor has no such file (user rules live in its settings).
 # Hermes agents get the rules from the always-loaded skills (execute-right, verify-and-ship).
 GLOBAL_FILES = {".claude": "CLAUDE.md", ".codex": "AGENTS.md",
                 ".pi/agent": "AGENTS.md", ".config/opencode": "AGENTS.md",
-                ".config/kilo": "AGENTS.md", ".copilot": "copilot-instructions.md"}
+                ".copilot": "copilot-instructions.md"}
 
 OLD_TEXT = [
     (re.compile(r"\*\*Worktrees only\.\*\*\s+Work\s+in\s+the\s+assigned\s+`git\s+worktree`\s+"

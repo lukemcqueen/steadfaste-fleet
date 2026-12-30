@@ -308,7 +308,7 @@ Enforced by `ops/scripts/lib/session-store-guard.py` (one policy; loads only
 from the deployed copy) through the Claude Code hook
 (`session-store-hook.py`) and the Hermes enforcer; the doctor's
 "Session-store guard" check names every harness with no pre-tool hook (codex,
-pi, opencode, copilot, cursor, kilo, docker-agent), where this paragraph is the
+pi, opencode, copilot, cursor, docker-agent), where this paragraph is the
 only control. It is a lane guard, not a security boundary: a script that
 builds the path at run time is not seen, and fleet-context `session_search`
 reads across sessions server-side (residuals r1–r5 in the module docstring).

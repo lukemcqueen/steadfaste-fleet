@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# Install the fleet write gate as an OpenCode plugin, or as a Kilo plugin with the argument `kilo`
-# (one plugin file serves both). One harness per call, so removing one never ungates the other.
+# Install the fleet write gate as an OpenCode plugin.
 # OpenCode 1.x and 2.x read the same directory, so one install gates both, and --remove ungates both.
 #
-# Surface: <config>/{opencode,kilo}/plugin/fleet-write-gate.js, the directory both harnesses load
+# Surface: <config>/opencode/plugin/fleet-write-gate.js, the directory OpenCode loads
 # plugins from at start. <config> is ${XDG_CONFIG_HOME:-~/.config}. No config file is edited and
 # no other plugin is touched. It is a copy, not a link: a dangling link would be skipped by the
 # harness and leave its tools ungated, while a copy without its gate refuses every write.
@@ -22,11 +21,8 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=mcp-surface.inc.sh
 . "${HERE}/mcp-surface.inc.sh"
 
-usage() { echo "Usage: $(basename "$0") [opencode|kilo] [--check|--remove]"; }
+usage() { echo "Usage: $(basename "$0") [--check|--remove]"; }
 HARNESS="opencode"
-case "${1:-}" in
-  opencode|kilo) HARNESS="$1"; shift ;;
-esac
 MODE="add"
 case "${1:-}" in
   "") ;;
@@ -80,13 +76,9 @@ if [[ "${MODE}" == "remove" ]]; then
 fi
 
 BIN=""
-if [[ "${HARNESS}" == "kilo" ]]; then
-  VERIFIED=(7.8.32)
-else
-  VERIFIED=(1.15.10 2.5.1)
-  # The binary the fleet launcher runs first (ops/scripts/opencode-fleet).
-  if [[ -x "${HOME}/.opencode/bin/opencode" ]]; then BIN="${HOME}/.opencode/bin/opencode"; fi
-fi
+VERIFIED=(1.15.10 2.5.1)
+# The binary the fleet launcher runs first (ops/scripts/opencode-fleet).
+if [[ -x "${HOME}/.opencode/bin/opencode" ]]; then BIN="${HOME}/.opencode/bin/opencode"; fi
 if [[ -z "${BIN}" ]]; then BIN="$(resolve_cli "${HARNESS}" || true)"; fi
 if [[ -z "${BIN}" ]]; then
   echo "${LABEL}: ${HARNESS} not found - nothing to wire, nothing verified (not a fault)."

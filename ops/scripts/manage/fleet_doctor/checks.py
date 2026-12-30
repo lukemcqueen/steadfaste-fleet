@@ -1484,7 +1484,7 @@ def check_candor_guard(res):
 _WRITE_GATE_UPDATE = "Run: bash ~/steadfaste-fleet/ops/scripts/fleet-update.sh"
 # Above codex's own 30 s app-server bound, so the installer's reason normally arrives first.
 _WRITE_GATE_CODEX_TIMEOUT = 45
-# The plugin installer only runs `<harness> --version` (a node start for kilo).
+# The plugin installer only runs `opencode --version`.
 _WRITE_GATE_PLUGIN_TIMEOUT = 30
 # Hermes declares no governance-gate capability because its enforcer plugin gates tool calls itself.
 _WRITE_GATE_NATIVE = {"hermes"}
@@ -1580,7 +1580,7 @@ def _write_gate_codex():
 
 
 def plugin_harness_present(harness: str) -> bool:
-  """opencode or kilo is on this host: the places install-opencode-governance.sh looks."""
+  """opencode is on this host: the places install-opencode-governance.sh looks."""
   if shutil.which(harness):
     return True
   fallback = os.environ.get("MCP_CLI_FALLBACK_DIRS", "/opt/homebrew/bin:/usr/local/bin")
@@ -1592,15 +1592,14 @@ def plugin_harness_present(harness: str) -> bool:
 
 
 def _write_gate_plugin(harness: str):
-  """(status, detail, fix) for opencode or kilo, or None when it is not on this host. Asks the
+  """(status, detail, fix) for opencode, or None when it is not on this host. Asks the
   deployed installer's --check, which compares the installed plugin with the deployed one and
   refuses a harness version the plugin was not verified on."""
   if not plugin_harness_present(harness):
     return None
   root = HOME / ".steadfaste-fleet"
   installer = root / "scripts" / f"install-{harness}-governance.sh"
-  shared = root / "scripts" / "install-opencode-governance.sh"
-  for f in (installer, shared, root / "harnesses" / "opencode" / "fleet-write-gate.js"):
+  for f in (installer, root / "harnesses" / "opencode" / "fleet-write-gate.js"):
     if not f.is_file():
       return "FAIL", f"not deployed ({f})", _WRITE_GATE_UPDATE
   register = f"bash ~/.steadfaste-fleet/scripts/install-{harness}-governance.sh"
@@ -1627,8 +1626,7 @@ def _write_gate_plugin(harness: str):
 
 
 _WRITE_GATE_PROBES = {"claude-code": _write_gate_claude, "codex": _write_gate_codex,
-                      "opencode": lambda: _write_gate_plugin("opencode"),
-                      "kilo": lambda: _write_gate_plugin("kilo")}
+                      "opencode": lambda: _write_gate_plugin("opencode")}
 
 
 def _write_gate_coverage() -> str:

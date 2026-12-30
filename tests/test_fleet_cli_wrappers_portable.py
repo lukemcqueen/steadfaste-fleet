@@ -1,4 +1,4 @@
-"""The codex/kilo/opencode fleet entrypoints run on macOS AND Linux, from the
+"""The codex/opencode fleet entrypoints run on macOS AND Linux, from the
 deployed copy, under the minimal PATH that cron/launchd/systemd give them.
 
 Hermetic: a tmp HOME, stub CLIs, the test's own python as the fleet venv, the
@@ -15,7 +15,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 SCRIPTS = REPO / "ops" / "scripts"
-WRAPPERS = ("codex", "kilo", "opencode")
+WRAPPERS = ("codex", "opencode")
 MINIMAL_PATH = "/usr/bin:/bin"
 
 
@@ -45,7 +45,6 @@ def _run(script, home, **extra):
 
 
 @pytest.mark.parametrize("name,override", [("codex", "CODEX_FLEET_BIN"),
-                                           ("kilo", "KILO_FLEET_BIN"),
                                            ("opencode", "OPENCODE_FLEET_BIN")])
 def test_deployed_wrapper_runs_under_a_minimal_path(tmp_path, name, override):
     d = _deploy(tmp_path)
@@ -59,7 +58,7 @@ def test_deployed_wrapper_runs_under_a_minimal_path(tmp_path, name, override):
         assert "--model qwen/qwen3-coder" in r.stdout
 
 
-@pytest.mark.parametrize("name", ["codex", "kilo"])
+@pytest.mark.parametrize("name", ["codex"])
 def test_wrapper_finds_a_user_npm_global_install(tmp_path, name):
     """Linux: `npm install -g` with a user prefix lands in ~/.npm-global/bin,
     which a cron/systemd PATH never contains."""
@@ -74,7 +73,7 @@ def test_wrapper_finds_a_user_npm_global_install(tmp_path, name):
     assert ".npm-global/bin/" + name in r.stdout
 
 
-@pytest.mark.parametrize("name", ["codex", "kilo"])
+@pytest.mark.parametrize("name", ["codex"])
 def test_wrapper_searches_the_linux_install_locations(name):
     src = (SCRIPTS / f"{name}-fleet").read_text()
     for loc in ("/usr/local/bin/", "/usr/bin/", ".npm-global/bin/", "NVM_BIN",

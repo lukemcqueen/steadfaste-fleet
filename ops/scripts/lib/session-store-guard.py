@@ -33,7 +33,7 @@ grants file and access log are never writable by a typed write tool.
 Residuals (a lane guard, NOT a security boundary — same uid can always run a program):
   r1  a script or interpreter that builds the path at run time (python -c, a saved script) is not
       seen; only typed tool arguments and shell command text are judged.
-  r2  harnesses without a pre-tool hook (codex, pi, opencode, copilot, cursor, kilo, docker-agent)
+  r2  harnesses without a pre-tool hook (codex, pi, opencode, copilot, cursor, docker-agent)
       are not enforced; the doctor reports them and AGENTS.md covers them by instruction.
   r3  the operator CLI's TTY/env check is advisory: `script -q /dev/null ...` plus `env -u` defeat
       it. The detector refuses command text naming the grants file or the CLI's grant/revoke

@@ -12,7 +12,6 @@ from fleet_fixture import BASH32, INSTALL, REPO
 SCRIPTS = REPO / "ops" / "scripts"
 INSTALLERS = ["install-claude-mcp.sh", "install-codex-mcp.sh", "install-codex-governance.sh",
               "install-opencode-mcp.sh", "install-opencode-governance.sh",
-              "install-kilo-governance.sh",
               "install-hermes-mcp.sh", "install-claude-governance.sh", "install-pi-mcp.sh",
               "install-pi-integration.sh", "install-score-hook.sh",
               "install-fleet-update-cron.sh"]
@@ -70,7 +69,7 @@ def test_claude_mcp_remove_with_cli_drives_it_then_sweeps(fleet_env):
 @pytest.mark.parametrize("script", ["install-claude-mcp.sh", "install-claude-governance.sh",
                                     "install-codex-mcp.sh", "install-opencode-mcp.sh",
                                     "install-codex-governance.sh",
-                                    "install-opencode-governance.sh", "install-kilo-governance.sh",
+                                    "install-opencode-governance.sh",
                                     "install-pi-mcp.sh", "install-pi-integration.sh",
                                     "install-hermes-mcp.sh"])
 def test_remove_with_harness_absent_exits_0_and_writes_nothing(fleet_env, script):
