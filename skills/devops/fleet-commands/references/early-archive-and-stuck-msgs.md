@@ -73,8 +73,10 @@ behavior — can cause a crash before the archive runs.
 
 The doctor's bus E2E check now has a dedicated "Bus stuck msgs" check that:
 1. Queries the PGMQ API for `processing_count` on `inbox_{agent}`
-2. FAIL if `processing_count > 0` → "Handler is crashing before archive — run:
+2. Looks again for up to 20 s while a message is in `processing`: a healthy one is
+   there only between the handler's read and its archive
+3. FAIL if it is still there → "Handler is crashing before archive — run:
    git pull && fleet-update.sh"
-3. PASS if queue is empty — no stuck messages
+4. PASS if queue is empty — no stuck messages
 
 This catches Esther's exact symptom.

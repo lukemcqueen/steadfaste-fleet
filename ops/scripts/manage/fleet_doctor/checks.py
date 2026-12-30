@@ -3241,6 +3241,50 @@ def check_cron_runtime_scripts(res):
       f"{runtime} is a separate directory from {deploy} — cron scripts run STALE copies",
       "Remove unique files from ~/.hermes/scripts (back them up first), then run: bash fleet-update.sh to symlink")
 
+# The handler archives a message seconds after reading it; one whose handler crashed stays
+# in 'processing' until its 120 s read timeout ends (agent-message-handler.py read_inbox).
+STUCK_MSG_SETTLE_S = 20
+STUCK_MSG_POLL_S = 2
+
+
+def _bus_queue_info(queue):
+  """The bus's own row for a queue: {name, depth, processing, dlq, parent, created}."""
+  import base64
+  import urllib.error
+  import urllib.request
+  from lib.fleet_bus import BUS_URL, FLEET_BUS_TOKEN, FLEET_BUS_AUTH
+  # Try Bearer if token available, then fall back to Basic auth on 401/403.
+  # The orchestrator bus accepts Basic (.env); a stale Bearer
+  # token in .env must not mask the check as SKIP (2026-08-10).
+  attempts = []
+  if FLEET_BUS_TOKEN:
+    attempts.append(("Bearer", FLEET_BUS_TOKEN))
+  if FLEET_BUS_AUTH:
+    attempts.append(("Basic", base64.b64encode(FLEET_BUS_AUTH.encode()).decode()))
+  for scheme, creds in attempts:
+    req = urllib.request.Request(f"{BUS_URL}/api/pgmq/queue/{queue}")
+    if creds:
+      req.add_header("Authorization", f"{scheme} {creds}")
+    try:
+      return json.loads(urllib.request.urlopen(req, timeout=8).read().decode())
+    except urllib.error.HTTPError as e:
+      if e.code not in (401, 403) or scheme == attempts[-1][0]:
+        raise
+  raise RuntimeError("no auth scheme accepted by bus")
+
+
+def _settled_queue_counts(get_info, sleep=None):
+  """(pending, processing), looking again until nothing is in 'processing' or time is up."""
+  sleep = sleep or time.sleep
+  info = get_info()
+  for _ in range(STUCK_MSG_SETTLE_S // STUCK_MSG_POLL_S):
+    if not info.get("processing", 0):
+      break
+    sleep(STUCK_MSG_POLL_S)
+    info = get_info()
+  return info.get("depth", 0), info.get("processing", 0)
+
+
 def _check_bus_e2e(res):
   """End-to-end bus test: config → health → self round-trip → stuck msgs → EXEC path."""
   try:
@@ -3379,41 +3423,14 @@ def _check_bus_e2e(res):
   # Catches the exact symptom on Esther: handler reads but crashes before archive,
   # leaving messages stuck in 'processing' state that loop forever on VT expiry.
   # Query PGMQ API directly since health endpoint returns queue count, not per-queue details.
+  # One look is not enough: a healthy message is in 'processing' too, between the
+  # handler's read and its archive (it blocked a push that way, 2026-12-31).
   try:
-    import urllib.error
-    import urllib.request
-    from lib.fleet_bus import BUS_URL, FLEET_BUS_TOKEN, FLEET_BUS_AUTH
-    bus_url = BUS_URL
-    # Try Bearer if token available, then fall back to Basic auth on 401/403.
-    # The orchestrator bus accepts Basic (.env); a stale Bearer
-    # token in .env must not mask the check as SKIP (2026-08-10).
-    import base64
-    attempts = []
-    if FLEET_BUS_TOKEN:
-      attempts.append(("Bearer", FLEET_BUS_TOKEN))
-    if FLEET_BUS_AUTH:
-      attempts.append(("Basic", base64.b64encode(FLEET_BUS_AUTH.encode()).decode()))
-    resp = None
-    q_info = None
-    for scheme, creds in attempts:
-      req = urllib.request.Request(f"{bus_url}/api/pgmq/queue/{queue}")
-      if creds:
-        req.add_header("Authorization", f"{scheme} {creds}")
-      try:
-        resp = urllib.request.urlopen(req, timeout=8)
-        q_info = json.loads(resp.read().decode())
-        break
-      except urllib.error.HTTPError as e:
-        if e.code not in (401, 403) or scheme == attempts[-1][0]:
-          raise
-    if q_info is None:
-      raise RuntimeError("no auth scheme accepted by bus")
-    # list_queues() returns {name, depth, processing, dlq, parent, created}
-    pending_count = q_info.get("depth", 0)
-    processing_count = q_info.get("processing", 0)
+    pending_count, processing_count = _settled_queue_counts(lambda: _bus_queue_info(queue))
     if processing_count > 0:
       res.add("Bus stuck msgs", "FAIL",
-          f"{processing_count} message(s) stuck in 'processing' state for {queue}",
+          f"{processing_count} message(s) stuck in 'processing' state for {queue} "
+          f"(still there after {STUCK_MSG_SETTLE_S}s)",
           "Handler is crashing before archive — run: git pull && fleet-update.sh ")
     elif pending_count > 0:
       res.add("Bus stuck msgs", "WARN",
