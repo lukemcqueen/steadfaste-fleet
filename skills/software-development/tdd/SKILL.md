@@ -1,6 +1,6 @@
 ---
 
-version: 1.0.0
+version: 1.1.0
 name: tdd
 description: Test-driven development. Use when the user wants to build features or fix bugs test-first, mentions "red-green-refactor", or wants integration tests.
 ---
@@ -33,6 +33,8 @@ When the shape of that interface is itself in question (how deep the module is, 
 - **Tautological**: the assertion recomputes the expected value the way the code does (`expect(add(a, b)).toBe(a + b)`, a snapshot derived by hand the same way, a constant asserted equal to itself), so it passes by construction and can never disagree with the code. Expected values must come from an independent source of truth: a known-good literal, a worked example, the spec.
   **Look for it at the INDIRECTION, not only in the formula.** When a guard compares A against B, trace whether A and B can reach the same implementation: a wrapper that delegates through a subprocess, a CLI hop, or an import is `assert impl == impl`, and the hop hides that from a plain reading — the test stays green through a refactor that moves the shared implementation, which is precisely when drift protection mattered. The test is independent only if a change to ONE side alone can fail it, so name the mutation that would turn the guard red BEFORE citing it as coverage. Ship the re-pinned form alongside: drive the CALLER's own observable decision over a HAND-STATED corpus (literals, a worked example, the spec) rather than against either implementation, and say in the docstring that the old comparison now proves wiring only — otherwise a green tautology is read as coverage the change does not have.
 - **Horizontal slicing**: writing all tests first, then all implementation. Bulk tests verify _imagined_ behavior: you test the _shape_ of things rather than user-facing behavior, the tests go insensitive to real changes, and you commit to test structure before understanding the implementation. Work in **vertical slices** instead: one test → one implementation → repeat, each test a **tracer bullet** that responds to what the last cycle taught you.
+
+- **Duplicate**: a new test that fails for exactly the same reasons as an existing one. It adds run time and a second place to edit, and catches nothing new. Search the tests for the behaviour first, then add a case to the existing test. The `test-writing` skill has the steps, and the limits on what a test may cost.
 
 ## Rules of the loop
 

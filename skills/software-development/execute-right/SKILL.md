@@ -365,6 +365,10 @@ test, one vertical tracer-bullet slice per cycle — never all tests then all
 implementation. Exceptions (ask first): throwaway prototypes, generated code,
 config files. "Just this once" is rationalization.
 
+**Before writing or editing any test, load the `test-writing` skill**: extend or
+parametrize an existing test before adding one, use the cheapest test that can
+fail for this bug, and build expensive setup once.
+
 Test names are CLAIMS, not evidence: a name asserting a COMPARATIVE property
 (worst/best/first/last) needs the discriminating pair in the fixture — run the
 test against the PRE-FIX code and see the assertion FAIL, or the name overclaims.
