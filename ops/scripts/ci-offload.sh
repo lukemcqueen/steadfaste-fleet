@@ -380,7 +380,9 @@ lib=""
 for c in "$here/lib" "${HOME}/.steadfaste-fleet/scripts/lib"; do
   if [ -f "$c/full-run-queue.py" ] && [ -f "$c/test-select.py" ]; then lib="$c"; break; fi
 done
-if [ "$alone" -eq 0 ] && [ -n "$lib" ]; then
+if [ "$alone" -eq 0 ] && [ -z "$lib" ]; then
+  warn "note: full-run-queue.py or test-select.py was not found (run fleet-update.sh), so work already merged into ${BASE} is not added to this run"
+elif [ "$alone" -eq 0 ]; then
   needs_full="$full"
   if [ "$needs_full" -eq 0 ]; then
     sel=0; "$PY" "$lib/test-select.py" --repo "$top" --base FETCH_HEAD > /dev/null 2> "$tmp/select.err" || sel=$?

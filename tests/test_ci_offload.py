@@ -110,6 +110,8 @@ class Box:
         git(tmp, "init", "-q", "--bare", "-b", "main", str(self.remote))
         git(tmp, "init", "-q", "-b", "main", str(self.work))
         git(self.work, "remote", "add", "origin", str(self.remote))
+        # No identity made up from the host name: a host without one (the CI box) and this one act alike.
+        git(self.work, "config", "user.useConfigOnly", "true")
         (self.work / "a.txt").write_text("one\n")
         git(self.work, "add", "a.txt")
         git(self.work, "commit", "-q", "-m", "base")
@@ -141,7 +143,7 @@ class Box:
                       view=[self.run_json("in_progress", ""), self.run_json("completed", conclusion)],
                       log=log, **kw)
 
-    def helper(self, *args: str, env: dict | None = None):
+    def helper(self, *args: str, env: dict | None = None, script: Path = HELPER):
         e = dict(os.environ)
         e.update({
             "PATH": f"{self.bin}{os.pathsep}{e['PATH']}",
@@ -151,10 +153,12 @@ class Box:
             "CI_OFFLOAD_START_SECONDS": "0",
             "GIT_CONFIG_GLOBAL": os.devnull,
             "GIT_CONFIG_SYSTEM": os.devnull,
+            "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com",
         })
         e.pop("GIT_DIR", None)
         e.update(env or {})
-        return subprocess.run(["bash", str(HELPER), *args], cwd=self.work, env=e,
+        return subprocess.run(["bash", str(script), *args], cwd=self.work, env=e,
                               capture_output=True, text=True, timeout=120)
 
     def remote_branches(self) -> list[str]:
@@ -638,3 +642,26 @@ def test_known_bad_a_selector_that_fails_is_reported(box: Box):
     assert _sent(box, done)[1] == box.sha
     out = done.stdout + done.stderr
     assert "the test selector failed (exit 2)" in out and "selector broke" in out
+
+
+def test_known_bad_a_host_with_no_git_identity_says_the_merged_work_is_left_out(box: Box):
+    """The merge cannot be committed there: the commit itself is sent, with the reason, and nothing is left behind."""
+    _merged_on_the_remote(box)
+    done = box.helper("--full", "--no-wait", "--keep-branch", env={
+        "GIT_AUTHOR_NAME": "", "GIT_AUTHOR_EMAIL": "", "GIT_COMMITTER_NAME": "", "GIT_COMMITTER_EMAIL": ""})
+    assert _sent(box, done)[1] == box.sha
+    out = done.stdout + done.stderr
+    assert "left out" in out and "merged by a peer" in out and "ident" in out
+    assert git(box.work, "for-each-ref", "refs/heads/land") == ""
+
+
+def test_known_bad_a_helper_without_its_library_files_says_so(box: Box):
+    """Copied on its own, on a host with no fleet install: the commit itself is sent, and the gap is named."""
+    _merged_on_the_remote(box)
+    lone = box.tmp / "lone" / HELPER.name
+    lone.parent.mkdir()
+    lone.write_bytes(HELPER.read_bytes())
+    for args, said in ((("--full",), True), (("--full", "--alone"), False)):
+        done = box.helper(*args, "--no-wait", "--keep-branch", env={"HOME": str(lone.parent)}, script=lone)
+        assert _sent(box, done)[1] == box.sha
+        assert ("full-run-queue.py or test-select.py was not found" in done.stdout + done.stderr) is said
