@@ -315,7 +315,8 @@ design's "do these by hand" list, which this plan relies on unchanged.
   at commit time, and the same content would reach `main` anyway, but
   unfinished work is visible sooner. Deleting the branch does not unpublish it.
 - **`main` results arrive later** when agents queue runs ahead of it. A `main`
-  push waits behind at most the one run in progress plus whatever is queued.
+  push waits behind the run in progress plus whatever is queued; a newer push
+  to main replaces one that still waits.
 - **168 tests do not run on the box** (need a deployed fleet, Hermes or node).
   A green run on esther is not proof for those; they still run on agent hosts.
 - **A half-hour wait per result.** Fine for a final check before landing, poor
@@ -339,11 +340,25 @@ could wait an hour behind other runs. Now:
 - **`ci/` branch:** compared with `origin/main`, so everything the branch adds
   is selected. `ci-offload.sh --full` pushes `ci/<agent>/<name>.full`, which
   the workflow runs in full. A manual run is also full.
-- **main:** job `test` compares the push with the commit main held before it
-  (`github.event.before`). It is never cancelled by the next push: the next
-  push is compared with this one, so a cancelled run would leave this push's
-  change selected by no run. Job `full-main` then runs the full suite, unless
-  `test` already did; a newer push to main replaces an unfinished `full-main`.
+- **main:** the box tests the newest commit only. Job `test` checks out the tip
+  of main when it starts and compares it with the last commit whose tests gave
+  an answer (pass or fail). That commit is in a record beside the checkout
+  (`main-tested`; `main-tested.full` for the full suite). Pushes that wait
+  collapse into the newest one; a run that has started finishes. A run that was
+  stopped or crashed records nothing, so its change stays in the next range.
+  No usable record, or the recorded commit failed: the full suite runs, because
+  the tests a later change selects need not include the one that failed. A run
+  whose commit is already recorded repeats the recorded result without testing;
+  a re-run or a manual run tests again.
+- **Full suite:** job `full`, started only when job `test` asks for it, so it
+  queues behind the small runs already waiting. On main it runs for each newest
+  tip the full suite has not answered for.
+- **Limits:** GitHub has no priorities, so a small run pushed after a full run
+  has queued waits for it (only a second runner changes that). The run listed
+  for one commit can show the result of a newer one; its log names the commit
+  tested. After a failed test job on main the full suite is skipped for that
+  commit, and the next push gets it. A job of a `ci/` branch runs as the same
+  user and could alter the record (the trust boundary under "Risks" above).
 - **Merged work rides along (2026-12-30):** when the selector or `--full` asks
   for the full suite, `ci-offload.sh` sends the commit merged with everything
   already on main, here or on origin (`full-run-queue.py gather`), and names the
@@ -353,23 +368,25 @@ could wait an hour behind other runs. Now:
 
 Limits:
 
-- A defect the selection misses is found by `full-main` or the dev host's
+- A defect the selection misses is found by the full suite on main (job `full`) or the dev host's
   post-landing suite, after landing, not before. Escapes are not recorded on
   the CI box (`escapes.jsonl` is written by `fleet-test.sh` on agent hosts).
-- One runner: a `ci/` run pushed while `full-main` is running waits for it
-  (up to 47 min). GitHub cannot be told "only when idle" with one runner and a
-  read-only token. `full-main` is kept because it is the only full run on
-  Linux; the dev host's post-landing suite runs on macOS.
-- When main is pushed more often than a full run takes, `full-main` keeps
-  being replaced and finishes only for the last tip.
+- One runner: a `ci/` run pushed while a full suite is running or already
+  queued waits for it (up to 47 min). GitHub has no job priorities; only a
+  second runner would remove that wait. The full suite on main is kept because
+  it is the only full run on Linux; the dev host's post-landing suite runs on
+  macOS.
+- When main is pushed more often than a full run takes, a full run that has
+  started finishes, and the next one tests the newest waiting tip. Tips in
+  between get no run of their own; their changes are in the next one.
 - A force-push to main, or a first push, has no usable "before": the run is
   compared with `origin/main`, which is the pushed commit itself, so it is a
   full run.
 
 Checks: `tests/test_ci_run_tests.py` (the script, with a failing pytest and
 nine unreadable selector answers as known-bad cases),
-`tests/test_ci_self_hosted_runner.py` (job layout, the `kind` output, no
-cancel on main), `tests/test_ci_offload.py` (`--full`, the kind line, exit 12).
+`tests/test_ci_self_hosted_runner.py` (job layout, the `full` output,
+waiting pushes to main collapse, a started run finishes), `tests/test_ci_offload.py` (`--full`, the kind line, exit 12).
 
 ## Open decisions for the operator
 
