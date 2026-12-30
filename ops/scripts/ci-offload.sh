@@ -383,8 +383,12 @@ done
 if [ "$alone" -eq 0 ] && [ -n "$lib" ]; then
   needs_full="$full"
   if [ "$needs_full" -eq 0 ]; then
-    sel=0; "$PY" "$lib/test-select.py" --repo "$top" --base FETCH_HEAD > /dev/null 2>&1 || sel=$?
-    [ "$sel" -ne 3 ] || needs_full=1
+    sel=0; "$PY" "$lib/test-select.py" --repo "$top" --base FETCH_HEAD > /dev/null 2> "$tmp/select.err" || sel=$?
+    case "$sel" in
+      0) ;;
+      3) needs_full=1 ;;
+      *) warn "note: the test selector failed (exit ${sel}), so work already merged into ${BASE} is not added to this run: $(tail -n 1 "$tmp/select.err")" ;;
+    esac
   fi
   if [ "$needs_full" -eq 1 ]; then
     land="$("$PY" "$lib/full-run-queue.py" gather --repo "$top" --worktree "$tmp/land")" || land=""

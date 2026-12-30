@@ -615,3 +615,17 @@ def test_a_change_the_selector_wants_a_full_run_for_takes_the_merged_work_too(bo
     _merged_on_the_remote(box)
     done = box.helper("--no-wait", "--keep-branch")
     assert "merged.txt" in _sent(box, done)[2]
+
+
+def test_known_bad_a_selector_that_fails_is_reported(box: Box):
+    """A crash is not the answer 'no full run needed': the merged work is left out, and it says so."""
+    _commit_only(box, "tool.py")
+    _merged_on_the_remote(box)
+    broken = box.tmp / "broken-python"
+    broken.write_text('#!/bin/sh\ncase "$1" in *test-select.py) echo "selector broke" >&2; exit 2 ;; esac\n'
+                      'exec python3 "$@"\n')
+    broken.chmod(0o755)
+    done = box.helper("--no-wait", "--keep-branch", env={"FLEET_PYTHON": str(broken)})
+    assert _sent(box, done)[1] == box.sha
+    out = done.stdout + done.stderr
+    assert "the test selector failed (exit 2)" in out and "selector broke" in out
