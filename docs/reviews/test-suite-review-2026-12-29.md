@@ -61,8 +61,12 @@ The 7 that are left are in `ops/test-audit-allow.txt` with the reason. A new fil
 
 Nothing in this list was deleted, because each needs a decision or a live host.
 
-1. **Tests write to the live governance database.** About 35 tests open `~/.steadfaste-fleet/data/loop-governance.db`;
-   a full run leaves about 4 rows in `review_calls` and some lines in `loop-events/`, which skews the review metrics.
+1. **Tests wrote to the live governance store: fixed 2026-12-30.** A probe in a full run found 12 test files opening the
+   real `loop-governance.db` for writing and 4 more read-only (the "about 35" first written here counted tests), plus
+   writes to `loop-events/`, the daemon stamp, a lock file, and enough lines to rotate the real log away. The suite now
+   runs in a stand-in home (`tests/plugins/stand_in_home.py`); the same probe then finds none. An independent review
+   found 0 critical, 0 high, 3 medium and 3 low; all six were fixed. Test files run as scripts, outside pytest, still
+   use the real home. Rows that earlier runs left in a host's database are still there.
 2. **Shell suites that fail here**, most of them out of date since the bulk rename:
    `test_migrate_home_dirs.sh` (moves `steadfaste-fleet` to `steadfaste-fleet`), `test-security-posture-banset.sh`
    (the block it extracts is gone), `test-consolidate-env.sh`, `test_install_codex_mcp.sh`, `test_pi_mcp_installer.sh`,

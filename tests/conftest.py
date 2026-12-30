@@ -49,6 +49,12 @@ if importlib.util.find_spec("mcp") is None:
     )
 
 
+def pytest_configure(config):
+    """No test reaches this host's live governance store, state or logs (tests/plugins/stand_in_home.py)."""
+    from stand_in_home import isolate
+    isolate(config)
+
+
 def pytest_report_header(config):
     if collect_ignore:
         return [f"WARNING: `mcp` not installed — {len(collect_ignore)} MCP-server test "

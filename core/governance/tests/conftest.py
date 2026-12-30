@@ -8,6 +8,12 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 
+def pytest_configure(config):
+    """No test reaches this host's live governance store, state or logs (tests/plugins/stand_in_home.py)."""
+    from stand_in_home import isolate
+    isolate(config)
+
+
 @pytest.fixture(scope="function")
 def tmp_db():
     """Create a temporary LoopDB for testing (auto-cleaned)."""

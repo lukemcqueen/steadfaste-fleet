@@ -90,6 +90,11 @@ After the suite is green, confirm no real resources were touched:
 - Grep the test file for real identifiers (chat ids, tokens, hostnames,
   `/home/<user>/` paths) — placeholder values only
 
+In steadfaste-fleet the suite does part of this for you: `tests/plugins/stand_in_home.py` runs every test with a home
+whose `~/.steadfaste-fleet/{data,state,logs}` start empty (the rest links to the real home). It is a net, not a licence:
+still pass `tmp_path`, because tests of one run share that home. A test about this host itself reads
+`stand_in_home.real_home()`, read only. A repo without such a net needs its own.
+
 ### 5. Override live-side-effect defaults EXPLICITLY — sandboxed inputs are not hermeticity
 
 A test that feeds tmp_path INPUTS can still act on the real world if the tool
