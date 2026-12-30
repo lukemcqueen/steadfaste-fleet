@@ -5705,8 +5705,8 @@ def check_governance(res):
       ).fetchall()
       _pending_count = len(_pending)
       if _pending_count:
-        # Auto-resolve cycles older than 24 hours (abandoned sessions)
-        _now = datetime.now()
+        # Auto-resolve cycles older than 24 hours (abandoned sessions); timestamp is naive UTC
+        _now = datetime.now(timezone.utc).replace(tzinfo=None)
         _fresh = []
         _stale_count = 0
         for r in _pending:

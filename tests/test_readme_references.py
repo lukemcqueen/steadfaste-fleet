@@ -44,5 +44,10 @@ def main():
     return 0
 
 
+def test_readme_references_exist(script_sandbox):
+    failures.clear()
+    assert main() == 0, "see the FAIL lines in the captured output"
+
+
 if __name__ == "__main__":
     sys.exit(main())

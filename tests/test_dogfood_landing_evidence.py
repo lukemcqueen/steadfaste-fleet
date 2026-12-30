@@ -8,8 +8,9 @@ relies on (ADV-4916-1):
     assert no other 'fail' with a nonzero count)
   - DOGFOOD_EXIT=0
   - Key deploy-mapped checksums present (content-matches lines for loop-gov.py,
-    loop-gov-mcp.py, fleet-update.sh, fleet-dogfood.sh, verify-stamp-repo-tuple.py)
+    loop-gov-mcp.py, cortex-update.sh, cortex-dogfood.sh, verify-stamp-repo-tuple.py)
 A later reviewer re-executes this check rather than trusting prose.
+The transcript keeps the script names of its day (cortex-*, renamed to fleet-* later), so REQUIRED does too.
 """
 from __future__ import annotations
 
@@ -23,8 +24,8 @@ REQUIRED = [
     "deployed commit matches HEAD",
     "Checksum: loop-gov.py",
     "Checksum: loop-gov-mcp.py",
-    "Checksum: fleet-update.sh",
-    "Checksum: fleet-dogfood.sh",
+    "Checksum: cortex-update.sh",
+    "Checksum: cortex-dogfood.sh",
     "Checksum: verify-stamp-repo-tuple.py",
 ]
 
@@ -41,6 +42,10 @@ def main() -> int:
     assert "0 fail" in text, "missing explicit '0 fail' doctor token"
     print("RESULT: dogfood-fix-landing evidence verified (deploy-sync=HEAD, zero-fail, EXIT=0, checksums present))\n")
     return 0
+
+
+def test_dogfood_landing_evidence(script_sandbox):
+    assert main() == 0, "see the FAIL lines in the captured output"
 
 
 if __name__ == "__main__":

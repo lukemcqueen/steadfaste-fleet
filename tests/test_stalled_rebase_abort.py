@@ -216,5 +216,10 @@ def main() -> int:
     return 0 if not FAILURES else 1
 
 
+def test_stalled_rebase_is_aborted_and_reported(script_sandbox):
+    FAILURES.clear()
+    assert main() == 0, "see the FAIL lines in the captured output"
+
+
 if __name__ == "__main__":
     sys.exit(main())

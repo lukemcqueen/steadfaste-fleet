@@ -248,6 +248,83 @@ def test_refusal_detector_covers_the_no_session_phrasing():
     assert mod.is_refusal({}, '{"active": false}') is False
 
 
+# Task names that contain refusal words. Live case, 2026-12-30: a peer's task named
+# `core-broadcast-refused-event` made every check_repo_lock on the host exit 1, so the
+# write gate refused sessions that held a valid lock.
+ECHOED = ["core-broadcast-refused-event", "fix-blocked-queue", "why error: cannot happen"]
+
+
+@pytest.mark.parametrize("name", ECHOED)
+def test_a_covered_repo_is_not_refused_because_of_a_peers_task_name(name):
+    mod = _load(CLI, "loop_gov_cli_under_test")
+    peer = {"task_id": name, "repo_path": "/elsewhere"}
+    covered = json.dumps({"covered": True, "lock": {"task_id": "mine"}, "other_locks": [peer]})
+    assert mod.is_refusal({}, covered) is False
+    # Reading state is not a refusal either, whatever the state mentions.
+    status = json.dumps({"active": True, "lock": {"task_id": name, "close_refused": {}}})
+    assert mod.is_refusal({}, status) is False
+    assert mod.is_refusal({}, json.dumps([{"task_id": name, "note": "❌ denied"}])) is False
+
+
+@pytest.mark.parametrize("covered", [False, None, "true", 1])
+def test_only_covered_true_is_a_pass(covered):
+    """Known-bad: no refusal WORD appears, so only the field can refuse it."""
+    mod = _load(CLI, "loop_gov_cli_under_test")
+    assert mod.is_refusal({}, json.dumps({"covered": covered, "other_locks": []})) is True
+
+
+@pytest.mark.parametrize("name", ECHOED)
+def test_a_success_that_echoes_the_callers_words_is_not_a_refusal(name):
+    mod = _load(CLI, "loop_gov_cli_under_test")
+    for ok in (f"🔒 Governance session started: {name}",
+               f"🔓⚠️ Governance session started: {name}",
+               f"🔓 Governance session '{name}' closed.\nLock released.",
+               f"📋 Issue recorded as event #1 for task '{name}'."):
+        assert mod.is_refusal({}, ok) is False, ok
+        assert mod.is_refusal({"isError": True}, ok) is True, "isError always wins"
+    # The same name inside a real refusal stays a refusal.
+    assert mod.is_refusal({}, f"Error: Lock belongs to task '{name}', not 'y'.") is True
+
+
+def test_refusals_marked_only_by_their_opener_are_refusals():
+    mod = _load(CLI, "loop_gov_cli_under_test")
+    assert mod.is_refusal({}, "⛔ Task 'x' completion REJECTED.") is True
+    assert mod.is_refusal({}, "❌ Cannot verify: no repo could be resolved") is True
+
+
+def test_success_openers_match_what_the_server_emits():
+    """Drift guard: an opener the server no longer writes is a dead entry, and its
+    replacement would fall back to the word search."""
+    mod = _load(CLI, "loop_gov_cli_under_test")
+    src = SERVER.read_text(encoding="utf-8")
+    for opener in mod._SUCCESS_OPENERS:
+        if opener.endswith("Governance session started"):
+            assert "Governance session started" in src       # its emoji is a variable
+        else:
+            assert f'"{opener}' in src, f"the server never opens with {opener!r}"
+
+
+def test_check_repo_lock_exit_code_end_to_end(tmp_path, monkeypatch, capsys):
+    """The real handler through the real main(): a covered repo exits 0 beside a
+    peer's refusal-named task, and an uncovered repo still exits 1."""
+    mod = _load(CLI, "loop_gov_cli_under_test")
+    server = _load(SERVER, "loop_gov_refusal_e2e")
+    mine, other = tmp_path.joinpath("mine"), tmp_path.joinpath("other")
+    for repo in (mine, other):
+        repo.joinpath(".git").mkdir(parents=True)
+    monkeypatch.setattr(server, "_live_locks", lambda *a, **k: [
+        {"task_id": "core-broadcast-refused-event", "repo_path": str(tmp_path)},
+        {"task_id": "mine", "repo_path": str(mine)}])
+    monkeypatch.setattr(mod, "load_governance", lambda: server)
+    for repo, want in ((mine, 0), (other, 1)):
+        monkeypatch.setattr(sys, "argv", ["loop-gov", "check_repo_lock",
+                                          json.dumps({"repo_path": str(repo)})])
+        rc = mod.main()
+        out = capsys.readouterr().out
+        assert "core-broadcast-refused-event" in out, "the peer's task must be in the answer"
+        assert rc == want, out
+
+
 def test_cli_usage_errors_are_distinct():
     assert cli("no_such_tool", "{}").returncode == 2
     assert cli("check_lock", "{not json").returncode == 2

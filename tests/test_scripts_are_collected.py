@@ -8,35 +8,8 @@ from pathlib import Path
 
 TESTS = Path(__file__).resolve().parent
 
-# Scripts from before this check. The list only shrinks: give a script a pytest test, then delete its line.
-KNOWN_SCRIPTS = {
-    "test_agent_remediate_apply.py",
-    "test_autonomy_classifier.py",
-    "test_blob_cap_message.py",
-    "test_deploy_drift_audit.py",
-    "test_derived_close.py",
-    "test_dogfood_landing_evidence.py",
-    "test_extract_human_messages.py",
-    "test_governance_lock_lifecycle_claims.py",
-    "test_loop_gov_db_lock_recovery.py",
-    "test_loop_gov_lock_watchdog.py",
-    "test_loop_gov_multi_session.py",
-    "test_loop_gov_review_leak.py",
-    "test_loop_gov_stale_purge.py",
-    "test_mcp_health_watchdog.py",
-    "test_no_verify_audit_dedup.py",
-    "test_orch_skill_lifecycle_contracts.py",
-    "test_pending_cycle_watchdog.py",
-    "test_push_receipt_hook_live.py",
-    "test_readme_references.py",
-    "test_reconcile_stranded_skills.py",
-    "test_repo_local_cortex_dir_check.py",
-    "test_review_queue_sweep.py",
-    "test_review_receipt_gate.py",
-    "test_review_receipt_writer.py",
-    "test_stalled_rebase_abort.py",
-    "test_terminal_transition_releases_session.py",
-}
+# Scripts that hold no pytest test, each with its reason. Empty since 2026-12-30, and it only shrinks.
+KNOWN_SCRIPTS = set()
 
 
 def holds_a_test(body) -> bool:

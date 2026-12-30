@@ -61,5 +61,9 @@ def main():
     print(f"ok: budget sentence states cap={cap}, window={int(win)}s for 8 edge cases; known-bad rejected")
 
 
+def test_blob_cap_message(script_sandbox):
+    main()  # asserts, and exits 1 on a failure
+
+
 if __name__ == "__main__":
     main()
