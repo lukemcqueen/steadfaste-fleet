@@ -68,6 +68,7 @@ FAST = {"PI_GOV_LIMIT_MS": str(FAST_LIMIT_MS)}
 def _run(node: str, env_extra: dict) -> subprocess.CompletedProcess:
     env = dict(os.environ)
     env.pop("PI_GOV_LIMIT_MS", None)   # only a test that shortened its copy may name another limit
+    env.pop("PI_GOV_STOP_AT", None)    # only a test that asserts ONE failed check may stop at it
     env.update(env_extra)
     return subprocess.run(
         [node, str(VERIFIER)],
@@ -180,7 +181,8 @@ def test_the_verifier_catches_a_faulty_adapter(tmp_path, fault):
     assert source.count(old) == 1, f"the mutation target is gone, update this test: {old}"
     mutant = tmp_path / "mutant.ts"
     mutant.write_text(_fast_limit(source.replace(old, new)))
-    proc = _run(node, {"PI_GOV_EXT": str(mutant), **FAST})
+    # The run ends when `check` fails; if it passes, the run goes on and this test fails as before.
+    proc = _run(node, {"PI_GOV_EXT": str(mutant), "PI_GOV_STOP_AT": check, **FAST})
     out = proc.stdout + proc.stderr
     if "EXTENSION SKIPPED" in out:
         pytest.skip("this host's pi ships no jiti loader")
@@ -210,7 +212,9 @@ def test_the_verifier_discriminates_on_the_named_lock_section(tmp_path):
     # The extension is the real one with only its time limit shortened; the fault is in the gate.
     adapter = tmp_path / "fleet-governance-fast.ts"
     adapter.write_text(_fast_limit(EXTENSION.read_text()))
-    proc = _run(node, {"PI_GOV_CORE": str(mutant), "PI_GOV_EXT": str(adapter), **FAST})
+    named = "the refusal names the locks that do NOT cover this repo"
+    proc = _run(node, {"PI_GOV_CORE": str(mutant), "PI_GOV_EXT": str(adapter),
+                       "PI_GOV_STOP_AT": named, **FAST})
     out = proc.stdout + proc.stderr
     if "EXTENSION SKIPPED" in out:
         print("SKIP: this host's pi ships no jiti loader")
@@ -219,7 +223,7 @@ def test_the_verifier_discriminates_on_the_named_lock_section(tmp_path):
         "the verifier PASSED a gate whose refusal names no lock — the named-lock "
         f"check is a happy path:\n{out}"
     )
-    assert "❌ the refusal names the locks that do NOT cover this repo" in out, out
+    assert f"❌ {named}" in out, out
 
 
 def test_a_shortened_copy_of_the_real_extension_passes_every_check(tmp_path):
@@ -233,12 +237,14 @@ def test_a_shortened_copy_of_the_real_extension_passes_every_check(tmp_path):
         pytest.skip("node is not installed")
     copy = tmp_path / "fleet-governance-fast.ts"
     copy.write_text(_fast_limit(EXTENSION.read_text()))
-    proc = _run(node, {"PI_GOV_EXT": str(copy), **FAST})
+    # Naming a check that PASSES must not end the run: every check still speaks.
+    proc = _run(node, {"PI_GOV_EXT": str(copy), "PI_GOV_STOP_AT": "NO lock => write BLOCKED", **FAST})
     out = proc.stdout + proc.stderr
     if "EXTENSION SKIPPED" in out:
         pytest.skip("this host's pi ships no jiti loader")
     assert proc.returncode == 0, f"verifier failed on a copy that differs only in its limit:\n{out}"
     assert "❌" not in out, out
+    assert "✅ NO lock => write BLOCKED" in out and "GOVERNANCE GATE OK" in out, out
 
 
 def test_the_hang_check_measures_the_limit_it_was_told(tmp_path):
