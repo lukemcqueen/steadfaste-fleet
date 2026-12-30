@@ -48,3 +48,23 @@ def test_known_bad_wording_is_caught(bad):
 
 def test_single_file_run_is_allowed():
     assert not FULL_BY_DEFAULT.search("python -m pytest tests/<file> -q")
+
+
+# Agents reach the test-writing skill only through these files: execute-right is loaded for
+# every task, the other three when an agent works on tests.
+SKILLS = REPO / "skills" / "software-development"
+POINTS_TO_TEST_WRITING = ["execute-right", "change-test-loop", "tdd", "hermetic-python-testing"]
+MORE_IS_FREE = re.compile(r"over-testing costs|when in doubt, do both|pick the most thorough", re.IGNORECASE)
+
+
+@pytest.mark.parametrize("skill", POINTS_TO_TEST_WRITING)
+def test_testing_skills_send_agents_to_test_writing(skill):
+    text = (SKILLS / skill / "SKILL.md").read_text(encoding="utf-8")
+    assert "test-writing" in text, f"{skill} no longer names the test-writing skill"
+    found = MORE_IS_FREE.search(text)
+    assert not found, f"{skill} says extra tests cost nothing: {found.group(0)!r}"
+    assert (SKILLS / "test-writing" / "SKILL.md").is_file()
+
+
+def test_known_bad_cost_wording_is_caught():
+    assert MORE_IS_FREE.search("**When in doubt, do both:** unit test + E2E. Over-testing costs a few seconds.")
