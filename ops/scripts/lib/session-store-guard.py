@@ -416,6 +416,7 @@ class _Parser:
             return nodes
 
     def command(self) -> tuple:
+        self.b.tick()
         w = self.reserved()
         if self.at("(("):
             end = self.arith_end(self.i + 2)
@@ -691,6 +692,7 @@ class _Parser:
     # words: parts are ("lit", text, quoted) ("var", name, op, default parts, quoted, flags, index)
     # ("cmd", script, quoted) ("psub", script) ("arith", parts) ("arr", words)
     def word(self) -> list:
+        self.b.tick()
         parts: list = []
         while self.i < self.n:
             m = _RUN.match(self.t, self.i)

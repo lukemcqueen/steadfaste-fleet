@@ -872,6 +872,17 @@ def test_deadline_is_noticed_everywhere(g, monkeypatch, cmd):
     assert time.process_time() - start < 3
 
 
+@pytest.mark.parametrize("text", ["x;" * 50, "a " * 50, "(x);" * 50, "x|" * 50],
+                         ids=["segments", "words", "subshells", "pipes"])
+def test_the_parser_looks_at_the_clock(g, monkeypatch, text):
+    """Splitting the text alone took over 5 s on a slow host with no look at the clock. The same
+    answer on every host: past the deadline the parser stops, it does not finish."""
+    parser = g._Parser(text, g._Budget())
+    monkeypatch.setattr(g, "MAX_SECONDS", -1)
+    with pytest.raises(g._Limit):
+        parser.script()
+
+
 def test_past_the_deadline_is_a_refusal(g, monkeypatch):
     assert shell(g, "ls src") is None
     assert g.find_cross_access("Read", {"file_path": "a.txt"}, g.cwd, "claude", g.tp) is None
@@ -899,8 +910,11 @@ def _unjudged(g, cmd):
     return time.process_time() - start > 3 or "failed on this command" in (reason or "")
 
 
-def test_no_command_text_breaks_the_guard(g):
+def test_no_command_text_breaks_the_guard(g, monkeypatch):
     """Every cut-off sample and random shell text is judged; it once looped on a last backslash."""
+    # One git process per sample took most of the time (over 120 s on the CI box); it reads the
+    # directory, never the text.
+    monkeypatch.setattr(g, "_git_common_root", lambda cwd: None)
     samples = ['echo "`x\\', "echo `x\\", "cat <<E\n`\\"]
     samples += [c[:n] for c in GOOD[:24] + BAD[:24] for n in range(1, len(c), 5)]
     rnd = random.Random(7)
