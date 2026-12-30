@@ -213,6 +213,8 @@ When the RED phase fails not because the test logic is wrong but because of a un
 
 When GREEN phase passes but seed data has hardcoded unique fields: this is a REFACTOR concern — dynamize the seed data while keeping tests green.
 
+Unique seed data is one part of a test being safe beside other tests (any order, parallel runs). The rest (temporary paths, free ports, environment, child processes) and the rules for where a test goes and what it may cost are in `test-writing`.
+
 ## Verification
 
 Before declaring seed data done:

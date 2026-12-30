@@ -11,6 +11,7 @@ Inert on import: no module-level work, no SystemExit.
 
 from __future__ import annotations
 
+import functools
 import re
 import subprocess
 import sys
@@ -36,6 +37,7 @@ FAMILY_ROW = re.compile(
 )
 
 
+@functools.lru_cache(maxsize=None)      # read-only and deterministic: one 5 s run serves every test here
 def _run() -> subprocess.CompletedProcess:
     return subprocess.run(
         [sys.executable, str(SCRIPT)],

@@ -406,6 +406,7 @@ if $UNINSTALL; then
     "orch-health-report-saturday" \
     "orch-health-report-weekday" \
     "orch-weekly-cost-report" \
+    "orch-weekly-test-audit" \
     "orch-skill-lifecycle" \
     "orch-skill-evaluate" \
     "orch-skill-report-request" \
@@ -461,6 +462,17 @@ create_cron "orch-health-report-saturday" "0 11,17 * * 6" \
 # is machine-visible; see the script docstring for why that is deliberate.
 create_cron "orch-weekly-cost-report" "0 9 * * 1" \
   "orch-weekly-cost-report.py" \
+  "" \
+  "" \
+  "" \
+  "telegram:${TELEGRAM_HOME_CHANNEL}" \
+  "" \
+  "true"
+
+# Weekly test audit (operator 2026-12-30): what got slower, duplicated or stopped running
+# since last week. Reads the timings agent-post-landing-suite left; runs no test, changes nothing.
+create_cron "orch-weekly-test-audit" "20 9 * * 1" \
+  "quality/orch-weekly-test-audit.py" \
   "" \
   "" \
   "" \

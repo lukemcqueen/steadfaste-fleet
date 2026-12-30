@@ -4,6 +4,7 @@
 pytest
 pytest-mock
 pytest-timeout
+pytest-xdist
 mcp
 pyyaml
 ruamel.yaml

@@ -68,7 +68,7 @@ VICTORIA_FALLBACK_URL="${VICTORIA_METRICS_FALLBACK_URL:-}"
 export VICTORIA_FALLBACK_URL
 
 MAX_RETRIES=3
-RETRY_DELAY=2
+RETRY_DELAY="${PUSH_METRICS_RETRY_DELAY_S:-2}"   # seconds between attempts; tests set 0
 OS="$(uname)"
 
 # ── Failure accounting (2026-09-23) ──────────────────────────

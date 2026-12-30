@@ -57,8 +57,13 @@ def prune_content(args):
     if not os.path.exists(args.db):
         print(f"COULD NOT VERIFY: DB not found: {args.db}", file=sys.stderr)
         return 3
-    conn = sqlite3.connect(args.db, timeout=30)
-    conn.execute("PRAGMA busy_timeout=30000")
+    # How long to wait for another writer before giving up with exit 4 (tests set a short one).
+    try:
+        busy_ms = max(0, int(os.environ.get("LOOP_RETENTION_BUSY_MS", "")))
+    except ValueError:
+        busy_ms = 30000
+    conn = sqlite3.connect(args.db, timeout=busy_ms / 1000)
+    conn.execute(f"PRAGMA busy_timeout={busy_ms}")
     try:
         ids = [r[0] for r in conn.execute(
             "SELECT rowid FROM content_assets WHERE length(content) > ?", (cap,))]

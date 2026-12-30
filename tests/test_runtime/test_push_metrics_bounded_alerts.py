@@ -47,6 +47,7 @@ def _run(tmp: Path, code: str, *, cooldown=None, state=None, env_extra=None):
         "AGENT_NAME": "test-agent",
         "VICTORIA_METRICS_URL": SINK_URL,
         "PUSH_METRICS_CURL": str(_stub_curl(tmp, code)),
+        "PUSH_METRICS_RETRY_DELAY_S": "0",
         "PUSH_METRICS_STATE_FILE": str(state or (tmp / "state" / "push-metrics.state")),
         "LANG": os.environ.get("LANG", "C.UTF-8"),
     }

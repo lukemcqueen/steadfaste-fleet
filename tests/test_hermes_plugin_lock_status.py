@@ -20,6 +20,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from stand_in_home import real_home    # this host's own files are the subject; the script finds them without HOME
+
 _REPO = Path(__file__).resolve().parent.parent
 _SCRIPT = _REPO / "ops" / "install" / "deploy" / "nginx" / "hermes-plugin-lock"
 _SRC = _SCRIPT.read_text()
@@ -43,7 +45,7 @@ def test_status_branch_inspects_the_target_not_its_children():
 
 def _targets() -> list:
     """Re-derive TARGETS the way the script does (kept in sync by the count assert)."""
-    home = os.path.expanduser("~")
+    home = str(real_home())
     return [
         f"{home}/.hermes/plugins/governance-enforcer/__init__.py",
         f"{home}/.steadfaste-fleet/scripts/pre-commit-score",
@@ -82,7 +84,7 @@ def test_old_form_really_did_report_a_child_control():
     if shutil.which("lsattr") is None:
         import pytest
         pytest.skip("lsattr is Linux-only; the macOS branch is covered statically and behaviorally")
-    hooks = os.path.expanduser("~/.steadfaste-fleet/hooks")
+    hooks = str(real_home() / ".steadfaste-fleet/hooks")
     if not os.path.isdir(hooks):
         print("  (hooks dir absent on this host — control skipped)")
         return
@@ -100,7 +102,7 @@ def test_old_form_really_did_report_a_child_control():
 
 def test_real_status_output_has_no_duplicates_and_agrees_with_lsattr():
     """Behavioral: run the fixed script's status branch against the real targets."""
-    home = os.path.expanduser("~")
+    home = str(real_home())
     if not any(os.path.exists(t) for t in _targets() if t.startswith(home + os.sep)):
         import pytest
         pytest.skip(f"no enforcement file is deployed under {home} (.steadfaste-fleet hooks/scripts, "

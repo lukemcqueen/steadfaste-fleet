@@ -66,7 +66,7 @@ class _Stub(http.server.BaseHTTPRequestHandler):
 def stub_server():
     _Stub.received = []
     srv = http.server.HTTPServer(("127.0.0.1", 0), _Stub)
-    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t = threading.Thread(target=srv.serve_forever, args=(0.01,), daemon=True)
     t.start()
     try:
         yield srv, _Stub.received

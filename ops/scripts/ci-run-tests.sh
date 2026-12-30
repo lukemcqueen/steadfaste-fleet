@@ -15,6 +15,10 @@
 #   ci-run-tests: kind=full reason=<why>
 #   ci-run-tests: kind=nothing base=<sha>       no test covers the changed paths: NOTHING TO RUN, exit 0
 #
+# Workers: the full suite, and a targeted run of 20 files or more, runs on $CI_RUN_TESTS_WORKERS processes
+# (default 3, never more than the CPUs; 0 or 1 = one process). One file stays on one worker (--dist loadfile), so
+# tests that share a module or a fixture keep their order. Without pytest-xdist it runs on one process and says so.
+#
 # Exit: pytest's own status; 0 for kind=nothing; 2 when the selector failed or its answer could not be read (a
 # selector that could not answer is never read as "nothing to run") or on a bad option.
 # Interpreter: $CI_RUN_TESTS_PYTHON, else .venv/bin/python, else python3. Works with bash 3.2.
@@ -45,16 +49,34 @@ announce() {  # $1 kind, $2 the rest of the line
   if [ -n "${GITHUB_OUTPUT:-}" ]; then echo "kind=$1" >> "$GITHUB_OUTPUT"; fi
 }
 
-run_pytest() {
+worker_args() {  # $1: number of test files, or "all"; prints pytest's parallel options, or nothing
+  local want="${CI_RUN_TESTS_WORKERS:-3}" cpus
+  case "$want" in ''|*[!0-9]*) echo "ci-run-tests: CI_RUN_TESTS_WORKERS must be a number: $want" >&2; want=3 ;; esac
+  if [ "$1" != all ] && [ "$1" -lt 20 ]; then return 0; fi   # starting workers costs more than it saves
+  cpus="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)"
+  if [ "$want" -gt "$cpus" ]; then want="$cpus"; fi
+  if [ "$want" -le 1 ]; then return 0; fi
+  if ! env -u PYTHONPATH -u PYTHONHOME "$PY" -c 'import xdist' >/dev/null 2>&1; then
+    echo "ci-run-tests: pytest-xdist is not installed: running on one process" >&2
+    return 0
+  fi
+  echo "-n $want --dist loadfile"
+}
+
+run_pytest() {  # $1: number of test files, or "all"; the rest: what to run
+  local workers
+  workers="$(worker_args "$1")"
+  shift
   # A test file that cannot be imported here (it needs a fleet host's bus or agent package) is listed as an ERROR
   # and the rest still runs; without the flag pytest stops before running anything.
-  "$PY" -m pytest "$@" -q -rfE --tb=short --continue-on-collection-errors 2>&1 | tee "$log"
+  # shellcheck disable=SC2086  # $workers is our own option list, or empty
+  "$PY" -m pytest "$@" $workers -q -rfE --tb=short --continue-on-collection-errors 2>&1 | tee "$log"
   return "${PIPESTATUS[0]}"
 }
 
 run_full() {  # $1 reason
   announce full "reason=$1"
-  run_pytest tests/ core/governance/tests/
+  run_pytest all tests/ core/governance/tests/
   exit $?
 }
 
@@ -110,5 +132,5 @@ if [ "${#files[@]}" -eq 0 ]; then
   exit 0
 fi
 announce targeted "files=${#files[@]} base=$base_sha"
-run_pytest "${files[@]}"
+run_pytest "${#files[@]}" "${files[@]}"
 exit $?

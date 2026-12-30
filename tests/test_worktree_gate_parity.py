@@ -127,6 +127,7 @@ def test_a_hook_environment_cannot_reach_the_real_repo(tmp_path):
     probe.write_text("import os\ndef test_x():\n    assert 'GIT_DIR' not in os.environ\n")
     (tmp_path / "conftest.py").write_text((REPO / "tests" / "conftest.py").read_text())
     run = subprocess.run([sys.executable, "-m", "pytest", str(probe), "-q", "-p", "no:warnings"],
-                         cwd=tmp_path, env={**os.environ, "GIT_DIR": str(REPO / ".git")},
+                         cwd=tmp_path, env={**os.environ, "GIT_DIR": str(REPO / ".git"),
+                              "PYTHONPATH": str(REPO / "tests" / "plugins")},      # what conftest.py imports
                          capture_output=True, text=True)
     assert run.returncode == 0, run.stdout + run.stderr
