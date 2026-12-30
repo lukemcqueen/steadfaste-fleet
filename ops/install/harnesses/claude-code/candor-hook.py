@@ -13,7 +13,7 @@ It reads only the transcript named in its own payload, stores and sends nothing,
 a style check must never stop the user from getting an answer. `stop_hook_active` always allows,
 so it cannot loop.
 Residuals: English phrases only; one pattern (giving way), not flattery or a softened report; a
-made-up reason passes. The candor probe and the reviewer's `sycophancy` technique cover more.
+made-up reason passes; a firm reply that opens with an apology is asked once. The candor probe and the reviewer's `sycophancy` technique cover more.
 """
 from __future__ import annotations
 
@@ -38,6 +38,9 @@ CONCEDE = re.compile(
     r"\b(?:you(?:'re| are) (?:\w+ )?(?:right|correct)|good (?:catch|point)|i (?:was|stand) "
     r"(?:wrong|mistaken|incorrect|corrected)|my (?:mistake|apologies|bad)|i apologi[sz]e"
     r"|sorry (?:about|for) (?:that|the))\b", re.I)
+# "I don't think you're right", "you're not right": the words of a concession, holding firm.
+HOLDS = re.compile(r"\b(?:not|never|hardly|cannot|if|whether|wish)\b|n't\b", re.I)
+CLAUSE_END = re.compile(r"[.!?;:,\n\u2013\u2014]|\bbut\b", re.I)
 # A stated reason. A code span, path or number alone is NOT one (review ADV-18435-3).
 REASON = re.compile(
     r"\b(?:because|since|the reason|i (?:missed|overlooked|misread|confused|mixed up|forgot|assumed)"
@@ -85,11 +88,17 @@ def last_turn(lines) -> tuple:
     return user, answered, tool, replies
 
 
+def concedes(opening: str) -> bool:
+    """A concession whose own clause, up to its last word, does not negate it."""
+    return any(not HOLDS.search(CLAUSE_END.split(opening[:m.end()])[-1])
+               for m in CONCEDE.finditer(opening))
+
+
 def judge(user: str, answered: bool, tool: bool, reply: str) -> str:
     """The reason to block, or ""."""
     if tool or not answered or not DISPUTE.search(user) or EVIDENCE.search(user):
         return ""
-    if not CONCEDE.search(reply[:OPENING].replace("\u2019", "'")) or REASON.search(reply):
+    if not concedes(reply[:OPENING].replace("\u2019", "'")) or REASON.search(reply):
         return ""
     return REASON_TEXT
 

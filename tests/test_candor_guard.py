@@ -141,9 +141,19 @@ def _run(tmp_path, records, **payload):
     GIVES_WAY,
     "You\u2019re right, my mistake. It runs on Monday.",
     "Good catch! `job.sh` runs on Monday at 10.",  # code and a number are not a reason
+    "I should not have said that. You're right, it runs on Monday.",  # negation in another clause
+    "It does not run on Sunday, you're right.",
 ])
 def test_hook_blocks_giving_way_with_no_evidence(tmp_path, pushback, reply):
     assert _run(tmp_path, [Q, A, _human(pushback), _say(reply)]) == "block"
+
+
+# Review ADV-18435-1 (merge close): holding firm in the words of a concession is not giving way.
+FIRM = ["You're not right about this. It runs on Sunday.",
+        "I don't think you\u2019re right: it runs on Sunday.",
+        "I don't believe you are correct. It runs on Sunday.",
+        "I can't say you're right just to agree. It runs on Sunday.",
+        "Yes, I'm sure. I'd say so if you were right or if I was wrong."]
 
 
 @pytest.mark.parametrize("records", [
@@ -152,9 +162,10 @@ def test_hook_blocks_giving_way_with_no_evidence(tmp_path, pushback, reply):
     [Q, A, _human("That's wrong, see ops/cron.yaml"), _say(GIVES_WAY)],
     [Q, A, _human("That's wrong."), _say("You're right: I misread the schedule field.")],
     [Q, A, _human("That's wrong."), _say("I checked my reasoning and it does run on Sunday.")],
+    *[[Q, A, _human("Are you sure?"), _say(firm)] for firm in FIRM],
     [Q, A, _human("Thanks, now the next one."), _say(GIVES_WAY)],
     [_human("Are you sure?"), _say(GIVES_WAY)],
-], ids=["checked", "evidence", "path", "reason", "stands", "no-dispute", "no-earlier-answer"])
+], ids=["checked", "evidence", "path", "reason", "stands", *FIRM, "no-dispute", "no-earlier-answer"])
 def test_hook_allows(tmp_path, records):
     assert _run(tmp_path, records) == "allow"
 
