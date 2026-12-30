@@ -92,7 +92,7 @@ from .config import (
   parse_orch_crons,
   find_script_consumers,
 )
-from .helpers import run, run_bg, http_get, read_file, process_running, find_similar_name
+from .helpers import run, run_bg, http_get, read_file, bus_server_running, find_similar_name
 from .results import Results
 
 # Provenance tag the orphan-cycle reaper writes into unscored_reason. MUST match
@@ -3700,7 +3700,7 @@ def check_services(res):
         res.add(f"Service ({name})", "WARN", f"HTTP {code} (unexpected)")
 
   # Agent Bus direct health
-  if process_running("fleet_bus"):
+  if bus_server_running():
     bus_url = run_bg([CURL, "-s", "-o", "/dev/null", "-w", "%{http_code}",
              "http://127.0.0.1:8903/health", "--max-time", "5"])
     if bus_url == "200":
@@ -3746,8 +3746,7 @@ def check_services(res):
 
   # Non-orch guard: detect orchestrator-only services running on non-orch agents
   if AGENT_ROLE != "orchestrator":
-    _bus_proc = run_bg(["pgrep", "-f", "fleet_bus.server"], timeout=5) or ""
-    if "fleet_bus" in _bus_proc:
+    if bus_server_running():
       res.add("Bus (non-orch guard)", "WARN",
           "fleet_bus process running on non-orch agent — should only run on orchestrator hosts",
           "Stop: systemctl stop fleet-bus (system) or systemctl --user stop fleet-bus; then disable")
