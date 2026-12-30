@@ -113,8 +113,17 @@ def test_the_installed_hermes_writes_nothing_when_a_test_starts_it():
     pythons = sorted((stand_in_home.real_home() / ".hermes/tools").glob("python-3*/bin/python3"))
     if not (root / "hermes_cli/venv_sync.py").is_file() or not pythons:
         pytest.skip("no Hermes with its own Python on this host")
-    r = subprocess.run([pythons[-1], "-B", "-c", HERMES_START, root], capture_output=True, text=True, timeout=60)
-    assert r.returncode == 0 and r.stdout.strip() == "did []", r.stdout + r.stderr
+
+    def start(env):
+        r = subprocess.run([pythons[-1], "-B", "-c", HERMES_START, root], env=env, capture_output=True, text=True,
+                           timeout=60)
+        assert r.returncode == 0 and r.stdout.startswith("did ["), r.stdout + r.stderr
+        return r.stdout.strip()
+
+    unprotected = start({k: v for k, v in os.environ.items() if k != stand_in_home.HERMES_FIXED})
+    if unprotected == "did []":
+        pytest.skip("this Hermes writes nothing at start even without the setting, so there is nothing to prove")
+    assert start(dict(os.environ)) == "did []", unprotected
 
 
 def test_this_run_is_isolated():
