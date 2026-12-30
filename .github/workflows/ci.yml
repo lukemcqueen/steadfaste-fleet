@@ -43,6 +43,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     continue-on-error: true
+    env:
+      # task-db.py exits on import without an identity, which ended the whole run before its first test.
+      AGENT_NAME: ci
     steps:
       - uses: actions/checkout@v4
         with:
