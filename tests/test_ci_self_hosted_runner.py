@@ -37,6 +37,7 @@ REPO = Path(__file__).resolve().parents[1]
 WORKFLOWS = REPO / ".github" / "workflows"
 SELF_HOSTED_WORKFLOW = WORKFLOWS / "ci-self-hosted.yml"
 INSTALLER = REPO / "ops" / "scripts" / "install" / "install-ci-runner.sh"
+RUN_TESTS = REPO / "ops" / "scripts" / "ci-run-tests.sh"
 UPDATE_SH = REPO / "ops" / "scripts" / "fleet-update.sh"
 
 ALLOWED_TRIGGERS = {"push", "workflow_dispatch"}
@@ -208,8 +209,9 @@ def test_repo_workflows_are_clean():
 def test_the_self_hosted_workflow_is_seen_by_the_checker():
     # Positive control: the scan above is not clean merely because nothing matched.
     doc = yaml.safe_load(SELF_HOSTED_WORKFLOW.read_text())
-    assert [name for name, job in doc["jobs"].items() if _self_hosted(job)] == ["test-full"]
-    assert "fleet-ci" in doc["jobs"]["test-full"]["runs-on"]
+    assert [name for name, job in doc["jobs"].items() if _self_hosted(job)] == ["test", "full-main"]
+    for name in ("test", "full-main"):
+        assert "fleet-ci" in doc["jobs"][name]["runs-on"]
 
 
 # ── the installer ───────────────────────────────────────────────────────────
@@ -355,10 +357,57 @@ def test_the_self_hosted_workflow_starts_on_ci_branches_and_reports_failure():
         for step in job.get("steps", []):
             assert "continue-on-error" not in step, (name, step.get("name"))
             script = step.get("run", "")
-            if "pytest" in script and "tee" in script:
-                # The suite's exit status must survive the pipe to tee and not be discarded.
-                assert "set -o pipefail" in script, script
+            if "ci-run-tests.sh" in script or ("pytest" in script and "tee" in script):
+                # The suite's exit status must not be discarded.
                 assert "|| true" not in script and "|| :" not in script, script
+                assert "-m pytest" not in script or "set -o pipefail" in script, script
+    # Every job runs its tests through the one script, whose exit status is pytest's own
+    # (tests/test_ci_run_tests.py runs it with a failing pytest).
+    for name, job in doc["jobs"].items():
+        assert any("ci-run-tests.sh" in s.get("run", "") for s in job["steps"]), name
+    for bad in ("|| true", "|| :"):
+        assert bad not in RUN_TESTS.read_text()
+
+
+def _expr(value) -> str:
+    return " ".join(str(value).split())
+
+
+def test_the_full_suite_job_runs_for_main_only_and_not_twice():
+    """full-main reads `kind` from the test job: that needs the step id AND the job output."""
+    doc = yaml.safe_load(SELF_HOSTED_WORKFLOW.read_text())
+    test, full = doc["jobs"]["test"], doc["jobs"]["full-main"]
+    (run,) = [s for s in test["steps"] if "ci-run-tests.sh" in s.get("run", "")]
+    assert run.get("id") == "run"
+    assert _expr(test["outputs"]["kind"]) == "${{ steps.run.outputs.kind }}"
+    assert full["needs"] == "test"
+    cond = _expr(full["if"])
+    assert "github.ref == 'refs/heads/main'" in cond and "needs.test.outputs.kind != 'full'" in cond
+    assert "||" not in cond, "the condition must not have a second way in"
+    (full_run,) = [s for s in full["steps"] if "ci-run-tests.sh" in s.get("run", "")]
+    assert "--mode full" in full_run["run"]
+
+
+def test_a_push_to_main_is_never_cancelled_by_the_next_push():
+    """The next push to main is compared with this one. Were this run cancelled, this push's
+    change would be selected by no run. Only the full-suite job gives way to a newer tip."""
+    doc = yaml.safe_load(SELF_HOSTED_WORKFLOW.read_text())
+    assert "concurrency" not in doc, "a workflow-level group would cancel the test job on main"
+    group = _expr(doc["jobs"]["test"]["concurrency"]["group"])
+    assert "github.ref == 'refs/heads/main' && github.sha" in group, group
+    assert "github.ref_name" in group, "a ci/ branch still replaces its own older run"
+    assert doc["jobs"]["full-main"]["concurrency"] == {"group": "ci-self-hosted-full-main",
+                                                       "cancel-in-progress": True}
+
+
+def test_the_test_job_compares_main_with_the_push_before_and_a_branch_with_main():
+    doc = yaml.safe_load(SELF_HOSTED_WORKFLOW.read_text())
+    (run,) = [s for s in doc["jobs"]["test"]["steps"] if "ci-run-tests.sh" in s.get("run", "")]
+    assert _expr(run["env"]["PUSH_BEFORE"]) == (
+        "${{ github.ref == 'refs/heads/main' && github.event.before || 'origin/main' }}")
+    # Event data reaches the script through the environment, never pasted into the shell text.
+    assert "${{" not in run["run"]
+    assert "ci/*.full) mode=full" in run["run"] and "workflow_dispatch" in run["run"]
 
 
 # A failed job-started hook only fails one step: the runner still runs later steps marked
@@ -592,8 +641,9 @@ def _collect(target: Path, home: Path, **env: str) -> subprocess.CompletedProces
 
 def _workflow_job_env() -> dict[str, str]:
     doc = yaml.safe_load(SELF_HOSTED_WORKFLOW.read_text())
-    (job,) = doc["jobs"].values()
-    return {k: str(v) for k, v in job.get("env", {}).items()}
+    for name, job in doc["jobs"].items():
+        assert "env" not in job, f"{name}: one environment for every job, set at the top of the workflow"
+    return {k: str(v) for k, v in doc.get("env", {}).items()}
 
 
 def test_known_bad_collection_check_sees_an_aborted_session(tmp_path):
@@ -618,11 +668,9 @@ def test_the_suite_collects_on_a_host_that_is_not_a_fleet_agent(tmp_path):
 
 
 def test_the_workflow_keeps_running_past_a_file_that_cannot_be_imported():
-    doc = yaml.safe_load(SELF_HOSTED_WORKFLOW.read_text())
-    (job,) = doc["jobs"].values()
-    runs = [s.get("run", "") for s in job["steps"] if "pytest" in s.get("run", "")]
-    assert runs and all("--continue-on-collection-errors" in r for r in runs if "-m pytest" in r)
-    assert job["env"].get("AGENT_NAME"), "no agent identity: task-db exits at import without one"
+    runs = [line for line in RUN_TESTS.read_text().splitlines() if "-m pytest" in line]
+    assert runs and all("--continue-on-collection-errors" in r for r in runs)
+    assert _workflow_job_env().get("AGENT_NAME"), "no agent identity: task-db exits at import without one"
 
 
 # ── The job's environment must not change what the tests see (2026-12-23) ────────────────

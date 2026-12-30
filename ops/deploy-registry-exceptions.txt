@@ -293,6 +293,7 @@ repo-only ops/offline/prep-hymns.sh  # KNOWN GAP: do not register; auto-update.s
 repo-only ops/offline/session_mine.sh  # run by hand from the checkout
 repo-only ops/scripts/agent/agents-doc-broadcast.py  # maintenance tool, run from the checkout
 repo-only ops/scripts/bus/workflow-inspector.py  # maintenance tool, run from the checkout
+repo-only ops/scripts/ci-run-tests.sh  # the CI workflow runs it from its own checkout
 repo-only ops/scripts/cron_format.py  # maintenance tool, run from the checkout
 repo-only ops/scripts/cron_format.sh  # maintenance tool, run from the checkout
 repo-only ops/scripts/evidence/  # one-time evidence captures

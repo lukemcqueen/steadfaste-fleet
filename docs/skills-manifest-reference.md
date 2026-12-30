@@ -47,10 +47,10 @@ on_task:
 | Type | Skills you might map |
 |------|---------------------|
 | `simple-code` | — |
-| `enterprise` | subagent-driven-development, dev-plan, change-test-loop |
-| `debug` | root-cause-debugging, save-lesson |
+| `enterprise` | subagent-driven-development, dev-plan, change-test-loop, test-writing |
+| `debug` | root-cause-debugging, save-lesson, test-writing |
 | `ui` | react-best-practices, react-component-testing, react-composition-patterns |
-| `api` | test-driven-development |
+| `api` | test-writing |
 | `db` | test-seed-uniqueness |
 | `data` | — |
 | `pipeline` | git-deployment-workflow, nginx-web-app-deployment |

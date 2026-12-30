@@ -319,11 +319,53 @@ design's "do these by hand" list, which this plan relies on unchanged.
 - **168 tests do not run on the box** (need a deployed fleet, Hermes or node).
   A green run on esther is not proof for those; they still run on agent hosts.
 - **A half-hour wait per result.** Fine for a final check before landing, poor
-  for iterating. Targeted runs (section 4) are the fix if this bites.
+  for iterating. Fixed 2026-12-28: see "Targeted runs on the CI box" below.
 - **Stale branches** if the helper is killed before it deletes its branch, or
   `--no-wait` is never followed by `--result`. A
   sweep for `ci/*` branches older than a day belongs in the helper's
   `--result` path or a scheduled job; not designed here.
+
+## Targeted runs on the CI box (2026-12-28)
+
+Every run was the full suite (47 min on esther, one at a time), so a result
+could wait an hour behind other runs. Now:
+
+- `ops/scripts/ci-run-tests.sh` is what both jobs of the workflow run. In
+  `auto` mode it asks `ops/scripts/lib/test-select.py` (the selector
+  `fleet-test.sh` uses on agent hosts) which test files the change needs and
+  runs exactly those. It runs the full suite when the selector says
+  `full-required`, when there is nothing to compare with, and in `full` mode.
+  A selector that fails or answers unreadably is exit 2, never "nothing to run".
+- **`ci/` branch:** compared with `origin/main`, so everything the branch adds
+  is selected. `ci-offload.sh --full` pushes `ci/<agent>/<name>.full`, which
+  the workflow runs in full. A manual run is also full.
+- **main:** job `test` compares the push with the commit main held before it
+  (`github.event.before`). It is never cancelled by the next push: the next
+  push is compared with this one, so a cancelled run would leave this push's
+  change selected by no run. Job `full-main` then runs the full suite, unless
+  `test` already did; a newer push to main replaces an unfinished `full-main`.
+- `ci-offload.sh` prints which kind ran. Exit 12: the run succeeded but the
+  selector found no test for the change (not a pass).
+
+Limits:
+
+- A defect the selection misses is found by `full-main` or the dev host's
+  post-landing suite, after landing, not before. Escapes are not recorded on
+  the CI box (`escapes.jsonl` is written by `fleet-test.sh` on agent hosts).
+- One runner: a `ci/` run pushed while `full-main` is running waits for it
+  (up to 47 min). GitHub cannot be told "only when idle" with one runner and a
+  read-only token. `full-main` is kept because it is the only full run on
+  Linux; the dev host's post-landing suite runs on macOS.
+- When main is pushed more often than a full run takes, `full-main` keeps
+  being replaced and finishes only for the last tip.
+- A force-push to main, or a first push, has no usable "before": the run is
+  compared with `origin/main`, which is the pushed commit itself, so it is a
+  full run.
+
+Checks: `tests/test_ci_run_tests.py` (the script, with a failing pytest and
+nine unreadable selector answers as known-bad cases),
+`tests/test_ci_self_hosted_runner.py` (job layout, the `kind` output, no
+cancel on main), `tests/test_ci_offload.py` (`--full`, the kind line, exit 12).
 
 ## Open decisions for the operator
 

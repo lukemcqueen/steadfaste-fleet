@@ -1,7 +1,7 @@
 ---
 name: hermetic-python-testing
 description: "Write Python modules with hermetic unit-test seams. Covers sandboxed inputs AND live-side-effect output defaults (telegram/webhook/mail routes)."
-version: 1.0.0
+version: 1.1.0
 category: software-development
 author: Steadfaste Fleet
 license: MIT
@@ -9,7 +9,7 @@ platforms: [linux, macos]
 metadata:
   hermes:
     tags: [testing, python, isolation, hermetic, unit-test, seams]
-    related_skills: [test-driven-development, codebase-design, survey-before-action]
+    related_skills: [test-writing, tdd, codebase-design, execute-right]
 ---
 
 # Hermetic Python Testing
@@ -61,6 +61,14 @@ with patch.object(tn, "_now", side_effect=fake_now), \
 ```
 This tests coalescing windows, retry budgets, and backoff with a fake clock
 and zero network.
+
+**Give every wait a seam, not only `sleep`**: lock waits, poll intervals, retry
+delays, connection and subprocess timeouts. A wait set in two places needs both
+covered. Example: `test_content_cap.py` patched `sqlite3.connect(timeout=0.2)`,
+but the script then ran `PRAGMA busy_timeout=30000`, which overrides it, so the
+test waited 31 s and still passed. A patch in the test process also does not
+reach a script run as a subprocess: pass the wait in as an argument or an
+environment variable. Check the seam works by looking at the test's duration.
 
 ### 3. Hermetic fixture setup — state dir AND env file, both in tmp
 

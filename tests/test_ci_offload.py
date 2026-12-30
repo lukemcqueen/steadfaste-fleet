@@ -489,3 +489,56 @@ def test_an_unknown_option_is_refused(box: Box):
     r = box.helper("--force")
     assert r.returncode == 2, r.stdout + r.stderr
     assert box.remote_branches() == ["main"]
+
+
+# --- what the CI box chose to run (ops/scripts/ci-run-tests.sh prints the kind) ---------
+
+def _with_kind(kind_line: str, log: str) -> str:
+    return f"pytest — tests the change needs\tRun tests\t2026-12-28T06:21:19Z {kind_line}\n" + log
+
+
+def test_a_targeted_pass_says_it_was_targeted(box: Box):
+    box.finished("success", _with_kind("ci-run-tests: kind=targeted files=2 base=abc123", GREEN_LOG))
+    done = box.helper()
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "the CI box ran the test files the change needs (kind=targeted files=2 base=abc123)" in done.stdout
+    assert "PASS" in done.stdout
+
+
+def test_a_full_pass_says_it_was_the_full_suite(box: Box):
+    box.finished("success", _with_kind("ci-run-tests: kind=full reason=selector-requires-it", GREEN_LOG))
+    done = box.helper()
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "the CI box ran the full suite (kind=full reason=selector-requires-it)" in done.stdout
+
+
+def test_known_bad_a_green_run_that_selected_no_test_is_not_a_pass(box: Box):
+    box.finished("success", _with_kind(
+        "ci-run-tests: kind=nothing base=abc123",
+        "pytest — tests the change needs\tRun tests\t2026-12-28T06:21:19Z ci-run-tests: NOTHING TO RUN: "
+        "no test covers the changed paths\n"))
+    done = box.helper()
+    assert done.returncode == 12, done.stdout + done.stderr
+    assert "NOT A PASS" in done.stdout and "--full" in done.stdout
+    assert "ci-offload: PASS" not in done.stdout
+
+
+def test_full_pushes_a_branch_the_workflow_runs_in_full_and_result_finds_it(box: Box):
+    box.finished("success", _with_kind("ci-run-tests: kind=full reason=asked-for", GREEN_LOG))
+    done = box.helper("--full", "--no-wait")
+    assert done.returncode == 0, done.stdout + done.stderr
+    full_branch = box.branch + ".full"
+    assert box.remote_branches() == [full_branch, "main"]
+    assert f"--result --name {box.sha[:12]}.full" in done.stdout
+    # The workflow's own rule for a full run matches this branch name and not the plain one.
+    run_step = (REPO / ".github" / "workflows" / "ci-self-hosted.yml").read_text()
+    assert "ci/*.full) mode=full" in run_step
+    import fnmatch
+    assert fnmatch.fnmatchcase(full_branch, "ci/*.full") and not fnmatch.fnmatchcase(box.branch, "ci/*.full")
+    box.scenario(list=[[box.run_json()]], view=[box.run_json()],
+                 log=_with_kind("ci-run-tests: kind=full reason=asked-for", GREEN_LOG))
+    for args in (("--result", "--full"), ):
+        again = box.helper(*args)
+        assert again.returncode == 0, again.stdout + again.stderr
+        assert "the full suite" in again.stdout
+    assert box.remote_branches() == ["main"]
