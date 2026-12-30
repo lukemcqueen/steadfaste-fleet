@@ -560,6 +560,15 @@ def test_full_pushes_a_branch_the_workflow_runs_in_full_and_result_finds_it(box:
     assert box.remote_branches() == ["main"]
 
 
+@pytest.mark.parametrize("full_job_ran, code", [(False, 6), (True, 0)])
+def test_a_deferred_full_suite_is_a_pass_only_when_the_full_job_ran(box: Box, full_job_ran, code):
+    """The test job hands a full run to a second job. Known-bad: green, but that job never ran."""
+    deferred = "ci-run-tests: kind=full reason=selector-requires-it deferred"
+    log = _with_kind("ci-run-tests: kind=full reason=asked-for", GREEN_LOG) if full_job_ran else ""
+    box.finished("success", _with_kind(deferred, "") + log)
+    assert box.helper().returncode == code
+
+
 # --- a full run also tests the work already merged into main (full-run-queue.py, gather) ---------
 
 def _merged_on_the_remote(box: Box):

@@ -3,8 +3,8 @@
 This repo's tests run on the fleet's non-production Linux boxes (esther;
 moses is not set up) instead of the dev box. GitHub Actions sends the job; a
 small runner on the box picks it up. A push is tested with the test files its
-change needs; the full suite runs when the selector requires it and once for
-the newest main tip (see "Targeted runs on the CI box" in
+change needs; the full suite runs when the selector requires it and for the
+newest main tip; pushes to main that wait collapse into the newest one (see "Targeted runs on the CI box" in
 [`ci-branch-offload-plan.md`](ci-branch-offload-plan.md)).
 
 ## Parts
