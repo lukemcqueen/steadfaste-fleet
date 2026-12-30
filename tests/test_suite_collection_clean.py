@@ -19,10 +19,32 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parent.parent
 
 
-def test_the_environment_can_collect_the_whole_suite():
+def _this_run_collected_everything(session) -> bool:
+    """A full run has itself imported every file, and it cannot end green when one of them failed to import
+    (test_known_bad_a_run_with_a_file_that_cannot_be_imported_is_not_green), so there is nothing left to try."""
+    config = session.config
+    narrowed = any(config.getoption(o, None) for o in ("keyword", "markexpr", "deselect", "ignore", "ignore_glob", "lf"))
+    whole = any((REPO / a).resolve() in (REPO, REPO / "tests") for a in config.args)
+    return whole and not narrowed
+
+
+@pytest.mark.parametrize("flags", [[], ["--continue-on-collection-errors"]])
+def test_known_bad_a_run_with_a_file_that_cannot_be_imported_is_not_green(tmp_path, flags):
+    (tmp_path / "test_good.py").write_text("def test_a():\n    pass\n")
+    (tmp_path / "test_bad.py").write_text("import no_such_module\n")
+    run = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *flags, str(tmp_path)],
+                         cwd=tmp_path, capture_output=True, text=True, timeout=100)
+    assert run.returncode != 0 and "ERROR" in run.stdout and "test_bad.py" in run.stdout, run.stdout
+
+
+def test_the_environment_can_collect_the_whole_suite(request):
+    if _this_run_collected_everything(request.session):
+        return
     proc = subprocess.run(
         [sys.executable, "-m", "pytest", str(REPO / "tests"), "--collect-only", "-q",
          "-p", "no:cacheprovider"],

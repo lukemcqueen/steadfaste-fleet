@@ -409,10 +409,22 @@ def test_trying_the_same_commit_again_reads_the_new_run_not_the_old_one(box: Box
     new_queued = box.run_json("queued", "", run_id=42)
     box.scenario(list=[[old], [old], [new_queued, old]],
                  view=[box.run_json("completed", "success", run_id=42)], log=GREEN_LOG)
-    r = box.helper(env={"CI_OFFLOAD_START_SECONDS": "5"})
+    r = box.helper(env={"CI_OFFLOAD_START_SECONDS": "5", "CI_OFFLOAD_START_POLL_SECONDS": "1"})
     assert r.returncode == 0, r.stdout + r.stderr
     assert "run view 42 " in box.calls()
     assert "run view 41" not in box.calls(), "a run listed before the push is never this push's result"
+
+
+@pytest.mark.parametrize("poll", ["0", "x", "0.5", "08"])
+def test_known_bad_a_start_poll_that_is_no_whole_number_does_not_hang_or_abort(box: Box, poll):
+    """0 polled gh for ever (the wait never grew); the others ended the script after the push."""
+    box.scenario(list=[[]], log=GREEN_LOG)
+    slept = box.fake / "slept"
+    (box.bin / "sleep").write_text(f"#!/bin/sh\necho \"$1\" >> '{slept}'\n[ $(wc -l < '{slept}') -lt 20 ]\n")
+    (box.bin / "sleep").chmod(0o755)        # says how long, waits not at all, and fails the script if it never ends
+    r = box.helper(env={"CI_OFFLOAD_START_SECONDS": "1", "CI_OFFLOAD_START_POLL_SECONDS": poll})
+    assert slept.read_text().split() == ["5"], "the default wait is used"
+    assert r.returncode == 7 and "syntax" not in r.stderr and "octal" not in r.stderr, r.stdout + r.stderr
 
 
 def test_an_old_run_alone_is_no_run_for_this_push(box: Box):

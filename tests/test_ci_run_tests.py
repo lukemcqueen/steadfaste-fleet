@@ -38,6 +38,8 @@ FAKE_PY = textwrap.dedent(
             fh.write(json.dumps(a[2:]) + "\\n")
         print("===== 3 passed in 0.10s =====")
         sys.exit(sc.get("pytest_rc", 0))
+    if a[:1] == ["-c"]:              # "is pytest-xdist installed?"
+        sys.exit(0 if sc.get("xdist", True) else 1)
     if a and a[0] == "-":
         sys.exit(subprocess.run([{python!r}, *a], stdin=sys.stdin).returncode)
     with open(os.path.join(d, "select.calls"), "a") as fh:
@@ -87,10 +89,12 @@ class Checkout:
             f.unlink()
         (self.fake / "scenario.json").write_text(json.dumps(kw))
 
-    def run(self, *args: str):
+    def run(self, *args: str, **extra: str):
         env = dict(os.environ, FAKE_DIR=str(self.fake), CI_RUN_TESTS_PYTHON=str(self.py),
                    GITHUB_OUTPUT=str(self.output), GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
         env.pop("GIT_DIR", None)
+        env.pop("CI_RUN_TESTS_WORKERS", None)
+        env.update(extra)
         self.output.write_text("")
         return subprocess.run(["bash", str(SCRIPT), *args], cwd=self.work, env=env,
                               capture_output=True, text=True, timeout=60)
@@ -100,7 +104,7 @@ class Checkout:
         return [json.loads(line) for line in p.read_text().splitlines()] if p.exists() else []
 
     def pytest_targets(self) -> list[list[str]]:
-        return [[a for a in call if not a.startswith("-")] for call in self.calls("pytest")]
+        return [[a for a in call if a.endswith((".py", "/"))] for call in self.calls("pytest")]
 
 
 @pytest.fixture
@@ -220,3 +224,36 @@ def test_the_real_selector_answers_in_the_shape_the_script_reads(tmp_path: Path)
     answer = json.loads(out.read_text())
     assert answer["verdict"] == "targeted"
     assert "tests/test_ci_run_tests.py" in answer["test_files"]
+
+
+def workers(co: Checkout) -> list[str]:
+    (call,) = co.calls("pytest")
+    return call[call.index("-n"):][:4] if "-n" in call else []
+
+
+def test_the_full_suite_runs_on_several_workers_and_keeps_each_file_whole(co: Checkout):
+    assert co.run("--mode", "full", CI_RUN_TESTS_WORKERS="2").returncode == 0
+    assert workers(co) == (["-n", "2", "--dist", "loadfile"] if os.cpu_count() > 1 else [])
+
+
+@pytest.mark.parametrize("count, parallel", [(19, False), (20, True)])
+def test_a_small_selection_starts_no_workers(co: Checkout, count, parallel):
+    co.scenario(select={"verdict": "targeted", "test_files": [f"tests/test_{i}.py" for i in range(count)]})
+    assert co.run("--mode", "auto", "--base", co.base, CI_RUN_TESTS_WORKERS="2").returncode == 0
+    assert bool(workers(co)) == (parallel and os.cpu_count() > 1)
+    assert len(co.pytest_targets()[0]) == count
+
+
+def test_one_process_when_asked_and_when_xdist_is_missing(co: Checkout):
+    assert co.run("--mode", "full", CI_RUN_TESTS_WORKERS="1").returncode == 0
+    assert workers(co) == []
+    co.scenario(xdist=False)
+    done = co.run("--mode", "full", CI_RUN_TESTS_WORKERS="2")
+    assert done.returncode == 0 and workers(co) == [] and co.pytest_targets() == FULL
+    assert os.cpu_count() == 1 or "pytest-xdist is not installed" in done.stderr
+
+
+def test_known_bad_a_worker_count_that_is_no_number_does_not_stop_the_run(co: Checkout):
+    done = co.run("--mode", "full", CI_RUN_TESTS_WORKERS="lots")
+    assert done.returncode == 0 and "must be a number" in done.stderr
+    assert co.pytest_targets() == FULL

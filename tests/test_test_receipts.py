@@ -82,7 +82,9 @@ def _pytest(root, tmp_path, *args, **extra):
 
 
 def _receipts(tmp_path):
-    return [json.loads(f.read_text()) for f in sorted((tmp_path / "state/test-receipts/proj").glob("*.json"))]
+    # In the order written: the names hold the second and the pid, and two runs can share a second.
+    files = (tmp_path / "state/test-receipts/proj").glob("*.json")
+    return [json.loads(f.read_text()) for f in sorted(files, key=lambda f: f.stat().st_mtime_ns)]
 
 
 def _scan(tmp_path, root, base, tip="HEAD", *flags):
@@ -116,6 +118,25 @@ def test_a_narrowed_run_is_targeted_and_counts_only_the_files_it_finished(repo, 
     assert k["files_run_fully"] == ["tests/test_b.py"] and "tests/test_a.py" in k["files_partial"]
     assert node["kind"] == "targeted" and node["files_run_fully"] == [] and node["narrowing"] == ["node id"]
     assert one["kind"] == "targeted" and one["files_run_fully"] == ["tests/test_b.py"]
+
+
+def test_a_parallel_run_covers_the_files_it_ran(repo, tmp_path):
+    """Known-bad case: a pytest-xdist controller collects nothing itself, so its receipt named no file at all."""
+    pytest.importorskip("xdist")
+    r = _pytest(repo, tmp_path, "-n", "2", "--dist", "loadfile")
+    assert r.returncode == 0, r.out
+    (rec,) = _receipts(tmp_path)
+    assert rec["kind"] == "full" and rec["counts"]["pass"] == 4
+    assert rec["files_run_fully"] == ["tests/test_a.py", "tests/test_b.py", "tests/test_gates.py"]
+
+
+def test_known_bad_a_parallel_run_with_deselected_tests_covers_no_file(repo, tmp_path):
+    """The workers deselect and the controller is not told which tests: it must not claim test_a.py ran whole."""
+    pytest.importorskip("xdist")
+    (repo / "pytest.ini").write_text((repo / "pytest.ini").read_text().replace("progress\n", "progress -k 'not a2'\n"))
+    assert _pytest(repo, tmp_path, "-n", "2").returncode == 0
+    (rec,) = _receipts(tmp_path)
+    assert rec["kind"] == "targeted" and rec["files_run_fully"] == [] and "-k" in rec["narrowing"]
 
 
 def test_known_bad_saying_full_does_not_make_a_narrowed_run_full(repo, tmp_path):

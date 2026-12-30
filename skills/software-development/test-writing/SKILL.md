@@ -1,7 +1,7 @@
 ---
 name: test-writing
 description: "Use before writing, editing, merging or deleting any test, and when a test is slow. Decides whether a new test is needed, its cheapest form, its time limit, and how to fix slow or duplicate tests."
-version: 1.0.0
+version: 1.1.0
 category: software-development
 author: Steadfaste Fleet
 license: MIT
@@ -107,6 +107,32 @@ flaky or failing.
 - Do not name files the test does not exercise: each mention makes the test run on every change to that file.
 - Keep one subject per test file. A mixed file runs in full for each of its subjects.
 
+## 7. pytest must collect it, and it must be safe beside other tests
+
+- Write `def test_<claim>()` with `assert`. A `test_*.py` script with `main()` and its own `check()` is imported and
+  never run. A shell test needs one pytest test that runs it: in this repo, add its name to
+  `tests/test_shell_suites.py`.
+- No work at import time and no `sys.exit`: one such file ends collection for the whole suite.
+- The full suite runs on several workers. Files go in `tmp_path`, ports are bound as 0 and read back, processes are
+  stopped by pid and never by a fixed command line, and environment changes go through `monkeypatch`.
+- Put a shared helper in `conftest.py` or `tests/plugins/` once. Do not copy it into your file.
+- A session fixture that builds a large tree deletes it at the end; otherwise a later run pays for that.
+- A test that needs something the host may lack skips and names what is missing.
+
+## 8. Periodic test review
+
+In steadfaste-fleet the job `orch-weekly-test-audit` (Mondays 09:20) sends what is new since the last audit and
+leaves the full report in `~/.steadfaste-fleet/state/test-audit/report.md`. In any other repo, run the suite once and
+then `python3 ~/.steadfaste-fleet/scripts/quality/test-suite-audit.py --repo . --out <report.md>`.
+
+Work the report from the top, one small change per item, and run the files each change touched:
+
+1. **Slowest files:** section 4. Half of the time is usually in a few dozen files.
+2. **Files and scripts nothing runs:** convert, delete, or move out of `tests/`.
+3. **Duplicate tests, copied helpers, families of one- and two-test files:** section 5.
+
+Record the total time before and after. A review that made the suite neither faster nor smaller says so.
+
 ## Before you commit
 
 - [ ] I searched for an existing test and extended it where one fitted
@@ -114,4 +140,5 @@ flaky or failing.
 - [ ] I measured it, and it is within the limits in section 3
 - [ ] It waits for nothing real, and shares expensive setup
 - [ ] Each removed or merged test has a named replacement
+- [ ] `test-suite-audit.py --check` is clean
 - [ ] I ran `fleet-test.sh`

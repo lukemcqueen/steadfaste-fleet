@@ -19,6 +19,8 @@ long-lane slot itself, like any other run), and writes
   <state>/post-landing/result.json     the newest result: tip, status green|red|error, counts, failing tests, times
   <state>/post-landing/history.jsonl   one line per run (the last 200)
   <state>/post-landing/evidence-<tip>.txt
+  <state>/post-landing/timings.xml     the time of every test in the newest run that gave a verdict (junit), for the
+                                       weekly test audit (orch-weekly-test-audit.py)
 Nothing is written into the repo. status `error` means the suite did not produce a verdict (stopped at the lane
 cap, crashed, worktree could not be made): it is not green and not a list of failing tests.
 
@@ -251,6 +253,7 @@ def _suite(wt: Path, evidence: Path, lock=None) -> int | None:
     for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "STEADFASTE_HEAVY_PRIORITY"):
         env.pop(key, None)
     env["FLEET_POST_LANDING_EVIDENCE"] = str(evidence)
+    env["FULL_SUITE_JUNIT"] = str(state() / "timings.partial.xml")
     cmd = os.environ.get("FLEET_POST_LANDING_COMMAND")        # tests only: a stand-in for the suite
     argv = ["bash", "-c", cmd] if cmd else ["bash", "ops/scripts/quality/full-suite-evidence.sh", str(evidence)]
     proc = subprocess.Popen(argv, cwd=str(wt), env=env, stdin=subprocess.DEVNULL, start_new_session=True,
@@ -321,12 +324,17 @@ def run() -> int:
                           failing=[], summary="")
         else:
             evidence.unlink(missing_ok=True)
+            partial = state() / "timings.partial.xml"
+            partial.unlink(missing_ok=True)
             rc = _suite(wt, evidence, lock)
             try:
                 text = evidence.read_text(errors="replace")
             except OSError:
                 text = ""
             result.update(classify(rc, text), rc=rc)
+            if result["status"] in ("green", "red") and partial.exists():
+                os.replace(partial, state() / "timings.xml")
+            partial.unlink(missing_ok=True)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         # A run that broke is still written down: with no result the same tip would be started on every tick.
         result.update(status="error", error=f"the run broke: {type(exc).__name__}: {exc}"[:300], failed=0, failing=[],

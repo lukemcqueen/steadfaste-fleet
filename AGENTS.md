@@ -405,6 +405,9 @@ A test command that is not pytest records itself with
 `python3 ~/.steadfaste-fleet/scripts/lib/test-receipt-check.py run -- <command>`.
 Rules, modes and failure behaviour: [`docs/design/test-receipts.md`](docs/design/test-receipts.md).
 
+**Adding, changing or reviewing tests: load the skill `test-writing`** (where a test goes, what it may cost,
+the periodic review). `test-suite-audit.py --check` fails on a test file in which pytest finds no test.
+
 ## Slice Discipline — Small, Pro-Reviewed, Verified (Luke 2026-11-04)
 
 For ANY non-trivial task (a feature, a pipeline, a harness wiring, or a change the plan-review gate counts as a slice — more than 3 source files or more than 200 changed lines):

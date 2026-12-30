@@ -24,11 +24,12 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
+from stand_in_home import real_home
 
 REPO = Path(__file__).resolve().parent.parent
 UPDATE_SH = REPO / "ops/scripts/fleet-update.sh"
 AUDITOR_PY = REPO / "ops/scripts/manage/agent-governance-auditor.py"
-MARKER = Path.home() / ".steadfaste-fleet" / "state" / "deploy-in-progress"
+MARKER = real_home() / ".steadfaste-fleet" / "state" / "deploy-in-progress"
 
 
 def _load_auditor():

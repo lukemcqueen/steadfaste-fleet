@@ -118,8 +118,8 @@ def gw_env(tmp_path):
     bus = MockBus()
     tg_srv = HTTPServer((LOOPBACK, 0), _handler(tg, is_tg=True))
     bus_srv = HTTPServer((LOOPBACK, 0), _handler(bus))
-    threading.Thread(target=tg_srv.serve_forever, daemon=True).start()
-    threading.Thread(target=bus_srv.serve_forever, daemon=True).start()
+    threading.Thread(target=tg_srv.serve_forever, args=(0.01,), daemon=True).start()
+    threading.Thread(target=bus_srv.serve_forever, args=(0.01,), daemon=True).start()
     yield {"tg": tg, "bus": bus,
            "tg_url": f"http://{LOOPBACK}:{tg_srv.server_port}",
            "bus_url": f"http://{LOOPBACK}:{bus_srv.server_port}"}
