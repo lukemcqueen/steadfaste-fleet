@@ -43,6 +43,7 @@ import importlib.util
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -55,6 +56,9 @@ MAIN = "origin/main"
 MAX_ROUNDS = 3
 MAX_WAIT_S = 3600
 DEFAULT_TTL_S = 3600
+# Seconds. A push runs the repo's push hook, which may queue for the deploy slot and then deploy; merge and worktree
+# run hooks too. The other git commands touch neither the network nor a hook.
+GIT_LIMIT_S = {"fetch": 300, "push": 7200, "merge": 1800, "worktree": 600}
 GONE = "the commit that was closed is no longer on this branch (rebased, amended or deleted); close it again"
 TESTS_FAILED = (1, 11)          # ci-offload: failed, or stopped at the suite's own limit. Anything else says nothing.
 
@@ -74,9 +78,29 @@ def _lib(name: str):
 
 
 def git(repo, *args) -> subprocess.CompletedProcess:
+    """Run git. A command that can hang (network, hooks) is stopped after its limit with exit 124: run.lock is held
+    meanwhile, and a landing that never ends would block every later one without a word."""
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
-    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env=env,
-                          stdin=subprocess.DEVNULL)
+    cmd, limit = ["git", "-C", str(repo), *args], GIT_LIMIT_S.get(args[0])
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+                            stdin=subprocess.DEVNULL, start_new_session=limit is not None)
+    try:
+        said, err = proc.communicate(timeout=limit)
+        return subprocess.CompletedProcess(cmd, proc.returncode, said, err)
+    except subprocess.TimeoutExpired:
+        pass
+    # The whole group: a hook or ssh left alive would keep the pipes open. TERM first, so a deploy can relock.
+    for sig, wait in ((signal.SIGTERM, 30), (signal.SIGKILL, 10)):
+        try:
+            os.killpg(proc.pid, sig)
+        except ProcessLookupError:
+            pass
+        try:
+            proc.communicate(timeout=wait)
+            break
+        except subprocess.TimeoutExpired:
+            continue
+    return subprocess.CompletedProcess(cmd, 124, "", f"stopped after {limit} s without an end")
 
 
 def out(repo, *args) -> str:
@@ -313,13 +337,14 @@ class Landing:
                         self.left_out(merged[0], why)
                     return False
                 push = git(tree, "push", "origin", "HEAD:refs/heads/main")
-                if push.returncode == 0:
+                now = self.fetch() if push.returncode != 0 else ""
+                if push.returncode == 0 or is_ancestor(self.repo.main, tip, MAIN):     # stopped, but it had arrived
                     self.pushed = tip
                     self.result["landed"] += [r["branch"] for r in merged]
                     self.say(f"pushed {names(merged)}: main is {tip[:9]}")
                     self.fetch()
                     return True
-                if self.fetch() == base:
+                if now == base:
                     raise Stop(f"the push was refused: {(push.stdout + push.stderr).strip()[-1500:]}")
                 self.say("main moved while this was tested: starting again")
             finally:

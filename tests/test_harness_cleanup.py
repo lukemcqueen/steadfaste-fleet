@@ -118,7 +118,23 @@ def test_a_close_hands_the_branch_to_the_landing_step(gov, tmp_path):
     assert "Landing: recorded; this session lands" in gov._record_landing(lock, 7, "all done")
     assert log.read_text() == f"record|--repo|{tmp_path}|--cycle|7|--task|t1"
     gov._record_landing(lock, 7, "Fixed: x\nHold landing: waits for the schema change")
-    assert log.read_text().endswith("|--hold|waits for the schema change")
+    assert log.read_text().endswith("|--hold=waits for the schema change")
+
+
+@pytest.mark.parametrize("line, reason", [
+    ("Hold landing:", "no reason given"), ("Hold landing:\nFixed: x", "no reason given"),
+    ("**Hold landing:** the schema", "the schema"), ("- **Hold landing**: the schema", "the schema"),
+    ("> hold landing : `the schema`", "the schema"), ("Hold landing: --not-a-flag", "--not-a-flag")])
+def test_known_bad_a_hold_in_any_spelling_still_holds(gov, tmp_path, line, reason):
+    log = _landing_stub(gov, tmp_path)
+    gov._record_landing({"repo_path": str(tmp_path), "task_id": "t1"}, 7, f"Fixed: y\n{line}")
+    assert log.read_text().endswith(f"|--hold={reason}")
+
+
+def test_a_note_that_only_mentions_the_hold_does_not_hold(gov, tmp_path):
+    log = _landing_stub(gov, tmp_path)
+    gov._record_landing({"repo_path": str(tmp_path), "task_id": "t1"}, 7, "Hold landing is documented\nsee `Hold landing:`")
+    assert "--hold" not in log.read_text()
 
 
 def test_a_failing_landing_step_is_reported_not_raised(gov, tmp_path):

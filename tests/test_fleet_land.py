@@ -289,3 +289,35 @@ def test_known_bad_a_commit_that_left_its_branch_is_named_not_dropped(host, how)
 
 def test_status_with_nothing_recorded(host):
     assert host.land.status(host.land.Repo(host.main)) == "nothing is recorded"
+
+
+def test_known_bad_a_push_that_never_ends_is_stopped_and_named(host, monkeypatch):
+    """The hook's child keeps the pipes open, so stopping git alone would still wait for it."""
+    tree = host.branch("one", 2)
+    host.close(tree)
+    hook = host.hooks / "pre-push"
+    hook.write_text("#!/bin/sh\nsleep 60 &\nwait\n")
+    hook.chmod(0o755)
+    monkeypatch.setitem(host.land.GIT_LIMIT_S, "push", 1)
+    began = time.time()
+    host.land.run(host.land.Repo(tree), False)
+    assert time.time() - began < 30
+    assert "stopped after 1 s" in host.land.status(host.land.Repo(tree))
+    hook.unlink()
+    monkeypatch.setitem(host.land.GIT_LIMIT_S, "push", 60)
+    host.land.run(host.land.Repo(tree), False)          # the lock is free and the work is still recorded
+    assert "one on main" in host.land.status(host.land.Repo(tree))
+
+
+def test_a_push_that_arrived_before_it_was_stopped_counts_as_landed(host, monkeypatch):
+    tree = host.branch("one", 2)
+    host.close(tree)
+    real = host.land.git
+
+    def stopped(repo, *args):
+        r = real(repo, *args)
+        return subprocess.CompletedProcess(r.args, 124, "", "stopped") if args[0] == "push" else r
+
+    monkeypatch.setattr(host.land, "git", stopped)
+    host.land.run(host.land.Repo(tree), False)
+    assert "one on main" in host.land.status(host.land.Repo(tree))

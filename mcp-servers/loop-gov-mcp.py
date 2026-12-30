@@ -8736,7 +8736,8 @@ def _run_cleanup(repo: Optional[Path]) -> str:
     return "\n\n🧹 Cleanup (automatic):\n" + "\n".join(lines)
 
 
-_HOLD_LANDING = re.compile(r"^\s*(?:[-*]\s*)?Hold landing\s*:\s*(\S.*)$", re.M | re.I)
+# Fails towards holding: Markdown around it and a missing reason still hold the branch back.
+_HOLD_LANDING = re.compile(r"^[\s>*_`-]*Hold landing[ \t*_`]*:[ \t*_`]*(.*?)[ \t*_`]*$", re.M | re.I)
 
 
 def _record_landing(lock: dict, cycle_id: int, note: str) -> str:
@@ -8752,7 +8753,7 @@ def _record_landing(lock: dict, cycle_id: int, note: str) -> str:
     try:
         r = subprocess.run([sys.executable, str(script), "record", "--repo", str(repo),
                             "--cycle", str(cycle_id), "--task", str(lock.get("task_id") or ""),
-                            *(["--hold", hold[1].strip()] if hold else [])],
+                            *([f"--hold={hold[1] or 'no reason given'}"] if hold else [])],
                            capture_output=True, text=True, errors="replace", timeout=CLEANUP_TIMEOUT_S)
         said = (r.stdout if r.returncode == 0 else r.stdout + r.stderr).strip()
     except (OSError, subprocess.SubprocessError) as e:
