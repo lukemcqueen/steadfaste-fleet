@@ -182,8 +182,8 @@ def hook_decision_checks(tmp):
 
     The hook asks for a lock only in $HOME/steadfaste-fleet, so running it on the real checkout
     tested nothing on another host and skipped with nothing unpushed. Here it always runs, both
-    ways. The real unpushed range is tests/test_push_receipt_hook_live.py. Past the lock gate the
-    later gates may refuse for want of a deployed fleet: only the lock gate's own words count.
+    ways. Past the lock gate the later gates may refuse for want of a deployed fleet: only the
+    lock gate's own words count.
     """
     home = Path(tempfile.mkdtemp(prefix="home-", dir=str(tmp)))
     fixture, base, tip = _mk_repo(tmp)
@@ -228,9 +228,6 @@ def hook_decision_checks(tmp):
 
 def enforcer_checks(tmp):
     enf = _load(ENFORCER, "gov_enforcer_under_test")
-    # Judge THIS repo's receipt rule. Left to itself the enforcer looks in ~/steadfaste-fleet, so it
-    # used another checkout's rule on a fleet host and found none anywhere else.
-    enf._RECEIPT_CHECK_MOD = _load(CHECK, "rrc_for_enforcer")
 
     # The matcher must accept exactly ONE shape: a lone git push, nothing else.
     for cmd, want in [

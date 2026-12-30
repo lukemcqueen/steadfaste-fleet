@@ -201,5 +201,9 @@ def main() -> int:
     return 0
 
 
+def test_review_queue_sweep(script_sandbox):
+    assert main() == 0, "see the FAIL lines in the captured output"
+
+
 if __name__ == "__main__":
     sys.exit(main())
