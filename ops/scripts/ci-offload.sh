@@ -9,6 +9,11 @@
 #                          characters of the commit id)
 #          --timeout <min> how long to wait for the run to finish (default 90)
 #          --keep-branch   do not delete the ci/ branch afterwards
+#          --full          run the full suite (branch ci/<agent>/<name>.full)
+#
+# What the CI box runs: the test files the commit's change from main needs
+# (ops/scripts/ci-run-tests.sh asks the selector), or the full suite when the
+# selector requires it or --full is given. The result says which it was.
 #
 # Exit status. 0 means one thing only: the run for the exact commit pushed
 # completed with conclusion "success" and a passed count above zero was read
@@ -33,6 +38,8 @@
 #      no failed test is shown in the log. The tests counted at the last
 #      progress line (at most a minute before the stop) are printed. If the
 #      log shows a failed test, the answer is 1 and says both.
+#  12  the run succeeded but ran no test: the selector found no test for the
+#      commit's change from main. Not a pass. Write the test, or use --full.
 # After --no-wait, 0 only means "pushed and a run exists"; ask --result.
 #
 # Preconditions it states and checks: a git checkout whose remote
@@ -73,18 +80,20 @@ name=""
 name_given=0
 timeout_min=90
 keep_branch=0
+full=0
 
 say()  { printf 'ci-offload: %s\n' "$*"; }
 warn() { printf 'ci-offload: %s\n' "$*" >&2; }
 die()  { code="$1"; shift; warn "$*"; exit "$code"; }
 
-usage() { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --no-wait) mode="nowait" ;;
     --result) mode="result" ;;
     --keep-branch) keep_branch=1 ;;
+    --full) full=1 ;;
     --name) [ $# -ge 2 ] || die 2 "--name needs a value"; name="$2"; name_given=1; shift ;;
     --timeout) [ $# -ge 2 ] || die 2 "--timeout needs minutes"; timeout_min="$2"; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -118,6 +127,11 @@ valid_part "$agent" || die 2 "agent name '$agent' cannot be used in a branch nam
 sha="$(git rev-parse HEAD)"
 if [ "$name_given" -eq 0 ]; then name="$(printf '%s' "$sha" | cut -c1-12)"; fi
 valid_part "$name" || die 2 "--name must be letters, digits, dot, dash or underscore, starting with a letter or digit"
+# The workflow runs the full suite for a branch named ci/**.full. The name printed
+# for --result already carries the ending, so it finds the branch with or without --full.
+if [ "$full" -eq 1 ]; then
+  case "$name" in *.full) ;; *) name="${name}.full" ;; esac
+fi
 branch="ci/${agent}/${name}"
 
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/ci-offload.XXXXXX")"
@@ -223,6 +237,14 @@ for m in re.finditer(r"(?:FAILED|ERROR) (\S+::\S+|\S+\.py)", text):
     if m.group(1) not in failing:
         failing.append(m.group(1))
 line = "%d passed, %d failed, %d errors, %d skipped" % (passed, failed, errors, skipped)
+# What the CI box chose to run: the last line ops/scripts/ci-run-tests.sh printed about it.
+kind = None
+for m in re.finditer(r"ci-run-tests: kind=(targeted|full|nothing)\b([^\n]*)", text):
+    kind = m
+if kind:
+    what = {"targeted": "the test files the change needs", "full": "the full suite",
+            "nothing": "no test"}[kind.group(1)]
+    print("ci-offload: the CI box ran %s (kind=%s%s)" % (what, kind.group(1), kind.group(2).rstrip()))
 def out(code, verdict):
     print("ci-offload: %s: %s (run conclusion: %s)" % (verdict, line if summary else "no test counts in the log", conclusion))
     for t in failing[:50]:
@@ -262,6 +284,10 @@ if conclusion != "success":
 if not log_ok:
     print("ci-offload: NOT A PASS: the run says success but its log could not be read, so no test was counted")
     sys.exit(6)
+if kind and kind.group(1) == "nothing" and passed <= 0:
+    print("ci-offload: NOT A PASS: no test covers this commit's change from main, so the CI box ran none. "
+          "Write the test, or run the full suite with --full")
+    sys.exit(12)
 if passed <= 0:
     print("ci-offload: NOT A PASS: the run says success but no passed count was found in its log")
     sys.exit(6)
@@ -381,5 +407,5 @@ if [ "$mode" = "nowait" ]; then
   exit 0
 fi
 
-say "waiting up to ${timeout_min} min (a full suite takes about 33 min once the box is free)"
+say "waiting up to ${timeout_min} min (the tests a change needs take minutes; a full suite about 47 min once the box is free)"
 wait_and_report "$run_id"
