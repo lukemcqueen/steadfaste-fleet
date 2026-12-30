@@ -6,6 +6,8 @@
 #   fleet-test.sh --dry-run       print the selection and stop
 #   fleet-test.sh --full          full suite in a temporary clean worktree of HEAD (uncommitted changes are NOT in it)
 #   fleet-test.sh --full --in-place   full suite in this working tree
+#   fleet-test.sh --combine REF [REF...]   merge HEAD and every REF on a new land/<time> branch and run the full suite
+#                                 once on the result; waiting full runs of those commits step aside by themselves
 #   fleet-test.sh --base REF      diff from REF (default origin/main)
 #   fleet-test.sh ... -- ARGS     ARGS go to pytest
 #
@@ -16,25 +18,36 @@
 # A failed full run is compared with what the selector would have picked for the same change: a failing test file
 # the selection missed is an ESCAPE, written to ~/.steadfaste-fleet/state/test-select/escapes.jsonl.
 #
-# Exit: pytest's own code; 0 when nothing needs to run; 3 full run required but the tree is dirty; 2 usage.
+# A full run in a clean worktree goes through lib/full-run-queue.py: it names other full runs of this repo that wait
+# for a slot, and it steps aside for a combined commit that contains it (rules and limits in that file).
+#
+# Exit: pytest's own code; 0 when nothing needs to run; 2 usage; 3 full run required but the tree is dirty;
+# 7 --combine hit a conflict (nothing kept); 8 NOT tested alone: stepped aside, land the combined commit it names.
 # Interpreter: $FLEET_TEST_PYTHON, else the repo's .venv, else the fleet venv, else python3.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 STATE="${STEADFASTE_STATE_DIR:-${HOME}/.steadfaste-fleet/state}"
-full=0; in_place=0; dry=0; base=""; pytest_args=()
+full=0; in_place=0; dry=0; base=""; pytest_args=(); combine=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --full) full=1 ;;
     --in-place) in_place=1 ;;
     --dry-run) dry=1 ;;
+    --combine)
+      while [[ $# -ge 2 && "$2" != -* ]]; do combine+=("$2"); shift; done
+      [[ ${#combine[@]} -gt 0 ]] || { echo "fleet-test: --combine needs at least one commit or branch" >&2; exit 2; }
+      full=1 ;;
     --base) [[ $# -ge 2 ]] || { echo "fleet-test: --base needs a ref" >&2; exit 2; }; base="$2"; shift ;;
-    -h|--help) sed -n '2,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,25p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     --) shift; pytest_args=("$@"); break ;;
     *) echo "fleet-test: unknown option $1 (pytest arguments go after --)" >&2; exit 2 ;;
   esac
   shift
 done
+if [[ ${#combine[@]} -gt 0 && ( "$in_place" == 1 || "$dry" == 1 ) ]]; then
+  echo "fleet-test: --combine does not go with --in-place or --dry-run" >&2; exit 2
+fi
 if [[ "$in_place" == 1 && "$full" == 0 ]]; then echo "fleet-test: --in-place goes with --full" >&2; exit 2; fi
 
 REPO="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "fleet-test: not in a git checkout" >&2; exit 2; }
@@ -52,6 +65,20 @@ if [[ -z "$PY" ]]; then
     if [[ -x "$c" ]] && env -u PYTHONPATH -u PYTHONHOME "$c" -c 'import pytest' >/dev/null 2>&1; then PY="$c"; break; fi
   done
   PY="${PY:-python3}"
+fi
+
+# ── combine: from here on REPO is a worktree of the combined commit ───────────────────────────────────────────────────
+MAIN_REPO="$REPO"; tmp=""; land=""; branch=""
+drop() { git -C "$MAIN_REPO" worktree remove --force "$1" >/dev/null 2>&1; rm -rf "$1"; }
+cleanup() { [[ -n "$tmp" ]] && drop "$tmp"; [[ -n "$land" ]] && drop "$land"; [[ -n "$tmp$land" ]] && git -C "$MAIN_REPO" worktree prune >/dev/null 2>&1; return 0; }
+QUEUE="${HERE}/lib/full-run-queue.py"
+if [[ ${#combine[@]} -gt 0 ]]; then
+  [[ -f "$QUEUE" ]] || { echo "fleet-test: lib/full-run-queue.py not found (run fleet-update.sh)" >&2; exit 2; }
+  land="$(mktemp -d "${TMPDIR:-/tmp}/fleet-test-land.XXXXXX")"; rmdir "$land"
+  trap cleanup EXIT; trap 'exit 130' INT TERM
+  branch="$(python3 "$QUEUE" combine --repo "$REPO" --worktree "$land" "${combine[@]}")" || exit $?
+  REPO="$land"
+  echo "fleet-test: combined $(git -C "$REPO" rev-parse HEAD) on branch ${branch}; review, push and deploy that one"
 fi
 
 sel_args=(--repo "$REPO"); [[ -n "$base" ]] && sel_args+=(--base "$base")
@@ -80,8 +107,7 @@ if [[ "$full" == 0 ]]; then
 fi
 
 # ── full run ──────────────────────────────────────────────────────────────────────────────────────────────────────────
-run_dir="$REPO"; tmp=""
-cleanup() { [[ -n "$tmp" ]] && { git -C "$REPO" worktree remove --force "$tmp" >/dev/null 2>&1; rm -rf "$tmp"; git -C "$REPO" worktree prune >/dev/null 2>&1; }; return 0; }
+run_dir="$REPO"; runner=()
 if [[ "$in_place" == 0 ]]; then
   [[ "$dirty" == 1 ]] && echo "fleet-test: NOTE the working tree has uncommitted changes; this full run tests HEAD only, without them." >&2
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/fleet-test-full.XXXXXX")"; rmdir "$tmp"
@@ -91,11 +117,16 @@ if [[ "$in_place" == 0 ]]; then
   # the durations history is git-ignored: read and extend the main checkout's, so the ETA and the lane choice work
   common="$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"
   export STEADFASTE_PROGRESS_HISTORY="${STEADFASTE_PROGRESS_HISTORY:-$(dirname "$common")/.pytest_durations.json}"
+  if [[ -f "$QUEUE" ]]; then
+    runner=(python3 "$QUEUE" run --repo "$MAIN_REPO" --dir "$tmp" --branch "${branch:-$(git -C "$REPO" branch --show-current)}")
+    [[ ${#pytest_args[@]} -gt 0 ]] && runner+=(--narrowed)
+    runner+=(--)
+  fi
   echo "fleet-test: full run of $(git -C "$REPO" rev-parse --short HEAD) in a clean worktree: $tmp"
 fi
 cd "$run_dir" || exit 2
 rm -f .pytest_cache/v/cache/lastfailed
-FLEET_TEST_KIND=full FLEET_TEST_SOURCE_REPO="$REPO" "$PY" -m pytest ${pytest_args[@]+"${pytest_args[@]}"}
+FLEET_TEST_KIND=full FLEET_TEST_SOURCE_REPO="$REPO" ${runner[@]+"${runner[@]}"} "$PY" -m pytest ${pytest_args[@]+"${pytest_args[@]}"}
 rc=$?
 if [[ $rc -ne 0 && -f .pytest_cache/v/cache/lastfailed ]]; then
   SELECTION="$selection" python3 - "$REPO" "$STATE" .pytest_cache/v/cache/lastfailed <<'PYEOF' || true

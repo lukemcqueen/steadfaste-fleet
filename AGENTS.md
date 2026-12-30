@@ -384,6 +384,16 @@ temporary clean worktree of HEAD), and stops with exit 3 when it is not: commit 
 recorded as an escape (`~/.steadfaste-fleet/state/test-select/escapes.jsonl`): fix the
 selector's input (name the file in a test, or map it), not just the failure.
 
+**Changes that wait to land together get ONE full run (operator 2026-12-30).** A full run names
+the other full runs of the same repo that wait for a slot. If they are to land together, run
+`fleet-test.sh --combine <commit or branch>...` from a clean tree: it merges HEAD and each of
+them on a new `land/<time>` branch and tests the result once. A waiting full run of one of those
+commits steps aside by itself; when the combined run passes it ends with exit 8, which is not a
+pass for that commit: review, push and deploy the combined commit once. If the combined run does
+not pass, the waiting run queues again and runs alone. Exit 7 is a conflict, with nothing kept.
+Combining stays your decision (a waiting run does not prove its owner wants it landed), and it
+never pushes. Rules and limits: `ops/scripts/lib/full-run-queue.py`.
+
 **The gates run no tests; they read the receipt your run left.** Every pytest run writes a
 test receipt (`~/.steadfaste-fleet/state/test-receipts/<repo>/`). The commit hook scores the
 staged change from it and says `unmeasured` when no run covers it (it never runs the suite).
