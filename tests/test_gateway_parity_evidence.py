@@ -17,6 +17,7 @@ import sys
 
 import pytest
 import tempfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 _REPO = Path(__file__).resolve().parent.parent
@@ -68,15 +69,17 @@ _SURFACE = [
 ]
 
 
-def _passed_per_file(output: str) -> dict[str, int]:
-    """Passed tests per file, from the `PASSED <file>::<test>` lines of `pytest -rp`."""
-    counts: dict[str, int] = {}
-    for f in re.findall(r"^PASSED ([^:\s]+\.py)::", output, re.M):
-        counts[f] = counts.get(f, 0) + 1
-    return counts
+def _passed_by_file(report: Path) -> dict:
+    """{test file: tests that passed} from a pytest --junitxml report."""
+    out: dict = {}
+    for case in ET.parse(report).getroot().iter("testcase"):
+        if not any(case.find(k) is not None for k in ("failure", "error", "skipped")):
+            parts = case.get("classname", "").split(".")
+            out[f"{parts[0]}/{parts[1]}.py"] = out.get(f"{parts[0]}/{parts[1]}.py", 0) + 1
+    return out
 
 
-# Runs one nested pytest session that it allows 900 s, and a collection; the suite's
+# Runs a nested pytest session that it allows 900 s; the suite's
 # 120 s default cut it off first on a CPU-capped host.
 @pytest.mark.timeout(1300)
 def test_gateway_suites_pass_and_the_count_is_reproducible():
@@ -89,35 +92,31 @@ def test_gateway_suites_pass_and_the_count_is_reproducible():
     whose only support is a terminal transcript is unverifiable the moment the
     transcript is gone, and a truncated review material cannot carry it either.
     """
-    # One run of the whole surface gives both numbers: the parity suites are part of it, so
-    # running them on their own first only ran the same tests twice.
-    missing = sorted(set(_SUITES) - set(_SURFACE))
-    assert not missing, f"parity suites absent from the surface, so never run: {missing}"
-    r = subprocess.run([sys.executable, "-m", "pytest", *_SURFACE, "-q", "-rp"],
+    # One run gives both numbers: the parity suites are part of the surface, so running them on their own
+    # first (as this did until 2026-12-29) executed the same tests twice.
+    assert set(_SUITES) <= set(_SURFACE), f"not in _SURFACE: {sorted(set(_SUITES) - set(_SURFACE))}"
+    evidence = Path(tempfile.mkdtemp(prefix="gateway-parity-evidence-"))
+    report = evidence / "junit.xml"
+    r = subprocess.run([sys.executable, "-m", "pytest", *_SURFACE, "-q", f"--junitxml={report}"],
                        cwd=_REPO, capture_output=True, text=True, timeout=900)
-    surface_tail = r.stdout.strip().splitlines()[-1] if r.stdout.strip() else "(no output)"
+    tail = r.stdout.strip().splitlines()[-1] if r.stdout.strip() else "(no output)"
     print(f"  re-executed: {' '.join(_SURFACE)}")
-    print(f"  pytest says: {surface_tail}")
-    m = re.search(r"(\d+) passed", surface_tail)
-    assert m, f"no pytest summary in the output:\n{r.stdout[-800:]}\n{r.stderr[-400:]}"
-    surface_passed = int(m.group(1))
-    per_file = _passed_per_file(r.stdout)
-    assert sum(per_file.values()) == surface_passed, (
-        f"pytest reports {surface_passed} passed but names {sum(per_file.values())}: "
-        "the per-file counts cannot be trusted")
-    silent = [s for s in _SURFACE if not per_file.get(s)]
-    assert not silent, f"listed gateway files with no passing test: {silent}"
-    passed = sum(per_file[s] for s in _SUITES)
+    print(f"  pytest says: {tail}")
+    assert r.returncode == 0, \
+        f"the gateway surface failed (rc={r.returncode}):\n{r.stdout[-900:]}\n{r.stderr[-400:]}"
+    by_file = _passed_by_file(report)
+    surface_passed, passed = sum(by_file.values()), sum(by_file.get(s, 0) for s in _SUITES)
+    m = re.search(r"(\d+) passed", r.stdout)
+    assert m and int(m.group(1)) == surface_passed, \
+        f"the report counts {surface_passed} passed, pytest printed: {tail}"
+    # A suite that skips every test on this host would leave the claim about it unproved.
+    assert not [s for s in _SURFACE if not by_file.get(s)], \
+        f"no test passed in: {[s for s in _SURFACE if not by_file.get(s)]}"
     assert passed >= 111, (
         f"the parity claim is >= 111 passing gateway tests; this run shows {passed}. "
         "If suites were removed, the claim in docs/design/fleet-gateway-parity.md must "
         "be corrected to the measured number.")
-    assert r.returncode == 0, \
-        f"the gateway surface failed (rc={r.returncode}):\n{r.stdout[-900:]}"
     print(f"  VERIFIED: {passed} gateway tests pass (claim >= 111) ✓")
-
-    # Two different numbers serve two different claims, and a reader cannot tell them
-    # apart from the figure alone, so both are stated.
     print(f"  VERIFIED: whole gateway surface {surface_passed} passed "
           f"(parity suites {passed}) ✓")
 
@@ -130,7 +129,6 @@ def test_gateway_suites_pass_and_the_count_is_reproducible():
     committed = _REPO / "docs" / "evidence" / "gateway-suite-results.txt"
     _committed_before = (committed.exists(),
                          committed.stat().st_mtime_ns if committed.exists() else None)
-    evidence = Path(tempfile.mkdtemp(prefix="gateway-parity-evidence-"))
     out = evidence / "gateway-suite-results.txt"
     # Host paths are scrubbed: this file is committed to a PUBLIC repo, and a captured
     # pytest `rootdir: /home/<user>/...` line is a PII finding in the pre-commit scan.
@@ -146,12 +144,11 @@ def test_gateway_suites_pass_and_the_count_is_reproducible():
         f"{surface_passed} tests: cite THAT number for gateway coverage, and this one for\n"
         "the parity claim. Both are measured in the same run of this file.\n\n"
         f"parity suites ({len(_SUITES)}):\n" + "\n".join(f"  {s}" for s in _SUITES) + "\n\n"
-        f"measured: {passed} passed (parity claim, not the surface total)\n"
-        + "".join(f"  {per_file[s]:4d}  {s}\n" for s in _SUITES) + "\n"
+        f"measured: {passed} passed (parity claim, not the surface total)\n\n"
         f"whole gateway surface ({len(_SURFACE)} files):\n"
         + "\n".join(f"  {s}" for s in _SURFACE) + "\n\n"
         f"measured: {surface_passed} passed (whole gateway surface)\n"
-        f"pytest summary: {_scrub(surface_tail)}\n\n"
+        f"pytest summary: {_scrub(tail)}\n\n"
         "Tail of the run (host paths scrubbed):\n" + _scrub(r.stdout[-1500:]) + "\n")
     body = out.read_text()
     assert f"{passed} passed" in body and f"{surface_passed} passed" in body, \

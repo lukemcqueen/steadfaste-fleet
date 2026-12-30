@@ -18,6 +18,7 @@ import signal
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -29,7 +30,7 @@ PY = sys.executable
 CLEAN = ("STEADFASTE_HEAVY_SLOT_HELD", "STEADFASTE_PROGRESS_ACTIVE", "STEADFASTE_HEAVY_SLOT_OFF",
          "STEADFASTE_HEAVY_PRIORITY", "STEADFASTE_QUICK_CAP", "STEADFASTE_LONG_CAP", "STEADFASTE_DEPLOY_CAP")
 ONE_EACH = {"STEADFASTE_QUICK_SLOTS": "1", "STEADFASTE_LONG_SLOTS": "1", "STEADFASTE_DEPLOY_SLOTS": "1",
-            "STEADFASTE_HEAVY_KILL_GRACE": "1"}
+            "STEADFASTE_HEAVY_KILL_GRACE": "1", "STEADFASTE_HEAVY_TICK": "0.1"}
 
 
 def _load(path=LIB, name="heavy_slot_under_test"):
@@ -76,35 +77,24 @@ def _until(cond, what, seconds=20):
         got = cond()
         if got:
             return got
-        time.sleep(0.1)
+        time.sleep(0.02)
     raise AssertionError(f"never happened: {what}")
 
 
-def _held(tmp_path, first=":", gate="open"):
-    """A job that ends when the test calls `_open`, so no test waits out a guessed job length. It fails after about
-    30 s if nobody opens the gate."""
-    path = tmp_path / gate
-    return ["sh", "-c", f"{first}; i=0; until [ -e '{path}' ] || [ $i -ge 600 ]; do sleep 0.05; i=$((i+1)); done; "
-                        f"[ -e '{path}' ]"]
+def _until_let_go(tmp_path):
+    """Shell: run until the test calls _let_go (at most 60 s). A job that ends on a signal, not after N seconds,
+    neither wastes the rest of N nor ends too early on a busy host."""
+    return f"i=0; while [ ! -e {tmp_path / 'let-go'} ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done"
 
 
-def _open(tmp_path, gate="open"):
-    (tmp_path / gate).touch()
+def _let_go(tmp_path):
+    (tmp_path / "let-go").touch()
 
 
-def _says(proc, text):
-    """Read `proc`'s stderr up to the line that contains `text`."""
-    seen = ""
-    for line in proc.stderr:
-        seen += line
-        if text in line:
-            return seen
-    raise AssertionError(f"never said {text!r}: {seen}")
-
-
-def _holder(tmp_path, seconds=30, lane="long", label="holder", env=None, extra=(), job=None):
-    p = _start(tmp_path, "run", "--lane", lane, "--label", label, *extra, "--", *(job or ["sleep", str(seconds)]),
-               env=env)
+def _holder(tmp_path, seconds=30, lane="long", label="holder", env=None, extra=()):
+    """Holds a slot for `seconds`, or until _let_go when seconds is None."""
+    cmd = ["sh", "-c", _until_let_go(tmp_path)] if seconds is None else ["sleep", str(seconds)]
+    p = _start(tmp_path, "run", "--lane", lane, "--label", label, *extra, "--", *cmd, env=env)
     _until(lambda: any(h["label"] == label for h in _status(tmp_path, env)[lane]["holders"]), f"{label} holds a slot")
     return p
 
@@ -198,20 +188,15 @@ def test_default_lanes_run_jobs_in_parallel(hs, monkeypatch):
 
 def test_a_waiter_behind_a_full_lane_runs_when_the_slot_frees(tmp_path):
     """Known-bad case (the operator's complaint): the old guard waited, then exited 75 and the job never ran."""
-    h = _holder(tmp_path, job=_held(tmp_path))
-    second = _start(tmp_path, "run", "--label", "second", "--", "true")
+    h = _holder(tmp_path, seconds=3)
     try:
-        _queued(tmp_path, "second")
-        time.sleep(0.6)
-        assert second.poll() is None, "the waiter gave up while the lane was full"
-        _open(tmp_path)
-        err = second.communicate(timeout=40)[1]
-        assert second.returncode == 0, err
-        assert "queued in the long lane, position 1 of 1" in err
-        assert "KST at the latest" in err and "do not retry or give up" in err
-        assert "started after waiting" in err
+        r = _run(tmp_path, "run", "--label", "second", "--", "true")
+        assert r.returncode == 0, r
+        assert "queued in the long lane, position 1 of 1" in r.stderr
+        assert "KST at the latest" in r.stderr and "do not retry or give up" in r.stderr
+        assert "started after waiting" in r.stderr
     finally:
-        _stop(h, second)
+        _stop(h)
     ran = [e for e in _ledger(tmp_path) if e["label"] == "second"]
     assert ran and ran[0]["outcome"] == "ran" and ran[0]["waited_s"] > 0.5 and ran[0]["lane"] == "long"
 
@@ -229,13 +214,13 @@ def test_no_wait_is_the_only_way_to_get_exit_75(tmp_path):
 
 def test_waiters_start_in_arrival_order(tmp_path):
     order = tmp_path / "order"
-    h = _holder(tmp_path, job=_held(tmp_path))
+    h = _holder(tmp_path, seconds=None)
     a = _start(tmp_path, "run", "--label", "a", "--", "sh", "-c", f"echo a >> {order}")
     _queued(tmp_path, "a")
     b = _start(tmp_path, "run", "--label", "b", "--", "sh", "-c", f"echo b >> {order}")
     try:
         _queued(tmp_path, "b")
-        _open(tmp_path)
+        _let_go(tmp_path)
         assert a.wait(timeout=40) == 0 and b.wait(timeout=40) == 0
         assert order.read_text().split() == ["a", "b"]
     finally:
@@ -264,45 +249,54 @@ def test_two_jobs_with_one_exclusive_name_never_run_together(tmp_path):
 
 # ── every hold is capped ─────────────────────────────────────────────────────────────────────────────────────────────
 
-def test_a_job_that_holds_its_slot_for_the_whole_cap_is_stopped(tmp_path):
-    r = _run(tmp_path, "run", "--label", "hog", "--", "sh", "-c", "sleep 47 & wait", env={"STEADFASTE_LONG_CAP": "2"})
-    assert r.returncode == 124, r
-    assert "NOT a test failure" in r.stderr and "--cap" in r.stderr
-    assert [e["outcome"] for e in _ledger(tmp_path) if e["label"] == "hog"] == ["capped"]
-    left = subprocess.run(["pgrep", "-f", "sleep 47"], capture_output=True, text=True).stdout.split()
-    assert not left, f"the capped job's children are still running: {left}"
+# Jobs are looked for host-wide by command line, so each run of this file sleeps for its own odd number of seconds:
+# with fixed numbers two runs on one host saw, and killed, each other's children (2026-12-29).
+def _nap(seconds):
+    return f"{seconds}.{os.getpid():07d}"
 
 
 def _left(pattern):
     return subprocess.run(["pgrep", "-f", pattern], capture_output=True, text=True).stdout.split()
 
 
+def test_a_job_that_holds_its_slot_for_the_whole_cap_is_stopped(tmp_path):
+    nap = f"sleep {_nap(47)}"
+    r = _run(tmp_path, "run", "--label", "hog", "--", "sh", "-c", f"{nap} & wait", env={"STEADFASTE_LONG_CAP": "2"})
+    assert r.returncode == 124, r
+    assert "NOT a test failure" in r.stderr and "--cap" in r.stderr
+    assert [e["outcome"] for e in _ledger(tmp_path) if e["label"] == "hog"] == ["capped"]
+    left = _left(nap)
+    assert not left, f"the capped job's children are still running: {left}"
+
+
 def test_the_cap_stops_work_that_outlives_the_job_or_left_its_group(tmp_path):
     """The slot is handed on only when the work is gone: a child that ignores SIGTERM after its parent exited,
     and one that moved to a session of its own, would otherwise keep running beside the next job."""
-    away = f"import os, time; os.setsid(); time.sleep(49.5)"
-    script = f"(trap '' TERM; exec sleep 48.5) & {PY} -c '{away}' & wait"
+    stubborn, moved = f"sleep {_nap(48)}", f"time.sleep.{_nap(49)}"
+    away = f"import os, time; os.setsid(); time.sleep({_nap(49)})"
+    script = f"(trap '' TERM; exec {stubborn}) & {PY} -c '{away}' & wait"
     try:
         r = _run(tmp_path, "run", "--label", "hog", "--", "sh", "-c", script,
                  env={"STEADFASTE_LONG_CAP": "2", "STEADFASTE_HEAVY_KILL_GRACE": "1"})
         assert r.returncode == 124, r
-        assert not _left("sleep 48.5"), "a child that ignores SIGTERM outlived the capped job"
-        assert not _left("time.sleep.49.5"), "a child in its own session outlived the capped job"
+        assert not _left(stubborn), "a child that ignores SIGTERM outlived the capped job"
+        assert not _left(moved), "a child in its own session outlived the capped job"
     finally:
-        subprocess.run(["pkill", "-KILL", "-f", "sleep 48.5"], check=False)
-        subprocess.run(["pkill", "-KILL", "-f", "time.sleep.49.5"], check=False)
+        subprocess.run(["pkill", "-KILL", "-f", stubborn], check=False)
+        subprocess.run(["pkill", "-KILL", "-f", moved], check=False)
 
 
 def test_a_failed_process_scan_never_counts_as_nothing_left(hs):
     """Known-bad: with no usable `ps` the stop used to return before sending any signal."""
-    child = subprocess.Popen(["sh", "-c", "trap '' TERM; sleep 45.5 & wait"], preexec_fn=lambda: os.setpgid(0, 0))
+    nap = f"sleep {_nap(45)}"
+    child = subprocess.Popen(["sh", "-c", f"trap '' TERM; {nap} & wait"], preexec_fn=lambda: os.setpgid(0, 0))
     try:
         time.sleep(0.5)
         assert hs._stop_tree(child.pid, 1, group=child.pid, reap=child.poll, table=lambda: None) is True
         assert child.poll() is not None, "the job was left running because the scan failed"
-        _until(lambda: not _left("sleep 45.5"), "the killed child is gone", seconds=5)
+        _until(lambda: not _left(nap), "the killed child is gone", seconds=5)
     finally:
-        subprocess.run(["pkill", "-KILL", "-f", "sleep 45.5"], check=False)
+        subprocess.run(["pkill", "-KILL", "-f", nap], check=False)
         if child.poll() is None:
             child.kill()
         child.wait()
@@ -315,11 +309,12 @@ def test_the_process_scan_reports_failure_instead_of_an_empty_table(hs, monkeypa
 
 
 def test_a_library_holder_stops_its_whole_tree_not_only_direct_children(tmp_path):
+    nap = f"sleep {_nap(46)}"
     code = (
         "import importlib.util, os, subprocess, sys, time\n"
         f"spec = importlib.util.spec_from_file_location('hsx', {str(LIB)!r})\n"
         "hs = importlib.util.module_from_spec(spec); sys.modules['hsx'] = hs; spec.loader.exec_module(hs)\n"
-        "subprocess.Popen(['sh', '-c', \"(trap '' TERM; exec sleep 46.5) & wait\"])\n"
+        f"subprocess.Popen(['sh', '-c', \"(trap '' TERM; exec {nap}) & wait\"])\n"
         "time.sleep(1)\n"
         "hs.HeavySlot('lib', 'long')._stop_children()\n"
         "print('still here')\n")
@@ -327,9 +322,9 @@ def test_a_library_holder_stops_its_whole_tree_not_only_direct_children(tmp_path
         r = subprocess.run([PY, "-c", code.replace("\\n", "\n")], env=_env(tmp_path, STEADFASTE_HEAVY_KILL_GRACE="1"),
                            capture_output=True, text=True, timeout=60)
         assert r.returncode == 0 and "still here" in r.stdout, r     # the holder itself is not stopped
-        assert not _left("sleep 46.5"), "a grandchild that ignores SIGTERM was left running"
+        assert not _left(nap), "a grandchild that ignores SIGTERM was left running"
     finally:
-        subprocess.run(["pkill", "-KILL", "-f", "sleep 46.5"], check=False)
+        subprocess.run(["pkill", "-KILL", "-f", nap], check=False)
 
 
 def test_a_hung_deploy_is_stopped_and_the_next_one_runs(tmp_path):
@@ -362,7 +357,7 @@ def test_a_sigkilled_holder_does_not_leak_its_slot(hs, tmp_path):
 
 def test_a_dead_waiter_loses_its_place_and_blocks_nobody(hs, tmp_path):
     """Known-bad case: a queue that remembered a killed waiter would stall everyone behind it."""
-    h = _holder(tmp_path, job=_held(tmp_path))
+    h = _holder(tmp_path, seconds=None)
     w = _start(tmp_path, "run", "--label", "doomed", "--", "true")
     try:
         _queued(tmp_path, "doomed")
@@ -370,7 +365,7 @@ def test_a_dead_waiter_loses_its_place_and_blocks_nobody(hs, tmp_path):
         w.wait()
         assert hs._tickets("long") == []
         assert not list((tmp_path / "slots" / "queue").glob("*.ticket"))
-        _open(tmp_path)
+        _let_go(tmp_path)
         assert _run(tmp_path, "run", "--label", "after", "--", "true").returncode == 0
     finally:
         _stop(h, w)
@@ -437,13 +432,13 @@ def test_child_exit_code_is_returned(tmp_path):
 
 def test_next_priority_goes_to_the_front_of_the_queue(tmp_path):
     order = tmp_path / "order"
-    h = _holder(tmp_path, job=_held(tmp_path))
+    h = _holder(tmp_path, seconds=None)
     a = _start(tmp_path, "run", "--label", "a", "--", "sh", "-c", f"echo a >> {order}")
     _queued(tmp_path, "a")
     b = _start(tmp_path, "run", "--label", "b", "--priority", "next", "--", "sh", "-c", f"echo b >> {order}")
     try:
         _queued(tmp_path, "b")
-        _open(tmp_path)
+        _let_go(tmp_path)
         assert a.wait(timeout=40) == 0 and b.wait(timeout=40) == 0
         assert order.read_text().split() == ["b", "a"]
         assert h.wait(timeout=20) == 0                                # next never touches the running job
@@ -454,7 +449,7 @@ def test_next_priority_goes_to_the_front_of_the_queue(tmp_path):
 
 def test_promote_moves_a_queued_job_to_the_front(tmp_path):
     order = tmp_path / "order"
-    h = _holder(tmp_path, job=_held(tmp_path))
+    h = _holder(tmp_path, seconds=None)
     a = _start(tmp_path, "run", "--label", "a", "--", "sh", "-c", f"echo a >> {order}")
     _queued(tmp_path, "a")
     b = _start(tmp_path, "run", "--label", "b", "--", "sh", "-c", f"echo b >> {order}")
@@ -463,7 +458,7 @@ def test_promote_moves_a_queued_job_to_the_front(tmp_path):
         moved = _run(tmp_path, "promote", str(b.pid))
         assert moved.returncode == 0 and "front of its queue" in moved.stdout, moved
         assert _run(tmp_path, "promote", "999999").returncode == 1    # not queued: says so, changes nothing
-        _open(tmp_path)
+        _let_go(tmp_path)
         assert a.wait(timeout=40) == 0 and b.wait(timeout=40) == 0
         assert order.read_text().split() == ["b", "a"]
     finally:
@@ -472,13 +467,8 @@ def test_promote_moves_a_queued_job_to_the_front(tmp_path):
 
 
 def _counting(tmp_path, name):
-    """A held job that records every start, so a rerun after a bump can be counted."""
-    return _held(tmp_path, first=f"echo {name} >> {tmp_path / 'starts'}")
-
-
-# Longer than the longest pause between two looks at the queue (1.0 s): a waiter that would bump a job on a later look
-# has had its chance.
-ONE_MORE_LOOK = 1.2
+    """A job that records every start, so a rerun after a bump can be counted. Runs until _let_go."""
+    return ["sh", "-c", f"echo {name} >> {tmp_path / 'starts'}; {_until_let_go(tmp_path)}"]
 
 
 def _starts(tmp_path):
@@ -486,11 +476,25 @@ def _starts(tmp_path):
     return f.read_text().split() if f.exists() else []
 
 
+def _top_that_has_to_wait(tmp_path, lane):
+    """A top-priority job that finds nothing to bump queues until the running job is let go. Returns its stderr."""
+    top = _start(tmp_path, "run", "--lane", lane, "--label", "waits", "--priority", "top", "--", "true")
+    try:
+        _queued(tmp_path, "waits", lane)
+        time.sleep(0.5)                     # several looks at the queue: long enough for a wrong bump to show
+        _let_go(tmp_path)
+        _out, err = top.communicate(timeout=40)
+        assert top.returncode == 0, err
+        return err
+    finally:
+        _stop(top)
+
+
 def test_top_priority_bumps_the_most_recently_started_job_which_reruns_itself(tmp_path):
     two = {"STEADFASTE_LONG_SLOTS": "2"}
     old = _start(tmp_path, "run", "--label", "old", "--", *_counting(tmp_path, "old"), env=two)
     _until(lambda: _starts(tmp_path) == ["old"], "old started")
-    time.sleep(1.2)
+    time.sleep(0.2)
     new = _start(tmp_path, "run", "--label", "new", "--", *_counting(tmp_path, "new"), env=two)
     try:
         _until(lambda: _starts(tmp_path) == ["old", "new"], "new started")
@@ -499,7 +503,8 @@ def test_top_priority_bumps_the_most_recently_started_job_which_reruns_itself(tm
         assert top.returncode == 0, top
         assert time.monotonic() - began < 5, "the top job waited for a job to finish instead of bumping one"
         assert "asked 'new'" in top.stderr
-        _open(tmp_path)
+        _until(lambda: _starts(tmp_path) == ["old", "new", "new"], "the bumped job started again")
+        _let_go(tmp_path)
         assert new.wait(timeout=40) == 0                               # the bumped job reran by itself and passed
         assert old.wait(timeout=40) == 0
         assert _starts(tmp_path) == ["old", "new", "new"]              # only the newest lost its work
@@ -511,56 +516,42 @@ def test_top_priority_bumps_the_most_recently_started_job_which_reruns_itself(tm
 
 def test_a_job_is_never_bumped_twice(tmp_path):
     job = _start(tmp_path, "run", "--label", "job", "--", *_counting(tmp_path, "job"))
-    t2 = None
     try:
         _until(lambda: _starts(tmp_path) == ["job"], "job started")
         assert _run(tmp_path, "run", "--label", "t1", "--priority", "top", "--", "true").returncode == 0
         _until(lambda: _starts(tmp_path) == ["job", "job"], "the bumped job started again")
-        t2 = _start(tmp_path, "run", "--label", "t2", "--priority", "top", "--", "true")
-        _says(t2, "no running job in the long lane can be bumped")
-        time.sleep(ONE_MORE_LOOK)
-        _open(tmp_path)
-        assert t2.wait(timeout=40) == 0 and job.wait(timeout=40) == 0
+        assert "no running job in the long lane can be bumped" in _top_that_has_to_wait(tmp_path, "long")
+        assert job.wait(timeout=40) == 0
         assert _starts(tmp_path) == ["job", "job"]
     finally:
-        _stop(job, *([t2] if t2 else []))
+        _stop(job)
 
 
 def test_promoting_a_bumped_job_does_not_make_it_bumpable_again(tmp_path):
     job = _start(tmp_path, "run", "--label", "job", "--", *_counting(tmp_path, "job"))
-    t1 = t2 = None
+    t1 = None
     try:
         _until(lambda: _starts(tmp_path) == ["job"], "job started")
-        t1 = _start(tmp_path, "run", "--label", "t1", "--priority", "top", "--",
-                    *_held(tmp_path, gate="t1-open"))
+        t1 = _start(tmp_path, "run", "--label", "t1", "--priority", "top", "--", "sleep", "2")
         _queued(tmp_path, "job")                                       # bumped, waiting behind t1
         assert _run(tmp_path, "promote", str(job.pid)).returncode == 0
-        _open(tmp_path, "t1-open")
         _until(lambda: _starts(tmp_path) == ["job", "job"], "the bumped job started again")
-        t2 = _start(tmp_path, "run", "--label", "t2", "--priority", "top", "--", "true")
-        _says(t2, "no running job in the long lane can be bumped")
-        time.sleep(ONE_MORE_LOOK)
-        _open(tmp_path)
-        assert t2.wait(timeout=40) == 0 and job.wait(timeout=40) == 0
+        assert "no running job in the long lane can be bumped" in _top_that_has_to_wait(tmp_path, "long")
+        assert job.wait(timeout=40) == 0
         assert _starts(tmp_path) == ["job", "job"]
     finally:
-        _stop(job, *[p for p in (t1, t2) if p])
+        _stop(job, *([t1] if t1 else []))
 
 
 def test_a_deploy_is_never_bumped(tmp_path):
     dep = _start(tmp_path, "run", "--lane", "deploy", "--label", "dep", "--", *_counting(tmp_path, "dep"))
-    top = None
     try:
         _until(lambda: _starts(tmp_path) == ["dep"], "deploy started")
-        top = _start(tmp_path, "run", "--lane", "deploy", "--label", "top", "--priority", "top", "--", "true")
-        _queued(tmp_path, "top", lane="deploy")
-        time.sleep(ONE_MORE_LOOK)
-        _open(tmp_path)
-        assert top.wait(timeout=40) == 0
+        _top_that_has_to_wait(tmp_path, "deploy")
         assert dep.wait(timeout=30) == 0
         assert _starts(tmp_path) == ["dep"]                            # ran once, to the end
     finally:
-        _stop(dep, *([top] if top else []))
+        _stop(dep)
 
 
 # ── status and the wait check ────────────────────────────────────────────────────────────────────────────────────────
@@ -614,6 +605,18 @@ def _pytest(root, tmp_path, *args, **extra):
                        env=_pytest_env(tmp_path, **extra), capture_output=True, text=True, timeout=110, cwd=root)
     r.out = r.stdout + r.stderr
     return r
+
+
+def _pytest_let_through(root, tmp_path, queued_for, *args):
+    """A pytest run that queues behind a _holder(seconds=None), which ends `queued_for` seconds after that."""
+    with ThreadPoolExecutor(1) as pool:
+        run = pool.submit(_pytest, root, tmp_path, *args)
+        try:
+            _queued(tmp_path, "pytest:repo")
+            time.sleep(queued_for)
+        finally:
+            _let_go(tmp_path)
+        return run.result()
 
 
 def test_lane_choice_is_quick_only_when_the_recorded_durations_say_so():
@@ -715,9 +718,9 @@ def test_a_parallel_worker_takes_no_slot_of_its_own():
 def test_pytest_queues_behind_a_full_lane_and_then_runs(tmp_path):
     """Known-bad case (the operator's complaint): the old plugin exited 75 here and the tests never ran."""
     root = _mini_repo(tmp_path)
-    h = _holder(tmp_path, seconds=4)
+    h = _holder(tmp_path, seconds=None)
     try:
-        r = _pytest(root, tmp_path, "--fleet-lane=long")
+        r = _pytest_let_through(root, tmp_path, 0, "--fleet-lane=long")
         assert r.returncode == 0 and "1 passed" in r.out, r.out
         assert "queued in the long lane" in r.out and "started after waiting" in r.out
     finally:
@@ -725,13 +728,13 @@ def test_pytest_queues_behind_a_full_lane_and_then_runs(tmp_path):
 
 
 def test_time_spent_queued_does_not_count_against_the_run_limit(tmp_path):
-    """Known-bad case: with the limit running from pytest_configure, a 5 s queue under a 3 s limit ends in exit 124
+    """Known-bad case: with the limit running from pytest_configure, a 2.5 s queue under a 2 s limit ends in exit 124
     before a single test starts: waited, then killed, never ran."""
-    root = _mini_repo(tmp_path, ini="fleet_run_timeout = 3\n")
+    root = _mini_repo(tmp_path, ini="fleet_run_timeout = 2\n")
     shutil.copy(REPO / "conftest.py", root / "conftest.py")
-    h = _holder(tmp_path, seconds=6)
+    h = _holder(tmp_path, seconds=None)
     try:
-        r = _pytest(root, tmp_path, "-p", "no:timeout", "--fleet-lane=long")
+        r = _pytest_let_through(root, tmp_path, 2.5, "-p", "no:timeout", "--fleet-lane=long")
         assert r.returncode == 0 and "1 passed" in r.out, r.out
         assert "queued in the long lane" in r.out
     finally:
@@ -774,13 +777,14 @@ def test_a_bumped_pytest_run_starts_again_by_itself_and_passes(tmp_path):
             f"        os.environ['STEADFASTE_HEAVY_SLOT_DIR'] = {str(tmp_path / 'elsewhere')!r}\n"
             "        os.environ['LEAKED_BY_TEST'] = '1'\n"
             "        signal.signal(signal.SIGALRM, lambda *a: None)\n"
-            "        signal.setitimer(signal.ITIMER_REAL, 6)\n"
+            "        signal.setitimer(signal.ITIMER_REAL, 3)\n"
             "    assert len(open(" + repr(str(tmp_path / 'starts')) + ").read().split()) == 1 "
             "or 'LEAKED_BY_TEST' not in os.environ\n"
-            "    time.sleep(float(os.environ.get('NAP', '0')))\n")
+            # The first run waits to be bumped; the rerun lasts until that alarm would have gone off.
+            "    time.sleep(60 if 'LEAKED_BY_TEST' in os.environ else 3.5)\n")
     root = _mini_repo(tmp_path, body=body)
     p = subprocess.Popen([PY, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--fleet-lane=long", str(root)], cwd=root,
-                         env=_pytest_env(tmp_path, NAP="5"), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                         env=_pytest_env(tmp_path), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     try:
         _until(lambda: _starts(tmp_path) == ["run"], "the test started")
         top = _run(tmp_path, "run", "--label", "urgent", "--priority", "top", "--", "true")
