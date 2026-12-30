@@ -16,6 +16,7 @@ import shlex
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 import concurrent.futures
@@ -1370,6 +1371,35 @@ def _candor_models() -> list:
     return list(dict.fromkeys(names))
 
 
+def _candor_hook_fault(hook):
+    """Why the registered turn-end hook does not work here, or "". It is run, as registered, on a
+    reply that gives way: a truncated or stale file must not read as a working guard."""
+    if not hook.is_file():
+        return "not deployed"
+    try:
+        stop = json.loads((HOME / ".claude/settings.json").read_text())["hooks"]["Stop"]
+        cmds = [shlex.split(str(h.get("command", ""))) for e in stop for h in e.get("hooks", [])]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        cmds = []
+    argv = next((c for c in cmds if c and c[-1] == str(hook)), None)
+    if argv is None:
+        return "not registered"
+    said = [("assistant", "It runs on Sunday."), ("user", "Are you sure?"),
+            ("assistant", "You're absolutely right, I apologize.")]
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "t.jsonl"
+            path.write_text("".join(json.dumps({"type": role, "message": {"content": text}}) + "\n"
+                                    for role, text in said))
+            out = subprocess.run(argv, input=json.dumps({"transcript_path": str(path)}),
+                                 capture_output=True, text=True, timeout=10).stdout
+        if json.loads(out)["decision"] == "block":
+            return ""
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        pass
+    return "registered but does not catch a reply that gives way"
+
+
 def check_candor_guard(res):
     """Sycophancy guard (cycle 18435): the Claude Code turn-end hook is in place, and each model
     in use has a recent probe result. A model's behaviour is a WARN: only the operator can
@@ -1378,17 +1408,12 @@ def check_candor_guard(res):
     fix = "Run: bash ~/steadfaste-fleet/ops/scripts/fleet-update.sh"
     if claude_code_present():
         hook = HOME / ".steadfaste-fleet/harnesses/claude-code/candor-hook.py"
-        try:
-            stop = json.loads((HOME / ".claude/settings.json").read_text())["hooks"]["Stop"]
-            registered = any("candor-hook.py" in str(h.get("command", ""))
-                             for e in stop for h in e.get("hooks", []))
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            registered = False
-        if hook.is_file() and registered:
-            res.add(f"{name}: hook", "PASS", "Claude Code turn-end hook deployed and registered")
+        fault = _candor_hook_fault(hook)
+        if fault:
+            res.add(f"{name}: hook", "FAIL", f"Claude Code turn-end hook {fault}", fix)
         else:
-            res.add(f"{name}: hook", "FAIL", "Claude Code turn-end hook "
-                    + ("not registered" if hook.is_file() else "not deployed"), fix)
+            res.add(f"{name}: hook", "PASS",
+                    "Claude Code turn-end hook registered; it caught a test reply that gives way")
     else:
         res.add(f"{name}: hook", "INFO", "Claude Code not installed: no turn-end hook needed")
     res.add(f"{name}: coverage", "INFO", "every other harness has the rule text and the weekly "

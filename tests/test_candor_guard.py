@@ -239,9 +239,14 @@ def test_doctor_hook_line(monkeypatch, tmp_path):
     assert _doctor(monkeypatch, tmp_path)["hook"] == "FAIL"
     dst = tmp_path / ".steadfaste-fleet/harnesses/claude-code/candor-hook.py"
     dst.parent.mkdir(parents=True)
-    dst.write_text("")
-    assert _doctor(monkeypatch, tmp_path)["hook"] == "FAIL"
+    dst.write_text(HOOK.read_text())
+    assert _doctor(monkeypatch, tmp_path)["hook"] == "FAIL"  # deployed, not registered
     (tmp_path / ".claude").mkdir()
-    (tmp_path / ".claude/settings.json").write_text(
-        json.dumps(hook.merge_settings({}, "py candor-hook.py")))
+    settings = tmp_path / ".claude/settings.json"
+    settings.write_text(json.dumps(hook.merge_settings({}, f"{sys.executable} /other/candor-hook.py")))
+    assert _doctor(monkeypatch, tmp_path)["hook"] == "FAIL"  # another path is registered
+    settings.write_text(json.dumps(hook.merge_settings({}, f"{sys.executable} {dst}")))
     assert _doctor(monkeypatch, tmp_path)["hook"] == "PASS"
+    for broken in ("", "raise SystemExit(1)", "print('{}')"):  # truncated, crashing, does nothing
+        dst.write_text(broken)
+        assert _doctor(monkeypatch, tmp_path)["hook"] == "FAIL"
