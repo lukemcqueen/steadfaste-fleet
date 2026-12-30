@@ -6,7 +6,7 @@ components:
 
 - config:   Paths, constants, dynamic registries
 - results:  Result tracking and formatting
-- helpers:  Utility functions (run, http_get, process_running, etc.)
+- helpers:  Utility functions (run, http_get, bus_server_running, etc.)
 - checks:   All health check functions
 - fix:      Auto-fix actions
 - bus_alert: Bus alert dispatch for AGENTS.md reminders
