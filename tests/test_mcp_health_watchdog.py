@@ -32,6 +32,7 @@ import tempfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]  # repo root (tests/ is one level down)
+OPS_SCRIPTS = REPO / "ops" / "scripts"
 _env = os.environ.get("WD_WATCHDOG_PATH")
 WATCHDOG = Path(_env) if _env else (
     REPO / "ops" / "scripts" / "health" / "agent-mcp-health-watchdog.py"
@@ -167,6 +168,8 @@ def make_fixtures(tmp: Path) -> dict:
 
 
 def load_wd(tmp: Path):
+    if str(OPS_SCRIPTS) not in sys.path:
+        sys.path.insert(0, str(OPS_SCRIPTS))  # fleet_lib; the deployed copy has it beside itself
     spec = importlib.util.spec_from_file_location("wd", str(WATCHDOG))
     wd = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(wd)
@@ -478,7 +481,7 @@ def main() -> int:
         wd5 = load_wd(tmp)
         healthy_config = (
             "  time:\n"
-            "    command: /usr/local/bin/uvx\n"
+            f"    command: {tmp / 'no-such-uvx'}\n"
             "    args: ['--with', 'mcp<2', 'mcp-server-time']\n"
             "    enabled: true\n"
         )
@@ -500,6 +503,10 @@ def main() -> int:
     failed = [n for n, p in results if not p]
     print(f"\n{len(results) - len(failed)}/{len(results)} scenarios passed")
     return 1 if failed else 0
+
+
+def test_mcp_health_watchdog(script_sandbox):
+    assert main() == 0, "see the FAIL lines in the captured output"
 
 
 if __name__ == "__main__":

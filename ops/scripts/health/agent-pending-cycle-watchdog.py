@@ -31,7 +31,7 @@ import json
 import os
 import sqlite3
 import sys
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from state_tracker import StateTracker
@@ -72,7 +72,8 @@ def main() -> int:
         print(f"{_cron_ts('pending-cycle-watchdog')} loop-governance DB not found at {DB_PATH}")
         return 1
 
-    now = datetime.now()
+    # loop_cycles.timestamp is naive UTC (SQLite datetime('now')), so "now" must be too.
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
     conn = sqlite3.connect(str(DB_PATH))
     conn.row_factory = sqlite3.Row
     pending = conn.execute(

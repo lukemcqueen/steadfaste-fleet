@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Review-receipt gate: a CLEAN review must precede a push (no pytest needed).
+"""Review-receipt gate: a CLEAN review must precede a push.
 
     python3 tests/test_review_receipt_gate.py     # exit 0 = pass
 
@@ -11,6 +11,7 @@ Python keeps the LAST definition, so the first — and the AC-5 runtime-only che
 alone contained — was dead code that had silently stopped running. The two mains
 are merged into one, and the range-coverage cases below were added.
 """
+import importlib.util
 import json
 import os
 import shutil
@@ -22,6 +23,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 CHECK = REPO / "ops/scripts/lib/review-receipt-check.py"
 LIST = REPO / "ops/scripts/lib/always-review-paths.txt"
+HOOK = REPO / "ops/scripts/pre-push-pull"
 
 failures = []
 
@@ -59,80 +61,89 @@ def authorises_in_repo(receipt, tip, base, repo):
         Path(p).unlink(missing_ok=True)
 
 
-def _hook_under_test(state_dir):
-    """Run THIS REPO's pre-push-pull, not the deployed copy.
+def _checker_module(name):
+    spec = importlib.util.spec_from_file_location(name, CHECK)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
-    The deployed hook is uncommitted state: if it were stale or absent the test
-    could exercise a hook that lacks the gate and still look green. Running the
-    committed source makes the test depend only on what is under review.
+
+def _git(repo, *args):
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+
+
+def _fixture_repo(repo):
+    """A repo with a base commit and one change to an always-review file; returns [base, tip]."""
+    (repo / "mcp-servers").mkdir(parents=True)
+    _git(repo, "init", "-q", "-b", "main")
+    # The host's global hooks refuse a fixture commit made inside an agent session.
+    _git(repo, "config", "core.hooksPath", str(repo / ".git" / "no-hooks"))
+    _git(repo, "config", "user.email", "t@t.t")
+    _git(repo, "config", "user.name", "t")
+    shas = []
+    for text, message in (("v1\n", "seed"), ("v2\n", "the reviewed change")):
+        (repo / "mcp-servers" / "loop-gov-mcp.py").write_text(text)
+        _git(repo, "add", "-A")
+        r = _git(repo, "commit", "-q", "-m", message)
+        check(f"fixture commit landed ({message})", (r.returncode, r.stderr), (0, ""))
+        shas.append(_git(repo, "rev-parse", "HEAD").stdout.strip())
+    return shas
+
+
+def hook_checks():
+    """End-to-end: this repo's pre-push hook refuses without a receipt, accepts a covering one.
+
+    ADV-10818-1. The hook runs on a throwaway home whose steadfaste-fleet has one unpushed
+    change to an always-review file, with an invented lock so that the lock gate passes. Past
+    the receipt gate the later gates may refuse for want of a deployed fleet: only this gate's
+    own words count.
     """
-    src = REPO / "ops/scripts/pre-push-pull"
-    tmpdir = Path(tempfile.mkdtemp(prefix="hook-under-test-"))
-    dst = tmpdir / "pre-push"
-    shutil.copy2(src, dst)
-    dst.chmod(0o755)
-    env = dict(os.environ)
-    env["GOVERNANCE_STATE_DIR"] = str(state_dir)
-    r = subprocess.run(["bash", str(dst)], cwd=REPO, env=env,
-                       capture_output=True, text=True, timeout=300)
-    shutil.rmtree(tmpdir, ignore_errors=True)
-    return r
+    home = Path(tempfile.mkdtemp(prefix="receipt-gate-")).resolve()
+    repo = home / "steadfaste-fleet"
+    base, tip = _fixture_repo(repo)
+    (repo / "ops/scripts/lib").mkdir(parents=True)
+    for src in (CHECK, LIST):
+        shutil.copy2(src, repo / "ops/scripts/lib" / src.name)
+    hooks = home / ".steadfaste-fleet" / "hooks"
+    hooks.mkdir(parents=True)
+    for name in ("pre-commit", "post-commit", "post-merge"):
+        (hooks / name).write_text("#!/bin/sh\n")
+    _git(repo, "config", "core.hooksPath", str(hooks))    # the hook checks that it is installed
+
+    def run_hook(name, receipt=None):
+        state = home / name
+        state.mkdir()
+        (state / ".governance-fixture.json").write_text(json.dumps({"repo_slug": "steadfaste-fleet"}))
+        if receipt:
+            (state / ".reviewed-steadfaste-fleet-fixture.json").write_text(json.dumps(receipt))
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(HOME=str(home), GOVERNANCE_STATE_DIR=str(state))
+        r = subprocess.run(["bash", str(HOOK)], cwd=repo, env=env, capture_output=True, text=True,
+                           input=f"refs/heads/main {tip} refs/heads/main {'0' * 40}\n", timeout=100)
+        return r.returncode, r.stdout + r.stderr
+
+    refusal = "carries no clean review receipt"
+    rc, out = run_hook("state-none")
+    check("hook refuses without a receipt", (rc != 0, refusal in out), (True, True))
+    check("refusal names the always-review file", "mcp-servers/loop-gov-mcp.py" in out, True)
+
+    # Wrong tip and base on purpose: only the content-coverage rule can let this through.
+    blobs = _checker_module("rrc_hook").range_blobs(repo, base, tip)
+    receipt = {"verdict": "CLEAN", "tip_sha": "0" * 40, "base_sha": "0" * 40, "reviewed_blobs": blobs}
+    _, out = run_hook("state-covering", receipt)
+    check("hook passes the gate for a receipt covering the range by CONTENT", refusal in out, False)
+    check("the lock gate did not refuse first", "no active governance lock" in out, False)
+
+    rc, out = run_hook("state-findings", {**receipt, "verdict": "FINDINGS"})
+    check("hook refuses a covering receipt with findings", (rc != 0, refusal in out), (True, True))
 
 
-def integration_checks():
-    """End-to-end: the DEPLOYED hook must actually refuse (ADV-10818-1).
-
-    Deterministic by construction: the hook is pointed at a THROWAWAY state dir
-    holding a copy of this session's lock (so the lock gate passes) and NO
-    receipt (so the receipt gate must fire). Nothing here depends on whatever
-    live receipts happen to exist, so it cannot pass or fail by accident.
-
-    SCOPE: this asserts the REFUSAL only. The "a matching receipt is allowed"
-    side is asserted at unit level below, through the same
-    review-receipt-check.py the hook calls. Asserting it here too would run the
-    whole hook past the gate into the doctor/deploy gates, which are not this
-    test's subject and would make the result depend on deployed state.
-    """
-    # Staleness guard: the deployed copy is what actually gates pushes, so if it
-    # lacks the gate that is worth SEEING, not hiding behind a source-only pass.
+def deployed_hook_check():
+    """Direct runs only: the deployed copy gates this host's pushes, so a stale one must show."""
     deployed = Path.home() / ".steadfaste-fleet/hooks/pre-push"
     if deployed.exists():
         check("deployed hook carries the gate (staleness check)",
               "Review receipt gate" in deployed.read_text(), True)
-
-    live = Path.home() / ".steadfaste-fleet/state"
-    locks = sorted(live.glob(".governance-*.json"))
-    if not locks:
-        print("SKIP integration: no live lock to copy (cannot exercise the gate)")
-        return
-
-    # The receipt gate only fires for a NON-EMPTY unpushed range (it matches the
-    # range's files against the always-review list). When the repo is level with
-    # origin/main there is no range to gate at all, so asserting a refusal here
-    # fails on a HEALTHY tree — the assertion was reading ambient state, not the
-    # gate (change-checklist: drive the detector with controlled inputs; never
-    # assert live state). Report the skip explicitly instead of passing silently.
-    def _gitq(*a):
-        return subprocess.run(["git", "-C", str(REPO), *a],
-                              capture_output=True, text=True).stdout.strip()
-
-    _tip, _base = _gitq("rev-parse", "HEAD"), _gitq("merge-base", "origin/main", "HEAD")
-    if not _tip or not _base or _tip == _base:
-        print(f"SKIP integration refusal: nothing unpushed (HEAD {_tip[:8]} is level with "
-              f"origin/main) — the gate has no range to refuse")
-        return
-    tmp = Path(tempfile.mkdtemp(prefix="receipt-gate-"))
-    try:
-        shutil.copy2(locks[-1], tmp / locks[-1].name)   # lock present, no receipt
-        r = _hook_under_test(tmp)
-        combined = r.stdout + r.stderr
-        check("repo hook refuses without a receipt",
-              r.returncode != 0 and "carries no clean review receipt" in combined, True)
-        check("refusal names the always-review files",
-              "mcp-servers/loop-gov-mcp.py" in combined
-              or "ops/scripts/pre-push-pull" in combined, True)
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def range_coverage_checks():
@@ -142,31 +153,10 @@ def range_coverage_checks():
     had in fact been reviewed — observed when another session rebased this shared
     branch (a commit of ours became 120758c2 -> 09d27193, same content).
     """
-    import importlib.util as _ilu
-
-    spec = _ilu.spec_from_file_location("rrc", CHECK)
-    rrc = _ilu.module_from_spec(spec)
-    spec.loader.exec_module(rrc)
-
+    rrc = _checker_module("rrc")
     tmp = Path(tempfile.mkdtemp(prefix="receipt-range-"))
     repo = tmp / "repo"
-    (repo / "mcp-servers").mkdir(parents=True)
-
-    def git(*args):
-        return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
-
-    git("init", "-q", "-b", "main")
-    git("config", "user.email", "t@t.t")
-    git("config", "user.name", "t")
-    (repo / "mcp-servers" / "loop-gov-mcp.py").write_text("v1\n")
-    git("add", "-A")
-    git("commit", "-q", "-m", "seed")
-    base = git("rev-parse", "HEAD").stdout.strip()
-
-    (repo / "mcp-servers" / "loop-gov-mcp.py").write_text("v2\n")
-    git("add", "-A")
-    git("commit", "-q", "-m", "the reviewed change")
-    tip1 = git("rev-parse", "HEAD").stdout.strip()
+    base, tip1 = _fixture_repo(repo)
 
     blobs = rrc.range_blobs(repo, base, tip1)
     check("range blobs are computed", isinstance(blobs, dict) and bool(blobs), True)
@@ -174,16 +164,17 @@ def range_coverage_checks():
     check("exact tip/base still authorises", authorises(receipt, tip1, base), "1")
 
     # Rebase: rewrite the commit — same content, new SHA.
-    git("commit", "-q", "--amend", "-m", "the reviewed change (rebased)")
-    tip2 = git("rev-parse", "HEAD").stdout.strip()
+    _git(repo, "commit", "-q", "--amend", "-m", "the reviewed change (rebased)")
+    tip2 = _git(repo, "rev-parse", "HEAD").stdout.strip()
     check("rebase really changed the tip", tip2 != tip1, True)
     check("rebased tip authorises by CONTENT", authorises_in_repo(receipt, tip2, base, repo), "1")
 
     # Fail-closed: the range GAINS a file the receipt never saw.
     (repo / "mcp-servers" / "extra.py").write_text("new\n")
-    git("add", "-A")
-    git("commit", "-q", "-m", "an unreviewed addition")
-    tip3 = git("rev-parse", "HEAD").stdout.strip()
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "an unreviewed addition")
+    tip3 = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    check("the unreviewed addition landed", tip3 != tip2, True)
     check("range that gained an uncovered file refuses",
           authorises_in_repo(receipt, tip3, base, repo), "0")
 
@@ -197,54 +188,6 @@ def range_coverage_checks():
           authorises_in_repo(receipt, "0" * 40, base, repo), "0")
 
     shutil.rmtree(tmp, ignore_errors=True)
-
-
-def hook_authorises_by_content():
-    """The COMMITTED hook must pass the gate for a receipt that COVERS the range by
-    content — driven, not described. The fixture receipt deliberately carries wrong
-    tip/base, so only the coverage rule can let it through; it is written to a
-    THROWAWAY state dir (never the live one), so nothing here fabricates a receipt
-    for a real push."""
-    import importlib.util as _ilu
-
-    spec = _ilu.spec_from_file_location("rrc2", CHECK)
-    rrc = _ilu.module_from_spec(spec)
-    spec.loader.exec_module(rrc)
-
-    def git(*args):
-        return subprocess.run(["git", "-C", str(REPO), *args],
-                              capture_output=True, text=True).stdout.strip()
-
-    tip = git("rev-parse", "HEAD")
-    base = git("merge-base", "origin/main", "HEAD") or git("rev-list", "--max-parents=0", "HEAD")
-    blobs = rrc.range_blobs(REPO, base, tip)
-    if not blobs:
-        print("SKIP hook-authorises: could not resolve this repo's range")
-        return
-
-    live = Path.home() / ".steadfaste-fleet/state"
-    locks = sorted(live.glob(".governance-*.json"))
-    if not locks:
-        print("SKIP hook-authorises: no live lock to copy")
-        return
-
-    tmp = Path(tempfile.mkdtemp(prefix="receipt-allow-"))
-    try:
-        (tmp / locks[-1].name).write_text(locks[-1].read_text())
-        (tmp / ".reviewed-steadfaste-fleet-fixture.json").write_text(json.dumps({
-            "verdict": "CLEAN",
-            "tip_sha": "0" * 40,          # deliberately NOT the current tip
-            "base_sha": "0" * 40,
-            "reviewed_blobs": blobs,
-        }))
-        r = _hook_under_test(tmp)
-        combined = r.stdout + r.stderr
-        check("hook passes the gate for a receipt covering the range by CONTENT",
-              "carries no clean review receipt" not in combined, True)
-        check("hook did not silently skip the receipt gate at all",
-              "Review receipt gate" in (REPO / "ops/scripts/pre-push-pull").read_text(), True)
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def main():
@@ -279,13 +222,12 @@ def main():
     check("always-review files DO need one",
           any(p in f for p in patterns for f in guarded), True)
 
-    integration_checks()
+    hook_checks()
     range_coverage_checks()
-    hook_authorises_by_content()
 
     # AC-5 - runtime-only: the receipt lives in the state dir, never in a repo.
     # (This check lived only in the dead duplicate main() until 2026-10-09.)
-    hook_src = (REPO / "ops/scripts/pre-push-pull").read_text()
+    hook_src = HOOK.read_text()
     check("no repo-local receipt convention in the hook",
           ".reviewed-" in hook_src and "$GOVERNANCE_STATE_DIR/.reviewed-" in hook_src,
           True)
@@ -294,9 +236,15 @@ def main():
     if failures:
         print(f"RESULT: FAIL ({len(failures)}): {failures}")
         return 1
-    print("RESULT: ALL PASS - receipt bound to the range, scoped, and the deployed hook refuses")
+    print("RESULT: ALL PASS - receipt bound to the range, scoped, and the hook refuses")
     return 0
 
 
+def test_the_review_receipt_gate(script_sandbox):
+    failures.clear()
+    assert main() == 0, "see the FAIL lines in the captured output"
+
+
 if __name__ == "__main__":
+    deployed_hook_check()
     sys.exit(main())
