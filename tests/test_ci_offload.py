@@ -556,10 +556,76 @@ def test_full_pushes_a_branch_the_workflow_runs_in_full_and_result_finds_it(box:
     assert box.remote_branches() == ["main"]
 
 
-@pytest.mark.parametrize("full_job_ran, code", [(False, 6), (True, 0)])
-def test_a_deferred_full_suite_is_a_pass_only_when_the_full_job_ran(box: Box, full_job_ran, code):
-    """The test job hands a full run to a second job. Known-bad: green, but that job never ran."""
-    deferred = "ci-run-tests: kind=full reason=selector-requires-it deferred"
-    log = _with_kind("ci-run-tests: kind=full reason=asked-for", GREEN_LOG) if full_job_ran else ""
-    box.finished("success", _with_kind(deferred, "") + log)
-    assert box.helper().returncode == code
+# --- a full run also tests the work already merged into main (full-run-queue.py, gather) ---------
+
+def _merged_on_the_remote(box: Box):
+    box.scenario(list=[[]])            # gh answers and knows no run: these tests look at what was pushed
+    git(box.tmp, "clone", "-q", str(box.remote), str(box.tmp / "peer"))
+    peer = box.tmp / "peer"
+    (peer / "merged.txt").write_text("1\n")
+    git(peer, "add", "-A")
+    git(peer, "commit", "-q", "-m", "merged by a peer")
+    git(peer, "push", "-q", "origin", "main")
+    git(box.work, "checkout", "-q", "-b", "unmerged")
+    (box.work / "unmerged.txt").write_text("1\n")
+    git(box.work, "add", "-A")
+    git(box.work, "commit", "-q", "-m", "not merged")
+    git(box.work, "checkout", "-q", "main")
+
+
+def _sent(box: Box, done):
+    sent = [b for b in box.remote_branches() if b != "main"]
+    assert len(sent) == 1, done.stdout + done.stderr
+    [branch] = sent
+    files = git(box.tmp, "--git-dir", str(box.remote), "ls-tree", "--name-only", branch).split()
+    return branch, git(box.tmp, "--git-dir", str(box.remote), "rev-parse", branch), files
+
+
+def test_full_sends_the_merged_work_too_and_names_the_branch_to_land(box: Box):
+    _merged_on_the_remote(box)
+    done = box.helper("--full", "--no-wait", "--keep-branch")
+    branch, sha, files = _sent(box, done)
+    land = git(box.work, "for-each-ref", "--format=%(refname:short)", "refs/heads/land")
+    assert land and git(box.work, "rev-parse", land) == sha and f"land {land}, not your own" in done.stdout
+    assert branch == f"ci/tester/{sha[:12]}.full"
+    assert {"a.txt", "merged.txt"} <= set(files) and "unmerged.txt" not in files
+    assert git(box.work, "rev-parse", "HEAD") == box.sha and "/land" not in git(box.work, "worktree", "list")
+
+
+def _commit_only(box: Box, name: str):
+    git(box.work, "reset", "-q", "--hard", "origin/main")
+    (box.work / name).write_text("x = 1\n")
+    git(box.work, "add", "-A")
+    git(box.work, "commit", "-q", "-m", "only " + name)
+    box.sha = git(box.work, "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize("args, name", [(("--full", "--alone"), "tool.py"), ((), "notes.md")],
+                         ids=["alone", "targeted"])
+def test_known_bad_alone_or_a_targeted_run_sends_the_commit_itself(box: Box, args, name):
+    _commit_only(box, name)
+    _merged_on_the_remote(box)
+    done = box.helper(*args, "--no-wait", "--keep-branch")
+    assert _sent(box, done)[1] == box.sha
+    assert git(box.work, "for-each-ref", "refs/heads/land") == ""
+
+
+def test_a_change_the_selector_wants_a_full_run_for_takes_the_merged_work_too(box: Box):
+    _commit_only(box, "tool.py")       # code that no test names
+    _merged_on_the_remote(box)
+    done = box.helper("--no-wait", "--keep-branch")
+    assert "merged.txt" in _sent(box, done)[2]
+
+
+def test_known_bad_a_selector_that_fails_is_reported(box: Box):
+    """A crash is not the answer 'no full run needed': the merged work is left out, and it says so."""
+    _commit_only(box, "tool.py")
+    _merged_on_the_remote(box)
+    broken = box.tmp / "broken-python"
+    broken.write_text('#!/bin/sh\ncase "$1" in *test-select.py) echo "selector broke" >&2; exit 2 ;; esac\n'
+                      'exec python3 "$@"\n')
+    broken.chmod(0o755)
+    done = box.helper("--no-wait", "--keep-branch", env={"FLEET_PYTHON": str(broken)})
+    assert _sent(box, done)[1] == box.sha
+    out = done.stdout + done.stderr
+    assert "the test selector failed (exit 2)" in out and "selector broke" in out
