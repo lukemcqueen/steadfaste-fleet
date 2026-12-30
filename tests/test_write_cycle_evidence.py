@@ -21,6 +21,7 @@ Run: python3 tests/test_write_cycle_evidence.py
 from __future__ import annotations
 
 import importlib.util
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -32,6 +33,11 @@ COMMITTED_DIR = REPO / "docs" / "evidence" / "briefings"
 _spec = importlib.util.spec_from_file_location("write_cycle_evidence", SCRIPT)
 w = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(w)  # pylint: disable=protected-access
+
+# The suite runs in a stand-in home (tests/plugins/stand_in_home.py), but the interpreter the pack names lives in the
+# host's real one, and that is the path that must not be published.
+HOST_HOME = os.environ.get("STEADFASTE_REAL_HOME") or str(Path.home())
+w.HOME_STR = HOST_HOME
 
 
 class TestHelpers(unittest.TestCase):
@@ -110,8 +116,7 @@ class TestRedaction(_IsolatedMain):
     printed above it — a hand-patched copy drifts from the output it claims to show."""
 
     def test_redact_replaces_the_home_prefix(self):
-        home = str(Path.home())
-        self.assertEqual(w._redact(f"{home}/.hermes/cron/output/.venv/bin/python"), "~/.hermes/cron/output/.venv/bin/python")
+        self.assertEqual(w._redact(f"{HOST_HOME}/.hermes/cron/output/.venv/bin/python"), "~/.hermes/cron/output/.venv/bin/python")
 
     def test_redact_leaves_other_text_untouched(self):
         for text in ("plain output", "a relative/path.py", "/usr/bin/python3", ""):
@@ -129,7 +134,7 @@ class TestRedaction(_IsolatedMain):
             self.skipTest(f"no committed artifact for {date}")
         self.assertEqual(w.main(date, out_dir=self.evid), 0)
         text = (self.evid / f"cycle-evidence-{date}.md").read_text(encoding="utf-8")
-        self.assertNotIn(str(Path.home()), text,
+        self.assertNotIn(HOST_HOME, text,
                          "the committed pack carries this host's absolute home path")
 
     def test_the_emitted_command_still_names_the_interpreter_used(self):

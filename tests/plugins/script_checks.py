@@ -33,6 +33,9 @@ def assert_script_passes(path, timeout=100):
         env = {k: v for k, v in os.environ.items() if not k.startswith(DROPPED) and k not in DROPPED_NAMES}
         env.update(HOME=home, PYTHONPATH=str(REPO / "ops" / "scripts"))
         runner = "bash" if str(path).endswith(".sh") else sys.executable
+        if runner == "bash":
+            # The throwaway HOME hides the fleet venv, and on macOS no other python has PyYAML.
+            env.setdefault("PYTHON", sys.executable)
         done = subprocess.run([runner, str(path)], cwd=REPO, env=env, stdin=subprocess.DEVNULL,
                               capture_output=True, text=True, timeout=timeout)
     assert done.returncode == 0, f"{path} exited {done.returncode}\n{(done.stdout + done.stderr)[-4000:]}"

@@ -803,6 +803,7 @@ register "ops/scripts/lib/heavy-slot.py"                 "${FLEET_DEPLOY_HOME}/s
 # Test selector and its entry command (2026-12-24): one deployed copy serves every repo on the host.
 register "ops/scripts/lib/test-select.py"                "${FLEET_DEPLOY_HOME}/scripts/lib/test-select.py"
 register "ops/scripts/lib/test-receipt-check.py"         "${FLEET_DEPLOY_HOME}/scripts/lib/test-receipt-check.py"
+register "ops/scripts/lib/full-run-queue.py"             "${FLEET_DEPLOY_HOME}/scripts/lib/full-run-queue.py"
 register "ops/scripts/fleet-test.sh"                     "${FLEET_DEPLOY_HOME}/scripts/fleet-test.sh"
 register "ops/scripts/lib/candor_probe.py"               "${FLEET_DEPLOY_HOME}/scripts/lib/candor_probe.py"
 register "ops/scripts/lib/session-store-guard.py"        "${FLEET_DEPLOY_HOME}/scripts/lib/session-store-guard.py"
