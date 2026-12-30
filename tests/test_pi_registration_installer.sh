@@ -53,7 +53,8 @@ fi
 # venv, so on a host whose default python lacks yaml (macOS) the installer would
 # do nothing at all: resolve the interpreter first and hand it over.
 if [[ -z "${PYTHON:-}" ]]; then
-  PYTHON="$(bash "$REPO/ops/scripts/lib/python-with-module.sh" --print yaml 2>/dev/null || true)"
+  # Under pytest HOME is already a throwaway; STEADFASTE_REAL_HOME names the real one (tests/plugins/stand_in_home.py).
+  PYTHON="$(HOME="${STEADFASTE_REAL_HOME:-$HOME}" bash "$REPO/ops/scripts/lib/python-with-module.sh" --print yaml 2>/dev/null || true)"
 fi
 if [[ -z "$PYTHON" ]]; then
   echo "  FAIL  no interpreter with PyYAML on this host — the installer cannot run here"

@@ -167,9 +167,10 @@ def test_the_cortex_venv_is_preferred_over_the_hermes_venv():
     module = next((m for m in ("yaml", "mcp", "json")
                    if _can_import(cortex, m) and _can_import(hermes, m)), None)
     assert module, "both venvs exist but share no importable module — re-measure this host"
-    # PYTHON= and HERMES_VENV= are the explicit-choice escape hatches; empty them so this
-    # measures the DEFAULT order rather than an operator's override.
-    r = _run("--print", module, env={"PYTHON": "", "HERMES_VENV": ""})
+    # PYTHON=, HERMES_VENV= and a declared FLEET_PYTHON (environment or agent.env) are explicit
+    # choices; empty them so this measures the DEFAULT order rather than this host's declaration.
+    r = _run("--print", module, env={"PYTHON": "", "HERMES_VENV": "", "FLEET_PYTHON": "",
+                                     "FLEET_ENV_FILE": os.devnull})
     assert r.returncode == 0, r.stdout + r.stderr
     assert r.stdout.strip() == str(cortex), \
         f"the cortex venv must win a tie; got {r.stdout.strip()!r}"
