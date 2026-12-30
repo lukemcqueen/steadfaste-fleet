@@ -76,7 +76,7 @@ class _Sink(http.server.BaseHTTPRequestHandler):
 def _serve(labels, ages):
     handler = type("Sink", (_Sink,), {"labels": labels, "ages": ages})
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(target=srv.serve_forever, args=(0.01,), daemon=True).start()
     return srv, f"http://127.0.0.1:{srv.server_address[1]}"
 
 
@@ -150,7 +150,7 @@ def test_authenticated_sink_is_queried_with_credentials():
 
     handler = type("AuthSink", (_AuthSink,), {"labels": ["alpha"], "ages": {"alpha": 30}})
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(target=srv.serve_forever, args=(0.01,), daemon=True).start()
     base = f"http://127.0.0.1:{srv.server_address[1]}"
     try:
         level, detail, _ = checks.evaluate_metrics_arrival(base, stale_min=30)
@@ -230,7 +230,7 @@ def test_timestamp_query_uses_the_configured_metric():
 
     handler = type("Spy", (_Spy,), {"labels": ["alpha"], "ages": {"alpha": 30}})
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(target=srv.serve_forever, args=(0.01,), daemon=True).start()
     base = f"http://127.0.0.1:{srv.server_address[1]}"
     try:
         checks.evaluate_metrics_arrival(base, metric="node_memory_used_percent", stale_min=30)

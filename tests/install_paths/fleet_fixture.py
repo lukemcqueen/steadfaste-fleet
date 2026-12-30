@@ -83,11 +83,18 @@ def _working_tree_files() -> list[str]:
     return [p for p in out.decode().split("\0") if p and (REPO / p).is_file()]
 
 
+# 1,600 of the repo's 4,300 files that no install reads. Each prepared env and clone below is a copy of the template,
+# so they cost a quarter of the run time of these tests.
+NOT_INSTALLED = ("docs/evidence/", "tests/")
+
+
 @pytest.fixture(scope="session")
 def source_template(tmp_path_factory):
-    """A git repo of the CURRENT working-tree files (copied and committed)."""
+    """A git repo of the CURRENT working-tree files (copied and committed), less NOT_INSTALLED."""
     dst = tmp_path_factory.mktemp("src-template") / "steadfaste-fleet"
     for rel in _working_tree_files():
+        if rel.startswith(NOT_INSTALLED):
+            continue
         target = dst / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPO / rel, target)
@@ -245,7 +252,19 @@ class FleetEnv:
         path = Path(path)
         if full:
             path.parent.mkdir(parents=True, exist_ok=True)
-            self.git("clone", "-q", "--no-local", str(self._template_factory()), str(path))
+            template = Path(self._template_factory())
+            # A clone of this repo takes 1 to 3 s, a copy of one 0.15 s, and the result is the same
+            # (origin included). So it is cloned once, beside the template, and copied from there.
+            first = template.parent / "pristine-clone"
+            if not first.exists():
+                half = first.with_name("clone-in-progress")      # a clone that died is never the one reused
+                shutil.rmtree(half, ignore_errors=True)
+                self.git("clone", "-q", "--no-local", str(template), str(half))
+                half.rename(first)
+            if path.exists():               # `cp -a src dst` would nest inside an existing dst
+                self.git("clone", "-q", "--no-local", str(template), str(path))
+            else:
+                _copy_tree(first, path)
             return path
         (path / "ops" / "scripts").mkdir(parents=True, exist_ok=True)
         (path / "AGENTS.md").write_text("# fixture\n")
@@ -378,7 +397,7 @@ class PreparedEnvs:
 
     def _discard(self, tree: Path) -> None:
         # Moved aside, not deleted: like every tmp_path it sits under pytest's base temp
-        # directory, which pytest removes with the session's (deleting 40 trees here cost a minute).
+        # directory. Deleting 40 trees between the tests cost a minute; _prepared_envs deletes them once, at the end.
         self._n += 1
         tree.rename(self.base / f"discarded-{self._n}")
 

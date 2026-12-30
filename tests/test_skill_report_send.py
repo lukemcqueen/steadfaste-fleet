@@ -98,7 +98,7 @@ class Bus:
 
         self.server = HTTPServer(("127.0.0.1", 0), H)
         self.url = f"http://127.0.0.1:{self.server.server_port}"
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True).start()
 
     def texts(self):
         return [json.loads(m["body"])["text"] for m in self.accepted]

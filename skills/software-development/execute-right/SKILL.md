@@ -247,7 +247,7 @@ resource. This runs after loading always-skills + classifying, but BEFORE
 **Phase 0a — load domain skills (operation × extension):**
 Operation axis: cron → `cron-job-management`; shell/deploy script →
 `shell-scripting`; nginx → `nginx-web-app-deployment`; docker →
-`docker-management`; tests → `test-driven-development`; debugging →
+`docker-management`; tests → `test-writing` (+ `tdd`); debugging →
 `root-cause-debugging`; install packages → `package-security`; create skill →
 `hermes-agent-skill-authoring` + `pii-scrubbing`; documentation →
 `documentation-auditing` + `doc-freshness`; security change →

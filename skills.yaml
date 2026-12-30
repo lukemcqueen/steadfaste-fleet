@@ -28,6 +28,9 @@ always:
     why: Pre-ship change checklist + 8-question reflexion before end_change() (absorbed change-checklist + reflexion-check 2026-11-06)
 
 on_task:
+  simple-code:
+    - name: test-writing
+      why: Where a test goes, what it may cost, what to delete; pytest must collect it (load before adding or changing any test)
   debug:
     - name: root-cause-debugging
       why: 6-phase root cause analysis with feedback loop

@@ -650,7 +650,7 @@ their domain.
 | `task-decomposition` | 1.0.0 | Break large tasks into discrete, verifiable, independently completable units. Uses functional decomposition... | `skill_view(name='task-decomposition')` |
 | `tdd` | 1.1.0 | Test-driven development. Use when the user wants to build features or fix bugs test-first, mentions "red-gr... | `skill_view(name='tdd')` |
 | `test-seed-uniqueness` | 1.0.0 | Ensure test seed data never causes unique constraint violations — UUID-based, timestamp-based, counter-base... | `skill_view(name='test-seed-uniqueness')` |
-| `test-writing` | 1.0.0 | Use before writing, editing, merging or deleting any test, and when a test is slow. Decides whether a new t... | `skill_view(name='test-writing')` |
+| `test-writing` | 1.1.0 | Use before writing, editing, merging or deleting any test, and when a test is slow. Decides whether a new t... | `skill_view(name='test-writing')` |
 | `to-spec` | 1.0.0 | Turn the current conversation into a spec and publish it to the project issue tracker: no interview, just s... | `skill_view(name='to-spec')` |
 | `to-tickets` | 1.0.0 | Break a plan, spec, or the current conversation into a set of tracer-bullet tickets, each declaring its blo... | `skill_view(name='to-tickets')` |
 | `triage` | 1.0.0 | Move issues and external PRs through a state machine of triage roles, categorise, verify, grill if needed,... | `skill_view(name='triage')` |

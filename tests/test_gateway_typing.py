@@ -181,13 +181,21 @@ def test_the_keeper_reports_but_never_breaks_on_a_refresh_failure():
     gw._turn(_env("long job"))
     gw.inflight[CHAT]["typing_ts"] = time.time() - gw.TYPING_REFRESH_S - 1
 
-    keeper = D._TypingKeeper(gw, interval_s=0.05)
+    refreshes, refresh = [], gw._refresh_typing
+
+    def counted():
+        refreshes.append(1)
+        refresh()                        # the refused action itself is caught in there
+        raise RuntimeError("anything else that goes wrong in a refresh")
+
+    gw._refresh_typing = counted
+    keeper = D._TypingKeeper(gw, interval_s=0.02)
     keeper.start()
     try:
-        deadline = time.time() + 2.0
-        while keeper.is_alive() and time.time() < deadline:
-            time.sleep(0.02)
-        assert keeper.is_alive(), "a refused typing action must not kill the keeper"
+        deadline = time.time() + 10
+        while keeper.is_alive() and len(refreshes) < 3 and time.time() < deadline:
+            time.sleep(0.01)
+        assert keeper.is_alive() and len(refreshes) >= 3, "a refused typing action must not kill the keeper"
     finally:
         keeper.stop()
     print("  a refused action is logged, never fatal ✓")

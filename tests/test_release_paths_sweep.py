@@ -19,6 +19,7 @@ the function bodies, because a behavioural test here would need a live session, 
 and a live lock on the developer's host.
 """
 import ast
+import functools
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1] / "mcp-servers" / "loop-gov-mcp.py"
@@ -44,11 +45,11 @@ EXEMPT = {
 }
 
 
+@functools.lru_cache(maxsize=None)      # slicing every function out of this file takes 2 s: once is enough
 def _functions():
     src = SRC.read_text(encoding="utf-8")
-    for node in ast.parse(src).body:
-        if isinstance(node, ast.FunctionDef):
-            yield node.name, ast.get_source_segment(src, node) or ""
+    return tuple((node.name, ast.get_source_segment(src, node) or "")
+                 for node in ast.parse(src).body if isinstance(node, ast.FunctionDef))
 
 
 def test_every_release_call_site_resolves_a_cycle_first():

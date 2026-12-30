@@ -66,6 +66,11 @@ bash ~/.steadfaste-fleet/scripts/consolidate-env.sh
 | `VICTORIA_METRICS_URL` | _(unset = push disabled)_ | Prometheus-compatible import endpoint on the sink host (the xx005 proxy). Unset ⇒ the cron exits 0 with "metrics push disabled (this is optional)". |
 | `VICTORIA_METRICS_FALLBACK_URL` | _(unset)_ | Second sink tried after the primary exhausts its retries. Must point at the peer's **xx005** port (e.g. `14005` on a `14xxx` host) — pointing it at a grafana port (xx003) makes a working primary look broken. |
 | `PUSH_METRICS_STATE_FILE` | `~/.steadfaste-fleet/state/push-metrics.state` | Outage bookkeeping (consecutive failures, last alert). |
+| `PUSH_METRICS_RETRY_DELAY_S` | `2` | Seconds between two attempts at a sink that does not answer. Tests set `0`. |
+| `CI_RUN_TESTS_WORKERS` | `3` | pytest workers in `ops/scripts/ci-run-tests.sh` for the full suite and for a selection of 20 files or more; never more than the CPUs. `1` = one process. |
+| `CI_OFFLOAD_START_POLL_SECONDS` | `5` | Seconds between two looks for the CI run that a `ci-offload.sh` push started. |
+| `LOOP_RETENTION_BUSY_MS` | `30000` | How long `loop-retention.py` waits for a locked database. Tests lower it. |
+| `STEADFASTE_HEAVY_TICK` | `1.0` | Seconds between two looks at the heavy-slot queue (0.02 to 1.0; it can only be shortened). For tests. |
 | `PUSH_METRICS_ALERT_COOLDOWN_S` | `21600` (6h) | How long the client stays quiet after the first alert of an outage, so a root-blocked sink yields one alert per 6h instead of one error per 5m tick. |
 
 ### Identity, model & fleet variables (`~/steadfaste-fleet/.env`)

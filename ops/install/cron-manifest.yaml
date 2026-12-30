@@ -1223,3 +1223,14 @@ crons:
   no_agent: true
   model: ''
   provider: ''
+- name: orch-weekly-test-audit
+  scope: orchestrator
+  schedule: 20 9 * * 1
+  script: quality/orch-weekly-test-audit.py
+  prompt: ''
+  skill: ''
+  deliver: telegram:{{HOME_CHANNEL}}
+  workdir: ''
+  no_agent: true
+  model: ''
+  provider: ''
