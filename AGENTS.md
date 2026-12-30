@@ -394,7 +394,16 @@ temporary clean worktree of HEAD), and stops with exit 3 when it is not: commit 
 recorded as an escape (`~/.steadfaste-fleet/state/test-select/escapes.jsonl`): fix the
 selector's input (name the file in a test, or map it), not just the failure.
 
-**Changes that wait to land together get ONE full run (operator 2026-12-30).** A full run names
+**A full run includes all merged work, by default, in every repo (operator 2026-12-30).** When
+`fleet-test.sh` or `ci-offload.sh` needs a full run, it first merges your commit with everything
+already on the repo's default branch, here or on origin, on a new `land/<time>` branch, and tests
+that once: if it passes, review, push and deploy that branch, not your own. Branches that are not
+merged are left alone; their sessions just continue. Merged work that conflicts with yours is left
+out and named: merge it by hand before you land. If the combined run fails, `--full --alone` tests
+your commit only. Not combined: a targeted run, `--in-place`, a run with pytest arguments, a plain
+`pytest`.
+
+**Changes that are not merged yet can share ONE full run too (operator 2026-12-30).** A full run names
 the other full runs of the same repo that wait for a slot. If they are to land together, run
 `fleet-test.sh --combine <commit or branch>...` from a clean tree: it merges HEAD and each of
 them on a new `land/<time>` branch and tests the result once. A waiting full run of one of those

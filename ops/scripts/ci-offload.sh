@@ -10,6 +10,12 @@
 #          --timeout <min> how long to wait for the run to finish (default 90)
 #          --keep-branch   do not delete the ci/ branch afterwards
 #          --full          run the full suite (branch ci/<agent>/<name>.full)
+#          --alone         do not add the merged work (next paragraph)
+#
+# When the full suite is needed or asked for, the commit sent also holds all work
+# already merged into the main branch, here or on the remote, on a land/<time>
+# branch: that branch is what a pass is for, so land that one. Branches that are
+# not merged are left alone (rules: lib/full-run-queue.py, gather).
 #
 # What the CI box runs: the test files the commit's change from main needs
 # (ops/scripts/ci-run-tests.sh asks the selector), or the full suite when the
@@ -83,12 +89,13 @@ name_given=0
 timeout_min=90
 keep_branch=0
 full=0
+alone=0
 
 say()  { printf 'ci-offload: %s\n' "$*"; }
 warn() { printf 'ci-offload: %s\n' "$*" >&2; }
 die()  { code="$1"; shift; warn "$*"; exit "$code"; }
 
-usage() { sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -96,6 +103,7 @@ while [ $# -gt 0 ]; do
     --result) mode="result" ;;
     --keep-branch) keep_branch=1 ;;
     --full) full=1 ;;
+    --alone) alone=1 ;;
     --name) [ $# -ge 2 ] || die 2 "--name needs a value"; name="$2"; name_given=1; shift ;;
     --timeout) [ $# -ge 2 ] || die 2 "--timeout needs minutes"; timeout_min="$2"; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -137,7 +145,8 @@ fi
 branch="ci/${agent}/${name}"
 
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/ci-offload.XXXXXX")"
-trap 'rm -rf "$tmp"' EXIT
+top="$(git rev-parse --show-toplevel)"
+trap 'cd "$top" 2>/dev/null; if [ -d "$tmp/land" ]; then git worktree remove --force "$tmp/land" >/dev/null 2>&1; fi; rm -rf "$tmp"; git worktree prune >/dev/null 2>&1 || true' EXIT
 
 # --- reading gh's answers -------------------------------------------------
 
@@ -362,6 +371,35 @@ git fetch --quiet "$REMOTE" "$BASE" 2> "$tmp/fetch.err" \
   || die 2 "could not fetch ${BASE} from ${REMOTE}: $(tail -n 1 "$tmp/fetch.err")"
 if git merge-base --is-ancestor "$sha" FETCH_HEAD; then
   die 2 "${BASE} on ${REMOTE} already has this commit: nothing new to test (a ci/ branch with no commit of its own starts no run)"
+fi
+
+# --- add the merged work to a full run --------------------------------------
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+lib=""
+for c in "$here/lib" "${HOME}/.steadfaste-fleet/scripts/lib"; do
+  if [ -f "$c/full-run-queue.py" ] && [ -f "$c/test-select.py" ]; then lib="$c"; break; fi
+done
+if [ "$alone" -eq 0 ] && [ -n "$lib" ]; then
+  needs_full="$full"
+  if [ "$needs_full" -eq 0 ]; then
+    sel=0; "$PY" "$lib/test-select.py" --repo "$top" --base FETCH_HEAD > /dev/null 2>&1 || sel=$?
+    [ "$sel" -ne 3 ] || needs_full=1
+  fi
+  if [ "$needs_full" -eq 1 ]; then
+    land="$("$PY" "$lib/full-run-queue.py" gather --repo "$top" --worktree "$tmp/land")" || land=""
+    if [ -n "$land" ] && [ -d "$tmp/land" ]; then
+      cd "$tmp/land"
+      sha="$(git rev-parse HEAD)"
+      if [ "$name_given" -eq 0 ]; then
+        name="$(printf '%s' "$sha" | cut -c1-12)"
+        [ "$full" -eq 0 ] || name="${name}.full"
+        branch="ci/${agent}/${name}"
+      fi
+      say "a full run is needed, so it also tests the work already merged into ${BASE}: $(printf '%s' "$sha" | cut -c1-12) on local branch ${land}"
+      say "if it passes, land ${land}, not your own branch (--alone tests only yours)"
+    fi
+  fi
 fi
 
 already="$(remote_branch_sha)"

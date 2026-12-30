@@ -344,6 +344,10 @@ could wait an hour behind other runs. Now:
   push is compared with this one, so a cancelled run would leave this push's
   change selected by no run. Job `full-main` then runs the full suite, unless
   `test` already did; a newer push to main replaces an unfinished `full-main`.
+- **Merged work rides along (2026-12-30):** when the selector or `--full` asks
+  for the full suite, `ci-offload.sh` sends the commit merged with everything
+  already on main, here or on origin (`full-run-queue.py gather`), and names the
+  `land/<time>` branch to land. `--alone` sends the commit itself.
 - `ci-offload.sh` prints which kind ran. Exit 12: the run succeeded but the
   selector found no test for the change (not a pass).
 
