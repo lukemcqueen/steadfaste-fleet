@@ -80,8 +80,31 @@ def _until(cond, what, seconds=20):
     raise AssertionError(f"never happened: {what}")
 
 
-def _holder(tmp_path, seconds=30, lane="long", label="holder", env=None, extra=()):
-    p = _start(tmp_path, "run", "--lane", lane, "--label", label, *extra, "--", "sleep", str(seconds), env=env)
+def _held(tmp_path, first=":", gate="open"):
+    """A job that ends when the test calls `_open`, so no test waits out a guessed job length. It fails after about
+    30 s if nobody opens the gate."""
+    path = tmp_path / gate
+    return ["sh", "-c", f"{first}; i=0; until [ -e '{path}' ] || [ $i -ge 600 ]; do sleep 0.05; i=$((i+1)); done; "
+                        f"[ -e '{path}' ]"]
+
+
+def _open(tmp_path, gate="open"):
+    (tmp_path / gate).touch()
+
+
+def _says(proc, text):
+    """Read `proc`'s stderr up to the line that contains `text`."""
+    seen = ""
+    for line in proc.stderr:
+        seen += line
+        if text in line:
+            return seen
+    raise AssertionError(f"never said {text!r}: {seen}")
+
+
+def _holder(tmp_path, seconds=30, lane="long", label="holder", env=None, extra=(), job=None):
+    p = _start(tmp_path, "run", "--lane", lane, "--label", label, *extra, "--", *(job or ["sleep", str(seconds)]),
+               env=env)
     _until(lambda: any(h["label"] == label for h in _status(tmp_path, env)[lane]["holders"]), f"{label} holds a slot")
     return p
 
@@ -175,15 +198,20 @@ def test_default_lanes_run_jobs_in_parallel(hs, monkeypatch):
 
 def test_a_waiter_behind_a_full_lane_runs_when_the_slot_frees(tmp_path):
     """Known-bad case (the operator's complaint): the old guard waited, then exited 75 and the job never ran."""
-    h = _holder(tmp_path, seconds=3)
+    h = _holder(tmp_path, job=_held(tmp_path))
+    second = _start(tmp_path, "run", "--label", "second", "--", "true")
     try:
-        r = _run(tmp_path, "run", "--label", "second", "--", "true")
-        assert r.returncode == 0, r
-        assert "queued in the long lane, position 1 of 1" in r.stderr
-        assert "KST at the latest" in r.stderr and "do not retry or give up" in r.stderr
-        assert "started after waiting" in r.stderr
+        _queued(tmp_path, "second")
+        time.sleep(0.6)
+        assert second.poll() is None, "the waiter gave up while the lane was full"
+        _open(tmp_path)
+        err = second.communicate(timeout=40)[1]
+        assert second.returncode == 0, err
+        assert "queued in the long lane, position 1 of 1" in err
+        assert "KST at the latest" in err and "do not retry or give up" in err
+        assert "started after waiting" in err
     finally:
-        _stop(h)
+        _stop(h, second)
     ran = [e for e in _ledger(tmp_path) if e["label"] == "second"]
     assert ran and ran[0]["outcome"] == "ran" and ran[0]["waited_s"] > 0.5 and ran[0]["lane"] == "long"
 
@@ -201,11 +229,13 @@ def test_no_wait_is_the_only_way_to_get_exit_75(tmp_path):
 
 def test_waiters_start_in_arrival_order(tmp_path):
     order = tmp_path / "order"
-    h = _holder(tmp_path, seconds=4)
+    h = _holder(tmp_path, job=_held(tmp_path))
     a = _start(tmp_path, "run", "--label", "a", "--", "sh", "-c", f"echo a >> {order}")
     _queued(tmp_path, "a")
     b = _start(tmp_path, "run", "--label", "b", "--", "sh", "-c", f"echo b >> {order}")
     try:
+        _queued(tmp_path, "b")
+        _open(tmp_path)
         assert a.wait(timeout=40) == 0 and b.wait(timeout=40) == 0
         assert order.read_text().split() == ["a", "b"]
     finally:
@@ -332,7 +362,7 @@ def test_a_sigkilled_holder_does_not_leak_its_slot(hs, tmp_path):
 
 def test_a_dead_waiter_loses_its_place_and_blocks_nobody(hs, tmp_path):
     """Known-bad case: a queue that remembered a killed waiter would stall everyone behind it."""
-    h = _holder(tmp_path, seconds=4)
+    h = _holder(tmp_path, job=_held(tmp_path))
     w = _start(tmp_path, "run", "--label", "doomed", "--", "true")
     try:
         _queued(tmp_path, "doomed")
@@ -340,6 +370,7 @@ def test_a_dead_waiter_loses_its_place_and_blocks_nobody(hs, tmp_path):
         w.wait()
         assert hs._tickets("long") == []
         assert not list((tmp_path / "slots" / "queue").glob("*.ticket"))
+        _open(tmp_path)
         assert _run(tmp_path, "run", "--label", "after", "--", "true").returncode == 0
     finally:
         _stop(h, w)
@@ -406,11 +437,13 @@ def test_child_exit_code_is_returned(tmp_path):
 
 def test_next_priority_goes_to_the_front_of_the_queue(tmp_path):
     order = tmp_path / "order"
-    h = _holder(tmp_path, seconds=4)
+    h = _holder(tmp_path, job=_held(tmp_path))
     a = _start(tmp_path, "run", "--label", "a", "--", "sh", "-c", f"echo a >> {order}")
     _queued(tmp_path, "a")
     b = _start(tmp_path, "run", "--label", "b", "--priority", "next", "--", "sh", "-c", f"echo b >> {order}")
     try:
+        _queued(tmp_path, "b")
+        _open(tmp_path)
         assert a.wait(timeout=40) == 0 and b.wait(timeout=40) == 0
         assert order.read_text().split() == ["b", "a"]
         assert h.wait(timeout=20) == 0                                # next never touches the running job
@@ -421,7 +454,7 @@ def test_next_priority_goes_to_the_front_of_the_queue(tmp_path):
 
 def test_promote_moves_a_queued_job_to_the_front(tmp_path):
     order = tmp_path / "order"
-    h = _holder(tmp_path, seconds=5)
+    h = _holder(tmp_path, job=_held(tmp_path))
     a = _start(tmp_path, "run", "--label", "a", "--", "sh", "-c", f"echo a >> {order}")
     _queued(tmp_path, "a")
     b = _start(tmp_path, "run", "--label", "b", "--", "sh", "-c", f"echo b >> {order}")
@@ -430,6 +463,7 @@ def test_promote_moves_a_queued_job_to_the_front(tmp_path):
         moved = _run(tmp_path, "promote", str(b.pid))
         assert moved.returncode == 0 and "front of its queue" in moved.stdout, moved
         assert _run(tmp_path, "promote", "999999").returncode == 1    # not queued: says so, changes nothing
+        _open(tmp_path)
         assert a.wait(timeout=40) == 0 and b.wait(timeout=40) == 0
         assert order.read_text().split() == ["b", "a"]
     finally:
@@ -437,9 +471,14 @@ def test_promote_moves_a_queued_job_to_the_front(tmp_path):
     assert any(e["outcome"] == "promoted" and e["label"] == "b" for e in _ledger(tmp_path))
 
 
-def _counting(tmp_path, name, seconds):
-    """A job that records every start, so a rerun after a bump can be counted."""
-    return ["sh", "-c", f"echo {name} >> {tmp_path / 'starts'}; sleep {seconds}"]
+def _counting(tmp_path, name):
+    """A held job that records every start, so a rerun after a bump can be counted."""
+    return _held(tmp_path, first=f"echo {name} >> {tmp_path / 'starts'}")
+
+
+# Longer than the longest pause between two looks at the queue (1.0 s): a waiter that would bump a job on a later look
+# has had its chance.
+ONE_MORE_LOOK = 1.2
 
 
 def _starts(tmp_path):
@@ -449,10 +488,10 @@ def _starts(tmp_path):
 
 def test_top_priority_bumps_the_most_recently_started_job_which_reruns_itself(tmp_path):
     two = {"STEADFASTE_LONG_SLOTS": "2"}
-    old = _start(tmp_path, "run", "--label", "old", "--", *_counting(tmp_path, "old", 6), env=two)
+    old = _start(tmp_path, "run", "--label", "old", "--", *_counting(tmp_path, "old"), env=two)
     _until(lambda: _starts(tmp_path) == ["old"], "old started")
     time.sleep(1.2)
-    new = _start(tmp_path, "run", "--label", "new", "--", *_counting(tmp_path, "new", 6), env=two)
+    new = _start(tmp_path, "run", "--label", "new", "--", *_counting(tmp_path, "new"), env=two)
     try:
         _until(lambda: _starts(tmp_path) == ["old", "new"], "new started")
         began = time.monotonic()
@@ -460,6 +499,7 @@ def test_top_priority_bumps_the_most_recently_started_job_which_reruns_itself(tm
         assert top.returncode == 0, top
         assert time.monotonic() - began < 5, "the top job waited for a job to finish instead of bumping one"
         assert "asked 'new'" in top.stderr
+        _open(tmp_path)
         assert new.wait(timeout=40) == 0                               # the bumped job reran by itself and passed
         assert old.wait(timeout=40) == 0
         assert _starts(tmp_path) == ["old", "new", "new"]              # only the newest lost its work
@@ -470,48 +510,57 @@ def test_top_priority_bumps_the_most_recently_started_job_which_reruns_itself(tm
 
 
 def test_a_job_is_never_bumped_twice(tmp_path):
-    job = _start(tmp_path, "run", "--label", "job", "--", *_counting(tmp_path, "job", 5))
+    job = _start(tmp_path, "run", "--label", "job", "--", *_counting(tmp_path, "job"))
+    t2 = None
     try:
         _until(lambda: _starts(tmp_path) == ["job"], "job started")
         assert _run(tmp_path, "run", "--label", "t1", "--priority", "top", "--", "true").returncode == 0
         _until(lambda: _starts(tmp_path) == ["job", "job"], "the bumped job started again")
-        t2 = _run(tmp_path, "run", "--label", "t2", "--priority", "top", "--", "true")
-        assert t2.returncode == 0, t2
-        assert "no running job in the long lane can be bumped" in t2.stderr
-        assert job.wait(timeout=40) == 0
+        t2 = _start(tmp_path, "run", "--label", "t2", "--priority", "top", "--", "true")
+        _says(t2, "no running job in the long lane can be bumped")
+        time.sleep(ONE_MORE_LOOK)
+        _open(tmp_path)
+        assert t2.wait(timeout=40) == 0 and job.wait(timeout=40) == 0
         assert _starts(tmp_path) == ["job", "job"]
     finally:
-        _stop(job)
+        _stop(job, *([t2] if t2 else []))
 
 
 def test_promoting_a_bumped_job_does_not_make_it_bumpable_again(tmp_path):
-    job = _start(tmp_path, "run", "--label", "job", "--", *_counting(tmp_path, "job", 6))
-    t1 = None
+    job = _start(tmp_path, "run", "--label", "job", "--", *_counting(tmp_path, "job"))
+    t1 = t2 = None
     try:
         _until(lambda: _starts(tmp_path) == ["job"], "job started")
-        t1 = _start(tmp_path, "run", "--label", "t1", "--priority", "top", "--", "sleep", "4")
+        t1 = _start(tmp_path, "run", "--label", "t1", "--priority", "top", "--",
+                    *_held(tmp_path, gate="t1-open"))
         _queued(tmp_path, "job")                                       # bumped, waiting behind t1
         assert _run(tmp_path, "promote", str(job.pid)).returncode == 0
+        _open(tmp_path, "t1-open")
         _until(lambda: _starts(tmp_path) == ["job", "job"], "the bumped job started again")
-        t2 = _run(tmp_path, "run", "--label", "t2", "--priority", "top", "--", "true")
-        assert t2.returncode == 0, t2
-        assert "no running job in the long lane can be bumped" in t2.stderr
-        assert job.wait(timeout=40) == 0
+        t2 = _start(tmp_path, "run", "--label", "t2", "--priority", "top", "--", "true")
+        _says(t2, "no running job in the long lane can be bumped")
+        time.sleep(ONE_MORE_LOOK)
+        _open(tmp_path)
+        assert t2.wait(timeout=40) == 0 and job.wait(timeout=40) == 0
         assert _starts(tmp_path) == ["job", "job"]
     finally:
-        _stop(job, *([t1] if t1 else []))
+        _stop(job, *[p for p in (t1, t2) if p])
 
 
 def test_a_deploy_is_never_bumped(tmp_path):
-    dep = _start(tmp_path, "run", "--lane", "deploy", "--label", "dep", "--", *_counting(tmp_path, "dep", 4))
+    dep = _start(tmp_path, "run", "--lane", "deploy", "--label", "dep", "--", *_counting(tmp_path, "dep"))
+    top = None
     try:
         _until(lambda: _starts(tmp_path) == ["dep"], "deploy started")
-        top = _run(tmp_path, "run", "--lane", "deploy", "--priority", "top", "--", "true")
-        assert top.returncode == 0, top
+        top = _start(tmp_path, "run", "--lane", "deploy", "--label", "top", "--priority", "top", "--", "true")
+        _queued(tmp_path, "top", lane="deploy")
+        time.sleep(ONE_MORE_LOOK)
+        _open(tmp_path)
+        assert top.wait(timeout=40) == 0
         assert dep.wait(timeout=30) == 0
         assert _starts(tmp_path) == ["dep"]                            # ran once, to the end
     finally:
-        _stop(dep)
+        _stop(dep, *([top] if top else []))
 
 
 # ── status and the wait check ────────────────────────────────────────────────────────────────────────────────────────

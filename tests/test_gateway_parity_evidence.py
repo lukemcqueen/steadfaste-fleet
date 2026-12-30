@@ -68,9 +68,17 @@ _SURFACE = [
 ]
 
 
-# Runs two nested pytest sessions that it allows 600 s and 900 s; the suite's
+def _passed_per_file(output: str) -> dict[str, int]:
+    """Passed tests per file, from the `PASSED <file>::<test>` lines of `pytest -rp`."""
+    counts: dict[str, int] = {}
+    for f in re.findall(r"^PASSED ([^:\s]+\.py)::", output, re.M):
+        counts[f] = counts.get(f, 0) + 1
+    return counts
+
+
+# Runs one nested pytest session that it allows 900 s, and a collection; the suite's
 # 120 s default cut it off first on a CPU-capped host.
-@pytest.mark.timeout(1600)
+@pytest.mark.timeout(1300)
 def test_gateway_suites_pass_and_the_count_is_reproducible():
     """The committed proof for 'N gateway tests pass': run them, assert the number.
 
@@ -81,35 +89,35 @@ def test_gateway_suites_pass_and_the_count_is_reproducible():
     whose only support is a terminal transcript is unverifiable the moment the
     transcript is gone, and a truncated review material cannot carry it either.
     """
-    r = subprocess.run([sys.executable, "-m", "pytest", *_SUITES, "-q"],
-                       cwd=_REPO, capture_output=True, text=True, timeout=600)
-    tail = r.stdout.strip().splitlines()[-1] if r.stdout.strip() else "(no output)"
-    print(f"  re-executed: {' '.join(_SUITES)}")
-    print(f"  pytest says: {tail}")
-    m = re.search(r"(\d+) passed", r.stdout)
+    # One run of the whole surface gives both numbers: the parity suites are part of it, so
+    # running them on their own first only ran the same tests twice.
+    missing = sorted(set(_SUITES) - set(_SURFACE))
+    assert not missing, f"parity suites absent from the surface, so never run: {missing}"
+    r = subprocess.run([sys.executable, "-m", "pytest", *_SURFACE, "-q", "-rp"],
+                       cwd=_REPO, capture_output=True, text=True, timeout=900)
+    surface_tail = r.stdout.strip().splitlines()[-1] if r.stdout.strip() else "(no output)"
+    print(f"  re-executed: {' '.join(_SURFACE)}")
+    print(f"  pytest says: {surface_tail}")
+    m = re.search(r"(\d+) passed", surface_tail)
     assert m, f"no pytest summary in the output:\n{r.stdout[-800:]}\n{r.stderr[-400:]}"
-    passed = int(m.group(1))
+    surface_passed = int(m.group(1))
+    per_file = _passed_per_file(r.stdout)
+    assert sum(per_file.values()) == surface_passed, (
+        f"pytest reports {surface_passed} passed but names {sum(per_file.values())}: "
+        "the per-file counts cannot be trusted")
+    silent = [s for s in _SURFACE if not per_file.get(s)]
+    assert not silent, f"listed gateway files with no passing test: {silent}"
+    passed = sum(per_file[s] for s in _SUITES)
     assert passed >= 111, (
         f"the parity claim is >= 111 passing gateway tests; this run shows {passed}. "
         "If suites were removed, the claim in docs/design/fleet-gateway-parity.md must "
         "be corrected to the measured number.")
-    assert r.returncode == 0, f"suites failed (rc={r.returncode}):\n{r.stdout[-800:]}"
+    assert r.returncode == 0, \
+        f"the gateway surface failed (rc={r.returncode}):\n{r.stdout[-900:]}"
     print(f"  VERIFIED: {passed} gateway tests pass (claim >= 111) ✓")
 
-    # The FULL gateway surface, measured here too. Two different numbers serve two
-    # different claims, and a reader cannot tell them apart from the figure alone.
-    rs = subprocess.run([sys.executable, "-m", "pytest", *_SURFACE, "-q"],
-                        cwd=_REPO, capture_output=True, text=True, timeout=900)
-    assert rs.returncode == 0, \
-        f"the full gateway surface failed (rc={rs.returncode}):\n{rs.stdout[-900:]}"
-    ms = re.search(r"(\d+) passed", rs.stdout)
-    assert ms, f"the full-surface run produced no pytest summary:\n{rs.stdout[-900:]}"
-    surface_passed = int(ms.group(1))
-    surface_tail = (rs.stdout.strip().splitlines()[-1]
-                    if rs.stdout.strip() else "(no output)")
-    assert surface_passed >= passed, (
-        f"the parity suites report {passed} tests but the whole surface reports "
-        f"{surface_passed} — the two lists have drifted apart; fix _SURFACE/_SUITES")
+    # Two different numbers serve two different claims, and a reader cannot tell them
+    # apart from the figure alone, so both are stated.
     print(f"  VERIFIED: whole gateway surface {surface_passed} passed "
           f"(parity suites {passed}) ✓")
 
@@ -139,12 +147,12 @@ def test_gateway_suites_pass_and_the_count_is_reproducible():
         "the parity claim. Both are measured in the same run of this file.\n\n"
         f"parity suites ({len(_SUITES)}):\n" + "\n".join(f"  {s}" for s in _SUITES) + "\n\n"
         f"measured: {passed} passed (parity claim, not the surface total)\n"
-        f"pytest summary: {_scrub(tail)}\n\n"
+        + "".join(f"  {per_file[s]:4d}  {s}\n" for s in _SUITES) + "\n"
         f"whole gateway surface ({len(_SURFACE)} files):\n"
         + "\n".join(f"  {s}" for s in _SURFACE) + "\n\n"
         f"measured: {surface_passed} passed (whole gateway surface)\n"
         f"pytest summary: {_scrub(surface_tail)}\n\n"
-        "Tail of the parity run (host paths scrubbed):\n" + _scrub(r.stdout[-1500:]) + "\n")
+        "Tail of the run (host paths scrubbed):\n" + _scrub(r.stdout[-1500:]) + "\n")
     body = out.read_text()
     assert f"{passed} passed" in body and f"{surface_passed} passed" in body, \
         "both measured numbers must appear in the evidence file"
