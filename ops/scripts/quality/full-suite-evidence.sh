@@ -25,8 +25,9 @@ cd "$REPO" || exit 1
 
 echo "▶ running the full suite (this takes a few minutes)…"
 _junit="${FULL_SUITE_JUNIT:-}"
+# "call": a test's own time. The default adds the clean-up of the whole run to whichever test happens to be last.
 unset FULL_SUITE_JUNIT   # a test that runs this script must not write over the report
-python3 -m pytest tests/ -q -p no:cacheprovider ${_junit:+"--junitxml=$_junit"} >"$LOG" 2>&1
+python3 -m pytest tests/ -q -p no:cacheprovider ${_junit:+-o junit_duration_report=call "--junitxml=$_junit"} >"$LOG" 2>&1
 _rc=$?
 
 # sed (not tail) reads ALL input, so nothing upstream can die of SIGPIPE.

@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -74,10 +75,10 @@ def test_a_full_audit_first_then_against_the_last_one(tmp_path):
     assert "Test time 2 s" in run().stdout
     today = next((state / "test-audit").glob("*.json"))
     today.rename(today.with_name("2020-01-06.json"))                    # that was the last audit
-    timed(test_one=7.0)
+    timed(test_one=7.0, test_near=4.96)                                 # 4.96 s is not "5 s or more"
     land({"tests/test_b.py": f"def test_two():\n{BODY}", "tests/test_empty.py": "x = 1\n"})
     second = run().stdout
-    for part in ("Test time 7 s (last audit 2 s, +250%). 1 tests take 5 s", "New since 2020-01-06", "zero-test tests/test_empty.py",
+    for part in ("Test time 12 s (last audit 2 s, +500%). 1 tests take 5 s", "New since 2020-01-06", "zero-test tests/test_empty.py",
                  "7.0 s (was 2.0 s) tests/test_a.py::test_one", "tests/test_a.py::test_one = tests/test_b.py::test_two"):
         assert part in second, second
     assert "# Test suite audit" in (state / "test-audit" / "report.md").read_text()
@@ -96,6 +97,24 @@ def test_a_full_audit_first_then_against_the_last_one(tmp_path):
     git("remote", "set-url", "origin", str(tmp_path / "gone"))
     broken = run()
     assert broken.returncode == 1 and "could not run" in broken.stdout, "a job that cannot audit is not a quiet week"
+
+
+def test_the_recorded_time_is_the_tests_own(tmp_path):
+    """Known-bad case: by default junit bills the clean-up of the whole run to the last test."""
+    for d in ("ops/scripts/quality", "tests", "docs/evidence"):
+        (tmp_path / d).mkdir(parents=True)
+    script = tmp_path / "ops" / "scripts" / "quality" / "full-suite-evidence.sh"
+    script.write_text((SCRIPT.parent / script.name).read_text())
+    (tmp_path / "tests" / "test_x.py").write_text(
+        "import os, time\nimport pytest\n\n@pytest.fixture(scope='session')\ndef big():\n    yield\n    time.sleep(0.6)\n\n"
+        "def test_last(big):\n    assert 'FULL_SUITE_JUNIT' not in os.environ\n")
+    junit = tmp_path / "a b.xml"
+    done = subprocess.run(["bash", str(script), str(tmp_path / "out.txt")], capture_output=True, text=True, timeout=100,
+                          env=dict(os.environ, FULL_SUITE_JUNIT=str(junit), PATH=os.pathsep.join(
+                              [str(Path(sys.executable).parent), os.environ["PATH"]])))
+    assert done.returncode == 0, done.stdout + done.stderr
+    case = next(ET.parse(junit).getroot().iter("testcase"))
+    assert float(case.get("time")) < 0.5, case.attrib
 
 
 def test_the_job_is_scheduled_and_deployed():

@@ -7,7 +7,8 @@ delivers. It runs no test, uses no model and changes nothing in the repo; an age
 `writing-tests` ("Periodic test review").
 
 Times come from the last full run agent-post-landing-suite.py did on this host (<state>/post-landing/timings.xml). When
-there is none, or it is more than MAX_AGE_DAYS old, the message says so.
+there is none, or it is more than MAX_AGE_DAYS old, the message says so. They are each test's own time: shared setup and
+clean-up are not in them.
 
   <state>/test-audit/report.md            the full report of the newest audit
   <state>/test-audit/<YYYY-MM-DD>.json    what the next audit compares with (the last KEEP)
@@ -68,7 +69,7 @@ def snapshot(result: dict, hard: list[str]) -> dict:
             "test_functions": result["inventory"]["tests"]}
     if result["inventory"]["recorded_tests"]:
         snap["time"] = {"total": result["inventory"]["recorded_seconds"],
-                        "tests": {n: round(s, 1) for n, s in result["slowest_tests"] if s >= 1},
+                        "tests": {n: round(s, 2) for n, s in result["slowest_tests"] if s >= 1},
                         "files": {n: round(s, 1) for n, s in result["slowest_files"]}}
     return snap
 
