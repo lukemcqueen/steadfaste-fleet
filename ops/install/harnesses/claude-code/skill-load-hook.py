@@ -12,8 +12,9 @@ Without this, a Claude Code session that read every always-skill was still
 refused "'task-orient' not loaded this session": nothing recorded the read.
 
 Design rules (same as Pi's):
-  * The session key is the gate's own answer (`loop-gov.py session_identity`
-    -> effective_session_id), never a second derivation.
+  * The session key comes from the server's own answer (`loop-gov.py
+    session_identity`), never a second derivation. Another session's lock on the
+    directory this one runs in is never the key (see `evidence_key`).
   * Only skill reads are recorded; the store is evidence, not a transcript.
   * A failure is REPORTED on stderr, never silent, and never blocks the tool
     call (exit 0 always): a PostToolUse hook observes, it does not gate.
@@ -49,8 +50,29 @@ def skill_read_path(payload: dict) -> Optional[str]:
     return path if skill else None
 
 
+# An id the server mints for a caller that named no session; the gate accepts a
+# lock carrying one (reflexion-check.SHARED_SESSION_ID, pinned equal in the test).
+SHARED_SESSION_ID = re.compile(r"sess_[0-9a-f]{12}")
+
+
+def evidence_key(identity: dict) -> str:
+    """The id the gate will look under, from one `session_identity` answer.
+
+    `effective_session_id` is the id of whatever lock covers the directory, which
+    may be ANOTHER session's. The gate never reads another named session's
+    evidence. 2026-12-30: a session started in a checkout locked by a peer worked in its own
+    worktree; its skill reads were filed under the peer's id, so its commits were
+    refused and the peer was credited with reads it never made.
+    """
+    effective = str(identity.get("effective_session_id") or "").strip()
+    own = str(identity.get("session_id") or "").strip()
+    if identity.get("lock_is_mine") or SHARED_SESSION_ID.fullmatch(effective):
+        return effective
+    return own or effective
+
+
 def resolve_session_key(session_id: str, cwd: str) -> str:
-    """The gate's effective_session_id for this Claude session ("" if unknown)."""
+    """The evidence id for this Claude session ("" if unknown)."""
     env = dict(os.environ, CLAUDE_CODE_SESSION_ID=session_id)
     py = FLEET / "venv" / "bin" / "python"
     try:
@@ -60,7 +82,7 @@ def resolve_session_key(session_id: str, cwd: str) -> str:
             capture_output=True, text=True, timeout=20, env=env,
             cwd=cwd if cwd and Path(cwd).is_dir() else None,
         ).stdout
-        return (json.loads(out[out.index("{"):]).get("effective_session_id") or "").strip()
+        return evidence_key(json.loads(out[out.index("{"):]))
     except (OSError, ValueError, subprocess.SubprocessError):
         return ""
 

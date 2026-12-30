@@ -15,8 +15,8 @@ invalidates it. This test asserts the carve-out in BOTH directions, at all three
 layers that must agree:
 
   1. the shared rule  — ops/scripts/lib/review-receipt-check.py (scan_covering + --scan)
-  2. the hook         — ops/scripts/pre-push-pull (wiring; the gate itself skips
-                        without a real unpushed range, and the range is REPORTED, not faked)
+  2. the hook         — ops/scripts/pre-push-pull (wiring, then the hook itself run on a
+                        throwaway home and repo, refusing and allowing)
   3. the enforcer     — plugins/governance-enforcer/__init__.py (decision function,
                         driven hermetically with a throwaway state dir + temp repo)
 
@@ -162,7 +162,7 @@ def rule_checks(rrc, tmp):
     check("--scan CLI names the receipt it used", len(fields) == 2, True)
 
 
-# ── 2. the hook (wiring; the gate only runs for a real unpushed range) ──────
+# ── 2. the hook ─────────────────────────────────────────────────────────────
 
 def hook_wiring_checks():
     src = HOOK.read_text()
@@ -177,47 +177,60 @@ def hook_wiring_checks():
           "carries no clean review receipt" in src, True)
 
 
-def hook_live_range_check():
-    """The one dynamic hook check — and it REPORTS when it cannot run.
+def hook_decision_checks(tmp):
+    """The shipped hook, run on a throwaway home whose steadfaste-fleet has one unpushed commit.
 
-    The lock carve-out is only reachable for a NON-EMPTY unpushed range, and the
-    hook gates only $HOME/steadfaste-fleet, so this cannot be made ambient-state free.
-    It is a real end-to-end assertion when the repo is ahead of origin/main (the
-    normal condition while work is being pushed) and an explicit SKIP when it is
-    level — never a silent pass.
+    The hook asks for a lock only in $HOME/steadfaste-fleet, so running it on the real checkout
+    tested nothing on another host and skipped with nothing unpushed. Here it always runs, both
+    ways. The real unpushed range is tests/test_push_receipt_hook_live.py. Past the lock gate the
+    later gates may refuse for want of a deployed fleet: only the lock gate's own words count.
     """
-    def git(*args):
-        return _git(REPO, *args).stdout.strip()
+    home = Path(tempfile.mkdtemp(prefix="home-", dir=str(tmp)))
+    fixture, base, tip = _mk_repo(tmp)
+    repo = home / "steadfaste-fleet"
+    fixture.rename(repo)
+    (repo / "ops/scripts/lib").mkdir(parents=True)
+    shutil.copy2(CHECK, repo / "ops/scripts/lib" / CHECK.name)
+    hooks = home / ".steadfaste-fleet" / "hooks"
+    hooks.mkdir(parents=True)
+    for name in ("pre-commit", "post-commit", "post-merge"):
+        (hooks / name).write_text("#!/bin/sh\n")
+    _git(repo, "config", "core.hooksPath", str(hooks))    # the hook checks that it is installed
 
-    tip = git("rev-parse", "HEAD")
-    base = git("merge-base", "origin/main", "HEAD") or git("rev-list", "--max-parents=0", "HEAD")
-    if not tip or not base or tip == base:
-        print(f"SKIP  hook live range: nothing unpushed (HEAD {tip[:8]} is level with "
-              f"origin/main) — the carve-out is unreachable by construction")
-        return
+    def run_hook(state):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(HOME=str(home), GOVERNANCE_STATE_DIR=str(state))
+        r = subprocess.run(["bash", str(HOOK)], cwd=repo, env=env, capture_output=True, text=True,
+                           input=f"refs/heads/main {tip} refs/heads/main {'0' * 40}\n", timeout=100)
+        return r.returncode, r.stdout + r.stderr
 
-    state = Path(tempfile.mkdtemp(prefix="push-receipt-live-"))
-    hookdir = Path(tempfile.mkdtemp(prefix="hook-under-test-"))
-    try:
-        dst = hookdir / "pre-push"
-        shutil.copy2(HOOK, dst)
-        dst.chmod(0o755)
-        env = dict(os.environ)
-        env["GOVERNANCE_STATE_DIR"] = str(state)   # no lock, no receipt
-        r = subprocess.run(["bash", str(dst)], cwd=REPO, env=env,
-                           capture_output=True, text=True, timeout=300)
-        combined = r.stdout + r.stderr
-        check("hook still refuses when neither a lock nor a receipt exists",
-              r.returncode != 0 and "no active governance lock" in combined, True)
-    finally:
-        shutil.rmtree(state, ignore_errors=True)
-        shutil.rmtree(hookdir, ignore_errors=True)
+    refusal = "Push blocked: no active governance lock"
+    allowed = "a CLEAN review receipt covers this range"
+    empty = home / "state-empty"
+    empty.mkdir()
+    rc, out = run_hook(empty)
+    check("hook refuses when neither a lock nor a receipt exists", (rc != 0, refusal in out), (True, True))
+
+    receipt = {"verdict": "CLEAN", "tip_sha": tip, "base_sha": base,
+               "reviewed_blobs": _load(CHECK, "rrc_hook").range_blobs(repo, base, tip)}
+    covering = home / "state-covering"
+    _write_receipt(covering, "steadfaste-fleet", receipt)
+    _, out = run_hook(covering)
+    check("hook lets a covering receipt past the lock gate", (allowed in out, refusal in out), (True, False))
+
+    findings = home / "state-findings"
+    _write_receipt(findings, "steadfaste-fleet", {**receipt, "verdict": "FINDINGS"})
+    rc, out = run_hook(findings)
+    check("hook refuses a receipt with findings", (rc != 0, refusal in out), (True, True))
 
 
 # ── 3. the enforcer ────────────────────────────────────────────────────────
 
 def enforcer_checks(tmp):
     enf = _load(ENFORCER, "gov_enforcer_under_test")
+    # Judge THIS repo's receipt rule. Left to itself the enforcer looks in ~/steadfaste-fleet, so it
+    # used another checkout's rule on a fleet host and found none anywhere else.
+    enf._RECEIPT_CHECK_MOD = _load(CHECK, "rrc_for_enforcer")
 
     # The matcher must accept exactly ONE shape: a lone git push, nothing else.
     for cmd, want in [
@@ -298,6 +311,25 @@ def _state_with(tmp, name, repo, receipt):
     return state
 
 
+def test_the_shared_rule(tmp_path):
+    failures.clear()
+    rule_checks(_load(CHECK, "rrc_rule"), tmp_path)
+    assert failures == []
+
+
+def test_the_hook(tmp_path):
+    failures.clear()
+    hook_wiring_checks()
+    hook_decision_checks(tmp_path)
+    assert failures == []
+
+
+def test_the_enforcer(tmp_path):
+    failures.clear()
+    enforcer_checks(tmp_path)
+    assert failures == []
+
+
 def main():
     check("shared checker exists", CHECK.is_file(), True)
     check("enforcer exists", ENFORCER.is_file(), True)
@@ -308,7 +340,7 @@ def main():
     try:
         rule_checks(_load(CHECK, "rrc_rule"), tmp)
         hook_wiring_checks()
-        hook_live_range_check()
+        hook_decision_checks(tmp)
         enforcer_checks(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
