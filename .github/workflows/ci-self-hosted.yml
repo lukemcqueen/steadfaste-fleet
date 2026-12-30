@@ -2,9 +2,19 @@ name: CI — tests (self-hosted)
 
 # Tests each push on the fleet's own CI boxes (label fleet-ci), so it no longer
 # competes for the dev box. A push is tested with the test files the change
-# needs (ops/scripts/ci-run-tests.sh asks ops/scripts/lib/test-select.py); the
-# full suite runs when the selector requires it, on a manual run, on a branch
-# named ci/**.full, and once for the newest main tip (job full-main).
+# needs (ops/scripts/ci-run-tests.sh asks ops/scripts/lib/test-select.py). The
+# full suite runs in its own job, `full`: when the selector requires it, on a
+# manual run, on a branch named ci/**.full, and for the newest main tip.
+#
+# One box runs one job at a time, so the queue is kept short:
+#   * main: a job tests the tip of main when it starts, against the last commit
+#     whose tests gave an answer (a record kept beside the checkout). A newer
+#     push replaces the one still waiting; a run that has started finishes. The
+#     run listed for one commit can therefore show the answer for a newer one:
+#     its log names the commit tested.
+#   * the full suite is queued only after the test job, behind every small run
+#     waiting at that moment. GitHub has no priorities: a small run pushed after
+#     that waits for it.
 #
 # This repository is public. The runner itself refuses every job that is not
 # a push or a manual run on main or on a ci/ branch (a root-owned job gate on
@@ -41,22 +51,28 @@ env:
   # test may reach a real bus, and the runner cannot reach the tailnet anyway.
   FLEET_BUS_URL: http://127.0.0.1:9
 
+# A newer push to a ci/ branch replaces both jobs of that branch's older run (its base is
+# main, so nothing goes untested). On main the group is the run's own id: it groups nothing.
+concurrency:
+  group: ci-self-hosted-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref_name }}
+  cancel-in-progress: true
+
 jobs:
   test:
     name: pytest — tests the change needs
     runs-on: [self-hosted, linux, fleet-ci]
     timeout-minutes: 90
-    # A newer push to a ci/ branch replaces that branch's older run (its base is main, so
-    # nothing goes untested). A push to main is never cancelled: the next push is compared
-    # with this one, so a cancelled run would leave this push's change selected by no run.
+    # On main one run holds the group and one waits; a newer push replaces the one waiting.
     concurrency:
-      group: ci-self-hosted-test-${{ github.ref_name }}-${{ github.ref == 'refs/heads/main' && github.sha || 'branch' }}
-      cancel-in-progress: true
+      group: ci-self-hosted-test-${{ github.ref == 'refs/heads/main' && 'main' || github.run_id }}
+      cancel-in-progress: false
     outputs:
-      kind: ${{ steps.run.outputs.kind }}
+      full: ${{ steps.run.outputs.full }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
+          # main: the newest commit when the job starts, not the one that queued it.
+          ref: ${{ github.ref == 'refs/heads/main' && 'refs/heads/main' || github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -74,15 +90,16 @@ jobs:
 
       - name: Run tests
         id: run
-        env:
-          # The commit this push started from (main), or main itself (a ci/ branch is tested
-          # on everything it adds to main).
-          PUSH_BEFORE: ${{ github.ref == 'refs/heads/main' && github.event.before || 'origin/main' }}
         run: |
           mode=auto
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then mode=full; fi
           case "$GITHUB_REF_NAME" in ci/*.full) mode=full ;; esac
-          bash ops/scripts/ci-run-tests.sh --mode "$mode" --base "$PUSH_BEFORE"
+          # A branch is tested on everything it adds to main; main on everything since the record.
+          set -- --mode "$mode" --base origin/main --defer-full
+          if [ "$GITHUB_REF" = refs/heads/main ]; then
+            set -- "$@" --main-record "${GITHUB_WORKSPACE%/*}/main-tested"
+          fi
+          bash ops/scripts/ci-run-tests.sh "$@"
 
       - name: Failure summary
         if: always()
@@ -99,20 +116,23 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # The full suite for the newest main tip, after its targeted run passed. It catches what
-  # the selection missed and what only fails on this box. A newer push to main replaces it.
-  full-main:
-    name: pytest — full suite (newest main)
+  # The full suite, when the test job asks for it. On main it catches what the selection missed
+  # and what only fails on this box. It is skipped after a failed test job: that commit is known
+  # to be bad, and a full run costs 21 to 60 minutes of the box.
+  full:
+    name: pytest — full suite
     needs: test
-    if: github.ref == 'refs/heads/main' && needs.test.outputs.kind != 'full'
+    if: needs.test.outputs.full == 'yes'
     runs-on: [self-hosted, linux, fleet-ci]
     timeout-minutes: 90
     concurrency:
-      group: ci-self-hosted-full-main
-      cancel-in-progress: true
+      group: ci-self-hosted-full-${{ github.ref == 'refs/heads/main' && 'main' || github.run_id }}
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
+          # main: the newest commit when the job starts, not the one that queued it.
+          ref: ${{ github.ref == 'refs/heads/main' && 'refs/heads/main' || github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -129,7 +149,12 @@ jobs:
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
       - name: Run tests
-        run: bash ops/scripts/ci-run-tests.sh --mode full
+        run: |
+          set -- --mode full
+          if [ "$GITHUB_REF" = refs/heads/main ]; then
+            set -- "$@" --main-record "${GITHUB_WORKSPACE%/*}/main-tested"
+          fi
+          bash ops/scripts/ci-run-tests.sh "$@"
 
       - name: Failure summary
         if: always()

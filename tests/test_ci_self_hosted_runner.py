@@ -209,8 +209,8 @@ def test_repo_workflows_are_clean():
 def test_the_self_hosted_workflow_is_seen_by_the_checker():
     # Positive control: the scan above is not clean merely because nothing matched.
     doc = yaml.safe_load(SELF_HOSTED_WORKFLOW.read_text())
-    assert [name for name, job in doc["jobs"].items() if _self_hosted(job)] == ["test", "full-main"]
-    for name in ("test", "full-main"):
+    assert [name for name, job in doc["jobs"].items() if _self_hosted(job)] == ["test", "full"]
+    for name in ("test", "full"):
         assert "fleet-ci" in doc["jobs"][name]["runs-on"]
 
 
@@ -373,41 +373,60 @@ def _expr(value) -> str:
     return " ".join(str(value).split())
 
 
-def test_the_full_suite_job_runs_for_main_only_and_not_twice():
-    """full-main reads `kind` from the test job: that needs the step id AND the job output."""
-    doc = yaml.safe_load(SELF_HOSTED_WORKFLOW.read_text())
-    test, full = doc["jobs"]["test"], doc["jobs"]["full-main"]
-    (run,) = [s for s in test["steps"] if "ci-run-tests.sh" in s.get("run", "")]
+def _main_or(main: str, other: str) -> str:
+    return "${{ github.ref == 'refs/heads/main' && " + main + " || " + other + " }}"
+
+
+def _tests_step(job: dict) -> dict:
+    (step,) = [s for s in job["steps"] if "ci-run-tests.sh" in s.get("run", "")]
+    return step
+
+
+def test_a_full_suite_runs_in_its_own_job_and_only_when_the_test_job_asks():
+    """The full job is created after the test job, so it queues behind the small runs already waiting.
+    A failed test job skips it (no status function in the condition): that commit is known bad already."""
+    jobs = yaml.safe_load(SELF_HOSTED_WORKFLOW.read_text())["jobs"]
+    run = _tests_step(jobs["test"])
     assert run.get("id") == "run"
-    assert _expr(test["outputs"]["kind"]) == "${{ steps.run.outputs.kind }}"
-    assert full["needs"] == "test"
-    cond = _expr(full["if"])
-    assert "github.ref == 'refs/heads/main'" in cond and "needs.test.outputs.kind != 'full'" in cond
-    assert "||" not in cond, "the condition must not have a second way in"
-    (full_run,) = [s for s in full["steps"] if "ci-run-tests.sh" in s.get("run", "")]
-    assert "--mode full" in full_run["run"]
+    assert _expr(jobs["test"]["outputs"]["full"]) == "${{ steps.run.outputs.full }}"
+    assert "--defer-full" in run["run"], "the test job must never hold the box for a full suite"
+    assert jobs["full"]["needs"] == "test"
+    assert _expr(jobs["full"]["if"]) == "needs.test.outputs.full == 'yes'"
+    full = _tests_step(jobs["full"])["run"]
+    assert "--mode full" in full and "--defer-full" not in full
 
 
-def test_a_push_to_main_is_never_cancelled_by_the_next_push():
-    """The next push to main is compared with this one. Were this run cancelled, this push's
-    change would be selected by no run. Only the full-suite job gives way to a newer tip."""
+def test_waiting_pushes_to_main_collapse_to_the_newest_and_a_started_run_finishes():
+    """GitHub keeps one running and one waiting run per group; a newer one replaces the one waiting."""
     doc = yaml.safe_load(SELF_HOSTED_WORKFLOW.read_text())
-    assert "concurrency" not in doc, "a workflow-level group would cancel the test job on main"
-    group = _expr(doc["jobs"]["test"]["concurrency"]["group"])
-    assert "github.ref == 'refs/heads/main' && github.sha" in group, group
-    assert "github.ref_name" in group, "a ci/ branch still replaces its own older run"
-    assert doc["jobs"]["full-main"]["concurrency"] == {"group": "ci-self-hosted-full-main",
-                                                       "cancel-in-progress": True}
+    # A newer push to a branch replaces both jobs of its older run. On main the group is the run's
+    # own id, so it never groups two pushes.
+    assert _expr(doc["concurrency"]["group"]) == (
+        "ci-self-hosted-" + _main_or("github.run_id", "github.ref_name"))
+    assert doc["concurrency"]["cancel-in-progress"] is True
+    for name in ("test", "full"):
+        assert {k: _expr(v) for k, v in doc["jobs"][name]["concurrency"].items()} == {
+            "group": f"ci-self-hosted-{name}-" + _main_or("'main'", "github.run_id"),
+            "cancel-in-progress": "False"}, name
 
 
-def test_the_test_job_compares_main_with_the_push_before_and_a_branch_with_main():
+def test_main_is_tested_at_its_tip_against_the_last_tested_commit():
+    """Known-bad: with the push before as the base, a push whose run was replaced is tested by no run."""
     doc = yaml.safe_load(SELF_HOSTED_WORKFLOW.read_text())
-    (run,) = [s for s in doc["jobs"]["test"]["steps"] if "ci-run-tests.sh" in s.get("run", "")]
-    assert _expr(run["env"]["PUSH_BEFORE"]) == (
-        "${{ github.ref == 'refs/heads/main' && github.event.before || 'origin/main' }}")
-    # Event data reaches the script through the environment, never pasted into the shell text.
-    assert "${{" not in run["run"]
-    assert "ci/*.full) mode=full" in run["run"] and "workflow_dispatch" in run["run"]
+    assert "github.event.before" not in SELF_HOSTED_WORKFLOW.read_text()
+    for name in ("test", "full"):
+        job = doc["jobs"][name]
+        (checkout,) = [s for s in job["steps"] if "actions/checkout" in s.get("uses", "")]
+        assert _expr(checkout["with"]["ref"]) == _main_or("'refs/heads/main'", "github.sha"), name
+        run = _tests_step(job)["run"]
+        # Beside the checkout: `git clean` empties the checkout itself before every job.
+        assert '--main-record "${GITHUB_WORKSPACE%/*}/main-tested"' in run, name
+        assert '"$GITHUB_REF" = refs/heads/main' in run, "only main may use the record"
+        # Event data reaches the script through the environment, never pasted into the shell text.
+        assert "${{" not in run, name
+    run = _tests_step(doc["jobs"]["test"])["run"]
+    assert "--base origin/main" in run
+    assert "ci/*.full) mode=full" in run and "workflow_dispatch" in run
 
 
 # A failed job-started hook only fails one step: the runner still runs later steps marked

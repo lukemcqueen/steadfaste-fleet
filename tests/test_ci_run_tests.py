@@ -257,3 +257,132 @@ def test_known_bad_a_worker_count_that_is_no_number_does_not_stop_the_run(co: Ch
     done = co.run("--mode", "full", CI_RUN_TESTS_WORKERS="lots")
     assert done.returncode == 0 and "must be a number" in done.stderr
     assert co.pytest_targets() == FULL
+
+
+# ── one CI box, many pushes to main: the record of the last main commit that was tested ─────
+PUSH = {"GITHUB_EVENT_NAME": "push", "GITHUB_RUN_ATTEMPT": "1"}
+RERUN = {"GITHUB_EVENT_NAME": "push", "GITHUB_RUN_ATTEMPT": "2"}
+AUTO, FULL_MODE = ("--mode", "auto", "--defer-full"), ("--mode", "full")
+
+
+class Main:
+    """The test job (`auto`) and the full job (`full`) of a push to main, sharing one record."""
+
+    def __init__(self, co: Checkout, tmp: Path):
+        self.co, self.file, self.full_file = co, tmp / "main-tested", tmp / "main-tested.full"
+
+    def record(self, sha: str, rc: int = 0, full: bool = False):
+        (self.full_file if full else self.file).write_text(f"{sha} {rc}\n")
+
+    def records(self) -> list[str]:
+        return [f.read_text().strip() if f.exists() else "" for f in (self.file, self.full_file)]
+
+    def run(self, mode: tuple, env: dict = PUSH):
+        return self.co.run(*mode, "--main-record", str(self.file), **env)
+
+
+@pytest.fixture
+def main(co: Checkout, tmp_path: Path) -> Main:
+    return Main(co, tmp_path)
+
+
+@pytest.mark.parametrize("pytest_rc, advances", [(0, True), (1, True), (2, False), (124, False), (137, False)])
+def test_main_is_compared_with_the_last_commit_whose_tests_gave_an_answer(co: Checkout, main: Main, pytest_rc, advances):
+    """Known-bad: the push in between was stopped. Its change must stay in the next run's range."""
+    first = co.base
+    main.record(first)
+    co.scenario(select={"verdict": "targeted", "test_files": ["tests/test_a.py"]}, pytest_rc=pytest_rc)
+    assert main.run(AUTO).returncode == pytest_rc
+    assert main.records()[0] == (f"{co.head} {pytest_rc}" if advances else f"{first} 0")
+    (co.work / "a.txt").write_text("three\n")
+    git(co.work, "commit", "-q", "-am", "next push")
+    co.scenario(select={"verdict": "targeted", "test_files": ["tests/test_a.py"]})
+    assert main.run(AUTO).returncode == 0
+    (sel,) = co.calls("select")
+    assert sel[sel.index("--base") + 1] == (co.head if advances else first)
+
+
+@pytest.mark.parametrize("content", [None, "", "garbage\n", "0" * 40 + " 0\n", "UNRELATED"])
+def test_known_bad_no_usable_record_means_the_full_suite(co: Checkout, main: Main, content):
+    if content == "UNRELATED":       # a real commit that is not in this history
+        content = git(co.work, "commit-tree", "HEAD^{tree}", "-m", "other") + " 0\n"
+    if content is not None:
+        main.file.write_text(content)
+    done = main.run(AUTO)
+    assert done.returncode == 0 and "reason=no-tested-main-commit" in done.stdout
+    assert "full=yes" in co.output.read_text().splitlines()
+    assert co.calls("select") == [] and co.calls("pytest") == []
+
+
+@pytest.mark.parametrize("rc", [0, 1])
+@pytest.mark.parametrize("mode", [AUTO, FULL_MODE], ids=["auto", "full"])
+def test_a_commit_already_tested_is_not_tested_again_and_keeps_its_answer(co: Checkout, main: Main, mode, rc):
+    """Known-bad: a recorded failure must not turn green."""
+    main.record(co.head, rc)
+    main.record(co.head, rc, full=True)
+    before = main.records()
+    done = main.run(mode)
+    assert done.returncode == rc and "reason=already-tested" in done.stdout
+    assert co.calls("pytest") == [] and main.records() == before
+    assert "full=yes" not in co.output.read_text()
+
+
+@pytest.mark.parametrize("env", [RERUN, {"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_RUN_ATTEMPT": "1"}],
+                         ids=["rerun", "manual"])
+def test_known_bad_a_rerun_of_a_recorded_failure_really_tests_again(co: Checkout, main: Main, env):
+    """HEAD is its own recorded commit, so the range is empty: that must ask for the full suite, not pass."""
+    main.record(co.head, 1)
+    main.record(co.head, 1, full=True)
+    done = main.run(AUTO, env)
+    assert "full=yes" in co.output.read_text().splitlines(), done.stdout
+    assert main.records() == [f"{co.head} 1"] * 2
+    assert main.run(FULL_MODE, env).returncode == 0
+    assert co.pytest_targets() == FULL and main.records() == [f"{co.head} 0"] * 2
+
+
+def test_known_bad_a_targeted_pass_does_not_stand_in_for_the_full_suite(co: Checkout, main: Main):
+    main.record(co.base)
+    assert main.run(AUTO).returncode == 0
+    assert main.records() == [f"{co.head} 0", ""]
+    assert "full=yes" in co.output.read_text().splitlines()
+    co.scenario()
+    assert main.run(FULL_MODE).returncode == 0
+    assert co.pytest_targets() == FULL and main.records() == [f"{co.head} 0"] * 2
+
+
+@pytest.mark.parametrize("mode", ["auto", "full"])
+def test_a_deferred_full_suite_runs_nothing_and_records_nothing(co: Checkout, main: Main, mode):
+    main.record(co.base)
+    before = main.records()
+    co.scenario(select={"verdict": "full-required", "test_files": []}, select_rc=3)
+    done = main.run(("--mode", mode, "--defer-full"))
+    assert done.returncode == 0 and "deferred" in done.stdout
+    assert co.output.read_text().splitlines() == ["kind=full", "full=yes"]
+    assert co.calls("pytest") == [] and main.records() == before
+
+
+def test_a_branch_asks_for_the_full_job_only_when_the_selector_does(co: Checkout):
+    assert co.run(*AUTO, "--base", co.base, **PUSH).returncode == 0
+    assert co.output.read_text() == "kind=targeted\n" and len(co.calls("pytest")) == 1
+
+
+def test_a_change_no_test_covers_counts_as_tested(co: Checkout, main: Main):
+    main.record(co.base)
+    co.scenario(select={"verdict": "targeted", "test_files": []})
+    assert main.run(AUTO).returncode == 0
+    assert main.records()[0] == f"{co.head} 0"
+    assert co.output.read_text().splitlines() == ["kind=nothing", "full=yes"]
+
+
+def test_the_record_never_moves_back_to_an_older_commit(co: Checkout, main: Main):
+    main.record(co.head)
+    main.record(co.head, full=True)
+    git(co.work, "checkout", "-q", co.base)
+    assert main.run(FULL_MODE).returncode == 0
+    assert co.pytest_targets() == FULL and main.records() == [f"{co.head} 0"] * 2
+
+
+def test_a_record_that_cannot_be_written_warns_and_keeps_the_tests_answer(co: Checkout, tmp_path: Path):
+    co.scenario(pytest_rc=1)
+    done = co.run(*FULL_MODE, "--main-record", str(tmp_path / "missing" / "main-tested"), **PUSH)
+    assert done.returncode == 1 and "could not record" in done.stderr
