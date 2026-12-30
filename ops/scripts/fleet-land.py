@@ -1,0 +1,458 @@
+#!/usr/bin/env python3
+"""The last session to finish lands the finished work of every session (operator 2026-12-30).
+
+  fleet-land.py record --repo R --cycle N --task T [--hold REASON]   end_change: "this branch is finished"
+  fleet-land.py run --repo R [--if-idle]                             land what is recorded (started by `record`)
+  fleet-land.py sweep                                                hourly: start `run` for records nobody landed
+  fleet-land.py status --repo R                                      what is recorded, what happened last
+
+ON only where the repo's git config says `fleet.autoland=true`: a push to main may release a product, so each repo
+opts in. Everywhere else `record` prints nothing.
+
+RECORD. One file per branch, <state>/land-ready/<slug>-<id>/<branch id>.json, holding the commit the close reviewed.
+Later commits and uncommitted files are never landed. A later close replaces it; --hold removes it.
+
+WHO LANDS. The record is written first, then the locks are read. Another session holds a live lock on the same repo:
+it lands this work too when it closes, and this session is done. No other lock: `run` starts in the background. Two
+sessions that close at once both start one; the second waits its turn and finds nothing left. Work waits for other
+sessions for MAX_WAIT_S at most, then `sweep` lands it without them.
+
+RUN. In a detached worktree of origin/main it merges every recorded commit (git's own merge, never edited), checks
+that the review receipts cover the result (lib/review-receipt-check.py), runs the tests the result needs once, and
+pushes with every hook. Never a force push, never a hook skipped, never another session's worktree touched.
+  conflict           that branch is left out and named with its files; its owner merges main and closes again
+  tests fail         several branches: each is tried alone, so one bad branch does not hold the others. A branch that
+                     fails alone is not tried again until it has a new commit
+  commit gone        rebased, amended or deleted after the close: named, and its owner closes again
+  pass alone, fail   the first lands, the next is tested on the new main and named when it fails there. Only a
+    together         result that was itself tested is pushed
+  main moved         start again from the new main, MAX_ROUNDS times
+  push refused       recorded with the hook's own text
+Then the main checkout: steadfaste-fleet is deployed with fleet-dogfood.sh, another repo is fast-forwarded. A checkout
+that is not on main, has changes, or is locked by a session is left alone, and the result says so.
+
+Limits: two changes that merge cleanly and contradict each other are found only by the tests. A crash leaves the
+records, so the next run does the work again.
+"""
+from __future__ import annotations
+
+import argparse
+import fcntl
+import hashlib
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+MAIN = "origin/main"
+MAX_ROUNDS = 3
+MAX_WAIT_S = 3600
+DEFAULT_TTL_S = 3600
+GONE = "the commit that was closed is no longer on this branch (rebased, amended or deleted); close it again"
+TESTS_FAILED = (1, 11)          # ci-offload: failed, or stopped at the suite's own limit. Anything else says nothing.
+
+
+class Stop(Exception):
+    """This landing ends here; the text is the reason."""
+
+
+def _lib(name: str):
+    path = HERE / "lib" / f"{name}.py"
+    if not path.is_file():          # the receipt checker is read from the checkout, as write-gate.py does
+        path = Path.home() / "steadfaste-fleet" / "ops" / "scripts" / "lib" / path.name
+    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def git(repo, *args) -> subprocess.CompletedProcess:
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env=env,
+                          stdin=subprocess.DEVNULL)
+
+
+def out(repo, *args) -> str:
+    r = git(repo, *args)
+    if r.returncode != 0:
+        raise Stop(f"git {' '.join(args[:3])}: {(r.stderr or r.stdout).strip()[-400:]}")
+    return r.stdout.strip()
+
+
+def is_ancestor(repo, old, new) -> bool:
+    return git(repo, "merge-base", "--is-ancestor", old, new).returncode == 0
+
+
+def state_dir() -> Path:
+    return Path(os.environ.get("STEADFASTE_STATE_DIR") or Path.home() / ".steadfaste-fleet" / "state")
+
+
+def write_json(path: Path, data: dict) -> None:
+    tmp = path.with_name(f".{path.name}.{os.getpid()}")
+    tmp.write_text(json.dumps(data, indent=2))
+    tmp.replace(path)
+
+
+def read_json(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text())
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def common_dir(repo) -> str:
+    r = git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    return os.path.realpath(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else ""
+
+
+class Repo:
+    def __init__(self, path):
+        self.path = Path(path).resolve()
+        self.common = common_dir(self.path)
+        if not self.common:
+            raise Stop(f"{path} is not a git checkout")
+        self.main = Path(self.common).parent if Path(self.common).name == ".git" else Path(self.common)
+        self.slug = _lib("review-receipt-check").repo_slug(self.path)
+        self.dir = state_dir() / "land-ready" / f"{self.slug}-{hashlib.sha256(self.common.encode()).hexdigest()[:8]}"
+        self.last = self.dir / "last.json"
+        self.log = self.dir / "land.log"
+
+    def enabled(self) -> bool:
+        return git(self.path, "config", "--type=bool", "--get", "fleet.autoland").stdout.strip() == "true"
+
+    def record_path(self, branch: str) -> Path:
+        return self.dir / f"branch-{hashlib.sha256(branch.encode()).hexdigest()[:16]}.json"
+
+    def records(self) -> list:
+        """Recorded work that is still to land, oldest first. A record whose commit has landed is removed."""
+        return self._read()[0]
+
+    def gone(self) -> list:
+        """Records whose commit left its branch (rebased, amended, branch deleted): never landed, always named."""
+        return self._read()[1]
+
+    def _read(self) -> tuple:
+        found, gone = [], []
+        for path in self.dir.glob("branch-*.json"):
+            rec = read_json(path)
+            tip = rec.get("tip", "")
+            if not tip:
+                continue
+            if is_ancestor(self.main, tip, MAIN):
+                if read_json(path).get("tip") == tip:
+                    path.unlink(missing_ok=True)
+            elif is_ancestor(self.main, tip, f"refs/heads/{rec['branch']}"):
+                found.append(rec)
+            else:
+                gone.append(rec)
+        return sorted(found, key=lambda r: r.get("at", 0)), gone
+
+    def other_locks(self) -> list:
+        """Live governance locks on any checkout of this repo."""
+        live = []
+        for path in state_dir().glob(".governance-*.json"):
+            lock = read_json(path)
+            where = lock.get("repo_path")
+            if not where or common_dir(where) != self.common:
+                continue
+            try:
+                said = str(lock.get("heartbeat_at") or lock["started_at"])
+                beat = datetime.fromisoformat(said.replace("Z", "+00:00"))
+                beat = (beat if beat.tzinfo else beat.replace(tzinfo=timezone.utc)).timestamp()
+            except (KeyError, ValueError):
+                beat = path.stat().st_mtime if path.exists() else 0
+            if time.time() - beat <= float(lock.get("ttl_seconds") or DEFAULT_TTL_S):
+                live.append(lock)
+        return live
+
+
+def kst(ts: float) -> str:
+    return datetime.fromtimestamp(ts + 9 * 3600, timezone.utc).strftime("%m-%d %H:%M KST")
+
+
+def names(records) -> str:
+    return ", ".join(f"{r['branch']} ({r['tip'][:9]})" for r in records)
+
+
+# ── record ────────────────────────────────────────────────────────────
+
+def start_run(repo: Repo, *flags) -> None:
+    repo.dir.mkdir(parents=True, exist_ok=True)
+    with repo.log.open("a") as log:
+        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "run", "--repo", str(repo.main), *flags],
+                         cwd=str(repo.main), stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+
+
+def record(repo: Repo, cycle: str, task: str, hold: str) -> str:
+    if not repo.enabled():
+        return ""
+    branch = git(repo.path, "symbolic-ref", "--quiet", "--short", "HEAD").stdout.strip()
+    if not branch:
+        return "not recorded for landing: this checkout is on no branch"
+    path = repo.record_path(branch)
+    if hold:
+        path.unlink(missing_ok=True)
+        return f"{branch} is held back ({hold}): it lands after a later close without `Hold landing:`"
+    tip = out(repo.path, "rev-parse", "HEAD")
+    if is_ancestor(repo.path, tip, MAIN):
+        return ""
+    repo.dir.mkdir(parents=True, exist_ok=True)
+    write_json(path, {"branch": branch, "tip": tip, "cycle": cycle, "task": task,
+                      "repo": str(repo.main), "at": time.time()})
+    status = f"python3 {Path(__file__).resolve()} status --repo {repo.main}"
+    others = repo.other_locks()
+    if others:
+        who = ", ".join(sorted({str(o.get("task_id")) for o in others}))
+        return (f"{branch} at {tip[:9]} is recorded. Another session is still working here ({who}); the last session "
+                f"to close merges, tests and pushes it for you, after {MAX_WAIT_S // 60} minutes at most plus the "
+                f"hourly check. Do not wait for it. Status: {status}")
+    start_run(repo)
+    return (f"you are the last session working in this repo: landing {names(repo.records())} on main in the "
+            f"background (merge, tests, push, deploy). Do not wait for it. Status: {status}")
+
+
+# ── run ────────────────────────────────────────────────────────────
+
+class Landing:
+    def __init__(self, repo: Repo):
+        self.repo = repo
+        self.failed = read_json(repo.last).get("failed") or {}      # tip -> why it failed when it was tried alone
+        self.result = {"landed": [], "left_out": {}, "notes": []}
+        self.pushed = ""
+
+    def say(self, text: str) -> None:
+        print(f"[{kst(time.time())}] {text}", flush=True)
+
+    def left_out(self, rec: dict, why: str) -> None:
+        self.say(f"left out {rec['branch']}: {why}")
+        self.result["left_out"][rec["branch"]] = why
+
+    def save(self) -> None:
+        tips = {r["tip"] for r in self.repo.records()}
+        self.failed = {t: w for t, w in self.failed.items() if t in tips}
+        write_json(self.repo.last, {**self.result, "failed": self.failed, "main": self.pushed, "at": time.time()})
+
+    def fetch(self) -> str:
+        out(self.repo.main, "fetch", "-q", "origin", "main")
+        return out(self.repo.main, "rev-parse", MAIN)
+
+    def candidates(self) -> list:
+        """Recorded work that is reviewed and has not failed alone already."""
+        rrc, ready = _lib("review-receipt-check"), []
+        for rec in self.repo.records():
+            if rec["tip"] in self.failed:
+                self.left_out(rec, self.failed[rec["tip"]])
+                continue
+            base = out(self.repo.main, "merge-base", MAIN, rec["tip"])
+            if rrc.scan_covering(state_dir(), self.repo.slug, rec["tip"], base, repo=self.repo.main)[0]:
+                ready.append(rec)
+            else:
+                self.left_out(rec, "no clean review receipt covers it; close the cycle again")
+        return ready
+
+    def merge(self, tree: Path, records: list) -> list:
+        merged = []
+        for rec in records:
+            r = git(tree, "merge", "-m", f"Merge {rec['branch']} (cycle {rec['cycle']})", rec["tip"])
+            if r.returncode == 0:
+                merged.append(rec)
+                self.result["left_out"].pop(rec["branch"], None)
+                continue
+            files = git(tree, "diff", "--name-only", "--diff-filter=U").stdout.split()
+            git(tree, "merge", "--abort")
+            why = f"conflicts in {', '.join(files)}" if files else (r.stderr or r.stdout).strip()[-400:]
+            self.left_out(rec, f"{why}. Merge {MAIN} into it, then close again")
+        return merged
+
+    def tests(self, tree: Path, base: str) -> str:
+        """'' when the result is tested, else why it is not. Raises Stop when the tests gave no answer."""
+        trc = _lib("test-receipt-check")
+        need_full = trc.touches_always_review(tree, base, "HEAD")
+        if trc.scan(state_dir(), self.repo.slug, tree, base, "HEAD", need_full)[0]:
+            self.say("tests: a receipt covers this result already")
+            return ""
+        sel = subprocess.run([sys.executable, str(HERE / "lib/test-select.py"), "--repo", str(tree), "--base", base],
+                             capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        full = need_full or sel.returncode != 0
+        on_ci = full and (tree / ".github/workflows/ci-self-hosted.yml").is_file()
+        cmd = ["bash", str(HERE / "ci-offload.sh"), "--full", "--alone"] if on_ci else \
+              ["bash", str(HERE / "fleet-test.sh"), *(["--full", "--alone"] if full else [])]
+        self.say(f"tests: {'full' if full else 'targeted'} run {'on the CI box' if on_ci else 'on this host'}")
+        rc = subprocess.run(cmd, cwd=tree, stdin=subprocess.DEVNULL).returncode
+        if rc == 0:
+            return ""
+        if rc in (TESTS_FAILED if on_ci else (1,)):
+            return f"the tests fail on it together with main (log: {self.repo.log})"
+        raise Stop(f"the tests gave no answer (exit {rc}); tried again at the next close or hourly check")
+
+    def attempt(self, records: list) -> bool:
+        """Land these together. False when their tests fail."""
+        for _ in range(MAX_ROUNDS):
+            base = self.fetch()
+            where = Path(tempfile.mkdtemp(prefix="fleet-land."))
+            tree = where / self.repo.slug
+            try:
+                out(self.repo.main, "worktree", "add", "-q", "--detach", str(tree), base)
+                merged = self.merge(tree, records)
+                tip = out(tree, "rev-parse", "HEAD")
+                if tip == base:
+                    return True
+                self.say(f"trying {names(merged)} on main {base[:9]}")
+                why = self.tests(tree, base)
+                if why:
+                    if len(merged) == 1:
+                        self.failed[merged[0]["tip"]] = why
+                        self.left_out(merged[0], why)
+                    return False
+                push = git(tree, "push", "origin", "HEAD:refs/heads/main")
+                if push.returncode == 0:
+                    self.pushed = tip
+                    self.result["landed"] += [r["branch"] for r in merged]
+                    self.say(f"pushed {names(merged)}: main is {tip[:9]}")
+                    self.fetch()
+                    return True
+                if self.fetch() == base:
+                    raise Stop(f"the push was refused: {(push.stdout + push.stderr).strip()[-1500:]}")
+                self.say("main moved while this was tested: starting again")
+            finally:
+                git(self.repo.main, "worktree", "remove", "--force", str(tree))     # made above, holds only merges
+                shutil.rmtree(where, ignore_errors=True)
+        raise Stop(f"main moved {MAX_ROUNDS} times while this was tested")
+
+    def deploy(self) -> None:
+        main = self.repo.main
+        why = ""
+        if git(main, "symbolic-ref", "--quiet", "--short", "HEAD").stdout.strip() != "main":
+            why = "it is not on main"
+        elif git(main, "status", "--porcelain").stdout.strip():
+            why = "it has uncommitted changes"
+        elif any(os.path.realpath(str(o.get("repo_path"))) == str(main) for o in self.repo.other_locks()):
+            why = "a session is working in it"
+        elif not is_ancestor(main, "main", MAIN):
+            why = "it has commits that are not on origin"
+        if why:
+            self.result["notes"].append(f"{main} was not updated: {why}")
+        elif main == Path.home().resolve() / "steadfaste-fleet":
+            rc = subprocess.run(["bash", str(main / "ops/scripts/fleet-dogfood.sh"), "--quiet"], cwd=main,
+                                stdin=subprocess.DEVNULL).returncode
+            self.result["notes"].append("deployed" if rc == 0 else
+                                        f"the deploy failed (exit {rc}; log: {self.repo.log})")
+        else:
+            r = git(main, "merge", "--ff-only", MAIN)
+            self.result["notes"].append(f"{main} updated" if r.returncode == 0 else
+                                        f"{main} was not updated: {r.stderr.strip()}")
+
+    def main(self) -> None:
+        tried = None
+        for rec in self.repo.gone():
+            self.left_out(rec, GONE)
+            path = self.repo.record_path(rec["branch"])
+            if read_json(path).get("tip") == rec["tip"]:        # named once; a new close records it again
+                path.unlink(missing_ok=True)
+        try:
+            while True:
+                self.fetch()
+                ready = self.candidates()
+                tips = {r["tip"] for r in ready}
+                if not ready or tips == tried:      # what is left was left out for a reason
+                    break
+                tried = tips
+                if not self.attempt(ready) and len(ready) > 1:
+                    for rec in ready:
+                        self.attempt([rec])
+        except Stop as stop:
+            self.say(str(stop))
+            self.result["notes"].append(str(stop))
+        if self.pushed:
+            self.save()                             # a deploy takes minutes; the landing itself is known now
+            self.deploy()
+        for note in self.result["notes"]:
+            self.say(note)
+        if self.result["landed"] or self.result["left_out"] or self.result["notes"]:
+            self.save()
+
+
+def run(repo: Repo, if_idle: bool) -> int:
+    if not repo.enabled():
+        return 0
+    repo.dir.mkdir(parents=True, exist_ok=True)
+    with (repo.dir / "run.lock").open("w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | (fcntl.LOCK_NB if if_idle else 0))
+        except OSError:
+            return 0
+        Landing(repo).main()
+    return 0
+
+
+def sweep() -> int:
+    for path in sorted((state_dir() / "land-ready").glob("*/branch-*.json")):
+        where = read_json(path).get("repo", "")
+        try:
+            repo = Repo(where) if where else None
+        except Stop:
+            continue
+        if repo and repo.enabled() and repo.dir == path.parent:
+            waiting = [r for r in repo.records() if r["tip"] not in (read_json(repo.last).get("failed") or {})]
+            if waiting and (not repo.other_locks() or time.time() - waiting[0].get("at", 0) > MAX_WAIT_S):
+                print(f"fleet-land: landing {names(waiting)} in {repo.main}")
+                start_run(repo, "--if-idle")
+    return 0
+
+
+def status(repo: Repo) -> str:
+    if not repo.enabled():
+        return f"automatic landing is off here (on: git -C {repo.main} config fleet.autoland true)"
+    lines = []
+    with (repo.dir / "run.lock").open("a") if repo.dir.is_dir() else open(os.devnull, "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            lines.append(f"landing now (log: {repo.log})")
+    waiting = repo.records()
+    if waiting:
+        lines.append(f"recorded, not on main yet: {names(waiting)}")
+    lines += [f"recorded but cannot land: {names([rec])}: {GONE}" for rec in repo.gone()]
+    last = read_json(repo.last)
+    if last:
+        done = f"{', '.join(last['landed'])} on main {last.get('main', '')[:9]}" if last.get("landed") else "nothing"
+        lines.append(f"last landing {kst(last.get('at', 0))}: {done}")
+        lines += [f"  left out {b}: {why}" for b, why in (last.get("left_out") or {}).items()]
+        lines += [f"  {note}" for note in last.get("notes") or []]
+    return "\n".join(lines) or "nothing is recorded"
+
+
+def main(argv=None) -> int:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("what", choices=["record", "run", "sweep", "status"])
+    p.add_argument("--repo", default=".")
+    p.add_argument("--cycle", default="?")
+    p.add_argument("--task", default="")
+    p.add_argument("--hold", default="")
+    p.add_argument("--if-idle", action="store_true")
+    a = p.parse_args(argv)
+    if a.what == "sweep":
+        return sweep()
+    try:
+        repo = Repo(a.repo)
+        if a.what == "run":
+            return run(repo, a.if_idle)
+        text = status(repo) if a.what == "status" else record(repo, a.cycle, a.task, a.hold)
+    except Stop as stop:
+        print(f"fleet-land: {stop}", file=sys.stderr)
+        return 1
+    if text:
+        print(text)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

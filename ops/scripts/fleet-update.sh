@@ -502,6 +502,7 @@ register "ops/scripts/manage/gen-skills-manifest.py"      "${FLEET_DEPLOY_HOME}/
 register "ops/scripts/manage/gen-skills-manifest.sh"      "${FLEET_DEPLOY_HOME}/scripts/gen-skills-manifest.sh"
 register "ops/scripts/manage/task-db.py"                "${FLEET_DEPLOY_HOME}/scripts/task-db.py"
 register "ops/scripts/manage/agent-janitor.py"          "${FLEET_DEPLOY_HOME}/scripts/agent-janitor.py"
+register "ops/scripts/fleet-land.py"                    "${FLEET_DEPLOY_HOME}/scripts/fleet-land.py"
 register "ops/scripts/agent/agent-worktree-cleanup.sh"  "${FLEET_DEPLOY_HOME}/scripts/agent-worktree-cleanup.sh"
 register "ops/scripts/agent/agent-post-landing-suite.py" "${FLEET_DEPLOY_HOME}/scripts/agent-post-landing-suite.py"
 register "ops/scripts/manage/sync-worktree-rule.py"     "${FLEET_DEPLOY_HOME}/scripts/sync-worktree-rule.py"
@@ -4583,6 +4584,12 @@ except: print('error')
         printf '%s\n' "$_pi_out" | sed 's/^/  /'
       fi
     done
+  fi
+
+  # The last session to finish lands everyone's finished work (fleet-land.py). Set only when unset:
+  # `git config fleet.autoland false` turns it off and stays.
+  if ! $DRY_RUN && ! git -C "$REPO_DIR" config --get fleet.autoland >/dev/null 2>&1; then
+    git -C "$REPO_DIR" config fleet.autoland true || warn "could not set fleet.autoland (non-fatal)"
   fi
 
   _step "janitor and worktree rule"

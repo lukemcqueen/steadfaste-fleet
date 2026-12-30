@@ -178,8 +178,9 @@ git diff --cached --name-only                                     # only YOUR fi
    and stage explicit paths rather than `git add -A`.
 7. **Do not race a peer's in-flight work.** If another session is mid-update on shared
    state, `git pull --rebase` cannot pass its dirty tree ("cannot pull with rebase: You
-   have unstaged changes") and a deploy will fight it. Work in your own worktree, or
-   stand down until it finishes. Never resolve it by stashing, checking out or resetting
+   have unstaged changes") and a deploy will fight it. Work in your own worktree
+   and close your cycle: where `fleet.autoland` is on, the last session to close lands
+   everyone's finished work (`fleet-land.py`), so there is nothing to wait for. Never resolve it by stashing, checking out or resetting
    their tree: prove the overlap FIRST — their paths from `git status --short` against
    the incoming paths from `git diff --name-only <old-head>..origin/main` — and only then
    `git merge --ff-only`, which is safe when the sets are disjoint and leaves their
@@ -239,7 +240,7 @@ git diff --cached --name-only                                     # only YOUR fi
    `governance-closeout`.
    - **Pushing while a peer is dirty is blocked by the PUSH hook, and the diagnosis is not "your change is bad".** Read the hook before blaming the diff. A fleet `pre-push` (a) refuses when the branch is `ahead N, behind M` against the remote ("is behind remote — pull --rebase"), (b) demands an ACTIVE governance lock OR a CLEAN review receipt covering the range — a close writes that receipt, so a closed cycle already satisfies this half — and (c) triggers a MANDATORY dogfood (a full `pull → deploy → doctor → verify`) decided from `git diff HEAD`, i.e. the WORKING TREE. That last one is the trap: a PEER's dirty non-doc files are what make the deploy fire on YOUR push. Integrate first or stand down.
    - **Worktrees run the same gates as the main checkout.** The hooks identify the repo by its shared git directory, so lock, receipt, doctor and dogfood apply from any linked worktree. Doctor and dogfood verify the host's deployed state from the main checkout, not the worktree's content.
-   - **`ahead N, behind M` plus a peer's dirty tree has no clean local move.** A rebase needs a clean tree; `--autostash` stashes their work (forbidden); the receipt does not clear the behind-check. The correct end-state is to HOLD the local commits and report the blocker — a docs/evidence range sits committed-but-unpushed without loss, and once the range integrates a peer's own push carries yours.
+   - **`ahead N, behind M` plus a peer's dirty tree has no clean local move.** A rebase needs a clean tree; `--autostash` stashes their work (forbidden); the receipt does not clear the behind-check. The correct end-state is to close the cycle, so `fleet-land.py` lands the commits from a clean worktree; where `fleet.autoland` is off, HOLD the local commits and report the blocker — a docs/evidence range sits committed-but-unpushed without loss, and once the range integrates a peer's own push carries yours.
 
 8. **A deploy+push races the peer's next commit.** The push gate compares HEAD with the
    last-deploy commit, so any commit landing during the minutes-long deploy invalidates

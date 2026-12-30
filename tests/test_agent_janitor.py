@@ -350,6 +350,19 @@ def test_only_the_fleet_repo_is_swept_automatically():
     assert "agent-worktree-cleanup" in manifest  # the hourly trigger
 
 
+def test_the_hourly_job_lands_work_nobody_landed_even_when_the_disk_cleanup_fails(tmp_path):
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    log = tmp_path / "log"
+    for name, rc in (("agent-janitor.py", 0), ("disk-cleanup.py", 3), ("fleet-land.py", 0)):
+        (scripts / name).write_text(f"import sys\nopen({str(log)!r}, 'a').write({name!r} + ' ' + sys.argv[1] + "
+                                    f"chr(10))\nsys.exit({rc})\n")
+    wrapper = REPO / "ops" / "scripts" / "agent" / "agent-worktree-cleanup.sh"
+    done = subprocess.run(["bash", str(wrapper)], env={**os.environ, "FLEET_DEPLOY_HOME": str(tmp_path)})
+    assert log.read_text().splitlines()[-1] == "fleet-land.py sweep"
+    assert done.returncode == 3  # the failed cleanup is still reported
+
+
 # ── Stalled work is named, never removed (2026-12-30) ─────────────────────────
 # A finished-looking branch sat unmerged and unpushed for six days; the hourly
 # --quiet run kept it and said nothing.

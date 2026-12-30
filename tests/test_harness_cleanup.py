@@ -78,7 +78,7 @@ def test_wiring_end_after_release_and_begin_before_the_lock():
     src = SERVER.read_text()
     end = src[src.index("def _end_change("):src.index("def _receipt_close_note(")]
     assert end.index("_release_lock(args)") < end.index("_run_cleanup(_lock_repo(lock))")
-    assert "{receipt_note}{cleanup_note}" in end
+    assert "{receipt_note}{landing_note}{cleanup_note}" in end
     begin = src[src.index("def _begin_change("):src.index("def _begin_change_inner(")]
     assert begin.index("_run_cleanup(") < begin.index("_begin_change_inner(args)")
     assert '"begin_change": _begin_change,' in src
@@ -100,5 +100,40 @@ def test_end_change_survives_a_raising_cleanup_and_says_so():
     """The close path must report, not propagate, a cleanup failure (lock is already released)."""
     src = SERVER.read_text()
     end = src[src.index("def _end_change("):src.index("def _receipt_close_note(")]
-    block = end[end.index("try:\n        cleanup_note"):end.index("{receipt_note}{cleanup_note}")]
+    block = end[end.index("try:\n        cleanup_note"):end.index("{receipt_note}{landing_note}{cleanup_note}")]
     assert "except Exception" in block and "! cleanup failed: {e}" in block
+
+
+# ── The landing step of a close (fleet-land.py) ──────────────────────────────
+def _landing_stub(gov, tmp_path, body=""):
+    log = tmp_path / "landing.txt"
+    (tmp_path / ".git").mkdir()
+    _stub(gov, "fleet-land.py", f"import sys\nopen({str(log)!r}, 'w').write('|'.join(sys.argv[1:]))\n" + body)
+    return log
+
+
+def test_a_close_hands_the_branch_to_the_landing_step(gov, tmp_path):
+    log = _landing_stub(gov, tmp_path, "print('recorded; this session lands')\n")
+    lock = {"repo_path": str(tmp_path), "task_id": "t1"}
+    assert "Landing: recorded; this session lands" in gov._record_landing(lock, 7, "all done")
+    assert log.read_text() == f"record|--repo|{tmp_path}|--cycle|7|--task|t1"
+    gov._record_landing(lock, 7, "Fixed: x\nHold landing: waits for the schema change")
+    assert log.read_text().endswith("|--hold|waits for the schema change")
+
+
+def test_a_failing_landing_step_is_reported_not_raised(gov, tmp_path):
+    _landing_stub(gov, tmp_path, "sys.exit('no such branch')\n")
+    assert "no such branch" in gov._record_landing({"repo_path": str(tmp_path)}, 7, "")
+
+
+def test_the_landing_step_is_off_in_tests(gov, monkeypatch, tmp_path):
+    log = _landing_stub(gov, tmp_path)
+    monkeypatch.setenv("FLEET_NO_HARNESS_CLEANUP", "1")
+    assert gov._record_landing({"repo_path": str(tmp_path)}, 7, "") == "" and not log.exists()
+
+
+def test_the_landing_step_runs_after_release_and_only_with_a_receipt():
+    src = SERVER.read_text()
+    end = src[src.index("def _end_change("):src.index("def _receipt_close_note(")]
+    assert end.index("_release_lock(args)") < end.index("_record_landing(lock,")
+    assert "if receipt_fail is None else" in end

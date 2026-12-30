@@ -210,7 +210,8 @@ and invalidates the receipt, so push immediately after closing. Full detail:
   files would be overwritten by merge"* when another session has entries in the INDEX on
   any path the merge updates — the INDEX is what blocks it, not the worktree, and it
   blocks paths a plain `git diff HEAD...origin/main` shows no collision in. The only
-  sanctioned moves are to wait for that session to land its own work, or to report the
+  sanctioned moves are to close your cycle and let `fleet-land.py` land it from its own
+  worktree (where `fleet.autoland` is on; its merge never touches this checkout), or to report the
   blocking paths and ask; never unstage, stash or commit theirs to clear it.
   **Prove the diagnosis before you touch anything: the paths it names need not exist in
   `origin/main` AT ALL.** `git ls-tree --name-only origin/main -- <those paths>` printing

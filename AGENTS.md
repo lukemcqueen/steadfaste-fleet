@@ -410,8 +410,15 @@ them on a new `land/<time>` branch and tests the result once. A waiting full run
 commits steps aside by itself; when the combined run passes it ends with exit 8, which is not a
 pass for that commit: review, push and deploy the combined commit once. If the combined run does
 not pass, the waiting run queues again and runs alone. Exit 7 is a conflict, with nothing kept.
-Combining stays your decision (a waiting run does not prove its owner wants it landed), and it
-never pushes. Rules and limits: `ops/scripts/lib/full-run-queue.py`.
+`--combine` never pushes. Rules and limits: `ops/scripts/lib/full-run-queue.py`.
+
+**The last session to finish lands everyone's finished work (operator 2026-12-30).** Do not wait for
+another session before you close. `end_change` records your reviewed commit; when no other session holds a
+lock on the repo, `fleet-land.py` merges all recorded commits, tests the result once, pushes and deploys.
+While another session works, yours is done: the last one to close lands both (after 1 h at most, the hourly
+job does). To keep a branch back, put `Hold landing: <reason>` in the close note. A conflict or a failed
+test leaves that branch out and says so: merge main into it and close again. State:
+`fleet-land.py status --repo <repo>`. On only where git config `fleet.autoland` is true (this repo).
 
 **The gates run no tests; they read the receipt your run left.** Every pytest run writes a
 test receipt (`~/.steadfaste-fleet/state/test-receipts/<repo>/`). The commit hook scores the
@@ -445,7 +452,7 @@ For ANY non-trivial task (a feature, a pipeline, a harness wiring, or a change t
 Your change runs in more places than your session. Name all three before calling it done:
 
 1. **macOS** — fleet hosts run **bash 3.2** + BSD userland. Run `python3 tests/test_shell_portability.py`. Hard bans: heredoc inside `$( )` (breaks 3.2 parsing outright — take it out of the substitution, never delete the apostrophe), `grep -P`, `declare -A`, `mapfile`, `${var,,}`, `sed -i` (no suffix), `date -d`, `readlink -f`, bare `sha256sum`, bare `timeout`. Never "fix" a 3.2 refusal by deleting the offending character.
-2. **Two sessions in ONE repo** — one host = one git identity, so `git log --author` cannot tell sessions apart. Never blanket-stage (`git add -A`), revert, reset, or deploy beside a peer's uncommitted work; stand down rather than race a peer's open cycle. Attribute commits with the `FLEET-Session:` trailer; a commit with NO trailer is in-scope (fail closed).
+2. **Two sessions in ONE repo** — one host = one git identity, so `git log --author` cannot tell sessions apart. Never blanket-stage (`git add -A`), revert, reset, or deploy beside a peer's uncommitted work; never edit a peer's open work; close your own cycle and the last session to close lands both. Attribute commits with the `FLEET-Session:` trailer; a commit with NO trailer is in-scope (fail closed).
 3. **Repos that are not steadfaste-fleet** — `core.hooksPath` is global, so your hook runs in every repo, client projects included. Scope fleet-only gates to the steadfaste-fleet repo, resolve tools repo-local FIRST then `$HOME/.steadfaste-fleet/scripts/`, and keep a shared hook's degradation paths ending in `exit 0` unless it is a genuine universal gate.
 
 ## Loop Governance

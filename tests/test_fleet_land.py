@@ -1,0 +1,291 @@
+"""fleet-land.py: the last session to close lands the finished work of every session.
+
+Throwaway repos with a local origin; the test runners and the deploy are stubs; git, locks and receipts are real.
+"""
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "ops" / "scripts"
+LINES = [f"line {i}\n" for i in range(12)]
+
+
+def git(repo, *args):
+    r = subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, f"git {args}: {r.stderr}"
+    return r.stdout.strip()
+
+
+class Host:
+    """One host: a state dir, an origin, a main checkout and one worktree per session."""
+
+    def __init__(self, tmp, monkeypatch):
+        self.tmp, self.state = tmp, tmp / "state"
+        self.state.mkdir()
+        for key, value in {"STEADFASTE_STATE_DIR": self.state, "GIT_AUTHOR_NAME": "t", "GIT_COMMITTER_NAME": "t",
+                           "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_EMAIL": "t@example.com"}.items():
+            monkeypatch.setenv(key, str(value))
+        # The script runs from a folder of its own, beside stubs of the two test runners.
+        self.scripts = tmp / "scripts"
+        self.scripts.mkdir()
+        (self.scripts / "lib").symlink_to(SCRIPTS / "lib")
+        (self.scripts / "fleet-land.py").write_text((SCRIPTS / "fleet-land.py").read_text())
+        self.runner("exit 0")
+        spec = importlib.util.spec_from_file_location("fleet_land", self.scripts / "fleet-land.py")
+        self.land = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.land)
+        self.rrc = self.land._lib("review-receipt-check")
+        self.started = []
+        monkeypatch.setattr(self.land, "start_run", lambda repo, *flags: self.started.append(flags))
+
+        self.origin, self.main = tmp / "origin.git", tmp / "proj"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.origin)], check=True)
+        subprocess.run(["git", "init", "-q", "-b", "main", str(self.main)], check=True)
+        self.hooks = tmp / "hooks"
+        self.hooks.mkdir()
+        git(self.main, "config", "core.hooksPath", str(self.hooks))
+        git(self.main, "config", "fleet.autoland", "true")
+        git(self.main, "remote", "add", "origin", str(self.origin))
+        (self.main / "tests").mkdir()                   # one test names shared.py, so changing it is a targeted run
+        for name in ("shared", "b", "c", "d"):
+            (self.main / "tests" / f"test_{name}.py").write_text(f"def test_{name}(): pass  # {name}.py\n")
+        self.commit(self.main, "shared.py", "".join(LINES))
+        git(self.main, "push", "-q", "-u", "origin", "main")
+
+    def runner(self, body):
+        """Both test runners log how they were called, then run `body` in the merged tree."""
+        for name in ("fleet-test.sh", "ci-offload.sh"):
+            (self.scripts / name).write_text(f'echo "{name} $*" >> "{self.tmp}/runs"\n{body}\n')
+
+    def runs(self):
+        path = self.tmp / "runs"
+        return path.read_text().splitlines() if path.exists() else []
+
+    def commit(self, repo, name, text):
+        (repo / name).write_text(text)
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", f"change {name}")
+        return git(repo, "rev-parse", "HEAD")
+
+    def branch(self, name, line=None, file=None, reviewed=True):
+        """A session's worktree with one finished commit."""
+        tree = self.tmp / f"wt-{name}"
+        git(self.main, "worktree", "add", "-q", "-b", name, str(tree), "origin/main")
+        text = "".join([*LINES[:line], f"{name}\n", *LINES[line + 1:]]) if line is not None else f"{name}\n"
+        tip = self.commit(tree, file or "shared.py", text)
+        if reviewed:
+            self.receipt(tree, tip)
+        return tree
+
+    def receipt(self, tree, tip):
+        base = git(tree, "merge-base", "origin/main", tip)
+        (self.state / f".reviewed-proj-{tip}.json").write_text(json.dumps(
+            {"verdict": "CLEAN", "tip_sha": tip, "base_sha": base,
+             "reviewed_blobs": self.rrc.range_blobs(tree, base, tip)}))
+
+    def lock(self, tree, minutes_ago=0):
+        beat = (datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)).isoformat()
+        path = self.state / f".governance-{Path(tree).name}.json"
+        path.write_text(json.dumps({"repo_path": str(tree), "task_id": f"task-{Path(tree).name}",
+                                    "started_at": beat, "ttl_seconds": 3600}))
+        return path
+
+    def close(self, tree, hold=""):
+        return self.land.record(self.land.Repo(tree), "7", "task", hold)
+
+    def run(self):
+        self.land.run(self.land.Repo(self.main), if_idle=False)
+        return json.loads((self.land.Repo(self.main).last).read_text())
+
+    def on_main(self, tree):
+        return subprocess.run(["git", "-C", str(self.origin), "merge-base", "--is-ancestor",
+                               git(tree, "rev-parse", "HEAD"), "main"]).returncode == 0
+
+
+@pytest.fixture
+def host(tmp_path, monkeypatch):
+    return Host(tmp_path, monkeypatch)
+
+
+def test_the_last_session_lands_the_work_of_both(host):
+    one, two = host.branch("one", 1), host.branch("two", 10)
+    peer = host.lock(two)
+    said = host.close(one)
+    assert "task-wt-two" in said and "Do not wait" in said and host.started == []
+    peer.unlink()
+    assert "you are the last session" in host.close(two) and host.started == [()]
+    result = host.run()
+    assert result["landed"] == ["one", "two"] and result["left_out"] == {}
+    assert host.on_main(one) and host.on_main(two)
+    assert host.runs() == ["fleet-test.sh "]                        # one test run for both
+    assert git(host.main, "rev-parse", "HEAD") == git(host.origin, "rev-parse", "main")
+    assert len(git(host.main, "worktree", "list").splitlines()) == 3  # its own worktree is gone, theirs are not
+    assert host.land.Repo(host.main).records() == []
+
+
+def test_only_the_closed_commit_lands(host):
+    one = host.branch("one", 1)
+    host.close(one)
+    host.commit(one, "later.py", "not reviewed\n")
+    (one / "shared.py").write_text("half-written\n")
+    host.run()
+    assert "later.py" not in git(host.origin, "ls-tree", "--name-only", "main").split()
+    assert (one / "shared.py").read_text() == "half-written\n"
+
+
+def test_a_conflict_leaves_out_that_branch_only(host):
+    one, clash = host.branch("one", 1), host.branch("clash", 1)
+    two = host.branch("two", file="two.py")
+    for tree in (one, clash, two):
+        host.close(tree)
+    result = host.run()
+    assert result["landed"] == ["one", "two"] and "shared.py" in result["left_out"]["clash"]
+    assert not host.on_main(clash)
+
+
+@pytest.mark.parametrize("how", ["no receipt", "held", "rewritten", "off"])
+def test_work_that_is_not_ready_never_lands(host, how):
+    one = host.branch("one", 1, reviewed=how != "no receipt")
+    if how == "off":
+        git(host.main, "config", "fleet.autoland", "false")
+    host.close(one)
+    if how == "held":
+        assert "held back" in host.close(one, hold="waits for the operator")
+    if how == "rewritten":
+        git(one, "commit", "-q", "--amend", "-m", "other")
+    host.land.run(host.land.Repo(host.main), if_idle=False)
+    assert git(host.origin, "rev-list", "--count", "main") == "1" and host.runs() == []
+
+
+def test_one_failing_branch_does_not_hold_the_others(host):
+    good, bad = host.branch("good", file="good.py"), host.branch("bad", file="bad.py")
+    host.runner("test ! -e bad.py")
+    host.close(good), host.close(bad)
+    result = host.run()
+    assert result["landed"] == ["good"] and "tests fail" in result["left_out"]["bad"]
+    before = len(host.runs())
+    host.run()
+    assert len(host.runs()) == before                               # not tried again until it changes
+    git(bad, "rm", "-q", "bad.py")
+    host.receipt(bad, host.commit(bad, "fixed.py", "ok\n"))
+    host.close(bad)
+    assert host.run()["landed"] == ["bad"]
+
+
+def test_no_answer_from_the_tests_pushes_nothing_and_keeps_the_record(host):
+    one = host.branch("one", 1)
+    host.runner("exit 2")
+    host.close(one)
+    assert "no answer (exit 2)" in host.run()["notes"][0] and not host.on_main(one)
+    host.runner("exit 0")
+    assert host.run()["landed"] == ["one"]
+
+
+def test_main_moving_during_the_tests_starts_again(host):
+    one = host.branch("one", 1)
+    other = host.branch("other", file="other.py", reviewed=False)       # its owner pushes it by hand
+    host.runner(f'git -C "{other}" push -q origin HEAD:main')
+    host.close(one)
+    assert host.run()["landed"] == ["one"] and len(host.runs()) == 2
+    assert "other.py" in git(host.origin, "ls-tree", "--name-only", "main").split()
+
+
+def test_a_refused_push_is_reported_with_the_hooks_text(host):
+    one = host.branch("one", 1)
+    hook = host.hooks / "pre-push"
+    hook.write_text("#!/bin/sh\necho 'BLOCKED: the reason' >&2\nexit 1\n")
+    hook.chmod(0o755)
+    host.close(one)
+    assert "BLOCKED: the reason" in host.run()["notes"][0] and not host.on_main(one)
+    assert "BLOCKED: the reason" in host.land.status(host.land.Repo(one))
+
+
+@pytest.mark.parametrize("why", ["changes", "branch", "lock"])
+def test_a_main_checkout_in_use_is_left_alone(host, why):
+    one = host.branch("one", 1)
+    head = git(host.main, "rev-parse", "HEAD")
+    if why == "changes":
+        (host.main / "wip.py").write_text("mine\n")
+    elif why == "branch":
+        git(host.main, "checkout", "-q", "-b", "work")
+    host.close(one)
+    if why == "lock":
+        host.lock(host.main)
+    result = host.run()
+    assert result["landed"] == ["one"] and "was not updated" in result["notes"][0]
+    assert git(host.main, "rev-parse", "HEAD") == head
+
+
+def test_a_range_that_needs_a_full_run_gets_one(host):
+    (host.main / ".github/workflows").mkdir(parents=True)
+    host.commit(host.main, ".github/workflows/ci-self-hosted.yml", "on: push\n")
+    git(host.main, "push", "-q", "origin", "main")
+    one = host.branch("one", file="conftest.py")
+    host.close(one)
+    assert host.run()["landed"] == ["one"]
+    assert host.runs() == ["ci-offload.sh --full --alone"]
+
+
+def test_the_hourly_check_lands_what_nobody_landed(host):
+    one, two = host.branch("one", 1), host.branch("two", 10)
+    host.lock(two, minutes_ago=5)
+    host.close(one)
+    host.land.sweep()
+    assert host.started == []                                       # a session is still working
+    path = host.land.Repo(one).record_path("one")
+    path.write_text(json.dumps({**json.loads(path.read_text()), "at": time.time() - host.land.MAX_WAIT_S - 1}))
+    host.land.sweep()
+    assert host.started == [("--if-idle",)]                         # but not for ever
+    host.close(one)
+    host.lock(two, minutes_ago=90)
+    host.started.clear()
+    host.land.sweep()
+    assert host.started == [("--if-idle",)]                         # that session is dead
+
+
+def test_two_landers_at_once_push_once(host):
+    host.close(host.branch("one", 1))
+    host.runner("sleep 1")
+    cmd = [sys.executable, str(host.scripts / "fleet-land.py"), "run", "--repo", str(host.main)]
+    both = [subprocess.Popen(cmd, env=os.environ.copy(), stdout=subprocess.DEVNULL) for _ in range(2)]
+    assert [p.wait(60) for p in both] == [0, 0]
+    assert len(host.runs()) == 1
+
+
+def test_known_bad_changes_that_pass_alone_and_fail_together(host):
+    one, two = host.branch("one", 1), host.branch("two", 10)
+    host.close(one), host.close(two)
+    host.runner("! { grep -q one shared.py && grep -q two shared.py; }")
+    result = host.run()
+    assert result["landed"] == ["one"] and "tests fail" in result["left_out"]["two"]
+    assert host.on_main(one) and not host.on_main(two)
+
+
+@pytest.mark.parametrize("how", ["amended", "deleted"])
+def test_known_bad_a_commit_that_left_its_branch_is_named_not_dropped(host, how):
+    one = host.branch("one", 1)
+    tip = git(one, "rev-parse", "HEAD")
+    host.close(one)
+    if how == "amended":
+        git(one, "commit", "-q", "--amend", "-m", "again")
+    else:
+        git(one, "checkout", "-q", "--detach")
+        git(one, "branch", "-q", "-D", "one")
+    repo = host.land.Repo(host.main)
+    assert "cannot land" in host.land.status(repo) and tip[:9] in host.land.status(repo)
+    result = host.run()
+    assert result["landed"] == [] and "close it again" in result["left_out"]["one"]
+    assert not host.on_main(one) and "close it again" in host.land.status(repo)
+    assert repo.gone() == []                                        # named once, then the owner closes again
+
+
+def test_status_with_nothing_recorded(host):
+    assert host.land.status(host.land.Repo(host.main)) == "nothing is recorded"

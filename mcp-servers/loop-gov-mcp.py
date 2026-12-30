@@ -8695,8 +8695,8 @@ CLEANUP_TIMEOUT_S = 20   # per janitor; both together stay under ~45 s
 
 def _cleanup_script(name: str) -> Optional[Path]:
     deploy = Path(os.environ.get("FLEET_DEPLOY_HOME") or (Path.home() / ".steadfaste-fleet"))
-    for cand in (deploy / "scripts" / name,
-                 Path(__file__).resolve().parents[1] / "ops" / "scripts" / "manage" / name):
+    source = Path(__file__).resolve().parents[1] / "ops" / "scripts"
+    for cand in (deploy / "scripts" / name, source / "manage" / name, source / name):
         if cand.is_file():
             return cand
     return None
@@ -8734,6 +8734,30 @@ def _run_cleanup(repo: Optional[Path]) -> str:
     if not lines:
         return ""
     return "\n\n🧹 Cleanup (automatic):\n" + "\n".join(lines)
+
+
+_HOLD_LANDING = re.compile(r"^\s*(?:[-*]\s*)?Hold landing\s*:\s*(\S.*)$", re.M | re.I)
+
+
+def _record_landing(lock: dict, cycle_id: int, note: str) -> str:
+    """Hand the closed branch to fleet-land.py: the last session to close lands everyone's finished work, so no
+    session waits for another (operator 2026-12-30). Runs after the lock is released: the locks that are left are
+    the other sessions'. A failure is reported and never fails the close."""
+    if os.environ.get("FLEET_NO_HARNESS_CLEANUP") == "1" or _EVAL is not None:
+        return ""                           # test isolation / eval mode
+    script, repo = _cleanup_script("fleet-land.py"), _lock_repo(lock)
+    if script is None or not repo:
+        return ""
+    hold = _HOLD_LANDING.search(note)
+    try:
+        r = subprocess.run([sys.executable, str(script), "record", "--repo", str(repo),
+                            "--cycle", str(cycle_id), "--task", str(lock.get("task_id") or ""),
+                            *(["--hold", hold[1].strip()] if hold else [])],
+                           capture_output=True, text=True, errors="replace", timeout=CLEANUP_TIMEOUT_S)
+        said = (r.stdout if r.returncode == 0 else r.stdout + r.stderr).strip()
+    except (OSError, subprocess.SubprocessError) as e:
+        said = f"not recorded: {e}"
+    return f"\n\n🛬 Landing: {said}" if said else ""
 
 
 def _leftover_worktrees(repo: Path) -> list:
@@ -9005,6 +9029,7 @@ def _end_change(args: dict) -> CallToolResult:
     # released, and the agent only learned the receipt was missing when `git push`
     # refused — by which point the lock that could re-mint it was gone.
     receipt_note = _receipt_close_note(receipt_fail)
+    landing_note = _record_landing(lock, row["id"], args.get("note") or "") if receipt_fail is None else ""
     try:
         cleanup_note = _run_cleanup(_lock_repo(lock))
     except Exception as e:  # noqa: BLE001 — the lock is already released; cleanup never fails a close
@@ -9017,7 +9042,7 @@ def _end_change(args: dict) -> CallToolResult:
             f"🔓 Governance session '{task_id}' closed.\n"
             f"{cycle_info}\n"
             f"Lock released. You can start a new change with begin_change()."
-            f"{tests_note}{receipt_note}{cleanup_note}"
+            f"{tests_note}{receipt_note}{landing_note}{cleanup_note}"
         )
     )])
 
