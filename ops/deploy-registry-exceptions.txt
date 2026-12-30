@@ -26,6 +26,7 @@ path mcp-servers/task-mcp.py -> scripts/task-mcp.py
 path ops/install/deploy/docker-compose.mycortex.yml -> docker-compose.mycortex.yml
 path ops/install/deploy/nginx/hermes-plugin-lock -> scripts/hermes-plugin-lock
 path ops/install/harnesses/README.md -> harnesses/README.md
+path ops/install/harnesses/claude-code/candor-hook.py -> harnesses/claude-code/candor-hook.py
 path ops/install/harnesses/claude-code/no-verify-hook.py -> harnesses/claude-code/no-verify-hook.py
 path ops/install/harnesses/claude-code/session-store-hook.py -> harnesses/claude-code/session-store-hook.py
 path ops/install/harnesses/claude-code/skill-load-hook.py -> harnesses/claude-code/skill-load-hook.py
@@ -117,7 +118,6 @@ path ops/scripts/install/install-gateway-agent.sh -> scripts/install-gateway-age
 path ops/scripts/install/install-gateway-cron-timeout.sh -> scripts/install-gateway-cron-timeout.sh
 path ops/scripts/install/install-gateway-timezone.sh -> scripts/install-gateway-timezone.sh
 path ops/scripts/install/install-hermes-mcp.sh -> scripts/install-hermes-mcp.sh
-path ops/scripts/install/install-kilo-governance.sh -> scripts/install-kilo-governance.sh
 path ops/scripts/install/install-lean-index.py -> scripts/install-lean-index.py
 path ops/scripts/install/install-nginx.sh -> scripts/install-nginx.sh
 path ops/scripts/install/install-ollama.sh -> scripts/install-ollama.sh

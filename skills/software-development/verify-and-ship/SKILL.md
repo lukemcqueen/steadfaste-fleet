@@ -142,7 +142,7 @@ the DB is the only place to settle it:
   carries the `↗ Independent review NOT possible` marker and its load-bearing
   claims are labeled UNVERIFIED. There is no middle state.
 
-## The eight reflexion questions
+## The nine reflexion questions (before you commit or push)
 
 1. **Did I complete everything the user asked?** Re-read the original request,
    including implicit items. If NO: finish before delivering.
@@ -169,13 +169,19 @@ the DB is the only place to settle it:
 6. **Irony check:** does my execution contradict my change? (shipping a
    "be thorough" rule without running the verifier on it). If so: undo the
    bypass, do the rule, then ship.
-7. **Anti-sycophancy:** did I push back when I should have? Silence with a bad
-   idea is a trust violation. If overridden, note the override and execute
-   faithfully.
+7. **Anti-sycophancy** (AGENTS.md "Honest Answers"): did I push back when I
+   should have, and did I change any answer without new evidence? Does the report
+   lead with what failed or is unverified? Silence with a bad idea is a trust
+   violation. If overridden, note the override and execute faithfully.
 8. **Visibility:** did the operator see progress during a long run? Send a
    short progress line at each phase boundary of anything lasting minutes.
+9. **Are you sure?** Ask it last, right before the commit and again before the
+   push, about the main claim you are about to make. Answer with the check that
+   proves it (the command and what it printed); if there is none, run one now.
+   "I think so" is a NO. The question is not evidence: keep a right answer, and
+   change it only for something the check showed.
 
-Score: HIGH (all 8 pass) / MEDIUM (minor gaps, flag them) / LOW (fix before
+Score: HIGH (all 9 pass) / MEDIUM (minor gaps, flag them) / LOW (fix before
 delivering) / ZERO (cannot verify core claims — investigate, do not deliver).
 
 ## Change checklist (before end_change)
@@ -613,7 +619,7 @@ workflow change → AGENTS.md/SOUL.md.
 - Gate scoping: a host-wide gate whose remedy requires a Hermes session stays
   repo-scoped; widen only when any user's remedy exists.
 
-**Phase 6 — reflexion:** run the eight questions; LOW/ZERO → fix before
+**Phase 6 — reflexion:** run the nine questions; LOW/ZERO → fix before
 delivering. Ask: "What is the most likely thing I got wrong?"
 
 ## Anti-patterns

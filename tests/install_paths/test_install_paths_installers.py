@@ -12,14 +12,13 @@ from fleet_fixture import BASH32, INSTALL, REPO
 SCRIPTS = REPO / "ops" / "scripts"
 INSTALLERS = ["install-claude-mcp.sh", "install-codex-mcp.sh", "install-codex-governance.sh",
               "install-opencode-mcp.sh", "install-opencode-governance.sh",
-              "install-kilo-governance.sh",
               "install-hermes-mcp.sh", "install-claude-governance.sh", "install-pi-mcp.sh",
               "install-pi-integration.sh", "install-score-hook.sh",
               "install-fleet-update-cron.sh"]
 ALL = [INSTALL / n for n in INSTALLERS] + [SCRIPTS / "install-crons.sh"]
 FLEET_NAMES = ["fleet-context", "agent-bus", "tasks", "executor", "loop-governance", "review"]
 CLAUDE_HOOKS = ["skill-load-hook.py", "no-verify-hook.py", "session-store-hook.py",
-                "write-gate-hook.py"]
+                "write-gate-hook.py", "candor-hook.py"]
 
 
 @pytest.mark.parametrize("interp", [i for i in ("bash", BASH32) if i])
@@ -70,7 +69,7 @@ def test_claude_mcp_remove_with_cli_drives_it_then_sweeps(fleet_env):
 @pytest.mark.parametrize("script", ["install-claude-mcp.sh", "install-claude-governance.sh",
                                     "install-codex-mcp.sh", "install-opencode-mcp.sh",
                                     "install-codex-governance.sh",
-                                    "install-opencode-governance.sh", "install-kilo-governance.sh",
+                                    "install-opencode-governance.sh",
                                     "install-pi-mcp.sh", "install-pi-integration.sh",
                                     "install-hermes-mcp.sh"])
 def test_remove_with_harness_absent_exits_0_and_writes_nothing(fleet_env, script):
@@ -132,6 +131,7 @@ def test_claude_governance_add_is_idempotent(fleet_env):
     assert [f.read_bytes() for f in files] == first, "a second run changes nothing"
     hooks_cfg = json.loads(files[1].read_text())["hooks"]
     assert len(hooks_cfg["PostToolUse"]) == 1 and len(hooks_cfg["PreToolUse"]) == 3
+    assert len(hooks_cfg["Stop"]) == 1
     gate = [e for e in hooks_cfg["PreToolUse"] if "write-gate-hook.py" in e["hooks"][0]["command"]]
     assert len(gate) == 1 and gate[0]["hooks"][0]["command"].endswith("|| exit 2")
     check = fleet_env.run(["bash", INSTALL / "install-claude-governance.sh", "--check"])

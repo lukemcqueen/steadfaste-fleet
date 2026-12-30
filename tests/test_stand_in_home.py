@@ -3,6 +3,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -78,6 +79,26 @@ def test_known_bad_a_careless_test_leaves_the_live_fleet_directory_alone(tmp_pat
     assert {k: v for k, v in _tree(home).items() if ".cache" not in k} == before
     held.close()
     assert list((home / ".cache").iterdir()) == [going], "only the home of a run that is still going stays"
+
+
+def test_two_runs_that_start_together_each_keep_their_home(tmp_path, monkeypatch):
+    """Known-bad: unless making a home is one run at a time, the second run deletes the first one's new home."""
+    real_locked, made, second = stand_in_home._locked, [], []
+
+    def locked(home):
+        if not second:                              # the first run is about to lock the home it just made
+            second.append(threading.Thread(target=lambda: made.append(stand_in_home._make(tmp_path))))
+            second[0].start()
+            second[0].join(1)
+        return real_locked(home)
+
+    monkeypatch.setattr(stand_in_home, "_locked", locked)
+    made.append(stand_in_home._make(tmp_path))
+    second[0].join(10)
+    assert len({home for home, _ in made}) == 2
+    assert all(lock and (home / stand_in_home.LOCK).exists() for home, lock in made)
+    for _, lock in made:
+        lock.close()
 
 
 def test_a_home_that_cannot_hold_a_stand_in_stops_the_run_with_the_reason(tmp_path, monkeypatch):

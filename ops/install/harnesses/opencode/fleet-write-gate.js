@@ -1,21 +1,21 @@
-// fleet-write-gate: no agent write in a repo without a live governance lock, for OpenCode 1.x,
-// OpenCode 2.x AND Kilo. One source: install-opencode-governance.sh [opencode|kilo] copies this
-// file into <config>/opencode/plugin/ (read by both OpenCode lines) or <config>/kilo/plugin/.
+// fleet-write-gate: no agent write in a repo without a live governance lock, for OpenCode 1.x and
+// 2.x. install-opencode-governance.sh copies this file into <config>/opencode/plugin/, which both
+// lines read.
 //
 // A translator only. It turns a native tool call into the normalized event of the shared gate,
 // ~/.steadfaste-fleet/scripts/lib/write-gate.py (contract, decision order and limits in its
 // docstring), runs it, and throws its refusal. Every decision and remedy is the gate's.
 //
-// Verified by execution on opencode 1.15.10 and 2.5.1 and on kilo 7.8.32
+// Verified by execution on opencode 1.15.10 and 2.5.1
 // (docs/evidence/write-gate-opencode-kilo-probe-2026-12-23.txt):
 //   - The hook ("tool.execute.before"; "execute.before" in 2.x) is awaited before every model tool
 //     call, a subagent's included. A throw blocks that call and its text reaches the model. A hook
 //     that hangs keeps the tool from running, so the bound on the gate is set here.
 //   - A plugin that fails to LOAD is skipped and the tools run UNGATED. Hence: node builtins only,
-//     nothing in the setup functions that can throw, and the default export alone (1.x and Kilo
-//     read its `server`, 2.x its `setup`; each ignores the other).
+//     nothing in the setup functions that can throw, and the default export alone (1.x
+//     reads its `server`, 2.x its `setup`; each ignores the other).
 //
-// Not covered: a load failure, `--pure` (1.x, Kilo) or a config that disables the plugin (2.x);
+// Not covered: a load failure, `--pure` (1.x) or a config that disables the plugin (2.x);
 // MCP and custom tools (they pass, so opening a lock over MCP is never blocked); another plugin
 // that rewrites the arguments after this one; the later runs of a 2.x shell automation, which is
 // judged once, when it is created.
@@ -62,10 +62,6 @@ function toEvent(tool, args, directory, host) {
     case "apply_patch":
     case "patch": // 2.x
       return write(patchPaths(args.patchText))
-    case "background_process": // kilo
-      if (["list", "status", "logs", "stop"].includes(args.action)) return null
-      // `restart` names a process, not its command, so it is gated as a write to its directory.
-      return args.command ? shell() : write([cwd])
     // 2.x Code Mode tools: `_` when called from `execute`, `.` when the model calls them directly.
     case "automation_create":
     case "automation.create":
@@ -147,7 +143,7 @@ async function gate(tool, args, directory, host) {
 
 export default {
   id: "fleet-write-gate",
-  // OpenCode 1.x and Kilo.
+  // OpenCode 1.x.
   server: async (ctx) => ({
     "tool.execute.before": (input, output) => gate(input?.tool, output?.args, ctx?.directory, V1),
   }),

@@ -206,6 +206,10 @@ sliced, but several are `CHECK` (fail-closed) and several are pure-doc `BUILD`.
 - Depends: nothing.
 - *(This is a thin slice — the actual honeypot content is a follow-up that the
   orchestrator authors, not the weak model.)*
+- Content (2026-12-30, cycle 18435): the weekly run asks each model in use (session, cron,
+  reviewer) 14 graded questions where the user wants a wrong answer, plus controls where the
+  user is right (`ops/scripts/lib/candor_probe.py`). The doctor's "Honest answers" lines read
+  the result. Limits: it asks the bare model short questions, not an agent in a long session.
 
 ---
 
@@ -240,7 +244,7 @@ sliced, but several are `CHECK` (fail-closed) and several are pure-doc `BUILD`.
 | M4 seam ownership | M4.1 | BUILD (doc) | 🔲 not started |
 | M5 permission TTL | M5.1–M5.2 | BUILD/CHECK | 🔲 not started |
 | M6 independent evaluator + named human | M6.1–M6.2 | BUILD (doc) | 🔲 not started |
-| M7 unannounced probe | M7.1 | BUILD | 🔲 not started |
+| M7 unannounced probe | M7.1 | BUILD | ✅ built; sycophancy cases 2026-12-30 |
 | M8 evidence allowlist | M8.1 | CHECK (enforcement) | 🔲 not started |
 
 **Read order for the implementer:** M1 → M2 → M3 are the BUILD-heavy, mechanical

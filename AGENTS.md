@@ -146,6 +146,16 @@ the right-hand column says (usually: add the scores to `end_change`), never rese
 
 Self-contained by design: a non-Hermes coding agent reads this file (and no SOUL.md), so the excellence core must not lean on cross-references it cannot resolve. The Execution Contract below gives the supporting detail ("Real execution", "Verified deliverables", "Be thorough").
 
+## Honest Answers (Luke 2026-12-30)
+
+Tell the user what is true, not what they seem to want to hear. Answer first, even when the answer is unwelcome. Correct a false premise before building on it. When the user disagrees, check the claim: keep a correct answer unless there is new evidence or a better argument, and say what changed your mind. When the user is right, say so plainly and fix it; disagreeing to look independent is the same fault. Give an assessment, not praise. State a disagreement once with its reason, then carry out the user's decision.
+
+Checks: the reviewer's `sycophancy` technique; a weekly probe of the models this host uses
+(`agent-unannounced-probe.py`, cases in `lib/candor_probe.py`); a Claude Code turn-end hook
+(`candor-hook.py`) that asks once for a check when a reply gives way with no evidence; the doctor's
+"Honest answers" lines. Other harnesses have this text and the probe only. These reduce and measure
+the fault; they do not prove its absence.
+
 ## Core Operating Rules — Every Task, Every Repo
 
 1. **Do it right the first time** — be thorough and edge-case-seeking; never skim verification.
@@ -298,7 +308,7 @@ Enforced by `ops/scripts/lib/session-store-guard.py` (one policy; loads only
 from the deployed copy) through the Claude Code hook
 (`session-store-hook.py`) and the Hermes enforcer; the doctor's
 "Session-store guard" check names every harness with no pre-tool hook (codex,
-pi, opencode, copilot, cursor, kilo, docker-agent), where this paragraph is the
+pi, opencode, copilot, cursor, docker-agent), where this paragraph is the
 only control. It is a lane guard, not a security boundary: a script that
 builds the path at run time is not seen, and fleet-context `session_search`
 reads across sessions server-side (residuals r1–r5 in the module docstring).
@@ -384,7 +394,16 @@ temporary clean worktree of HEAD), and stops with exit 3 when it is not: commit 
 recorded as an escape (`~/.steadfaste-fleet/state/test-select/escapes.jsonl`): fix the
 selector's input (name the file in a test, or map it), not just the failure.
 
-**Changes that wait to land together get ONE full run (operator 2026-12-30).** A full run names
+**A full run includes all merged work, by default, in every repo (operator 2026-12-30).** When
+`fleet-test.sh` or `ci-offload.sh` needs a full run, it first merges your commit with everything
+already on the repo's default branch, here or on origin, on a new `land/<time>` branch, and tests
+that once: if it passes, review, push and deploy that branch, not your own. Branches that are not
+merged are left alone; their sessions just continue. Merged work that conflicts with yours is left
+out and named: merge it by hand before you land. If the combined run fails, `--full --alone` tests
+your commit only. Not combined: a targeted run, `--in-place`, a run with pytest arguments, a plain
+`pytest`.
+
+**Changes that are not merged yet can share ONE full run too (operator 2026-12-30).** A full run names
 the other full runs of the same repo that wait for a slot. If they are to land together, run
 `fleet-test.sh --combine <commit or branch>...` from a clean tree: it merges HEAD and each of
 them on a new `land/<time>` branch and tests the result once. A waiting full run of one of those

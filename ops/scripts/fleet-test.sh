@@ -5,6 +5,10 @@
 #   fleet-test.sh                 select (lib/test-select.py), print the selection and reasons, run those test files
 #   fleet-test.sh --dry-run       print the selection and stop
 #   fleet-test.sh --full          full suite in a temporary clean worktree of HEAD (uncommitted changes are NOT in it)
+#                                 A full run (asked for or required) also takes in all work already merged into the
+#                                 repo's main branch, here or on origin, on a new land/<time> branch: land that one.
+#                                 Branches that are not merged are left alone.
+#   fleet-test.sh --alone         a full run tests HEAD only, without the merged work
 #   fleet-test.sh --full --in-place   full suite in this working tree
 #   fleet-test.sh --combine REF [REF...]   merge HEAD and every REF on a new land/<time> branch and run the full suite
 #                                 once on the result; waiting full runs of those commits step aside by themselves
@@ -28,18 +32,19 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 STATE="${STEADFASTE_STATE_DIR:-${HOME}/.steadfaste-fleet/state}"
-full=0; in_place=0; dry=0; base=""; pytest_args=(); combine=()
+full=0; in_place=0; dry=0; alone=0; base=""; pytest_args=(); combine=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --full) full=1 ;;
     --in-place) in_place=1 ;;
     --dry-run) dry=1 ;;
+    --alone) alone=1 ;;
     --combine)
       while [[ $# -ge 2 && "$2" != -* ]]; do combine+=("$2"); shift; done
       [[ ${#combine[@]} -gt 0 ]] || { echo "fleet-test: --combine needs at least one commit or branch" >&2; exit 2; }
       full=1 ;;
     --base) [[ $# -ge 2 ]] || { echo "fleet-test: --base needs a ref" >&2; exit 2; }; base="$2"; shift ;;
-    -h|--help) sed -n '2,25p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,29p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     --) shift; pytest_args=("$@"); break ;;
     *) echo "fleet-test: unknown option $1 (pytest arguments go after --)" >&2; exit 2 ;;
   esac
@@ -68,9 +73,12 @@ if [[ -z "$PY" ]]; then
 fi
 
 # ── combine: from here on REPO is a worktree of the combined commit ───────────────────────────────────────────────────
-MAIN_REPO="$REPO"; tmp=""; land=""; branch=""
+MAIN_REPO="$REPO"; tmp=""; land=""; branch=""; auto_branch=""; left_out=""
 drop() { git -C "$MAIN_REPO" worktree remove --force "$1" >/dev/null 2>&1; rm -rf "$1"; }
-cleanup() { [[ -n "$tmp" ]] && drop "$tmp"; [[ -n "$land" ]] && drop "$land"; [[ -n "$tmp$land" ]] && git -C "$MAIN_REPO" worktree prune >/dev/null 2>&1; return 0; }
+cleanup() { [[ -n "$tmp" ]] && drop "$tmp"; [[ -n "$land" ]] && drop "$land"; [[ -n "$tmp$land" ]] && git -C "$MAIN_REPO" worktree prune >/dev/null 2>&1
+  # A gathered branch is worth keeping only when it passed; the next run makes it again. The work itself is on its own branches.
+  [[ -n "$auto_branch" ]] && git -C "$MAIN_REPO" branch -D "$auto_branch" >/dev/null 2>&1
+  return 0; }
 QUEUE="${HERE}/lib/full-run-queue.py"
 if [[ ${#combine[@]} -gt 0 ]]; then
   [[ -f "$QUEUE" ]] || { echo "fleet-test: lib/full-run-queue.py not found (run fleet-update.sh)" >&2; exit 2; }
@@ -81,11 +89,14 @@ if [[ ${#combine[@]} -gt 0 ]]; then
   echo "fleet-test: combined $(git -C "$REPO" rev-parse HEAD) on branch ${branch}; review, push and deploy that one"
 fi
 
-sel_args=(--repo "$REPO"); [[ -n "$base" ]] && sel_args+=(--base "$base")
-sel_file="$(mktemp "${TMPDIR:-/tmp}/fleet-test-selection.XXXXXX")"
-python3 "$SELECT" "${sel_args[@]}" --json-file "$sel_file"; sel_rc=$?
-selection="$(cat "$sel_file" 2>/dev/null)"; rm -f "$sel_file"
-if [[ $sel_rc -ne 0 && $sel_rc -ne 3 ]] || [[ -z "$selection" ]]; then echo "fleet-test: the selector failed (exit $sel_rc)" >&2; exit 2; fi
+choose() {  # sets selection and sel_rc for REPO
+  local sel_file; local sel_args=(--repo "$REPO"); [[ -n "$base" ]] && sel_args+=(--base "$base")
+  sel_file="$(mktemp "${TMPDIR:-/tmp}/fleet-test-selection.XXXXXX")"
+  python3 "$SELECT" "${sel_args[@]}" --json-file "$sel_file"; sel_rc=$?
+  selection="$(cat "$sel_file" 2>/dev/null)"; rm -f "$sel_file"
+  if [[ $sel_rc -ne 0 && $sel_rc -ne 3 ]] || [[ -z "$selection" ]]; then echo "fleet-test: the selector failed (exit $sel_rc)" >&2; exit 2; fi
+}
+choose
 field() { python3 -c 'import json,sys; d=json.load(sys.stdin); v=d[sys.argv[1]]; print("\n".join(v) if isinstance(v,list) else v)' "$1" <<<"$selection"; }
 
 dirty=0; [[ -n "$(git -C "$REPO" status --porcelain 2>/dev/null)" ]] && dirty=1
@@ -107,6 +118,24 @@ if [[ "$full" == 0 ]]; then
 fi
 
 # ── full run ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+# By default the full run takes in all work already merged into the main branch (rules: lib/full-run-queue.py, gather).
+if [[ "$in_place" == 0 && "$alone" == 0 && ${#combine[@]} -eq 0 && ${#pytest_args[@]} -eq 0 && -f "$QUEUE" ]]; then
+  land="$(mktemp -d "${TMPDIR:-/tmp}/fleet-test-land.XXXXXX")"; rmdir "$land"
+  trap cleanup EXIT; trap 'exit 130' INT TERM
+  lands_before="$(git -C "$REPO" for-each-ref --format='%(refname:short)' refs/heads/land)"
+  note="$(mktemp "${TMPDIR:-/tmp}/fleet-test-note.XXXXXX")"
+  auto_branch="$(python3 "$QUEUE" gather --repo "$REPO" --worktree "$land" 2>"$note")" || auto_branch=""
+  cat "$note" >&2; left_out="$(grep 'left out' "$note")"; rm -f "$note"
+  if [[ -n "$auto_branch" && -d "$land" ]]; then
+    REPO="$land"; branch="$auto_branch"
+    echo "fleet-test: this run also tests the work already merged into main: $(git -C "$REPO" rev-parse HEAD) on branch ${branch}."
+    echo "fleet-test: if it passes, review, push and deploy that branch, not your own (--alone tests only yours)."
+    grep -qxF -- "$branch" <<<"$lands_before" && auto_branch=""   # made by an earlier run: not ours to remove
+    choose
+  else
+    auto_branch=""
+  fi
+fi
 run_dir="$REPO"; runner=()
 if [[ "$in_place" == 0 ]]; then
   [[ "$dirty" == 1 ]] && echo "fleet-test: NOTE the working tree has uncommitted changes; this full run tests HEAD only, without them." >&2
@@ -128,6 +157,17 @@ cd "$run_dir" || exit 2
 rm -f .pytest_cache/v/cache/lastfailed
 FLEET_TEST_KIND=full FLEET_TEST_SOURCE_REPO="$REPO" ${runner[@]+"${runner[@]}"} "$PY" -m pytest ${pytest_args[@]+"${pytest_args[@]}"}
 rc=$?
+if [[ "$REPO" == "$land" && ${#combine[@]} -eq 0 ]]; then
+  if [[ $rc -eq 0 ]]; then
+    auto_branch=""
+    # The run that made a shared land branch removes it when it fails; this pass is still a pass, so put it back.
+    git -C "$MAIN_REPO" rev-parse --verify --quiet "refs/heads/${branch}" >/dev/null || git -C "$MAIN_REPO" branch "$branch" "$(git -C "$REPO" rev-parse HEAD)"
+    echo "fleet-test: PASSED with the merged work: land branch ${branch}"
+  elif [[ $rc -ne 8 ]]; then
+    echo "fleet-test: the combined run did not pass; your own branch is as it was. To see whether your change is the cause: fleet-test.sh --full --alone" >&2
+  fi
+fi
+[[ $rc -eq 0 && -n "$left_out" ]] && echo "fleet-test: NOT covered by this pass: ${left_out#fleet-test: }"
 if [[ $rc -ne 0 && -f .pytest_cache/v/cache/lastfailed ]]; then
   SELECTION="$selection" python3 - "$REPO" "$STATE" .pytest_cache/v/cache/lastfailed <<'PYEOF' || true
 import json, os, subprocess, sys, time

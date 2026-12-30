@@ -43,7 +43,7 @@ Harness support is declared in one registry: [`ops/install/harnesses/registry.ya
 | **Pi** | shipped | `bash ops/scripts/install/install-pi-mcp.sh && bash ops/scripts/install/install-pi-integration.sh` |
 | **Hermes** | shipped | `bash ops/scripts/install/install-hermes-mcp.sh` |
 | **OpenCode** | documented | `bash ops/scripts/install/install-opencode-mcp.sh` |
-| Copilot · Cursor · Docker Agent · Kilo | planned | Declared in the registry but not wired yet |
+| Copilot · Cursor · Docker Agent | planned | Declared in the registry but not wired yet |
 | Steadfaste TUI | blocked | Declared, with no integration layer available |
 
 Full coverage, integration layers and verify steps: [`ops/install/harnesses/INDEX.md`](ops/install/harnesses/INDEX.md).

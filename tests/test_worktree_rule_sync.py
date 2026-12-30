@@ -96,8 +96,50 @@ def test_the_manual_duplicate_section_is_removed_and_nothing_else(tmp_path):
     path = tmp_path / ".claude" / "CLAUDE.md"
     path.write_text("# mine\n\n" + m.BLOCK + MANUAL + "\n## Mine\n\nkeep\n")
     m.sync(tmp_path, apply=True)
-    assert path.read_text() == "# mine\n\n" + m.BLOCK + "\n## Mine\n\nkeep\n"
+    assert path.read_text() == "# mine\n\n" + m.BLOCK + "\n## Mine\n\nkeep\n\n" + m.CANDOR_BLOCK + "\n" + m.TEST_BLOCK
     edited = "# mine\n\n" + m.BLOCK + "\n" + MANUAL.replace("that matter", "you like")
     path.write_text(edited)
     m.sync(tmp_path, apply=True)
-    assert path.read_text() == edited
+    assert path.read_text() == edited + "\n" + m.CANDOR_BLOCK + "\n" + m.TEST_BLOCK
+
+
+def test_candor_rule_is_in_agents_md_and_both_blocks_coexist(tmp_path):
+    assert m.CANDOR_RULE in (REPO / "AGENTS.md").read_text(encoding="utf-8")
+    (tmp_path / ".codex").mkdir()
+    path = tmp_path / ".codex" / "AGENTS.md"
+    path.write_text(f"# mine\n\n{m.CANDOR_BEGIN}\nold wording\n{m.CANDOR_END}\n\ntail\n")
+    m.sync(tmp_path, apply=True)
+    text = path.read_text()
+    assert text.count(m.CANDOR_BEGIN) == text.count(m.BEGIN) == 1
+    assert m.CANDOR_RULE in text and m.RULE in text and "old wording" not in text
+    assert text.startswith("# mine\n") and "\ntail\n" in text
+    assert m.sync(tmp_path, apply=True) == []
+
+
+def test_the_test_rule_reaches_every_installed_agent_and_the_hermes_skill(tmp_path):
+    assert m.TEST_RULE in (REPO / "skills/software-development/execute-right/SKILL.md").read_text(encoding="utf-8")
+    for folder in m.GLOBAL_FILES:
+        (tmp_path / folder).mkdir(parents=True)
+    m.sync(tmp_path, apply=True)
+    for folder, name in m.GLOBAL_FILES.items():
+        assert m.TEST_RULE in (tmp_path / folder / name).read_text(), folder
+
+
+def test_known_bad_the_doctor_fails_an_agent_without_the_current_rules(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO / "ops" / "scripts" / "manage"))
+    from fleet_doctor import checks
+    rows = []
+    res = type("R", (), {"add": lambda self, *a: rows.append(a)})()
+    monkeypatch.setattr(checks, "HOME", tmp_path)
+    checks.check_shared_rules(res)
+    assert rows.pop()[1] == "FAIL"  # the script is not deployed: never a pass
+    scripts = tmp_path / ".steadfaste-fleet" / "scripts"
+    scripts.mkdir(parents=True)
+    (scripts / "sync-worktree-rule.py").write_text(Path(m.__file__).read_text())
+    (tmp_path / ".codex").mkdir()
+    checks.check_shared_rules(res)
+    assert rows[-1][1] == "FAIL" and ".codex/AGENTS.md" in rows.pop()[2]
+    for path, new in m.global_updates(tmp_path):
+        path.write_text(new)
+    checks.check_shared_rules(res)
+    assert rows.pop()[1] == "PASS"

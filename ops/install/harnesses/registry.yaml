@@ -833,7 +833,6 @@ harnesses:
           (ops/scripts/lib/write-gate.py) from the `tool.execute.before` (1.x)
           or `execute.before` (2.x) hook and throws its refusal, which blocks the call and reaches the model.
           A gate failure or a gate that gives no verdict in 30 s also blocks.
-          One plugin source serves OpenCode and Kilo.
           FAILS OPEN WHEN THE PLUGIN DOES NOT LOAD: the host skips a plugin
           file it cannot load and runs the tools ungated (measured on both
           lines). 1.x `--pure` starts without plugins (read from the binary,
@@ -910,88 +909,6 @@ harnesses:
       - 'cagent runs an agent whose toolsets include fleet-context and the fleet-context tools are listed.'
       - 'In that session call mem_context — the peer card must come back.'
 
-  - name: kilo
-    process: [kilo, kilocode]
-    layer: mcp
-    status: planned
-    presence:
-      - ~/.config/kilo/
-      - cmd:kilo
-    surface: '~/.config/kilo/kilo.json [mcp.<name>] (or `kilo mcp add`)'
-    why: |
-      Kilo Code CLI is MCP-native: MCP servers live under the top-level `mcp`
-      key of ~/.config/kilo/kilo.json (global; also supports kilo.jsonc /
-      config.json; project-scope: ./kilo.json or ./.kilo/kilo.json, project
-      takes precedence). It is a fork of OpenCode — the same `type: local` +
-      `command` ARRAY shape (NOT a string, so this entry is a sibling of the
-      opencode one, never a copy of the Claude/Codex one). Declared from Kilo's
-      own MCP docs (read 2026-11-25):
-      https://kilo.ai/docs/automate/mcp/using-in-cli and
-      https://kilo.ai/docs/automate/mcp/using-in-kilo-code. `kilo mcp list` is
-      the read-back (presence `cmd:kilo` is the installed CLI, measured as
-      kilo 7.8.32 on this host).
-
-      OWED BEFORE `documented`: which env var carries the harness's session id
-      into the MCP child is UNVERIFIED (see the per-harness table in the
-      cross-agent-design skill). If none reaches the child the resolver answers
-      "per-repo, shared" — a real defect for lock ownership, not a cosmetic one.
-
-      MODEL (2026-12-01, cycle 10735): kilo did NOT use the fleet model
-      selection by default — its ~/.config/kilo/kilo.jsonc shipped EMPTY (just
-      the $schema), so kilo fell back to its OWN built-in model/provider,
-      entirely outside fleet_lib. Measured: kilo 7.8.32 accepts
-      `kilo -m provider/model` and the global `kilo --model provider/model`,
-      the env OPENROUTER_API_KEY works, and the fleet baseline is in its
-      catalog. The fleet entrypoint is `kilo-fleet` (ops/scripts/kilo-fleet,
-      mirrors opencode-fleet): injects OPENROUTER_API_KEY from .env when unset
-      and resolves the fleet session model via fleet_lib.models (SESSION_MODEL
-      env -> .env -> router-models.json baseline, label-stripped) — the SAME
-      plumbing the gateway model_args default uses — passed as `--model
-      provider/model`; it also resolves node onto PATH (kilo is a node CLI;
-      minimal-PATH contexts lack it). kilo.jsonc now pins the fleet baseline as
-      the default for plain `kilo`. The MCP surface + session identity above
-      remain OWED (status stays planned).
-    capabilities:
-      governance-gate:
-        adapter: pre-tool-hook
-        register: ops/scripts/install/install-kilo-governance.sh
-        from: opencode/fleet-write-gate.js
-        requires: 'kilo 7.8.32 or a later release of the same major version (the only one verified by execution: docs/evidence/write-gate-opencode-kilo-probe-2026-12-23.txt)'
-        why: |
-          PARTIAL. A plugin copied into <config>/kilo/plugin/ translates
-          bash, write, edit, apply_patch and background_process calls, a subagent's included, for the ONE shared gate
-          (ops/scripts/lib/write-gate.py) from the `tool.execute.before` hook
-          and throws its refusal, which blocks the call and reaches the model.
-          A gate failure or a gate that gives no verdict in 30 s also blocks.
-          One plugin source serves OpenCode and Kilo.
-          FAILS OPEN WHEN THE PLUGIN DOES NOT LOAD: the host skips a plugin
-          file it cannot load and runs the tools ungated (measured), and
-          `--pure` starts without plugins (read from the binary, not run).
-          Another plugin that rewrites the arguments after this one is not
-          seen. Running sessions keep running ungated until restarted.
-          NOT COVERED (declared, cycle 16930): a write-class shell command is
-          attributed to the repo containing its cwd, so one that writes into a
-          DIFFERENT repo by path, or runs from a cwd under no repo with no
-          FLEET_SESSION_REPO, is caught at commit time only (ADV-16930-2);
-          MCP and custom tools pass the gate, so an MCP server that itself
-          writes files is not gated here (ADV-16930-4).
-        verify:
-          - 'bash ~/.steadfaste-fleet/scripts/install-kilo-governance.sh --check exits 0 (the current plugin is installed).'
-          - 'In a repo with no lock, a bash write, write, edit and apply_patch are refused and the model gets the reason; `cat` runs. [RAN 2026-12-23, kilo 7.8.32, scripted model stub: evidence file above; repeatable with FLEET_E2E_HARNESS=1 pytest tests/test_opencode_write_gate.py -k real_harness]'
-    install: |
-      # MODEL: bash ~/steadfaste-fleet/ops/scripts/kilo-fleet (resolves the
-      # fleet session model + injects the fleet OpenRouter key; kilo.jsonc pins
-      # the baseline for plain `kilo`). The MCP surface below is OWED:
-      Add to ~/.config/kilo/kilo.json:
-        { "mcp": { "fleet-context": {
-            "type": "local",
-            "command": ["<fleet venv python>", "<mcp_server>"] } } }
-      # read back:  kilo mcp list
-    verify:
-      - 'kilo mcp list shows fleet-context.'
-      - "In a Kilo session call mem_context — the peer card must come back."
-      - 'Session identity (which env var reaches the MCP child) is UNVERIFIED for Kilo — resolve it before promoting this entry.'
-
   - name: steadfaste-tui
     process: [steadfaste-tui]
     layer: none
@@ -1064,17 +981,6 @@ governance_gate_gaps:
     reason: >-
       Same shape as copilot: no adapter exists, and the harness is not installed
       here, so its interception API is unverified by execution. Declared.
-  - name: kilo
-    layer: pre-tool-hook
-    status: partial
-    reason: >-
-      A gate IS wired (capabilities.governance-gate above, verified by execution
-      on kilo 7.8.32): bash, write, edit, apply_patch and background_process, a
-      subagent's included, are refused without a live lock, and a gate failure
-      or timeout blocks. Not covered: a plugin that fails to load, or `--pure`
-      (tools run ungated); MCP and custom tools; another plugin that rewrites
-      arguments afterwards. Not tested: Linux, commands the user types with `!`.
-    probe: docs/evidence/write-gate-opencode-kilo-probe-2026-12-23.txt
   - name: steadfaste-tui
     layer: none
     status: blocked

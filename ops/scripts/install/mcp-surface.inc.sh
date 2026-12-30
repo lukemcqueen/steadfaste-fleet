@@ -307,7 +307,8 @@ mcp_surface_all_names() {
 # and the directories they may live in (the last two are STALE legacy dirs —
 # removal-only, nothing installs there any more).
 mcp_surface_hook_basenames() {
-  printf '%s\n' skill-load-hook.py no-verify-hook.py session-store-hook.py write-gate-hook.py
+  printf '%s\n' skill-load-hook.py no-verify-hook.py session-store-hook.py write-gate-hook.py \
+    candor-hook.py
 }
 mcp_surface_hook_dirs() {
   local deploy="${FLEET_DEPLOY_HOME:-${HOME}/.steadfaste-fleet}"

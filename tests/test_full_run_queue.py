@@ -8,6 +8,7 @@ Known-bad cases, each a way this could lose a test run or a change:
   * a run stepped aside for a combined run that failed or was killed, and its commit was never tested;
   * a commit that merely contains or merely names another one counted as its combined commit;
   * a combined run that itself steps aside left the runs waiting on it to start again;
+  * the default full run took in a branch nobody merged, dropped merged work silently, or lost the run to a conflict;
   * a conflict left a half-merged branch or a worktree; an interrupted run left a process, a ticket or a worktree.
 """
 from __future__ import annotations
@@ -331,6 +332,143 @@ def test_known_bad_an_interrupted_run_leaves_nothing(host, when, sig):
     # a dead waiter's ticket is removed by the next reader of the queue
     subprocess.run([sys.executable, str(LIB / "heavy-slot.py"), "status"], env=host.env, capture_output=True)
     assert host.left_behind() == []
+
+
+# ── the default: a full run takes in the work already merged into the main branch ──────────────────────────────────────
+
+def _merge_into_main(host, name, files, repo=None):
+    host.branch(name, files, repo=repo)
+    host.git("merge", "-q", "--no-ff", "-m", f"land {name}", name, cwd=repo)
+
+
+def _lands(host, repo=None):
+    return host.git("for-each-ref", "--format=%(refname:short)", "refs/heads/land", cwd=repo).split()
+
+
+def _files(host, commit, repo=None):
+    return set(host.git("ls-tree", "--name-only", commit, cwd=repo).split())
+
+
+def _with_origin(host):
+    """Origin's main holds work that this clone has not fetched."""
+    bare = host.tmp / "origin.git"
+    host.git("clone", "-q", "--bare", str(host.repo), str(bare))
+    host.git("remote", "add", "origin", str(bare))
+    host.git("fetch", "-q", "origin")
+    other = host.tmp / "other"
+    host.git("clone", "-q", str(bare), str(other))
+    (other / "pushed").write_text("1")
+    host.git("add", "-A", cwd=other)
+    host.git("commit", "-q", "-m", "pushed", cwd=other)
+    host.git("push", "-q", "origin", "main", cwd=other)
+    return bare
+
+
+def test_a_full_run_takes_in_merged_work_and_leaves_unmerged_branches_alone(host):
+    a = host.branch("a", {"fa": "1"})
+    unmerged = host.branch("unmerged", {"fu": "1"})
+    _merge_into_main(host, "local", {"fl": "1"})
+    _with_origin(host)
+    heads = host.head(a), host.head(unmerged), host.git("rev-parse", "main")
+    p = host.start(a, "--full")
+    assert p.wait(60) == 0, host.text(p)
+    [land] = _lands(host)
+    assert host.started() == [host.git("rev-parse", land)] and land in host.text(p)
+    assert {"fa", "fl", "pushed"} <= _files(host, land) and "fu" not in _files(host, land)
+    assert (host.head(a), host.head(unmerged), host.git("rev-parse", "main")) == heads and host.left_behind() == []
+
+
+def test_known_bad_alone_and_nothing_merged_test_the_commit_itself(host):
+    a = host.branch("a", {"fa": "1"})
+    assert host.start(a, "--full").wait(60) == 0
+    _merge_into_main(host, "local", {"fl": "1"})
+    assert host.start(a, "--full", "--alone").wait(60) == 0
+    assert host.started() == [host.head(a)] * 2 and _lands(host) == []
+
+
+def test_known_bad_conflicting_merged_work_is_left_out_and_named_and_the_run_still_happens(host):
+    a = host.branch("a", {"shared": "a\n"})
+    _with_origin(host)                                       # merges cleanly
+    _merge_into_main(host, "local", {"shared": "b\n"})       # does not
+    p = host.start(a, "--full")
+    assert p.wait(60) == 0, host.text(p)
+    [land] = _lands(host)
+    assert "left out" in host.text(p) and "conflicts in shared" in host.text(p) and "land local" in host.text(p)
+    assert "pushed" in _files(host, land) and host.git("show", f"{land}:shared") == "a"
+    assert host.git("rev-parse", "main") not in host.git("log", "--format=%B", land), "it must not claim that work"
+    assert host.started() == [host.git("rev-parse", land)] and host.left_behind() == []
+
+
+def test_known_bad_only_conflicting_work_leaves_the_commit_alone(host):
+    a = host.branch("a", {"shared": "a\n"})
+    _merge_into_main(host, "local", {"shared": "b\n"})
+    p = host.start(a, "--full")
+    assert p.wait(60) == 0 and "NOT covered by this pass: left out" in host.text(p), host.text(p)
+    assert host.started() == [host.head(a)] and _lands(host) == [] and host.left_behind() == []
+
+
+def test_known_bad_a_failed_run_with_merged_work_leaves_no_branch_and_says_how_to_run_alone(host):
+    a = host.branch("a", {"fa": "1"})
+    _merge_into_main(host, "local", {"broken": "1"})
+    p = host.start(a, "--full")
+    assert p.wait(60) == 1 and "--full --alone" in host.text(p), host.text(p)
+    assert _lands(host) == [] and host.left_behind() == []
+
+
+def test_a_waiting_run_of_work_that_was_merged_steps_aside(host):
+    a, b = host.branch("a", {"fa": "1"}), host.branch("b", {"fb": "1"})
+    host.block()
+    ra = host.queued(a, "--full")
+    host.git("merge", "-q", "--no-ff", "-m", "land a", "a")
+    rb = host.start(b, "--full")
+    host.aside(ra)
+    host.unblock()
+    assert rb.wait(60) == 0 and ra.wait(60) == 8, host.text(ra)
+    assert len(host.started()) == 1 and host.left_behind() == []
+
+
+def test_the_same_inputs_give_the_same_land_branch(host):
+    a = host.branch("a", {"fa": "1"})
+    _merge_into_main(host, "local", {"fl": "1"})
+    assert [host.start(a, "--full").wait(60) for _ in range(2)] == [0, 0]
+    assert len(_lands(host)) == 1 and len(set(host.started())) == 1
+
+
+def test_known_bad_a_failed_rerun_keeps_a_branch_it_did_not_make(host):
+    a = host.branch("a", {"fa": "1"})
+    _merge_into_main(host, "local", {"broken": "1"})
+    assert host.start(a, "--combine", "main").wait(60) == 1
+    kept = _lands(host)
+    p = host.start(a, "--full")
+    assert p.wait(60) == 1, host.text(p)
+    assert len(kept) == 1 and _lands(host) == kept and len(set(host.started())) == 1
+
+
+def test_known_bad_a_pass_puts_back_a_shared_branch_that_a_failed_run_removed(host):
+    a = host.branch("a", {"fa": "1"})
+    _merge_into_main(host, "local", {"fl": "1"})
+    assert host.start(a, "--full").wait(60) == 0
+    [land] = _lands(host)
+    tested = host.git("rev-parse", land)
+    (host.work / "hold").touch()
+    p = host.start(a, "--full")
+    host.until(lambda: len(host.started()) == 2, "the second run did not start")
+    host.git("branch", "-D", land)
+    (host.work / "hold").unlink()
+    assert p.wait(60) == 0 and _lands(host) == [land] and host.git("rev-parse", land) == tested, host.text(p)
+
+
+def test_a_repo_whose_main_branch_is_master_and_an_origin_that_does_not_answer(host):
+    r = host.new_repo("other")
+    host.git("branch", "-m", "main", "master", cwd=r)
+    a = host.branch("a", {"fa": "1"}, repo=r, start="master")
+    host.git("commit", "-q", "--allow-empty", "-m", "landed", cwd=r)
+    host.git("remote", "add", "origin", str(host.tmp / "gone.git"), cwd=r)
+    host.git("update-ref", "refs/remotes/origin/master", "master", cwd=r)
+    p = host.start(a, "--base", "master", "--full")
+    assert p.wait(60) == 0 and "origin did not answer" in host.text(p), host.text(p)
+    [land] = _lands(host, r)
+    assert host.started() == [host.git("rev-parse", land, cwd=r)]
 
 
 def test_the_helper_is_deployed():

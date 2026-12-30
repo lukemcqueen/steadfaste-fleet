@@ -4,6 +4,7 @@ Helpers — utility functions for running commands, HTTP checks, process detecti
 
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -45,10 +46,23 @@ def read_file(path):
         return ""
 
 
-def process_running(name):
-    """Check if a process matching name is running via pgrep."""
-    out = run_bg(["pgrep", "-f", name], timeout=5)
-    return bool(out.strip())
+def is_bus_server_command(command):
+    """True when a command line IS the bus server (ops/install/deploy/fleet-bus.service).
+
+    Not one that only mentions it: a test run of tests/test_fleet_bus_bridge.py, an
+    editor, or a shell quoting the start command is not a server on this host.
+    """
+    words = command.split()
+    if not words or not re.match(r"(python[\d.]*|uvicorn)$", os.path.basename(words[0]), re.I):
+        return False
+    return any(os.path.basename(a) == "uvicorn" and b == "fleet_bus.server:app"
+               for a, b in zip(words, words[1:]))
+
+
+def bus_server_running():
+    """Is the fleet-bus server process running on this host?"""
+    out = run_bg(["ps", "-axww", "-o", "command="], timeout=5) or ""
+    return any(is_bus_server_command(line) for line in out.splitlines())
 
 
 def find_similar_name(name, valid_names):

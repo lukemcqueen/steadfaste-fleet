@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""The OpenCode/Kilo adapter of the write gate (opencode/fleet-write-gate.js) and its installer.
+"""The OpenCode adapter of the write gate (opencode/fleet-write-gate.js) and its installer.
 
 The plugin must hand each native call to the shared gate unchanged in meaning, block when the gate
 gives no answer, and hold no policy. The installer must touch only its own file. Everything runs
 in a temp HOME. The plugin runs under node, through the one hook the harness itself calls: the 1.x
-one (`server`, also Kilo's) or the 2.x one (`setup`).
+one (`server`) or the 2.x one (`setup`).
 
-FLEET_E2E_HARNESS=1 adds the end-to-end cases: the REAL opencode 1.x, 2.x and kilo binaries, driven by a
+FLEET_E2E_HARNESS=1 adds the end-to-end cases: the REAL opencode 1.x and 2.x binaries, driven by a
 scripted local model, load the installed plugin and the real gate. Run them after a harness
 upgrade: the plugin API is theirs, and only execution proves it still blocks.
 """
@@ -32,7 +32,7 @@ INSTALLER = REPO / "ops/scripts/install/install-opencode-governance.sh"
 NODE = shutil.which("node") or shutil.which("bun")
 needs_js = pytest.mark.skipif(NODE is None, reason="neither node nor bun is installed")
 
-# The arguments below are as recorded from opencode 1.15.10 and 2.5.1 and kilo 7.8.32
+# The arguments below are as recorded from opencode 1.15.10 and 2.5.1
 # (docs/evidence/write-gate-opencode-kilo-probe-2026-12-23.txt), with the paths shortened.
 WORK = "/work/repo"
 PATCH = ("*** Begin Patch\n*** Add File: PATCH_RAN\n+x\n*** Update File: base.txt\n"
@@ -126,10 +126,6 @@ def _events(tmp_path: Path) -> list:
     ("apply_patch", {"patchText": PATCH},
      {"kind": "write", "cwd": WORK,
       "paths": [f"{WORK}/PATCH_RAN", f"{WORK}/base.txt", f"{WORK}/PATCH_MOVED"]}),
-    ("background_process", {"action": "start", "command": "touch BG_RAN", "description": "bg"},
-     {"kind": "shell", "command": "touch BG_RAN", "cwd": WORK}),
-    ("background_process", {"action": "restart", "id": "bgp_1"},
-     {"kind": "write", "paths": [WORK], "cwd": WORK}),
 ])
 def test_recorded_call_is_translated_and_blocked(tmp_path, tool, args, event):
     home = _home(tmp_path, _answer("deny", "because \u2014 no lock"))
@@ -189,9 +185,9 @@ def test_other_2x_tools_never_reach_the_gate(tmp_path):
 
 
 @needs_js
-def test_allow_lets_the_call_through_and_kilo_is_named(tmp_path):
-    assert _call(_home(tmp_path, _answer("allow")), SHELL, harness="kilo") == [None]
-    assert _events(tmp_path)[0]["harness"] == "kilo"
+def test_allow_lets_the_call_through_and_the_harness_is_named(tmp_path):
+    assert _call(_home(tmp_path, _answer("allow")), SHELL) == [None]
+    assert _events(tmp_path)[0]["harness"] == "opencode"
 
 
 @needs_js
@@ -207,7 +203,6 @@ def test_every_file_a_patch_touches_is_named(tmp_path):
 def test_other_tools_never_reach_the_gate(tmp_path):
     calls = [[t, {}] for t in ("read", "glob", "grep", "task", "webfetch", "todowrite",
                                "loop-governance_begin_change")]
-    calls += [["background_process", {"action": a}] for a in ("list", "status", "logs", "stop")]
     assert _call(_home(tmp_path, "sys.exit(1)\n"), *calls) == [None] * len(calls)
     assert _events(tmp_path) == []
 
@@ -302,12 +297,12 @@ def test_the_timeout_exceeds_the_gates_own_budget():
 
 # ── installer ────────────────────────────────────────────────────────────────
 
-VERSION = {"opencode": "1.15.10", "kilo": "7.8.32"}
+VERSION = "1.15.10"
 
 
-@pytest.fixture(params=["opencode", "kilo"])
-def host(tmp_path, request):
-    name = request.param
+@pytest.fixture
+def host(tmp_path):
+    name = "opencode"
     home = _home(tmp_path, _answer("allow"))
     bindir = home / ".local/bin"
     bindir.mkdir(parents=True)
@@ -317,13 +312,13 @@ def host(tmp_path, request):
         path.write_text(f"#!/bin/sh\necho {version}\n")
         path.chmod(0o755)
 
-    def run(*args, target=name, **env):
+    def run(*args, **env):
         return subprocess.run(
-            ["bash", str(INSTALLER), *([] if target == "opencode" else [target]), *args],
+            ["bash", str(INSTALLER), *args],
             text=True, capture_output=True, timeout=60,
             env={"PATH": f"{bindir}:/usr/bin:/bin", "HOME": str(home), "MCP_CLI_FALLBACK_DIRS": "",
                  "XDG_CONFIG_HOME": str(tmp_path / "my config"), **env})
-    cli(VERSION[name])
+    cli(VERSION)
     run.name, run.home, run.cli, run.bin = name, home, cli, bindir / name
     run.dir = tmp_path / "my config" / name / "plugin"
     run.dest = run.dir / PLUGIN.name
@@ -369,15 +364,7 @@ def test_a_link_is_replaced_by_a_copy(host):
     assert host.source.read_bytes() == PLUGIN.read_bytes()
 
 
-def test_removing_one_harness_keeps_the_other(host):
-    other = "kilo" if host.name == "opencode" else "opencode"
-    host.cli(VERSION[other], host.bin.parent / other)
-    assert host().returncode == 0 and host(target=other).returncode == 0
-    assert host("--remove").returncode == 0 and not host.dest.exists()
-    assert host("--check", target=other).returncode == 0
-
-
-@pytest.mark.parametrize("version", ["2.5.0", "3.0.0", "8.0.0", "1.15.9", "7.8.31", "garbage"])
+@pytest.mark.parametrize("version", ["2.5.0", "3.0.0", "1.15.9", "garbage"])
 def test_an_unverified_version_is_refused_loudly(host, version):
     host.cli(version)
     for args in ((), ("--check",)):
@@ -435,9 +422,8 @@ def _policy_in(source: str) -> list:
     return [word for word in POLICY_WORDS if word in source]
 
 
-def test_plugin_holds_no_policy_and_kilo_has_no_copy():
+def test_plugin_holds_no_policy():
     assert _policy_in(PLUGIN.read_text()) == []
-    assert [p.name for p in (REPO / "ops/install/harnesses/kilo").iterdir()] == ["README.md"]
 
 
 def test_the_drift_guard_can_fail():
@@ -495,8 +481,8 @@ def _real_binary(name: str, major: str):
 
 @e2e
 @pytest.mark.parametrize("locked", [False, True], ids=["no-lock", "locked"])
-@pytest.mark.parametrize("name,major", [("opencode", "1"), ("opencode", "2"), ("kilo", "7")],
-                         ids=["opencode1", "opencode2", "kilo"])
+@pytest.mark.parametrize("name,major", [("opencode", "1"), ("opencode", "2")],
+                         ids=["opencode1", "opencode2"])
 def test_real_harness_is_gated(tmp_path, name, major, locked):
     real = _real_binary(name, major)
     if not real:
@@ -524,14 +510,13 @@ def test_real_harness_is_gated(tmp_path, name, major, locked):
         (home / ".opencode/bin/opencode").symlink_to(real)
     # A harness installs its plugin SDK from npm into a config dir before it loads any plugin, and
     # waits for it (13 s to minutes). Our plugin does not use the SDK: show it as installed.
-    sdk = {"dependencies": {{"opencode": "@opencode-ai/plugin", "kilo": "@kilocode/plugin"}[name]:
-                            VERSION[name]}}
+    sdk = {"dependencies": {"@opencode-ai/plugin": VERSION}}
     for config_dir in (home / "xdg-config" / name, home / f".{name}"):
         (config_dir / "node_modules").mkdir(parents=True)
         (config_dir / "package.json").write_text(json.dumps(sdk))
         (config_dir / "package-lock.json").write_text(
             json.dumps({"lockfileVersion": 3, "packages": {"": sdk}}))
-    done = subprocess.run(["bash", str(INSTALLER), name], env=env, text=True, capture_output=True, timeout=120)
+    done = subprocess.run(["bash", str(INSTALLER)], env=env, text=True, capture_output=True, timeout=120)
     assert done.returncode == 0, done.stdout + done.stderr
 
     def drive(model, steps):
@@ -545,7 +530,7 @@ def test_real_harness_is_gated(tmp_path, name, major, locked):
                 "options": {"baseURL": f"http://127.0.0.1:{server.server_port}/v1", "apiKey": "stub"},
                 "models": {model: {"name": model, "tool_call": True,
                                    "limit": {"context": 200000, "output": 8000}}}}}}))
-        # Its own process group: kilo's launcher leaves its child running when it is killed.
+        # Its own process group: a launcher can leave its child running when it is killed.
         # --standalone: 2.x would otherwise leave a background service running.
         proc = subprocess.Popen([str(real), *(["--standalone"] if v2 else []), "run", "-m", f"stub/{model}", "go"], cwd=repo,
                                 env={**env, f"{name.upper()}_CONFIG": str(config)},

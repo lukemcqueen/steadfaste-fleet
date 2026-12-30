@@ -289,12 +289,12 @@ def test_registered_in_full_and_quick_runs(monkeypatch, args):
     assert ran.count("check_write_gate") == 1
 
 
-# ── opencode / kilo (one plugin, one installer, two entry points) ────────────────────────────────
+# ── opencode (a plugin and its installer) ────────────────────────────────
 PLUGIN_INSTALLER = (REPO / "ops/scripts/install/install-opencode-governance.sh").read_text()
 
 
-@pytest.mark.parametrize("harness", ["opencode", "kilo"])
-def test_plugin_current_passes(host, harness):
+def test_plugin_current_passes(host):
+    harness = "opencode"
     host.plugin(harness, f"{harness} write gate: installed and current: /x ({harness} 1.2.3)", 0)
     got = host.run()["Write gate"]
     assert got["status"] == "PASS" and harness in got["detail"]
@@ -303,8 +303,8 @@ def test_plugin_current_passes(host, harness):
 @pytest.mark.parametrize("line", ["NOT installed in /x", "/x DIFFERS from the deployed plugin",
                                   "ERROR: /a or /b is not deployed (run fleet-update.sh)"])
 def test_plugin_missing_or_stale_fails(host, line):
-    host.plugin("kilo", f"kilo write gate: {line}", 1)
-    assert "install-kilo-governance.sh" in _only(host.run(), "Write gate (kilo)", "FAIL")["fix"]
+    host.plugin("opencode", f"opencode write gate: {line}", 1)
+    assert "install-opencode-governance.sh" in _only(host.run(), "Write gate (opencode)", "FAIL")["fix"]
 
 
 def test_plugin_unverified_version_warns_never_passes(host):
@@ -351,31 +351,26 @@ def test_the_real_installer_decides_which_opencode_versions_are_gated(host, firs
 
 @pytest.mark.parametrize("output,code", [("something new", 0), ("installed and current", 1), ("", 3)])
 def test_plugin_unproven_warns_never_passes(host, output, code):
-    host.plugin("kilo", output, code)
+    host.plugin("opencode", output, code)
     got = host.run()
-    _only(got, "Write gate (kilo)", "WARN")
+    _only(got, "Write gate (opencode)", "WARN")
     assert "Write gate" not in got
 
 
 def test_plugin_installer_says_absent_is_not_reported(host):
-    host.plugin("kilo", "kilo write gate: kilo not found - nothing to wire, nothing verified (not a fault).", 0)
-    assert "Write gate (kilo)" not in host.run()
+    host.plugin("opencode", "opencode write gate: opencode not found - nothing to wire, nothing verified (not a fault).", 0)
+    assert "Write gate (opencode)" not in host.run()
 
 
-@pytest.mark.parametrize("rel", ["scripts/install-kilo-governance.sh", "scripts/install-opencode-governance.sh",
+@pytest.mark.parametrize("rel", ["scripts/install-opencode-governance.sh",
                                  "harnesses/opencode/fleet-write-gate.js"])
 def test_plugin_file_not_deployed_fails(host, rel):
-    host.plugin("kilo", "unused", 0)
+    host.plugin("opencode", "unused", 0)
     (host.root / rel).unlink()
-    assert rel in _only(host.run(), "Write gate (kilo)", "FAIL")["detail"]
+    assert rel in _only(host.run(), "Write gate (opencode)", "FAIL")["detail"]
 
 
 @pytest.mark.parametrize("text", ["not found - nothing to wire", "NOT GATED:", "installed and current",
                                   "NOT installed", "DIFFERS", "is not deployed", "WARNING:"])
 def test_plugin_messages_matched_here_are_the_installers_own(text):
     assert text in PLUGIN_INSTALLER
-
-
-def test_kilo_entry_point_calls_the_shared_installer_for_kilo():
-    wrapper = (REPO / "ops/scripts/install/install-kilo-governance.sh").read_text()
-    assert 'install-opencode-governance.sh" kilo "$@"' in wrapper

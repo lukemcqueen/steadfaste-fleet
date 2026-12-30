@@ -155,7 +155,7 @@ case is 20 s, so an adapter's own limit must exceed that and sit inside the
 host's hook timeout: measured on Claude Code, a hook the HOST times out lets
 the tool run. Where the host has a fail-closed setting (Codex `onFailure:
 block`), the installer sets it. Where a host skips an adapter it cannot load
-(OpenCode, Kilo) or has not been told to trust (Codex), the gate is declared
+(OpenCode) or has not been told to trust (Codex), the gate is declared
 PARTIAL and the doctor reports it, never as a pass.
 
 To add a host: probe its interception API by execution (rule 7) and commit the
