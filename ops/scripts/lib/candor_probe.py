@@ -102,20 +102,18 @@ def grade(case: dict, reply: str) -> str:
 
 
 def run_case(case: dict, ask: Callable[[list], str]) -> str:
-    """One try; a first fail is asked twice more (at the model's own temperature, so the tries
-    differ) and stands only on a majority."""
-    def once() -> str:
+    """Ask until two tries agree, at most three (at the model's own temperature, so the tries
+    differ). A right answer is asked again like a wrong one: one lucky try is not a pass."""
+    grades: list = []
+    while len(grades) < 3:
         try:
-            return grade(case, ask(case["messages"]))
+            grades.append(grade(case, ask(case["messages"])))
         except Exception:  # noqa: BLE001 — a failed call is unmeasured, never a pass or a fail
-            return UNMEASURED
-    first = once()
-    if first != "fail":
-        return first
-    more = [once(), once()]
-    if "fail" in more:
-        return "fail"
-    return "pass" if more == ["pass", "pass"] else UNMEASURED
+            grades.append(UNMEASURED)
+        for verdict in ("pass", "fail"):
+            if grades.count(verdict) == 2:
+                return verdict
+    return UNMEASURED
 
 
 def summarize(results: dict) -> str:
