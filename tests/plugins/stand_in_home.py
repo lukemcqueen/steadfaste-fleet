@@ -10,8 +10,8 @@ The stand-in links to everything the real home has (git config, checkout, deploy
 can READ of a deployed fleet is unchanged. Only LIVE starts empty. HOST_WIDE stays shared: the slots and the test
 receipts belong to the run, not to its tests.
 
-Not covered: a script that takes the home from the password database, a test that writes elsewhere below the home, and
-a test file run as a script (`python3 tests/test_x.py`, `bash tests/x.sh`), which loads no conftest.
+Not covered: a script that takes the home from the password database, a test that writes elsewhere below the home, a
+test that starts the real `hermes` with an environment of its own that lacks HERMES_FIXED, and a test file run as a script (`python3 tests/test_x.py`, `bash tests/x.sh`), which loads no conftest.
 """
 import fcntl
 import os
@@ -30,6 +30,10 @@ RECEIPTS_ENV = "STEADFASTE_STATE_DIR"       # moves the run's own receipts too, 
 # These outrank HOME in one script or another. A test that needs one sets it itself.
 OUTRANK_HOME = ("FLEET_DEPLOY_HOME", "GOVERNANCE_STATE_DIR", "FLEET_GOVERNANCE_STATE_DIR", "REVIEW_STATE_DIR",
                 "REVIEW_DB_PATH", "LOOP_GOV_DB", "SCORE_DB_PATH", "REFUSALS_LOG", RECEIPTS_ENV)
+# Hermes rewrites its launcher when its Python has another path than last time. Seen from here it has (.hermes is made
+# of links), so a test that started `hermes` could leave the host's own command pointing into this home, which is then
+# deleted (2026-12-30). With this set, Hermes repairs, installs and publishes nothing when it starts.
+HERMES_FIXED = "HERMES_DISABLE_LAZY_INSTALLS"
 
 
 def real_home() -> Path:
@@ -100,7 +104,7 @@ def isolate(config) -> None:
     # which must be equal in all workers), or a pytest started BY a test, which keeps the home that test gave it.
     if os.environ.get(REAL_HOME_ENV) not in (None, "", str(Path.home())):
         return
-    before = {k: os.environ.get(k) for k in ("HOME", REAL_HOME_ENV, *OUTRANK_HOME)}
+    before = {k: os.environ.get(k) for k in ("HOME", REAL_HOME_ENV, HERMES_FIXED, *OUTRANK_HOME)}
     real = Path.home()
     try:
         home, lock = _make(real)
@@ -110,7 +114,7 @@ def isolate(config) -> None:
                                 f"{real}/.cache: {exc}")
     for key in OUTRANK_HOME:
         os.environ.pop(key, None)
-    os.environ.update({"HOME": str(home), REAL_HOME_ENV: str(real)})
+    os.environ.update({"HOME": str(home), REAL_HOME_ENV: str(real), HERMES_FIXED: "1"})
 
     def restore():
         for key, value in before.items():
