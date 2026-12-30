@@ -28,13 +28,14 @@ def test_after():
 """
 
 
-def run(tmp_path, body, ini="", plugin=False, conftest=True):
+def run(tmp_path, body, ini="", plugin=False, conftest=True, args=()):
     """pytest over one throwaway file, set up like the repo root."""
+    tmp_path.mkdir(exist_ok=True)
     (tmp_path / "pytest.ini").write_text("[pytest]\n" + ini)
     if conftest:
         shutil.copy(REPO / "conftest.py", tmp_path / "conftest.py")
     (tmp_path / "test_sample.py").write_text(body)
-    argv = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-rf"]
+    argv = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-rf", *args]
     if not plugin:
         argv += ["-p", "no:timeout"]
     start = time.monotonic()
@@ -83,6 +84,19 @@ def test_the_whole_run_is_capped_even_after_a_failure(tmp_path):
     assert "test run exceeded 3s" in out
     assert "test_hangs" in out  # the stack says where it was
     assert took < 30
+
+
+def test_a_parallel_run_is_capped_too(tmp_path):
+    """The CI box runs the full suite on pytest-xdist workers (ci-run-tests.sh); the limit still ends the whole run."""
+    pytest.importorskip("xdist")
+    parallel = ("-n", "2", "--dist", "loadfile")
+    body = "import time\n\ndef test_hangs():\n    time.sleep(%d)\n"
+    rc, out, _ = run(tmp_path / "capped", body % 60, ini="fleet_run_timeout = 5\n", args=parallel)
+    assert rc == 124, out
+    assert "test run exceeded 5s" in out
+    # Known-bad case: without the conftest nothing stops a run past its limit, so the stop above is the limit's.
+    rc, out, _ = run(tmp_path / "bare", body % 7, ini="fleet_run_timeout = 5\n", conftest=False, args=parallel)
+    assert rc == 0 and "1 passed" in out, out
 
 
 def test_the_repo_declares_both_limits():
