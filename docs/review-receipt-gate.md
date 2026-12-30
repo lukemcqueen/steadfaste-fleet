@@ -98,11 +98,9 @@ critical/high (each unfixed MEDIUM documented as a `Known limits:` line).
 ## Verify it yourself
 
 ```bash
-python3 tests/test_review_receipt_gate.py     # gate logic + deployed hook refusal
+python3 tests/test_review_receipt_gate.py     # gate logic + the hook's refusal; run directly, also that the deployed hook has the gate
 python3 tests/test_push_receipt_authorises.py # the lock carve-out: hook, enforcer, rule
 python3 tests/test_push_receipt_boundaries.py # boundaries + differential vs the deployed enforcer
-python3 tests/test_push_receipt_hook_live.py  # the SHIPPED hook on the real unpushed range
-PUSH_RECEIPT_E2E=1 python3 tests/test_push_receipt_hook_live.py  # + the allow direction
 python3 tests/test_review_receipt_writer.py   # the receipt producer
 python3 tests/test_review_material_consistency.py  # Diff stat ⊆ diff body
 python3 tests/test_review_material_scope.py   # working-tree scope of the measurement
@@ -110,10 +108,9 @@ python3 ops/scripts/lib/review-receipt-check.py <receipt.json> <tip> <base>
 python3 ops/scripts/lib/review-receipt-check.py --scan <state_dir> <slug> <tip> <base>
 ```
 
-`test_push_receipt_hook_live.py` asserts the refusal direction by default and the
-allow direction only under `PUSH_RECEIPT_E2E=1`, because passing the lock gate lets
-the hook run into its doctor gate and the mandatory dogfood — a real redeploy of the
-host. Both directions skip (and say so) when nothing is unpushed.
+`test_push_receipt_authorises.py` and `test_review_receipt_gate.py` run the shipped
+hook in both directions on a throwaway home with one unpushed commit, so neither can
+reach the mandatory dogfood — a real redeploy of the host.
 
 ## Pitfalls — all of them cost real time
 

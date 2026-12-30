@@ -103,9 +103,6 @@ def receipt_for(rrc, repo, base, tip, verdict="CLEAN"):
 def boundary_checks(tmp):
     rrc = load("rrc_boundaries", CHECK)
     enf = load("enf_boundaries", ENFORCER)
-    # Judge THIS repo's receipt rule. Left to itself the enforcer looks in ~/steadfaste-fleet, so it
-    # used another checkout's rule on a fleet host and found none anywhere else.
-    enf._RECEIPT_CHECK_MOD = rrc
     repo, base, tip = mk_repo(tmp)
     good = receipt_for(rrc, repo, base, tip)
     state = tmp / "state"

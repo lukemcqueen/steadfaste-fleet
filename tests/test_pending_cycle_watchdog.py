@@ -10,6 +10,7 @@ doctor check only exercises on-demand:
   C: duplicate leak state           -> silent (StateTracker dedup gate)
   D: PENDING with a live lock       -> current task, NOT a leak (silent)
   E: clean DB                       -> silent, exit 0
+  F: any host timezone              -> the 24h limit is still 24h
 
 Run:  python3 tests/test_pending_cycle_watchdog.py
 Optional: PC_WATCHDOG_PATH=/path/to/agent-pending-cycle-watchdog.py
@@ -27,8 +28,8 @@ _env = os.environ.get("PC_WATCHDOG_PATH")
 WATCHDOG = Path(_env) if _env else (
     REPO / "ops" / "scripts" / "health" / "agent-pending-cycle-watchdog.py"
 )
-# The watchdog imports state_tracker + hermes_tz from the scripts dir
-SCRIPTS_DIR = Path.home() / ".steadfaste-fleet" / "scripts"
+# The watchdog imports state_tracker and fleet_lib from the scripts dir
+SCRIPTS_DIR = REPO / "ops" / "scripts"
 
 SCHEMA = """
 CREATE TABLE loop_cycles (
@@ -60,18 +61,22 @@ def _mkdb(rows: list[tuple]) -> str:
     return db
 
 
-def _run(db: str, state_file: str) -> tuple[int, str]:
-    """Run the watchdog against db; isolate its state file."""
-    env = dict(os.environ)
+def _home() -> str:
+    """A new empty HOME, so no scenario sees another's state or this host's."""
+    return tempfile.mkdtemp(prefix="pc-watchdog-home-")
+
+
+def _run(db: str, home: str, **extra: str) -> tuple[int, str]:
+    """Run the watchdog against db, with its state under `home`."""
+    env = dict(os.environ, **extra)
     env["PENDING_DB_PATH"] = db
     env["PYTHONPATH"] = str(SCRIPTS_DIR)
     # Point the StateTracker at an isolated state dir so runs are independent
-    env["FLEET_DEPLOY_HOME"] = os.path.dirname(state_file)
+    env["FLEET_DEPLOY_HOME"] = home
     # StateTracker resolves ~ via $HOME (Path.home()) — isolate it too, or
     # the test writes the REAL ~/.steadfaste-fleet/state/<name>.state and
     # dedup scenarios share fingerprints with live runs (2026-08-22).
-    os.makedirs(os.path.dirname(state_file), exist_ok=True)
-    env["HOME"] = os.path.dirname(state_file)
+    env["HOME"] = home
     proc = subprocess.run(
         [sys.executable, str(WATCHDOG)],
         capture_output=True, text=True, env=env, cwd=str(REPO),
@@ -94,21 +99,22 @@ def main() -> int:
 
     # A: fresh leak -> alert
     db = _mkdb([("leaky-task", 1, "sess-leak01")])
-    rc, out = _run(db, "/tmp/pc-watchdog-state-a")
+    rc, out = _run(db, _home())
     if rc != 1 or "LEAK: leaky-task" not in out:
         failures.append(f"A leak alert: rc={rc} out={out!r}")
 
     # B: stale -> auto-resolve (decision flips, note attached)
     db = _mkdb([("abandoned-task", 30, "sess-stale01")])
-    rc, out = _run(db, "/tmp/pc-watchdog-state-b")
+    rc, out = _run(db, _home())
     dec = _decision(db, "abandoned-task")
     if not dec.startswith("MOVE_ON|") or "auto-resolved" not in dec:
         failures.append(f"B stale auto-resolve: rc={rc} out={out!r} dec={dec!r}")
 
     # C: duplicate leak state -> silent on second run
     db = _mkdb([("leaky-task", 1, "sess-leak01")])
-    rc1, _ = _run(db, "/tmp/pc-watchdog-state-c")
-    rc2, out2 = _run(db, "/tmp/pc-watchdog-state-c")
+    home = _home()
+    rc1, _ = _run(db, home)
+    rc2, out2 = _run(db, home)
     if rc1 != 1 or rc2 != 0 or out2 != "":
         failures.append(f"C dedup: rc1={rc1} rc2={rc2} out2={out2!r}")
 
@@ -118,28 +124,35 @@ def main() -> int:
     os.makedirs(Path(state_dir) / "state", exist_ok=True)
     lock = Path(state_dir) / "state" / ".governance-lock-test.json"
     lock.write_text('{"task_id": "current-task", "status": "executing"}')
-    env = dict(os.environ, PENDING_DB_PATH=db, FLEET_DEPLOY_HOME=state_dir,
-               PYTHONPATH=str(SCRIPTS_DIR))
-    proc = subprocess.run(
-        [sys.executable, str(WATCHDOG)],
-        capture_output=True, text=True, env=env, cwd=str(REPO),
-    )
-    if proc.returncode != 0 or proc.stdout.strip() != "":
-        failures.append(f"D current-task silent: rc={proc.returncode} out={proc.stdout.strip()!r}")
+    rc, out = _run(db, state_dir)
+    if rc != 0 or out != "":
+        failures.append(f"D current-task silent: rc={rc} out={out!r}")
 
     # E: clean DB -> silent
     db = _mkdb([])
-    rc, out = _run(db, "/tmp/pc-watchdog-state-e")
+    rc, out = _run(db, _home())
     if rc != 0 or out != "":
         failures.append(f"E clean silent: rc={rc} out={out!r}")
+
+    # F: the DB stores UTC, so a host's own timezone must not age a cycle
+    for zone in ("UTC", "Asia/Seoul", "America/Los_Angeles"):
+        db = _mkdb([("young-task", 20, "sess-tz01"), ("old-task", 28, "sess-tz02")])
+        _run(db, _home(), TZ=zone)
+        young, old = _decision(db, "young-task"), _decision(db, "old-task")
+        if not young.startswith("PENDING|") or not old.startswith("MOVE_ON|"):
+            failures.append(f"F 24h limit under TZ={zone}: 20h={young!r} 28h={old!r}")
 
     if failures:
         print(f"FAIL ({len(failures)}):")
         for f in failures:
             print(f"  - {f}")
         return 1
-    print(f"PASS — {WATCHDOG.name}: 5/5 scenarios (A leak, B stale, C dedup, D current, E clean)")
+    print(f"PASS — {WATCHDOG.name}: 6/6 scenarios (A leak, B stale, C dedup, D current, E clean, F timezone)")
     return 0
+
+
+def test_pending_cycles_are_reported_resolved_or_left(script_sandbox):
+    assert main() == 0, "see the FAIL lines in the captured output"
 
 
 if __name__ == "__main__":

@@ -1594,15 +1594,20 @@ def _receipt_checker():
     "covered" means, so both load the one file that defines it. Candidate paths
     cover the repo layout (running from source) and the deployed layouts — the
     plugin is deployed OUTSIDE the repo, so a repo-relative path alone is not
-    enough. Failing to load it means no carve-out (fail closed).
+    enough. Failing to load it means no carve-out (fail closed): a checker that
+    exists but is broken ends the search, so another checkout's version never
+    answers in its place.
     """
     global _RECEIPT_CHECK_MOD
     if _RECEIPT_CHECK_MOD is not None:
         return _RECEIPT_CHECK_MOD
     import importlib.util
 
+    # THREE parents up is the repo root, as in _load_contract() below. In the
+    # deployed layout (~/.hermes/plugins/...) that candidate does not exist and
+    # the home fallbacks cover it.
     here = Path(__file__).resolve()
-    for base in (here.parent.parent, Path.home() / "steadfaste-fleet",
+    for base in (here.parent.parent.parent, Path.home() / "steadfaste-fleet",
                  Path.home() / ".steadfaste-fleet"):
         candidate = base / _RECEIPT_CHECK_REL
         try:
@@ -1617,7 +1622,9 @@ def _receipt_checker():
             log.info("receipt checker loaded from %s", candidate)
             return mod
         except Exception:  # noqa: BLE001 — a broken helper must never permit a push
-            log.warning("receipt checker at %s failed to load", candidate)
+            log.warning("receipt checker at %s failed to load — the lock "
+                        "carve-out stays off", candidate)
+            return None
     log.warning("receipt checker not found — the lock carve-out stays off")
     return None
 

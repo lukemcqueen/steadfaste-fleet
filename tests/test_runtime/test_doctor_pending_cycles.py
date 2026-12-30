@@ -20,7 +20,8 @@ import sqlite3
 import sys
 import tempfile
 import importlib
-from datetime import datetime
+import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -200,12 +201,12 @@ def repo_scoped_home(monkeypatch):
     conn.close()
     monkeypatch.setenv("FLEET_DOCTOR_REPO_SLUG", "this-repo")
 
-    def add(task_id, repo_slug):
+    def add(task_id, repo_slug, timestamp=None):
         c = sqlite3.connect(str(data_dir / "loop-governance.db"))
         c.execute(
             "INSERT INTO loop_cycles (task_id, cycle_num, decision, timestamp, session_id, repo_slug) "
             "VALUES (?, 1, 'PENDING', ?, 'sess_x', ?)",
-            (task_id, datetime.now().isoformat(), repo_slug),
+            (task_id, timestamp or datetime.now().isoformat(), repo_slug),
         )
         c.commit()
         c.close()
@@ -246,3 +247,20 @@ def test_both_repos_leaks_block_only_on_this_repos(repo_scoped_home):
     fail = _find_result(res, "PENDING cycles")
     assert fail["status"] == "FAIL" and "mine-unscored" in fail["detail"]
     assert "e14-recipes" not in fail["detail"]
+
+
+@pytest.mark.parametrize("zone", ["UTC", "Asia/Seoul", "America/Los_Angeles"])
+def test_the_24h_limit_is_the_same_in_every_timezone(repo_scoped_home, monkeypatch, zone):
+    """Cycle timestamps are UTC: compared with local time, Seoul closed a cycle after 15 hours."""
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    repo_scoped_home("open-20h", "this-repo", (now - timedelta(hours=20)).isoformat())
+    repo_scoped_home("abandoned-28h", "this-repo", (now - timedelta(hours=28)).isoformat())
+    with monkeypatch.context() as m:
+        m.setenv("TZ", zone)
+        time.tzset()
+        checks.check_governance(Results())
+    time.tzset()
+    conn = sqlite3.connect(str(Path(_TMP) / "data" / "loop-governance.db"))
+    decisions = dict(conn.execute("SELECT task_id, decision FROM loop_cycles"))
+    conn.close()
+    assert decisions == {"open-20h": "PENDING", "abandoned-28h": "MOVE_ON"}

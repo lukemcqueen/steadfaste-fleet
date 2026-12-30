@@ -1,23 +1,12 @@
 #!/usr/bin/env python3
-"""Integration test for agent-loop-gov-lock-watchdog.py — proves it
-DETECTS and REPORTS a stuck write-lock held by a loop-gov-named process
-(POST-deploy leak, the exact case the security audit found the mtime heuristic
-misses), but does NOT auto-kill (alert-only backstop, per operator directive
-"no brute-force killing").
+"""agent-loop-gov-lock-watchdog.py detects and reports a stuck write lock, and never kills its holder.
 
-Strategy: hold BEGIN IMMEDIATE on loop-governance.db in a background process
-named loop-gov-mcp.py for 60s; within that window run the watchdog; assert the
-DB is write-blocked before, that the watchdog names the holder pid in its
-report, and that the HARNESS (not the watchdog) is still alive the whole time —
-proving the watchdog observed but did not kill.
+A process named loop-gov-mcp.py holds a real BEGIN IMMEDIATE on a loop-governance.db in a throwaway
+home, and this repo's watchdog runs on that home. The live database is never opened. Only the holder
+is shown to the watchdog, so the loop-gov daemons running on the host change nothing.
 
-We use a REAL BEGIN IMMEDIATE holder (not a stub) so the test exercises the
-actual SQLite lock path the incident manifests through. Run with the hermes
-venv python (needs sqlite3 only; state_tracker import is optional).
-
-Run:  python3 test_loop_gov_lock_watchdog.py
+Run:  python3 tests/test_loop_gov_lock_watchdog.py
 """
-
 from __future__ import annotations
 
 import os
@@ -28,89 +17,105 @@ import tempfile
 import time
 from pathlib import Path
 
-HOME = Path.home()
-DB = HOME / ".steadfaste-fleet" / "data" / "loop-governance.db"
-WATCHDOG = HOME / "steadfaste-fleet" / "ops" / "scripts" / "health" / "agent-loop-gov-lock-watchdog.py"
-PY = str(HOME / ".hermes" / "hermes-agent" / "venv" / "bin" / "python3")
+REPO = Path(__file__).resolve().parents[1]
+WATCHDOG = REPO / "ops" / "scripts" / "health" / "agent-loop-gov-lock-watchdog.py"
 
-PASS = "  PASS"
-FAIL = "  FAIL"
+HOLDER = """import sqlite3, sys, time
+c = sqlite3.connect(sys.argv[1], timeout=1)
+c.execute("BEGIN IMMEDIATE")
+print("LOCK HELD", flush=True)
+time.sleep(60)
+"""
+
+# Runs the real main(); narrows the real pgrep result to the holder and shortens the 10 s probe.
+DRIVER = """import importlib.util, sys
+sys.path.insert(0, sys.argv[1])
+spec = importlib.util.spec_from_file_location("lock_watchdog", sys.argv[2])
+wd = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(wd)
+wd.PROBE_TIMEOUT_MS = 500
+found = wd._loop_gov_pids
+wd._loop_gov_pids = lambda: [p for p in found() if p == int(sys.argv[3])]
+sys.exit(wd.main())
+"""
+
+failures: list[str] = []
 
 
-def _checks() -> list[str]:
-    out: list[str] = []
+def check(cond, msg):
+    print(f"  {'PASS' if cond else 'FAIL'} {msg}")
+    if not cond:
+        failures.append(msg)
 
-    def check(cond, msg):
-        out.append(f"{PASS if cond else FAIL} {msg}")
 
-    # ---- 0. confirm DB starts writable
-    def db_state(timeout=3):
-        c = sqlite3.connect(str(DB), timeout=timeout)
-        c.execute("PRAGMA busy_timeout=%d" % (timeout * 1000))
-        try:
-            c.execute("BEGIN IMMEDIATE")
-            c.rollback()
-            return True
-        except sqlite3.OperationalError:
-            return False
-        finally:
-            c.close()
-
-    check(db_state(), "baseline DB writable")
-
-    # ---- 1. spawn a 60s BEGIN IMMEDIATE holder named loop-gov-mcp.py
-    holder = Path(tempfile.mkdtemp()) / "loop-gov-mcp.py"
-    holder.write_text(
-        "import sqlite3,time\n"
-        f"c=sqlite3.connect('{DB}',timeout=1)\n"
-        "c.execute('PRAGMA busy_timeout=1000')\n"
-        "c.execute('BEGIN IMMEDIATE')\n"
-        "print('LOCK HELD',flush=True)\n"
-        "time.sleep(60)\n"
-    )
-    hp = subprocess.Popen(
-        [PY, str(holder)],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-    )
+def writable(db) -> bool:
+    c = sqlite3.connect(str(db), timeout=0.5)
     try:
-        line = hp.stdout.readline().strip()
-        # regenerate holder file on disk so the WD's pgrep sees the fresh cmd
-        holder2 = holder  # same path
-        check(line == "LOCK HELD", "harness reports LOCK HELD")
-        check(db_state() is False, "DB blocked while harness holds BEGIN IMMEDIATE")
-
-        # ---- 3. after watchdog: DB must STILL be blocked (watchdog is
-        #         alert-only — it does not kill, so the lock is NOT freed)
-        still_blocked = False
-        for _ in range(10):
-            if not db_state():
-                still_blocked = True
-                break
-            time.sleep(0.3)
-        check(still_blocked, "DB still write-blocked after alert-only watchdog (no kill)")
-
-        # ---- 4. the watchdog must NAME the holder pid in its report
-        wd = subprocess.run([PY, str(WATCHDOG)], capture_output=True, text=True, timeout=90)
-        wd_out = (wd.stdout + wd.stderr).strip()
-        check(
-            str(hp.pid) in wd_out,
-            f"watchdog report names holder pid {hp.pid} in: {wd_out[:120]!r}",
-        )
-
-        # ---- 5. the harness is STILL alive — the watchdog did NOT kill it
-        check(
-            hp.poll() is None,
-            "holder process still alive after watchdog (alert-only, never kills)",
-        )
+        c.execute("BEGIN IMMEDIATE")
+        c.rollback()
+        return True
+    except sqlite3.OperationalError:
+        return False
     finally:
-        hp.kill()
+        c.close()
 
-    return out
+
+def main() -> int:
+    home = Path(tempfile.mkdtemp(prefix="lock-watchdog-"))
+    db = home / ".steadfaste-fleet" / "data" / "loop-governance.db"
+    db.parent.mkdir(parents=True)
+    c = sqlite3.connect(str(db))
+    c.execute("CREATE TABLE loop_cycles (id INTEGER)")
+    c.commit()
+    c.close()
+    if not Path("/proc").is_dir():
+        # Without /proc a holder is named only as a daemon older than the deployed module.
+        deployed = home / ".steadfaste-fleet" / "tools" / "loop-governance" / "loop-gov-mcp.py"
+        deployed.parent.mkdir(parents=True)
+        deployed.write_text("# newer than the holder\n")
+        os.utime(deployed, (time.time() + 3600,) * 2)
+
+    script = home / "loop-gov-mcp.py"
+    script.write_text(HOLDER)
+    env = {k: v for k, v in os.environ.items() if k != "FLEET_DEPLOY_HOME"}
+    env["HOME"] = str(home)
+
+    def watchdog(pid):
+        return subprocess.run(
+            [sys.executable, "-c", DRIVER, str(REPO / "ops" / "scripts"), str(WATCHDOG), str(pid)],
+            env=env, capture_output=True, text=True, timeout=60)
+
+    check(writable(db), "database writable before the lock")
+    holder = subprocess.Popen([sys.executable, str(script), str(db)], stdout=subprocess.PIPE, text=True)
+    try:
+        check(holder.stdout.readline().strip() == "LOCK HELD", "holder reports LOCK HELD")
+        check(not writable(db), "database blocked while the lock is held")
+
+        r = watchdog(holder.pid)
+        check(r.returncode == 1, f"watchdog exits 1 on a stuck lock (rc={r.returncode})")
+        check("DETECTED" in r.stdout and "STILL write-blocked" in r.stdout,
+              f"watchdog reports the lock: {(r.stdout + r.stderr)[:300]!r}")
+        check(f"pids {holder.pid}." in r.stdout, f"watchdog names holder pid {holder.pid}")
+
+        check(holder.poll() is None, "holder still alive after the watchdog (it never kills)")
+        check(not writable(db), "database still blocked after the watchdog")
+    finally:
+        holder.kill()
+        holder.wait()
+        holder.stdout.close()
+
+    r = watchdog(holder.pid)
+    check((r.returncode, r.stdout) == (0, ""),
+          f"watchdog is silent once the lock is gone (rc={r.returncode}, {(r.stdout + r.stderr)[:300]!r})")
+
+    print(f"\n{len(failures)} failure(s)")
+    return 1 if failures else 0
+
+
+def test_a_stuck_lock_is_reported_and_its_holder_left_alive(script_sandbox):
+    failures.clear()
+    assert main() == 0, "see the FAIL lines in the captured output"
 
 
 if __name__ == "__main__":
-    results = _checks()
-    print("\n".join(results))
-    npass = sum(1 for r in results if r.startswith(PASS))
-    print(f"\n{len(results)} checks, {npass} pass")
-    sys.exit(0 if npass == len(results) else 1)
+    sys.exit(main())
