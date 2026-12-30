@@ -346,7 +346,8 @@ could wait an hour behind other runs. Now:
   (`main-tested`; `main-tested.full` for the full suite). Pushes that wait
   collapse into the newest one; a run that has started finishes. A run that was
   stopped or crashed records nothing, so its change stays in the next range.
-  No usable record: the full suite runs. A run whose commit is already
+  No usable record, or the recorded commit failed: the full suite runs, because
+  the tests a later change selects need not include the one that failed. A run whose commit is already
   recorded repeats the recorded result without testing; a re-run or a manual
   run tests again.
 - **Full suite:** job `full`, started only when job `test` asks for it, so it
@@ -356,7 +357,7 @@ could wait an hour behind other runs. Now:
   has queued waits for it (only a second runner changes that). The run listed
   for one commit can show the result of a newer one; its log names the commit
   tested. After a failed test job on main the full suite is skipped for that
-  commit, and the next range starts at the failed commit. A job of a `ci/`
+  commit, and the next push gets it. A job of a `ci/`
   branch runs as the same user and could alter the record (the trust boundary
   under "Risks" above).
 - `ci-offload.sh` prints which kind ran. Exit 12: the run succeeded but the

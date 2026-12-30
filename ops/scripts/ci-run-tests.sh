@@ -12,11 +12,12 @@
 #                                               gave an answer, and <file>.full the last one the full suite answered
 #
 # --main-record: pushes that wait collapse to the newest one, so a push may never get a run of its own. The base is
-# therefore the recorded commit, not --base; without a usable record the full suite is needed. A run that was
+# therefore the recorded commit, not --base; without a usable record the full suite is needed, and also when the
+# recorded commit FAILED: the next change's own tests need not include the one that failed. A run that was
 # stopped or crashed (any pytest status but 0 and 1) and a deferred full suite record nothing, so that change stays
 # in the next run's range. The first attempt of a push run at a commit already recorded runs nothing and exits with
 # the RECORDED status; auto reads <file>, full reads only <file>.full. A re-run or a manual run tests again (auto:
-# nothing to diff, so the full suite). auto also writes `full=yes` until <file>.full names HEAD.
+# the full suite). auto also writes `full=yes` until <file>.full names HEAD.
 #
 # auto: <ref> is the commit the push started from. When it is empty, all zeros (a new branch) or not a commit in
 # this checkout, origin/main is used. When HEAD is that commit there is no change to select from: full suite.
@@ -157,6 +158,7 @@ if [ -n "$record" ]; then
   if [ -z "$rec_sha" ] || ! git merge-base --is-ancestor "$rec_sha" "$head_sha"; then
     run_full "no-tested-main-commit"
   fi
+  [ "$rec_rc" = 0 ] || run_full "last-tested-commit-failed"
   base="$rec_sha"
 fi
 base_sha=""

@@ -286,7 +286,7 @@ def main(co: Checkout, tmp_path: Path) -> Main:
     return Main(co, tmp_path)
 
 
-@pytest.mark.parametrize("pytest_rc, advances", [(0, True), (1, True), (2, False), (124, False), (137, False)])
+@pytest.mark.parametrize("pytest_rc, advances", [(0, True), (2, False), (124, False), (137, False)])
 def test_main_is_compared_with_the_last_commit_whose_tests_gave_an_answer(co: Checkout, main: Main, pytest_rc, advances):
     """Known-bad: the push in between was stopped. Its change must stay in the next run's range."""
     first = co.base
@@ -330,7 +330,7 @@ def test_a_commit_already_tested_is_not_tested_again_and_keeps_its_answer(co: Ch
 @pytest.mark.parametrize("env", [RERUN, {"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_RUN_ATTEMPT": "1"}],
                          ids=["rerun", "manual"])
 def test_known_bad_a_rerun_of_a_recorded_failure_really_tests_again(co: Checkout, main: Main, env):
-    """HEAD is its own recorded commit, so the range is empty: that must ask for the full suite, not pass."""
+    """HEAD is its own recorded commit, so its range is empty: that must ask for the full suite, not pass."""
     main.record(co.head, 1)
     main.record(co.head, 1, full=True)
     done = main.run(AUTO, env)
@@ -338,6 +338,20 @@ def test_known_bad_a_rerun_of_a_recorded_failure_really_tests_again(co: Checkout
     assert main.records() == [f"{co.head} 1"] * 2
     assert main.run(FULL_MODE, env).returncode == 0
     assert co.pytest_targets() == FULL and main.records() == [f"{co.head} 0"] * 2
+
+
+@pytest.mark.parametrize("files", [[], ["tests/test_other.py"]], ids=["no-test-needed", "other-tests"])
+def test_known_bad_a_failed_commit_is_not_turned_green_by_the_next_push(co: Checkout, main: Main, files):
+    """The next push selects from its own change only, so it would not repeat the test that failed."""
+    main.record(co.base, 1)
+    co.scenario(select={"verdict": "targeted", "test_files": files})
+    done = main.run(AUTO)
+    assert done.returncode == 0 and "reason=last-tested-commit-failed deferred" in done.stdout
+    assert co.output.read_text().splitlines() == ["kind=full", "full=yes"]
+    assert co.calls("pytest") == [] and main.records() == [f"{co.base} 1", ""]
+    co.scenario(pytest_rc=1)
+    assert main.run(FULL_MODE).returncode == 1
+    assert co.pytest_targets() == FULL and main.records() == [f"{co.head} 1"] * 2
 
 
 def test_known_bad_a_targeted_pass_does_not_stand_in_for_the_full_suite(co: Checkout, main: Main):
