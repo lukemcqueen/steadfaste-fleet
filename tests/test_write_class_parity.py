@@ -364,23 +364,41 @@ def test_readonly_enforcer_truth(cmd):
         f"enforcer hook misclassified read-only command: {cmd}")
 
 
+_CLI_PATH = _REPO / "ops" / "scripts" / "loop-gov-classify.py"
+_CONTRACT_PATH = _REPO / "ops" / "services" / "fleet-governance" / "write_class.py"
+_CLI = _load(_CLI_PATH, "loop_gov_classify_t")
+
+
+def _cli_verdict(cmd, monkeypatch, capsys):
+    """The CLI's answer for one command, without starting a process: 215 rows at 50 ms each were 11 s of every
+    run. The contract is loaded once; test_classify_cli_as_a_process covers the process."""
+    monkeypatch.setattr(sys, "argv", ["loop-gov-classify", "--contract", str(_CONTRACT_PATH), cmd])
+    monkeypatch.setattr(_CLI, "_load_contract", lambda path: _CONTRACT)
+    rc = _CLI.main()
+    out, err = capsys.readouterr()
+    assert rc == 0, f"classify CLI failed on {cmd}: rc={rc} {err.strip()[:200]}"
+    return json.loads(out)
+
+
+@pytest.mark.parametrize("cmd,read_only", [
+    ("git status", True), ("grep -E 'a|b' f.txt 2>/dev/null", True), ("git commit -m x", False),
+    ("echo x > f", False)])
+def test_classify_cli_as_a_process(cmd, read_only):
+    r = subprocess.run([sys.executable, str(_CLI_PATH), "--contract", str(_CONTRACT_PATH), cmd],
+                       capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr[-300:]
+    assert json.loads(r.stdout)["read_only"] is read_only
+
+
 @pytest.mark.parametrize("cmd", READ_ONLY + COMPOUND_READ_ONLY)
-def test_classify_cli_readonly(cmd):
+def test_classify_cli_readonly(cmd, monkeypatch, capsys):
     """The classify CLI itself (the enforcer's subprocess) classifies the corpus read-only.
 
     A separate layer from `test_readonly_enforcer_truth`: it pins the CLI's own
     behavior against the corpus's known truth, independent of the enforcer's
-    argv construction and verdict parsing. Runs loop-gov-classify.py directly.
+    argv construction and verdict parsing. Runs loop-gov-classify.py's main() in-process.
     """
-    result = subprocess.run(
-        [sys.executable, str(_REPO / "ops" / "scripts" / "loop-gov-classify.py"),
-         "--contract", str(_REPO / "ops" / "services" / "fleet-governance" / "write_class.py"),
-         cmd],
-        capture_output=True, text=True, timeout=30,
-    )
-    assert result.returncode == 0, (
-        f"classify CLI failed on {cmd}: rc={result.returncode} {result.stderr.strip()[:200]}")
-    verdict = json.loads(result.stdout)
+    verdict = _cli_verdict(cmd, monkeypatch, capsys)
     assert verdict["read_only"] is True, (
         f"classify CLI misclassified read-only command: {cmd}, verdict={verdict}")
 
@@ -398,22 +416,14 @@ def test_write_enforcer_truth(cmd):
 
 
 @pytest.mark.parametrize("cmd", WRITES + EVASIONS)
-def test_classify_cli_write(cmd):
+def test_classify_cli_write(cmd, monkeypatch, capsys):
     """The classify CLI itself (the enforcer's subprocess) rejects write commands.
 
     Separate layer from `test_write_enforcer_truth`: pins the CLI's own behavior
     against the corpus's known truth, independent of the enforcer's argv
-    construction and verdict parsing. Runs loop-gov-classify.py directly.
+    construction and verdict parsing. Runs loop-gov-classify.py's main() in-process.
     """
-    result = subprocess.run(
-        [sys.executable, str(_REPO / "ops" / "scripts" / "loop-gov-classify.py"),
-         "--contract", str(_REPO / "ops" / "services" / "fleet-governance" / "write_class.py"),
-         cmd],
-        capture_output=True, text=True, timeout=30,
-    )
-    assert result.returncode == 0, (
-        f"classify CLI failed on {cmd}: rc={result.returncode} {result.stderr.strip()[:200]}")
-    verdict = json.loads(result.stdout)
+    verdict = _cli_verdict(cmd, monkeypatch, capsys)
     assert verdict["read_only"] is False, (
         f"classify CLI misclassified write command: {cmd}, verdict={verdict}")
 

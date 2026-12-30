@@ -19,6 +19,11 @@ credentials, or real network — and prove it. Born from telegram_notify S2
 (2026-08-08): tests silently wrote to `~/.steadfaste-fleet/state/` and read the
 real `~/.hermes/.env` until the module was restructured.
 
+This skill is about isolation. Where a test goes, what it may cost, and how to
+keep the suite small and fast are in `test-writing`; load both when you add a
+test. The seams below also make tests fast: an injected clock replaces a real
+sleep, and an in-process call with a patched send replaces a subprocess.
+
 ## When to Use
 
 - Writing a new Python module that reads env vars, paths, or config files
@@ -92,6 +97,11 @@ After the suite is green, confirm no real resources were touched:
 - No real credentials were read (check for side effects like real sends)
 - Grep the test file for real identifiers (chat ids, tokens, hostnames,
   `/home/<user>/` paths) — placeholder values only
+
+In steadfaste-fleet the suite does part of this for you: `tests/plugins/stand_in_home.py` runs every test with a home
+whose `~/.steadfaste-fleet/{data,state,logs}` start empty (the rest links to the real home). It is a net, not a licence:
+still pass `tmp_path`, because tests of one run share that home. A test about this host itself reads
+`stand_in_home.real_home()`, read only. A repo without such a net needs its own.
 
 ### 5. Override live-side-effect defaults EXPLICITLY — sandboxed inputs are not hermeticity
 

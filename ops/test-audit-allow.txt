@@ -1,0 +1,9 @@
+# Accepted findings of ops/scripts/quality/test-suite-audit.py --check.
+#
+#   <class> <path or nodeid>  # reason
+#
+# This list only shrinks. An entry whose finding is gone fails the check (stale-allow), so delete the line in the
+# change that fixes the file. Do not add a line for a new file: write the test as a pytest test instead.
+#
+# zero-test: test_*.py files that pytest imports without running a check. 29 at the first audit (2026-12-29), none
+# since 2026-12-30.

@@ -129,6 +129,9 @@ Sessions run the tests their change needs; nobody runs the full suite to push. T
 - a run that gives no verdict is `error`: not green, and not an alert. That covers a run stopped at the cap, a
   crash, an exit 0 that left no `measured:` line, and a worktree that does not hold exactly the tip's files (the
   suite is not started on one). The job runs such a tip again 30 minutes later, three runs at most;
+- the time of every test in the newest run with a verdict is kept in `timings.xml`. `orch-weekly-test-audit.py`
+  (Mondays 09:20, orchestrator hosts) reads it and reports to Telegram what got slower, was duplicated or never runs
+  since the last audit; full report in `<state>/test-audit/report.md`. It runs no test and changes nothing;
 - `FLEET_POST_LANDING_SUITE=off` in `agent.env` switches it off for a host.
 
 The doctor reports it (`ops/scripts/manage/fleet_doctor/test_lanes.py`, full run only):

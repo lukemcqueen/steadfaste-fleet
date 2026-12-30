@@ -819,6 +819,8 @@ register "ops/scripts/manage/outerloop.py"               "${FLEET_DEPLOY_HOME}/s
 register "ops/scripts/lib/handoff_schema.py"             "${FLEET_DEPLOY_HOME}/scripts/lib/handoff_schema.py"
 register "ops/scripts/quality/adversarial-verify.py"     "${FLEET_DEPLOY_HOME}/scripts/adversarial-verify.py"
 register "ops/scripts/quality/probe-gate-logic.py"      "${FLEET_DEPLOY_HOME}/scripts/probe-gate-logic.py"
+register "ops/scripts/quality/test-suite-audit.py"   "${FLEET_DEPLOY_HOME}/scripts/quality/test-suite-audit.py"
+register_orch "ops/scripts/quality/orch-weekly-test-audit.py" "${FLEET_DEPLOY_HOME}/scripts/quality/orch-weekly-test-audit.py"
 # Regenerates docs/evidence/full-suite-results.txt so "the suite is green" is a
 # reproducible artifact with a named revision, not a pasted transcript.
 register "ops/scripts/quality/full-suite-evidence.sh"   "${FLEET_DEPLOY_HOME}/scripts/full-suite-evidence.sh"

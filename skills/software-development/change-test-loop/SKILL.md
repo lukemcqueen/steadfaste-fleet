@@ -156,6 +156,10 @@ Do not run the full suite before a change to "capture the current state": the ho
 ### 8. If a failure appeared, diagnose and fix it before declaring done
 ### 9. Report
 
+### Adding or changing a test in the loop
+
+Load `test-writing` first. In short: the test goes in the file that already tests the subject; pytest must collect it (`def test_...`, not a `main()` script); no `time.sleep`; setup that tests only read is a module or session fixture; cases are rows of one `parametrize` table at the cheap level; the tests your change makes obsolete are deleted in the same change. Before committing run `python -m pytest <file> --durations=10` and look at what your test costs.
+
 ## Silent runs are defects: progress by default
 
 Any test run longer than a minute must print a progress line at least every 60 s (KST clock, done/total, %, pass/fail/skip, elapsed, ETA from the previous run, the running test, the slowest so far) and write `.pytest_progress.json`. Wire it in every repo you touch by default, not by flag:

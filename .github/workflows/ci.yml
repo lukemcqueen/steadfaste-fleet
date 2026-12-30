@@ -43,6 +43,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     continue-on-error: true
+    env:
+      # task-db.py exits on import without an identity, which ended the whole run before its first test.
+      AGENT_NAME: ci
     steps:
       - uses: actions/checkout@v4
         with:
@@ -54,6 +57,11 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements-dev.txt
+      - name: Install pdftotext (the briefing and evidence tests read PDFs)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq poppler-utils >/dev/null
+          pdftotext -v 2>&1 | head -1
       - name: Git identity for tests that commit
         run: |
           git config --global user.email ci@example.com
@@ -62,7 +70,7 @@ jobs:
         id: pytest
         run: |
           set -o pipefail
-          python -m pytest tests/ core/governance/tests/ -q -rf --tb=short 2>&1 | tee pytest.log
+          python -m pytest tests/ core/governance/tests/ -n 3 --dist loadfile -q -rf --tb=short 2>&1 | tee pytest.log
       - name: Failure summary (visible even though the job does not gate)
         if: always()
         run: |

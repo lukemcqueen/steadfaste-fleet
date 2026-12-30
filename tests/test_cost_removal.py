@@ -185,6 +185,12 @@ def test_missing_yaml_loader_warns_and_leaves_the_keys(tmp_path):
         encoding="utf-8",
     )
     stub.chmod(0o755)
+    # The function also probes /usr/bin/python3 and the fleet venvs by absolute path, all through `env`:
+    # answer "no ruamel" there, or this test passes or fails by what the host has installed.
+    probe = fake_bin / "env"
+    probe.write_text('#!/bin/sh\ncase "$*" in *"import ruamel.yaml"*) exit 1 ;; esac\nexec /usr/bin/env "$@"\n',
+                     encoding="utf-8")
+    probe.chmod(0o755)
 
     script = f"""
 set -uo pipefail

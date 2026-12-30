@@ -87,7 +87,7 @@ def test_a_prepared_install_is_restored_for_every_test(prepared_env):
     assert un(env, clone, "--all", "--purge", "--yes").returncode == 0
     (env.home / "left-behind").write_text("x\n")
     env.gitconfig.write_text("")
-    assert env.snapshot(env.tmp) != before
+    assert not (env.deploy / ".steadfaste-deploy").exists(), "the shared install really was taken apart"
     again, clone2 = prepared_env("uninstall-claude", install)
     assert (again.tmp, clone2) == (env.tmp, clone), "restored at the same path"
     assert again.snapshot(again.tmp) == before

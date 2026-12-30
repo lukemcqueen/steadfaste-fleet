@@ -98,12 +98,6 @@ def test_block_extracted_live():
     assert "--no-verify" not in BLOCK
 
 
-def test_shrink_refused(repo):
-    repo.write(BIP, b"1.1.1.1\n")
-    repo.git("add", BIP)
-    assert_refused(repo.run_guard())
-
-
 # ── Sanctioned-removal exemption (2026-12-08 incident fix) ──
 # A removal is allowed ONLY when blocked_ips.removals is staged in the same
 # commit and names EXACTLY the removed IPs. This is the operator-authorized

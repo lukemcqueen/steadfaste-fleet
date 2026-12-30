@@ -137,8 +137,8 @@ def servers(tmp_path, monkeypatch):
     bus = MockBus()
     tg_srv = HTTPServer((LOOPBACK, 0), make_handler(tg))
     bus_srv = HTTPServer((LOOPBACK, 0), bus_handler(bus))
-    threading.Thread(target=tg_srv.serve_forever, daemon=True).start()
-    threading.Thread(target=bus_srv.serve_forever, daemon=True).start()
+    threading.Thread(target=tg_srv.serve_forever, args=(0.01,), daemon=True).start()
+    threading.Thread(target=bus_srv.serve_forever, args=(0.01,), daemon=True).start()
     state_dir = tmp_path / "state"
     _stub_network(monkeypatch, tg, bus)
     yield {
