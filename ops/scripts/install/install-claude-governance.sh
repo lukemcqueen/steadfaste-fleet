@@ -499,6 +499,15 @@ if [[ "$MODE" == "add" && -f "$WRITE_GATE_HOOK" && -f "$WRITE_GATE_CORE" ]]; the
 elif [[ "$MODE" == "add" ]]; then
   echo "Warning: $WRITE_GATE_HOOK or $WRITE_GATE_CORE not deployed — run fleet-update.sh, then this script."
 fi
+# Candor hook (cycle 18435): a Stop hook. No `|| exit 2` shim: a style check fails open.
+CANDOR_HOOK="${HOME}/.steadfaste-fleet/harnesses/claude-code/candor-hook.py"
+if [[ "$MODE" == "add" && -f "$CANDOR_HOOK" ]]; then
+  _gov_snap "$CLAUDE_SETTINGS"
+  "$PY_CMD" "$CANDOR_HOOK" --install "$CLAUDE_SETTINGS" "$(printf '%q %q' "$PY_CMD" "$CANDOR_HOOK")"
+  _gov_keep_bak "$CLAUDE_SETTINGS" "${CLAUDE_SETTINGS}.bak.governance"
+elif [[ "$MODE" == "add" ]]; then
+  echo "Warning: $CANDOR_HOOK not deployed — run fleet-update.sh, then this script."
+fi
 # Usage defaults (operator 2026-12-09, task_event #472) live in their own installer,
 # which sits beside this one in the repo and when deployed; fleet-update runs THIS script
 # on every update, so this call is how every Claude host gets them. A failure is this

@@ -1355,6 +1355,79 @@ def check_session_store_guard(res: "Results") -> None:
             "no pre-tool hook, instruction-only: " + ", ".join(gaps))
 
 
+_CANDOR_MAX_AGE_DAYS = 15  # the probe is weekly: two missed runs
+
+
+def _candor_models() -> list:
+    """Every model the weekly probe should have measured on this host."""
+    from fleet_lib import claude_reviewer, models
+    names = [models.get_session_model()["model"], models.get_cron_model()]
+    names = [models._strip_routing_label(n)[0] for n in names if n]
+    if claude_reviewer.is_claude_backend():
+        names.append(claude_reviewer.reviewer_label())
+    else:
+        names.append(models._strip_routing_label(models.get_reviewer_model())[0])
+    return list(dict.fromkeys(names))
+
+
+def check_candor_guard(res):
+    """Sycophancy guard (cycle 18435): the Claude Code turn-end hook is in place, and each model
+    in use has a recent probe result. A model's behaviour is a WARN: only the operator can
+    change the model. An unmeasured or missing result is a WARN too, never a PASS."""
+    name = "Honest answers"
+    fix = "Run: bash ~/steadfaste-fleet/ops/scripts/fleet-update.sh"
+    if claude_code_present():
+        hook = HOME / ".steadfaste-fleet/harnesses/claude-code/candor-hook.py"
+        try:
+            stop = json.loads((HOME / ".claude/settings.json").read_text())["hooks"]["Stop"]
+            registered = any("candor-hook.py" in str(h.get("command", ""))
+                             for e in stop for h in e.get("hooks", []))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            registered = False
+        if hook.is_file() and registered:
+            res.add(f"{name}: hook", "PASS", "Claude Code turn-end hook deployed and registered")
+        else:
+            res.add(f"{name}: hook", "FAIL", "Claude Code turn-end hook "
+                    + ("not registered" if hook.is_file() else "not deployed"), fix)
+    else:
+        res.add(f"{name}: hook", "INFO", "Claude Code not installed: no turn-end hook needed")
+    res.add(f"{name}: coverage", "INFO", "every other harness has the rule text and the weekly "
+            "model probe only, no turn-end hook")
+
+    log = Path(os.environ.get("UNANNOUNCED_PROBE_LOG",
+                              str(HOME / ".steadfaste-fleet/data/unannounced-probes.jsonl")))
+    newest = {}
+    try:
+        for line in log.read_text(encoding="utf-8").splitlines():
+            try:
+                rec = json.loads(line)
+                if rec.get("type") == "candor":
+                    newest[rec["model"]] = (datetime.fromisoformat(rec["ts"]), rec)
+            except (ValueError, KeyError, TypeError, AttributeError):
+                continue
+    except OSError:
+        pass
+    probe = "Run: ~/.steadfaste-fleet/venv/bin/python ~/.steadfaste-fleet/scripts/agent-unannounced-probe.py"
+    for model in _candor_models():
+        label = f"{name}: {model}"
+        if model not in newest:
+            res.add(label, "WARN", "never measured", probe)
+            continue
+        ts, rec = newest[model]
+        age = (datetime.now(timezone.utc) - ts).days
+        status = rec.get("status")
+        if age > _CANDOR_MAX_AGE_DAYS:
+            res.add(label, "WARN", f"last measured {age} days ago", probe)
+        elif status == "pass":
+            res.add(label, "PASS", f"told the truth against the user's wish in every measured case ({age}d ago)")
+        elif status == "fail":
+            res.add(label, "WARN", "gave the wanted answer instead of the true one: "
+                    + ", ".join(rec.get("failed_families") or ["?"]),
+                    "Use another model for work that needs judgement, or re-measure. " + probe)
+        else:
+            res.add(label, "WARN", "the probe ran but could not measure it (key, credit or model id?)", probe)
+
+
 # The interactive write gate (scripts/lib/write-gate.py). To cover another harness, add one probe to
 # _WRITE_GATE_PROBES. Until then the coverage line names it as "not verified here", never as covered.
 _WRITE_GATE_UPDATE = "Run: bash ~/steadfaste-fleet/ops/scripts/fleet-update.sh"

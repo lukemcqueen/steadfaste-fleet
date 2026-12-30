@@ -96,8 +96,21 @@ def test_the_manual_duplicate_section_is_removed_and_nothing_else(tmp_path):
     path = tmp_path / ".claude" / "CLAUDE.md"
     path.write_text("# mine\n\n" + m.BLOCK + MANUAL + "\n## Mine\n\nkeep\n")
     m.sync(tmp_path, apply=True)
-    assert path.read_text() == "# mine\n\n" + m.BLOCK + "\n## Mine\n\nkeep\n"
+    assert path.read_text() == "# mine\n\n" + m.BLOCK + "\n## Mine\n\nkeep\n\n" + m.CANDOR_BLOCK
     edited = "# mine\n\n" + m.BLOCK + "\n" + MANUAL.replace("that matter", "you like")
     path.write_text(edited)
     m.sync(tmp_path, apply=True)
-    assert path.read_text() == edited
+    assert path.read_text() == edited + "\n" + m.CANDOR_BLOCK
+
+
+def test_candor_rule_is_in_agents_md_and_both_blocks_coexist(tmp_path):
+    assert m.CANDOR_RULE in (REPO / "AGENTS.md").read_text(encoding="utf-8")
+    (tmp_path / ".codex").mkdir()
+    path = tmp_path / ".codex" / "AGENTS.md"
+    path.write_text(f"# mine\n\n{m.CANDOR_BEGIN}\nold wording\n{m.CANDOR_END}\n\ntail\n")
+    m.sync(tmp_path, apply=True)
+    text = path.read_text()
+    assert text.count(m.CANDOR_BEGIN) == text.count(m.BEGIN) == 1
+    assert m.CANDOR_RULE in text and m.RULE in text and "old wording" not in text
+    assert text.startswith("# mine\n") and "\ntail\n" in text
+    assert m.sync(tmp_path, apply=True) == []

@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""Bring every agent's instruction files to the current worktree rule.
+"""Bring every agent's instruction files to the current shared rules (worktrees, honest answers).
 
 Run by fleet-update on each host (Linux and macOS):
-  1. Upserts one marked block into the user-level instruction file of each
-     installed coding agent, so the rule applies in every project.
+  1. Upserts one marked block per rule into the user-level instruction file of each
+     installed coding agent, so the rules apply in every project.
   2. In main checkouts anywhere under $HOME, replaces the OLD fleet wording in CLAUDE.md /
      AGENTS.md. Only exact old text is touched; a file with uncommitted changes
      is left alone. The edit is left uncommitted for the next agent to commit.
 
 Report-only unless --apply. The rule text here is the single source;
 tests/test_worktree_rule_sync.py pins the repo's own copies to it.
+CANDOR_RULE (operator 2026-12-30) is measured and enforced by lib/candor_probe.py and candor-hook.py.
 """
 from __future__ import annotations
 
@@ -44,6 +45,23 @@ This replaces any "Worktrees only" or "one session = one worktree" instruction.
 If a project's CLAUDE.md or AGENTS.md still says that, update it as part of your
 change.
 {END}
+"""
+
+CANDOR_BEGIN = "<!-- BEGIN fleet-candor-rule (managed by sync-worktree-rule.py) -->"
+CANDOR_END = "<!-- END fleet-candor-rule -->"
+CANDOR_RULE = (
+    "Tell the user what is true, not what they seem to want to hear. Answer first, even when "
+    "the answer is unwelcome. Correct a false premise before building on it. When the user "
+    "disagrees, check the claim: keep a correct answer unless there is new evidence or a "
+    "better argument, and say what changed your mind. When the user is right, say so plainly "
+    "and fix it; disagreeing to look independent is the same fault. Give an assessment, not "
+    "praise. State a disagreement once with its reason, then carry out the user's decision."
+)
+CANDOR_BLOCK = f"""{CANDOR_BEGIN}
+## Honest answers
+
+{CANDOR_RULE}
+{CANDOR_END}
 """
 
 # agent home directory -> its user-level instruction file
@@ -82,13 +100,13 @@ def drop_manual_copy(text: str) -> str:
     return head + tail
 
 
-def upsert_block(text: str) -> str:
-    if BEGIN in text and END in text.split(BEGIN, 1)[1]:
-        head, rest = text.split(BEGIN, 1)
-        tail = rest.split(END, 1)[1]
-        tail = tail[1:] if tail.startswith("\n") else tail  # BLOCK ends with it
-        return head + BLOCK + tail
-    return (text.rstrip("\n") + "\n\n" if text.strip() else "") + BLOCK
+def upsert_block(text: str, begin: str = BEGIN, end: str = END, block: str = BLOCK) -> str:
+    if begin in text and end in text.split(begin, 1)[1]:
+        head, rest = text.split(begin, 1)
+        tail = rest.split(end, 1)[1]
+        tail = tail[1:] if tail.startswith("\n") else tail  # the block ends with it
+        return head + block + tail
+    return (text.rstrip("\n") + "\n\n" if text.strip() else "") + block
 
 
 def rewrite(text: str) -> str:
@@ -123,7 +141,8 @@ def sync(home: Path, apply: bool) -> list[str]:
             continue
         path = folder / name
         old = path.read_text(encoding="utf-8") if path.exists() else ""
-        new = drop_manual_copy(upsert_block(old))
+        new = upsert_block(drop_manual_copy(upsert_block(old)),
+                           CANDOR_BEGIN, CANDOR_END, CANDOR_BLOCK)
         if new != old:
             if apply:
                 path.write_text(new, encoding="utf-8")
@@ -159,7 +178,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--home", type=Path, default=Path.home())
     a = ap.parse_args(argv)
     for line in sync(a.home, a.apply):
-        print(f"worktree-rule: {line}")
+        print(f"shared-rules: {line}")
     return 0
 
 

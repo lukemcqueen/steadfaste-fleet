@@ -804,6 +804,7 @@ register "ops/scripts/lib/heavy-slot.py"                 "${FLEET_DEPLOY_HOME}/s
 register "ops/scripts/lib/test-select.py"                "${FLEET_DEPLOY_HOME}/scripts/lib/test-select.py"
 register "ops/scripts/lib/test-receipt-check.py"         "${FLEET_DEPLOY_HOME}/scripts/lib/test-receipt-check.py"
 register "ops/scripts/fleet-test.sh"                     "${FLEET_DEPLOY_HOME}/scripts/fleet-test.sh"
+register "ops/scripts/lib/candor_probe.py"               "${FLEET_DEPLOY_HOME}/scripts/lib/candor_probe.py"
 register "ops/scripts/lib/session-store-guard.py"        "${FLEET_DEPLOY_HOME}/scripts/lib/session-store-guard.py"
 # The interactive write gate's one decision core (cycle 16930); every harness adapter runs this copy.
 register "ops/scripts/lib/write-gate.py"                 "${FLEET_DEPLOY_HOME}/scripts/lib/write-gate.py"
@@ -1215,6 +1216,8 @@ register "ops/install/harnesses/claude-code/skill-load-hook.py" "${FLEET_DEPLOY_
 register "ops/install/harnesses/claude-code/no-verify-hook.py" "${FLEET_DEPLOY_HOME}/harnesses/claude-code/no-verify-hook.py"
 # Session-store guard hook (2026-12-17): keeps agents out of other projects' memory/transcripts.
 register "ops/install/harnesses/claude-code/session-store-hook.py" "${FLEET_DEPLOY_HOME}/harnesses/claude-code/session-store-hook.py"
+# Candor hook (cycle 18435): one check when a reply gives way to pushback with no evidence.
+register "ops/install/harnesses/claude-code/candor-hook.py" "${FLEET_DEPLOY_HOME}/harnesses/claude-code/candor-hook.py"
 # Write-gate hook (cycle 16930): the Claude Code adapter over scripts/lib/write-gate.py.
 register "ops/install/harnesses/claude-code/write-gate-hook.py" "${FLEET_DEPLOY_HOME}/harnesses/claude-code/write-gate-hook.py"
 # Codex adapter over the same gate; install-codex-governance.sh registers it in $CODEX_HOME/hooks.json.
@@ -4599,7 +4602,7 @@ except: print('error')
   if ! $DRY_RUN && [[ -f "${FLEET_DEPLOY_HOME}/scripts/sync-worktree-rule.py" ]]; then
     _wtr_py="${_fleet_venv:-}"; [[ -x "$_wtr_py" ]] || _wtr_py="python3"
     "$_wtr_py" "${FLEET_DEPLOY_HOME}/scripts/sync-worktree-rule.py" --apply 2>&1 \
-      | sed 's/^/  /' || warn "worktree-rule sync failed (non-fatal)"
+      | sed 's/^/  /' || warn "shared-rules sync failed (non-fatal)"
   fi
 
   _step "doctor"

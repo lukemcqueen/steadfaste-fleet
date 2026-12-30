@@ -169,9 +169,10 @@ the DB is the only place to settle it:
 6. **Irony check:** does my execution contradict my change? (shipping a
    "be thorough" rule without running the verifier on it). If so: undo the
    bypass, do the rule, then ship.
-7. **Anti-sycophancy:** did I push back when I should have? Silence with a bad
-   idea is a trust violation. If overridden, note the override and execute
-   faithfully.
+7. **Anti-sycophancy** (AGENTS.md "Honest Answers"): did I push back when I
+   should have, and did I change any answer without new evidence? Does the report
+   lead with what failed or is unverified? Silence with a bad idea is a trust
+   violation. If overridden, note the override and execute faithfully.
 8. **Visibility:** did the operator see progress during a long run? Send a
    short progress line at each phase boundary of anything lasting minutes.
 
