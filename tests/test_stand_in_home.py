@@ -27,6 +27,7 @@ def test_careless():
     for sub in ("data", "state", "logs"):
         subprocess.run(["bash", "-c", f"echo x > ~/.steadfaste-fleet/{{sub}}/from-a-subprocess"], check=True)
         subprocess.run(["bash", "-c", f"echo x > ~/.hermes/{{sub}}/by-another-name"], check=True)
+    subprocess.run([Path.home() / ".hermes/bin/hermes"], check=True)
     assert not [k for k in os.environ if k in ("GOVERNANCE_STATE_DIR", "LOOP_GOV_DB", "STEADFASTE_STATE_DIR")]
 '''
 
@@ -51,7 +52,11 @@ def test_known_bad_a_careless_test_leaves_the_live_fleet_directory_alone(tmp_pat
     (suite / where / "test_careless.py").write_text(
         CARELESS.format(server=str(REPO / "mcp-servers/loop-gov-mcp.py")))
     (suite / "pytest.ini").write_text(f"[pytest]\npythonpath = {REPO}/tests/plugins\n")
-    (home / ".hermes").mkdir()
+    # As Hermes does: it rewrites its own launcher with the path at which it sees its Python.
+    launcher = home / ".hermes/bin/hermes"
+    launcher.parent.mkdir(parents=True)
+    launcher.write_text(f'#!/bin/sh\n[ -n "${stand_in_home.HERMES_FIXED}" ] || {{ echo "exec $HOME/python" > "$0"; exit; }}\n')
+    launcher.chmod(0o755)
     for name in stand_in_home.LIVE:
         (home / ".hermes" / name).symlink_to(home / FLEET / name)
     killed, going = (home / ".cache" / f"{stand_in_home.PREFIX}{n}" for n in ("killed", "going"))
@@ -61,6 +66,7 @@ def test_known_bad_a_careless_test_leaves_the_live_fleet_directory_alone(tmp_pat
     held = stand_in_home._locked(going)
     before = {k: v for k, v in _tree(home).items() if ".cache" not in k}
     env = dict(os.environ)
+    env.pop(stand_in_home.HERMES_FIXED, None)       # this run has it; the inner run must set its own
     env.update(HOME=str(home), GOVERNANCE_STATE_DIR=str(home / FLEET / "state"),
                STEADFASTE_STATE_DIR=str(home / FLEET / "state"), LOOP_GOV_DB=str(home / FLEET / "data/loop-governance.db"),
                # set but HOME is the real one: a leftover, which must not switch the isolation off
@@ -81,6 +87,34 @@ def test_a_home_that_cannot_hold_a_stand_in_stops_the_run_with_the_reason(tmp_pa
     with pytest.raises(pytest.UsageError, match="stand-in home cannot be made"):
         stand_in_home.isolate(None)
     assert Path.home() == tmp_path
+
+
+# Hermes' own start-up decision, with every step that writes replaced by a note.
+HERMES_START = '''
+import sys
+from pathlib import Path
+root = Path(sys.argv[1])
+sys.path.insert(0, str(root))
+from hermes_cli import venv_sync
+did = []
+for step in ("publish_launchers", "_finish_source_update", "_sync_source_dependencies"):
+    assert hasattr(venv_sync, step), step
+    setattr(venv_sync, step, lambda *a, _step=step, **k: did.append(_step))
+sys.argv = [str(root / "hermes")]
+venv_sync.prepare_launch(root, ["config"])
+print("did", did)
+'''
+
+
+def test_the_installed_hermes_writes_nothing_when_a_test_starts_it():
+    hermes = Path.home() / ".hermes"
+    root = (hermes / "hermes-agent").resolve()
+    # by its real path, as the launcher starts it
+    pythons = sorted((stand_in_home.real_home() / ".hermes/tools").glob("python-3*/bin/python3"))
+    if not (root / "hermes_cli/venv_sync.py").is_file() or not pythons:
+        pytest.skip("no Hermes with its own Python on this host")
+    r = subprocess.run([pythons[-1], "-B", "-c", HERMES_START, root], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0 and r.stdout.strip() == "did []", r.stdout + r.stderr
 
 
 def test_this_run_is_isolated():
