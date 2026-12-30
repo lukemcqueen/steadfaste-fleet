@@ -221,3 +221,54 @@ def test_the_agreement_check_can_fail(monkeypatch):
     _, calls, _ = _run(mod, _payload(sid="76b8409c-resumed-new"),
                        resolve=lambda sid, cwd: label + "9af7739e-resumed-original")
     assert calls[0]["session_key"] != _gate().evidence_session_id(label + "9af7739e-resumed-original")
+
+
+@pytest.mark.parametrize("covering, expected", [
+    ("local-" + "a" * 64, "own"),              # the 2026-12-30 report: a peer's lock
+    ("sess_claude_session_peer", "own"),
+    ("sess_pi_xyz", "own"),
+    ("sess_0123456789ab", "covering"),         # unnamed, shared lock on this tree
+    ("sess_claude_session_me", "covering"),    # its own lock
+])
+def test_reads_are_filed_where_the_gate_looks_when_a_lock_covers_the_checkout(
+        monkeypatch, tmp_path, covering, expected):
+    """Drive the REAL gate over a real lock file: the hook must pick the same id,
+    and never another named session's."""
+    own = "sess_claude_session_me"
+    gate = _gate()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / ".governance-x.json").write_text(json.dumps(
+        {"session_id": covering, "repo_slug": "repo", "repo_path": str(repo)}))
+    monkeypatch.setattr(gate, "GOV_DIR", state)
+    monkeypatch.setattr(gate, "repo_root", lambda: repo)
+    monkeypatch.setattr(gate, "harness_pid", lambda: 0)
+    for var, _ in gate.SESSION_ENV:
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.delenv("HERMES_SESSION_ID", raising=False)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "me")
+
+    mod = _load()
+    key = mod.evidence_key({"session_id": own, "effective_session_id": covering,
+                            "lock_is_mine": covering == own})
+    assert key == {"own": own, "covering": covering}[expected]
+    assert key == gate.evidence_session_id(gate.active_session_id("repo"))
+
+
+def test_the_shared_id_shape_is_the_gates():
+    assert _load().SHARED_SESSION_ID.pattern == _gate().SHARED_SESSION_ID.pattern
+
+
+def test_the_server_answer_is_resolved_through_evidence_key(monkeypatch):
+    """The known-bad answer, through the real parsing path."""
+    mod = _load()
+    answer = {"session_id": "sess_claude_session_me", "lock_is_mine": False,
+              "effective_session_id": "local-peer"}
+
+    class Done:
+        stdout = "DEBUG noise\n" + json.dumps(answer)
+
+    monkeypatch.setattr(mod.subprocess, "run", lambda *a, **k: Done)
+    assert mod.resolve_session_key("me", "") == "sess_claude_session_me"
