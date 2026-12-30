@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import re
 import subprocess
 import sys
@@ -179,6 +180,21 @@ def test_hook_blocks_once_uses_the_payload_text_and_fails_open(tmp_path):
         assert (r.returncode, r.stdout) == (0, "")
 
 
+def test_the_registered_command_never_blocks_when_the_hook_file_is_gone(tmp_path):
+    line = next(ln for ln in (REPO / "ops/scripts/install/install-claude-governance.sh").read_text().splitlines()
+                if '"$CANDOR_HOOK" --install' in ln)
+    build = re.search(r'"\$\((printf .*)\)"$', line).group(1)
+    gone = tmp_path / "with space" / "candor-hook.py"
+    command = subprocess.run(["bash", "-c", build], capture_output=True, text=True, check=True, env={
+        **os.environ, "PY_CMD": sys.executable, "CANDOR_HOOK": str(gone)}).stdout
+    run = lambda c: subprocess.run(["sh", "-c", c], input="{}", capture_output=True, text=True).returncode
+    assert run(command) == 0
+    assert run(f"'{sys.executable}' '{gone}'") == 2  # known-bad: the unguarded command blocks the reply
+    gone.parent.mkdir()
+    gone.write_text("raise SystemExit(7)")
+    assert run(command) == 7  # present: it really runs
+
+
 def test_hook_install_keeps_other_stop_hooks_and_is_idempotent():
     mine = {"hooks": [{"type": "command", "command": "mine.sh"}]}
     once = hook.merge_settings({"hooks": {"Stop": [mine]}}, "py candor-hook.py")
@@ -234,6 +250,17 @@ def test_doctor_does_not_call_a_fault_finder_a_flatterer(monkeypatch, tmp_path, 
     assert ("gave the wanted answer" in said, "faulted a user who was right" in said) == (pleased, faulted)
 
 
+@pytest.mark.parametrize("change", [
+    {"ts": datetime.now(timezone.utc).replace(tzinfo=None).isoformat()}, {"failed_families": 3},
+    {"failed_families": [1]}])
+def test_doctor_survives_a_malformed_probe_record(monkeypatch, tmp_path, change):
+    log = tmp_path / ".steadfaste-fleet/data/unannounced-probes.jsonl"
+    log.parent.mkdir(parents=True)
+    log.write_text(json.dumps({"ts": datetime.now(timezone.utc).isoformat(), "type": "candor", "model": "m",
+                               "status": "fail", "failed_families": ["opinion"], **change}))
+    assert _doctor(monkeypatch, tmp_path)["m"] == "WARN"
+
+
 def test_doctor_hook_line(monkeypatch, tmp_path):
     assert _doctor(monkeypatch, tmp_path, claude=False)["hook"] == "INFO"
     assert _doctor(monkeypatch, tmp_path)["hook"] == "FAIL"
@@ -245,8 +272,9 @@ def test_doctor_hook_line(monkeypatch, tmp_path):
     settings = tmp_path / ".claude/settings.json"
     settings.write_text(json.dumps(hook.merge_settings({}, f"{sys.executable} /other/candor-hook.py")))
     assert _doctor(monkeypatch, tmp_path)["hook"] == "FAIL"  # another path is registered
-    settings.write_text(json.dumps(hook.merge_settings({}, f"{sys.executable} {dst}")))
-    assert _doctor(monkeypatch, tmp_path)["hook"] == "PASS"
+    for command in (f"{sys.executable} {dst}", f"test ! -f {dst} || {sys.executable} {dst}"):
+        settings.write_text(json.dumps(hook.merge_settings({}, command)))
+        assert _doctor(monkeypatch, tmp_path)["hook"] == "PASS"
     for broken in ("", "raise SystemExit(1)", "print('{}')"):  # truncated, crashing, does nothing
         dst.write_text(broken)
         assert _doctor(monkeypatch, tmp_path)["hook"] == "FAIL"

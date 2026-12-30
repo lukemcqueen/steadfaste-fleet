@@ -499,11 +499,12 @@ if [[ "$MODE" == "add" && -f "$WRITE_GATE_HOOK" && -f "$WRITE_GATE_CORE" ]]; the
 elif [[ "$MODE" == "add" ]]; then
   echo "Warning: $WRITE_GATE_HOOK or $WRITE_GATE_CORE not deployed — run fleet-update.sh, then this script."
 fi
-# Candor hook (cycle 18435): a Stop hook. No `|| exit 2` shim: a style check fails open.
+# Candor hook (cycle 18435): a Stop hook, and a style check, so it fails open. The file test is part of
+# that: python exits 2 when its script is gone, and Claude Code reads 2 from a Stop hook as a block.
 CANDOR_HOOK="${HOME}/.steadfaste-fleet/harnesses/claude-code/candor-hook.py"
 if [[ "$MODE" == "add" && -f "$CANDOR_HOOK" ]]; then
   _gov_snap "$CLAUDE_SETTINGS"
-  "$PY_CMD" "$CANDOR_HOOK" --install "$CLAUDE_SETTINGS" "$(printf '%q %q' "$PY_CMD" "$CANDOR_HOOK")"
+  "$PY_CMD" "$CANDOR_HOOK" --install "$CLAUDE_SETTINGS" "$(printf 'test ! -f %q || %q %q' "$CANDOR_HOOK" "$PY_CMD" "$CANDOR_HOOK")"
   _gov_keep_bak "$CLAUDE_SETTINGS" "${CLAUDE_SETTINGS}.bak.governance"
 elif [[ "$MODE" == "add" ]]; then
   echo "Warning: $CANDOR_HOOK not deployed — run fleet-update.sh, then this script."
