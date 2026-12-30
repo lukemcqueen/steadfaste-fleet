@@ -35,7 +35,11 @@ def _release_dead_run_locks():
     if os.name != "posix":
         return
     temproot = os.environ.get("PYTEST_DEBUG_TEMPROOT") or tempfile.gettempdir()
-    for lock in pathlib.Path(temproot, f"pytest-of-{getpass.getuser()}").glob("pytest-*/.lock"):
+    try:
+        user = getpass.getuser()
+    except (ImportError, KeyError, OSError):
+        user = "unknown"  # the name pytest falls back to
+    for lock in pathlib.Path(temproot, f"pytest-of-{user}").glob("pytest-*/.lock"):
         try:
             pid = int(lock.read_text())
             if pid > 0:

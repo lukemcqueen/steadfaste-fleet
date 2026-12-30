@@ -5,6 +5,7 @@ without the fix and must leave files: that shows the check can fail.
 """
 import configparser
 import getpass
+import importlib.util
 import os
 import pathlib
 import shutil
@@ -93,3 +94,22 @@ def test_a_live_runs_tree_is_left_alone(tmp_path):
     run = _dead_run(tmp_path, os.getpid())
     _run(tmp_path, _repo_settings(), conftest=True)
     assert (run / "leftover").exists() and (run / ".lock").exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the lock sweep needs POSIX pids")
+@pytest.mark.parametrize("error", [KeyError, OSError])
+def test_the_sweep_survives_a_uid_with_no_user_name(tmp_path, monkeypatch, error):
+    spec = importlib.util.spec_from_file_location("root_conftest", REPO / "conftest.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    run = tmp_path / "pytest-of-unknown" / "pytest-0"
+    run.mkdir(parents=True)
+    (run / ".lock").write_text(str(_exited_pid()))
+
+    def no_user():
+        raise error("no passwd entry")
+
+    monkeypatch.setattr(getpass, "getuser", no_user)
+    monkeypatch.setenv("PYTEST_DEBUG_TEMPROOT", str(tmp_path))
+    module._release_dead_run_locks()
+    assert not (run / ".lock").exists()
