@@ -255,19 +255,27 @@ def test_missing_gate_or_python_blocks(tmp_path):
     assert blocked and "failed closed" in blocked
 
 
+def _ends(pid, within=5):
+    end = time.monotonic() + within
+    while time.monotonic() < end:
+        state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+        if not state or state.startswith("Z"):          # gone, or dead and waiting for its new parent
+            return True
+        time.sleep(0.05)
+    return False
+
+
 @needs_js
 def test_a_hanging_gate_is_killed_and_blocks(tmp_path):
-    marker = tmp_path / "survived"
-    body = ("import subprocess\nsubprocess.Popen([sys.executable, '-c', "
-            f"'import sys, time; time.sleep(4); open(sys.argv[1], \"w\")', {str(marker)!r}])\n"
-            "time.sleep(60)\n")
+    pid = tmp_path / "grandchild"
+    body = ("import subprocess\nchild = subprocess.Popen(['sleep', '60'])\n"
+            f"open({str(pid)!r}, 'w').write(str(child.pid))\ntime.sleep(60)\n")
     fast = PLUGIN.read_text().replace("CORE_TIMEOUT_MS = 30_000", "CORE_TIMEOUT_MS = 1_500")
     assert fast != PLUGIN.read_text()
     began = time.monotonic()
     [blocked] = _call(_home(tmp_path, body), SHELL, source=fast)
     assert blocked and "no verdict in 1.5 s" in blocked and time.monotonic() - began < 15
-    time.sleep(4)
-    assert not marker.exists(), "the gate's grandchild outlived the timeout"
+    assert _ends(int(pid.read_text())), "the gate's grandchild outlived the timeout"
 
 
 @needs_js

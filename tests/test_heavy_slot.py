@@ -18,6 +18,7 @@ import signal
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -356,7 +357,7 @@ def test_a_sigkilled_holder_does_not_leak_its_slot(hs, tmp_path):
 
 def test_a_dead_waiter_loses_its_place_and_blocks_nobody(hs, tmp_path):
     """Known-bad case: a queue that remembered a killed waiter would stall everyone behind it."""
-    h = _holder(tmp_path, seconds=4)
+    h = _holder(tmp_path, seconds=None)
     w = _start(tmp_path, "run", "--label", "doomed", "--", "true")
     try:
         _queued(tmp_path, "doomed")
@@ -364,6 +365,7 @@ def test_a_dead_waiter_loses_its_place_and_blocks_nobody(hs, tmp_path):
         w.wait()
         assert hs._tickets("long") == []
         assert not list((tmp_path / "slots" / "queue").glob("*.ticket"))
+        _let_go(tmp_path)
         assert _run(tmp_path, "run", "--label", "after", "--", "true").returncode == 0
     finally:
         _stop(h, w)
@@ -605,6 +607,18 @@ def _pytest(root, tmp_path, *args, **extra):
     return r
 
 
+def _pytest_let_through(root, tmp_path, queued_for, *args):
+    """A pytest run that queues behind a _holder(seconds=None), which ends `queued_for` seconds after that."""
+    with ThreadPoolExecutor(1) as pool:
+        run = pool.submit(_pytest, root, tmp_path, *args)
+        try:
+            _queued(tmp_path, "pytest:repo")
+            time.sleep(queued_for)
+        finally:
+            _let_go(tmp_path)
+        return run.result()
+
+
 def test_lane_choice_is_quick_only_when_the_recorded_durations_say_so():
     pp = _load(PLUGIN, "progress_plugin_under_test")
     ids = [f"t.py::t{i}" for i in range(10)]
@@ -704,9 +718,9 @@ def test_a_parallel_worker_takes_no_slot_of_its_own():
 def test_pytest_queues_behind_a_full_lane_and_then_runs(tmp_path):
     """Known-bad case (the operator's complaint): the old plugin exited 75 here and the tests never ran."""
     root = _mini_repo(tmp_path)
-    h = _holder(tmp_path, seconds=4)
+    h = _holder(tmp_path, seconds=None)
     try:
-        r = _pytest(root, tmp_path, "--fleet-lane=long")
+        r = _pytest_let_through(root, tmp_path, 0, "--fleet-lane=long")
         assert r.returncode == 0 and "1 passed" in r.out, r.out
         assert "queued in the long lane" in r.out and "started after waiting" in r.out
     finally:
@@ -714,13 +728,13 @@ def test_pytest_queues_behind_a_full_lane_and_then_runs(tmp_path):
 
 
 def test_time_spent_queued_does_not_count_against_the_run_limit(tmp_path):
-    """Known-bad case: with the limit running from pytest_configure, a 5 s queue under a 3 s limit ends in exit 124
+    """Known-bad case: with the limit running from pytest_configure, a 2.5 s queue under a 2 s limit ends in exit 124
     before a single test starts: waited, then killed, never ran."""
-    root = _mini_repo(tmp_path, ini="fleet_run_timeout = 3\n")
+    root = _mini_repo(tmp_path, ini="fleet_run_timeout = 2\n")
     shutil.copy(REPO / "conftest.py", root / "conftest.py")
-    h = _holder(tmp_path, seconds=6)
+    h = _holder(tmp_path, seconds=None)
     try:
-        r = _pytest(root, tmp_path, "-p", "no:timeout", "--fleet-lane=long")
+        r = _pytest_let_through(root, tmp_path, 2.5, "-p", "no:timeout", "--fleet-lane=long")
         assert r.returncode == 0 and "1 passed" in r.out, r.out
         assert "queued in the long lane" in r.out
     finally:
@@ -763,13 +777,14 @@ def test_a_bumped_pytest_run_starts_again_by_itself_and_passes(tmp_path):
             f"        os.environ['STEADFASTE_HEAVY_SLOT_DIR'] = {str(tmp_path / 'elsewhere')!r}\n"
             "        os.environ['LEAKED_BY_TEST'] = '1'\n"
             "        signal.signal(signal.SIGALRM, lambda *a: None)\n"
-            "        signal.setitimer(signal.ITIMER_REAL, 6)\n"
+            "        signal.setitimer(signal.ITIMER_REAL, 3)\n"
             "    assert len(open(" + repr(str(tmp_path / 'starts')) + ").read().split()) == 1 "
             "or 'LEAKED_BY_TEST' not in os.environ\n"
-            "    time.sleep(float(os.environ.get('NAP', '0')))\n")
+            # The first run waits to be bumped; the rerun lasts until that alarm would have gone off.
+            "    time.sleep(60 if 'LEAKED_BY_TEST' in os.environ else 3.5)\n")
     root = _mini_repo(tmp_path, body=body)
     p = subprocess.Popen([PY, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--fleet-lane=long", str(root)], cwd=root,
-                         env=_pytest_env(tmp_path, NAP="5"), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                         env=_pytest_env(tmp_path), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     try:
         _until(lambda: _starts(tmp_path) == ["run"], "the test started")
         top = _run(tmp_path, "run", "--label", "urgent", "--priority", "top", "--", "true")

@@ -10,22 +10,22 @@ esther.
 
 | | Before | After |
 |---|---|---|
-| Full suite, wall time | 18 min 28 s (one process) | 4 min 30 s (three workers, through `ci-run-tests.sh`) |
-| Sum of all test times | 1,097 s | 724 s, on three workers that compete for the CPUs |
-| Tests of 1 s or more | 211 | 165 |
-| Tests of 5 s or more | 30 | 11 |
-| Slowest test | 30.1 s | 14.9 s |
+| Full suite, wall time | 18 min 28 s (one process) | 3 min 50 s (three workers, through `ci-run-tests.sh`) |
+| Sum of all test times | 1,097 s | 597 s, on three workers that compete for the CPUs |
+| Tests of 1 s or more | 211 | 144 |
+| Tests of 5 s or more | 30 | 3 |
+| Slowest test | 30.1 s | 8.1 s |
 | `test_*.py` files in which pytest finds no test | 29 | 7, each listed with its reason |
 | Shell test files that nothing ran | 20 | 10 |
 | A 0.2 s test file right after a full run | 54 s | 0.4 s |
-| Tests | 8,610 | 8,677 |
+| Tests | 8,610 | 8,685 |
 
 The suite did not get smaller. The test bodies are almost all distinct; the waste was in waiting, in setup and in
 running on one process.
 
 ## What cost the time, and what was done
 
-- **Half of the time was in 16 of 505 files.** The largest was `test_heavy_slot.py` (96 s; now 55 s).
+- **Half of the time was in 16 of 505 files.** The largest was `test_heavy_slot.py` (96 s; now 42 s).
 - **Waiting on the clock.** Servers stopped with a 0.5 s poll, retries waited their production delay, jobs "held for
   N seconds". Tests now set the interval through the subject's own setting or end on an event.
   New settings, defaults unchanged: `PUSH_METRICS_RETRY_DELAY_S`, `LOOP_RETENTION_BUSY_MS`,
@@ -39,6 +39,11 @@ running on one process.
   workers (`CI_RUN_TESTS_WORKERS`). The workers used 325 MB together here; the box cap is 3 GB.
 - **Hidden clean-up.** pytest deletes old temp trees when a later run exits, so the next quick run paid up to 54 s
   for the last full run's 2.5 GB. Passing tests' directories now go at once and the installer fixtures delete theirs.
+
+A second pass on 2026-12-30 took the tests still over 5 s (the "After" column includes it). For the rewritten tests that
+guard a timeout, a kill or a retry, the guarded code was broken on purpose and the test still failed. The three left do
+real work: the gateway surface run whole for its evidence, a collection on a bare host, and 24 runs of the Claude
+installer.
 
 ## Tests that never ran
 

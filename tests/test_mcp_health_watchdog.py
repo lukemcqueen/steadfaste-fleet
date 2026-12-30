@@ -249,8 +249,10 @@ def main() -> int:
         )
 
         # --- C: hanging binary-CLI -> timeout ---
+        wd = load_wd(tmp)
+        wd.PROBE_TIMEOUT = 0.5  # it never answers: every second here is waited for in full, twice
         out = run_wd(
-            load_wd(tmp), tmp,
+            wd, tmp,
             f"""  hangbin:
     command: {fx['hangbin']}
     args:

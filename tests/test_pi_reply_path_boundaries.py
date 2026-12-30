@@ -78,7 +78,7 @@ def test_a_pi_shaped_turn_delivers_the_whole_multi_line_answer():
 # ── 2. failure is loud, silence stays silent ─────────────────────────────────
 
 def test_a_turn_that_cannot_run_reports_why_and_a_clean_silent_turn_does_not():
-    timed_out = _backend("sleep 30", output="raw", timeout_s=1).dispatch(_inbound())
+    timed_out = _backend("exec sleep 30", output="raw", timeout_s=0.3).dispatch(_inbound())
     assert timed_out is not None, "a timed-out turn must not be silent"
     assert "timed out" in timed_out["body"], timed_out["body"]
     assert timed_out["channel_user_id"] == 100001, "a failure still routes to the chat"

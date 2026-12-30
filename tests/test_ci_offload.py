@@ -419,7 +419,11 @@ def test_trying_the_same_commit_again_reads_the_new_run_not_the_old_one(box: Box
 def test_known_bad_a_start_poll_that_is_no_whole_number_does_not_hang_or_abort(box: Box, poll):
     """0 polled gh for ever (the wait never grew); the others ended the script after the push."""
     box.scenario(list=[[]], log=GREEN_LOG)
+    slept = box.fake / "slept"
+    (box.bin / "sleep").write_text(f"#!/bin/sh\necho \"$1\" >> '{slept}'\n[ $(wc -l < '{slept}') -lt 20 ]\n")
+    (box.bin / "sleep").chmod(0o755)        # says how long, waits not at all, and fails the script if it never ends
     r = box.helper(env={"CI_OFFLOAD_START_SECONDS": "1", "CI_OFFLOAD_START_POLL_SECONDS": poll})
+    assert slept.read_text().split() == ["5"], "the default wait is used"
     assert r.returncode == 7 and "syntax" not in r.stderr and "octal" not in r.stderr, r.stdout + r.stderr
 
 

@@ -162,7 +162,7 @@ def test_stop_with_nothing_running_says_so(tmp_path):
 
 
 def test_a_queued_message_runs_after_the_turn(tmp_path):
-    gw, tr = gateway(agent(tmp_path, "import sys,time; time.sleep(1); print(sys.argv[-1])"))
+    gw, tr = gateway(agent(tmp_path, "import sys,time; time.sleep(0.3); print(sys.argv[-1])"))
     gw._turn(msg("one"))
     gw._turn(msg("two"))
     until(lambda: tr.sent == ["one", "two"])
@@ -199,12 +199,13 @@ def test_stop_all_ends_every_running_turn(tmp_path):
 STEPS = """
 import sys, time
 for step in ("read a.py", "run tests"):
-    print("tool: " + step, file=sys.stderr, flush=True); time.sleep(1.7)
+    print("tool: " + step, file=sys.stderr, flush=True); time.sleep(0.4)
 print("all done")
 """
 
 
-def test_progress_is_one_message_and_the_answer_is_a_new_one(tmp_path):
+def test_progress_is_one_message_and_the_answer_is_a_new_one(tmp_path, monkeypatch):
+    monkeypatch.setattr(D._Streamer, "MIN_INTERVAL_S", 0.2)
     gw, tr = gateway(agent(tmp_path, STEPS, stream=True, stream_stderr=True))
     gw._turn(msg("go"))
     until(lambda: "all done" in tr.sent)
@@ -216,11 +217,12 @@ def test_progress_is_one_message_and_the_answer_is_a_new_one(tmp_path):
 
 
 def test_a_quiet_agent_still_shows_it_is_working(tmp_path):
-    gw, tr = gateway(agent(tmp_path, "import time; time.sleep(2); print('hi')"))
-    gw.HEARTBEAT_AFTER_S = 0.5
+    go = tmp_path / "go"
+    gw, tr = gateway(agent(tmp_path, f"import os,time\nwhile not os.path.exists({str(go)!r}): time.sleep(0.02)\nprint('hi')"))
+    gw.HEARTBEAT_AFTER_S = 0.2
     gw._turn(msg("go"))
-    time.sleep(1)
-    gw._refresh_typing()
+    until(lambda: gw._refresh_typing() or tr.texts)         # the agent answers only after the sign was seen
+    go.touch()
     until(lambda: "hi" in tr.sent)
     assert tr.texts and "Working" in tr.texts[0], tr.texts
 

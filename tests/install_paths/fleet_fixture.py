@@ -83,11 +83,18 @@ def _working_tree_files() -> list[str]:
     return [p for p in out.decode().split("\0") if p and (REPO / p).is_file()]
 
 
+# 1,600 of the repo's 4,300 files that no install reads. Each prepared env and clone below is a copy of the template,
+# so they cost a quarter of the run time of these tests.
+NOT_INSTALLED = ("docs/evidence/", "tests/")
+
+
 @pytest.fixture(scope="session")
 def source_template(tmp_path_factory):
-    """A git repo of the CURRENT working-tree files (copied and committed)."""
+    """A git repo of the CURRENT working-tree files (copied and committed), less NOT_INSTALLED."""
     dst = tmp_path_factory.mktemp("src-template") / "steadfaste-fleet"
     for rel in _working_tree_files():
+        if rel.startswith(NOT_INSTALLED):
+            continue
         target = dst / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPO / rel, target)
