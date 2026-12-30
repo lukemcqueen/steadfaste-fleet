@@ -228,9 +228,6 @@ def hook_decision_checks(tmp):
 
 def enforcer_checks(tmp):
     enf = _load(ENFORCER, "gov_enforcer_under_test")
-    # Judge THIS repo's receipt rule. Left to itself the enforcer looks in ~/steadfaste-fleet, so it
-    # used another checkout's rule on a fleet host and found none anywhere else.
-    enf._RECEIPT_CHECK_MOD = _load(CHECK, "rrc_for_enforcer")
 
     # The matcher must accept exactly ONE shape: a lone git push, nothing else.
     for cmd, want in [
