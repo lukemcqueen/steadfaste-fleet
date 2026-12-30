@@ -60,8 +60,8 @@ Usage
   Library: HeavySlot(label, lane="long").acquire() / .release(); held_by_parent().
 
 Residual limits: a holder that ignores its own cap (SIGSTOP, a library user with enforce=False) is reported by
-`status --check` and not stopped by others; pytest-xdist workers are not charged individually (xdist is not used
-here); heavy commands that bypass pytest and fleet-dogfood are not metered unless wrapped; the printed latest start
+`status --check` and not stopped by others; pytest-xdist workers are not charged individually (the
+run holds one slot); heavy commands that bypass pytest and fleet-dogfood are not metered unless wrapped; the printed latest start
 is exact only while nobody is promoted ahead afterwards and no --exclusive job arrives; order between lanes for one
 exclusive NAME is not kept; priority is not authenticated (any local process can ask), it is logged.
 """
@@ -106,6 +106,11 @@ def _env_num(name: str, default: float) -> float:
         return float(os.environ.get(name, default))
     except ValueError:
         return float(default)
+
+
+def _tick() -> float:
+    """Seconds between two looks at a queue or a held slot. Only this module's own tests set it (shorter)."""
+    return min(1.0, max(0.02, _env_num("STEADFASTE_HEAVY_TICK", 1.0)))
 
 
 def env_priority() -> str | None:
@@ -594,7 +599,7 @@ class HeavySlot:
                 if time.monotonic() - last >= 30:
                     say(self._wait_line())
                     last = time.monotonic()
-                time.sleep(0.3 + 0.7 * random.random())
+                time.sleep(_tick() * (0.3 + 0.7 * random.random()))
         finally:
             self._dequeue()
             if not got and not no_wait:     # interrupted or killed while queued: the caller gave up, not the queue
@@ -644,7 +649,7 @@ class HeavySlot:
     def _watch(self) -> None:
         """Library holders: end this process at the cap; hand the slot over when bumped."""
         deadline = self.acquired_at + self.cap
-        while not self._stop.wait(1.0):
+        while not self._stop.wait(_tick()):
             if self.enforce and time.time() >= deadline:
                 try:
                     if self.on_cap:

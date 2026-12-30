@@ -207,9 +207,18 @@ raise SystemExit(2)
                 "HOME": str(tmp_path), "FLEET_PYTHON": str(Path(sys.executable)),
                 "AGENT_NAME": "codex-test", "REPO_ROOT": str(REPO)})
 
+    matching_state = tmp_path / "matching-servers.json"
+    matching_state.write_text("[]", encoding="utf-8")
+    env["CODEX_TEST_STATE"] = str(matching_state)
+    seeded = subprocess.run(["bash", str(INSTALLER)], env=env, text=True,
+                            capture_output=True, timeout=60)
+    assert seeded.returncode == 0, seeded.stdout + seeded.stderr
+    # The other servers are registered already, so that each case is about the wrong one and does not add six more.
+    others = [r for r in json.loads(matching_state.read_text(encoding="utf-8")) if r["name"] != "fleet-context"]
+
     for index, original in enumerate(cases):
         case_state = tmp_path / f"servers-{index}.json"
-        case_state.write_text(json.dumps([original]), encoding="utf-8")
+        case_state.write_text(json.dumps([original, *others]), encoding="utf-8")
         env["CODEX_TEST_STATE"] = str(case_state)
         result = subprocess.run(["bash", str(INSTALLER)], env=env, text=True,
                                 capture_output=True, timeout=60)
@@ -218,18 +227,13 @@ raise SystemExit(2)
         assert final_rows[0] == original
         assert "fleet-context" in result.stderr
 
-        case_state.write_text(json.dumps([original]), encoding="utf-8")
+        case_state.write_text(json.dumps([original, *others]), encoding="utf-8")
         checked = subprocess.run(["bash", str(INSTALLER), "--check"], env=env, text=True,
                                  capture_output=True, timeout=60)
         assert checked.returncode != 0, checked.stdout + checked.stderr
-        assert json.loads(case_state.read_text(encoding="utf-8")) == [original]
+        assert json.loads(case_state.read_text(encoding="utf-8")) == [original, *others]
 
-    matching_state = tmp_path / "matching-servers.json"
-    matching_state.write_text("[]", encoding="utf-8")
     env["CODEX_TEST_STATE"] = str(matching_state)
-    seeded = subprocess.run(["bash", str(INSTALLER)], env=env, text=True,
-                            capture_output=True, timeout=60)
-    assert seeded.returncode == 0, seeded.stdout + seeded.stderr
     before_check = matching_state.read_bytes()
     checked = subprocess.run(["bash", str(INSTALLER), "--check"], env=env, text=True,
                              capture_output=True, timeout=60)
@@ -543,7 +547,8 @@ def _installer_accepts(tmp_path, name):
     """
     env, state = _fake_codex_env(tmp_path)
     env["AGENT_NAME"] = name
-    run = subprocess.run(["bash", str(INSTALLER)], env=env, text=True,
+    # --check validates the name exactly as an install does, and does not register every server for each name
+    run = subprocess.run(["bash", str(INSTALLER), "--check"], env=env, text=True,
                          capture_output=True, timeout=90)
     if "not a valid agent name" in run.stderr or "AGENT_NAME unavailable" in run.stderr:
         return False

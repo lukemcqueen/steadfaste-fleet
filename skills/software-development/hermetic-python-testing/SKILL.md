@@ -1,7 +1,7 @@
 ---
 name: hermetic-python-testing
 description: "Write Python modules with hermetic unit-test seams. Covers sandboxed inputs AND live-side-effect output defaults (telegram/webhook/mail routes)."
-version: 1.0.0
+version: 1.1.0
 category: software-development
 author: Steadfaste Fleet
 license: MIT
@@ -9,7 +9,7 @@ platforms: [linux, macos]
 metadata:
   hermes:
     tags: [testing, python, isolation, hermetic, unit-test, seams]
-    related_skills: [test-driven-development, codebase-design, survey-before-action]
+    related_skills: [test-writing, tdd, codebase-design, execute-right]
 ---
 
 # Hermetic Python Testing
@@ -18,6 +18,11 @@ Write Python modules so their unit tests never touch real state, real
 credentials, or real network — and prove it. Born from telegram_notify S2
 (2026-08-08): tests silently wrote to `~/.steadfaste-fleet/state/` and read the
 real `~/.hermes/.env` until the module was restructured.
+
+This skill is about isolation. Where a test goes, what it may cost, and how to
+keep the suite small and fast are in `test-writing`; load both when you add a
+test. The seams below also make tests fast: an injected clock replaces a real
+sleep, and an in-process call with a patched send replaces a subprocess.
 
 ## When to Use
 
@@ -62,6 +67,14 @@ with patch.object(tn, "_now", side_effect=fake_now), \
 This tests coalescing windows, retry budgets, and backoff with a fake clock
 and zero network.
 
+**Give every wait a seam, not only `sleep`**: lock waits, poll intervals, retry
+delays, connection and subprocess timeouts. A wait set in two places needs both
+covered. Example: `test_content_cap.py` patched `sqlite3.connect(timeout=0.2)`,
+but the script then ran `PRAGMA busy_timeout=30000`, which overrides it, so the
+test waited 31 s and still passed. A patch in the test process also does not
+reach a script run as a subprocess: pass the wait in as an argument or an
+environment variable. Check the seam works by looking at the test's duration.
+
 ### 3. Hermetic fixture setup — state dir AND env file, both in tmp
 
 Every test that exercises the module gets its own tmp state dir and a fake
@@ -84,6 +97,11 @@ After the suite is green, confirm no real resources were touched:
 - No real credentials were read (check for side effects like real sends)
 - Grep the test file for real identifiers (chat ids, tokens, hostnames,
   `/home/<user>/` paths) — placeholder values only
+
+In steadfaste-fleet the suite does part of this for you: `tests/plugins/stand_in_home.py` runs every test with a home
+whose `~/.steadfaste-fleet/{data,state,logs}` start empty (the rest links to the real home). It is a net, not a licence:
+still pass `tmp_path`, because tests of one run share that home. A test about this host itself reads
+`stand_in_home.real_home()`, read only. A repo without such a net needs its own.
 
 ### 5. Override live-side-effect defaults EXPLICITLY — sandboxed inputs are not hermeticity
 

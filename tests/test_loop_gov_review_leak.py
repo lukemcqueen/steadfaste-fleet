@@ -134,5 +134,10 @@ def main():
     return 0
 
 
+def test_record_review_never_leaks_a_write_lock(script_sandbox):
+    _FAIL.clear()
+    assert main() == 0, "see the FAIL lines in the captured output"
+
+
 if __name__ == "__main__":
     raise SystemExit(main())

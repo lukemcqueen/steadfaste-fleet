@@ -26,12 +26,11 @@ Regression coverage (adversarial-verifier feedback ADV-0-1/2/3):
      (read back from the connection's actual PRAGMA returns, not assumed)
   B. two concurrent OS PROCESSES (multiprocessing — faithful to the
      separate-daemon failure the bug manifests through) both write to the
-     same DB while one holds the lock 8s; with the 30s busy timeout the
-     second queues and succeeds.
-  C. CONTROL: an equivalent connection opened with the OLD default 5s busy
-     timeout is subjected to the same 8s write-lock hold and MUST fail with
-     'database is locked' — proving the old timeout was genuinely
-     insufficient and the 30s fix is what makes B pass.
+     same DB while one holds the lock; with the 30s busy timeout the
+     second queues and succeeds once the holder lets go.
+  C. CONTROL: a connection whose busy timeout is SHORTER than the hold MUST fail
+     with 'database is locked' — the old failure (5s timeout, 8s hold), here with
+     a 0.3s timeout and a holder that keeps the lock until that writer gave up.
 
 Run:  python3 tests/test_loop_gov_multi_session.py
 """
@@ -43,16 +42,23 @@ import time
 from pathlib import Path
 
 _MCP_PATH = Path(__file__).resolve().parents[1] / "mcp-servers" / "loop-gov-mcp.py"
-_spec = importlib.util.spec_from_file_location("loop_gov_mcp", _MCP_PATH)
-mcp = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(mcp)
+
+
+def _load():
+    """Loaded per run, so importing this file runs nothing."""
+    spec = importlib.util.spec_from_file_location("loop_gov_mcp", _MCP_PATH)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
 
 _FAIL = []
-HOLD_S = 8.0  # > old 5s busy_timeout, < new 30s — beats old, fits new
+OLD_TIMEOUT_S = 0.3  # stands for the old 5 s: what matters is that the hold outlasts it
 
 
 def _reset(home: Path):
-    """Repoint the module's DB at a fresh temp sandbox."""
+    """Load the server with its DB in a fresh temp sandbox; returns the module."""
+    mcp = _load()
     mcp.LOOP_DB = home / "loop.db"
     mcp.CONFIG_PATH = home / "config.json"
     mcp.CACHE_DB = home / "cache.db"
@@ -60,6 +66,7 @@ def _reset(home: Path):
     mcp.FORCE_AUDIT_PATH = mcp.GOVERNANCE_STATE_DIR / "force-acquire-audit.json"
     mcp.GOVERNANCE_STATE_DIR.mkdir(parents=True, exist_ok=True)
     mcp._require_dogfood = lambda: None
+    return mcp
 
 
 def _setup_db(path: str) -> None:
@@ -100,11 +107,12 @@ def _insert(conn, task_id: str) -> str:
 # ── Worker processes (each is its own OS process + own connection) ──
 
 
-def _worker_hold(path: str, task_id: str, hold_s: float, q) -> None:
-    """Take the write lock, hold it hold_s seconds, then commit one row."""
+def _worker_hold(path: str, task_id: str, held, let_go, q) -> None:
+    """Take the write lock, say so, hold it until told to let go, then commit one row."""
     conn = sqlite3.connect(path, timeout=30.0)
     conn.execute("BEGIN IMMEDIATE")
-    time.sleep(hold_s)
+    held.set()
+    let_go.wait(60)
     conn.execute(
         "INSERT INTO loop_cycles (task_id, cycle_num, completeness, quality, "
         "progress, composite, no_progress, decision, user_overrode, session_id) "
@@ -129,7 +137,7 @@ def _worker_busy(path: str, task_id: str, timeout_s: float, q) -> None:
 def main() -> int:
     ctx = multiprocessing.get_context("fork")
     home = Path(tempfile.mkdtemp(prefix="gov-multi-session-test-"))
-    _reset(home)
+    mcp = _reset(home)
     db = str(mcp.LOOP_DB)
     _setup_db(db)
 
@@ -146,12 +154,14 @@ def main() -> int:
         _FAIL.append(f"A: journal_mode={journal!r}, expected 'wal'")
 
     # ── B: two concurrent PROCESSES; second succeeds under 30s fix ──
-    qb = ctx.Queue()
-    hold_p = ctx.Process(target=_worker_hold, args=(db, "held-b", HOLD_S, qb))
+    qb, held, let_go = ctx.Queue(), ctx.Event(), ctx.Event()
+    hold_p = ctx.Process(target=_worker_hold, args=(db, "held-b", held, let_go, qb))
     busy_p = ctx.Process(target=_worker_busy, args=(db, "writer-b", 30.0, qb))
     hold_p.start()
-    time.sleep(0.3)  # ensure holder acquires write lock before busy writer starts
+    assert held.wait(30), "B: the holder never took the write lock"
     busy_p.start()
+    time.sleep(3 * OLD_TIMEOUT_S)  # the writer is queued for longer than the control below would wait
+    let_go.set()
     hold_p.join(timeout=40)
     busy_p.join(timeout=120)
     if busy_p.is_alive():
@@ -164,15 +174,16 @@ def main() -> int:
         tag, tid, *rest = qb.get()
         results_b[tid] = rest
 
-    # ── C: CONTROL — old 5s default, same hold, MUST fail with 'locked' ──
-    qc = ctx.Queue()
-    hold_c = ctx.Process(target=_worker_hold, args=(db, "held-c", HOLD_S, qc))
-    busy_c = ctx.Process(target=_worker_busy, args=(db, "writer-c", 5.0, qc))
+    # ── C: CONTROL — a timeout shorter than the hold MUST fail with 'locked' ──
+    qc, held, let_go = ctx.Queue(), ctx.Event(), ctx.Event()
+    hold_c = ctx.Process(target=_worker_hold, args=(db, "held-c", held, let_go, qc))
+    busy_c = ctx.Process(target=_worker_busy, args=(db, "writer-c", OLD_TIMEOUT_S, qc))
     hold_c.start()
-    time.sleep(0.3)
+    assert held.wait(30), "C: the holder never took the write lock"
     busy_c.start()
+    busy_c.join(timeout=30)
+    let_go.set()
     hold_c.join(timeout=40)
-    busy_c.join(timeout=120)
     if busy_c.is_alive():
         busy_c.terminate()
     if hold_c.is_alive():
@@ -192,7 +203,7 @@ def main() -> int:
     if "database is locked" not in str(c_err).lower():
         _FAIL.append(
             "C: control did NOT reproduce old failure — expected 'database is "
-            f"locked' with 5s timeout vs {HOLD_S}s hold, got: {c_err!r}"
+            f"locked' with a {OLD_TIMEOUT_S}s timeout under the hold, got: {c_err!r}"
         )
 
     # Verify writer-b's row actually landed in the DB.
@@ -214,11 +225,16 @@ def main() -> int:
     b_elapsed = results_b["writer-b"][1]
     print("PASS — loop-gov multi-session DB (adversarial findings resolved):")
     print(f"  A: _db() busy_timeout={busy}ms, journal_mode={journal} (verified)")
-    print(f"  B: 2 concurrent OS processes both write while lock held {HOLD_S}s "
+    print(f"  B: 2 concurrent OS processes both write while the lock is held "
           f"(writer-b queued {b_elapsed}s, no error)")
-    print(f"  C: control with OLD 5s timeout FAILED under same hold — "
+    print(f"  C: control with a too short timeout FAILED under same hold — "
           f"proves fix required: {results_c['writer-c'][0]!r}")
     return 0
+
+
+def test_concurrent_sessions_wait_for_the_write_lock(script_sandbox):
+    _FAIL.clear()
+    assert main() == 0, "see the FAIL lines in the captured output"
 
 
 if __name__ == "__main__":

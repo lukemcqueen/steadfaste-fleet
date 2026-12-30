@@ -15,6 +15,8 @@ commits stay hermetic — same pattern as task-db/review-sweep hermetic tests.
 import importlib.util
 import os
 import pathlib
+import sys
+import tempfile
 
 import pytest
 
@@ -47,6 +49,12 @@ if importlib.util.find_spec("mcp") is None:
         str(p.relative_to(_HERE)) for p in _HERE.rglob("test_*.py")
         if "mcp-servers" in p.read_text(errors="ignore")
     )
+
+
+def pytest_configure(config):
+    """No test reaches this host's live governance store, state or logs (tests/plugins/stand_in_home.py)."""
+    from stand_in_home import isolate
+    isolate(config)
 
 
 def pytest_report_header(config):
@@ -167,3 +175,23 @@ def _no_real_reviewer(monkeypatch):
 @pytest.fixture(autouse=True)
 def _no_harness_cleanup(monkeypatch):
     monkeypatch.setenv("FLEET_NO_HARNESS_CLEANUP", "1")
+
+
+@pytest.fixture
+def script_sandbox(tmp_path, monkeypatch):
+    """For a test that runs a script's own main(): HOME, temp files, os.environ and sys.path are its own.
+
+    Scripts set environment variables, extend sys.path and leave temp dirs behind. Under a shared pytest
+    process that reaches the next test, and a real HOME reaches this host's live state.
+    """
+    home, tmp = tmp_path / "home", tmp_path / "tmp"
+    home.mkdir()
+    tmp.mkdir()
+    env, path = dict(os.environ), list(sys.path)
+    os.environ.update(HOME=str(home), TMPDIR=str(tmp))
+    os.environ.pop("FLEET_DEPLOY_HOME", None)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp))
+    yield tmp_path
+    sys.path[:] = path
+    os.environ.clear()
+    os.environ.update(env)

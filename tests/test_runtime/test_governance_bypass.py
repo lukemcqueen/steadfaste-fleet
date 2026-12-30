@@ -1416,7 +1416,10 @@ class TestGateCrossReferenceMessages:
         # Bind the call to a real repo, or the first refusal is the
         # *no-governed-repo* one (a different message, and the right answer when
         # no repo can be resolved). No extension on the target: a `.md` path
-        # trips the domain-skill gate first, another different message.
+        # trips the domain-skill gate first, another different message. That gate also matches words
+        # such as "test" anywhere in the path, the checkout's own folder included (`fleet-test.sh
+        # --full` runs in fleet-test-full.XXXX), so its skill counts as loaded here.
+        monkeypatch.setattr(enforcer, "_session_skills", lambda sid: {"execute-right"})
         repo_target = str(REPO_ROOT / "VERSION")
         result = hook("write_file", {"path": repo_target}, session_id="sess_gate2")
         assert result is not None and result["action"] == "block"

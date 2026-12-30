@@ -9,6 +9,8 @@ import json
 import os
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -189,3 +191,67 @@ def test_odd_history_files_are_ignored_not_fatal(tmp_path, monkeypatch, payload)
     monkeypatch.setattr(mod.threading, "Thread", lambda **k: types.SimpleNamespace(start=lambda: None))
     p.pytest_collection_finish(types.SimpleNamespace(items=[types.SimpleNamespace(nodeid="t::a")]))
     assert p.history == {}
+
+
+def _plugin_with_slow_writes(tmp_path, monkeypatch):
+    """A plugin whose file writes take a moment and record how many of them overlap."""
+    import threading
+    import time
+    monkeypatch.setenv("STEADFASTE_PROGRESS_FILE", str(tmp_path / "status.json"))
+    monkeypatch.setattr(pp, "_OUT", open(os.devnull, "w"))
+    plugin = pp.ProgressPlugin(tmp_path)
+    real, guard, seen = Path.write_text, threading.Lock(), {"now": 0, "most": 0}
+
+    def slow(self, *args, **kwargs):
+        with guard:
+            seen["now"] += 1
+            seen["most"] = max(seen["most"], seen["now"])
+        time.sleep(0.05)
+        try:
+            return real(self, *args, **kwargs)
+        finally:
+            with guard:
+                seen["now"] -= 1
+
+    monkeypatch.setattr(Path, "write_text", slow)
+    return plugin, seen
+
+
+def test_two_threads_never_write_the_status_at_once(tmp_path, monkeypatch):
+    """The ticker and the main thread share one temp file name (seen: 'Extra data: line 21' in status.json)."""
+    import threading
+    plugin, seen = _plugin_with_slow_writes(tmp_path, monkeypatch)
+    threads = [threading.Thread(target=plugin._emit) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert seen["most"] == 1
+    assert json.loads((tmp_path / "status.json").read_text())["total"] == 0
+
+
+def test_a_tick_that_wakes_after_the_end_writes_nothing(tmp_path, monkeypatch):
+    """The ticker has left its wait when the run finishes: 'finished' stays, and this run's own file stays gone."""
+    import threading
+    import types
+    plugin, _ = _plugin_with_slow_writes(tmp_path, monkeypatch)
+    woke, go = threading.Event(), threading.Event()
+
+    def wait_once(_interval):
+        if woke.is_set():
+            return True
+        woke.set()
+        go.wait(10)
+        return False
+
+    flag = threading.Event()
+    plugin.stop = types.SimpleNamespace(wait=wait_once, set=flag.set, is_set=flag.is_set)
+    ticker = threading.Thread(target=plugin._loop)
+    ticker.start()
+    assert woke.wait(10)
+    plugin.pytest_sessionfinish(None, 0)
+    go.set()
+    ticker.join(10)
+    assert not ticker.is_alive()
+    assert json.loads((tmp_path / "status.json").read_text())["note"] == "finished"
+    assert not plugin.run_file.exists()

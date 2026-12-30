@@ -409,10 +409,22 @@ def test_trying_the_same_commit_again_reads_the_new_run_not_the_old_one(box: Box
     new_queued = box.run_json("queued", "", run_id=42)
     box.scenario(list=[[old], [old], [new_queued, old]],
                  view=[box.run_json("completed", "success", run_id=42)], log=GREEN_LOG)
-    r = box.helper(env={"CI_OFFLOAD_START_SECONDS": "5"})
+    r = box.helper(env={"CI_OFFLOAD_START_SECONDS": "5", "CI_OFFLOAD_START_POLL_SECONDS": "1"})
     assert r.returncode == 0, r.stdout + r.stderr
     assert "run view 42 " in box.calls()
     assert "run view 41" not in box.calls(), "a run listed before the push is never this push's result"
+
+
+@pytest.mark.parametrize("poll", ["0", "x", "0.5", "08"])
+def test_known_bad_a_start_poll_that_is_no_whole_number_does_not_hang_or_abort(box: Box, poll):
+    """0 polled gh for ever (the wait never grew); the others ended the script after the push."""
+    box.scenario(list=[[]], log=GREEN_LOG)
+    slept = box.fake / "slept"
+    (box.bin / "sleep").write_text(f"#!/bin/sh\necho \"$1\" >> '{slept}'\n[ $(wc -l < '{slept}') -lt 20 ]\n")
+    (box.bin / "sleep").chmod(0o755)        # says how long, waits not at all, and fails the script if it never ends
+    r = box.helper(env={"CI_OFFLOAD_START_SECONDS": "1", "CI_OFFLOAD_START_POLL_SECONDS": poll})
+    assert slept.read_text().split() == ["5"], "the default wait is used"
+    assert r.returncode == 7 and "syntax" not in r.stderr and "octal" not in r.stderr, r.stdout + r.stderr
 
 
 def test_an_old_run_alone_is_no_run_for_this_push(box: Box):
@@ -488,4 +500,57 @@ def test_a_remote_that_cannot_be_fetched_is_refused(box: Box):
 def test_an_unknown_option_is_refused(box: Box):
     r = box.helper("--force")
     assert r.returncode == 2, r.stdout + r.stderr
+    assert box.remote_branches() == ["main"]
+
+
+# --- what the CI box chose to run (ops/scripts/ci-run-tests.sh prints the kind) ---------
+
+def _with_kind(kind_line: str, log: str) -> str:
+    return f"pytest — tests the change needs\tRun tests\t2026-12-28T06:21:19Z {kind_line}\n" + log
+
+
+def test_a_targeted_pass_says_it_was_targeted(box: Box):
+    box.finished("success", _with_kind("ci-run-tests: kind=targeted files=2 base=abc123", GREEN_LOG))
+    done = box.helper()
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "the CI box ran the test files the change needs (kind=targeted files=2 base=abc123)" in done.stdout
+    assert "PASS" in done.stdout
+
+
+def test_a_full_pass_says_it_was_the_full_suite(box: Box):
+    box.finished("success", _with_kind("ci-run-tests: kind=full reason=selector-requires-it", GREEN_LOG))
+    done = box.helper()
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "the CI box ran the full suite (kind=full reason=selector-requires-it)" in done.stdout
+
+
+def test_known_bad_a_green_run_that_selected_no_test_is_not_a_pass(box: Box):
+    box.finished("success", _with_kind(
+        "ci-run-tests: kind=nothing base=abc123",
+        "pytest — tests the change needs\tRun tests\t2026-12-28T06:21:19Z ci-run-tests: NOTHING TO RUN: "
+        "no test covers the changed paths\n"))
+    done = box.helper()
+    assert done.returncode == 12, done.stdout + done.stderr
+    assert "NOT A PASS" in done.stdout and "--full" in done.stdout
+    assert "ci-offload: PASS" not in done.stdout
+
+
+def test_full_pushes_a_branch_the_workflow_runs_in_full_and_result_finds_it(box: Box):
+    box.finished("success", _with_kind("ci-run-tests: kind=full reason=asked-for", GREEN_LOG))
+    done = box.helper("--full", "--no-wait")
+    assert done.returncode == 0, done.stdout + done.stderr
+    full_branch = box.branch + ".full"
+    assert box.remote_branches() == [full_branch, "main"]
+    assert f"--result --name {box.sha[:12]}.full" in done.stdout
+    # The workflow's own rule for a full run matches this branch name and not the plain one.
+    run_step = (REPO / ".github" / "workflows" / "ci-self-hosted.yml").read_text()
+    assert "ci/*.full) mode=full" in run_step
+    import fnmatch
+    assert fnmatch.fnmatchcase(full_branch, "ci/*.full") and not fnmatch.fnmatchcase(box.branch, "ci/*.full")
+    box.scenario(list=[[box.run_json()]], view=[box.run_json()],
+                 log=_with_kind("ci-run-tests: kind=full reason=asked-for", GREEN_LOG))
+    for args in (("--result", "--full"), ):
+        again = box.helper(*args)
+        assert again.returncode == 0, again.stdout + again.stderr
+        assert "the full suite" in again.stdout
     assert box.remote_branches() == ["main"]

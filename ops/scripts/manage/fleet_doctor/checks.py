@@ -1661,10 +1661,9 @@ def check_claude_usage_defaults(res: "Results") -> None:
 _CLAUDE_IMPORT = re.compile(r"(?<!\S)@([^\s`]+)")
 
 
-def _claude_md_text(path: Path, _seen: "frozenset[Path]" = frozenset()) -> str:
-  """CLAUDE.md as Claude Code loads it: its text plus every `@file` import.
+def _claude_md_loaded(path: Path, _seen: "frozenset[Path]" = frozenset()) -> "list[tuple[Path, str]]":
+  """The files Claude Code loads for this CLAUDE.md, in order, with their text.
 
-  A repo whose CLAUDE.md is only `@AGENTS.md` carries every section of AGENTS.md.
   Same rules as Claude Code: a path is relative to the importing file, `~/` is the
   home directory, code spans and fenced blocks are not imports, and imports nest
   (bounded here; a cycle is read once). A missing target contributes nothing.
@@ -1672,17 +1671,30 @@ def _claude_md_text(path: Path, _seen: "frozenset[Path]" = frozenset()) -> str:
   try:
     real = path.resolve()
     if real in _seen or len(_seen) > 5 or not real.is_file():
-      return ""
+      return []
     text = real.read_text(errors="replace")
   except (OSError, RuntimeError):
-    return ""
-  parts = [text]
+    return []
+  loaded = [(real, text)]
   prose = re.sub(r"(?ms)^\s*(```|~~~).*?^\s*\1", "", text)
   prose = re.sub(r"`[^`\n]*`", "", prose)
   for target in _CLAUDE_IMPORT.findall(prose):
     ref = HOME / target[2:] if target.startswith("~/") else real.parent / target
-    parts.append(_claude_md_text(ref, _seen | {real}))
-  return "\n".join(parts)
+    loaded.extend(_claude_md_loaded(ref, _seen | {real}))
+  return loaded
+
+
+def _claude_md_text(path: Path) -> str:
+  """CLAUDE.md as Claude Code loads it: its text plus every `@file` import.
+
+  A repo whose CLAUDE.md is only `@AGENTS.md` carries every section of AGENTS.md.
+  """
+  return "\n".join(text for _, text in _claude_md_loaded(path))
+
+
+def _claude_md_files(path: Path) -> "set[Path]":
+  """Resolved paths of every file Claude Code loads for this CLAUDE.md."""
+  return {real for real, _ in _claude_md_loaded(path)}
 
 
 def check_dev_repo_claude(res: "Results") -> None:
@@ -1692,7 +1704,9 @@ def check_dev_repo_claude(res: "Results") -> None:
   governance as Hermes agents. CLAUDE.md is Claude Code's instruction file
   (the equivalent of AGENTS.md) — it carries the governance contract. Claude
   usually works on NON-steadfaste-fleet repos, so this check scans dev repos
-  (like check_dev_repo_agents) and warns when CLAUDE.md is missing.
+  (like check_dev_repo_agents). A repo without CLAUDE.md is not set up for
+  Claude and is not checked (Luke 2026-12-26); one with it must be current and
+  must load the repo's AGENTS.md.
   """
   # Only meaningful if a Claude agent is configured on this host.
   claude_configured = (
@@ -1706,14 +1720,26 @@ def check_dev_repo_claude(res: "Results") -> None:
   if not FLEET_REPO.is_dir():
     return
 
+  # Home at depth 3, plus ~/Developer at depth 6: repos there live at
+  # ~/Developer/<group>/<repo> and deeper (Luke 2026-12-26). `_`-prefixed folders
+  # (_archive, _examples, _sandbox…), hidden folders (.venv, .hermes-cortex seed
+  # backups), backups/ and vendored trees are not active work.
+  scans = [["find", str(HOME), "-maxdepth", "3", "-name", ".git", "-type", "d"]]
+  developer = HOME / "Developer"
+  if developer.is_dir():
+    scans.append(["find", str(developer), "-mindepth", "1", "-maxdepth", "6",
+                  "-name", ".git", "-type", "d", "-print", "-prune",
+                  "-o", "(", "-name", "_*", "-o", "-name", ".*", "-o", "-name", "node_modules",
+                  "-o", "-name", "venv", "-o", "-name", "backups", ")", "-prune"])
+  found = []
   try:
-    raw = subprocess.run(
-      ["find", str(HOME), "-maxdepth", "3", "-name", ".git", "-type", "d"],
-      capture_output=True, text=True, timeout=15,
-    ).stdout.strip()
+    for cmd in scans:
+      found += subprocess.run(cmd, capture_output=True, text=True, timeout=15).stdout.split("\n")
   except (subprocess.TimeoutExpired, OSError):
     res.add("Dev repo CLAUDE.md", "INFO", "could not scan home directory for git repos")
     return
+  # ~/Developer/<repo> is within reach of both scans: one repo, counted once.
+  raw = "\n".join(dict.fromkeys(str(Path(p.strip()).resolve()) for p in found if p.strip()))
 
   if not raw:
     return
@@ -1727,8 +1753,8 @@ def check_dev_repo_claude(res: "Results") -> None:
   }
 
   checked = 0
-  missing = []
   drifted = []  # has CLAUDE.md but missing the fleet's universal Excellence section
+  unloaded = []  # has AGENTS.md that CLAUDE.md never imports
   # The Excellence core-value section is universal (added to CLAUDE.md 2026-10-22);
   # a repo copy that predates it is stale and should be reconciled.
   for path in raw.split("\n"):
@@ -1743,36 +1769,47 @@ def check_dev_repo_claude(res: "Results") -> None:
     git_log = run_bg(["git", "-C", str(repo_dir), "log", "-1", "--oneline"])
     if not git_log:
       continue
-    checked += 1
     repo_claude = repo_dir / "CLAUDE.md"
-    if not repo_claude.exists():
-      missing.append(repo_dir.name)
+    if not repo_claude.is_file():
+      continue  # no CLAUDE.md: Claude is not set up in this repo
+    checked += 1
+    loaded = _claude_md_loaded(repo_claude)
     # Exact fleet section heading, not the bare word: a project that adapts the
     # message but keeps the heading is current; a copy that pre-dates the
     # section (or renames it) is stale. (tightened per deepseek-v4-pro ADV-0-1)
-    elif "## Excellence — Core Value, Every Action" not in _claude_md_text(repo_claude):
+    if "## Excellence — Core Value, Every Action" not in "\n".join(t for _, t in loaded):
       drifted.append(repo_dir.name)
+    # Claude Code reads only CLAUDE.md: a repo's AGENTS.md (its commands, stack,
+    # layout) reaches Claude only through an `@AGENTS.md` import. (Luke 2026-12-26)
+    repo_agents = repo_dir / "AGENTS.md"
+    if repo_agents.is_file() and repo_agents.resolve() not in {p for p, _ in loaded}:
+      unloaded.append(repo_dir.name)
 
   if checked == 0:
     return
 
-  if missing:
-    res.add("CLAUDE.md (dev repos)", "WARN",
-        f"{len(missing)} dev repo(s) missing CLAUDE.md while a Claude agent is configured: "
-        + ", ".join(missing[:6]),
-        "REQUIRED: copy ~/steadfaste-fleet/CLAUDE.md to each repo and adapt the "
-        "project-specific parts. CLAUDE.md is Claude Code's governance "
-        "contract — without it the Claude agent is ungoverned in that repo.")
-  elif drifted:
-    res.add("CLAUDE.md (dev repos)", "WARN",
+  problems, fixes = [], []
+  if drifted:
+    problems.append(
         f"{len(drifted)} dev repo(s) have a stale CLAUDE.md missing the fleet's "
-        "Excellence core-value section: " + ", ".join(drifted[:6]),
+        "Excellence core-value section: " + ", ".join(drifted[:6]))
+    fixes.append(
         "REQUIRED: reconcile ~/steadfaste-fleet/CLAUDE.md into each repo (merge the "
         "Excellence — Core Value, Every Action section). This is a WARN — repo "
         "CLAUDE.md is project-adapted, never auto-overwritten.")
+  if unloaded:
+    problems.append(
+        f"{len(unloaded)} dev repo(s) have an AGENTS.md their CLAUDE.md never loads, "
+        "so Claude runs without the project's own instructions: " + ", ".join(unloaded[:6]))
+    fixes.append(
+        "REQUIRED: add a line `@AGENTS.md` to each repo's CLAUDE.md (outside code "
+        "blocks), through a governed change in that repo.")
+
+  if problems:
+    res.add("CLAUDE.md (dev repos)", "WARN", "; ".join(problems), " ".join(fixes))
   else:
     res.add("CLAUDE.md (dev repos)", "PASS",
-        f"all {checked} active dev repo(s) have CLAUDE.md")
+        f"all {checked} dev repo(s) with a CLAUDE.md are current and load their AGENTS.md")
 
 
 def check_restart_pending(res):
@@ -5705,8 +5742,8 @@ def check_governance(res):
       ).fetchall()
       _pending_count = len(_pending)
       if _pending_count:
-        # Auto-resolve cycles older than 24 hours (abandoned sessions)
-        _now = datetime.now()
+        # Auto-resolve cycles older than 24 hours (abandoned sessions); timestamp is naive UTC
+        _now = datetime.now(timezone.utc).replace(tzinfo=None)
         _fresh = []
         _stale_count = 0
         for r in _pending:

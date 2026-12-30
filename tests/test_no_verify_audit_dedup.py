@@ -30,17 +30,27 @@ import os
 import shutil
 import sqlite3
 import sys
+import tempfile
+from pathlib import Path
 
 SCRIPT = os.environ.get(
     "NVA_AUDIT_PATH",
-    os.path.expanduser("~/steadfaste-fleet/ops/scripts/manage/agent-no-verify-audit.py"),
+    str(Path(__file__).resolve().parents[1]
+        / "ops" / "scripts" / "manage" / "agent-no-verify-audit.py"),
 )
-SANDBOX = "/tmp/nva-dedup-test"
 
-STATE = f"{SANDBOX}/state.json"
-DEBT = f"{SANDBOX}/debt.json"
-LOG = f"{SANDBOX}/log.json"
-LOOP_DB = f"{SANDBOX}/loop.db"
+# main() points these at a new temp dir on each run.
+SANDBOX = STATE = DEBT = LOG = LOOP_DB = ""
+
+
+def new_sandbox():
+    global SANDBOX, STATE, DEBT, LOG, LOOP_DB
+    SANDBOX = tempfile.mkdtemp(prefix="nva-dedup-test-")
+    STATE = f"{SANDBOX}/state.json"
+    DEBT = f"{SANDBOX}/debt.json"
+    LOG = f"{SANDBOX}/log.json"
+    LOOP_DB = f"{SANDBOX}/loop.db"
+
 
 OLD_TS_A = "2026-08-19 08:06:15"
 OLD_TS_B = "2026-08-19 10:31:53"
@@ -114,6 +124,7 @@ def expect_bool(name, ok, detail=""):
 
 
 def main():
+    new_sandbox()
     mod = load_mod()
 
     # ── A: old-format state, backlog(2 stale) + debt 5 → both fire ──
@@ -197,6 +208,11 @@ def main():
     print()
     print(f"RESULT: {sum(results)}/{len(results)} passed")
     return 0 if all(results) else 1
+
+
+def test_each_section_fires_only_when_its_content_changes(script_sandbox):
+    results.clear()
+    assert main() == 0, "see the FAIL lines in the captured output"
 
 
 if __name__ == "__main__":

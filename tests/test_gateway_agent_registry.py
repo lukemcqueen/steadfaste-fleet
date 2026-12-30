@@ -169,7 +169,7 @@ def test_a_failed_turn_reaches_the_human_instead_of_going_quiet():
     """
     timed_out = A.AgentSpec(name="pi", kind="command",
                             command=["/bin/sh", "-c", "sleep 5; echo too late"],
-                            timeout_s=1)
+                            timeout_s=0.3)
     reply = A.CommandBackend(timed_out).dispatch(_inbound())
     assert reply is not None, "a timed-out turn must not be silent"
     assert "timed out" in reply["body"], reply["body"]
@@ -232,8 +232,8 @@ def test_a_non_positive_timeout_is_refused_not_silently_defaulted():
 
 def test_a_partial_answer_from_a_failed_turn_is_marked_not_silently_truncated():
     """Streaming: output printed before the timeout must not look like a whole answer."""
-    spec = A.AgentSpec(name="pi", kind="command", stream=True, timeout_s=1,
-                       command=["/bin/sh", "-c", "echo partial answer; sleep 5"])
+    spec = A.AgentSpec(name="pi", kind="command", stream=True, timeout_s=0.7,
+                       command=["/bin/sh", "-c", "echo partial answer; exec sleep 5"])
     seen = []
     reply = A.CommandBackend(spec).dispatch(_inbound(), sink=seen.append)
     assert reply is not None

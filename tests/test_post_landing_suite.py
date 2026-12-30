@@ -287,8 +287,9 @@ def test_known_bad_a_suite_that_outlives_its_killed_runner_keeps_the_run_lock(bo
     for key, value in box.env.items():
         monkeypatch.setenv(key, value)
     mod = _module()
-    marker = box.tmp / "suite-started"
-    env = dict(box.env, FLEET_POST_LANDING_COMMAND=f"touch {marker}; sleep 6")
+    marker, finish = box.tmp / "suite-started", box.tmp / "suite-may-end"
+    env = dict(box.env, FLEET_POST_LANDING_COMMAND=
+               f"touch {marker}; i=0; while [ ! -e {finish} ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done")
     runner = subprocess.Popen([sys.executable, str(SCRIPT), "run"], env=env, stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL)
     deadline = time.time() + 30
@@ -300,10 +301,21 @@ def test_known_bad_a_suite_that_outlives_its_killed_runner_keeps_the_run_lock(bo
     assert mod.run_in_progress(), "the suite is still running, so the lock must still be held"
     box.call("tick")
     assert not (box.state / "post-landing" / "result.json").exists(), "no second run while the first suite lives"
+    finish.touch()
     deadline = time.time() + 30
     while mod.run_in_progress() and time.time() < deadline:
         time.sleep(0.2)
     assert not mod.run_in_progress(), "the lock is free once the suite has ended"
+
+
+def test_the_timings_of_a_run_with_a_verdict_are_kept(box):
+    timings = box.state / "post-landing" / "timings.xml"
+    box.call("run", FLEET_POST_LANDING_COMMAND=RED.replace("exit 1", 'echo first > "$FULL_SUITE_JUNIT"; exit 1'))
+    assert box.result["status"] == "red" and timings.read_text() == "first\n"
+    box.land("a.txt", "a")
+    box.call("run", FLEET_POST_LANDING_COMMAND='echo half > "$FULL_SUITE_JUNIT"; exit 1')
+    assert box.result["status"] == "error" and timings.read_text() == "first\n", "a run cut short does not replace them"
+    assert not list(timings.parent.glob("*.partial.xml"))
 
 
 def test_the_job_is_scheduled_and_deployed():

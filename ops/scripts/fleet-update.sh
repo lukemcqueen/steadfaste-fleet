@@ -803,6 +803,7 @@ register "ops/scripts/lib/heavy-slot.py"                 "${FLEET_DEPLOY_HOME}/s
 # Test selector and its entry command (2026-12-24): one deployed copy serves every repo on the host.
 register "ops/scripts/lib/test-select.py"                "${FLEET_DEPLOY_HOME}/scripts/lib/test-select.py"
 register "ops/scripts/lib/test-receipt-check.py"         "${FLEET_DEPLOY_HOME}/scripts/lib/test-receipt-check.py"
+register "ops/scripts/lib/full-run-queue.py"             "${FLEET_DEPLOY_HOME}/scripts/lib/full-run-queue.py"
 register "ops/scripts/fleet-test.sh"                     "${FLEET_DEPLOY_HOME}/scripts/fleet-test.sh"
 register "ops/scripts/lib/session-store-guard.py"        "${FLEET_DEPLOY_HOME}/scripts/lib/session-store-guard.py"
 # The interactive write gate's one decision core (cycle 16930); every harness adapter runs this copy.
@@ -819,6 +820,8 @@ register "ops/scripts/manage/outerloop.py"               "${FLEET_DEPLOY_HOME}/s
 register "ops/scripts/lib/handoff_schema.py"             "${FLEET_DEPLOY_HOME}/scripts/lib/handoff_schema.py"
 register "ops/scripts/quality/adversarial-verify.py"     "${FLEET_DEPLOY_HOME}/scripts/adversarial-verify.py"
 register "ops/scripts/quality/probe-gate-logic.py"      "${FLEET_DEPLOY_HOME}/scripts/probe-gate-logic.py"
+register "ops/scripts/quality/test-suite-audit.py"   "${FLEET_DEPLOY_HOME}/scripts/quality/test-suite-audit.py"
+register_orch "ops/scripts/quality/orch-weekly-test-audit.py" "${FLEET_DEPLOY_HOME}/scripts/quality/orch-weekly-test-audit.py"
 # Regenerates docs/evidence/full-suite-results.txt so "the suite is green" is a
 # reproducible artifact with a named revision, not a pasted transcript.
 register "ops/scripts/quality/full-suite-evidence.sh"   "${FLEET_DEPLOY_HOME}/scripts/full-suite-evidence.sh"

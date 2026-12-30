@@ -349,8 +349,12 @@ commands that avoid pytest and dogfood (a bare `make -j`, docker builds) — wra
 **This repo's full suite runs on the CI box, not here (Luke 2026-12-24).** On this host run
 only the tests for the files you changed. For the full suite, commit and run
 `bash ~/.steadfaste-fleet/scripts/ci-offload.sh`: it pushes the commit to a
-`ci/<agent>/<name>` branch, the CI box runs the suite, and the exit status is the answer
-(0 pass; anything else is not a pass and says why). For a long wait use `--no-wait`, then
+`ci/<agent>/<name>` branch, the CI box runs it, and the exit status is the answer
+(0 pass; anything else is not a pass and says why). The CI box runs the test files the
+commit's change from main needs, and the full suite only when the selector requires it; the
+result says which. `--full` asks for the full suite: use it when the change needs one, not by
+habit. A push to main gets the same targeted run, then one full run for the newest main tip
+(operator 2026-12-28). For a long wait use `--no-wait`, then
 the `--result --name <name>` command it prints. A push of `ci/` branches alone skips the
 push hook's doctor and dogfood; the lock or receipt and the leak checks still apply. Run the
 full suite here only when the CI box cannot answer, and say so in your report. Other repos
@@ -380,6 +384,16 @@ temporary clean worktree of HEAD), and stops with exit 3 when it is not: commit 
 recorded as an escape (`~/.steadfaste-fleet/state/test-select/escapes.jsonl`): fix the
 selector's input (name the file in a test, or map it), not just the failure.
 
+**Changes that wait to land together get ONE full run (operator 2026-12-30).** A full run names
+the other full runs of the same repo that wait for a slot. If they are to land together, run
+`fleet-test.sh --combine <commit or branch>...` from a clean tree: it merges HEAD and each of
+them on a new `land/<time>` branch and tests the result once. A waiting full run of one of those
+commits steps aside by itself; when the combined run passes it ends with exit 8, which is not a
+pass for that commit: review, push and deploy the combined commit once. If the combined run does
+not pass, the waiting run queues again and runs alone. Exit 7 is a conflict, with nothing kept.
+Combining stays your decision (a waiting run does not prove its owner wants it landed), and it
+never pushes. Rules and limits: `ops/scripts/lib/full-run-queue.py`.
+
 **The gates run no tests; they read the receipt your run left.** Every pytest run writes a
 test receipt (`~/.steadfaste-fleet/state/test-receipts/<repo>/`). The commit hook scores the
 staged change from it and says `unmeasured` when no run covers it (it never runs the suite).
@@ -390,6 +404,9 @@ A close that cannot be tested says so in its note: `Known limits: tests — <rea
 A test command that is not pytest records itself with
 `python3 ~/.steadfaste-fleet/scripts/lib/test-receipt-check.py run -- <command>`.
 Rules, modes and failure behaviour: [`docs/design/test-receipts.md`](docs/design/test-receipts.md).
+
+**Adding, changing or reviewing tests: load the skill `test-writing`** (where a test goes, what it may cost,
+the periodic review). `test-suite-audit.py --check` fails on a test file in which pytest finds no test.
 
 ## Slice Discipline — Small, Pro-Reviewed, Verified (Luke 2026-11-04)
 

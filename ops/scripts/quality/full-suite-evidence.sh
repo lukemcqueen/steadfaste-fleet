@@ -9,6 +9,7 @@
 #
 # Usage: bash ops/scripts/quality/full-suite-evidence.sh [output-file]
 # Exit:  0 = suite green (0 failed) · 1 = failures (listed in the artifact)
+# FULL_SUITE_JUNIT=<file>: also write pytest's junit report (one time per test) there.
 set -uo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -23,7 +24,10 @@ trap 'rm -f "$LOG"' EXIT
 cd "$REPO" || exit 1
 
 echo "▶ running the full suite (this takes a few minutes)…"
-python3 -m pytest tests/ -q -p no:cacheprovider >"$LOG" 2>&1
+_junit="${FULL_SUITE_JUNIT:-}"
+# "call": a test's own time. The default adds the clean-up of the whole run to whichever test happens to be last.
+unset FULL_SUITE_JUNIT   # a test that runs this script must not write over the report
+python3 -m pytest tests/ -q -p no:cacheprovider ${_junit:+-o junit_duration_report=call "--junitxml=$_junit"} >"$LOG" 2>&1
 _rc=$?
 
 # sed (not tail) reads ALL input, so nothing upstream can die of SIGPIPE.

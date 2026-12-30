@@ -5,7 +5,7 @@ description: |
   One change at a time. Never batch. Never skip verification.
 
   Triggers: 'fix tests', 'make tests pass', 'refactor', 'change-test loop', 'debug failing test'
-version: 1.2.0
+version: 1.3.0
 author: Titus (Steadfaste)
 ---
 
@@ -39,7 +39,7 @@ For multi-layer features: test each layer before moving to the next.
 
 **Testing is not optional.** You must never pause to ask the user "do you want tests?" or "should I run E2E?" or "shall I write unit tests for this?" — the answer is always yes, and asking wastes their time.
 
-Instead, use the Test Decision Matrix below to automatically determine what kind of test to write and run. If you aren't sure which test type applies, pick the most thorough option — never punt to the user.
+Instead, use the Test Decision Matrix below to automatically determine what kind of test to write and run. If you aren't sure which test type applies, pick the cheapest one that would fail if this change broke — never punt to the user.
 
 **Exception:** Only ask if the project literally has zero tests and no test infrastructure (no pytest.ini, no jest.config, no Playwright config, no ./run test target). Even then, ask once, then apply the answer to all future changes in that session.
 
@@ -64,7 +64,14 @@ When you finish writing code, determine the change type and execute the correspo
 | UI-only change (no data flow) | Component test + visual check | `pnpm test -- -t "component"` |
 | Script / CLI tool change | Run the script with test inputs | `bash script.sh --test` |
 
-**When in doubt, do both:** unit test + E2E. Over-testing costs a few seconds. Under-testing wastes trust.
+**When in doubt, choose the cheapest test that fails when the behaviour breaks.** Add an E2E test only when the
+E2E rule below asks for one. Every test runs again on every later change that selects it, so a slow or repeated
+test is paid for many times. A missing test is still worse than a slow one: never use cost as a reason to ship
+untested code.
+
+**Before writing or editing a test, load the `test-writing` skill.** It covers whether a new test is needed or
+an existing one should be extended, what a test may cost, and how to fix a slow one. This skill covers which
+tests to run and when.
 
 ### E2E Decision Rule
 
@@ -149,6 +156,10 @@ Do not run the full suite before a change to "capture the current state": the ho
 ### 8. If a failure appeared, diagnose and fix it before declaring done
 ### 9. Report
 
+### Adding or changing a test in the loop
+
+Load `test-writing` first. In short: the test goes in the file that already tests the subject; pytest must collect it (`def test_...`, not a `main()` script); no `time.sleep`; setup that tests only read is a module or session fixture; cases are rows of one `parametrize` table at the cheap level; the tests your change makes obsolete are deleted in the same change. Before committing run `python -m pytest <file> --durations=10` and look at what your test costs.
+
 ## Silent runs are defects: progress by default
 
 Any test run longer than a minute must print a progress line at least every 60 s (KST clock, done/total, %, pass/fail/skip, elapsed, ETA from the previous run, the running test, the slowest so far) and write `.pytest_progress.json`. Wire it in every repo you touch by default, not by flag:
@@ -186,6 +197,7 @@ When a run reveals pre-existing failures:
 
 - **Fix them.** Remove obsolete tests that test removed functionality. Fix assertions that broke due to refactoring. Do not leave them broken.
 - **When to delete a test:** A test that tests a feature that was intentionally removed (model deleted, endpoint removed, feature moved to another service) should be deleted, not fixed. Its purpose no longer exists.
+- **When to merge or remove a duplicate:** only with the proof the `test-writing` skill asks for. Never delete a test because it is slow or failing.
 - **When to fix a test:** A test that tests an existing feature but has incorrect assertions or unhandled edge cases should be fixed.
 - **Verify the selected tests pass** after all fixes before moving on (`fleet-test.sh`).
 
@@ -221,7 +233,7 @@ Do not rely solely on `curl` or E2E tests for interactive flows — they don't r
 
 ## Anti-Patterns
 
-Infinite retries | guessing fixes | batching changes | skipping narrow tests | jumping to full suite | hiding failures | simulating outputs | E2E-only verification for auth flows
+Infinite retries | guessing fixes | batching changes | skipping narrow tests | jumping to full suite | hiding failures | simulating outputs | copying a test to change one input (parametrize it) | rebuilding the same expensive setup in every test | E2E-only verification for auth flows
 
 ## Report Format
 

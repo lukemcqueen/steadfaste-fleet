@@ -241,6 +241,13 @@ def _repo_identity_note(status: str, cwd: Path, slug: str | None,
             f"pass --repo <path>."), False
 
 
+# How the server's plain-text successes open. They go on to quote task names, notes
+# and cleanup output, so the words after the opener say nothing about the verdict.
+_SUCCESS_OPENERS = ("🔒 Governance session started", "🔓⚠️ Governance session started",
+                    "🔓 Governance session", "✅", "📋 Issue recorded", "📌 Issue promoted",
+                    "🔄 Task", "⏸️ Interruption:", "▶️ Resumed", "⏩ Cycle")
+
+
 def is_refusal(payload: dict, text: str) -> bool:
     """Governance decisions arrive as content, not exceptions.
 
@@ -257,12 +264,29 @@ def is_refusal(payload: dict, text: str) -> bool:
     session active. Nothing to release." and exited 0, so a caller would conclude
     the release had succeeded. Each wording added below is a real refusal the
     server emits; tests/test_loop_gov_cli.py pins them.
+
+    The words are the LAST resort, because an answer echoes text other sessions
+    wrote. On 2026-12-30 a peer's task named `core-broadcast-refused-event`, listed
+    under `other_locks`, made every covered `check_repo_lock` exit 1, so sessions
+    holding a valid lock could not write or push. A structured answer is therefore
+    decided by its `covered` field alone (anything but `true` refuses), and a
+    message that opens as one of the server's successes is a success.
     """
     if payload.get("isError") or payload.get("is_error"):
         return True
+    try:
+        answer = json.loads(text)
+    except ValueError:
+        answer = None
+    if isinstance(answer, dict):
+        return "covered" in answer and answer["covered"] is not True
+    if isinstance(answer, list):
+        return False
+    if text.lstrip().startswith(_SUCCESS_OPENERS):
+        return False
     low = text.lower()
     return any(marker in low for marker in (
-        "❌", "error:", "cannot", "refused", "denied", "blocked",
+        "❌", "⛔", "🚫", "⏳", "error:", "cannot", "refused", "denied", "blocked",
         "not locked", "belongs to task", "is still pending", "not scored",
         "violation", "unauthorised", "unauthorized",
         # end_change with no session: the release did NOT happen.

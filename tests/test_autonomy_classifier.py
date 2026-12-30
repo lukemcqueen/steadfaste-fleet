@@ -246,5 +246,11 @@ def main() -> None:
     print("✅ all autonomy-classifier tests passed")
 
 
+def test_autonomy_classifier(script_sandbox):
+    FAILURES.clear()
+    main()  # exits 1 on a failure
+    assert FAILURES == []
+
+
 if __name__ == "__main__":
     main()

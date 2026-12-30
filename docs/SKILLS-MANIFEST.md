@@ -571,7 +571,7 @@ their domain.
 |-------|---------|---------|-----------|
 | `social-media-analyzer` | 1.0.0 | Social media campaign analysis and performance tracking. Calculates engagement rates, ROI, and benchmarks a... | `skill_view(name='social-media-analyzer')` |
 
-## Software Development (81 skills)
+## Software Development (82 skills)
 
 | Skill | Version | Purpose | Load With |
 |-------|---------|---------|-----------|
@@ -585,7 +585,7 @@ their domain.
 | `background-job-queue` | 1.0.0 | Add durable background job processing to a FastAPI/asyncpg app using arq. Covers project layout, job functi... | `skill_view(name='background-job-queue')` |
 | `batch-job-optimization` | 1.0.0 | Systematically analyze and optimize database-bound batch processing jobs (imports, exports, ETL, bulk updat... | `skill_view(name='batch-job-optimization')` |
 | `build-check-split` | 1.0.0 | Use when driving a task list tagged BUILD vs CHECK. | `skill_view(name='build-check-split')` |
-| `change-test-loop` | 1.2.0 | Small changes with real verification, bounded retries, self-healing. | `skill_view(name='change-test-loop')` |
+| `change-test-loop` | 1.3.0 | Small changes with real verification, bounded retries, self-healing. | `skill_view(name='change-test-loop')` |
 | `code-review` | 3.0.0 | Two-axis pre-commit review: Standards (documents + code smells) and Spec (requirement compliance) via paral... | `skill_view(name='code-review')` |
 | `code-wiki` | 0.1.0 | Generate wiki docs + Mermaid diagrams for any codebase. | `skill_view(name='code-wiki')` |
 | `codebase-design` | 1.0.0 | Deep module vocabulary and design principles — module, interface, depth, seam, adapter, leverage, locality.... | `skill_view(name='codebase-design')` |
@@ -608,7 +608,7 @@ their domain.
 | `fail-closed-design` | 1.0.0 | Use when writing fail-closed security-critical code. | `skill_view(name='fail-closed-design')` |
 | `grill-with-docs` | 1.0.0 | A relentless interview to sharpen a plan or design, which also creates docs (ADR's and glossary) as we go. | `skill_view(name='grill-with-docs')` |
 | `grilling` | 1.0.0 | Grill the user relentlessly about a plan, decision, or idea. Use when the user wants to stress-test their t... | `skill_view(name='grilling')` |
-| `hermetic-python-testing` | 1.0.0 | Write Python modules with hermetic unit-test seams. Covers sandboxed inputs AND live-side-effect output def... | `skill_view(name='hermetic-python-testing')` |
+| `hermetic-python-testing` | 1.1.0 | Write Python modules with hermetic unit-test seams. Covers sandboxed inputs AND live-side-effect output def... | `skill_view(name='hermetic-python-testing')` |
 | `implement` | 1.0.0 | Implement a piece of work based on a spec or set of tickets. | `skill_view(name='implement')` |
 | `implement-spec` | 1.0.0 | Implement the result of /to-spec and /to-tickets in code. | `skill_view(name='implement-spec')` |
 | `improve-codebase-architecture` | 1.0.0 | Scan a codebase for deepening opportunities, present them as a visual HTML report, then grill through which... | `skill_view(name='improve-codebase-architecture')` |
@@ -648,8 +648,9 @@ their domain.
 | `storybook-setup` | 1.0.0 | Set up Storybook with Next.js (Vite) + Tailwind CSS + @storybook/test — init, Tailwind wiring, story patter... | `skill_view(name='storybook-setup')` |
 | `subagent-driven-development` | 1.2.0 | Execute plans via delegate_task subagents (2-stage review). | `skill_view(name='subagent-driven-development')` |
 | `task-decomposition` | 1.0.0 | Break large tasks into discrete, verifiable, independently completable units. Uses functional decomposition... | `skill_view(name='task-decomposition')` |
-| `tdd` | 1.0.0 | Test-driven development. Use when the user wants to build features or fix bugs test-first, mentions "red-gr... | `skill_view(name='tdd')` |
+| `tdd` | 1.1.0 | Test-driven development. Use when the user wants to build features or fix bugs test-first, mentions "red-gr... | `skill_view(name='tdd')` |
 | `test-seed-uniqueness` | 1.0.0 | Ensure test seed data never causes unique constraint violations — UUID-based, timestamp-based, counter-base... | `skill_view(name='test-seed-uniqueness')` |
+| `test-writing` | 1.1.0 | Use before writing, editing, merging or deleting any test, and when a test is slow. Decides whether a new t... | `skill_view(name='test-writing')` |
 | `to-spec` | 1.0.0 | Turn the current conversation into a spec and publish it to the project issue tracker: no interview, just s... | `skill_view(name='to-spec')` |
 | `to-tickets` | 1.0.0 | Break a plan, spec, or the current conversation into a set of tracer-bullet tickets, each declaring its blo... | `skill_view(name='to-tickets')` |
 | `triage` | 1.0.0 | Move issues and external PRs through a state machine of triage roles, categorise, verify, grill if needed,... | `skill_view(name='triage')` |
