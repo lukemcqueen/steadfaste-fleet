@@ -28,6 +28,9 @@ or provably dead, never uncommitted work:
             ~/.steadfaste-fleet/backups/worktrees/ first. The tree is KEPT when
             they exceed 500 MB, or hold a secret (.env, key) that differs from
             the main checkout's copy: a secret is never copied somewhere new.
+            Unfinished work (uncommitted, or neither merged nor pushed) is never
+            removed. Untouched for a day, it is printed as STALLED on every run,
+            --quiet included, because nothing else would ever raise it.
   branch    deleted only when not checked out anywhere and LANDED.
   LANDED    the branch has at least one commit of its own AND every one of them
             is on origin/main — by ancestry (ff/merge) or patch-identity
@@ -130,6 +133,7 @@ def landed(repo: Path, branch: str) -> bool:
 
 IDLE_SECONDS = 2 * 3600           # landed work
 IDLE_PUSHED_SECONDS = 24 * 3600   # pushed, not merged: someone may come back to it
+STALLED_SECONDS = 24 * 3600       # unfinished work nobody touched: named, never removed
 ARCHIVE_ROOT = HOME / ".steadfaste-fleet" / "backups" / "worktrees"
 ARCHIVE_LIMIT = 500 * 1024 * 1024
 SECRET_SUFFIXES = (".pem", ".key", ".p12", ".pfx")
@@ -222,6 +226,22 @@ def recently_used(path: Path, idle: int, extra: list[Path] = []) -> bool:
     return time.time() - newest < idle
 
 
+def stalled_days(path: Path) -> int:
+    """Whole days since the last commit, checkout or edit; 0 when recent or unknown.
+
+    The index is not a mark here: any plain `git status` rewrites it, so one look
+    at a forgotten tree would make it seem active again."""
+    gitdir = _out(path, "rev-parse", "--absolute-git-dir")
+    if not gitdir:
+        return 0
+    changed = git(path, "--no-optional-locks", "status", "--porcelain", "-z",
+                  "--no-renames", "--untracked-files=all").stdout.split("\0")
+    marks = [path / ".git", Path(gitdir) / "HEAD", Path(gitdir) / "logs" / "HEAD",
+             *(path / item[3:] for item in changed if item)]
+    newest = max((m.lstat().st_mtime for m in marks if m.exists()), default=time.time())
+    return int(max(0, time.time() - newest) // STALLED_SECONDS)
+
+
 def process_cwds() -> list[Path] | None:
     """Working directories of this user's processes; None when unknowable."""
     proc = Path("/proc")
@@ -275,7 +295,7 @@ def sweep_repo(repo: Path, apply: bool, branches: bool = True,
                idle: int | None = None) -> dict:
     idle = IDLE_SECONDS if idle is None else idle
     report = {"repo": str(repo), "prunable": [], "worktrees": [], "branches": [],
-              "archived": [], "kept": [], "errors": []}
+              "archived": [], "kept": [], "stalled": [], "errors": []}
     if not (repo / ".git").exists():
         report["errors"].append("not a git checkout")
         return report
@@ -304,7 +324,7 @@ def sweep_repo(repo: Path, apply: bool, branches: bool = True,
             checked_out.add(branch)
         if i == 0 or wt.get("prunable"):
             continue  # main checkout, or dead dir (handled above)
-        why, files, merged = None, [], False
+        why, files, merged, unfinished = None, [], False, False
         if wt.get("locked"):
             why = "locked"
         elif cwd == path.resolve() or path.resolve() in cwd.parents:
@@ -313,11 +333,11 @@ def sweep_repo(repo: Path, apply: bool, branches: bool = True,
         # the idle clock) or take index.lock under a working agent.
         elif (_out(path, "--no-optional-locks", "status", "--porcelain")
               or git(path, "--no-optional-locks", "status").returncode != 0):
-            why = "has uncommitted or untracked changes"
+            why, unfinished = "has uncommitted or untracked changes", True
         else:
             merged = bool(branch) and has_main and landed(repo, branch)
             if not merged and not pushed(path):
-                why = "has commits that are neither merged nor pushed"
+                why, unfinished = "has commits that are neither merged nor pushed", True
         if not why:
             files, why = to_archive(repo, path)
         if not why:
@@ -331,6 +351,9 @@ def sweep_repo(repo: Path, apply: bool, branches: bool = True,
         label = f"{path} [{branch or 'detached'}]"
         if why:
             report["kept"].append(f"{label}: {why}")
+            days = stalled_days(path) if unfinished else 0
+            if days:
+                report["stalled"].append(f"{label}: {why}; untouched for {days} day(s)")
             continue
         report["worktrees"].append(label)
         if apply:
@@ -431,7 +454,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--repo", action="append", type=Path)
     ap.add_argument("--no-tasks", action="store_true", help="skip the task-queue sweep")
     ap.add_argument("--json", action="store_true")
-    ap.add_argument("--quiet", action="store_true", help="print only actions and errors")
+    ap.add_argument("--quiet", action="store_true", help="print only actions, stalled worktrees and errors")
     ap.add_argument("--strict", action="store_true", help="exit 1 when anything is left")
     a = ap.parse_args(argv)
 
@@ -456,6 +479,8 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"{verb} {label}: {item}")
             for item in r["archived"]:
                 print(f"archived ignored files: {item}")
+            for item in r["stalled"]:  # even with --quiet: nothing else ever raises it
+                print(f"STALLED worktree, finish it or ask the operator: {item}")
             if not a.quiet:
                 for item in r["kept"]:
                     print(f"kept {item}")

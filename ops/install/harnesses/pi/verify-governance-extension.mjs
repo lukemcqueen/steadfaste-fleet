@@ -16,7 +16,9 @@
  *   node ops/install/harnesses/pi/verify-governance-extension.mjs
  *
  * PI_GOV_EXT and PI_GOV_CORE point it at another copy of the extension or of the gate:
- * tests/test_pi_governance_gate.py uses them to prove that a broken copy FAILS.
+ * tests/test_pi_governance_gate.py uses them to prove that a broken copy FAILS. PI_GOV_STOP_AT names
+ * one check by the start of its message: the run ends, as a failure, when THAT check fails. Any other
+ * result changes nothing, so it can never turn a failure into a pass.
  * No real store is consulted and no lock is touched. Takes about 30 s: one check waits out the
  * extension's own time limit.
  *
@@ -35,10 +37,12 @@ const REPO = path.resolve(HERE, "../../../..");
 const EXT = process.env.PI_GOV_EXT ?? path.join(HERE, "extensions", "fleet-governance.ts");
 const CORE = process.env.PI_GOV_CORE ?? path.join(REPO, "ops", "scripts", "lib", "write-gate.py");
 
+const STOP_AT = process.env.PI_GOV_STOP_AT;
 const failures = [];
 const note = (ok, msg) => {
   console.log(`${ok ? "✅" : "❌"} ${msg}`);
   if (!ok) failures.push(msg);
+  if (!ok && STOP_AT && msg.startsWith(STOP_AT)) finish();
 };
 
 // ── locate pi's jiti loader (version-agnostic) ───────────────────────────────
@@ -522,12 +526,19 @@ note(["GOV_VERDICT", "GOV_UNAVAILABLE", "GOV_RECOVERY", "GOV_BOOTSTRAP"].every((
      "verdicts, failures and both recovery lanes are written to the log file");
 
 // ── cleanup + verdict ──────────────────────────────────────────────────────
-try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* best effort */ }
-
-console.log("");
-if (failures.length) {
+/** Remove the fixtures and, if any check failed, say which and exit 1. */
+function finish() {
+  // A run that stops early leaves the hung gate waiting on this child: end it.
+  try {
+    const pid = Number(fs.readFileSync(hangPid, "utf8"));
+    if (pid > 1) process.kill(pid, "SIGKILL");   // an empty file reads as 0, which is our own process group
+  } catch { /* never started, or already gone */ }
+  try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* best effort */ }
+  console.log("");
+  if (!failures.length) return;
   console.error(`❌ GOVERNANCE GATE BROKEN — ${failures.length} check(s) failed:`);
   for (const f of failures) console.error(`   - ${f}`);
   process.exit(1);
 }
+finish();
 console.log("✅ GOVERNANCE GATE OK — pi's native write tools are gated on the shared implementation.");

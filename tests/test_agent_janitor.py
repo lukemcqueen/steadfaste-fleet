@@ -15,8 +15,10 @@ Run: ~/.steadfaste-fleet/venv/bin/python -m pytest tests/test_agent_janitor.py -
 from __future__ import annotations
 
 import importlib.util
+import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -346,3 +348,56 @@ def test_only_the_fleet_repo_is_swept_automatically():
     assert '--repo "$HOME/steadfaste-fleet"' in wrapper and '--repo "$REPO_DIR"' in update
     manifest = (REPO / "ops" / "install" / "cron-manifest.yaml").read_text()
     assert "agent-worktree-cleanup" in manifest  # the hourly trigger
+
+
+# ── Stalled work is named, never removed (2026-12-30) ─────────────────────────
+# A finished-looking branch sat unmerged and unpushed for six days; the hourly
+# --quiet run kept it and said nothing.
+
+def _age(wt: Path, days: float, *files: str) -> None:
+    gitdir = Path(g(wt, "rev-parse", "--absolute-git-dir"))
+    then = time.time() - days * 86400
+    for mark in (wt / ".git", gitdir / "HEAD", gitdir / "logs" / "HEAD",
+                 *(wt / f for f in files)):
+        os.utime(mark, (then, then))
+
+
+def test_stalled_unmerged_worktree_is_named_in_a_quiet_run_and_kept(repo, capsys):
+    wt = _wt(repo, "forgotten")
+    commit(wt, "feature")
+    _age(wt, 6.5)
+    g(wt, "status")  # a look at the tree must not reset its age
+    assert run(repo, "--apply") == 0
+    out = capsys.readouterr().out
+    assert "STALLED" in out and str(wt) in out and "6 day(s)" in out
+    assert wt.exists() and "forgotten" in _branches(repo)
+
+
+def test_recent_unmerged_worktree_is_not_called_stalled(repo, capsys):
+    commit(_wt(repo, "active"), "feature")
+    run(repo, "--apply")
+    assert "STALLED" not in capsys.readouterr().out
+
+
+def test_uncommitted_work_is_stalled_only_when_its_files_are_old(repo, capsys):
+    wt = _wt(repo, "edited")
+    (wt / "draft file.txt").write_text("work\n")
+    _age(wt, 3)
+    run(repo, "--apply")
+    assert "STALLED" not in capsys.readouterr().out  # edited just now
+    _age(wt, 3, "draft file.txt")
+    run(repo, "--apply")
+    assert "STALLED" in capsys.readouterr().out
+    assert (wt / "draft file.txt").exists()
+
+
+def test_edit_inside_a_new_folder_counts_as_activity(repo, capsys):
+    wt = _wt(repo, "newdir")
+    (wt / "pkg").mkdir()
+    (wt / "pkg" / "a.py").write_text("x\n")
+    _age(wt, 3, "pkg")  # the folder looks old; the file in it was just edited
+    run(repo, "--apply")
+    assert "STALLED" not in capsys.readouterr().out
+    _age(wt, 3, "pkg", "pkg/a.py")
+    run(repo, "--apply")
+    assert "STALLED" in capsys.readouterr().out
