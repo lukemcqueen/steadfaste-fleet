@@ -345,7 +345,8 @@ def test_only_the_fleet_repo_is_swept_automatically():
     update = (REPO / "ops" / "scripts" / "fleet-update.sh").read_text()
     for text in (wrapper, update, SCRIPT.read_text()):
         assert "--discover" not in text
-    assert '--repo "$HOME/steadfaste-fleet"' in wrapper and '--repo "$REPO_DIR"' in update
+    assert '--repo "$HOME/steadfaste-fleet"' in wrapper
+    assert '--repo "$CANONICAL_REPO"' in update
     manifest = (REPO / "ops" / "install" / "cron-manifest.yaml").read_text()
     assert "agent-worktree-cleanup" in manifest  # the hourly trigger
 

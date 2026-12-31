@@ -180,4 +180,4 @@ def test_push_keepalive_skips_a_path_that_is_no_repo(fleet_env):
 
 
 def test_the_deploy_sets_the_push_keepalive():
-    assert 'fleet_ensure_push_keepalive "$REPO_DIR"' in FLEET_UPDATE.read_text(encoding="utf-8")
+    assert 'fleet_ensure_push_keepalive "$CANONICAL_REPO"' in FLEET_UPDATE.read_text(encoding="utf-8")
