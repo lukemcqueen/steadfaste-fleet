@@ -43,7 +43,6 @@ import importlib.util
 import json
 import os
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
@@ -79,31 +78,51 @@ def _lib(name: str):
     return mod
 
 
+def _guard_command(command, limit, capture):
+    """Keep the inherited landing lock until the job exits or its process tree stops."""
+    stop_tree = _lib("heavy-slot")._stop_tree
+    proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, start_new_session=True,
+                            stdout=subprocess.PIPE if capture else None,
+                            stderr=subprocess.PIPE if capture else None)
+    try:
+        if capture:
+            stdout, stderr = proc.communicate(timeout=limit)
+            sys.stdout.buffer.write(stdout)
+            sys.stderr.buffer.write(stderr)
+        else:
+            proc.wait(timeout=limit)
+    except subprocess.TimeoutExpired:
+        # TERM gives the deploy a chance to relock. Use the same process tree
+        # cleanup as heavy-slot so separately grouped hooks are stopped too.
+        while not stop_tree(proc.pid, 15, group=proc.pid, reap=proc.poll):
+            try:
+                print(f"fleet-land: still stopping job {proc.pid}; landing lock retained", file=sys.stderr, flush=True)
+            except BrokenPipeError:
+                pass  # The worker died and closed its log pipe; keep enforcing the deadline.
+        return 124
+    return proc.returncode if proc.returncode >= 0 else 128 - proc.returncode
+
+
+def _timed_command(command, limit, lock_fd, *, capture=False, **kwargs):
+    # The detached guard, not the worker or the job, owns the inherited fd.
+    # It can enforce the deadline after the worker dies. The job does not
+    # inherit the fd, so background descendants cannot retain it on exit.
+    guard = [sys.executable, __file__, "_guard", str(limit), "capture" if capture else "stream", *command]
+    return subprocess.run(guard, stdin=subprocess.DEVNULL, start_new_session=True,
+                          pass_fds=() if lock_fd is None else (lock_fd,),
+                          capture_output=capture, text=True, **kwargs)
+
+
 def git(repo, *args, lock_fd=None) -> subprocess.CompletedProcess:
-    """Run git. A command that can hang (network, hooks) is stopped after its limit with exit 124: run.lock is held
-    meanwhile, and a landing that never ends would block every later one without a word."""
+    """Run Git with deadlines on operations involving network access or hooks."""
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_NO_REPLACE_OBJECTS": "1"}
     cmd, limit = ["git", "-C", str(repo), *args], GIT_LIMIT_S.get(args[0])
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
-                            stdin=subprocess.DEVNULL, start_new_session=limit is not None,
-                            pass_fds=() if lock_fd is None else (lock_fd,))
-    try:
-        said, err = proc.communicate(timeout=limit)
-        return subprocess.CompletedProcess(cmd, proc.returncode, said, err)
-    except subprocess.TimeoutExpired:
-        pass
-    # The whole group: a hook or ssh left alive would keep the pipes open. TERM first, so a deploy can relock.
-    for sig, wait in ((signal.SIGTERM, 30), (signal.SIGKILL, 10)):
-        try:
-            os.killpg(proc.pid, sig)
-        except ProcessLookupError:
-            pass
-        try:
-            proc.communicate(timeout=wait)
-            break
-        except subprocess.TimeoutExpired:
-            continue
-    return subprocess.CompletedProcess(cmd, 124, "", f"stopped after {limit} s without an end")
+    if limit is None:
+        return subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env)
+    result = _timed_command(cmd, limit, lock_fd, capture=True, env=env)
+    if result.returncode == 124:
+        return subprocess.CompletedProcess(cmd, 124, "", f"stopped after {limit} s without an end")
+    return subprocess.CompletedProcess(cmd, result.returncode, result.stdout, result.stderr)
 
 
 def out(repo, *args) -> str:
@@ -114,19 +133,11 @@ def out(repo, *args) -> str:
 
 
 def deployment_command(command, cwd, limit, lock_fd=None):
-    """Run with live logs and stop the job's children before a later sweep retries it."""
-    # The child keeps the same exclusive lock if its supervising worker dies.
-    pass_fds = () if lock_fd is None else (lock_fd,)
-    with subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL, start_new_session=True,
-                          pass_fds=pass_fds) as proc:
-        try:
-            return proc.wait(timeout=limit)
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            raise
+    """Run with live logs and a deadline that survives the landing worker."""
+    rc = _timed_command(command, limit, lock_fd, cwd=cwd).returncode
+    if rc == 124:
+        raise subprocess.TimeoutExpired(command, limit)
+    return rc
 
 
 def is_ancestor(repo, old, new) -> bool:
@@ -744,6 +755,17 @@ def status(repo: Repo) -> str:
 
 
 def main(argv=None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["_guard"]:
+        if len(argv) < 4 or argv[2] not in ("capture", "stream"):
+            return 2
+        try:
+            limit = float(argv[1])
+        except ValueError:
+            return 2
+        if not 0 < limit < float("inf"):
+            return 2
+        return _guard_command(argv[3:], limit, argv[2] == "capture")
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("what", choices=["record", "run", "sweep", "status"])
     p.add_argument("--repo", default=".")

@@ -650,7 +650,7 @@ def test_push_with_external_advances_checks_the_entire_unverified_range(tmp_path
 
 
 @pytest.mark.parametrize("operation", ["push", "deploy"])
-def test_active_job_keeps_exclusive_landing_lock_after_worker_dies(host, operation):
+def test_active_job_keeps_landing_lock_until_its_deadline_after_worker_dies(host, operation):
     landing = host.land.Repo(host.main)
     landing.dir.mkdir(parents=True)
     tip = git(host.main, "rev-parse", "HEAD")
@@ -665,13 +665,14 @@ def test_active_job_keeps_exclusive_landing_lock_after_worker_dies(host, operati
     worker_code = """import fcntl, runpy, sys
 from pathlib import Path
 land = runpy.run_path(sys.argv[1])
+land["GIT_LIMIT_S"]["push"] = 2.5
 child = [sys.executable, "-c", "import os,time,sys; open(sys.argv[1],'w').write(str(os.getpid())); time.sleep(20)", sys.argv[3]]
 with open(sys.argv[2], "w") as lock:
     fcntl.flock(lock, fcntl.LOCK_EX)
     if sys.argv[4] == "push":
         land["git"](Path.cwd(), "push", "origin", "HEAD:refs/heads/main", lock_fd=lock.fileno())
     else:
-        land["deployment_command"](child, Path.cwd(), 10, lock.fileno())
+        land["deployment_command"](child, Path.cwd(), 2.5, lock.fileno())
 """
     worker = subprocess.Popen([sys.executable, "-c", worker_code, str(host.scripts / "fleet-land.py"),
                                str(landing.dir / "run.lock"), str(pid_file), operation], cwd=host.main)
@@ -689,19 +690,21 @@ with open(sys.argv[2], "w") as lock:
         assert host.land.landing_running(landing)
         assert host.land.sweep() == 0 and not host.started
 
-        os.killpg(child, signal.SIGKILL)
-        child = None
-        stop = time.monotonic() + 5
+        stop = time.monotonic() + 7
         while host.land.landing_running(landing) and time.monotonic() < stop:
             time.sleep(0.02)
         assert not host.land.landing_running(landing)
         assert host.land.sweep() == 0 and host.started == [("--if-idle",)]
+        child = None
     finally:
         if worker.poll() is None:
             worker.kill()
             worker.wait(timeout=5)
         if child:
-            os.killpg(child, signal.SIGKILL)
+            try:
+                os.killpg(child, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
 
 
 @pytest.mark.parametrize("before_push", [True, False])
