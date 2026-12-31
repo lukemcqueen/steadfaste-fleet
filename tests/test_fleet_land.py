@@ -1081,7 +1081,16 @@ def test_rejected_first_rollout_restores_the_legacy_tip_without_moving_local_mai
                             lambda _: pytest.fail("no new landing until restoration verifies"))
         if failure == "damaged-snapshot":
             Path(before).write_text("foreign.txt\t/replaced\n")
-        retried = host.run()
+        if failure == "worker-replaced":
+            assert (host.scripts / "fleet-land.py").read_text() == "raise SystemExit(91)\n"
+            restart = subprocess.run([sys.executable, str(SCRIPTS / "fleet-land.py"), "run", "--repo", str(host.main)],
+                                     capture_output=True, text=True, timeout=45)
+            assert restart.returncode == 0, restart.stdout + restart.stderr
+            retried = json.loads(repo.last.read_text())
+            assert repo.enabled() and not repo.recovery_paused() and not repo.unresolved_maps.exists()
+            assert installed.read_text() == "legacy bytes\n"
+        else:
+            retried = host.run()
         assert retried["deployment"]["status"] == ("verified" if failure == "worker-replaced" else "pending")
         if failure == "damaged-snapshot":
             assert "does not match its recorded checksum" in " ".join(retried["notes"])
@@ -1356,7 +1365,7 @@ def test_streamed_deployment_cannot_succeed_with_a_live_background_child(host, n
     command = [sys.executable, "-c", "import subprocess, sys, time; from pathlib import Path; "
                f"child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], "
                f"start_new_session={new_session!r}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
-               "Path(sys.argv[1]).write_text(str(child.pid)); time.sleep(0.4)", str(pid_file)]
+               "Path(sys.argv[1]).write_text(str(child.pid))", str(pid_file)]
     try:
         with pytest.raises(subprocess.TimeoutExpired):
             host.land.deployment_command(command, host.main, 1)
@@ -1432,6 +1441,31 @@ def test_noisy_deployment_stops_even_when_the_output_consumer_never_reads(host):
             alive = any(pid == child and not zombie for pid, _, _, zombie in rows)
             if alive:
                 os.kill(child, signal.SIGKILL)
+    assert not alive
+
+
+def test_captured_output_writer_error_fails_and_stops_the_job(host):
+    pid_file = host.tmp / "writer-error-worker.pid"
+    child = ("import os,sys,time\nfrom pathlib import Path\nPath(sys.argv[1]).write_text(str(os.getpid()))\n"
+             "print('output that must be delivered', flush=True)\ntime.sleep(60)\n")
+    driver = ("import errno,importlib.util,os,sys\n"
+              "spec=importlib.util.spec_from_file_location('land_guard',sys.argv[1])\n"
+              "module=importlib.util.module_from_spec(spec)\nspec.loader.exec_module(module)\n"
+              "real_write=os.write\n"
+              "def fixture_write(fd,data):\n"
+              "    if fd == 1:\n        raise OSError(errno.EIO,'fixture output failure')\n"
+              "    return real_write(fd,data)\n"
+              "os.write=fixture_write\n"
+              "sys.exit(module._guard_command([sys.executable,'-c',sys.argv[2],sys.argv[3]],3,True))\n")
+    result = subprocess.run([sys.executable, "-c", driver, str(host.scripts / "fleet-land.py"), child, str(pid_file)],
+                            capture_output=True, cwd=host.main, timeout=8)
+    assert result.returncode == 125
+    pid = int(pid_file.read_text())
+    rows = host.land._lib("heavy-slot")._proc_table()
+    assert rows is not None
+    alive = any(p == pid and not zombie for p, _, _, zombie in rows)
+    if alive:
+        os.kill(pid, signal.SIGKILL)
     assert not alive
 
 

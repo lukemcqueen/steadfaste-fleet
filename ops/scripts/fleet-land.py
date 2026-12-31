@@ -37,6 +37,7 @@ records, so the next run does the work again.
 from __future__ import annotations
 
 import argparse
+import ctypes
 import fcntl
 import hashlib
 import importlib.util
@@ -46,6 +47,7 @@ import queue
 import shutil
 import selectors
 import subprocess
+import struct
 import sys
 import tempfile
 import threading
@@ -82,7 +84,7 @@ def _lib(name: str):
     return mod
 
 
-def _forward_output(fd, pending):
+def _forward_output(fd, pending, failed, capture):
     for chunk in iter(pending.get, None):
         if fd is None:
             continue
@@ -90,34 +92,96 @@ def _forward_output(fd, pending):
             remaining = memoryview(chunk)
             while remaining:
                 remaining = remaining[os.write(fd, remaining):]
-        except BrokenPipeError:
-            fd = None  # The caller died. Drain output until the job stops.
+        except OSError as exc:
+            if capture or not isinstance(exc, BrokenPipeError):
+                failed.set()
+            fd = None  # Continue draining if the consumer disconnected.
 
 
-def _guard_command(command, limit, _capture):
+def _darwin_process_identity():
+    proc_info = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidinfo
+    proc_info.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int)
+    proc_info.restype = ctypes.c_int
+
+    def identity(pid):
+        # PROC_PIDUNIQIDENTIFIERINFO stores the original parent ID across reparenting.
+        data = ctypes.create_string_buffer(56)
+        if proc_info(pid, 17, 0, data, len(data)) == len(data):
+            return struct.unpack_from("=QQ", data, 16)
+        return None
+
+    return identity
+
+
+def _start_guarded_job(command):
+    options = {"stdin": subprocess.DEVNULL, "start_new_session": True,
+               "stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
+    if sys.platform.startswith("linux"):
+        # Adopt escaped descendants after their parent exits, even across sessions.
+        if ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD_SUBREAPER
+            raise OSError("could not enable Fleet job subreaping")
+        return subprocess.Popen(command, **options), None, set()
+    if sys.platform != "darwin":
+        raise OSError("Fleet cannot verify detached job ownership on this platform")
+
+    identity = _darwin_process_identity()
+    reader, writer = os.pipe()
+    try:
+        # Hold exec until the guard has obtained the child's stable operating-system ID.
+        launcher = ("import os,sys\nfd=int(sys.argv[1])\nready=os.read(fd,1)\nos.close(fd)\n"
+                    "if not ready: sys.exit(125)\nos.execvp(sys.argv[2], sys.argv[2:])")
+        proc = subprocess.Popen([sys.executable, "-c", launcher, str(reader), *command],
+                                pass_fds=(reader,), **options)
+        root = identity(proc.pid)
+        if root is None:
+            proc.terminate()
+            proc.wait(timeout=5)
+            raise OSError("could not establish the Fleet job's original process identity")
+        os.write(writer, b"1")
+        return proc, identity, {root[0]}
+    finally:
+        os.close(reader)
+        os.close(writer)
+
+
+def _guard_command(command, limit, capture):
     """Keep the inherited landing lock until the job exits or its process tree stops."""
     process_tools = _lib("heavy-slot")
-    proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, start_new_session=True,
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        proc, identity, related = _start_guarded_job(command)
+    except (OSError, subprocess.SubprocessError):
+        return 125
     deadline = time.monotonic() + limit
     known = {proc.pid}
     group = proc.pid
+    output_failed = threading.Event()
     try:
         with selectors.DefaultSelector() as streams, proc.stdout, proc.stderr:
             writers = []
             for stream, fd in ((proc.stdout, sys.stdout.fileno()), (proc.stderr, sys.stderr.fileno())):
                 pending = queue.Queue(maxsize=16)
-                writer = threading.Thread(target=_forward_output, args=(fd, pending), daemon=True)
+                writer = threading.Thread(target=_forward_output, args=(fd, pending, output_failed, capture), daemon=True)
                 writer.start()
                 writers.append(writer)
                 streams.register(stream, selectors.EVENT_READ, pending)
             while True:
+                if output_failed.is_set():
+                    raise OSError("Fleet could not forward its subprocess output")
                 rows = process_tools._proc_table()
                 if rows is None:
-                    active = any(process_tools._probe(pid) for pid in known)
-                    active = active or (group is not None and process_tools._probe(group, group=True))
+                    active = True  # A failed process census cannot certify quiescence.
                 else:
                     process_tools._remember_descendants(rows, proc.pid, group, known)
+                    for pid, ppid, _, zombie in rows:
+                        if zombie:
+                            continue
+                        if identity is None and ppid == os.getpid():
+                            known.add(pid)
+                        elif identity is not None and (pid in known or ppid == 1):
+                            original = identity(pid)
+                            if original is not None and (pid in known or original[1] in related):
+                                known.add(pid)
+                                related.add(original[0])
                     known.intersection_update(pid for pid, _, _, zombie in rows if not zombie)
                     active = bool(known)
                     if proc.poll() is not None and not any(pgid == group and not zombie for _, _, pgid, zombie in rows):
@@ -139,13 +203,15 @@ def _guard_command(command, limit, _capture):
                     key.data.put_nowait(data or None)
                 if backpressured:
                     time.sleep(min(0.05, left))
-    except subprocess.TimeoutExpired:
+        if output_failed.is_set():
+            return 125
+    except (OSError, subprocess.TimeoutExpired) as exc:
         # TERM gives the deploy a chance to relock. Use the same process tree
         # cleanup as heavy-slot so separately grouped hooks are stopped too.
         while not process_tools._stop_tree(proc.pid, 15, include_root=proc.poll() is None,
                                            group=group, reap=proc.poll, initial_known=known):
             pass
-        return 124
+        return 124 if isinstance(exc, subprocess.TimeoutExpired) else 125
     return proc.returncode if proc.returncode >= 0 else 128 - proc.returncode
 
 
