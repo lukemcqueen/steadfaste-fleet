@@ -190,8 +190,8 @@ def test_rereview_calls_the_invalidator_and_reports_the_count():
     mod._review_window_base = lambda repo, lock: "base-sha"
     real = _inv(mod)
 
-    def _spy(repo, base, *, rules_rev=""):
-        got = real(repo, base, rules_rev=rules_rev)
+    def _spy(repo, base, *, rules_rev="", bulk_rules_rev=""):
+        got = real(repo, base, rules_rev=rules_rev, bulk_rules_rev=bulk_rules_rev)
         calls.append({"repo": repo, "base": base, "rules_rev": rules_rev, "cleared": got})
         return got
 

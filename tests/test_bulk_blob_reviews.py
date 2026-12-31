@@ -174,7 +174,7 @@ def test_deletion_only_requires_an_exact_diff_verdict(batch, monkeypatch, tmp_pa
     monkeypatch.setattr(mod, "_review_template_text", lambda _: template)
     lock = {"repo_path": "/tmp", "repo_slug": "tmp"}
     assert "uncovered exact path verdicts" in mod._write_review_receipt(
-        state=lock, bulk_coverage=("test-base", "test-head", mod._rules_rev(template), {}, {}))
+        state=lock, bulk_coverage=("test-base", "test-head", mod._bulk_rules_rev(template), {}, {}))
 
     def responder(prompt):
         files = _response(mod, prompt)
@@ -244,6 +244,44 @@ def test_the_deadline_bounds_the_snapshot_of_a_range_larger_than_one_batch(batch
             cap=16, budget_s=3, bulk=True)
         assert result["remaining_paths"] == list(blobs)[offset + 2:]
     assert visited == list(blobs)
+
+
+def test_later_git_timeout_preserves_prepared_candidates(batch, monkeypatch):
+    mod, _, blobs, _ = batch
+    render = mod._bulk_file
+    target = "f04.py"
+
+    def render_with_timeout(repo, base, head, path, sha, deadline):
+        if path == target:
+            raise subprocess.TimeoutExpired(["git", "diff"], 15)
+        return render(repo, base, head, path, sha, deadline)
+
+    monkeypatch.setattr(mod, "_bulk_file", render_with_timeout)
+
+    def reviewer(prompt):
+        files = _response(mod, prompt)
+        assert [file["path"] for file in files] == [path for path in blobs if path != target]
+        return json.dumps({"files": files})
+
+    result = _judge(batch, reviewer)
+    assert result["remaining_paths"] == [target]
+    assert "Git timed out" in result["oversized"]
+
+
+def test_changing_only_bulk_instructions_invalidates_reviews(batch, monkeypatch):
+    mod, _, blobs, _ = batch
+    requests = []
+
+    def reviewer(prompt):
+        files = _response(mod, prompt)
+        requests.append([file["path"] for file in files])
+        return json.dumps({"files": files})
+
+    assert not _judge(batch, reviewer)["remaining"]
+    assert not _judge(batch, reviewer)["remaining"]
+    monkeypatch.setattr(mod, "BULK_REVIEW_INSTRUCTIONS", mod.BULK_REVIEW_INSTRUCTIONS + "\nUpdated instruction.")
+    assert not _judge(batch, reviewer)["remaining"]
+    assert requests == [list(blobs), list(blobs)]
 
 
 def test_close_reviews_fourteen_files_in_one_request_and_keeps_receipt_coverage(batch, monkeypatch):

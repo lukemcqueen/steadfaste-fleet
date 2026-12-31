@@ -1353,6 +1353,18 @@ BLOB_REVIEW_CONCURRENCY = 4                   # reviewer calls issued together i
 CLOSE_BLOBS_PER_WINDOW = 16                  # paths in one batch, not model calls
 BULK_REVIEW_INPUT_BYTES = 256 * 1024          # encoded review material, before fixed instructions
 BULK_REVIEW_FILE_BYTES = 160 * 1024           # one encoded file entry, including its path and SHA
+BULK_REVIEW_INSTRUCTIONS = (
+    "## Bulk review mode\n"
+    "Review every file in this single batch. The single-file window and reply format above "
+    "are replaced in this mode. You can use the displayed sibling diffs as evidence. "
+    "Assign a cross-file finding to the displayed file that needs the fix. Return a JSON "
+    'object with exactly one top-level key "files". Its value is a list with exactly one '
+    'object per submitted path, with keys "path", "blob_sha", "verdict" and "findings". '
+    "Copy path and blob_sha exactly. For each file apply the verdict and finding rules above. "
+    'Use the verdict label "CLEAN" for a file with no blocking findings and "FINDINGS" '
+    'when its findings contain a high or critical issue. '
+    "Use distinct finding IDs across the batch. No prose or Markdown around the JSON."
+)
 
 
 def _blob_budget_sentence(uncovered: int) -> str:
@@ -2657,7 +2669,7 @@ def _bulk_file(repo: Path, base: str, head: str, path: str, sha: str,
                         "--diff-algorithm=myers", "--no-indent-heuristic", "--no-function-context",
                         "--full-index", "--patch", "--numstat", "-U3",
                         status_filter, f"{base}..{head}", "--", path,
-                        timeout=min(15, _bulk_seconds_left(deadline)))
+                        timeout=min(15, _bulk_seconds_left(deadline)), strict=True)
     _bulk_seconds_left(deadline)
     if not diff.strip():
         raise ValueError(f"No review diff is available for {path!r}.")
@@ -2669,6 +2681,10 @@ def _bulk_file(repo: Path, base: str, head: str, path: str, sha: str,
         raise ValueError(f"The review entry for {path!r} exceeds the individual file limit of "
                          f"{BULK_REVIEW_FILE_BYTES} bytes ({entry_bytes} bytes).")
     return entry, entry_bytes + 2
+
+
+def _bulk_rules_rev(template: str) -> str:
+    return _rules_rev(template + "\n" + BULK_REVIEW_INSTRUCTIONS)
 
 
 def _bulk_blob_reviews(template: str, ctx: dict, candidates, run_reviewer,
@@ -2695,18 +2711,7 @@ def _bulk_blob_reviews(template: str, ctx: dict, candidates, run_reviewer,
     if not files:
         return {}, oversized
     prompt = (
-        f"{instructions}\n"
-        "## Bulk review mode\n"
-        "Review every file in this single batch. The single-file window and reply format above "
-        "are replaced in this mode. You can use the displayed sibling diffs as evidence. "
-        "Assign a cross-file finding to the displayed file that needs the fix. Return a JSON "
-        'object with exactly one top-level key "files". Its value is a list with exactly one '
-        'object per submitted path, with keys "path", "blob_sha", "verdict" and "findings". '
-        "Copy path and blob_sha exactly. For each file apply the verdict and finding rules above. "
-        'Use the verdict label "CLEAN" for a file with no blocking findings and "FINDINGS" '
-        'when its findings contain a high or critical issue. '
-        "Use distinct finding IDs across the batch. No prose or Markdown around the JSON.\n\n"
-        f"{REVIEW_MARKER}\n"
+        f"{instructions}\n{BULK_REVIEW_INSTRUCTIONS}\n\n{REVIEW_MARKER}\n"
         + json.dumps({**metadata, "files": files}, ensure_ascii=False)
     )
     return _bulk_blob_reply(run_reviewer(prompt), [(f["path"], f["blob_sha"]) for f in files]), oversized
@@ -2818,6 +2823,10 @@ def _bulk_snapshot(repo, base, head, blobs, rules_rev, conn, *, deadline, max_ca
         except TimeoutError as exc:
             refused.append(str(exc))
             break
+        except subprocess.TimeoutExpired:
+            refused.append(f"Git timed out while preparing the patch for {path!r}.")
+        except (OSError, subprocess.CalledProcessError):
+            refused.append(f"Git could not prepare an exact patch for {path!r}.")
         except ValueError as exc:
             refused.append(str(exc))
     return keys, rows, candidates, refused, prior
@@ -2939,13 +2948,13 @@ def _complete_blob_reviews(repo: Path, template: str, ctx: dict, run_reviewer,
         return {"verdicts": {}, "remaining": [], "calls": 0, "blocking": [],
                 "peer_session_paths": sorted(peers), "deleted_paths": deleted,
                 **({"bulk_rows": {}, "bulk_coverage": (
-                    base, ctx["head_sha"], _rules_rev(template), {}, {})} if bulk else {})}
+                    base, ctx["head_sha"], _bulk_rules_rev(template), {}, {})} if bulk else {})}
     # The RULES the reviewer is given ARE the template text, so that text is fingerprinted
     # and stored with every verdict: a rule change then invalidates the verdicts it
     # supersedes, instead of leaving them to refuse a close the new rules call clean.
     # `rules_rev` also rides in the ctx so the material builder asks the coverage question under
     # the SAME revision (it would otherwise re-read the template once per blob).
-    _rev = _rules_rev(template)
+    _rev = _bulk_rules_rev(template) if bulk else _rules_rev(template)
     ctx = dict(ctx, base=base, rules_rev=_rev, peer_paths=peers)
     if bulk:
         result = _review_bulk(repo, base, ctx["head_sha"], blobs, template, ctx, run_reviewer,
@@ -3385,7 +3394,7 @@ def _write_review_receipt(cycle_id=None, args: dict | None = None,
             reviewed_base, reviewed_head, reviewed_rules, reviewed_blobs, reviewed_diffs = bulk_coverage
             if (base, head) != (reviewed_base, reviewed_head):
                 return _receipt_bail("the tip or base changed after bulk review")
-            if reviewed_rules != _rules_rev(_review_template_text(repo_path)):
+            if reviewed_rules != _bulk_rules_rev(_review_template_text(repo_path)):
                 return _receipt_bail("the rules changed after bulk review")
             uncovered = sorted(set(files) - set(reviewed_blobs))
             if uncovered:
@@ -5688,7 +5697,7 @@ def _reviewer_env_timeout(env_name: str, default: int) -> int:
     return max(1, requested)
 
 
-def _git_capture(repo: Path, *args: str, timeout: int = 15) -> str:
+def _git_capture(repo: Path, *args: str, timeout: int = 15, strict: bool = False) -> str:
     """Run a read-only git command in `repo`, return stdout ("" on any error).
 
     Failures are LOGGED, never silently dropped (2026-10-07). "" is a legitimate
@@ -5706,9 +5715,13 @@ def _git_capture(repo: Path, *args: str, timeout: int = 15) -> str:
             capture_output=True, text=True, timeout=timeout,
         )
     except Exception as e:
+        if strict:
+            raise
         log.warning("_git_capture(%s) failed in %s: %s", args, repo, e)
         return ""
     if p.returncode != 0:
+        if strict:
+            p.check_returncode()
         log.warning("_git_capture(%s) exited %s in %s: %s",
                     args, p.returncode, repo, (p.stderr or "").strip()[:300])
     return p.stdout
@@ -7829,7 +7842,7 @@ def _review_window_base(repo: Path, lock: dict) -> str:
 
 
 def _invalidate_range_blob_verdicts(repo: Optional[Path], base: str, *,
-                                    rules_rev: str = "") -> int:
+                                rules_rev: str = "", bulk_rules_rev: str = "") -> int:
     """Delete the per-blob verdicts inside ``base..HEAD`` that are NOT covered. Returns the count.
 
     WHY (2026-10-27). `rereview_change` re-runs the reviewer LIVE over the cycle's range and
@@ -7873,7 +7886,7 @@ def _invalidate_range_blob_verdicts(repo: Optional[Path], base: str, *,
     cleared = 0
     try:
         try:
-            keys, rows, _, _, _ = _bulk_snapshot(repo, base, "HEAD", blobs, rules_rev, conn,
+            keys, rows, _, _, _ = _bulk_snapshot(repo, base, "HEAD", blobs, bulk_rules_rev, conn,
                                                   deadline=time.monotonic() + 15)
         except (ValueError, TimeoutError, OSError, subprocess.SubprocessError):
             keys, rows = {}, {}
@@ -8019,9 +8032,11 @@ def _rereview_change(args: dict) -> CallToolResult:
     cleared = 0
     try:
         _repo = _lock_repo(lock)
-        cleared = _invalidate_range_blob_verdicts(
-            _repo, _review_window_base(_repo, lock),
-            rules_rev=_rules_rev(_review_template_text(_repo))) if _repo is not None else 0
+        if _repo is not None:
+            template = _review_template_text(_repo)
+            cleared = _invalidate_range_blob_verdicts(
+                _repo, _review_window_base(_repo, lock), rules_rev=_rules_rev(template),
+                bulk_rules_rev=_bulk_rules_rev(template))
     except Exception as e:  # noqa: BLE001 — a cache clear must never break the rereview itself
         log.warning("rereview: could not clear stale per-blob verdicts: %s", e)
 
