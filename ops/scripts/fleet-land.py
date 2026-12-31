@@ -551,7 +551,7 @@ class Landing:
             return
         earlier = self.previous.get("deployment") or {}
         remote_advanced = tip != base
-        if not remote_advanced and earlier.get("status") == "verified" and earlier.get("tip") == tip:
+        if not remote_advanced and earlier.get("tip") == tip:
             base = earlier.get("base") or base
         self.begin_deployment(base, tip, tip, restore=True)
         if unresolved.get("rejected_tip"):
@@ -746,8 +746,8 @@ class Landing:
                                                  "--receipt-dir", str(state_dir()), *verify_range, *previous_map,
                                                  *recovery_args],
                                                 main, VERIFY_DEPLOY_LIMIT_S, self.lock_fd, **guard_options)
-                        if rc == 0 and recovery_args and self.fetch(**guard_options) != tip:
-                            raise Stop("origin/main changed before recovery could be certified")
+                        if rc == 0 and self.fetch(**guard_options) != tip:
+                            raise Stop("origin/main changed before the deployment could be certified")
                     finally:
                         for checkout in (source, verifier):
                             if checkout.exists():
@@ -799,16 +799,19 @@ class Landing:
         except Stop as stop:
             self.say(str(stop))
             self.result["notes"].append(str(stop))
-        if not self.pushed and prior.get("status") in {"pending", "superseded"} and prior.get("base") and prior.get("tip"):
+        unresolved = read_json(self.repo.unresolved_maps)
+        restoring_same_rejection = (prior.get("restore_base") and
+                                    prior.get("rejected_tip") == unresolved.get("rejected_tip"))
+        if not self.pushed and not self.repo.in_flight.is_file() and unresolved and not restoring_same_rejection:
+            self.recover_rejected_deployment(unresolved)
+        elif not self.pushed and prior.get("status") in {"pending", "superseded"} and prior.get("base") and prior.get("tip"):
             self.result["deployment"] = dict(prior)
             self.result["landed"] = list(self.previous.get("landed") or [])
             self.pushed = prior["tip"]
-            unresolved = self.deployment_manifests(read_json(self.repo.unresolved_maps))
-            if unresolved:
+            unresolved_snapshots = self.deployment_manifests(unresolved)
+            if unresolved_snapshots:
                 snapshots = self.deployment_manifests(prior)
-                self.result["deployment"]["previous_manifests"] = list(dict.fromkeys([*snapshots, *unresolved]))
-        elif not self.pushed and not self.repo.in_flight.is_file() and self.repo.unresolved_maps.is_file():
-            self.recover_rejected_deployment(read_json(self.repo.unresolved_maps))
+                self.result["deployment"]["previous_manifests"] = list(dict.fromkeys([*snapshots, *unresolved_snapshots]))
         if self.pushed:
             self.save()                             # a deploy takes minutes; the landing itself is known now
             if self.repo.in_flight.is_file():

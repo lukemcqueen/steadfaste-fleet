@@ -478,6 +478,27 @@ def test_explicit_bulk_rereview_reuses_accepted_paths_and_records_the_actual_mod
                             ).fetchone()[0] == "codex:requested:gpt-6.3-astra, test:reviewer"
 
 
+@pytest.mark.parametrize("obstacle", ["different checkout", "uncommitted changes"])
+@pytest.mark.parametrize("rereview", [False, True])
+def test_pending_bulk_review_validates_the_checkout_again(batch, monkeypatch, tmp_path, obstacle, rereview):
+    mod = batch[0]
+    repo = tmp_path / "reviewed"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    peer = tmp_path / "peer"
+    subprocess.run(["git", "init", "-q", str(peer)], check=True)
+    monkeypatch.setattr(mod, "_git_capture", lambda repo, *args, **kwargs: subprocess.run(
+        ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout)
+    if obstacle == "uncommitted changes":
+        (repo / "pending.py").write_text("value = 1\n")
+    lock = {"repo_path": str(repo), "dirty_at_start": {}}
+    cycle = {"id": 1, "_focused_review_range": ("base", "tip"),
+             "_review_caller_repo": peer if obstacle == "different checkout" else repo}
+    monkeypatch.setattr(mod, "_complete_push_range_blobs",
+                        lambda *a, **k: pytest.fail("an invalid checkout cannot dispatch a review"))
+    block = mod._review_bulk_gate(lock, cycle, require_full=True, budget_s=200, rereview=rereview)
+    assert block.is_error and obstacle in block.content[0].text
+
+
 def test_close_reviews_fourteen_files_in_one_request_and_keeps_receipt_coverage(batch, monkeypatch):
     mod, template, blobs, _ = batch
     monkeypatch.setattr(mod, "_lock_repo", lambda _: Path("/tmp"))

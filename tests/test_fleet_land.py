@@ -594,7 +594,8 @@ def test_rejected_first_rollout_restores_the_legacy_tip_without_moving_local_mai
             assert "no test receipt" in " ".join(retried["notes"])
 
 
-def test_rejected_hook_mutation_restores_the_previously_verified_range(tmp_path, monkeypatch):
+@pytest.mark.parametrize("prior_status", ["verified", "pending"])
+def test_rejected_hook_mutation_restores_the_previous_range(tmp_path, monkeypatch, prior_status):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
     repo = host.land.Repo(host.main)
@@ -605,7 +606,7 @@ def test_rejected_hook_mutation_restores_the_previously_verified_range(tmp_path,
     evidence = tmp_path / "original-test-receipt"
     evidence.write_text("{}")
     host.land.write_json(repo.last, {"repo": str(host.main), "landed": [],
-        "deployment": {"tip": governed, "base": previous_base, "status": "verified",
+        "deployment": {"tip": governed, "base": previous_base, "status": prior_status,
                        "test_receipt": str(evidence)}})
     topic = host.branch("abandoned", file="unlanded.txt", reviewed=False)
     attempted = git(topic, "rev-parse", "HEAD")
@@ -635,16 +636,20 @@ def test_rejected_hook_mutation_restores_the_previously_verified_range(tmp_path,
             live_map.write_text(old_map)
         else:
             assert args[args.index("--base") + 1] == previous_base and before in args
+            if prior_status == "pending":
+                assert args[args.index("--deploy-base") + 1] == previous_base
         return 0
 
     monkeypatch.setattr(host.land, "_lib", library)
     monkeypatch.setattr(host.land, "deployment_command", command)
     restored = host.run()["deployment"]
     assert restored["status"] == "verified" and restored["test_receipt"] == str(evidence)
+    assert restored["restore_base"] == governed and restored["rejected_tip"] == attempted
     assert live_map.read_text() == old_map and not host.on_main(topic)
 
 
-def test_deployment_verifier_code_is_pinned_when_main_moves_during_dogfood(tmp_path, monkeypatch):
+@pytest.mark.parametrize("advance_origin", [False, True])
+def test_deployment_verifier_code_is_pinned_when_main_moves_during_dogfood(tmp_path, monkeypatch, advance_origin):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
     repo = host.land.Repo(host.main)
@@ -669,11 +674,18 @@ def test_deployment_verifier_code_is_pinned_when_main_moves_during_dogfood(tmp_p
         if args[0] == "bash":
             host.commit(host.main, verifier, f"from pathlib import Path\nPath({str(observed)!r}).write_text('newer')\n")
             return 0
-        return subprocess.run(args, cwd=worktree, check=False).returncode
+        rc = subprocess.run(args, cwd=worktree, check=False).returncode
+        if advance_origin:
+            git(host.main, "push", "origin", "main")
+        return rc
 
     monkeypatch.setattr(host.land, "_lib", library)
     monkeypatch.setattr(host.land, "deployment_command", deploy_command)
-    assert host.run()["deployment"]["status"] == "verified"
+    result = host.run()
+    assert result["deployment"]["status"] == ("pending" if advance_origin else "verified")
+    if advance_origin:
+        assert repo.pending_deployment.is_file()
+        assert "origin/main changed" in " ".join(result["notes"])
     assert observed.read_text() == "pinned"
     assert git(host.main, "worktree", "list", "--porcelain").count("worktree ") == 1
 

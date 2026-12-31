@@ -6400,11 +6400,12 @@ def _file_hash(path: Path) -> str:
         return "MISSING"
 
 
-def _dirty_paths(repo: Path) -> list:
+def _dirty_paths(repo: Path, *, strict: bool = False) -> list:
     """Every path git reports as staged, unstaged or untracked right now."""
     out = []
-    for line in _git_capture(repo, "status", "--porcelain",
-                             "--untracked-files=all").splitlines():
+    options = {"allow_status": ()} if strict else {}
+    for line in _git_capture(repo, "status", "--porcelain", "--untracked-files=all",
+                             **options).splitlines():
         line = line.rstrip()
         if len(line) < 4:
             continue
@@ -8277,8 +8278,40 @@ def _requires_bulk_review(cycle_id, review, *markers) -> bool:
         for marker in markers)
 
 
+def _bulk_review_checkout_gate(lock, cycle):
+    """Recheck the caller and its working changes on every exact bulk attempt."""
+    focused = cycle.get("_focused_review_range")
+    if not focused or focused[0] == focused[1]:
+        return None
+    repo = _lock_repo(lock)
+    caller = cycle.get("_review_caller_repo")
+    if not repo or not caller:
+        reason = "the caller's checkout could not be verified"
+    elif not _session_repo_agrees(repo, caller):
+        reason = f"the caller is in a different checkout ({caller}); use {repo}"
+    else:
+        snapshot = lock.get("dirty_at_start")
+        if not isinstance(snapshot, dict):
+            snapshot = {}
+        try:
+            with _range_review_deadline(cycle.get("_review_deadline")):
+                dirty = _dirty_paths(repo, strict=True)
+            own = [path for path in dirty if snapshot.get(path) != _file_hash(repo / path)]
+        except (ValueError, TimeoutError) as exc:
+            reason = f"the worktree status could not be verified ({exc})"
+        else:
+            if not own:
+                return None
+            reason = f"there are uncommitted changes from this cycle ({', '.join(own[:8])})"
+    return CallToolResult(content=[TextContent(type="text", text=f"Cannot complete bulk review: {reason}.")],
+                          isError=True)
+
+
 def _review_bulk_gate(lock, cycle, *, require_full, budget_s, rereview=False):
     """Share the exact coverage gate across close and explicit re-review."""
+    checkout_block = _bulk_review_checkout_gate(lock, cycle)
+    if checkout_block is not None:
+        return checkout_block
     if rereview:
         cycle["_recheck_bulk_blockers"] = True
     block = _complete_push_range_blobs(lock, cycle, require_full=require_full,
@@ -8363,6 +8396,7 @@ def _rereview_change(args: dict) -> CallToolResult:
 
         cycle = dict(row)
         cycle["outcome_note"] = new_note
+        cycle["_review_caller_repo"] = _session_repo_path(args)
         review_started = time.monotonic()
         cycle["_review_deadline"] = review_started + CLOSE_TOTAL_BUDGET_S
         focused_block = _focused_review_gate(lock, cycle)
@@ -9826,6 +9860,7 @@ def _end_change(args: dict) -> CallToolResult:
         return plan_block
     cycle_data = cycle_data or {}
     cycle_data["_review_deadline"] = close_started + CLOSE_TOTAL_BUDGET_S
+    cycle_data["_review_caller_repo"] = _session_repo_path(args)
     previous_marker = dict(lock.get("close_refused") or {})
     previous_review = None if _eval_off else _stored_review(cycle_data.get("id"))
     focused_block = None if _eval_off else _focused_review_gate(lock, cycle_data)
@@ -9833,7 +9868,7 @@ def _end_change(args: dict) -> CallToolResult:
         return focused_block
     existing_bulk = _requires_bulk_review(cycle_data.get("id"), previous_review, previous_marker)
     review_block = None if existing_bulk else _adversarial_review_gate(
-        lock, cycle_data, session_repo=_session_repo_path(args))
+        lock, cycle_data, session_repo=cycle_data["_review_caller_repo"])
     if review_block is not None:
         return review_block
 
@@ -9882,6 +9917,10 @@ def _end_change(args: dict) -> CallToolResult:
             "    The lock is still held. Or, when the tests truly cannot run, say why in the close note:\n"
             "      Known limits: tests — <reason>\n"))], isError=True)
     tests_note = f"\n🧪 {_tests_text}\n" if _tests_text else ""
+    if cycle_data.get("_bulk_coverage") is not None:
+        checkout_block = _bulk_review_checkout_gate(lock, cycle_data)
+        if checkout_block is not None:
+            return checkout_block
 
     # Step 3c: write the push receipt.
     #
