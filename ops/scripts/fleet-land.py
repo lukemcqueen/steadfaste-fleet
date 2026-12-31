@@ -80,26 +80,38 @@ def _lib(name: str):
 
 def _guard_command(command, limit, capture):
     """Keep the inherited landing lock until the job exits or its process tree stops."""
-    stop_tree = _lib("heavy-slot")._stop_tree
+    process_tools = _lib("heavy-slot")
     proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, start_new_session=True,
                             stdout=subprocess.PIPE if capture else None,
                             stderr=subprocess.PIPE if capture else None)
+    deadline = time.monotonic() + limit
     try:
         if capture:
             stdout, stderr = proc.communicate(timeout=limit)
-            sys.stdout.buffer.write(stdout)
-            sys.stderr.buffer.write(stderr)
         else:
             proc.wait(timeout=limit)
+        # A shell can exit while a background child in its group keeps working.
+        # Confirm that group is quiescent before accepting the shell's exit code.
+        while process_tools._probe(proc.pid, group=True):
+            rows = process_tools._proc_table()
+            if rows is not None and not any(group == proc.pid and not zombie for _, _, group, zombie in rows):
+                break
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise subprocess.TimeoutExpired(command, limit)
+            time.sleep(min(0.1, left))
     except subprocess.TimeoutExpired:
         # TERM gives the deploy a chance to relock. Use the same process tree
         # cleanup as heavy-slot so separately grouped hooks are stopped too.
-        while not stop_tree(proc.pid, 15, group=proc.pid, reap=proc.poll):
+        while not process_tools._stop_tree(proc.pid, 15, group=proc.pid, reap=proc.poll):
             try:
                 print(f"fleet-land: still stopping job {proc.pid}; landing lock retained", file=sys.stderr, flush=True)
             except BrokenPipeError:
                 pass  # The worker died and closed its log pipe; keep enforcing the deadline.
         return 124
+    if capture:
+        sys.stdout.buffer.write(stdout)
+        sys.stderr.buffer.write(stderr)
     return proc.returncode if proc.returncode >= 0 else 128 - proc.returncode
 
 

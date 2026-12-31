@@ -2608,24 +2608,28 @@ def _peer_session_range_paths(repo: Path, base: str, my_session_id: str, *, acti
     if not base or not my_session_id:
         return set()
     active = None
+    common = None
+    peer_repos = {}
+    strict = {"allow_status": ()} if active_only else {}
     if active_only:
-        common = _git_common_dir(repo, timeout=_bulk_git_timeout(deadline, 5))
         active = {
-            lock["session_id"] for lock in _live_locks()
-            if lock.get("repo_path") and common is not None and lock["session_id"] != my_session_id
-            and _git_common_dir(Path(lock["repo_path"]), timeout=_bulk_git_timeout(deadline, 5)) == common
+            lock["session_id"]: lock.get("repo_path") for lock in _live_locks()
+            if lock["session_id"] != my_session_id
         }
         if not active:
             return set()
+        common = _git_common_dir(repo, timeout=_bulk_git_timeout(deadline, 5))
+        if common is None:
+            raise ValueError("Cannot verify repository identity for bulk review ownership")
     out = set()
     seen = set()
     other, first_path = "", False
     fields = iter(_git_capture(repo, "log", "--format=%x00%H", "--no-renames", "--name-only", "-z",
                                f"{base}..{head}", preserve_newlines=True,
-                               timeout=_bulk_git_timeout(deadline)).split("\0"))
+                               timeout=_bulk_git_timeout(deadline), **strict).split("\0"))
     for field in fields:
         if not field:
-            other = _commit_session(repo, next(fields, ""), timeout=_bulk_git_timeout(deadline))
+            other = _commit_session(repo, next(fields, ""), timeout=_bulk_git_timeout(deadline), strict=active_only)
             first_path = True
             continue
         # Git places one formatting newline before the first NUL-terminated path.
@@ -2634,8 +2638,21 @@ def _peer_session_range_paths(repo: Path, base: str, my_session_id: str, *, acti
         if not path or path in seen:
             continue
         seen.add(path)
-        if other and other != my_session_id and (active is None or other in active):
-            out.add(path)
+        if not other or other == my_session_id:
+            continue
+        if active is not None:
+            if other not in active:
+                continue
+            if other not in peer_repos:
+                peer_path = active[other]
+                identity = (_git_common_dir(Path(peer_path), timeout=_bulk_git_timeout(deadline, 5))
+                            if peer_path else None)
+                if identity is None:
+                    raise ValueError(f"cannot verify repository ownership for the active peer {other}")
+                peer_repos[other] = identity
+            if peer_repos[other] != common:
+                continue
+        out.add(path)
     return out
 
 
@@ -6068,7 +6085,7 @@ FLEET_SESSION_TRAILER = "FLEET-Session"
 PEER_SESSION_FILES_SHOWN = 20
 
 
-def _commit_session(repo: Path, sha: str, *, timeout=15) -> str:
+def _commit_session(repo: Path, sha: str, *, timeout=15, strict=False) -> str:
     """The commit's ``FLEET-Session:`` trailer, or "" when absent or AMBIGUOUS.
 
     The trailer is written by the `prepare-commit-msg` hook from the LIVE governance lock — not
@@ -6081,7 +6098,8 @@ def _commit_session(repo: Path, sha: str, *, timeout=15) -> str:
     """
     if not sha:
         return ""
-    body = _git_capture(repo, "log", "-1", "--format=%B", sha, timeout=timeout)
+    options = {"allow_status": ()} if strict else {}
+    body = _git_capture(repo, "log", "-1", "--format=%B", sha, timeout=timeout, **options)
     values = []
     for line in (body or "").splitlines():
         stripped = line.strip()

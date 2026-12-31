@@ -707,6 +707,24 @@ with open(sys.argv[2], "w") as lock:
                 pass
 
 
+def test_streamed_deployment_cannot_succeed_with_a_live_background_child(host):
+    pid_file = host.tmp / "background-pid"
+    command = [sys.executable, "-c", "import subprocess, sys; from pathlib import Path; "
+               "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+               "Path(sys.argv[1]).write_text(str(child.pid))", str(pid_file)]
+    try:
+        with pytest.raises(subprocess.TimeoutExpired):
+            host.land.deployment_command(command, host.main, 1)
+    finally:
+        child = int(pid_file.read_text())
+        procs = host.land._lib("heavy-slot")._proc_table()
+        assert procs is not None
+        alive = any(pid == child and not zombie for pid, _, _, zombie in procs)
+        if alive:
+            os.kill(child, signal.SIGKILL)
+    assert not alive
+
+
 @pytest.mark.parametrize("before_push", [True, False])
 def test_landing_records_exact_deployment_evidence_and_sweep_retries_pending(tmp_path, monkeypatch, before_push):
     monkeypatch.setenv("HOME", str(tmp_path))
