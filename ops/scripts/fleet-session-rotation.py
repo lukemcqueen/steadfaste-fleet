@@ -21,8 +21,7 @@ import tempfile
 import uuid
 
 
-HERE = Path(__file__).resolve().parent
-SCRIPTS = HERE if (HERE / "fleet_gateway").is_dir() else HERE.parent
+SCRIPTS = Path(__file__).resolve().parent
 HARNESSES = ("claude", "codex", "pi", "hermes", "opencode")
 PREFIX = "FLEET_CHECKPOINT "
 MAX_FIELD = 2500

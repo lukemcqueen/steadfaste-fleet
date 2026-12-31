@@ -1333,7 +1333,7 @@ def cmd_harness(cfg: dict, args: list):
 def cmd_run(cfg, args):
     """Run a task through Fleet's fresh-session supervisor."""
     here = Path(__file__).resolve().parent
-    for path in (here / "session_rotation.py", here / "fleet-session-rotation.py"):
+    for path in (here / "fleet-session-rotation.py", here.parent / "fleet-session-rotation.py"):
         if path.is_file():
             os.execv(sys.executable, [sys.executable, str(path), *args])
     sys.exit("Fleet's session rotation runner is missing. Run fleet update.")

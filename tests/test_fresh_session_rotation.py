@@ -15,7 +15,7 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "ops" / "scripts"
 
 @pytest.fixture
 def rotation(tmp_path, monkeypatch):
-    path = SCRIPTS / "fleet" / "session_rotation.py"
+    path = SCRIPTS / "fleet-session-rotation.py"
     spec = importlib.util.spec_from_file_location("session_rotation", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -215,3 +215,16 @@ def test_checkpoint_failure_never_launches_successor(rotation, monkeypatch):
     monkeypatch.setattr(module, "save", fail_final_write)
     assert module.main(["claude", "task"]) == 3
     assert attempts == ["launched"]
+
+
+def test_flat_deployment_finds_rotation_runner(tmp_path):
+    import shutil
+
+    deployed = tmp_path / "scripts"
+    deployed.mkdir()
+    shutil.copyfile(SCRIPTS / "fleet" / "fleet.py", deployed / "fleet.py")
+    shutil.copyfile(SCRIPTS / "fleet-session-rotation.py", deployed / "fleet-session-rotation.py")
+    result = subprocess.run([sys.executable, deployed / "fleet.py", "run", "--help"],
+                            capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    assert "Run a coding task in bounded fresh sessions" in result.stdout
