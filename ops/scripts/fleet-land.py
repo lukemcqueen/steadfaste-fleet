@@ -315,6 +315,10 @@ class Landing:
     def say(self, text: str) -> None:
         print(f"[{kst(time.time())}] {text}", flush=True)
 
+    def deployment_pending(self) -> bool:
+        deployment = self.result.get("deployment") or self.previous.get("deployment") or {}
+        return deployment.get("status") in {"pending", "superseded"}
+
     def left_out(self, rec: dict, why: str) -> None:
         self.say(f"left out {rec['branch']}: {why}")
         self.result["left_out"][rec["branch"]] = why
@@ -936,7 +940,7 @@ class Landing:
                 recovery_started = True
                 self.recover_rejected_deployment(unresolved)
             # Finish and verify the interrupted restoration before another push.
-            while not recovery_first and not prior.get("legacy_restore_incomplete") and not self.repo.recovery_paused():
+            while not recovery_first and not self.deployment_pending() and not self.repo.recovery_paused():
                 self.fetch()
                 ready = self.candidates()
                 tips = {r["tip"] for r in ready}
@@ -945,6 +949,8 @@ class Landing:
                 tried = tips
                 if not self.attempt(ready) and len(ready) > 1:
                     for rec in ready:
+                        if self.deployment_pending():
+                            break
                         self.attempt([rec])
         except Stop as stop:
             self.say(str(stop))

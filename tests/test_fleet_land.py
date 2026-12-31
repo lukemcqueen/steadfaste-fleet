@@ -649,6 +649,47 @@ def test_remote_advance_during_worktree_cleanup_prevents_certification(tmp_path,
     assert "origin/main changed before the deployment could be certified" in " ".join(result["notes"])
 
 
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_pending_accepted_deployment_does_not_let_a_ready_branch_push(tmp_path, monkeypatch, interrupted):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    _pinned_recovery_scripts(host)
+    repo = host.land.Repo(host.main)
+    repo.dir.mkdir(parents=True)
+    base = git(host.main, "rev-parse", "origin/main")
+    tip = host.commit(host.main, "accepted.txt", "accepted into main\n")
+    git(host.main, "push", "-q", "origin", "main")
+    snapshot = host.land.Landing(repo).snapshot_deploy_manifest(tip)
+    if interrupted:
+        host.land.write_json(repo.in_flight, {"base": base, "tip": tip, "previous_manifest": snapshot})
+    else:
+        host.land.write_json(repo.pending_deployment, {"status": "pending", "base": base, "tip": tip,
+                                                       "previous_manifests": [snapshot]})
+    queued = host.branch("queued", file="queued.txt")
+    host.close(queued)
+    has_receipt = False
+    real_lib = host.land._lib
+
+    def library(name):
+        lib = real_lib(name)
+        if name == "test-receipt-check":
+            lib.scan = lambda *_: (tmp_path / "receipt", "") if has_receipt else (None, "fixture has no receipt")
+        return lib
+
+    monkeypatch.setattr(host.land, "_lib", library)
+    monkeypatch.setattr(host.land, "deployment_command", lambda *a, **k: 0)
+    monkeypatch.setattr(host.land.Landing, "tests", lambda *a: "")
+    blocked = host.run()
+    assert "no test receipt" in " ".join(blocked["notes"])
+    assert blocked["deployment"]["tip"] == tip and not host.on_main(queued)
+    assert not repo.in_flight.exists() and repo.records()
+    has_receipt = True
+    assert host.run()["deployment"]["status"] == "verified"
+    assert not host.on_main(queued) and not repo.pending_deployment.exists()
+    host.run()
+    assert host.on_main(queued)
+
+
 def test_reconciled_superseded_push_preserves_receipt_scope_through_the_next_landing(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
@@ -782,7 +823,7 @@ def test_same_rejected_tip_with_new_rollback_base_does_not_resume_the_old_map(tm
     verified = []
 
     def command(argv, *_, **_guard):
-        if "--expected-manifest" in argv:
+        if "--expected-manifest" in argv and "--verify-all-deployed" in argv:
             verified.append(argv[argv.index("--expected-manifest") + 1])
         return 0
 
@@ -843,8 +884,11 @@ def test_a_rejection_after_a_successful_push_still_restores_the_new_journal(tmp_
     monkeypatch.setattr(host.land, "git", push)
     monkeypatch.setattr(host.land, "_lib", library)
     monkeypatch.setattr(host.land, "deployment_command", command)
+    first_landing = host.run()
+    assert len(attempted) == 1 and first_landing["landed"] == ["first"]
+    assert first_landing["deployment"]["status"] == "verified"
     result = host.run()
-    assert len(attempted) == 2 and result["landed"] == ["first"]
+    assert len(attempted) == 2 and not result["landed"]
     assert result["deployment"]["restore_base"] == first_tip and len(verified) == 1
     assert not repo.unresolved_maps.exists()
 
