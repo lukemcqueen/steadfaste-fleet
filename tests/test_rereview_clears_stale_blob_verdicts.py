@@ -29,6 +29,7 @@ Run: python3 tests/test_rereview_clears_stale_blob_verdicts.py
 import importlib.util
 import logging as _logging
 import os
+import sqlite3
 import sys
 import tempfile
 from pathlib import Path
@@ -247,6 +248,32 @@ def test_rereview_invalidation_has_only_the_original_remaining_budget(monkeypatc
     mod._bulk_snapshot = snapshot
     mod._rereview_change({"task_id": "t", "note": "changed material"})
     assert deadlines == ([clock[0] + remaining] if remaining else [])
+
+
+def test_deadline_bound_invalidation_opens_one_zero_wait_connection_under_contention(monkeypatch):
+    mod = _mod()
+    _seed(mod).close()
+    mod._range_blobs = lambda *args: dict(RANGE)
+    writer = mod._db()
+    writer.execute("BEGIN IMMEDIATE")
+    real_connect = sqlite3.connect
+    timeouts = []
+
+    def connect(*args, **kwargs):
+        timeouts.append(kwargs.get("timeout"))
+        if kwargs.get("timeout") != 0:
+            raise AssertionError("invalidation opened a waiting connection")
+        return real_connect(*args, **kwargs)
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(mod.sqlite3, "connect", connect)
+            with mod._range_review_deadline(mod.time.monotonic() + 2):
+                assert mod._invalidate_range_blob_verdicts(Path("/tmp/repo"), "base", rules_rev=REV) == 0
+        assert timeouts == [0]
+        assert _rows(writer)[STALE_SHA] == "FINDINGS"
+    finally:
+        writer.close()
 
 
 def test_only_a_fresh_clean_range_verdict_reopens_bulk_blockers():

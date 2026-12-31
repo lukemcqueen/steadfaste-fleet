@@ -264,31 +264,60 @@ def test_external_successors_keep_the_unverified_receipt_range(tmp_path, monkeyp
     repo = host.land.Repo(host.main)
     repo.dir.mkdir(parents=True)
     initial = git(host.main, "rev-parse", "origin/main")
-    host.land.write_json(repo.pending_deployment, {"tip": initial, "base": initial, "status": "pending"})
+    live = tmp_path / ".steadfaste-fleet" / "deploy-manifest.tsv"
+    live.parent.mkdir()
+    monkeypatch.setenv("FLEET_DEPLOY_HOME", str(live.parent))
+    previous = tmp_path / "initial-map.tsv"
+    previous.write_text("initial deployed map\n")
+    host.land.write_json(repo.pending_deployment, {"tip": initial, "base": initial, "status": "pending",
+                                                   "previous_manifests": [str(previous)]})
     checks = []
+    reviewed = []
+    accepted = False
     real_lib = host.land._lib
 
     def reject_receipt(_state, _slug, _repo, base, tip, _need_full):
         checks.append((base, tip))
+        if accepted:
+            return tmp_path / "test-receipt", ""
         return None, "fixture has no matching receipt"
 
     def library(name):
         mod = real_lib(name)
         if name == "test-receipt-check":
             mod.scan = reject_receipt
+            mod.touches_always_review = lambda *_: True
+        if name == "review-receipt-check":
+            def review_receipt(_state, _slug, tip, base, _repo):
+                reviewed.append((base, tip))
+                return tmp_path / "review-receipt", ""
+            mod.scan_covering = review_receipt
         return mod
 
     monkeypatch.setattr(host.land, "_lib", library)
     monkeypatch.setattr(host.land, "deployment_command",
                         lambda *a, **k: pytest.fail("never deploy an unverified successor"))
     tips = []
-    for name in ("first-external.txt", "second-external.txt"):
+    for index, name in enumerate(("first-external.txt", "second-external.txt"), 1):
+        live.write_text(f"deployed map {index}\n")
         tips.append(host.commit(host.main, name, "external change\n"))
         git(host.main, "push", "-q", "origin", "main")
         result = host.run()
         assert result["deployment"]["status"] == "pending"
         assert result["deployment"]["base"] == initial
+        assert [Path(p).read_text() for p in result["deployment"]["previous_manifests"]] == [
+            previous.read_text(), *(f"deployed map {n}\n" for n in range(1, index + 1)),
+        ]
     assert checks == [(initial, tip) for tip in tips]
+    accepted = True
+    commands = []
+    monkeypatch.setattr(host.land, "deployment_command", lambda command, *_: commands.append(command) or 0)
+    deployment = host.run()["deployment"]
+    assert deployment["status"] == "verified"
+    assert checks[-1] == (initial, tips[-1]) and reviewed == [(initial, tips[-1])]
+    verify = commands[-1]
+    assert [verify[index + 1] for index, arg in enumerate(verify) if arg == "--previous-manifest"] == (
+        deployment["previous_manifests"])
 
 
 def test_pending_deployment_does_not_use_a_stale_remote_ref(tmp_path, monkeypatch):

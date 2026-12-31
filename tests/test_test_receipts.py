@@ -299,9 +299,16 @@ def test_review_gate_requires_applicable_focused_evidence_and_retains_full_landi
                STEADFASTE_HEAVY_SLOT_DIR=str(tmp_path / "slots"),
                STEADFASTE_PROGRESS_FILE=str(tmp_path / "p.json"),
                STEADFASTE_PROGRESS_HISTORY=str(tmp_path / "h.json"))
+    _write(repo, {"conftest.py": "# different working tree, suite still passes\n"})
     run = subprocess.run(["bash", str(REPO / "ops/scripts/fleet-test.sh"), "--review", "--base", base],
                          cwd=repo, env=env, capture_output=True, text=True, timeout=60)
     assert run.returncode == 0 and "focused review check" in run.stdout, run.stdout + run.stderr
+    receipt, reason = rc.scan(state, slug, repo, base, "HEAD", review=True)
+    assert receipt is None and "conftest.py" in reason
+    _git(repo, "restore", "conftest.py")
+    run = subprocess.run(["bash", str(REPO / "ops/scripts/fleet-test.sh"), "--review", "--base", base],
+                         cwd=repo, env=env, capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0, run.stdout + run.stderr
     receipt, _ = rc.scan(state, slug, repo, base, "HEAD", review=True)
     assert receipt and rc.scan(state, slug, repo, base, "HEAD")[0] is None
     spec = importlib.util.spec_from_file_location("focused_review_receipt_gate",

@@ -8140,16 +8140,21 @@ def _invalidate_range_blob_verdicts(repo: Optional[Path], base: str, *,
     if not blobs:
         log.warning("rereview: range %s..HEAD resolves to no blobs — cleared 0", base[:12])
         return 0
-    try:
-        covered = _blobs_with_covered_verdict(blobs, rules_rev=rules_rev)
-    except Exception as exc:  # noqa: BLE001
-        log.warning("rereview: could not read coverage (%s) — cleared 0", exc)
-        return 0
-    stale = sorted({sha for sha in blobs.values() if sha and sha not in covered})
-    conn = _db()
+    conn = None
     cleared = 0
     review_deadline = _RANGE_REVIEW_DEADLINE.get()
     try:
+        if review_deadline is None:
+            conn = _db()
+        else:
+            # The re-review opened the store and initialized its schema already.
+            # Cleanup may defer on contention instead of using _db's writer wait.
+            _bulk_seconds_left(review_deadline)
+            conn = sqlite3.connect(str(LOOP_DB), timeout=0)
+            conn.row_factory = sqlite3.Row
+            conn.set_progress_handler(lambda: int(time.monotonic() >= review_deadline), 1000)
+        covered = _blobs_with_covered_verdict(blobs, conn=conn, rules_rev=rules_rev)
+        stale = sorted({sha for sha in blobs.values() if sha and sha not in covered})
         try:
             keys, rows = {}, {}
             if head:
@@ -8163,8 +8168,6 @@ def _invalidate_range_blob_verdicts(repo: Optional[Path], base: str, *,
             keys, rows = {}, {}
         if review_deadline is not None:
             _bulk_seconds_left(review_deadline)
-            conn.execute("PRAGMA busy_timeout = 0")
-            conn.set_progress_handler(lambda: int(time.monotonic() >= review_deadline), 1000)
         for path in set(rows) - _bulk_covered_paths(rows):
             cur = conn.execute("DELETE FROM bulk_path_reviews WHERE repo_key=? AND path=?"
                                " AND blob_sha=? AND diff_hash=? AND rules_rev=? AND write_id IS ?",
@@ -8179,13 +8182,15 @@ def _invalidate_range_blob_verdicts(repo: Optional[Path], base: str, *,
     except (sqlite3.Error, TimeoutError) as exc:
         # A store error must not make the caller believe a deletion happened.
         log.warning("rereview: could not clear stale per-blob verdicts (%s) — cleared 0", exc)
-        try:
-            conn.rollback()
-        except sqlite3.Error:
-            pass
+        if conn is not None:
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                pass
         return 0
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
     log.info("rereview: cleared %d stale per-blob verdict(s) from range %s..HEAD — they are "
              "re-judged on the next close, never marked covered", cleared, base[:12])
     return cleared
