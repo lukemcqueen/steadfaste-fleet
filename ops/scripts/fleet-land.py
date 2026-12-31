@@ -112,9 +112,12 @@ def out(repo, *args) -> str:
     return r.stdout.strip()
 
 
-def deployment_command(command, cwd, limit):
+def deployment_command(command, cwd, limit, lock_fd=None):
     """Run with live logs and stop the job's children before a later sweep retries it."""
-    with subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL, start_new_session=True) as proc:
+    # The child keeps the same exclusive lock if its supervising worker dies.
+    pass_fds = () if lock_fd is None else (lock_fd,)
+    with subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL, start_new_session=True,
+                          pass_fds=pass_fds) as proc:
         try:
             return proc.wait(timeout=limit)
         except subprocess.TimeoutExpired:
@@ -262,8 +265,9 @@ def record(repo: Repo, cycle: str, task: str, hold: str) -> str:
 # ── run ────────────────────────────────────────────────────────────
 
 class Landing:
-    def __init__(self, repo: Repo):
+    def __init__(self, repo: Repo, lock_fd=None):
         self.repo = repo
+        self.lock_fd = lock_fd
         self.previous = read_json(repo.last)
         self.failed = self.previous.get("failed") or {}      # tip -> why it failed when it was tried alone
         self.result = {"landed": [], "left_out": {}, "notes": []}
@@ -448,7 +452,7 @@ class Landing:
             deployment["test_receipt"] = str(receipt)
             try:
                 rc = deployment_command(["bash", str(main / "ops/scripts/fleet-dogfood.sh"), "--quiet"],
-                                        main, DEPLOY_LIMIT_S)
+                                        main, DEPLOY_LIMIT_S, self.lock_fd)
             except (OSError, subprocess.TimeoutExpired) as exc:
                 self.result["notes"].append(f"deployment could not complete ({exc}; log: {self.repo.log})")
                 return
@@ -458,7 +462,8 @@ class Landing:
             try:
                 rc = deployment_command([sys.executable, str(main / "ops/scripts/manage/verify-landed.py"),
                                          "--repo", str(main), "--base", base, "--tip", tip,
-                                         "--receipt-dir", str(state_dir())], main, VERIFY_DEPLOY_LIMIT_S)
+                                         "--receipt-dir", str(state_dir())], main, VERIFY_DEPLOY_LIMIT_S,
+                                        self.lock_fd)
             except (OSError, subprocess.TimeoutExpired) as exc:
                 self.result["notes"].append(f"deployment verification could not run ({exc}; log: {self.repo.log})")
                 return
@@ -519,8 +524,20 @@ def run(repo: Repo, if_idle: bool) -> int:
             fcntl.flock(lock, fcntl.LOCK_EX | (fcntl.LOCK_NB if if_idle else 0))
         except OSError:
             return 0
-        Landing(repo).main()
+        Landing(repo, lock.fileno()).main()
     return 0
+
+
+def landing_running(repo: Repo) -> bool:
+    path = repo.dir / "run.lock"
+    try:
+        with path.open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except FileNotFoundError:
+        return False
+    except (BlockingIOError, PermissionError):
+        return True
+    return False
 
 
 def sweep() -> int:
@@ -533,7 +550,7 @@ def sweep() -> int:
             repo = Repo(where) if where else None
         except Stop:
             continue
-        if repo and repo.enabled() and repo.dir == directory:
+        if repo and repo.enabled() and repo.dir == directory and not landing_running(repo):
             waiting = [r for r in repo.records() if r["tip"] not in (last.get("failed") or {})]
             pending_deploy = bool(in_flight) or (last.get("deployment") or {}).get("status") == "pending"
             if (waiting or pending_deploy) and (not repo.other_locks() or
@@ -547,11 +564,8 @@ def status(repo: Repo) -> str:
     if not repo.enabled():
         return f"automatic landing is off here (on: git -C {repo.main} config fleet.autoland true)"
     lines = []
-    with (repo.dir / "run.lock").open("a") if repo.dir.is_dir() else open(os.devnull, "w") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            lines.append(f"landing now (log: {repo.log})")
+    if landing_running(repo):
+        lines.append(f"landing now (log: {repo.log})")
     waiting = repo.records()
     if waiting:
         lines.append(f"recorded, not on main yet: {names(waiting)}")

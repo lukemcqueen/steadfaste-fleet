@@ -5,6 +5,7 @@ Throwaway repos with a local origin; the test runners and the deploy are stubs; 
 import importlib.util
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -147,6 +148,52 @@ def test_later_push_resolves_the_earlier_pending_deployment(tmp_path, monkeypatc
     first_result = json.loads(first_path.read_text())
     assert first_result["status"] == "superseded" and first_result["superseded_by"] == second_tip
     assert json.loads((repo.dir / f"deployment-{second_tip}.json").read_text())["status"] == "pending"
+
+
+def test_deployment_keeps_exclusive_landing_lock_after_worker_dies(host):
+    landing = host.land.Repo(host.main)
+    landing.dir.mkdir(parents=True)
+    tip = git(host.main, "rev-parse", "HEAD")
+    host.land.write_json(landing.last, {"repo": str(host.main),
+                                      "deployment": {"base": tip, "tip": tip, "status": "pending"}})
+    pid_file = host.tmp / "deployment-pid"
+    worker_code = """import fcntl, runpy, sys
+from pathlib import Path
+land = runpy.run_path(sys.argv[1])
+child = [sys.executable, "-c", "import os,time,sys; open(sys.argv[1],'w').write(str(os.getpid())); time.sleep(20)", sys.argv[3]]
+with open(sys.argv[2], "w") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    land["deployment_command"](child, Path.cwd(), 10, lock.fileno())
+"""
+    worker = subprocess.Popen([sys.executable, "-c", worker_code, str(host.scripts / "fleet-land.py"),
+                               str(landing.dir / "run.lock"), str(pid_file)])
+    child = None
+    try:
+        stop = time.monotonic() + 5
+        while time.monotonic() < stop:
+            if pid_file.is_file() and (pid := pid_file.read_text().strip()):
+                child = int(pid)
+                break
+            time.sleep(0.02)
+        assert child
+        worker.kill()
+        worker.wait(timeout=5)
+        assert host.land.landing_running(landing)
+        assert host.land.sweep() == 0 and not host.started
+
+        os.killpg(child, signal.SIGKILL)
+        child = None
+        stop = time.monotonic() + 5
+        while host.land.landing_running(landing) and time.monotonic() < stop:
+            time.sleep(0.02)
+        assert not host.land.landing_running(landing)
+        assert host.land.sweep() == 0 and host.started == [("--if-idle",)]
+    finally:
+        if worker.poll() is None:
+            worker.kill()
+            worker.wait(timeout=5)
+        if child:
+            os.killpg(child, signal.SIGKILL)
 
 
 @pytest.mark.parametrize("before_push", [True, False])
