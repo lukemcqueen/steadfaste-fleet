@@ -656,6 +656,9 @@ def status(repo: Repo) -> str:
     if waiting:
         lines.append(f"recorded, not on main yet: {names(waiting)}")
     lines += [f"recorded but cannot land: {names([rec])}: {GONE}" for rec in repo.gone()]
+    if read_json(repo.unresolved_maps):
+        lines.append("deployment verification unresolved after a rejected or interrupted push; "
+                     "the next governed landing will verify the retained destinations")
     last = read_json(repo.last)
     if last:
         done = f"{', '.join(last['landed'])} on main {last.get('main', '')[:9]}" if last.get("landed") else "nothing"

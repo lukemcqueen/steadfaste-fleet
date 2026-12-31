@@ -76,6 +76,11 @@ def _response(mod, prompt):
             for file in json.loads(material)["files"]]
 
 
+def _finding(severity, finding_id="ADV-test-1", target="f00.py", evidence="diff for f00.py"):
+    return {"finding_id": finding_id, "severity": severity, "technique": "unverified-claim",
+            "target": target, "evidence": evidence, "recommendation": "fix the covered change"}
+
+
 def _judge(batch, responder, repo=Path("/tmp")):
     mod, template, _, _ = batch
     return mod._complete_blob_reviews(repo, template, {"head_sha": "test-head"},
@@ -312,7 +317,7 @@ def test_fresh_range_review_reopens_a_blocker_without_discarding_clean_siblings(
 
     def blocker(prompt):
         files = _response(mod, prompt)
-        files[0].update(verdict="FINDINGS", findings=[{"severity": "high", "finding_id": "ADV-test-1"}])
+        files[0].update(verdict="FINDINGS", findings=[_finding("high")])
         return json.dumps({"files": files})
 
     assert _judge(batch, blocker)["remaining_paths"] == [target]
@@ -341,7 +346,7 @@ def test_explicit_bulk_rereview_reuses_accepted_paths_and_records_the_actual_mod
     def initial(prompt):
         files = _response(mod, prompt)
         next(file for file in files if file["path"] == target).update(
-            verdict="FINDINGS", findings=[{"severity": "high", "finding_id": "ADV-test-1"}])
+            verdict="FINDINGS", findings=[_finding("high")])
         return json.dumps({"files": files})
 
     assert _judge(batch, initial)["remaining_paths"] == [target]
@@ -443,7 +448,7 @@ def test_codex_batch_routes_exact_blobs_and_reuses_verdicts(batch, monkeypatch, 
         if case.startswith("escalate") and len(requests) == 1:
             return '{"verdict":"ABSTAIN","findings":[]}', usage
         if blocking:
-            files[0].update(verdict="FINDINGS", findings=[{"severity": "high", "finding_id": "block"}])
+            files[0].update(verdict="FINDINGS", findings=[_finding("high", "block")])
         return json.dumps({"files": files}), usage
 
     monkeypatch.setattr(codex_reviewer, "run_isolated_review", transport)
@@ -471,7 +476,7 @@ def test_codex_batch_routes_exact_blobs_and_reuses_verdicts(batch, monkeypatch, 
 
 @pytest.mark.parametrize("invalid", [
     "missing", "mismatched", "duplicate", "abstain", "duplicate-files", "duplicate-findings",
-    "unsupported-label", "advisory-only-findings",
+    "unsupported-label", "advisory-only-findings", "incomplete-finding", "duplicate-finding-id",
 ])
 def test_an_incomplete_batch_credits_no_files(batch, invalid):
     mod, template, blobs, _ = batch
@@ -487,7 +492,12 @@ def test_an_incomplete_batch_credits_no_files(batch, invalid):
         elif invalid == "unsupported-label":
             files[-1]["verdict"] = "APPROVE"
         elif invalid == "advisory-only-findings":
-            files[-1].update(verdict="FINDINGS", findings=[{"severity": "medium"}])
+            files[-1].update(verdict="FINDINGS", findings=[_finding("medium")])
+        elif invalid == "incomplete-finding":
+            files[-1].update(verdict="FINDINGS", findings=[{"severity": "high"}])
+        elif invalid == "duplicate-finding-id":
+            for file in files[:2]:
+                file["findings"] = [_finding("low", target=file["path"])]
         elif invalid == "duplicate-files":
             return '{"files":[],"files":' + json.dumps(files) + '}'
         elif invalid == "duplicate-findings":
@@ -508,8 +518,8 @@ def test_findings_severity_controls_coverage_even_if_the_batch_mislabels_their_v
 
     def responder(prompt):
         files = _response(mod, prompt)
-        for file, severity in zip(files[:2], ("low", "high"), strict=True):
-            file["findings"] = [{"severity": severity, "target": file["path"]}]
+        for index, (file, severity) in enumerate(zip(files[:2], ("low", "high"), strict=True)):
+            file["findings"] = [_finding(severity, f"ADV-fixture-{index}", file["path"])]
         return json.dumps({"files": files})
 
     result = _judge(batch, responder)
@@ -523,8 +533,7 @@ def test_a_clean_alias_cannot_erase_a_cross_file_high_finding(batch):
 
     def responder(prompt):
         files = _response(mod, prompt)
-        files[0].update(verdict="FINDINGS", findings=[{"finding_id": "ADV-0-1", "severity": "high",
-                                                       "target": "f01.py:1", "evidence": "failure"}])
+        files[0].update(verdict="FINDINGS", findings=[_finding("high", "ADV-0-1", "f01.py:1", "failure")])
         return json.dumps({"files": files})
 
     result = _judge(batch, responder)
@@ -877,7 +886,7 @@ def test_invalidation_cannot_delete_a_newer_verdict(batch, monkeypatch):
 
     def blocker(prompt):
         files = _response(mod, prompt)
-        files[0].update(verdict="FINDINGS", findings=[{"severity": "high", "finding_id": "old"}])
+        files[0].update(verdict="FINDINGS", findings=[_finding("high", "old")])
         return json.dumps({"files": files})
 
     assert _judge(batch, blocker)["remaining_paths"] == [target]
@@ -917,8 +926,8 @@ def test_new_medium_finding_requires_rechecking_before_receipt(batch, monkeypatc
 
 def test_explicit_bulk_blocker_cannot_be_downgraded_into_coverage(batch, monkeypatch, tmp_path):
     mod, template, _, _ = batch
-    finding = {"finding_id": "bulk-high", "severity": "high", "evidence": "MATERIAL LIMIT",
-               "recommendation": "Show the full material."}
+    finding = _finding("high", "bulk-high", evidence="MATERIAL LIMIT")
+    finding["recommendation"] = "Show the full material."
     assert mod._blocking_findings(json.dumps([finding]))[0] == []
 
     def reviewer(prompt):

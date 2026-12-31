@@ -250,10 +250,12 @@ def test_same_tip_retries_keep_each_changed_pre_push_map(tmp_path, monkeypatch):
         f.write("exit 1\n")
     for _ in range(2):
         assert "push was refused" in " ".join(host.run()["notes"])
+        assert "deployment verification unresolved" in host.land.status(host.land.Repo(host.main))
     hook.unlink()
     result = host.run()
     assert host.on_main(topic)
     assert [Path(path).read_text() for path in result["deployment"]["previous_manifests"]] == [old_map, new_map]
+    assert "deployment verification unresolved" not in host.land.status(host.land.Repo(host.main))
 
 
 def test_external_successors_keep_the_unverified_receipt_range(tmp_path, monkeypatch):

@@ -2808,6 +2808,7 @@ def _bulk_blob_reply(text: str, wave: list[tuple[str, str]]) -> dict[str, dict]:
         raise ValueError("review batch must return one files list")
     pending = dict(wave)
     rows: dict[str, dict] = {}
+    finding_ids = set()
     for item in reply["files"]:
         if not isinstance(item, dict) or set(item) != {"path", "blob_sha", "verdict", "findings"}:
             raise ValueError("review batch contains a malformed file verdict")
@@ -2817,6 +2818,14 @@ def _bulk_blob_reply(text: str, wave: list[tuple[str, str]]) -> dict[str, dict]:
         findings = item["findings"]
         if not _valid_review_findings(findings):
             raise ValueError("review batch contains a malformed finding")
+        for finding in findings:
+            if any(not isinstance(finding.get(field), str) or not finding[field].strip()
+                   for field in ("finding_id", "technique", "target", "evidence", "recommendation")):
+                raise ValueError("review batch finding is missing required details")
+            finding_id = finding["finding_id"].strip()
+            if finding_id in finding_ids:
+                raise ValueError("review batch contains a duplicate finding ID")
+            finding_ids.add(finding_id)
         blocking = any(f["severity"].lower() in BLOCKING_SEVERITIES for f in findings)
         if item["verdict"] not in ("CLEAN", "FINDINGS") or (item["verdict"] == "FINDINGS" and not blocking):
             raise ValueError("review batch contains an unusable verdict")
@@ -8220,6 +8229,10 @@ def _rereview_change(args: dict) -> CallToolResult:
                 f"#{cycle_id}. Re-review exists for a FIXED change — describe what "
                 "changed and attach the evidence (command output, not prose)."))])
 
+        focused_block = _focused_review_gate(lock)
+        if focused_block is not None:
+            return focused_block
+
         # The material changed: update the note the reviewer reads, then re-judge.
         conn.execute("UPDATE loop_cycles SET outcome_note=? WHERE id=?",
                      (new_note, cycle_id))
@@ -9625,6 +9638,9 @@ def _end_change(args: dict) -> CallToolResult:
     cycle_data = cycle_data or {}
     previous_marker = dict(lock.get("close_refused") or {})
     previous_review = None if _eval_off else _stored_review(cycle_data.get("id"))
+    focused_block = None if _eval_off else _focused_review_gate(lock)
+    if focused_block is not None:
+        return focused_block
     review_block = _adversarial_review_gate(lock, cycle_data,
                                             session_repo=_session_repo_path(args))
     if review_block is not None:
@@ -9737,6 +9753,38 @@ def _end_change(args: dict) -> CallToolResult:
 _TEST_RECEIPT_CHECK = Path(__file__).resolve().parent.parent / "ops/scripts/lib/test-receipt-check.py"
 _TESTS_WAIVER = re.compile(r"^\s*(?:[-*]\s*)?Known limits\s*:\s*tests\s*[—–-]\s*(\S.*)$", re.M | re.I)
 TEST_RECEIPT_TIMEOUT_S = 120
+
+
+def _focused_review_gate(lock: dict) -> CallToolResult | None:
+    """Enforce focused evidence on the shared MCP/CLI code-review boundary."""
+    repo = _lock_repo(lock)
+    if repo is None:
+        return None  # The review gate reports and handles the invalid repo.
+    check = _TEST_RECEIPT_CHECK
+    if not check.is_file():
+        check = HOME / ".steadfaste-fleet" / "scripts" / "lib" / "test-receipt-check.py"
+    head = _git_capture(repo, "rev-parse", "HEAD").strip()
+    base = _push_base(repo, head=head, prefer_main=True) if head else ""
+    if head and head == base:
+        return None  # There is no committed push range to test.
+    detail = "the Fleet test-receipt checker or committed review range is unavailable"
+    if check.is_file() and base and head:
+        try:
+            env = dict(os.environ, STEADFASTE_STATE_DIR=str(HOME / ".steadfaste-fleet" / "state"))
+            result = subprocess.run(
+                [sys.executable, str(check), "review-gate", "--repo", str(repo), "--base", base, "--tip", head],
+                capture_output=True, text=True, timeout=30, env=env)
+            if result.returncode == 0:
+                return None
+            detail = (result.stdout or result.stderr).strip()[-400:] or "the checker did not verify a receipt"
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            detail = f"the checker could not complete ({exc})"
+    return CallToolResult(content=[TextContent(type="text", text=(
+        f"Cannot start code review: passing focused tests are required for this range ({detail}).\n"
+        f"Run from {repo}: bash ~/.steadfaste-fleet/scripts/fleet-test.sh --review"
+        + (f" --base {base}\n" if base else "\n") +
+        "A passing receipt for this content may be reused. Retry the review after tests pass."
+    ))], isError=True)
 
 
 def _test_receipt_gate(repo: Optional[Path], note: str) -> tuple[bool, str]:

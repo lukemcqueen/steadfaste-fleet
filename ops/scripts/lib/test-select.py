@@ -396,6 +396,11 @@ def select(repo: Path, changed: list[str], files: list[str] | None = None,
                 add(t, f"{MAP_FILE}: always")
 
     chosen = sorted(selected)
+    review_tests = sorted(set(chosen) & set(changed))
+    if not review_tests and chosen:
+        review_tests = chosen[:1]
+    if not review_tests and full and tests:
+        review_tests = sorted(tests)[:1]
     est, suite = estimate(chosen, durations), estimate(tests, durations)
     if est is not None and suite:
         share, basis = est / suite, "recorded durations"
@@ -410,6 +415,7 @@ def select(repo: Path, changed: list[str], files: list[str] | None = None,
         "changed": changed,
         "tests": [{"file": t, "reasons": selected[t]} for t in chosen],
         "test_files": chosen,
+        "review_test_files": review_tests[:8],
         "hubs_not_followed": [{"file": h, "tests": n} for h, n in sorted(hubs.items())],
         "suite_files": len(tests),
         "estimate_s": None if est is None else round(est, 1),

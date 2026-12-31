@@ -117,3 +117,19 @@ new push carries forward the snapshots from earlier unresolved landings.
 Verification compares those snapshots with the current map to check removed,
 added, and reassigned destinations, including when the source is unchanged in Git.
 The push-hook fixture overwrites the live map to exercise this ordering.
+
+The focused run for the changes committed at `f094cd1ad` passed 56 tests.
+Fleet recorded the tested content in receipt `20261231T100459-63121.json`.
+Run those checks with the Fleet interpreter and the installed toolchain on
+the search path:
+
+```sh
+"$FLEET_PYTHON" -m pytest -q \
+  tests/test_bulk_blob_reviews.py \
+  tests/test_fleet_land.py::test_same_tip_retries_keep_each_changed_pre_push_map \
+  tests/test_fleet_land.py::test_landing_records_exact_deployment_evidence_and_sweep_retries_pending \
+  tests/test_fleet_land.py::test_later_push_resolves_the_earlier_pending_deployment
+```
+
+Fleet keeps the full test receipt and post-push deployment verification
+record tied to the final landing revision.

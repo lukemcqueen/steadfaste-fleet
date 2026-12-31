@@ -8,6 +8,14 @@ on one host that is a queue of full suites.
 A test run now leaves a **receipt**. The commit, push and close gates read receipts; none of
 them starts a test.
 
+Before code review or re-review starts, Fleet's shared governance server requires a
+passing receipt for the committed review range. Run `fleet-test.sh --review` to
+execute a small applicable selection. Fleet reuses a passing receipt that tested
+the same content, including a valid full receipt. A range with no configured
+applicable tests requires no focused receipt. Plan review is a separate step.
+Focused evidence authorizes a code review and leaves the full landing test
+requirement in place.
+
 ## Parts
 
 | Part | File | What it does |
