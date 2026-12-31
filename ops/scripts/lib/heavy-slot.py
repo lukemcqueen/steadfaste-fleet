@@ -744,8 +744,20 @@ def _probe(pid: int, group: bool = False) -> bool:
         return True                        # it exists and is not ours to signal
 
 
+def _remember_descendants(rows, root, group, known):
+    parents = known | {root}
+    grew = True
+    while grew:
+        grew = False
+        for pid, ppid, pgid, _ in rows:
+            if pid not in parents and pid != os.getpid() and (ppid in parents or (group and pgid == group)):
+                parents.add(pid)
+                known.add(pid)
+                grew = True
+
+
 def _stop_tree(root: int, grace_s: float, include_root: bool = True, group: int | None = None, reap=None,
-               table=None) -> bool:
+               table=None, initial_known=()) -> bool:
     """Stop everything `root` started, and wait until it is gone, before the slot is handed on: SIGTERM, then
     SIGKILL after the grace. Covers the whole process group `group` and every descendant of `root`, including
     ones that left the group (a nested `run`, a daemonised child) or whose parent already exited: a job that
@@ -754,7 +766,9 @@ def _stop_tree(root: int, grace_s: float, include_root: bool = True, group: int 
     the processes already known are then probed one by one. Returns True when all of it is gone.
     Not covered: a descendant that left the group AND lost its parent before the first successful scan."""
     table = table or _proc_table
-    known = {root} if include_root else set()
+    known = set(initial_known)
+    if include_root:
+        known.add(root)
 
     def alive() -> set:
         if reap:
@@ -765,15 +779,7 @@ def _stop_tree(root: int, grace_s: float, include_root: bool = True, group: int 
             if group and _probe(group, group=True):
                 left.add(group)
             return left
-        parents = known | {root}
-        grew = True
-        while grew:                        # every descendant of a process seen so far, at any depth
-            grew = False
-            for pid, ppid, pgid, _z in rows:
-                if pid not in parents and pid != os.getpid() and (ppid in parents or (group and pgid == group)):
-                    parents.add(pid)
-                    known.add(pid)
-                    grew = True
+        _remember_descendants(rows, root, group, known)
         return {pid for pid, _pp, _pg, zombie in rows if pid in known and not zombie}
 
     def send(sig) -> None:

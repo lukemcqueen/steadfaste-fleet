@@ -29,7 +29,7 @@ def git(repo, *args):
 class Host:
     """One host: a state dir, an origin, a main checkout and one worktree per session."""
 
-    def __init__(self, tmp, monkeypatch, name="proj"):
+    def __init__(self, tmp, monkeypatch, name="proj", *, fixture_manifest=True):
         self.tmp, self.state = tmp, tmp / "state"
         self.state.mkdir()
         for key, value in {"STEADFASTE_STATE_DIR": self.state, "GIT_AUTHOR_NAME": "t", "GIT_COMMITTER_NAME": "t",
@@ -48,7 +48,8 @@ class Host:
             path.write_text(f"shared.py\t{tmp / 'installed.py'}\n")
             return path
 
-        monkeypatch.setattr(self.land.Landing, "snapshot_expected_manifest", expected_manifest)
+        if fixture_manifest:
+            monkeypatch.setattr(self.land.Landing, "snapshot_expected_manifest", expected_manifest)
         self.rrc = self.land._lib("review-receipt-check")
         self.started = []
         monkeypatch.setattr(self.land, "start_run", lambda repo, *flags: self.started.append(flags))
@@ -264,11 +265,17 @@ def test_a_rejected_push_keeps_its_snapshot_for_a_different_tip(tmp_path, monkey
     assert host.on_main(second) and not repo.unresolved_maps.exists() and not repo.in_flight.exists()
 
 
-def test_pinned_recovery_holds_the_next_push_until_receipts_and_verification_pass(tmp_path, monkeypatch):
+@pytest.mark.parametrize("earlier_pending", [False, True])
+def test_pinned_recovery_holds_the_next_push_until_receipts_and_verification_pass(tmp_path, monkeypatch, earlier_pending):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
     _pinned_recovery_scripts(host)
     repo = host.land.Repo(host.main)
+    base = git(host.main, "rev-parse", "HEAD")
+    rollback_base = base
+    if earlier_pending:
+        rollback_base = host.commit(host.main, "earlier.txt", "a previous deployment still needs verification\n")
+        git(host.main, "push", "-q", "origin", "main")
     monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")
     rejected = host.branch("rejected", file="rejected.txt")
     host.close(rejected)
@@ -282,7 +289,8 @@ def test_pinned_recovery_holds_the_next_push_until_receipts_and_verification_pas
     hook.unlink()
     host.close(rejected, hold="rejected topic")
 
-    base = git(host.main, "rev-parse", "HEAD")
+    if earlier_pending:
+        host.land.write_json(repo.pending_deployment, {"status": "pending", "base": base, "tip": rollback_base})
     external = host.commit(host.main, "external.py", "VALUE = 2\n")
     git(host.main, "push", "origin", "main")
     queued = host.branch("queued", file="queued.py")
@@ -298,7 +306,7 @@ def test_pinned_recovery_holds_the_next_push_until_receipts_and_verification_pas
             def scan(_state, _slug, _repo, start, end, need_full):
                 test_ranges.append((start, end))
                 assert need_full
-                if start == external or full_range_tested:
+                if start == external or full_range_tested or (earlier_pending and start == rollback_base):
                     return tmp_path / "test-receipt", ""
                 return None, "external advance is untested"
 
@@ -316,6 +324,7 @@ def test_pinned_recovery_holds_the_next_push_until_receipts_and_verification_pas
     assert not host.on_main(queued) and waiting["status"] == "pending"
     assert waiting["carried_rejection"]
     assert waiting["base"] == base and test_ranges == [(base, external)] and not commands
+    assert waiting["restore_base"] == rollback_base
     assert Path(waiting["previous_manifests"][0]).read_text() == old_map
     assert repo.unresolved_maps.is_file()
 
@@ -1308,11 +1317,13 @@ with open(sys.argv[2], "w") as lock:
                 pass
 
 
-def test_streamed_deployment_cannot_succeed_with_a_live_background_child(host):
+@pytest.mark.parametrize("new_session", [False, True])
+def test_streamed_deployment_cannot_succeed_with_a_live_background_child(host, new_session):
     pid_file = host.tmp / "background-pid"
-    command = [sys.executable, "-c", "import subprocess, sys; from pathlib import Path; "
-               "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
-               "Path(sys.argv[1]).write_text(str(child.pid))", str(pid_file)]
+    command = [sys.executable, "-c", "import subprocess, sys, time; from pathlib import Path; "
+               f"child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], "
+               f"start_new_session={new_session!r}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
+               "Path(sys.argv[1]).write_text(str(child.pid)); time.sleep(0.4)", str(pid_file)]
     try:
         with pytest.raises(subprocess.TimeoutExpired):
             host.land.deployment_command(command, host.main, 1)
@@ -1324,6 +1335,49 @@ def test_streamed_deployment_cannot_succeed_with_a_live_background_child(host):
         if alive:
             os.kill(child, signal.SIGKILL)
     assert not alive
+
+
+@pytest.mark.parametrize("map_result", ["generated", "empty", "failed"])
+def test_ordinary_deploy_requires_the_map_from_its_pinned_updater(tmp_path, monkeypatch, map_result):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet", fixture_manifest=False)
+    _pinned_recovery_scripts(host)
+    expected = f"shared.py\t{tmp_path / 'installed.py'}\n"
+    result = {"generated": f"printf '%s\\n' '{expected.rstrip()}'",
+              "empty": "exit 0", "failed": "exit 12"}[map_result]
+    script = ('[[ "$#" == 2 && "$2" == --print-deploy-map ]] || exit 10\n'
+              '[[ "$1" == "--pinned-tip=$(git -C "$(dirname "$0")" rev-parse HEAD)" ]] || exit 11\n'
+              '[[ "$FLEET_REPO" == "$PWD" ]] || exit 13\n' + result + "\n")
+    base = git(host.main, "rev-parse", "HEAD")
+    tip = host.commit(host.main, "ops/scripts/fleet-update.sh", script)
+    git(host.main, "push", "-q", "origin", "main")
+    repo = host.land.Repo(host.main)
+    repo.dir.mkdir(parents=True)
+    host.land.write_json(repo.pending_deployment, {"base": base, "tip": tip, "status": "pending"})
+    real_lib = host.land._lib
+
+    def library(name):
+        tool = real_lib(name)
+        if name == "test-receipt-check":
+            tool.scan = lambda *_: (tmp_path / "receipt", "")
+        return tool
+
+    maps = []
+
+    def deploy(argv, *args, **kwargs):
+        assert map_result == "generated"
+        if "--expected-manifest" in argv:
+            maps.append(Path(argv[argv.index("--expected-manifest") + 1]).read_text())
+        return 0
+
+    monkeypatch.setattr(host.land, "_lib", library)
+    monkeypatch.setattr(host.land, "deployment_command", deploy)
+    result = host.run()
+    if map_result == "generated":
+        assert result["deployment"]["status"] == "verified" and maps == [expected]
+    else:
+        assert result["deployment"]["status"] == "pending" and not maps
+        assert "could not establish its deployment map" in " ".join(result["notes"])
 
 
 @pytest.mark.parametrize("before_push", [True, False])

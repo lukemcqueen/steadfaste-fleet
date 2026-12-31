@@ -43,6 +43,7 @@ import importlib.util
 import json
 import os
 import shutil
+import selectors
 import subprocess
 import sys
 import tempfile
@@ -79,40 +80,54 @@ def _lib(name: str):
     return mod
 
 
-def _guard_command(command, limit, capture):
+def _guard_command(command, limit, _capture):
     """Keep the inherited landing lock until the job exits or its process tree stops."""
     process_tools = _lib("heavy-slot")
     proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, start_new_session=True,
-                            stdout=subprocess.PIPE if capture else None,
-                            stderr=subprocess.PIPE if capture else None)
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     deadline = time.monotonic() + limit
+    known = {proc.pid}
+    group = proc.pid
     try:
-        if capture:
-            stdout, stderr = proc.communicate(timeout=limit)
-        else:
-            proc.wait(timeout=limit)
-        # A shell can exit while a background child in its group keeps working.
-        # Confirm that group is quiescent before accepting the shell's exit code.
-        while process_tools._probe(proc.pid, group=True):
-            rows = process_tools._proc_table()
-            if rows is not None and not any(group == proc.pid and not zombie for _, _, group, zombie in rows):
-                break
-            left = deadline - time.monotonic()
-            if left <= 0:
-                raise subprocess.TimeoutExpired(command, limit)
-            time.sleep(min(0.1, left))
+        with selectors.DefaultSelector() as streams, proc.stdout, proc.stderr:
+            streams.register(proc.stdout, selectors.EVENT_READ, sys.stdout.buffer)
+            streams.register(proc.stderr, selectors.EVENT_READ, sys.stderr.buffer)
+            while True:
+                rows = process_tools._proc_table()
+                if rows is None:
+                    active = any(process_tools._probe(pid) for pid in known)
+                    active = active or (group is not None and process_tools._probe(group, group=True))
+                else:
+                    process_tools._remember_descendants(rows, proc.pid, group, known)
+                    known.intersection_update(pid for pid, _, _, zombie in rows if not zombie)
+                    active = bool(known)
+                    if proc.poll() is not None and not any(pgid == group and not zombie for _, _, pgid, zombie in rows):
+                        group = None
+                if proc.poll() is not None and not active and not streams.get_map():
+                    break
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise subprocess.TimeoutExpired(command, limit)
+                for key, _ in streams.select(min(0.1, left)):
+                    data = os.read(key.fd, 65536)
+                    if not data:
+                        streams.unregister(key.fileobj)
+                        continue
+                    try:
+                        key.data.write(data)
+                        key.data.flush()
+                    except BrokenPipeError:
+                        pass  # The caller may have died; drain logs while enforcing the deadline.
     except subprocess.TimeoutExpired:
         # TERM gives the deploy a chance to relock. Use the same process tree
         # cleanup as heavy-slot so separately grouped hooks are stopped too.
-        while not process_tools._stop_tree(proc.pid, 15, group=proc.pid, reap=proc.poll):
+        while not process_tools._stop_tree(proc.pid, 15, include_root=proc.poll() is None,
+                                           group=group, reap=proc.poll, initial_known=known):
             try:
                 print(f"fleet-land: still stopping job {proc.pid}; landing lock retained", file=sys.stderr, flush=True)
             except BrokenPipeError:
                 pass  # The worker died and closed its log pipe; keep enforcing the deadline.
         return 124
-    if capture:
-        sys.stdout.buffer.write(stdout)
-        sys.stderr.buffer.write(stderr)
     return proc.returncode if proc.returncode >= 0 else 128 - proc.returncode
 
 
@@ -638,7 +653,7 @@ class Landing:
             return
         earlier = self.result.get("deployment") or self.previous.get("deployment") or {}
         remote_advanced = tip != restore_base
-        if not remote_advanced and earlier.get("tip") == tip:
+        if earlier.get("status") in {"pending", "superseded"} or (not remote_advanced and earlier.get("tip") == tip):
             base = earlier.get("base") or base
         self.begin_deployment(base, tip, tip, restore=True)
         if unresolved.get("rejected_tip"):
