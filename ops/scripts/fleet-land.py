@@ -60,6 +60,7 @@ DEFAULT_TTL_S = 3600
 GIT_LIMIT_S = {"fetch": 300, "push": 7200, "merge": 1800, "worktree": 600, "clone": 600, "checkout": 600}
 DEPLOY_LIMIT_S = 3600
 VERIFY_DEPLOY_LIMIT_S = 120
+RECOVERY_PAUSE = "legacy-recovery-pending"
 GONE = "the commit that was closed is no longer on this branch (rebased, amended or deleted); close it again"
 TESTS_FAILED = (1, 11)          # ci-offload: failed, or stopped at the suite's own limit. Anything else says nothing.
 
@@ -115,38 +116,39 @@ def _guard_command(command, limit, capture):
     return proc.returncode if proc.returncode >= 0 else 128 - proc.returncode
 
 
-def _timed_command(command, limit, lock_fd, *, capture=False, **kwargs):
+def _timed_command(command, limit, lock_fd, *, capture=False, guard_script=None, **kwargs):
     # The detached guard, not the worker or the job, owns the inherited fd.
     # It can enforce the deadline after the worker dies. The job does not
     # inherit the fd, so background descendants cannot retain it on exit.
-    guard = [sys.executable, __file__, "_guard", str(limit), "capture" if capture else "stream", *command]
+    guard = [sys.executable, str(guard_script or __file__), "_guard",
+             str(limit), "capture" if capture else "stream", *command]
     return subprocess.run(guard, stdin=subprocess.DEVNULL, start_new_session=True,
                           pass_fds=() if lock_fd is None else (lock_fd,),
                           capture_output=capture, text=True, **kwargs)
 
 
-def git(repo, *args, lock_fd=None) -> subprocess.CompletedProcess:
+def git(repo, *args, lock_fd=None, **guard_options) -> subprocess.CompletedProcess:
     """Run Git with deadlines on operations involving network access or hooks."""
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_NO_REPLACE_OBJECTS": "1"}
     cmd, limit = ["git", "-C", str(repo), *args], GIT_LIMIT_S.get(args[0])
     if limit is None:
         return subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env)
-    result = _timed_command(cmd, limit, lock_fd, capture=True, env=env)
+    result = _timed_command(cmd, limit, lock_fd, capture=True, env=env, **guard_options)
     if result.returncode == 124:
         return subprocess.CompletedProcess(cmd, 124, "", f"stopped after {limit} s without an end")
     return subprocess.CompletedProcess(cmd, result.returncode, result.stdout, result.stderr)
 
 
-def out(repo, *args, lock_fd=None) -> str:
-    r = git(repo, *args, lock_fd=lock_fd)
+def out(repo, *args, lock_fd=None, **guard_options) -> str:
+    r = git(repo, *args, lock_fd=lock_fd, **guard_options)
     if r.returncode != 0:
         raise Stop(f"git {' '.join(args[:3])}: {(r.stderr or r.stdout).strip()[-400:]}")
     return r.stdout.strip()
 
 
-def deployment_command(command, cwd, limit, lock_fd=None):
+def deployment_command(command, cwd, limit, lock_fd=None, **guard_options):
     """Run with live logs and a deadline that survives the landing worker."""
-    rc = _timed_command(command, limit, lock_fd, cwd=cwd).returncode
+    rc = _timed_command(command, limit, lock_fd, cwd=cwd, **guard_options).returncode
     if rc == 124:
         raise subprocess.TimeoutExpired(command, limit)
     return rc
@@ -196,6 +198,9 @@ class Repo:
 
     def enabled(self) -> bool:
         return git(self.path, "config", "--type=bool", "--get", "fleet.autoland").stdout.strip() == "true"
+
+    def recovery_paused(self) -> bool:
+        return git(self.main, "config", "--local", "--get", "fleet.autoland").stdout.strip() == RECOVERY_PAUSE
 
     def record_path(self, branch: str) -> Path:
         return self.dir / f"branch-{hashlib.sha256(branch.encode()).hexdigest()[:16]}.json"
@@ -261,7 +266,8 @@ def start_run(repo: Repo, *flags) -> None:
 
 
 def record(repo: Repo, cycle: str, task: str, hold: str) -> str:
-    if not repo.enabled():
+    paused = repo.recovery_paused()
+    if not repo.enabled() and not paused:
         return ""
     branch = git(repo.path, "symbolic-ref", "--quiet", "--short", "HEAD").stdout.strip()
     if not branch:
@@ -277,6 +283,8 @@ def record(repo: Repo, cycle: str, task: str, hold: str) -> str:
     write_json(path, {"branch": branch, "tip": tip, "cycle": cycle, "task": task,
                       "repo": str(repo.main), "at": time.time()})
     status = f"python3 {Path(__file__).resolve()} status --repo {repo.main}"
+    if paused:
+        return f"{branch} at {tip[:9]} is recorded. Landing resumes after recovery verifies. Status: {status}"
     others = repo.other_locks()
     if others:
         who = ", ".join(sorted({str(o.get("task_id")) for o in others}))
@@ -402,8 +410,8 @@ class Landing:
             raise Stop(f"could not record the deployed map before pushing: {exc}") from exc
         return str(snapshot)
 
-    def fetch(self) -> str:
-        out(self.repo.main, "fetch", "-q", "origin", "main", lock_fd=self.lock_fd)
+    def fetch(self, **guard_options) -> str:
+        out(self.repo.main, "fetch", "-q", "origin", "main", lock_fd=self.lock_fd, **guard_options)
         return out(self.repo.main, "rev-parse", MAIN)
 
     def candidates(self) -> list:
@@ -549,10 +557,18 @@ class Landing:
         if unresolved.get("rejected_tip"):
             self.result["deployment"]["restore_base"] = unresolved["base"]
             self.result["deployment"]["rejected_tip"] = unresolved["rejected_tip"]
+            if self.requires_legacy_recovery(unresolved):
+                self.result["deployment"]["legacy_restore_incomplete"] = True
         if remote_advanced:
             self.result["deployment"]["external_successor"] = True
         self.pushed = tip
         self.result["notes"].append(f"restoring governed deployment at {tip[:9]} after a rejected push")
+
+    def requires_legacy_recovery(self, unresolved):
+        if not unresolved.get("base") or not unresolved.get("rejected_tip"):
+            return False
+        updater = git(self.repo.main, "show", f"{unresolved['base']}:ops/scripts/fleet-update.sh")
+        return updater.returncode == 0 and "# fleet-pinned-deploy-v1" not in updater.stdout
 
     def legacy_recovery_checkout(self, tip):
         """Keep an exact standalone clone for legacy installations that emit source paths."""
@@ -657,6 +673,7 @@ class Landing:
                 with tempfile.TemporaryDirectory(prefix="fleet-land-deploy.") as tmp:
                     source = Path(tmp) / self.repo.slug
                     verifier = Path(tmp) / "verifier"
+                    guard_options = {}
                     try:
                         out(main, "worktree", "add", "-q", "--detach", str(source), tip, lock_fd=self.lock_fd)
                         if out(source, "rev-parse", "HEAD") != tip or out(source, "status", "--porcelain"):
@@ -677,8 +694,10 @@ class Landing:
                             out(main, "worktree", "add", "-q", "--detach", str(verifier), rejected,
                                 lock_fd=self.lock_fd)
                             authority = verifier / "ops/scripts/fleet-dogfood.sh"
+                            supervisor = verifier / "ops/scripts/fleet-land.py"
                             if (out(verifier, "rev-parse", "HEAD") != rejected
                                     or out(verifier, "status", "--porcelain") or not authority.is_file()
+                                    or not supervisor.is_file()
                                     or not (verifier / "ops/scripts/manage/verify-landed.py").is_file()):
                                 raise Stop("legacy recovery cannot pin its verification entrypoint")
                             verify_source = verifier
@@ -701,11 +720,19 @@ class Landing:
                             deployment["previous_manifests"] = list(dict.fromkeys(
                                 [*self.deployment_manifests(deployment), observed]))
                             self.save()
+                            if legacy and not self.repo.recovery_paused():
+                                if not self.repo.enabled():
+                                    raise Stop("autoland was disabled before legacy recovery")
+                                # The old worker may itself be restored before verification.
+                                # Its boolean gate refuses this value; the new worker retries recovery only.
+                                out(main, "config", "--local", "fleet.autoland", RECOVERY_PAUSE)
+                            # The previous release may replace the deployed worker on disk.
+                            guard_options = {"guard_script": supervisor}
                             command = ["env", f"FLEET_REPO={deploy_source if legacy else main}", "bash",
                                        str(deploy_source / "ops/scripts/fleet-update.sh")]
                             if not legacy:
                                 command.append(f"--pinned-tip={tip}")
-                        rc = deployment_command(command, deploy_cwd, DEPLOY_LIMIT_S, self.lock_fd)
+                        rc = deployment_command(command, deploy_cwd, DEPLOY_LIMIT_S, self.lock_fd, **guard_options)
                         if rc != 0:
                             self.result["notes"].append(f"the deploy failed (exit {rc}; log: {self.repo.log})")
                             return
@@ -718,18 +745,21 @@ class Landing:
                                                  "--repo", str(main), "--base", base, "--tip", tip,
                                                  "--receipt-dir", str(state_dir()), *verify_range, *previous_map,
                                                  *recovery_args],
-                                                main, VERIFY_DEPLOY_LIMIT_S, self.lock_fd)
-                        if rc == 0 and recovery_args and self.fetch() != tip:
+                                                main, VERIFY_DEPLOY_LIMIT_S, self.lock_fd, **guard_options)
+                        if rc == 0 and recovery_args and self.fetch(**guard_options) != tip:
                             raise Stop("origin/main changed before recovery could be certified")
                     finally:
-                        for checkout in (verifier, source):
+                        for checkout in (source, verifier):
                             if checkout.exists():
-                                git(main, "worktree", "remove", "--force", str(checkout), lock_fd=self.lock_fd)
+                                git(main, "worktree", "remove", "--force", str(checkout),
+                                    lock_fd=self.lock_fd, **guard_options)
             except (OSError, subprocess.TimeoutExpired, Stop) as exc:
                 self.result["notes"].append(f"{phase} could not complete ({exc}; log: {self.repo.log})")
                 return
             deployment["verification_exit"] = rc
             if rc == 0:
+                if recovery_args and self.repo.recovery_paused():
+                    out(main, "config", "--local", "fleet.autoland", "true")
                 deployment.pop("legacy_restore_incomplete", None)
                 deployment["status"] = "verified"
                 self.result["notes"].append(f"deployed and verified {tip[:9]}")
@@ -751,9 +781,12 @@ class Landing:
         try:
             if self.repo.in_flight.is_file():
                 self.reconcile_push(self.fetch())
-            while True:
-                if prior.get("legacy_restore_incomplete"):
-                    break  # Finish and verify the interrupted restoration before another push.
+            unresolved = read_json(self.repo.unresolved_maps)
+            legacy_first = not self.pushed and self.requires_legacy_recovery(unresolved)
+            if legacy_first and not prior.get("legacy_restore_incomplete"):
+                self.recover_rejected_deployment(unresolved)
+            # Finish and verify the interrupted restoration before another push.
+            while not legacy_first and not prior.get("legacy_restore_incomplete") and not self.repo.recovery_paused():
                 self.fetch()
                 ready = self.candidates()
                 tips = {r["tip"] for r in ready}
@@ -791,7 +824,7 @@ class Landing:
 
 
 def run(repo: Repo, if_idle: bool) -> int:
-    if not repo.enabled():
+    if not repo.enabled() and not repo.recovery_paused():
         return 0
     repo.dir.mkdir(parents=True, exist_ok=True)
     with (repo.dir / "run.lock").open("w") as lock:
@@ -827,13 +860,13 @@ def sweep() -> int:
             repo = Repo(where) if where else None
         except Stop:
             continue
-        if repo and repo.enabled() and repo.dir == directory and not landing_running(repo):
+        if repo and (repo.enabled() or repo.recovery_paused()) and repo.dir == directory and not landing_running(repo):
             waiting = [r for r in repo.records() if r["tip"] not in (last.get("failed") or {})]
             deployment = read_json(repo.pending_deployment) or last.get("deployment") or {}
             pending_deploy = bool(in_flight or unresolved.get("base")) or deployment.get("status") in {"pending", "superseded"}
             locks = repo.other_locks()
             stale_branch = waiting and time.time() - waiting[0].get("at", 0) > MAX_WAIT_S
-            deployment_only = pending_deploy and not waiting and not any(
+            deployment_only = pending_deploy and (not waiting or repo.recovery_paused()) and not any(
                 os.path.realpath(str(lock.get("repo_path"))) == str(repo.main) for lock in locks)
             if (waiting or pending_deploy) and (not locks or stale_branch or deployment_only):
                 print(f"fleet-land: processing {names(waiting) or 'deployment verification'} in {repo.main}")
@@ -842,9 +875,12 @@ def sweep() -> int:
 
 
 def status(repo: Repo) -> str:
-    if not repo.enabled():
+    paused = repo.recovery_paused()
+    if not repo.enabled() and not paused:
         return f"automatic landing is off here (on: git -C {repo.main} config fleet.autoland true)"
     lines = []
+    if paused:
+        lines.append("automatic landing is paused until legacy recovery verifies")
     if landing_running(repo):
         lines.append(f"landing now (log: {repo.log})")
     waiting = repo.records()

@@ -5,6 +5,7 @@ Throwaway repos with a local origin; the test runners and the deploy are stubs; 
 import importlib.util
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -497,7 +498,9 @@ def test_deployment_only_sweep_runs_with_recurring_locks_on_other_worktrees(tmp_
     assert host.started == [("--if-idle",), ("--if-idle",)]
 
 
-@pytest.mark.parametrize("failure", ["", "authorization", "partial-update", "verification", "remote-advance"])
+@pytest.mark.parametrize("failure", [
+    "", "no-receipt", "authorization", "partial-update", "verification", "wrong-map", "remote-advance",
+])
 def test_rejected_first_rollout_restores_the_legacy_tip_without_moving_local_main(tmp_path, monkeypatch, failure):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
@@ -513,7 +516,9 @@ def test_rejected_first_rollout_restores_the_legacy_tip_without_moving_local_mai
     updater = host.main / "ops/scripts/fleet-update.sh"
     updater.parent.mkdir(parents=True)
     changed_during_update = {
+        "": f'printf "raise SystemExit(91)\\n" > "{host.scripts / "fleet-land.py"}"\n',
         "partial-update": f'printf "partial update\\n" > "{installed}"\nexit 7\n',
+        "wrong-map": f'printf "# missing mapping\\n" > "{manifest}"\n',
         "remote-advance": f'git -C "{host.main}" push origin HEAD:refs/heads/main\n',
     }.get(failure, "")
     updater.write_text(
@@ -529,10 +534,16 @@ def test_rejected_first_rollout_restores_the_legacy_tip_without_moving_local_mai
 
     verifier = host.main / "ops/scripts/manage/verify-landed.py"
     verifier.parent.mkdir()
+    shutil.copy(SCRIPTS / "fleet-land.py", updater.parent)
+    (updater.parent / "lib").mkdir()
+    shutil.copy(SCRIPTS / "lib/heavy-slot.py", updater.parent / "lib")
     verifier.write_text(
         "import sys\nfrom pathlib import Path\n"
         f"assert sys.argv[sys.argv.index('--tip') + 1] == {base!r}\n"
         "assert '--verify-all-deployed' in sys.argv\n"
+        "expected = Path(sys.argv[sys.argv.index('--expected-manifest') + 1])\n"
+        "assert str(expected) == sys.argv[sys.argv.index('--previous-manifest') + 1]\n"
+        f"assert expected.read_bytes() == Path({str(manifest)!r}).read_bytes()\n"
         f"assert Path({str(installed)!r}).read_text() == 'legacy bytes\\n'\n"
         f"raise SystemExit({2 if failure == 'verification' else 0})\n")
     (updater.parent / "fleet-dogfood.sh").write_text(
@@ -547,20 +558,33 @@ def test_rejected_first_rollout_restores_the_legacy_tip_without_moving_local_mai
     assert installed.read_text() == "candidate bytes\n"
     hook.unlink()
     host.land.write_json(repo.in_flight, {"tip": attempted, "base": base, "previous_manifest": before})
+    if failure == "no-receipt":
+        real_lib = host.land._lib
+
+        def without_receipt(name):
+            module = real_lib(name)
+            if name == "test-receipt-check":
+                module.scan = lambda *_: (None, "missing receipt")
+            return module
+
+        monkeypatch.setattr(host.land, "_lib", without_receipt)
 
     result = host.run()["deployment"]
     assert result["status"] == ("pending" if failure else "verified")
     assert result["tip"] == base
     assert git(host.main, "rev-parse", "origin/main") == (attempted if failure == "remote-advance" else base)
     assert git(host.main, "rev-parse", "HEAD") == attempted
-    expected = {"authorization": "candidate bytes\n", "partial-update": "partial update\n"}
+    expected = {"authorization": "candidate bytes\n", "no-receipt": "candidate bytes\n",
+                "partial-update": "partial update\n"}
     assert installed.read_text() == expected.get(failure, "legacy bytes\n")
     assert (deploy / "state/source-dir").read_text().strip() == str(host.main)
     assert not repo.in_flight.exists()
     assert repo.unresolved_maps.exists() is bool(failure)
+    assert repo.enabled() is (failure in {"", "no-receipt", "authorization"})
     if failure:
         assert result["legacy_restore_incomplete"]
-        assert (Path(repo.common) / "fleet-legacy-recovery" / base).is_dir() is (failure != "authorization")
+        assert (Path(repo.common) / "fleet-legacy-recovery" / base).is_dir() is (
+            failure not in {"authorization", "no-receipt"})
         monkeypatch.setattr(host.land.Landing, "candidates",
                             lambda _: pytest.fail("no new landing until restoration verifies"))
         retried = host.run()
