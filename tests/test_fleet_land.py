@@ -138,13 +138,22 @@ def _rewriting_push_hook(host, monkeypatch):
     return manifest, old, new
 
 
-def test_unpushed_attempt_without_a_ready_branch_does_not_schedule_forever(host):
+@pytest.mark.parametrize("snapshot_present", [True, False])
+def test_unpushed_attempt_without_a_ready_branch_retains_an_incomplete_journal(host, snapshot_present):
     topic = host.branch("unrecorded", 1)
     landing = host.land.Repo(host.main)
     landing.dir.mkdir(parents=True)
-    host.land.write_json(landing.in_flight, {"repo": str(host.main), "base": git(host.main, "rev-parse", "HEAD"),
-                                            "tip": git(topic, "rev-parse", "HEAD"), "branches": ["unrecorded"]})
+    tip = git(topic, "rev-parse", "HEAD")
+    journal = {"repo": str(host.main), "base": git(host.main, "rev-parse", "HEAD"),
+               "tip": tip, "branches": ["unrecorded"]}
+    if snapshot_present:
+        journal["previous_manifest"] = host.land.Landing(landing).snapshot_deploy_manifest(tip)
+    host.land.write_json(landing.in_flight, journal)
     result = host.run()
+    if not snapshot_present:
+        assert json.loads(landing.in_flight.read_text()) == journal
+        assert "without its deployment map snapshot" in " ".join(result["notes"])
+        return
     assert not landing.in_flight.exists()
     assert "did not reach main" in " ".join(result["notes"])
     assert host.land.sweep() == 0 and not host.started
@@ -178,8 +187,10 @@ def test_later_push_resolves_the_earlier_pending_deployment(tmp_path, monkeypatc
         assert external["external_successor"] and external["verify_base"] == first_landing.result["deployment"]["base"]
         assert host.land.sweep() == 0 and host.started[-1] == ("--if-idle",)
         abandoned = host.branch("abandoned", file="abandoned.txt", reviewed=False)
+        abandoned_tip = git(abandoned, "rev-parse", "HEAD")
         host.land.write_json(repo.in_flight, {"repo": str(host.main), "base": first_tip,
-                                              "tip": git(abandoned, "rev-parse", "HEAD")})
+                                              "tip": abandoned_tip,
+                                              "previous_manifest": first_landing.snapshot_deploy_manifest(abandoned_tip)})
         empty = host.run()
         assert "did not reach main" in " ".join(empty["notes"])
         assert empty["deployment"]["tip"] == external_tip
@@ -464,6 +475,33 @@ def test_pending_deploy_waits_for_interrupted_push_journal_reconciliation(tmp_pa
     assert recovered["deployment"]["tip"] == tip
     assert str(snapshot) in recovered["deployment"]["previous_manifests"]
     assert str(snapshot) in verification[-1]
+
+
+def test_reconciled_superseded_push_preserves_receipt_scope_through_the_next_landing(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    repo = host.land.Repo(host.main)
+    repo.dir.mkdir(parents=True)
+    base = git(host.main, "rev-parse", "origin/main")
+    tip = host.commit(host.main, "accepted.txt", "accepted before interruption\n")
+    successor = host.commit(host.main, "outside.txt", "external successor\n")
+    git(host.main, "push", "-q", "origin", "main")
+    snapshot = host.land.Landing(repo).snapshot_deploy_manifest(tip)
+    host.land.write_json(repo.in_flight, {"tip": tip, "base": base, "previous_manifest": snapshot})
+    with monkeypatch.context() as deferred:
+        deferred.setattr(host.land.Landing, "deploy", lambda _: None)
+        assert host.run()["deployment"]["status"] == "superseded"
+    pending = json.loads(repo.pending_deployment.read_text())
+    assert pending["external_successor"] and pending["superseded_by"] == successor
+
+    topic = host.branch("next", file="next.txt")
+    host.close(topic)
+    landing = host.land.Landing(repo)
+    monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")
+    assert landing.attempt(repo.records())
+    following = landing.result["deployment"]
+    assert following["external_successor"] and following["base"] == base
+    assert following["tip"] == git(topic, "rev-parse", "HEAD")
 
 
 def _pinned_recovery_scripts(host, *, missing_updater=False):

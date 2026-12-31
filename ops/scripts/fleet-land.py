@@ -344,21 +344,23 @@ class Landing:
 
     def keep_unresolved_deploy_map(self, push):
         snapshot = push.get("previous_manifest")
-        if snapshot:
-            unresolved = read_json(self.repo.unresolved_maps)
-            snapshots = self.deployment_manifests(unresolved)
-            restore_base = push.get("base")
-            same_base = restore_base == (unresolved.get("restore_base") or unresolved.get("base"))
-            rollback_map = self.recovery_snapshot(unresolved) if same_base else snapshot
-            rollback_digest = unresolved.get("rollback_digest") if same_base else None
-            if rollback_map:
-                rollback_digest = self.snapshot_checksum(rollback_map, rollback_digest)
-            write_json(self.repo.unresolved_maps,
-                       {"repo": str(self.repo.main), "base": unresolved.get("base") or restore_base,
-                        "restore_base": restore_base, "rollback_manifest": rollback_map,
-                        "rollback_digest": rollback_digest,
-                        "rejected_tip": push.get("tip") or unresolved.get("rejected_tip"),
-                        "previous_manifests": list(dict.fromkeys([*snapshots, snapshot]))})
+        if not isinstance(snapshot, str) or not snapshot:
+            raise Stop("cannot reconcile a rejected push without its deployment map snapshot")
+        self.snapshot_checksum(snapshot)
+        unresolved = read_json(self.repo.unresolved_maps)
+        snapshots = self.deployment_manifests(unresolved)
+        restore_base = push.get("base")
+        same_base = restore_base == (unresolved.get("restore_base") or unresolved.get("base"))
+        rollback_map = self.recovery_snapshot(unresolved) if same_base else snapshot
+        if not rollback_map:
+            raise Stop("cannot identify the original rollback deployment map")
+        rollback_digest = self.snapshot_checksum(rollback_map, unresolved.get("rollback_digest") if same_base else None)
+        write_json(self.repo.unresolved_maps,
+                   {"repo": str(self.repo.main), "base": unresolved.get("base") or restore_base,
+                    "restore_base": restore_base, "rollback_manifest": rollback_map,
+                    "rollback_digest": rollback_digest,
+                    "rejected_tip": push.get("tip") or unresolved.get("rejected_tip"),
+                    "previous_manifests": list(dict.fromkeys([*snapshots, snapshot]))})
 
     def recovery_snapshot(self, unresolved):
         # Older journals named just one pre-push snapshot. More than one
@@ -386,6 +388,7 @@ class Landing:
                                          "base": base, "tip": tip}
             if remote_tip != tip:
                 self.result["deployment"]["superseded_by"] = remote_tip
+                self.result["deployment"]["external_successor"] = True
             unresolved = read_json(self.repo.unresolved_maps)
             snapshots = self.deployment_manifests(unresolved)
             if earlier.get("status") in {"pending", "superseded"} and earlier.get("base"):

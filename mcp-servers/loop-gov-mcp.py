@@ -2998,12 +2998,20 @@ def _bulk_snapshot(repo, base, head, blobs, rules_rev, conn, *, deadline, max_ca
     rows = _bulk_matching_rows(prior, keys, required_models)
     # A stored path can lose coverage when a sibling it was reviewed alongside changes.
     # Re-render only those candidates whose exact bytes were not retained in the first pass.
-    candidates = [staged[path] for path in sorted(staged)]
-    siblings = _bulk_blocker_siblings(rows, staged) if recheck_blockers else set()
-    for path in sorted(keys, key=lambda path: (path not in siblings, path)):
+    siblings = set()
+    if recheck_blockers and max_candidates:
+        for path in sorted(rows):
+            siblings = _bulk_blocker_siblings(rows, (path,))
+            if siblings:
+                break
+    candidates = []
+    for path in sorted(keys, key=lambda path: (path not in siblings, path not in staged, path)):
         if len(candidates) >= max_candidates:
             break
-        if path in peers or (path in rows and path not in siblings) or path in staged:
+        if path not in siblings and (path in peers or path in rows):
+            continue
+        if path in staged:
+            candidates.append(staged[path])
             continue
         try:
             _bulk_seconds_left(prepare_until)
@@ -3071,8 +3079,7 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
                                           for path in keys):
                     raise ValueError("Git objects changed during the bulk review.")
                 context = json.dumps({path: keys[path][2:4] for path in sorted(replies)})
-                cleared = _bulk_covered_paths(replies)
-                if _bulk_blocker_siblings(rows, cleared) & (set(keys) - set(replies)):
+                if _bulk_blocker_siblings(rows, replies) & (set(keys) - set(replies)):
                     raise ValueError("A narrower batch cannot replace a finding from a wider sibling context.")
                 # The read connection already initialized the schema. Only the write-lock
                 # acquisition may wait on other sessions. Recheck the same deadline before commit.

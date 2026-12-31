@@ -307,11 +307,48 @@ def test_a_narrower_re_review_cannot_overrule_a_cross_file_blocker(batch):
         return json.dumps({"files": files})
 
     assert _judge(batch, original)["blocking"]
+    def narrower(prompt):
+        files = _response(mod, prompt)
+        files[0].update(verdict="FINDINGS", findings=[_finding("high", "ADV-test-narrow")])
+        return json.dumps({"files": files})
+
+    mod._complete_blob_reviews(
+        Path("/tmp"), batch[1], {"head_sha": "test-head", "recheck_blockers": True},
+        lambda prompt, timeout: narrower(prompt), cap=1, reviewer_label="test", bulk=True)
     result = mod._complete_blob_reviews(
         Path("/tmp"), batch[1], {"head_sha": "test-head", "recheck_blockers": True},
         lambda prompt, timeout: json.dumps({"files": _response(mod, prompt)}),
         cap=1, reviewer_label="test", bulk=True)
     assert result["blocking"] and result["remaining_paths"] == ["f00.py"]
+    assert result["blocking"][0]["finding_id"] == "ADV-test-1"
+
+
+def test_explicit_re_review_reserves_the_original_sibling_context_before_unrelated_paths(batch):
+    mod, template, blobs, diffs = batch
+    cap = mod.CLOSE_BLOBS_PER_WINDOW
+    original_paths = sorted(blobs)
+
+    def original(prompt):
+        files = _response(mod, prompt)
+        files[0].update(verdict="FINDINGS", findings=[_finding("high")])
+        return json.dumps({"files": files})
+
+    assert _judge(batch, original)["blocking"]
+    for i in range(cap):
+        path = f"a-new-{i:02}.py"
+        blobs[path] = f"{100 + i:040x}"
+        diffs[path] = f"diff for {path}\n+additional line\n"
+
+    def rereview(prompt, _timeout):
+        files = _response(mod, prompt)
+        assert set(original_paths) <= {file["path"] for file in files}
+        return json.dumps({"files": files})
+
+    result = mod._complete_blob_reviews(Path("/tmp"), template,
+                                       {"head_sha": "test-head", "recheck_blockers": True},
+                                       rereview, cap=cap, reviewer_label="test", bulk=True)
+    assert not result["blocking"]
+    assert result["verdicts"]["f00.py"] == "CLEAN"
 
 
 def test_the_deadline_bounds_the_snapshot_of_a_range_larger_than_one_batch(batch, monkeypatch, tmp_path):
