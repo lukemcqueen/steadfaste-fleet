@@ -220,8 +220,8 @@ def test_later_push_resolves_the_earlier_pending_deployment(tmp_path, monkeypatc
 def test_a_rejected_push_keeps_its_snapshot_for_a_different_tip(tmp_path, monkeypatch, interrupted):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
-    previous_base = git(host.main, "rev-parse", "HEAD")
     _pinned_recovery_scripts(host)
+    previous_base = git(host.main, "rev-parse", "HEAD")
     monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")
     repo = host.land.Repo(host.main)
     repo.dir.mkdir(parents=True)
@@ -234,6 +234,8 @@ def test_a_rejected_push_keeps_its_snapshot_for_a_different_tip(tmp_path, monkey
     with hook.open("a") as f:
         f.write("exit 1\n")
     real_git = host.land.git
+    can_restore = False
+    monkeypatch.setattr(host.land, "deployment_command", lambda *args, **kwargs: 0 if can_restore else 7)
 
     def interrupt_rejected_push(repo_path, *args, **kwargs):
         result = real_git(repo_path, *args, **kwargs)
@@ -257,12 +259,15 @@ def test_a_rejected_push_keeps_its_snapshot_for_a_different_tip(tmp_path, monkey
 
     second = host.branch("second", 2)
     host.close(second)
-    result = host.run()["deployment"]
+    can_restore = True
+    restored = host.run()["deployment"]
+    assert restored["status"] == "verified" and not host.on_main(second)
+    assert [Path(path).read_text() for path in restored["previous_manifests"]] == [old_map, new_map]
+    host.run()
     assert host.on_main(second) and not repo.unresolved_maps.exists() and not repo.in_flight.exists()
-    assert [Path(path).read_text() for path in result["previous_manifests"]] == [old_map, new_map]
 
 
-def test_successful_push_keeps_the_receipt_gap_after_a_rejected_push(tmp_path, monkeypatch):
+def test_pinned_recovery_holds_the_next_push_until_receipts_and_verification_pass(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
     _pinned_recovery_scripts(host)
@@ -284,7 +289,6 @@ def test_successful_push_keeps_the_receipt_gap_after_a_rejected_push(tmp_path, m
     external = host.commit(host.main, "external.py", "VALUE = 2\n")
     git(host.main, "push", "origin", "main")
     queued = host.branch("queued", file="queued.py")
-    tip = git(queued, "rev-parse", "HEAD")
     host.close(queued)
 
     test_ranges, commands = [], []
@@ -305,40 +309,44 @@ def test_successful_push_keeps_the_receipt_gap_after_a_rejected_push(tmp_path, m
             mod.touches_always_review = lambda *_: True
         return mod
 
-    def deploy_command(command, *_):
+    def deploy_command(command, *_, **_guard):
         commands.append(command)
         return 0
 
     monkeypatch.setattr(host.land, "_lib", library)
     monkeypatch.setattr(host.land, "deployment_command", deploy_command)
     waiting = host.run()["deployment"]
-    assert host.on_main(queued) and waiting["status"] == "pending"
+    assert not host.on_main(queued) and waiting["status"] == "pending"
     assert waiting["carried_rejection"]
-    assert waiting["base"] == base and test_ranges == [(base, tip)] and not commands
+    assert waiting["base"] == base and test_ranges == [(base, external)] and not commands
     assert Path(waiting["previous_manifests"][0]).read_text() == old_map
+    assert repo.unresolved_maps.is_file()
 
     full_range_tested = True
     assert "no review receipt" in " ".join(host.run()["notes"])
-    assert not commands
+    assert not host.on_main(queued) and not commands
     git(host.main, "fetch", "origin", "main")
-    (host.state / f".reviewed-{repo.slug}-{tip}.json").write_text(json.dumps({
-        "verdict": "CLEAN", "tip_sha": tip, "base_sha": base,
-        "reviewed_blobs": host.rrc.range_blobs(host.main, base, tip),
+    (host.state / f".reviewed-{repo.slug}-{external}.json").write_text(json.dumps({
+        "verdict": "CLEAN", "tip_sha": external, "base_sha": base,
+        "reviewed_blobs": host.rrc.range_blobs(host.main, base, external),
     }))
     assert host.run()["deployment"]["status"] == "verified"
-    assert commands[0][-1] == f"--deploy-tip={tip}"
+    assert not host.on_main(queued) and not repo.unresolved_maps.exists()
+    assert commands[-2][-1] == f"--pinned-tip={external}"
     assert commands[-1][commands[-1].index("--base") + 1] == base
     assert "--verify-all-deployed" in commands[-1]
     delivered_maps = [Path(commands[-1][index + 1]).read_text()
                       for index, arg in enumerate(commands[-1]) if arg == "--previous-manifest"]
-    assert delivered_maps == [old_map, post_hook_map]
+    assert delivered_maps[0] == old_map and post_hook_map in delivered_maps
+    host.run()
+    assert host.on_main(queued)
 
 
-def test_same_tip_retries_keep_each_changed_pre_push_map(tmp_path, monkeypatch):
+def test_same_tip_waits_for_recovery_with_its_original_pre_push_map(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
-    previous_base = git(host.main, "rev-parse", "HEAD")
     _pinned_recovery_scripts(host)
+    previous_base = git(host.main, "rev-parse", "HEAD")
     monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")
     repo = host.land.Repo(host.main)
     repo.dir.mkdir(parents=True)
@@ -348,16 +356,24 @@ def test_same_tip_retries_keep_each_changed_pre_push_map(tmp_path, monkeypatch):
     host.close(topic)
     _, old_map, new_map = _rewriting_push_hook(host, monkeypatch)
     hook = host.hooks / "pre-push"
+    can_restore = False
+    monkeypatch.setattr(host.land, "deployment_command", lambda *args, **kwargs: 0 if can_restore else 7)
     with hook.open("a") as f:
         f.write("exit 1\n")
+    assert "push was refused" in " ".join(host.run()["notes"])
     for _ in range(2):
-        assert "push was refused" in " ".join(host.run()["notes"])
+        pending = host.run()["deployment"]
+        assert pending["status"] == "pending" and not host.on_main(topic)
+        assert Path(pending["rollback_manifest"]).read_text() == old_map
         assert "deployment verification unresolved" in host.land.status(host.land.Repo(host.main))
     hook.unlink()
+    can_restore = True
     result = host.run()
-    assert host.on_main(topic)
+    assert not host.on_main(topic) and result["deployment"]["status"] == "verified"
     assert [Path(path).read_text() for path in result["deployment"]["previous_manifests"]] == [old_map, new_map]
     assert "deployment verification unresolved" not in host.land.status(host.land.Repo(host.main))
+    host.run()
+    assert host.on_main(topic)
 
 
 def test_external_successors_keep_the_unverified_receipt_range(tmp_path, monkeypatch):
@@ -559,6 +575,45 @@ def test_push_preserves_original_journal_if_its_snapshot_changes(tmp_path, monke
     assert "snapshot" in " ".join(result["notes"])
     assert repo.in_flight.is_file() and not repo.pending_deployment.exists()
     assert json.loads(repo.in_flight.read_text()) == observed_journal[0]
+
+
+def test_rejected_push_restores_a_missing_journal_before_a_fallible_fetch(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    _pinned_recovery_scripts(host)
+    repo = host.land.Repo(host.main)
+    topic = host.branch("rejected", file="rejected.txt")
+    host.close(topic)
+    hook = host.hooks / "pre-push"
+    hook.write_text("#!/bin/bash\nexit 1\n")
+    hook.chmod(0o755)
+    real_git, real_fetch = host.land.git, host.land.Landing.fetch
+    original = []
+
+    def push_loses_journal(tree, *args, **kwargs):
+        result = real_git(tree, *args, **kwargs)
+        if args == ("push", "origin", "HEAD:refs/heads/main"):
+            assert result.returncode
+            original.append(json.loads(repo.in_flight.read_text()))
+            repo.in_flight.unlink()
+        return result
+
+    def fetch_fails_after_push(landing, **kwargs):
+        if original:
+            raise host.land.Stop("fixture: remote fetch would fail after rejection")
+        return real_fetch(landing, **kwargs)
+
+    monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")
+    with monkeypatch.context() as broken:
+        broken.setattr(host.land, "git", push_loses_journal)
+        broken.setattr(host.land.Landing, "fetch", fetch_fails_after_push)
+        notes = " ".join(host.run()["notes"])
+    assert "original range retained" in notes and json.loads(repo.in_flight.read_text()) == original[0]
+    monkeypatch.setattr(host.land, "deployment_command", lambda *a, **k: 0)
+    retry = host.run()
+    assert retry["deployment"]["restore_base"] == original[0]["base"]
+    assert retry["deployment"]["rollback_manifest"] == original[0]["previous_manifest"]
+    assert not host.on_main(topic) and not repo.in_flight.exists()
 
 
 def test_remote_advance_during_worktree_cleanup_prevents_certification(tmp_path, monkeypatch):
@@ -820,7 +875,7 @@ def test_a_rejected_legacy_push_does_not_retry_against_an_advanced_remote(tmp_pa
     result = host.run()
     assert len(pushed) == 1 and not host.on_main(ready)
     assert json.loads(repo.unresolved_maps.read_text())["restore_base"] == base
-    assert "legacy recovery must verify before retry" in " ".join(result["notes"])
+    assert "deployment recovery must verify before retry" in " ".join(result["notes"])
 
 
 def test_deployment_only_sweep_runs_with_recurring_locks_on_other_worktrees(tmp_path, monkeypatch):
@@ -1235,10 +1290,15 @@ def test_landing_records_exact_deployment_evidence_and_sweep_retries_pending(tmp
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
     scripts = host.main / "ops" / "scripts"
     (scripts / "manage").mkdir(parents=True)
-    (scripts / "fleet-update.sh").write_text("# fleet-pinned-deploy-v1\nexit 0\n")
+    (scripts / "lib").mkdir()
+    shutil.copy(SCRIPTS / "fleet-land.py", scripts)
+    shutil.copy(SCRIPTS / "lib/heavy-slot.py", scripts / "lib")
     stalled = tmp_path / "deployment-stalls"
+    (scripts / "fleet-update.sh").write_text(
+        f'# fleet-pinned-deploy-v1\nif [[ -e "{stalled}" ]]; then sleep 10; fi\nexit 0\n')
     (scripts / "fleet-dogfood.sh").write_text(
-        f'#!/bin/bash\nif [[ -e "{stalled}" ]]; then sleep 10; fi\ngit merge --ff-only origin/main\n')
+        f'#!/bin/bash\n[[ "$1" == "--authorize-only" ]] && exit 0\n'
+        f'if [[ -e "{stalled}" ]]; then sleep 10; fi\ngit merge --ff-only origin/main\n')
     (scripts / "manage" / "verify-landed.py").write_text(
         "import json, sys\nfrom pathlib import Path\n"
         f"Path({str(tmp_path / 'verified-args')!r}).write_text(json.dumps(sys.argv[1:]))\n"
@@ -1301,20 +1361,26 @@ def test_landing_records_exact_deployment_evidence_and_sweep_retries_pending(tmp
     assert "deployment could not complete" in " ".join(result["notes"])
     stalled.unlink()
     assert host.land.sweep() == 0
+    if before_push:
+        waiting = host.run()["deployment"]
+        assert waiting["tip"] == base and waiting["status"] == "pending"
+        assert not host.on_main(topic)
+        verification_passes = tmp_path / "verification-passes"
+        verification_passes.touch()
+        assert host.run()["deployment"]["status"] == "verified"
+        assert not host.on_main(topic)
+        verification_passes.unlink()
     result = host.run()
     assert not landing_repo.in_flight.exists()
     assert result["landed"] == ["one"]
     expected = {"base": base, "tip": expected_tip, "status": "pending",
                 "test_receipt": str(test_receipt), "verification_exit": 2,
                 "previous_manifests": [str(snapshot)]}
-    if before_push:
-        expected["carried_rejection"] = True
     assert result["deployment"] == expected
     argv = json.loads((tmp_path / "verified-args").read_text())
-    recovery_verification = ["--verify-all-deployed"] if before_push else []
     assert argv[:-1] == ["--repo", str(host.main), "--base", base, "--tip", expected_tip,
                          "--receipt-dir", str(host.state), "--previous-manifest", str(snapshot),
-                         *recovery_verification, "--require-deploy-map", "--expected-manifest"]
+                         "--require-deploy-map", "--expected-manifest"]
     assert Path(argv[-1]).name == "expected-map.tsv"
     assert snapshot.read_text() == old_map and live_map.read_text() == new_map
     (tmp_path / "verification-passes").touch()

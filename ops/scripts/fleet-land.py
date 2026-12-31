@@ -553,7 +553,12 @@ class Landing:
                     journal = {"base": base, "tip": tip, "branches": [r["branch"] for r in merged],
                                "repo": str(self.repo.main), "previous_manifest": self.snapshot_deploy_manifest(tip)}
                     write_json(self.repo.in_flight, journal)
-                push = git(tree, "push", "origin", "HEAD:refs/heads/main", lock_fd=self.lock_fd)
+                try:
+                    push = git(tree, "push", "origin", "HEAD:refs/heads/main", lock_fd=self.lock_fd)
+                finally:
+                    if journal is not None and read_json(self.repo.in_flight) != journal:
+                        write_json(self.repo.in_flight, journal)
+                        raise Stop("the deployment map snapshot journal changed during the push; original range retained")
                 now = self.fetch() if push.returncode != 0 else tip
                 arrived = push.returncode == 0
                 if not arrived:
@@ -562,9 +567,6 @@ class Landing:
                     if reachability.returncode not in (0, 1):
                         raise Stop(f"could not reconcile push of {tip[:9]} ({reachability.stderr.strip()})")
                     arrived = reachability.returncode == 0
-                if journal is not None and read_json(self.repo.in_flight) != journal:
-                    write_json(self.repo.in_flight, journal)
-                    raise Stop("the deployment map snapshot journal changed during the push; original range retained")
                 if arrived:
                     if journal is not None:
                         previous_manifest = self.push_snapshot(journal)
@@ -583,8 +585,8 @@ class Landing:
                     self.repo.in_flight.unlink(missing_ok=True)
                 if now == base:
                     raise Stop(f"the push was refused: {(push.stdout + push.stderr).strip()[-1500:]}")
-                if self.requires_legacy_recovery(read_json(self.repo.unresolved_maps)):
-                    raise Stop("the push was refused after origin/main advanced; legacy recovery must verify before retry")
+                if journal is not None:
+                    raise Stop("the push was refused after origin/main advanced; deployment recovery must verify before retry")
                 self.say("main moved while this was tested: starting again")
             finally:
                 git(self.repo.main, "worktree", "remove", "--force", str(tree), lock_fd=self.lock_fd)
@@ -919,6 +921,7 @@ class Landing:
                 self.save()
                 return
         tried = None
+        recovery_started = False
         for rec in self.repo.gone():
             self.left_out(rec, GONE)
             path = self.repo.record_path(rec["branch"])
@@ -928,11 +931,12 @@ class Landing:
             if self.repo.in_flight.is_file():
                 self.reconcile_push(self.fetch())
             unresolved = read_json(self.repo.unresolved_maps)
-            legacy_first = not self.pushed and self.requires_legacy_recovery(unresolved)
-            if legacy_first and not self.resumes_recovery(prior, unresolved):
+            recovery_first = bool(unresolved)
+            if recovery_first and not self.resumes_recovery(prior, unresolved):
+                recovery_started = True
                 self.recover_rejected_deployment(unresolved)
             # Finish and verify the interrupted restoration before another push.
-            while not legacy_first and not prior.get("legacy_restore_incomplete") and not self.repo.recovery_paused():
+            while not recovery_first and not prior.get("legacy_restore_incomplete") and not self.repo.recovery_paused():
                 self.fetch()
                 ready = self.candidates()
                 tips = {r["tip"] for r in ready}
@@ -947,7 +951,8 @@ class Landing:
             self.result["notes"].append(str(stop))
         unresolved = read_json(self.repo.unresolved_maps)
         current = self.result.get("deployment") or prior
-        if unresolved and not self.repo.in_flight.is_file() and not self.resumes_recovery(current, unresolved):
+        if (unresolved and not recovery_started and not self.repo.in_flight.is_file()
+                and not self.resumes_recovery(current, unresolved)):
             self.recover_rejected_deployment(unresolved)
         elif not self.pushed and prior.get("status") in {"pending", "superseded"} and prior.get("base") and prior.get("tip"):
             self.result["deployment"] = dict(prior)
