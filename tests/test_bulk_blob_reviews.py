@@ -339,7 +339,7 @@ def test_explicit_re_review_reserves_the_original_sibling_context_before_unrelat
         blobs[path] = f"{100 + i:040x}"
         diffs[path] = f"diff for {path}\n+additional line\n"
 
-    def rereview(prompt, _timeout):
+    def rereview(prompt, timeout):
         files = _response(mod, prompt)
         assert set(original_paths) <= {file["path"] for file in files}
         return json.dumps({"files": files})

@@ -138,19 +138,19 @@ def _rewriting_push_hook(host, monkeypatch):
     return manifest, old, new
 
 
-@pytest.mark.parametrize("snapshot_present", [True, False])
-def test_unpushed_attempt_without_a_ready_branch_retains_an_incomplete_journal(host, snapshot_present):
+@pytest.mark.parametrize("fleet_repo", [True, False])
+def test_unpushed_attempt_without_a_ready_branch_retains_an_incomplete_fleet_journal(tmp_path, monkeypatch, fleet_repo):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet" if fleet_repo else "proj")
     topic = host.branch("unrecorded", 1)
     landing = host.land.Repo(host.main)
     landing.dir.mkdir(parents=True)
     tip = git(topic, "rev-parse", "HEAD")
     journal = {"repo": str(host.main), "base": git(host.main, "rev-parse", "HEAD"),
                "tip": tip, "branches": ["unrecorded"]}
-    if snapshot_present:
-        journal["previous_manifest"] = host.land.Landing(landing).snapshot_deploy_manifest(tip)
     host.land.write_json(landing.in_flight, journal)
     result = host.run()
-    if not snapshot_present:
+    if fleet_repo:
         assert json.loads(landing.in_flight.read_text()) == journal
         assert "without its deployment map snapshot" in " ".join(result["notes"])
         return
@@ -163,7 +163,9 @@ def test_unpushed_attempt_without_a_ready_branch_retains_an_incomplete_journal(h
 def test_later_push_resolves_the_earlier_pending_deployment(tmp_path, monkeypatch, external_advance):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    _pinned_recovery_scripts(host)
     monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")
+    monkeypatch.setattr(host.land, "deployment_command", lambda *args, **kwargs: 7)
     repo = host.land.Repo(host.main)
 
     first = host.branch("first", 1)
@@ -210,7 +212,7 @@ def test_later_push_resolves_the_earlier_pending_deployment(tmp_path, monkeypatc
     assert bool(second_result.get("external_successor")) is external_advance
     earliest, *intermediate = map(Path, second_result["previous_manifests"])
     assert earliest == snapshot and earliest.read_text() == old_map
-    assert len(intermediate) == (2 if external_advance else 1)
+    assert len(intermediate) == (3 if external_advance else 1)
     assert all(path != earliest and path.read_text() == new_map for path in intermediate)
 
 

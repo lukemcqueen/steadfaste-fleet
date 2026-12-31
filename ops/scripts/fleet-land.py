@@ -345,6 +345,8 @@ class Landing:
     def keep_unresolved_deploy_map(self, push):
         snapshot = push.get("previous_manifest")
         if not isinstance(snapshot, str) or not snapshot:
+            if self.repo.main != Path.home().resolve() / "steadfaste-fleet":
+                return  # Other repos do not install Fleet during their pre-push hook.
             raise Stop("cannot reconcile a rejected push without its deployment map snapshot")
         self.snapshot_checksum(snapshot)
         unresolved = read_json(self.repo.unresolved_maps)
