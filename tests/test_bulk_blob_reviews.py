@@ -478,7 +478,8 @@ def test_explicit_bulk_rereview_reuses_accepted_paths_and_records_the_actual_mod
                             ).fetchone()[0] == "codex:requested:gpt-6.3-astra, test:reviewer"
 
 
-@pytest.mark.parametrize("obstacle", ["different checkout", "uncommitted changes", "newly staged", "reset to base"])
+@pytest.mark.parametrize("obstacle", ["different checkout", "uncommitted changes", "newly staged", "reset to base",
+                                      "missing checkout"])
 @pytest.mark.parametrize("rereview", [False, True])
 def test_pending_bulk_review_validates_the_checkout_again(batch, monkeypatch, tmp_path, obstacle, rereview):
     mod = batch[0]
@@ -496,14 +497,17 @@ def test_pending_bulk_review_validates_the_checkout_again(batch, monkeypatch, tm
         pending.write_text("value = 1\n")
         snapshot[pending.name] = mod._file_hash(pending)
         subprocess.run(["git", "-C", str(repo), "add", pending.name], check=True)
-    lock = {"repo_path": str(repo), "dirty_at_start": snapshot}
-    cycle = {"id": 1, "_focused_review_range": ("base", "base" if obstacle == "reset to base" else "tip"),
+    locked_path = tmp_path / "unavailable" if obstacle == "missing checkout" else repo
+    lock = {"repo_path": str(locked_path), "dirty_at_start": snapshot}
+    focused = None if obstacle == "missing checkout" else ("base", "base" if obstacle == "reset to base" else "tip")
+    cycle = {"id": 1, "_focused_review_range": focused,
              "_review_caller_repo": peer if obstacle == "different checkout" else repo}
     monkeypatch.setattr(mod, "_complete_push_range_blobs",
                         lambda *a, **k: pytest.fail("an invalid checkout cannot dispatch a review"))
     block = mod._review_bulk_gate(lock, cycle, require_full=True, budget_s=200, rereview=rereview)
     assert block.is_error
-    assert ("different checkout" if obstacle == "different checkout" else "uncommitted changes") in block.content[0].text
+    expected = {"different checkout": "different checkout", "missing checkout": "could not be verified"}
+    assert expected.get(obstacle, "uncommitted changes") in block.content[0].text
 
 
 def test_close_reviews_fourteen_files_in_one_request_and_keeps_receipt_coverage(batch, monkeypatch):

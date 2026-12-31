@@ -44,6 +44,11 @@ class Host:
         spec = importlib.util.spec_from_file_location("fleet_land", self.scripts / "fleet-land.py")
         self.land = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.land)
+        def expected_manifest(_landing, _updater, path, _tip):
+            path.write_text(f"shared.py\t{tmp / 'installed.py'}\n")
+            return path
+
+        monkeypatch.setattr(self.land.Landing, "snapshot_expected_manifest", expected_manifest)
         self.rrc = self.land._lib("review-receipt-check")
         self.started = []
         monkeypatch.setattr(self.land, "start_run", lambda repo, *flags: self.started.append(flags))
@@ -695,7 +700,7 @@ def test_rejected_hook_mutation_restores_the_previous_range(tmp_path, monkeypatc
     assert checked_deploy_bases == [previous_base if prior_status == "pending" else None, None]
 
 
-@pytest.mark.parametrize("advance_origin", [False, True])
+@pytest.mark.parametrize("advance_origin", [False, True, "restricted mapping"])
 def test_deployment_verifier_code_is_pinned_when_main_moves_during_dogfood(tmp_path, monkeypatch, advance_origin):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
@@ -708,6 +713,8 @@ def test_deployment_verifier_code_is_pinned_when_main_moves_during_dogfood(tmp_p
     observed = tmp_path / "used-verifier"
     tip = host.commit(host.main, verifier, f"from pathlib import Path\nPath({str(observed)!r}).write_text('pinned')\n")
     git(host.main, "push", "origin", "main")
+    if advance_origin == "restricted mapping":
+        git(host.main, "config", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/other")
     host.land.write_json(repo.pending_deployment, {"base": base, "tip": tip, "status": "pending"})
     real_lib = host.land._lib
 
@@ -983,8 +990,10 @@ def test_landing_records_exact_deployment_evidence_and_sweep_retries_pending(tmp
                                     "test_receipt": str(test_receipt), "verification_exit": 2,
                                     "previous_manifests": [str(snapshot)]}
     argv = json.loads((tmp_path / "verified-args").read_text())
-    assert argv == ["--repo", str(host.main), "--base", base, "--tip", expected_tip,
-                    "--receipt-dir", str(host.state), "--previous-manifest", str(snapshot)]
+    assert argv[:-1] == ["--repo", str(host.main), "--base", base, "--tip", expected_tip,
+                         "--receipt-dir", str(host.state), "--previous-manifest", str(snapshot),
+                         "--require-deploy-map", "--expected-manifest"]
+    assert Path(argv[-1]).name == "expected-map.tsv"
     assert snapshot.read_text() == old_map and live_map.read_text() == new_map
     (tmp_path / "verification-passes").touch()
     assert host.land.sweep() == 0
@@ -1228,3 +1237,15 @@ def test_an_indeterminate_push_ancestry_keeps_the_journal(tmp_path, monkeypatch)
     assert push_attempted and repo.in_flight.is_file()
     assert not result["landed"] and not repo.unresolved_maps.exists()
     assert "could not reconcile" in " ".join(result["notes"])
+
+
+def test_an_incomplete_push_journal_blocks_the_next_ready_branch(host):
+    tree = host.branch("next", 1)
+    host.close(tree)
+    repo = host.land.Repo(host.main)
+    journal = {"base": git(host.main, "rev-parse", "HEAD")}
+    host.land.write_json(repo.in_flight, journal)
+    result = host.run()
+    assert json.loads(repo.in_flight.read_text()) == journal
+    assert not host.on_main(tree) and not result["landed"]
+    assert "incomplete push journal" in " ".join(result["notes"])

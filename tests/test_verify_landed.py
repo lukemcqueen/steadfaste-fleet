@@ -473,6 +473,15 @@ def test_governed_deployment_requires_a_nonempty_map(tmp_path):
     assert result.returncode == 1 and "there are no mapped files" in result.stdout
 
 
+def test_governed_deployment_rejects_an_omitted_registered_destination(tmp_path):
+    repo, source, base, deployed, manifest, receipt_dir = _fixture(tmp_path)
+    expected = manifest.with_name("registered.tsv")
+    omitted = deployed.with_name("omitted.py")
+    expected.write_text(manifest.read_text() + f"{source.relative_to(repo)}\t{omitted}\n")
+    result = _run(*_args(repo, base, manifest, receipt_dir, ("--expected-manifest", str(expected))))
+    assert result.returncode == 1 and "does not match" in result.stdout
+
+
 def test_deployment_verification_rejects_a_symlink_with_matching_bytes(tmp_path):
     repo, source, base, deployed, manifest, receipt_dir = _fixture(tmp_path)
     deployed.unlink()

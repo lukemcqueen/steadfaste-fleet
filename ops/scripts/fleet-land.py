@@ -411,8 +411,10 @@ class Landing:
         return str(snapshot)
 
     def fetch(self, **guard_options) -> str:
-        out(self.repo.main, "fetch", "-q", "origin", "main", lock_fd=self.lock_fd, **guard_options)
-        return out(self.repo.main, "rev-parse", MAIN)
+        tracking = "refs/remotes/origin/main"
+        out(self.repo.main, "fetch", "-q", "origin", f"+refs/heads/main:{tracking}",
+            lock_fd=self.lock_fd, **guard_options)
+        return out(self.repo.main, "rev-parse", tracking)
 
     def candidates(self) -> list:
         """Recorded work that is reviewed and has not failed alone already."""
@@ -525,8 +527,9 @@ class Landing:
     def reconcile_push(self, remote_tip: str) -> None:
         push = read_json(self.repo.in_flight)
         tip, base = push.get("tip"), push.get("base")
-        if not tip or not base:
-            return
+        if not all(isinstance(sha, str) and len(sha) in (40, 64) and
+                   all(char in "0123456789abcdef" for char in sha) for sha in (tip, base)):
+            raise Stop("incomplete push journal: cannot reconcile without the exact tip and base")
         ancestor = git(self.repo.main, "merge-base", "--is-ancestor", tip, remote_tip)
         if ancestor.returncode == 1:
             # Fetch succeeded and the attempt never arrived. The normal queue
@@ -611,6 +614,16 @@ class Landing:
                 raise Stop("legacy recovery cannot safely use the canonical .env")
         return source
 
+    def snapshot_expected_manifest(self, updater, path, tip):
+        """Derive the expected map from the pinned registry before updating files."""
+        env = {**os.environ, "FLEET_REPO": str(self.repo.main)}
+        result = _timed_command(["bash", str(updater), f"--pinned-tip={tip}", "--print-deploy-map"],
+                                VERIFY_DEPLOY_LIMIT_S, self.lock_fd, cwd=self.repo.main, capture=True, env=env)
+        if result.returncode != 0 or not result.stdout.strip():
+            raise Stop(f"the pinned updater could not establish its deployment map (exit {result.returncode})")
+        path.write_text(result.stdout, encoding="utf-8")
+        return path
+
     def deploy(self) -> None:
         main = self.repo.main
         pending = self.result.get("deployment") or {}
@@ -694,9 +707,13 @@ class Landing:
                                 raise Stop("recovery requires the pinned dogfood and updater scripts")
                         legacy = restoring and "# fleet-pinned-deploy-v1" not in updater.read_text()
                         recovery_args = []
+                        map_check = []
                         verify_source = source
                         deploy_cwd = main
                         command = ["bash", str(dogfood), "--quiet", f"--deploy-tip={tip}"]
+                        if not restoring:
+                            expected = self.snapshot_expected_manifest(updater, Path(tmp) / "expected-map.tsv", tip)
+                            map_check = ["--require-deploy-map", "--expected-manifest", str(expected)]
                         if restoring:
                             rejected = deployment["rejected_tip"]
                             journal_base = deployment["restore_base"]
@@ -751,11 +768,10 @@ class Landing:
                                         if deployment.get("verify_base") else [])
                         previous_map = [arg for path in self.deployment_manifests(deployment)
                                         for arg in ("--previous-manifest", path)]
-                        map_check = recovery_args or ["--require-deploy-map"]
                         rc = deployment_command([sys.executable, str(verify_source / "ops/scripts/manage/verify-landed.py"),
                                                  "--repo", str(main), "--base", base, "--tip", tip,
                                                  "--receipt-dir", str(state_dir()), *verify_range, *previous_map,
-                                                 *map_check],
+                                                 *recovery_args, *map_check],
                                                 main, VERIFY_DEPLOY_LIMIT_S, self.lock_fd, **guard_options)
                         if rc == 0 and self.fetch(**guard_options) != tip:
                             raise Stop("origin/main changed before the deployment could be certified")

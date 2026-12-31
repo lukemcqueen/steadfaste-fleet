@@ -75,7 +75,7 @@ def _upgrade_fixture(env):
 
 
 @needs_bash4
-@pytest.mark.parametrize("mode", ["--status", "--dry-run", "--dry-run --delta"])
+@pytest.mark.parametrize("mode", ["--status", "--dry-run", "--dry-run --delta", "--print-deploy-map"])
 def test_read_only_modes_write_nothing(fleet_env, mode):
     clone = _upgrade_fixture(fleet_env)
     before = fleet_env.snapshot()
@@ -89,6 +89,26 @@ def test_read_only_modes_write_nothing(fleet_env, mode):
         # §7: the drifted reviewer template is REPORTED, not restored.
         assert "would copy: adversarial-reviewer-prompt.md" in r.stdout
         assert "DRY RUN — no files were actually modified." in r.stdout
+    if mode == "--print-deploy-map":
+        rows = [line.split("\t") for line in r.stdout.splitlines() if line and not line.startswith("#")]
+        assert all(len(row) == 2 and all(row) for row in rows)
+        assert any(source == "ops/scripts/fleet-update.sh" for source, _ in rows)
+
+
+@needs_bash4
+def test_plan_reads_the_exact_detached_registry_without_writing(fleet_env):
+    clone = _upgrade_fixture(fleet_env)
+    tip = fleet_env.git("-C", str(clone), "rev-parse", "HEAD").stdout.strip()
+    fleet_env.git("-C", str(clone), "update-ref", "refs/remotes/origin/main", tip)
+    detached = fleet_env.tmp / "detached"
+    result = fleet_env.git("-C", str(clone), "worktree", "add", "--detach", str(detached), tip)
+    assert result.returncode == 0, result.stderr
+    before = fleet_env.snapshot()
+    planned = fleet_env.run([BASH4, detached / "ops/scripts/fleet-update.sh", f"--pinned-tip={tip}",
+                             "--print-deploy-map"], extra_env={"FLEET_REPO": str(clone)})
+    assert planned.returncode == 0, planned.stderr
+    assert "ops/scripts/fleet-update.sh\t" in planned.stdout
+    assert fleet_env.snapshot() == before
 
 
 @needs_bash4

@@ -8280,11 +8280,14 @@ def _requires_bulk_review(cycle_id, review, *markers) -> bool:
 def _bulk_review_checkout_gate(lock, cycle, *, require_full=False):
     """Recheck the caller and require a clean index and worktree for exact coverage."""
     focused = cycle.get("_focused_review_range")
-    if not focused or (focused[0] == focused[1] and not require_full):
+    checking_pending = require_full and "_review_caller_repo" in cycle
+    if not focused and not checking_pending:
+        return None
+    if focused and focused[0] == focused[1] and not require_full:
         return None
     repo = _lock_repo(lock)
     caller = cycle.get("_review_caller_repo")
-    if not repo or not caller:
+    if not focused or not repo or not caller:
         reason = "the caller's checkout could not be verified"
     elif not _session_repo_agrees(repo, caller):
         reason = f"the caller is in a different checkout ({caller}); use {repo}"
