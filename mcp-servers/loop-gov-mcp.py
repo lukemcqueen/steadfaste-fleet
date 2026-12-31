@@ -38,7 +38,7 @@ import traceback
 import urllib.error
 import urllib.request
 import uuid
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
@@ -3463,7 +3463,7 @@ def _range_objects(repo: Path, base: str, head: str, *, timeout=30):
             return None
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
-        return mod.range_objects(repo, base, head, timeout=timeout)
+        return mod.range_objects(repo, base, head, timeout=_bulk_git_timeout(_RANGE_REVIEW_DEADLINE.get(), timeout))
     except Exception as e:  # noqa: BLE001 — a missing helper must not lose the receipt
         log.warning("review receipt: range-blob helper failed (%s) — no reviewed_blobs", e)
         return None
@@ -3607,8 +3607,9 @@ def _write_review_receipt(cycle_id=None, args: dict | None = None,
             if deadline is not None:
                 _bulk_seconds_left(deadline)
         else:
-            reviewed_blobs = _receipt_blobs(
-                repo_path, base, head, rules_rev=_rules_rev(_review_template_text(repo_path)))
+            with _range_review_deadline(deadline):
+                reviewed_blobs = _receipt_blobs(
+                    repo_path, base, head, rules_rev=_rules_rev(_review_template_text(repo_path)))
         receipt = {
             "verdict": "SKIPPED" if (_EVAL is not None and _EVAL.backend == "off") else "CLEAN",
             "repo_slug": slug,
@@ -3631,6 +3632,7 @@ def _write_review_receipt(cycle_id=None, args: dict | None = None,
         path = GOVERNANCE_STATE_DIR / (REVIEW_RECEIPT_PREFIX + slug + "-" + head + ".json")
         tmp = path.with_suffix(".tmp")
         payload = json.dumps(receipt, indent=2)
+        receipt_deadline = deadline
         with ExitStack() as stack:
             if bulk_coverage is not None:
                 # Serialize final verdict validation and publication with writers and invalidators.
@@ -3651,9 +3653,9 @@ def _write_review_receipt(cycle_id=None, args: dict | None = None,
                 _bulk_seconds_left(receipt_deadline)
             _check_focused_review_range(repo_path, focused_range, deadline)
             tmp.write_text(payload)
-            if bulk_coverage is not None and time.monotonic() >= receipt_deadline:
+            if receipt_deadline is not None and time.monotonic() >= receipt_deadline:
                 tmp.unlink(missing_ok=True)
-                return _receipt_bail("the bulk review receipt expired before publication")
+                return _receipt_bail("the review receipt expired before publication")
             tmp.replace(path)
         log.info("review receipt written: %s (tip %s, base %s, %d files)",
                  path.name, head[:12], (base or "?")[:12], len(files))
@@ -5916,6 +5918,15 @@ def _reviewer_env_timeout(env_name: str, default: int) -> int:
 _RANGE_REVIEW_DEADLINE: ContextVar[float | None] = ContextVar("range_review_deadline", default=None)
 
 
+@contextmanager
+def _range_review_deadline(deadline: float | None):
+    token = _RANGE_REVIEW_DEADLINE.set(deadline)
+    try:
+        yield
+    finally:
+        _RANGE_REVIEW_DEADLINE.reset(token)
+
+
 def _git_capture(repo: Path, *args: str, timeout: float = 15, preserve_newlines: bool = False) -> str:
     """Run a read-only git command in `repo`, return stdout ("" on any error).
 
@@ -8137,14 +8148,23 @@ def _invalidate_range_blob_verdicts(repo: Optional[Path], base: str, *,
     stale = sorted({sha for sha in blobs.values() if sha and sha not in covered})
     conn = _db()
     cleared = 0
+    review_deadline = _RANGE_REVIEW_DEADLINE.get()
     try:
         try:
             keys, rows = {}, {}
             if head:
+                deadline = time.monotonic() + 15
+                if review_deadline is not None:
+                    deadline = min(deadline, review_deadline)
+                _bulk_seconds_left(deadline)
                 keys, rows, _, _, _ = _bulk_snapshot(repo, base, head, blobs, bulk_rules_rev, conn,
-                                                      deadline=time.monotonic() + 15)
+                                                      deadline=deadline)
         except (ValueError, TimeoutError, OSError, subprocess.SubprocessError):
             keys, rows = {}, {}
+        if review_deadline is not None:
+            _bulk_seconds_left(review_deadline)
+            conn.execute("PRAGMA busy_timeout = 0")
+            conn.set_progress_handler(lambda: int(time.monotonic() >= review_deadline), 1000)
         for path in set(rows) - _bulk_covered_paths(rows):
             cur = conn.execute("DELETE FROM bulk_path_reviews WHERE repo_key=? AND path=?"
                                " AND blob_sha=? AND diff_hash=? AND rules_rev=? AND write_id IS ?",
@@ -8153,8 +8173,10 @@ def _invalidate_range_blob_verdicts(repo: Optional[Path], base: str, *,
         for sha in stale:
             cur = conn.execute("DELETE FROM blob_reviews WHERE blob_sha=?", (sha,))
             cleared += cur.rowcount or 0
+        if review_deadline is not None:
+            _bulk_seconds_left(review_deadline)
         conn.commit()
-    except sqlite3.Error as exc:
+    except (sqlite3.Error, TimeoutError) as exc:
         # A store error must not make the caller believe a deletion happened.
         log.warning("rereview: could not clear stale per-blob verdicts (%s) — cleared 0", exc)
         try:
@@ -8294,12 +8316,16 @@ def _rereview_change(args: dict) -> CallToolResult:
     cleared = 0
     if not needs_bulk or cycle.get("_fresh_range_clean"):
         try:
-            repo = _lock_repo(lock)
-            if repo is not None:
-                template = _review_template_text(repo)
-                cleared = _invalidate_range_blob_verdicts(
-                    repo, _review_window_base(repo, lock), rules_rev=_rules_rev(template),
-                    bulk_rules_rev=_bulk_rules_rev(template))
+            deadline = cycle["_review_deadline"]
+            with _range_review_deadline(deadline):
+                _bulk_seconds_left(deadline)
+                repo = _lock_repo(lock)
+                if repo is not None:
+                    _check_focused_review_range(repo, cycle.get("_focused_review_range"), deadline)
+                    template = _review_template_text(repo)
+                    cleared = _invalidate_range_blob_verdicts(
+                        repo, _review_window_base(repo, lock), rules_rev=_rules_rev(template),
+                        bulk_rules_rev=_bulk_rules_rev(template))
         except Exception as e:  # noqa: BLE001 — a cache clear must never break the rereview itself
             log.warning("rereview: could not clear stale per-blob verdicts: %s", e)
     if needs_bulk:
@@ -8888,15 +8914,13 @@ def _adversarial_review_gate(lock: dict, cycle: dict,
                             medium_gate: bool = True) -> Optional[CallToolResult]:
     # All nested Git reads, including attribution and complexity measurement,
     # draw from this review's deadline without affecting parallel sessions.
-    deadline_token = _RANGE_REVIEW_DEADLINE.set(cycle.get("_review_deadline"))
     try:
-        return _review_committed_range(lock, cycle, force, session_repo, medium_gate)
+        with _range_review_deadline(cycle.get("_review_deadline")):
+            return _review_committed_range(lock, cycle, force, session_repo, medium_gate)
     except TimeoutError as exc:
         return CallToolResult(content=[TextContent(
             type="text", text=f"Cannot complete code review within the shared review window: {exc}")],
             isError=True)
-    finally:
-        _RANGE_REVIEW_DEADLINE.reset(deadline_token)
 
 
 def _review_committed_range(lock: dict, cycle: dict, force: bool,

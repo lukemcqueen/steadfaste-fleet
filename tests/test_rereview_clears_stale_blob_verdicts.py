@@ -33,6 +33,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[1]
 SERVER = Path(os.environ.get("SERVER_UNDER_TEST") or (REPO / "mcp-servers" / "loop-gov-mcp.py"))
 
@@ -216,6 +218,35 @@ def test_rereview_calls_the_invalidator_and_reports_the_count():
 def test_rereview_does_not_report_clean_while_required_bulk_coverage_is_pending():
     _check_rereview_with_pending_paths("per-blob", "FINDINGS")
     _check_rereview_with_pending_paths("t/judge", "REVIEW_INCOMPLETE")
+
+
+@pytest.mark.parametrize("remaining", [2, 0])
+def test_rereview_invalidation_has_only_the_original_remaining_budget(monkeypatch, remaining):
+    mod = _mod()
+    _seed(mod).close()
+    _seed_cycle(mod)
+    clock = [100.0]
+    monkeypatch.setattr(mod.time, "monotonic", lambda: clock[0])
+    mod._verify_lock_for_task = lambda task_id, args: ({"task_id": task_id, "session_id": "s"}, None)
+    mod._focused_review_gate = lambda *_: None
+    mod._read_lock = lambda _: {}
+    mod._lock_repo = lambda _: Path("/tmp/repo")
+    mod._review_template_text = lambda _: mod.REVIEW_MARKER + "\n"
+    mod._git_capture = lambda *args, **kwargs: "tip"
+    mod._range_blobs = lambda *args: dict(RANGE)
+    deadlines = []
+
+    def reviewer(_lock, cycle, **_kwargs):
+        clock[0] = cycle["_review_deadline"] - remaining
+
+    def snapshot(*args, deadline, **kwargs):
+        deadlines.append(deadline)
+        return {}, {}, [], [], {}
+
+    mod._adversarial_review_gate = reviewer
+    mod._bulk_snapshot = snapshot
+    mod._rereview_change({"task_id": "t", "note": "changed material"})
+    assert deadlines == ([clock[0] + remaining] if remaining else [])
 
 
 def test_only_a_fresh_clean_range_verdict_reopens_bulk_blockers():

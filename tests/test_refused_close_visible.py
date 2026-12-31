@@ -437,6 +437,36 @@ def test_range_review_respects_the_admitted_refs_and_deadline(tmp_path, monkeypa
     assert not list(mcp.GOVERNANCE_STATE_DIR.glob(".reviewed-*.json"))
 
 
+def test_focused_only_receipt_expires_during_temporary_write(tmp_path, monkeypatch):
+    repo = _make_repo(tmp_path)
+    monkeypatch.setattr(mcp, "GOVERNANCE_STATE_DIR", tmp_path / "receipts")
+    monkeypatch.setattr(mcp, "_receipt_blobs", lambda *a, **k: {})
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+
+    base = git("rev-parse", "HEAD")
+    git("update-ref", "refs/remotes/origin/main", base)
+    git("add", "-A")
+    git("commit", "-qm", "tested change")
+    head = git("rev-parse", "HEAD")
+    clock = [100.0]
+    monkeypatch.setattr(mcp.time, "monotonic", lambda: clock[0])
+    write_text = Path.write_text
+
+    def slow_write(path, payload, *args, **kwargs):
+        written = write_text(path, payload, *args, **kwargs)
+        if path.parent == mcp.GOVERNANCE_STATE_DIR:
+            clock[0] = 102.0
+        return written
+
+    monkeypatch.setattr(Path, "write_text", slow_write)
+    lock = {"repo_path": str(repo), "repo_slug": SLUG}
+    reason = mcp._write_review_receipt(state=lock, focused_range=(base, head), deadline=101.0)
+    assert reason and "expired before publication" in reason
+    assert not list(mcp.GOVERNANCE_STATE_DIR.iterdir())
+
+
 def test_tests_do_not_pollute_the_production_log() -> None:
     """Running the gate under test must not append to the governance audit log.
 
