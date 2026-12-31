@@ -3035,8 +3035,8 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
                           _now_iso(), context, str(uuid.uuid4()), prior.get(path, {}).get("write_id"))
                          for path, row in replies.items()])
                     _bulk_seconds_left(deadline)
-            except _FocusedReviewRangeChanged as exc:
-                refused.append(str(exc))
+            except _FocusedReviewRangeChanged:
+                raise
             except Exception as exc:
                 replies = {}
                 failed = [blobs[entry["path"]] for entry, _ in candidates]
@@ -3045,6 +3045,9 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
                 log.warning("bulk review failed: %s", exc)
             rows = {}
             rows = _bulk_matching_rows(_bulk_recorded_rows(conn, keys, deadline), keys)
+        _check_focused_review_range(repo, ctx.get("focused_range"), deadline)
+    except _FocusedReviewRangeChanged:
+        raise
     except (ValueError, TimeoutError, OSError, subprocess.SubprocessError, sqlite3.Error) as exc:
         refused.append(str(exc))
     finally:
@@ -3503,7 +3506,8 @@ def _receipt_bail(reason: str, no_op: bool = False) -> str:
 
 def _write_review_receipt(cycle_id=None, args: dict | None = None,
                           state: dict | None = None, *, bulk_coverage: tuple | None = None,
-                          deadline: float | None = None, cached_snapshot: bool = False) -> Optional[str]:
+                          deadline: float | None = None, cached_snapshot: bool = False,
+                          focused_range: tuple[str, str] | None = None) -> Optional[str]:
     """Write a SHA-bound CLEAN review receipt for the range about to be pushed.
 
     Returns None when a receipt was written, else the REASON it could not be.
@@ -3546,13 +3550,14 @@ def _write_review_receipt(cycle_id=None, args: dict | None = None,
             kwargs = {"timeout": min(15, _bulk_seconds_left(deadline))} if deadline is not None else {}
             return _git_capture(Path(repo), *git_args, **kwargs)
 
-        head = git("rev-parse", "HEAD").strip()
+        repo_path = Path(repo)
+        _check_focused_review_range(repo_path, focused_range, deadline)
+        head = focused_range[1] if focused_range else git("rev-parse", "HEAD").strip()
         if not head:
             return _receipt_bail(
                 f"could not resolve HEAD in {repo} (git failed or produced no output)")
-        repo_path = Path(repo)
-        base = (_push_base(repo_path, head=head, deadline=deadline, prefer_main=True)
-                if bulk_coverage is not None else git("merge-base", "origin/main", head).strip())
+        base = focused_range[0] if focused_range else _push_base(
+            repo_path, head=head, deadline=deadline, prefer_main=True)
         if not base:
             base = git("rev-list", "--max-parents=0", head).strip()
         # A receipt with an EMPTY base_sha is worse than no receipt: it is
@@ -3646,6 +3651,7 @@ def _write_review_receipt(cycle_id=None, args: dict | None = None,
                 if {name: row["write_id"] for name, row in rows.items()} != versions:
                     return _receipt_bail("stored bulk verdicts changed after the findings check")
                 _bulk_seconds_left(receipt_deadline)
+            _check_focused_review_range(repo_path, focused_range, deadline)
             tmp.write_text(payload)
             if bulk_coverage is not None and time.monotonic() >= receipt_deadline:
                 tmp.unlink(missing_ok=True)
@@ -9175,6 +9181,8 @@ def _adversarial_review_gate(lock: dict, cycle: dict,
     })
     prompt = f"{template}\n{material}\n"
     # The verdict is keyed on the ARTIFACT, not the note (2026-10-13) — see _build_review_material.
+    if focused_range:
+        _artifact = f"Focused push range: {focused_range[0]}..{focused_range[1]}\n{_artifact}"
     fingerprint = _review_fingerprint(_artifact)
 
     # Honour a verdict already reached on THIS material.
@@ -9285,6 +9293,12 @@ def _adversarial_review_gate(lock: dict, cycle: dict,
         log.warning("self-adversarial review: cycle %s — whole-range review could not "
                     "finish; falling back to REQUIRED per-blob coverage", cycle.get("id"))
         return None
+
+    try:
+        _check_focused_review_range(repo, focused_range)
+    except _FocusedReviewRangeChanged as exc:
+        return CallToolResult(content=[TextContent(type="text", text=f"Cannot finish code review: {exc}")],
+                              isError=True)
 
     if not _reviewer_reply_is_usable(reviewer_text):
         # FAIL CLOSED on silence (2026-10-14, cycle 12530): a null/empty reply means
@@ -9744,11 +9758,16 @@ def _end_change(args: dict) -> CallToolResult:
     # way to reach it, not the only one — so the receipt is written at the point
     # the gate stops objecting, whichever path got us there.
     bulk_coverage = cycle_data.get("_bulk_coverage")
-    receipt_fail = _write_review_receipt(task_id, args, state=lock, **(
-        {"bulk_coverage": bulk_coverage, "deadline": close_started + CLOSE_TOTAL_BUDGET_S,
-         "cached_snapshot": cycle_data.get("_bulk_cached_snapshot", False)}
-        if bulk_coverage is not None else {}))
-    if bulk_coverage is not None and receipt_fail and not receipt_fail.startswith(_RECEIPT_NO_OP):
+    focused_range = cycle_data.get("_focused_review_range")
+    receipt_options = {}
+    if bulk_coverage is not None:
+        receipt_options.update(bulk_coverage=bulk_coverage, deadline=close_started + CLOSE_TOTAL_BUDGET_S,
+                               cached_snapshot=cycle_data.get("_bulk_cached_snapshot", False))
+    if focused_range is not None:
+        receipt_options["focused_range"] = focused_range
+    receipt_fail = _write_review_receipt(task_id, args, state=lock, **receipt_options)
+    if (bulk_coverage is not None or focused_range is not None) and (
+            receipt_fail and not receipt_fail.startswith(_RECEIPT_NO_OP)):
         return CallToolResult(content=[TextContent(type="text", text=(
             f"Cannot close '{task_id}': {receipt_fail}. The lock is still held."
         ))], isError=True)

@@ -311,6 +311,64 @@ def test_pending_deployment_does_not_use_a_stale_remote_ref(tmp_path, monkeypatc
     assert git(host.main, "rev-parse", "origin/main") == tip
 
 
+@pytest.mark.parametrize("push_status", [0, 1])
+def test_push_with_external_advances_checks_the_entire_unverified_range(tmp_path, monkeypatch, push_status):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    repo = host.land.Repo(host.main)
+    repo.dir.mkdir(parents=True)
+    initial = git(host.main, "rev-parse", "origin/main")
+    host.land.write_json(repo.pending_deployment, {"tip": initial, "base": initial, "status": "pending"})
+    host.commit(host.main, "before-push.txt", "first external advance\n")
+    git(host.main, "push", "-q", "origin", "main")
+    topic = host.branch("topic", file="topic.txt")
+    host.close(topic)
+    real_git, real_lib = host.land.git, host.land._lib
+    after_push = []
+    checks, commands = [], []
+
+    def push_with_successor(tree, *args, **kwargs):
+        result = real_git(tree, *args, **kwargs)
+        if args == ("push", "origin", "HEAD:refs/heads/main"):
+            assert result.returncode == 0
+            after_push.append(host.commit(tree, "after-push.txt", "second external advance\n"))
+            git(tree, "push", "-q", "origin", "HEAD:main")
+            result.returncode = push_status
+        return result
+
+    def library(name):
+        mod = real_lib(name)
+        if name == "test-receipt-check":
+            def test_receipt(_state, _slug, _main, base, tip, required):
+                checks.append(("test", base, tip))
+                assert required
+                return tmp_path / "test-receipt", ""
+
+            mod.touches_always_review = lambda *_: True
+            mod.scan = test_receipt
+        elif name == "review-receipt-check":
+            real_scan = mod.scan_covering
+
+            def review_receipt(_state, _slug, tip, base, repo):
+                if tip not in after_push:
+                    return real_scan(_state, _slug, tip, base, repo)
+                checks.append(("review", base, tip))
+                return tmp_path / "review-receipt", ""
+
+            mod.scan_covering = review_receipt
+        return mod
+
+    monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")
+    monkeypatch.setattr(host.land, "git", push_with_successor)
+    monkeypatch.setattr(host.land, "_lib", library)
+    monkeypatch.setattr(host.land, "deployment_command", lambda cmd, *_: commands.append(cmd) or 0)
+    deployment = host.run()["deployment"]
+    [tip] = after_push
+    assert checks == [("test", initial, tip), ("review", initial, tip)]
+    assert deployment["status"] == "verified" and deployment["tip"] == tip
+    assert commands[-1][commands[-1].index("--tip") + 1] == tip
+
+
 @pytest.mark.parametrize("operation", ["push", "deploy"])
 def test_active_job_keeps_exclusive_landing_lock_after_worker_dies(host, operation):
     landing = host.land.Repo(host.main)

@@ -279,7 +279,7 @@ def test_codex_range_timeout_moves_the_next_close_to_exact_bulk_review(tmp_path,
 
 
 @pytest.mark.parametrize("changed_ref", ["HEAD", "refs/remotes/origin/main"])
-@pytest.mark.parametrize("when", ["before-preparation", "after-preparation"])
+@pytest.mark.parametrize("when", ["before-preparation", "after-preparation", "peer-completes-cache"])
 @pytest.mark.parametrize("backend", ["codex", "llm"])
 def test_bulk_review_does_not_dispatch_when_tested_tip_or_base_moves(tmp_path, monkeypatch,
                                                                    changed_ref, when, backend):
@@ -333,13 +333,76 @@ def test_bulk_review_does_not_dispatch_when_tested_tip_or_base_moves(tmp_path, m
 
         def snapshot_then_move(*args, **kwargs):
             snapshot = real_snapshot(*args, **kwargs)
+            if when == "peer-completes-cache":
+                keys = snapshot[0]
+                conn = mcp._db()
+                try:
+                    conn.executemany(
+                        "INSERT INTO bulk_path_reviews (repo_key, path, blob_sha, diff_hash,"
+                        " rules_rev, verdict, findings_json, reviewer_model, ts, batch_context, write_id)"
+                        " VALUES (?, ?, ?, ?, ?, 'CLEAN', '[]', 'peer', '', ?, ?)",
+                        [(*key, json.dumps({path: key[2:4]}), f"peer-{path}")
+                         for path, key in keys.items()])
+                    conn.commit()
+                finally:
+                    conn.close()
             move_ref()
             return snapshot
 
         monkeypatch.setattr(mcp, "_bulk_snapshot", snapshot_then_move)
-    block = mcp._review_bulk_gate(lock, cycle, require_full=True, budget_s=240)
+    block = mcp._review_bulk_gate(lock, cycle, require_full=True, budget_s=240,
+                                  rereview=when == "peer-completes-cache")
     assert not requests, "the review sent material for a range that had changed"
     assert "tested review" in _block_text(block), _block_text(block)
+
+
+@pytest.mark.parametrize("changed_ref", ["HEAD", "refs/remotes/origin/main"])
+def test_range_review_cannot_publish_a_receipt_after_refs_move(tmp_path, monkeypatch, changed_ref):
+    repo = _make_repo(tmp_path)
+    monkeypatch.setattr(mcp, "GOVERNANCE_STATE_DIR", tmp_path / "state")
+    monkeypatch.setattr(mcp, "LOOP_DB", tmp_path / "loop-governance.db")
+    monkeypatch.setattr(mcp, "_SCHEMA_DONE", set())
+    mcp._db().close()
+    recorded = []
+    monkeypatch.setattr(mcp, "_record_review", lambda *args, **kwargs: recorded.append(args))
+    monkeypatch.setattr(mcp, "_clear_close_refused", lambda *args, **kwargs: None)
+    monkeypatch.setattr(mcp, "_reviewer_backend", lambda: "llm")
+    monkeypatch.setattr(mcp, "_reviewer_label", lambda _: "fixture")
+    monkeypatch.setattr(mcp, "_review_skip_needed", lambda _: (False, "C"))
+    monkeypatch.setattr(mcp, "_repos_with_own_window_work", lambda *args, **kwargs: [])
+    monkeypatch.setattr(mcp, "CLOSE_SPLIT_OWN_LINES", 10**9)
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    git("add", "-A")
+    git("commit", "-qm", "candidate")
+    (repo / "second.py").write_text("VALUE = 2\n")
+    git("add", "second.py")
+    git("commit", "-qm", "tested tip")
+    lock = {"repo_path": str(repo), "repo_slug": SLUG, "session_id": "fixture", "task_id": "fixture",
+            "started_at": "2000-01-01T00:00:00Z"}
+    cycle = {"id": 977}
+    assert mcp._focused_review_gate(lock, cycle) is None
+    calls = []
+
+    def reviewer(*args, **kwargs):
+        calls.append(True)
+        if changed_ref == "HEAD":
+            git("commit", "--allow-empty", "-qm", "new untested tip")
+        else:
+            git("update-ref", changed_ref, "HEAD^")
+        return CLEAN_JSON
+
+    monkeypatch.setattr(mcp, "_call_reviewer", reviewer)
+    block = mcp._adversarial_review_gate(lock, cycle, force=True)
+    assert calls == [True]
+    assert "tested review range changed" in _block_text(block).lower()
+    assert not recorded
+    reason = mcp._write_review_receipt(state=lock, focused_range=cycle["_focused_review_range"])
+    assert reason and "tested review range changed" in reason.lower()
+    assert not list(mcp.GOVERNANCE_STATE_DIR.glob(".reviewed-*.json"))
 
 
 def test_tests_do_not_pollute_the_production_log() -> None:

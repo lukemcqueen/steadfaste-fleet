@@ -336,6 +336,11 @@ class Landing:
                     # both receipt checks and deployment verification.
                     self.result["deployment"]["base"] = earlier["base"]
                     self.result["deployment"]["external_successor"] = True
+                elif earlier.get("tip") and earlier["tip"] not in (base, tip):
+                    # The push started after an external advance. Its own
+                    # receipts say nothing about the gap since the pending tip.
+                    self.result["deployment"]["base"] = earlier["tip"]
+                    self.result["deployment"]["external_successor"] = True
             if previous_manifest:
                 snapshots.append(previous_manifest)
             if snapshots:
@@ -442,7 +447,7 @@ class Landing:
                 if push.returncode == 0 or is_ancestor(self.repo.main, tip, MAIN):     # stopped, but it had arrived
                     self.pushed = tip
                     if self.repo.main == Path.home().resolve() / "steadfaste-fleet":
-                        self.begin_deployment(base, tip, tip, previous_manifest)
+                        self.begin_deployment(base, tip, now or tip, previous_manifest)
                     self.result["landed"] += [r["branch"] for r in merged]
                     if self.repo.in_flight.is_file():
                         self.save()
