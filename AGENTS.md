@@ -95,6 +95,12 @@ mcp__loop_governance__end_change(task_id="<short-name>", note="<evidence>",
     completeness=<0-10>, quality=<0-10>, progress=<0-10>)          # or unscored_reason="…"
 ```
 
+**Bulk review is the default.** Submit related files or passages together, particularly when more
+than a few can be consolidated. Use one review request per bounded batch. Require a separate verdict
+for every submitted file and exact blob, and review only changed or uncovered material on a follow-up.
+Keep related files together when their combined material fits the review window. If a gate lacks bulk
+support, stop and report the blocker instead of retrying one file at a time.
+
 **Reading never needs the lock.** Read primitives joined by `|`, `||`, `&&`, `;` are lock-free,
 including `2>/dev/null`, `2>&1`, `$(git rev-parse HEAD)` inside an `echo`/`ls`/`cat`/`grep`/`cd`
 argument, and metacharacters inside quotes (`grep -E 'a|b'`). Unsure? Ask the classifier (itself

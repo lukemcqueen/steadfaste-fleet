@@ -12,6 +12,15 @@ metadata:
     related_skills: [loop-governance, governance-lock-lifecycle, two-hard-rules]
 ---
 
+## Submit related work in bulk
+
+Use one request for a bounded batch of related changes. Consolidate whenever more than a few files
+or passages fit together. Each file still needs a verdict for its exact content. When a batch cannot
+fit, split by input size or dependencies and keep the remaining material in the largest coherent
+batches. Reuse covered verdicts and review only changed or uncovered files. If bulk review is missing,
+record the blocker instead of starting a series of one-file requests. This is the current workflow.
+The single-file windows discussed below describe earlier failures and their safeguards.
+
 ## A window cannot demand another window's content
 
 A per-blob window shows ONE file, so "commit the sibling's test bodies here" and "commit the

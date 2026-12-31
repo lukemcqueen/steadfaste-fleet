@@ -1350,7 +1350,8 @@ BLOB_REVIEW_BUDGET_S = CLOSE_TOTAL_BUDGET_S   # a pass may use the whole window 
 # untouched; what changes is how many blobs earn a verdict per pass. Measured before this change:
 # closing a 15-file range (cycle 13287) took 15 end_change round trips, one blob judged each.
 BLOB_REVIEW_CONCURRENCY = 4                   # reviewer calls issued together in one window
-CLOSE_BLOBS_PER_WINDOW = BLOB_REVIEW_CONCURRENCY   # one wave per close pass
+CLOSE_BLOBS_PER_WINDOW = 16                  # paths in one batch, not model calls
+BULK_REVIEW_INPUT_BYTES = 160 * 1024          # encoded review material, before fixed instructions
 
 
 def _blob_budget_sentence(uncovered: int) -> str:
@@ -1364,7 +1365,8 @@ def _blob_budget_sentence(uncovered: int) -> str:
     left = ""
     if uncovered > 0:
         left = f"; about {max(1, -(-uncovered // cap))} more close(s) to finish"
-    return f"(each close reviews up to {cap} blobs in {int(BLOB_REVIEW_BUDGET_S)}s{left})."
+    return (f"(each close reviews up to {cap} blobs in one batch within "
+            f"{int(BLOB_REVIEW_BUDGET_S)}s{left}; large diffs can take more batches).")
 # THE FLOOR FOR STARTING A CALL AT ALL (2026-10-27). The close hands this pass what is LEFT of one
 # window after the whole-range review has run, and a range call measures 180-220s — so the pass can
 # receive a remainder that NO single blob call can fit inside. Issuing the wave anyway is worse than
@@ -1797,7 +1799,7 @@ def _review_uncovered_blobs(blobs: dict, *, reviewer, material_for,
                             reviewer_label: str = "",
                             workers: int = BLOB_REVIEW_CONCURRENCY,
                             conn: sqlite3.Connection | None = None,
-                            rules_rev: str = "") -> dict:
+                            rules_rev: str = "", batch_reviewer=None) -> dict:
     """Judge every blob in ``{path: sha}`` that has no CLEAN verdict yet.
 
     The close-time reviewer judges one range in one call, and a reasoning model
@@ -1810,6 +1812,8 @@ def _review_uncovered_blobs(blobs: dict, *, reviewer, material_for,
     in ``remaining`` rather than dropped, so the next close continues instead of
     deadlocking. ``reviewer(sha, path, material)`` returns the reviewer's text and
     is injected, so this is testable without a store, git, or network.
+    Production supplies ``batch_reviewer(wave)`` to judge all selected paths in
+    one request. Both transports feed the same verdict and receipt logic.
     """
     verdicts: dict[str, str] = {}
     blocking: list = []
@@ -1864,7 +1868,8 @@ def _review_uncovered_blobs(blobs: dict, *, reviewer, material_for,
     # wave does not take is REPORTED in `remaining`, so the close still refuses and the next pass
     # continues from the verdict cache rather than from the beginning.
     room = max(0, cap) - calls
-    wave = ([] if (time.monotonic() - started) > budget_s else eligible[:room])
+    wave = ([] if (time.monotonic() - started) > budget_s or room == 0
+            else eligible if batch_reviewer is not None else eligible[:room])
     remaining.extend(sha for _, sha in eligible[len(wave):])
 
     def _judge(path: str, sha: str) -> tuple[str, Optional[BaseException]]:
@@ -1878,7 +1883,27 @@ def _review_uncovered_blobs(blobs: dict, *, reviewer, material_for,
             return "", exc
 
     outcomes: dict[str, tuple[str, Optional[BaseException]]] = {}
-    if wave:
+    oversized = ""
+    if wave and batch_reviewer is not None:
+        from concurrent.futures import ThreadPoolExecutor
+        left = budget_s - (time.monotonic() - started)
+        if left <= 0:
+            outcomes = {sha: ("", TimeoutError("the close window was exhausted"))
+                        for _, sha in wave}
+        else:
+            pool = ThreadPoolExecutor(max_workers=1)
+            try:
+                future = pool.submit(batch_reviewer, wave)
+                submitted, replies, oversized = future.result(timeout=left)
+                covered_paths = {path for path, _ in submitted}
+                remaining.extend(sha for path, sha in wave if path not in covered_paths)
+                wave = submitted
+                outcomes = {sha: (replies[sha], None) for _, sha in wave}
+            except Exception as exc:
+                outcomes = {sha: ("", exc) for _, sha in wave}
+            finally:
+                pool.shutdown(wait=False, cancel_futures=True)
+    elif wave:
         if workers <= 1:
             for path, sha in wave:
                 outcomes[sha] = _judge(path, sha)
@@ -1946,7 +1971,11 @@ def _review_uncovered_blobs(blobs: dict, *, reviewer, material_for,
     # Process the wave in SORTED PATH ORDER whatever order the calls finished in, so the verdicts,
     # the log lines and the outage decision do not depend on which reviewer answered first.
     reviewer_down = False
+    processed_shas: set[str] = set()
     for path, sha in wave:
+        if batch_reviewer is not None and sha in processed_shas:
+            continue
+        processed_shas.add(sha)
         text, exc = outcomes.get(sha, ("", RuntimeError("the wave produced no outcome")))
         if exc is not None:
             # A WINDOW-EXHAUSTED CALL IS AN ABSENT ANSWER, NOT A DOWN REVIEWER (2026-10-21). It
@@ -2028,7 +2057,7 @@ def _review_uncovered_blobs(blobs: dict, *, reviewer, material_for,
                          if s not in verdicts and s not in covered and s not in remaining)
     return {"verdicts": verdicts, "remaining": remaining, "calls": calls,
             "blocking": blocking, "failed": failed, "already_judged": already_judged,
-            "invalidated_verdicts": invalidated}
+            "invalidated_verdicts": invalidated, "oversized": oversized}
 
 
 def _push_base_candidates(repo: Path) -> list[str]:
@@ -2631,10 +2660,116 @@ def _session_push_blobs(repo: Path, sid: str) -> tuple:
     return base, blobs, deleted, peers, dropped
 
 
+def _bulk_blob_reviews(repo: Path, base: str, head: str, template: str,
+                       ctx: dict, wave: list[tuple[str, str]], run_reviewer,
+                       max_files: int = CLOSE_BLOBS_PER_WINDOW) -> tuple[list, dict, str]:
+    """Return exact-content verdicts from one request, or reject the whole reply."""
+    lines = template.splitlines()
+    if lines.count(REVIEW_MARKER) != 1:
+        raise ValueError("reviewer template must have one standalone material marker")
+    instructions = "\n".join(lines[:lines.index(REVIEW_MARKER)])
+    submitted = []
+    files = []
+    oversized = []
+    metadata = {"cycle_id": ctx.get("cycle_id", 0), "task_id": ctx.get("task_id", ""),
+                "description": ctx.get("description", "")}
+    envelope_size = len(json.dumps({**metadata, "files": []}, ensure_ascii=False).encode())
+    material_bytes = envelope_size
+    candidates: dict[str, list[str]] = {}
+    for path, sha in wave:
+        candidates.setdefault(sha, []).append(path)
+    for sha, paths in candidates.items():
+        if len(paths) > max_files:
+            oversized.append(f"The {len(paths)} paths sharing blob {sha} exceed the batch file limit.")
+            continue
+        if len(submitted) + len(paths) > max_files:
+            break
+        group = []
+        for path in paths:
+            # Both the claimed blob and its diff must be from the pinned commit.
+            if _git_capture(repo, "rev-parse", "--verify", f"{head}:{path}").strip() != sha:
+                raise ValueError(f"review batch could not pin {path!r} to {sha}")
+            diff = _git_capture(repo, "--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv",
+                                "--no-renames", "--patch", "--numstat", "-U3", f"{base}..{head}", "--", path)
+            if not diff.strip():
+                raise ValueError(f"review batch has no diff for {path!r}")
+            if diff.lstrip("\n").startswith("-\t-\t"):
+                oversized.append(f"A binary diff for {path!r} cannot be reviewed as text.")
+                break
+            group.append({"path": path, "blob_sha": sha, "diff": diff})
+        if len(group) != len(paths):
+            continue
+        size = sum(len(json.dumps(file, ensure_ascii=False).encode()) + 2 for file in group)
+        if envelope_size + size > BULK_REVIEW_INPUT_BYTES:
+            oversized.append(f"The review diff for {', '.join(repr(path) for path in paths)} requires "
+                             f"{size} bytes and cannot fit in the batch.")
+            continue
+        if material_bytes + size > BULK_REVIEW_INPUT_BYTES:
+            break
+        # Coverage is stored by SHA. A batch must include every changed alias
+        # together before any verdict on that SHA can be accepted.
+        material_bytes += size
+        files.extend(group)
+        submitted.extend((path, sha) for path in paths)
+    if not submitted:
+        return [], {}, " ".join(oversized)
+    prompt = (
+        f"{instructions}\n"
+        "## Bulk review mode\n"
+        "Review every file in this single batch. The single-file window and reply format above "
+        "are replaced in this mode. You can use the displayed sibling diffs as evidence. "
+        "Assign a cross-file finding to the displayed file that needs the fix. Return a JSON "
+        'object with exactly one top-level key "files". Its value is a list with exactly one '
+        'object per submitted path, with keys "path", "blob_sha", "verdict" and "findings". '
+        "Copy path and blob_sha exactly. For each file apply the verdict and finding rules above. "
+        'Use the verdict label "CLEAN" for a file with no blocking findings and "FINDINGS" '
+        'when its findings contain a high or critical issue. '
+        "Use distinct finding IDs across the batch. No prose or Markdown around the JSON.\n\n"
+        f"{REVIEW_MARKER}\n"
+        + json.dumps({**metadata, "files": files}, ensure_ascii=False)
+    )
+    return submitted, _bulk_blob_reply(run_reviewer(prompt), submitted), " ".join(oversized)
+
+
+def _bulk_blob_reply(text: str, wave: list[tuple[str, str]]) -> dict[str, str]:
+    """Require an explicit verdict for every requested path and exact blob SHA."""
+    reply = json.loads(text)
+    if not isinstance(reply, dict) or set(reply) != {"files"} or not isinstance(reply["files"], list):
+        raise ValueError("review batch must return one files list")
+    pending = dict(wave)
+    rows: dict[str, list[dict]] = {}
+    severities = {"critical", "high", "medium", "low", "info"}
+    for item in reply["files"]:
+        if not isinstance(item, dict) or set(item) != {"path", "blob_sha", "verdict", "findings"}:
+            raise ValueError("review batch contains a malformed file verdict")
+        path, sha = item["path"], item["blob_sha"]
+        if not isinstance(path, str) or path not in pending or pending.pop(path) != sha:
+            raise ValueError("review batch returned an unknown, duplicate or mismatched path or blob SHA")
+        findings = item["findings"]
+        if not isinstance(findings, list) or any(
+                not isinstance(finding, dict) or str(finding.get("severity", "")).lower() not in severities
+                for finding in findings):
+            raise ValueError("review batch contains a malformed finding")
+        if item["verdict"] not in ("CLEAN", "APPROVE", "FINDINGS") or (item["verdict"] == "FINDINGS" and not findings):
+            raise ValueError("review batch contains an unusable verdict")
+        # The explicit findings carry their own severity. A high finding still
+        # blocks a mislabeled CLEAN, and an advisory finding can be retained
+        # without re-buying an otherwise complete review.
+        # Sibling context is available in this mode. Do not downgrade a real
+        # cross-file blocker merely because its target is another visible file.
+        rows.setdefault(sha, []).extend(dict(finding, _batch_review=True) for finding in findings)
+    if pending:
+        raise ValueError(f"review batch omitted {len(pending)} requested file verdict(s)")
+    return {sha: json.dumps({"verdict": "FINDINGS" if any(
+                finding["severity"].lower() in BLOCKING_SEVERITIES for finding in findings) else "CLEAN",
+                             "findings": findings})
+            for sha, findings in rows.items()}
+
+
 def _complete_blob_reviews(repo: Path, template: str, ctx: dict, run_reviewer,
                            cap: int = BLOB_REVIEW_CAP_PER_CLOSE,
                            budget_s: float = BLOB_REVIEW_BUDGET_S,
-                           reviewer_label: str = "") -> dict:
+                           reviewer_label: str = "", bulk: bool = False) -> dict:
     """Judge the PUSH range's blobs that have no CLEAN verdict yet.
 
     The receipt authorises the PUSH range, so that is the set that must be judged —
@@ -2665,12 +2800,17 @@ def _complete_blob_reviews(repo: Path, template: str, ctx: dict, run_reviewer,
     # the SAME revision (it would otherwise re-read the template once per blob).
     _rev = _rules_rev(template)
     ctx = dict(ctx, base=base, rules_rev=_rev)
+    batch_reviewer = None
+    if bulk:
+        def batch_reviewer(wave):
+            return _bulk_blob_reviews(repo, base, ctx["head_sha"], template, ctx, wave, run_reviewer, cap)
+
     result = _review_uncovered_blobs(
         blobs,
         reviewer=lambda sha, path, material: run_reviewer(f"{template}\n{material}\n"),
         material_for=lambda sha, path: _blob_material(repo, base, path, ctx),
         cap=cap, budget_s=budget_s, reviewer_label=reviewer_label,
-        rules_rev=_rev)
+        rules_rev=_rev, batch_reviewer=batch_reviewer)
     result["peer_session_paths"] = sorted(peers)
     result["deleted_paths"] = deleted
     return result
@@ -2762,12 +2902,12 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
         # The label of the reviewer THIS close dispatched, handed to the store so every verdict
         # names its judge. `cx` is what the tier was computed from, so this is the same resolution
         # the call itself used — the record cannot disagree with what ran.
-        reviewer_label=_reviewer_label(cx),
+        reviewer_label=_reviewer_label(cx), bulk=True,
         **({"cap": int(cap)} if cap is not None else {}),
         **({"budget_s": budget_s} if budget_s is not None else {}))
     remaining = pb.get("remaining") or []
     if pb.get("calls"):
-        log.info("per-blob close pass: reviewed %d blob(s) of the push range "
+        log.info("bulk close review: reviewed %d blob(s) of the push range in one request "
                  "(%d still unreviewed)", pb["calls"], len(remaining))
     if pb.get("blocking"):
         _fj = json.dumps(pb["blocking"])
@@ -2804,8 +2944,7 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
         failed_line = ""
         if pb.get("failed"):
             failed_line = (
-                f"  reviewer timed out on: {len(pb['failed'])} blob(s) — not judged, so not"
-                " credited; the pass continues with the blobs that DO answer\n"
+                f"  batch review failed for: {len(pb['failed'])} blob(s) with no accepted verdict\n"
             )
         # Say what to DO about a blob that was judged and did not come back clean. Re-running
         # the close on identical content cannot change its verdict, so the only move is to fix
@@ -2825,16 +2964,17 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
         # is a statement about the CONTENT, and the agent has to be told which one it is looking
         # at — the same sentence for both is what made this a one-way gate.
         no_work_line = ""
-        if not pb.get("calls"):
+        if pb.get("oversized"):
+            no_work_line = f"  {pb['oversized']} No verbatim review was possible for those files.\n"
+        elif not pb.get("calls"):
             if pb.get("failed"):
                 # A timeout is NOT "nothing left to try": the blob was attempted and
                 # the reviewer did not answer in time. Retrying the close is the fix;
                 # editing the file is not. Measured 2026-11-24: the sole outstanding
                 # blob carried NO verdict at all, yet the close blamed content.
                 no_work_line = (
-                    "  no blob was JUDGED this pass: every outstanding blob's review timed out "
-                    "before the deadline — this is a reviewer-latency condition, NOT a content "
-                    "problem. Retry end_change; do not edit the file.\n"
+                    "  the batch returned no usable verdicts before the deadline or failed validation. "
+                    "Retry end_change with the same committed files.\n"
                 )
             else:
                 no_work_line = (
@@ -6632,7 +6772,7 @@ def _blocking_findings(findings_json, *, siblings=None, reviewed_path=""):
                 it["technique"] = it.get("technique") or "material-limit"
                 it["severity_downgraded"] = f"{sev} -> low (material-window finding, 2026-10-12)"
                 annotating.append(it)
-            elif _is_sibling_target_finding(it, siblings, reviewed_path):
+            elif not it.get("_batch_review") and _is_sibling_target_finding(it, siblings, reviewed_path):
                 # Complaint aimed at another file of the range: recorded, not blocking.
                 it = dict(it)
                 it["severity_downgraded"] = (
