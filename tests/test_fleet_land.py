@@ -184,6 +184,47 @@ def test_later_push_resolves_the_earlier_pending_deployment(tmp_path, monkeypatc
     assert intermediate != earliest and intermediate.read_text() == new_map
 
 
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_a_rejected_push_keeps_its_snapshot_for_a_different_tip(tmp_path, monkeypatch, interrupted):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")
+    repo = host.land.Repo(host.main)
+    first = host.branch("first", 1)
+    host.close(first)
+    live_map, old_map, new_map = _rewriting_push_hook(host, monkeypatch)
+    hook = host.hooks / "pre-push"
+    with hook.open("a") as f:
+        f.write("exit 1\n")
+    real_git = host.land.git
+
+    def interrupt_rejected_push(repo_path, *args, **kwargs):
+        result = real_git(repo_path, *args, **kwargs)
+        if args[:3] == ("push", "origin", "HEAD:refs/heads/main"):
+            assert result.returncode != 0
+            raise SystemExit("worker died after the rejected push")
+        return result
+
+    if interrupted:
+        with monkeypatch.context() as patch:
+            patch.setattr(host.land, "git", interrupt_rejected_push)
+            with pytest.raises(SystemExit, match="worker died"):
+                host.run()
+        assert repo.in_flight.is_file()
+    else:
+        assert "push was refused" in " ".join(host.run()["notes"])
+        assert repo.unresolved_maps.is_file()
+    assert live_map.read_text() == new_map and not host.on_main(first)
+    host.close(first, hold="rejected topic")
+    hook.unlink()
+
+    second = host.branch("second", 2)
+    host.close(second)
+    result = host.run()["deployment"]
+    assert host.on_main(second) and not repo.unresolved_maps.exists() and not repo.in_flight.exists()
+    assert [Path(path).read_text() for path in result["previous_manifests"]] == [old_map, new_map]
+
+
 @pytest.mark.parametrize("operation", ["push", "deploy"])
 def test_active_job_keeps_exclusive_landing_lock_after_worker_dies(host, operation):
     landing = host.land.Repo(host.main)

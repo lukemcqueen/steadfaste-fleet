@@ -167,6 +167,7 @@ class Repo:
         self.dir = state_dir() / "land-ready" / f"{self.slug}-{hashlib.sha256(self.common.encode()).hexdigest()[:8]}"
         self.last = self.dir / "last.json"
         self.in_flight = self.dir / "pushing.json"
+        self.unresolved_maps = self.dir / "unresolved-deploy-maps.json"
         self.log = self.dir / "land.log"
 
     def enabled(self) -> bool:
@@ -300,6 +301,13 @@ class Landing:
         return snapshots if snapshots is not None else (
             [deployment["previous_manifest"]] if deployment.get("previous_manifest") else [])
 
+    def keep_unresolved_deploy_map(self, push):
+        snapshot = push.get("previous_manifest")
+        if snapshot:
+            snapshots = self.deployment_manifests(read_json(self.repo.unresolved_maps))
+            write_json(self.repo.unresolved_maps,
+                       {"previous_manifests": list(dict.fromkeys([*snapshots, snapshot]))})
+
     def begin_deployment(self, base, tip, remote_tip, previous_manifest=None):
         earlier = self.result.get("deployment") or self.previous.get("deployment") or {}
         if earlier.get("status") == "pending" and earlier.get("tip") not in (None, tip):
@@ -311,7 +319,7 @@ class Landing:
                                          "base": base, "tip": tip}
             if remote_tip != tip:
                 self.result["deployment"]["superseded_by"] = remote_tip
-            snapshots = []
+            snapshots = self.deployment_manifests(read_json(self.repo.unresolved_maps))
             if earlier.get("status") in {"pending", "superseded"} and earlier.get("base"):
                 self.result["deployment"]["verify_base"] = earlier.get("verify_base") or earlier["base"]
                 snapshots.extend(self.deployment_manifests(earlier))
@@ -426,12 +434,15 @@ class Landing:
                     self.result["landed"] += [r["branch"] for r in merged]
                     if self.repo.in_flight.is_file():
                         self.save()
+                        self.repo.unresolved_maps.unlink(missing_ok=True)
                         self.repo.in_flight.unlink(missing_ok=True)
                     self.say(f"pushed {names(merged)}: main is {tip[:9]}")
                     self.fetch()
                     return True
-                if now == base:
+                if self.repo.in_flight.is_file():
+                    self.keep_unresolved_deploy_map(read_json(self.repo.in_flight))
                     self.repo.in_flight.unlink(missing_ok=True)
+                if now == base:
                     raise Stop(f"the push was refused: {(push.stdout + push.stderr).strip()[-1500:]}")
                 self.say("main moved while this was tested: starting again")
             finally:
@@ -448,6 +459,7 @@ class Landing:
         if ancestor.returncode == 1:
             # Fetch succeeded and the attempt never arrived. The normal queue
             # below can retry any branch that still has a valid landing record.
+            self.keep_unresolved_deploy_map(push)
             self.repo.in_flight.unlink(missing_ok=True)
             self.result["notes"].append(f"interrupted push of {tip[:9]} did not reach main; checking the queue")
             return
@@ -457,6 +469,7 @@ class Landing:
         self.result["landed"] = list(push.get("branches") or [])
         self.begin_deployment(base, tip, remote_tip, push.get("previous_manifest"))
         self.save()
+        self.repo.unresolved_maps.unlink(missing_ok=True)
         self.repo.in_flight.unlink(missing_ok=True)
 
     def deploy(self) -> None:

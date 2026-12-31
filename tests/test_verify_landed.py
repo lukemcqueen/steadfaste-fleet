@@ -437,6 +437,24 @@ def test_all_destinations_of_one_source_are_verified():
         assert _run(*_args(repo, base, manifest, receipt_dir)).returncode == 0
 
 
+def test_an_intermediate_change_with_reverted_git_bytes_must_be_redeployed():
+    with tempfile.TemporaryDirectory() as td:
+        repo, source, base, deployed, manifest, receipt_dir = _fixture(td)
+        source.write_text("v2\n")
+        _git(repo, "commit", "-qam", "intermediate change")
+        _git(repo, "push", "-q", "origin", "main")
+        intermediate = _tip(repo)
+        deployed.write_text("v2\n")
+        source.write_text("v1\n")
+        _git(repo, "commit", "-qam", "revert intermediate change")
+        _git(repo, "push", "-q", "origin", "main")
+        _receipt(receipt_dir, repo, _tip(repo), intermediate)
+        result = _run(*_args(repo, intermediate, manifest, receipt_dir, ("--deploy-base", base)))
+        assert result.returncode == 1 and "FAIL  deployed: mcp-servers/loop-gov-mcp.py" in result.stdout
+        deployed.write_text("v1\n")
+        assert _run(*_args(repo, intermediate, manifest, receipt_dir, ("--deploy-base", base))).returncode == 0
+
+
 def test_a_short_base_resolves_to_the_receipts_range():
     """`--base` may be given short; the comparison must be on CANONICAL revisions.
 

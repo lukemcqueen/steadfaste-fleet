@@ -68,6 +68,21 @@ def _changed_paths(repo, base, tip):
     return dict(zip(fields[1::2], fields[::2]))
 
 
+def _outstanding_deploy_paths(repo, base, tip):
+    """Include paths that changed on first-parent history and then reverted."""
+    rc, history = _git_bytes(repo, "log", "--first-parent", "--diff-merges=first-parent",
+                             "--no-renames", "--format=", "--name-only", "-z", f"{base}..{tip}")
+    tree_rc, tree = _git_bytes(repo, "ls-tree", "-rz", "--name-only", tip)
+    if rc or tree_rc:
+        return None
+    try:
+        tracked = set(tree.decode("utf-8").split("\0"))
+        return {name: "M" if name in tracked else "D"
+                for name in sorted(set(history.decode("utf-8").split("\0"))) if name}
+    except UnicodeError:
+        return None
+
+
 def _verify_removed_destination(name, destination, unverified):
     try:
         Path(destination).lstat()
@@ -287,7 +302,7 @@ def main() -> int:
     # ── 2. is the DEPLOYED tree current with the range? ──────────────────────
     deploy_changes = changed
     if args.deploy_base:
-        earlier = (_changed_paths(repo, args.deploy_base, tip)
+        earlier = (_outstanding_deploy_paths(repo, args.deploy_base, tip)
                    if _git(repo, "merge-base", "--is-ancestor", args.deploy_base, base)[0] == 0 else None)
         if earlier is None:
             unverified.append("deployed tree: cannot resolve the outstanding deployment range")

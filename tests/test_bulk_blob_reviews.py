@@ -226,26 +226,28 @@ def test_a_concurrent_blocking_write_is_not_replaced_by_a_stale_clean_reply(batc
 def test_the_deadline_bounds_the_snapshot_of_a_range_larger_than_one_batch(batch, monkeypatch):
     mod, template, blobs, _ = batch
     elapsed = 0
-    visited = []
+    requests = []
     read_file = mod._bulk_file
 
     def slow_file(repo, base, head, path, sha, deadline):
         nonlocal elapsed
         result = read_file(repo, base, head, path, sha, deadline)
-        if path not in visited:
-            visited.append(path)
-            elapsed += 1
+        elapsed += 1
         return result
+
+    def reviewer(prompt, **_):
+        files = _response(mod, prompt)
+        requests.append([file["path"] for file in files])
+        return json.dumps({"files": files})
 
     monkeypatch.setattr(mod, "_bulk_file", slow_file)
     monkeypatch.setattr(mod, "time", SimpleNamespace(monotonic=lambda: elapsed))
-    for offset in range(0, len(blobs), 2):
-        result = mod._complete_blob_reviews(
-            Path("/tmp"), template, {"head_sha": "test-head"},
-            lambda prompt, **_: json.dumps({"files": _response(mod, prompt)}),
-            cap=16, budget_s=3, bulk=True)
-        assert result["remaining_paths"] == list(blobs)[offset + 2:]
-    assert visited == list(blobs)
+    args = (Path("/tmp"), template, {"head_sha": "test-head"}, reviewer)
+    for _ in range(0, len(blobs), 2):
+        mod._complete_blob_reviews(*args, cap=16, budget_s=3, bulk=True)
+    assert requests == [list(blobs)[i:i + 2] for i in range(0, len(blobs), 2)]
+    result = mod._complete_blob_reviews(*args, cap=16, budget_s=40, bulk=True)
+    assert not result["remaining"] and result["calls"] == 0
 
 
 def test_later_git_timeout_preserves_prepared_candidates(batch, monkeypatch):

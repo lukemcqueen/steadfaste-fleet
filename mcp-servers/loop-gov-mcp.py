@@ -2868,17 +2868,30 @@ def _bulk_snapshot(repo, base, head, blobs, rules_rev, conn, *, deadline, max_ca
                               for path, sha in blobs.items()):
         raise ValueError("Cannot pin the bulk review paths and blob identities to the Git range.")
     keys, prior, staged, refused = {}, {}, {}, []
+    # Prefer paths with no recorded batch verdict. These hints only choose the
+    # order of work. Every row still needs a freshly rendered exact patch key.
+    hinted = set()
+    if max_candidates:
+        for path, sha in blobs.items():
+            _bulk_seconds_left(deadline)
+            if conn.execute("SELECT 1 FROM bulk_path_reviews WHERE repo_key=? AND path=?"
+                            " AND blob_sha=? AND rules_rev=? LIMIT 1",
+                            (repo_key, path, sha, rules_rev)).fetchone():
+                hinted.add(path)
+    peers = set(peer_paths)
+    paths = sorted(blobs, key=lambda path: (path in peers, path in hinted, path))
     # Keep half of the remaining window for a response and the durable write.
     prepare_until = (time.monotonic() + _bulk_seconds_left(deadline) / 2
                      if max_candidates else deadline)
-    for path, sha in sorted(blobs.items()):
+    for path in paths:
+        sha = blobs[path]
         try:
             _bulk_seconds_left(prepare_until)
             entry, size = _bulk_file(repo, base, head, path, sha, prepare_until)
             key = (repo_key, path, sha, _bulk_diff_identity(entry["diff"]), rules_rev)
             keys[path] = key
             prior.update(_bulk_recorded_rows(conn, {path: key}, deadline))
-            if path not in peer_paths and len(staged) < max_candidates:
+            if path not in peers and len(staged) < max_candidates:
                 if path not in prior or (recheck_blockers and not _bulk_covered_paths({path: prior[path]})):
                     staged[path] = (entry, size)
         except TimeoutError as exc:
@@ -2894,10 +2907,10 @@ def _bulk_snapshot(repo, base, head, blobs, rules_rev, conn, *, deadline, max_ca
     # A stored path can lose coverage when a sibling it was reviewed alongside changes.
     # Re-render only those candidates whose exact bytes were not retained in the first pass.
     candidates = []
-    for path in keys:
+    for path in sorted(keys):
         if len(candidates) >= max_candidates:
             break
-        if path in peer_paths or (path in rows and path not in staged):
+        if path in peers or (path in rows and path not in staged):
             continue
         if path in staged:
             candidates.append(staged[path])
