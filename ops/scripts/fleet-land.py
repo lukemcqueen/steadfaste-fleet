@@ -80,7 +80,7 @@ def _lib(name: str):
 def git(repo, *args) -> subprocess.CompletedProcess:
     """Run git. A command that can hang (network, hooks) is stopped after its limit with exit 124: run.lock is held
     meanwhile, and a landing that never ends would block every later one without a word."""
-    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_NO_REPLACE_OBJECTS": "1"}
     cmd, limit = ["git", "-C", str(repo), *args], GIT_LIMIT_S.get(args[0])
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
                             stdin=subprocess.DEVNULL, start_new_session=limit is not None)

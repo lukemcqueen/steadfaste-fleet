@@ -26,6 +26,7 @@ import json
 import logging
 import os
 import re
+import selectors
 import shlex
 import signal
 import sqlite3
@@ -2660,17 +2661,43 @@ def _bulk_seconds_left(deadline: float) -> float:
     return left
 
 
+def _bulk_patch(repo, path, args, deadline):
+    """Read at most one file's byte allowance and always reap Git."""
+    deadline = min(deadline, time.monotonic() + 15)
+    argv = ["git", "-C", str(repo), "--no-replace-objects", *args]
+    output = bytearray()
+    with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(proc.stdout, selectors.EVENT_READ)
+                while True:
+                    if not selector.select(_bulk_seconds_left(deadline)):
+                        raise subprocess.TimeoutExpired(argv, 15)
+                    chunk = os.read(proc.stdout.fileno(), min(8192, BULK_REVIEW_FILE_BYTES + 1 - len(output)))
+                    if not chunk:
+                        break
+                    output.extend(chunk)
+                    if len(output) > BULK_REVIEW_FILE_BYTES:
+                        raise ValueError(f"The review entry for {path!r} exceeds the individual file limit "
+                                         f"of {BULK_REVIEW_FILE_BYTES} bytes.")
+            if proc.wait(timeout=_bulk_seconds_left(deadline)) != 0:
+                raise subprocess.CalledProcessError(proc.returncode, argv)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+    return output.decode("utf-8")
+
+
 def _bulk_file(repo: Path, base: str, head: str, path: str, sha: str,
                deadline: float) -> tuple[dict, int]:
     # The raw range already pins the file identity. A deleted file can have a tree
     # at its old path. When a tree becomes a file, its deleted children are separate.
     status_filter = "--diff-filter=D" if sha == BLOB_DELETED else "--diff-filter=AMT"
-    diff = _git_capture(repo, "--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv",
-                        "--no-renames", "--no-color", "--ignore-submodules=none",
-                        "--diff-algorithm=myers", "--no-indent-heuristic", "--no-function-context",
-                        "--full-index", "--patch", "--numstat", "-U3",
-                        status_filter, f"{base}..{head}", "--", path,
-                        timeout=min(15, _bulk_seconds_left(deadline)), strict=True)
+    flags = ("--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-renames",
+             "--no-color", "--ignore-submodules=none", "--diff-algorithm=myers",
+             "--no-indent-heuristic", "--no-function-context", "--full-index", "--patch",
+             "--numstat", "-U3", status_filter, f"{base}..{head}", "--", path)
+    diff = _bulk_patch(repo, path, flags, deadline)
     _bulk_seconds_left(deadline)
     if not diff.strip():
         raise ValueError(f"No review diff is available for {path!r}.")
@@ -2764,7 +2791,7 @@ def _bulk_context_matches(path, encoded_context, keys) -> bool:
 
 def _bulk_render_inputs(repo, paths, deadline):
     """Pin Git's effective diff configuration and per-path diff attributes."""
-    git = ["git", "-C", str(repo)]
+    git = ["git", "-C", str(repo), "--no-replace-objects"]
     config = subprocess.run(
         [*git, "config", "--null", "--get-regexp", r"^(diff\.|core\.(quotepath|bigfilethreshold)$)"],
         capture_output=True, timeout=min(15, _bulk_seconds_left(deadline)))
@@ -2784,7 +2811,7 @@ def _bulk_render_inputs(repo, paths, deadline):
 
 
 def _bulk_diff_identity(objects, render_inputs) -> str:
-    return hashlib.sha256(("git-objects-v2 " + " ".join((*objects, *render_inputs))).encode()).hexdigest()
+    return hashlib.sha256(("git-objects-v3 " + " ".join((*objects, *render_inputs))).encode()).hexdigest()
 
 
 def _bulk_recorded_rows(conn, keys, deadline):
@@ -5731,7 +5758,7 @@ def _reviewer_env_timeout(env_name: str, default: int) -> int:
     return max(1, requested)
 
 
-def _git_capture(repo: Path, *args: str, timeout: int = 15, strict: bool = False) -> str:
+def _git_capture(repo: Path, *args: str, timeout: int = 15) -> str:
     """Run a read-only git command in `repo`, return stdout ("" on any error).
 
     Failures are LOGGED, never silently dropped (2026-10-07). "" is a legitimate
@@ -5745,20 +5772,16 @@ def _git_capture(repo: Path, *args: str, timeout: int = 15, strict: bool = False
         return ""
     try:
         p = subprocess.run(  # noqa: S603,S404 — fixed argv, git -C
-            ["git", "-C", str(repo)] + list(args),
-            capture_output=True, text=not strict, timeout=timeout,
+            ["git", "-C", str(repo), "--no-replace-objects", *args],
+            capture_output=True, text=True, timeout=timeout,
         )
     except Exception as e:
-        if strict:
-            raise
         log.warning("_git_capture(%s) failed in %s: %s", args, repo, e)
         return ""
     if p.returncode != 0:
-        if strict:
-            p.check_returncode()
         log.warning("_git_capture(%s) exited %s in %s: %s",
                     args, p.returncode, repo, (p.stderr or "").strip()[:300])
-    return p.stdout.decode("utf-8") if strict else p.stdout
+    return p.stdout
 
 
 def _parse_numstat(text: str):

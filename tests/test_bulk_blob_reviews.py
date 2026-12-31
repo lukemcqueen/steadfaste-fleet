@@ -41,9 +41,12 @@ def batch(monkeypatch, tmp_path, request):
             return "test-base"
         if args[:2] == ("diff", "--name-only"):
             return "\n".join(blobs)
+        pytest.fail(f"unexpected Git command: {args}")
+
+    def patch(_repo, path, args, _deadline):
         assert args[:2] == ("--literal-pathspecs", "diff"), args
         assert "test-base..test-head" in args
-        return diffs[args[-1]]
+        return diffs[path]
 
     def objects(_repo, _base, _head, **_kwargs):
         return {path: ("100644", "100644" if sha != mod.BLOB_DELETED else "000000",
@@ -52,6 +55,7 @@ def batch(monkeypatch, tmp_path, request):
 
     if not getattr(request, "param", False):
         monkeypatch.setattr(mod, "_git_capture", git)
+        monkeypatch.setattr(mod, "_bulk_patch", patch)
         monkeypatch.setattr(mod, "_range_objects", objects)
         monkeypatch.setattr(mod, "_bulk_render_inputs",
                             lambda _repo, paths, _deadline: dict.fromkeys(paths, ("config", "attr")))
@@ -747,7 +751,7 @@ def test_file_and_tree_replacements_receive_exact_verdicts(batch, monkeypatch, t
 
 
 @pytest.mark.parametrize("batch", [True], indirect=True)
-def test_bulk_patch_preserves_carriage_returns(batch, tmp_path):
+def test_bulk_patch_preserves_carriage_returns_and_ignores_replacement_objects(batch, monkeypatch, tmp_path):
     mod, template, _, _ = batch
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -764,10 +768,14 @@ def test_bulk_patch_preserves_carriage_returns(batch, tmp_path):
     path.write_bytes(b"one\ntwo\n")
     git("add", "text.txt")
     git("commit", "-qm", "base")
-    git("update-ref", "refs/remotes/origin/main", git("rev-parse", "HEAD"))
+    base = git("rev-parse", "HEAD")
+    git("update-ref", "refs/remotes/origin/main", base)
     path.write_bytes(b"one\r\ntwo\r\n")
     git("add", "text.txt")
     git("commit", "-qm", "change line endings")
+    head = git("rev-parse", "HEAD")
+    git("replace", head, base)
+    assert git("diff", base, head) == ""
 
     def reviewer(prompt):
         file, = json.loads(prompt.rpartition(mod.REVIEW_MARKER)[2])["files"]
@@ -775,5 +783,54 @@ def test_bulk_patch_preserves_carriage_returns(batch, tmp_path):
         return json.dumps({"files": _response(mod, prompt)})
 
     result = mod._complete_blob_reviews(
-        repo, template, {"head_sha": git("rev-parse", "HEAD")}, reviewer, bulk=True)
+        repo, template, {"head_sha": head}, reviewer, bulk=True)
     assert not result["remaining"]
+    monkeypatch.setattr(mod, "_review_template_text", lambda _: template)
+    assert mod._write_review_receipt(state={"repo_path": str(repo), "repo_slug": repo.name},
+                                     bulk_coverage=result["bulk_coverage"]) is None
+    receipt, = tmp_path.glob(".reviewed-*.json")
+    checker = SERVER.parent.parent / mod._REVIEW_RECEIPT_CHECK_REL
+    assert subprocess.check_output(
+        [sys.executable, str(checker), str(receipt), head, base, "--repo", str(repo)],
+        text=True).strip() == "1"
+
+
+@pytest.mark.parametrize("batch", [True], indirect=True)
+def test_git_patch_capture_stops_at_the_file_limit_and_reaps_the_child(batch, monkeypatch, tmp_path):
+    mod, _, _, _ = batch
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-C", str(repo), "-c", "user.name=Test", "-c",
+             "user.email=test@example.com", *args], text=True).strip()
+
+    git("init", "-q")
+    git("commit", "--allow-empty", "-qm", "base")
+    base = git("rev-parse", "HEAD")
+    (repo / "large.txt").write_bytes(b"x" * (4 * 1024 * 1024) + b"\n")
+    git("add", "large.txt")
+    git("commit", "-qm", "large")
+    head = git("rev-parse", "HEAD")
+    sha = git("rev-parse", "HEAD:large.txt")
+    popen, read = subprocess.Popen, os.read
+    processes, lengths = [], []
+
+    def track_process(*args, **kwargs):
+        proc = popen(*args, **kwargs)
+        processes.append(proc)
+        return proc
+
+    def track_read(fd, size):
+        data = read(fd, size)
+        lengths.append(len(data))
+        return data
+
+    monkeypatch.setattr(subprocess, "Popen", track_process)
+    monkeypatch.setattr(os, "read", track_read)
+    with pytest.raises(ValueError, match="individual file limit"):
+        mod._bulk_file(repo, base, head, "large.txt", sha, mod.time.monotonic() + 5)
+    assert sum(lengths) == mod.BULK_REVIEW_FILE_BYTES + 1
+    proc, = processes
+    assert proc.poll() is not None and proc.stdout.closed

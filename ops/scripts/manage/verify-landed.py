@@ -45,7 +45,7 @@ _CANNOT = "COULD NOT VERIFY"
 
 
 def _git(repo, *args):
-    result = subprocess.run(["git", "-C", str(repo), *args],
+    result = subprocess.run(["git", "-C", str(repo), "--no-replace-objects", *args],
                             capture_output=True, text=True)
     return result.returncode, result.stdout.strip(), result.stderr.strip()
 

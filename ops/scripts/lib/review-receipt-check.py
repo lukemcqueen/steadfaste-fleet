@@ -61,7 +61,7 @@ DELETED = "deleted"
 def range_objects(repo, base, tip, *, timeout=30):
     """Return each path's old and new object IDs and modes from the pinned trees."""
     try:
-        diff = subprocess.run(["git", "-C", str(repo), "diff", "--raw", "-z",
+        diff = subprocess.run(["git", "-C", str(repo), "--no-replace-objects", "diff", "--raw", "-z",
                                "--no-renames", "--no-abbrev", "--ignore-submodules=none",
                                f"{base}..{tip}", "--"],
                               capture_output=True, timeout=timeout)
@@ -166,7 +166,8 @@ MAX_MERGE_DEPTH = 12
 def _git_out(repo, *args):
     """The command's output, or None when it fails or cannot run."""
     try:
-        r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=60)
+        r = subprocess.run(["git", "-C", str(repo), "--no-replace-objects", *args],
+                           capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.SubprocessError):
         return None
     return r.stdout.strip() if r.returncode == 0 else None

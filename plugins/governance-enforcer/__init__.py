@@ -1670,7 +1670,7 @@ def _load_contract():
 def _git_out(repo: Path, *args: str) -> str:
     """stdout of a git command in `repo`, or "" when it fails — "" is never a pass."""
     try:
-        proc = subprocess.run(["git", "-C", str(repo), *args],
+        proc = subprocess.run(["git", "-C", str(repo), "--no-replace-objects", *args],
                               capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         return ""
