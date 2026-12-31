@@ -412,6 +412,18 @@ def test_peer_session_paths_are_not_demanded_of_this_session(tmp_path):
     assert "mine.py" not in peers
 
 
+def test_bulk_review_can_cover_uncovered_paths_after_the_peer_session_closes(tmp_path, monkeypatch):
+    repo = _init_repo(tmp_path)
+    base = _commit(repo, "base.txt", "chore: base")
+    _commit(repo, "peer/thing.py", "feat: peer", trailer=OTHER_SESSION)
+    _commit(repo, "mine.py", "feat: mine", trailer=MY_SESSION)
+    lock = {"session_id": OTHER_SESSION, "repo_path": str(repo)}
+    monkeypatch.setattr(mcp, "_live_locks", lambda: [lock])
+    assert mcp._peer_session_range_paths(repo, base, MY_SESSION, active_only=True) == {"peer/thing.py"}
+    monkeypatch.setattr(mcp, "_live_locks", lambda: [])
+    assert mcp._peer_session_range_paths(repo, base, MY_SESSION, active_only=True) == set()
+
+
 def test_a_path_i_touched_last_is_mine_again(tmp_path):
     """Newest-first: if MY commit is the one that produced the current content, it is not a peer's."""
     repo = _init_repo(tmp_path)

@@ -1362,7 +1362,8 @@ BULK_REVIEW_INSTRUCTIONS = (
     "Assign a cross-file finding to the displayed file that needs the fix. Return a JSON "
     'object with exactly one top-level key "files". Its value is a list with exactly one '
     'object per submitted path, with keys "path", "blob_sha", "verdict" and "findings". '
-    "Copy path and blob_sha exactly. For each file apply the verdict and finding rules above. "
+    "Copy the path and blob_sha fields exactly from each submitted file object. "
+    "Do not use the object IDs in the patch header. For each file apply the verdict and finding rules above. "
     'Use the verdict label "CLEAN" for a file with no blocking findings and "FINDINGS" '
     'when its findings contain a high or critical issue. '
     "Use distinct finding IDs across the batch. No prose or Markdown around the JSON."
@@ -2574,7 +2575,7 @@ def _blob_material(repo: Path, base: str, path: str, ctx: dict) -> str:
     )
 
 
-def _peer_session_range_paths(repo: Path, base: str, my_session_id: str) -> set:
+def _peer_session_range_paths(repo: Path, base: str, my_session_id: str, *, active_only=False) -> set:
     """Paths in ``base..HEAD`` whose CURRENT content was committed by a DIFFERENT session.
 
     The per-blob demand judges the PUSH RANGE, and in a repo shared by 2-3 sessions that range
@@ -2588,10 +2589,18 @@ def _peer_session_range_paths(repo: Path, base: str, my_session_id: str) -> set:
     """
     if not base or not my_session_id:
         return set()
+    active = None
+    if active_only:
+        common = _git_common_dir(repo)
+        active = {
+            lock["session_id"] for lock in _live_locks()
+            if lock.get("repo_path") and common is not None
+            and _git_common_dir(Path(lock["repo_path"])) == common
+        }
     out = set()
     seen = set()
     current = ""
-    for line in _git_capture(repo, "log", "--format=%H", "--name-only",
+    for line in _git_capture(repo, "log", "--format=%H", "--no-renames", "--name-only",
                              base + "..HEAD").splitlines():
         entry = line.strip()
         if not entry:
@@ -2603,7 +2612,7 @@ def _peer_session_range_paths(repo: Path, base: str, my_session_id: str) -> set:
             continue
         seen.add(entry)
         other = _commit_session(repo, current)
-        if other and other != my_session_id:
+        if other and other != my_session_id and (active is None or other in active):
             out.add(entry)
     return out
 
@@ -2633,14 +2642,17 @@ def _split_deleted_blobs(blobs: dict):
     return reviewable, deleted
 
 
-def _session_push_blobs(repo: Path, sid: str) -> tuple:
+def _session_push_blobs(repo: Path, sid: str, *, active_peers_only=False) -> tuple:
     """``(base, {path: sha}, deleted, peers, dropped)`` — the blobs of the push range that THIS
     session answers for: deletions split off, peer-session paths dropped. ONE resolution, shared
     by the per-blob pass and the close's known-limits check (#471), so the two cannot disagree
     about which blobs the range holds."""
     base = _push_base(repo)
     blobs, deleted = _split_deleted_blobs(_push_range_blobs(repo) if base else {})
-    peers = _peer_session_range_paths(repo, base, sid) if blobs else set()
+    if active_peers_only and (blobs or deleted):
+        peers = _peer_session_range_paths(repo, base, sid, active_only=True)
+    else:
+        peers = _peer_session_range_paths(repo, base, sid) if blobs else set()
     dropped: list = []
     if peers:
         dropped = sorted(p for p in blobs if p in peers)
@@ -2978,7 +2990,8 @@ def _complete_blob_reviews(repo: Path, template: str, ctx: dict, run_reviewer,
     PEER closes its own cycle: the honest resolution is not "review someone else's work", it is
     "the owner of that work closes it".
     """
-    base, blobs, deleted, peers, dropped = _session_push_blobs(repo, str(ctx.get("sid") or ""))
+    sid = str(ctx.get("sid") or "")
+    base, blobs, deleted, peers, dropped = _session_push_blobs(repo, sid, active_peers_only=bulk)
     if bulk:
         blobs.update(dict.fromkeys(deleted, BLOB_DELETED))
         if dropped:

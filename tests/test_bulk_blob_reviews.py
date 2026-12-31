@@ -62,7 +62,7 @@ def batch(monkeypatch, tmp_path, request):
         monkeypatch.setattr(mod, "_bulk_repo_key", lambda repo: str(repo / ".git"))
         monkeypatch.setattr(mod, "_range_blobs", lambda *_: dict(blobs))
         monkeypatch.setattr(mod, "_session_push_blobs",
-                            lambda *_: ("test-base", blobs, [], set(), []))
+                            lambda *_, **__: ("test-base", blobs, [], set(), []))
     monkeypatch.setattr(mod, "_blob_material",
                         lambda *_: pytest.fail("production must not fan out per file"))
     template = (f"Inline mention `{mod.REVIEW_MARKER}` with more instructions.\n"
@@ -174,7 +174,7 @@ def test_deletion_only_requires_an_exact_diff_verdict(batch, monkeypatch, tmp_pa
     blobs.clear()
     blobs[path] = mod.BLOB_DELETED
     diffs[path] = "diff for removed.py\ndeleted file mode 100644\n-line\n"
-    monkeypatch.setattr(mod, "_session_push_blobs", lambda *_: ("test-base", {}, [path], set(), []))
+    monkeypatch.setattr(mod, "_session_push_blobs", lambda *_, **__: ("test-base", {}, [path], set(), []))
     monkeypatch.setattr(mod, "_review_template_text", lambda _: template)
     lock = {"repo_path": "/tmp", "repo_slug": "tmp"}
     assert "uncovered exact path verdicts" in mod._write_review_receipt(
@@ -561,7 +561,8 @@ def test_bulk_receipt_incorporates_peer_verdicts_without_requesting_peer_files(b
     paths = list(blobs)
     calls = []
 
-    def scope(_repo, sid):
+    def scope(_repo, sid, *, active_peers_only):
+        assert active_peers_only
         owned = set(paths[:7] if sid == "first" else paths[7:])
         peers = set(blobs) - owned
         return "test-base", {path: blobs[path] for path in owned}, [], peers, sorted(peers)
