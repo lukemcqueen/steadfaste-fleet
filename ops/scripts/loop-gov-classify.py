@@ -69,6 +69,16 @@ def _sanctioned_name(mod, command: str) -> str | None:
     return None
 
 
+def classify_command(command: str, path: Path | None = None) -> dict:
+    """Return the canonical verdict without starting a separate interpreter."""
+    mod = _load_contract(path if path is not None else _contract_path(None))
+    return {
+        "read_only": bool(mod.is_readonly_command(command)),
+        "sanctioned": _sanctioned_name(mod, command),
+        "db_mutation": bool(mod.is_governance_db_mutation_command(command)),
+    }
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(prog="loop-gov-classify")
     ap.add_argument("--contract", default=None,
@@ -86,7 +96,7 @@ def main() -> int:
               file=sys.stderr)
         return 3
     try:
-        mod = _load_contract(path)
+        verdict = classify_command(a.command, path)
     except Exception as exc:  # noqa: BLE001 — report, never a forged verdict
         print(f"COULD NOT VERIFY: the write-class contract failed to load from "
               f"{path} ({exc.__class__.__name__}: {exc}). Fail closed: write-class. "
@@ -95,12 +105,6 @@ def main() -> int:
               file=sys.stderr)
         return 3
 
-    command = a.command
-    verdict = {
-        "read_only": bool(mod.is_readonly_command(command)),
-        "sanctioned": _sanctioned_name(mod, command),
-        "db_mutation": bool(mod.is_governance_db_mutation_command(command)),
-    }
     print(json.dumps(verdict))
     return 0
 

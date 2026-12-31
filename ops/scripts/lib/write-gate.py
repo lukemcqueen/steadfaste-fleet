@@ -14,7 +14,7 @@ EXIT    0 = a verdict is on stdout. 2 = internal failure, a refusal on stderr. A
 
 This file holds no classification table, reads no lock state and judges no receipt. It composes
 three shared answers:
-  loop-gov-classify.py '<command>'                     is this command a write?
+  loop-gov-classify.py (CLI or in-process)             is this command a write?
   loop-gov.py check_repo_lock '{"repo_path": ...}'     rc 0 covered, rc 1 refused, else unavailable
   lib/review-receipt-check.py --scan ...               does a CLEAN review receipt cover this range?
 
@@ -34,14 +34,16 @@ ATTRIBUTION
          Neither -> allow. The command text is not searched for targets (that would be a second
          classifier), so a shell write into another repo is caught at commit time only.
 
-BUDGET   classifier 5 s; the receipt question and all lock checks together 15 s, so 20 s is the
-         worst case an adapter's own timeout must exceed.
+BUDGET   classifier CLI 5 s; the receipt question and all lock checks together 15 s. An adapter
+         that runs the classifier in-process leaves that computation to its own outer deadline.
 ENV      FLEET_GOVERNANCE_CLI, FLEET_CLASSIFY_CLI, FLEET_GOVERNANCE_PYTHON, FLEET_RECEIPT_CLI,
          FLEET_GOVERNANCE_STATE_DIR, FLEET_SESSION_REPO.
 Design: docs/design/agent-interop.md. Tests: tests/test_write_gate_core.py.
 """
 from __future__ import annotations
 
+import errno
+import importlib.util
 import json
 import os
 import re
@@ -58,16 +60,22 @@ MAX_NAMED_LOCKS = 3
 MAX_DETAIL_LINES = 16
 
 
+class ProcessPressure(Exception):
+    """The host could not start a process required for a governance decision."""
+
+
 class Tools:
     """Where the shared CLIs are. The parent of lib/ holds them both in the repo
     (ops/scripts) and when deployed (~/.steadfaste-fleet/scripts)."""
 
     def __init__(self, env: Mapping[str, str],
                  classify_timeout: float = CLASSIFY_TIMEOUT,
-                 lock_timeout: float = LOCK_TIMEOUT) -> None:
+                 lock_timeout: float = LOCK_TIMEOUT,
+                 in_process_classification: bool = False) -> None:
         self.python = env.get("FLEET_GOVERNANCE_PYTHON") or sys.executable or "python3"
         self.lock_cli = env.get("FLEET_GOVERNANCE_CLI") or _find_cli("loop-gov.py")
         self.classify_cli = env.get("FLEET_CLASSIFY_CLI") or _find_cli("loop-gov-classify.py")
+        self.in_process_classification = in_process_classification and not env.get("FLEET_CLASSIFY_CLI")
         self.receipt_cli = env.get("FLEET_RECEIPT_CLI") or _find_receipt_cli()
         self.state_dir = env.get("FLEET_GOVERNANCE_STATE_DIR") or \
             str(Path.home() / ".steadfaste-fleet" / "state")
@@ -103,6 +111,14 @@ def _run(argv: list, timeout: float) -> tuple:
         proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, start_new_session=True)
     except (OSError, ValueError) as exc:
+        if isinstance(exc, OSError) and exc.errno in (errno.EAGAIN, errno.ENOMEM):
+            program = Path(argv[1] if len(argv) > 1 and str(argv[1]).endswith(".py") else argv[0]).name
+            raise ProcessPressure(
+                f"GOVERNANCE RESOURCE EXHAUSTED — could not start {program} "
+                f"({errno.errorcode[exc.errno]}, errno {exc.errno}). This call was refused.\n"
+                "Retry when host load drops. If this persists, ask the operator to check "
+                "process counts and memory on the shared host."
+            ) from exc
         return None, "", f"{type(exc).__name__}: {exc}"
     try:
         out, err = proc.communicate(timeout=timeout)
@@ -120,14 +136,26 @@ def _run(argv: list, timeout: float) -> tuple:
 
 def classify(command: str, tools: Tools) -> tuple:
     """(verdict dict or None, detail). None = could not verify."""
-    rc, out, err = _run([tools.python, tools.classify_cli, command], tools.classify_timeout)
-    detail = (out or err).strip()
-    if rc != 0:
-        return None, f"rc={rc} {(err or out).strip()}".strip()
-    try:
-        verdict = json.loads(out)
-    except ValueError:
-        return None, f"unparseable verdict: {detail}"
+    if tools.in_process_classification:
+        try:
+            spec = importlib.util.spec_from_file_location("fleet_write_classifier", tools.classify_cli)
+            if spec is None or spec.loader is None:
+                raise ImportError(f"cannot load {tools.classify_cli}")
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            verdict = module.classify_command(command)
+        except Exception as exc:
+            return None, f"{type(exc).__name__}: {exc}"
+        detail = json.dumps(verdict)
+    else:
+        rc, out, err = _run([tools.python, tools.classify_cli, command], tools.classify_timeout)
+        detail = (out or err).strip()
+        if rc != 0:
+            return None, f"rc={rc} {(err or out).strip()}".strip()
+        try:
+            verdict = json.loads(out)
+        except ValueError:
+            return None, f"unparseable verdict: {detail}"
     if not (isinstance(verdict, dict) and isinstance(verdict.get("read_only"), bool)
             and isinstance(verdict.get("db_mutation"), bool)):
         return None, f"unexpected verdict: {detail}"
@@ -370,11 +398,13 @@ def unavailable_message(harness: str, repo: str, detail: str, tools: Tools) -> s
 
 
 def classify_unavailable_message(harness: str, command: str, detail: str, tools: Tools) -> str:
+    classifier = (f"{tools.classify_cli} (in-process)" if tools.in_process_classification else
+                  f"{tools.python} {tools.classify_cli} <command>")
     return "\n".join([
         "🛑 WRITE-CLASSIFICATION UNAVAILABLE — refusing this call (fail CLOSED).",
         "",
         f"Command: {_bounded(command)}",
-        f"Tried: {tools.python} {tools.classify_cli} <command>",
+        f"Tried: {classifier}",
         f"Result: {_bounded(detail)}",
         "",
         "The gate asks the ONE shared implementation what a command IS, and will not guess.",
@@ -420,10 +450,10 @@ def _verdict(decision: str, reason: str, repo: Optional[str] = None, message: st
 
 
 def decide(event: Any, env: Optional[Mapping[str, str]] = None,
-           tools: Optional[Tools] = None) -> dict:
+           tools: Optional[Tools] = None, *, in_process_classification: bool = False) -> dict:
     """The verdict for one normalized event. Raises ValueError on a malformed event."""
     env = os.environ if env is None else env
-    tools = tools or Tools(env)
+    tools = tools or Tools(env, in_process_classification=in_process_classification)
     if not isinstance(event, dict):
         raise ValueError("the event must be a JSON object")
     harness = str(event.get("harness") or "agent")
@@ -483,6 +513,9 @@ def main() -> int:
 if __name__ == "__main__":
     try:
         sys.exit(main())
+    except ProcessPressure as exc:
+        sys.stderr.write(f"{exc}\n")
+        sys.exit(2)
     except Exception as exc:  # noqa: BLE001 — every internal failure is a refusal, never silence
         sys.stderr.write("GOVERNANCE UNAVAILABLE — refusing this call (fail CLOSED): the write "
                          f"gate failed internally ({type(exc).__name__}: {exc}). Ask the operator "

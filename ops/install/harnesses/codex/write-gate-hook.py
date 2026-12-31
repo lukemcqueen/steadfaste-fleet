@@ -2,8 +2,9 @@
 """Codex PreToolUse hook: no shell write or apply_patch in a repo without a live governance lock.
 
 A translator only. It turns a Codex payload into the normalized event of the shared gate,
-~/.steadfaste-fleet/scripts/lib/write-gate.py (contract, decision order and limits in its
-docstring), runs it, and emits its refusal in Codex's shape. Every decision and remedy is the gate's.
+~/.steadfaste-fleet/scripts/lib/write-gate.py, and emits its refusal in Codex's shape.
+The gate and its default classifier run in this hook's interpreter. Codex's registered
+timeout still bounds the entire call, including imports and classification.
 
 Verified by execution on codex-cli 0.179.0 (docs/evidence/write-gate-codex-probe-2026-12-23.txt):
   - shell calls arrive as tool_name "Bash", file edits as "apply_patch"; both carry
@@ -19,18 +20,17 @@ Registered by ops/scripts/install/install-codex-governance.sh.
 """
 from __future__ import annotations
 
+import contextlib
+import importlib.util
+import io
 import json
 import os
 import re
-import signal
-import subprocess
 import sys
 from pathlib import Path
 from typing import Optional
 
 CORE = Path.home() / ".steadfaste-fleet" / "scripts" / "lib" / "write-gate.py"
-# Above the gate's 20 s worst case, below the 40 s hook timeout the installer registers.
-CORE_TIMEOUT = 25
 # Leading space is accepted: a content line that looks like a header only adds a path to check,
 # while a missed header would be a missed file.
 PATCH_PATH = re.compile(r"^\s*\*\*\*\s*(?:Add File|Update File|Delete File|Move to)\s*:(.*)$")
@@ -71,26 +71,28 @@ def to_event(payload: dict) -> Optional[dict]:
     return {"harness": "codex", "kind": "write", "paths": patch_paths(command), "cwd": cwd}
 
 
-def ask_core(event: dict, core: Path = CORE, timeout: float = CORE_TIMEOUT) -> Optional[str]:
+def ask_core(event: dict, core: Path = CORE) -> Optional[str]:
     """The gate's refusal text, or None when it allows. Raises when there is no verdict."""
-    proc = subprocess.Popen([sys.executable, str(core)], stdin=subprocess.PIPE,
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8",
-                            start_new_session=True)
-    try:
-        out, err = proc.communicate(json.dumps(event), timeout=timeout)
-    except subprocess.TimeoutExpired:
-        # The whole group: a grandchild holding the pipe would otherwise outlive the bound.
-        os.killpg(proc.pid, signal.SIGKILL)
-        raise AdapterError(f"the gate gave no verdict in {timeout:g} s") from None
-    if proc.returncode != 0:
-        raise AdapterError(f"the gate exited {proc.returncode}: {err.strip()[-600:]}")
-    verdict = json.loads(out)
+    spec = importlib.util.spec_from_file_location("fleet_codex_write_gate", core)
+    if spec is None or spec.loader is None:
+        raise AdapterError(f"cannot load {core}")
+    gate = importlib.util.module_from_spec(spec)
+    # Codex can ignore malformed stdout with exit 0. Keep its decision channel silent
+    # and treat an unexpected print from the gate or classifier as a failed check.
+    with contextlib.redirect_stdout(io.StringIO()) as stdout:
+        spec.loader.exec_module(gate)
+        try:
+            verdict = gate.decide(event, in_process_classification=True)
+        except gate.ProcessPressure as exc:
+            return str(exc)
+    if stdout.tell():
+        raise AdapterError("the gate unexpectedly wrote to stdout")
     decision = verdict.get("decision") if isinstance(verdict, dict) else None
     if decision == "allow":
         return None
     if decision == "deny":
         return str(verdict.get("message") or verdict.get("reason") or "write refused")
-    raise AdapterError(f"the gate returned no decision: {out.strip()[:200]!r}")
+    raise AdapterError(f"the gate returned no decision: {repr(verdict)[:200]}")
 
 
 def main() -> int:
@@ -106,13 +108,13 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    sys.dont_write_bytecode = True
     try:
-        sys.exit(main())
-    except SystemExit:
-        raise
+        code = main()
     except BaseException as exc:  # noqa: BLE001 - every failure blocks (exit 2), never allows
         sys.stderr.write(
             f"GOVERNANCE UNAVAILABLE - codex write-gate hook failed closed: "
             f"{type(exc).__name__}: {ascii(str(exc))}\n"
             "Ask the operator to run: bash ~/steadfaste-fleet/ops/scripts/fleet-update.sh\n")
-        sys.exit(2)
+        code = 2
+    sys.exit(code)

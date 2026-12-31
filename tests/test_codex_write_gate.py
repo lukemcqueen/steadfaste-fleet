@@ -7,14 +7,16 @@ an untrusted hook active. Everything runs in a temp HOME; no real codex is neede
 """
 from __future__ import annotations
 
+import errno
 import importlib.util
+import io
 import json
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 import pytest
@@ -37,7 +39,7 @@ PATCH = {**BASE, "tool_name": "apply_patch", "tool_target_is_remote": False, "to
     "command": "*** Begin Patch\n*** Add File: patched.txt\n+hello\n*** End Patch\n"}}
 
 
-def _home(tmp_path: Path, core_body: str = "") -> Path:
+def _home(tmp_path: Path, core_body: str = "return None") -> Path:
     """A temp HOME with the hook deployed and a stand-in gate that records its event."""
     home = tmp_path / "home"
     fleet = home / ".steadfaste-fleet"
@@ -45,13 +47,16 @@ def _home(tmp_path: Path, core_body: str = "") -> Path:
     (fleet / "scripts/lib").mkdir(parents=True)
     shutil.copy(HOOK_PY, fleet / "harnesses/codex/write-gate-hook.py")
     (fleet / "scripts/lib/write-gate.py").write_text(
-        "import json, sys, time\nevent = json.load(sys.stdin)\n"
-        f"open({str(tmp_path / 'event.json')!r}, 'w').write(json.dumps(event))\n" + core_body)
+        "import json\nclass ProcessPressure(Exception): pass\n"
+        "def decide(event, *, in_process_classification):\n"
+        "    assert in_process_classification\n"
+        f"    open({str(tmp_path / 'event.json')!r}, 'w').write(json.dumps(event))\n"
+        f"    {core_body}\n")
     return home
 
 
 def _answer(decision: str, message: str = "") -> str:
-    return f"print(json.dumps({{'decision': {decision!r}, 'message': {message!r}}}))\n"
+    return f"return {{'decision': {decision!r}, 'message': {message!r}}}"
 
 
 def _hook(home: Path, stdin, **env):
@@ -91,7 +96,7 @@ def test_every_file_a_patch_touches_is_named():
 
 @pytest.mark.parametrize("tool", ["mcp__loop-governance__begin_change", "update_plan"])
 def test_other_tools_never_reach_the_gate(tmp_path, tool):
-    r = _hook(_home(tmp_path, "sys.exit(1)\n"), {**BASE, "tool_name": tool, "tool_input": {}})
+    r = _hook(_home(tmp_path, "raise SystemExit(1)"), {**BASE, "tool_name": tool, "tool_input": {}})
     assert (r.returncode, r.stdout) == (0, "")
     assert not (tmp_path / "event.json").exists()
 
@@ -99,10 +104,11 @@ def test_other_tools_never_reach_the_gate(tmp_path, tool):
 # ── every failure blocks ─────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("body", [
-    "sys.exit(2)", "sys.exit(1)", "raise RuntimeError('x')", "print('not json')", "print('{}')",
-    "print('[]')", "print(json.dumps({'decision': 'maybe'}))", ""])
+    "raise SystemExit(2)", "raise SystemExit(0)", "raise RuntimeError('x')",
+    "print('not json'); return {'decision': 'allow'}", "return {}", "return []",
+    "return {'decision': 'maybe'}", "return None"])
 def test_no_usable_answer_blocks(tmp_path, body):
-    r = _hook(_home(tmp_path, body + "\n"), SHELL)
+    r = _hook(_home(tmp_path, body), SHELL)
     assert r.returncode == 2 and r.stdout == "" and "failed closed" in r.stderr
 
 
@@ -124,41 +130,93 @@ def test_unverified_payload_blocks_even_when_the_gate_would_allow(tmp_path, payl
     assert r.returncode == 2 and "failed closed" in r.stderr
 
 
-def test_hanging_core_is_cut_even_with_a_grandchild_on_the_pipe(tmp_path):
-    core = tmp_path / "hang.py"
-    core.write_text("import subprocess\nsubprocess.run(['sleep', '30'])\n")
-    start = time.monotonic()
-    with pytest.raises(HOOK.AdapterError, match="no verdict"):
-        HOOK.ask_core({}, core, timeout=1)
-    assert time.monotonic() - start < 10
-
-
-def test_timeouts_nest():
-    """gate worst case < this hook's wait < the hook timeout given to Codex."""
+def test_child_timeouts_fit_within_codex_timeout():
+    """The external hook deadline covers the gate's bounded child calls."""
     limits = [float(re.search(rf"^{n} = ([\d.]+)", CORE_PY.read_text(), re.M).group(1))
               for n in ("CLASSIFY_TIMEOUT", "LOCK_TIMEOUT")]
     registered = int(re.search(r'"timeout": (\d+)', INSTALLER.read_text()).group(1))
-    assert sum(limits) < HOOK.CORE_TIMEOUT < registered
+    assert sum(limits) < registered
 
 
 # ── the repo's real gate, with a scripted lock answer ────────────────────────
+
+def _real_home(tmp_path):
+    home = _home(tmp_path)
+    fleet = home / ".steadfaste-fleet"
+    shutil.copy(CORE_PY, fleet / "scripts/lib/write-gate.py")
+    shutil.copy(REPO / "ops/scripts/loop-gov-classify.py", fleet / "scripts")
+    service = fleet / "services/fleet-governance"
+    service.mkdir(parents=True)
+    shutil.copy(REPO / "ops/services/fleet-governance/write_class.py", service)
+    return home
+
+
+@pytest.mark.parametrize("command,override,expected_launches", [
+    ("git status --short", False, []),
+    ("python3 ~/.steadfaste-fleet/scripts/adversarial-review.py --cycle-id 7 "
+     "--reviewer-id plan-probe --material-file /tmp/probe.md --review", False, []),
+    ("touch governed.txt", False, ["loop-gov.py"]),
+    ("git status --short", True, ["external-classifier.py"]),
+])
+def test_process_pressure_allows_default_reads_and_sanctioned_reviews_only(
+        tmp_path, monkeypatch, capsys, command, override, expected_launches):
+    home = _real_home(tmp_path)
+    work = tmp_path / "work"
+    (work / ".git").mkdir(parents=True)
+    payload = {**SHELL, "cwd": str(work), "tool_input": {"command": command}}
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("FLEET_CLASSIFY_CLI", raising=False)
+    monkeypatch.delenv("FLEET_GOVERNANCE_CLI", raising=False)
+    if override:
+        monkeypatch.setenv("FLEET_CLASSIFY_CLI", str(tmp_path / "external-classifier.py"))
+    monkeypatch.setattr(sys, "dont_write_bytecode", sys.dont_write_bytecode)
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(payload).encode())))
+    launches = []
+
+    def refuse_launch(argv, **kwargs):
+        launches.append(Path(argv[1]).name)
+        raise BlockingIOError(errno.EAGAIN, os.strerror(errno.EAGAIN))
+
+    monkeypatch.setattr(subprocess, "Popen", refuse_launch)
+    with pytest.raises(SystemExit) as result:
+        runpy.run_path(str(home / ".steadfaste-fleet/harnesses/codex/write-gate-hook.py"), run_name="__main__")
+    assert result.value.code == (2 if expected_launches else 0)
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert launches == expected_launches
+    if expected_launches:
+        assert "GOVERNANCE RESOURCE EXHAUSTED" in output.err
+        assert "EAGAIN" in output.err
+    else:
+        assert output.err == ""
+
 
 @pytest.mark.parametrize("lock_rc,payload,blocked", [
     (1, SHELL, "GOVERNANCE LOCK REQUIRED"), (1, PATCH, "GOVERNANCE LOCK REQUIRED"),
     (0, SHELL, None), (0, PATCH, None), (3, PATCH, "GOVERNANCE UNAVAILABLE"),
     (1, {**SHELL, "tool_input": {"command": "git status --short"}}, None)])
 def test_real_core(tmp_path, lock_rc, payload, blocked):
-    home = _home(tmp_path)
-    shutil.copy(CORE_PY, home / ".steadfaste-fleet/scripts/lib/write-gate.py")
+    home = _real_home(tmp_path)
     lock = tmp_path / "lock.py"
     lock.write_text(f"import sys\nprint('{{}}')\nsys.exit({lock_rc})\n")
     work = tmp_path / "work"
     (work / ".git").mkdir(parents=True)
     r = _hook(home, {**payload, "cwd": str(work)}, FLEET_GOVERNANCE_CLI=str(lock),
-              FLEET_GOVERNANCE_PYTHON=sys.executable,
-              FLEET_CLASSIFY_CLI=str(REPO / "ops/scripts/loop-gov-classify.py"))
+              FLEET_GOVERNANCE_PYTHON=sys.executable, FLEET_CLASSIFY_CLI="")
     assert r.returncode == (2 if blocked else 0), r.stderr
     assert (blocked or "") in r.stderr
+
+
+def test_missing_classifier_contract_blocks_even_with_a_lock(tmp_path):
+    home = _real_home(tmp_path)
+    (home / ".steadfaste-fleet/services/fleet-governance/write_class.py").unlink()
+    lock = tmp_path / "lock.py"
+    lock.write_text("raise AssertionError('classification must happen first')\n")
+    work = tmp_path / "work"
+    (work / ".git").mkdir(parents=True)
+    result = _hook(home, {**SHELL, "cwd": str(work)}, FLEET_GOVERNANCE_CLI=str(lock), FLEET_CLASSIFY_CLI="")
+    assert result.returncode == 2 and result.stdout == ""
+    assert "WRITE-CLASSIFICATION UNAVAILABLE" in result.stderr
 
 
 # ── installer ────────────────────────────────────────────────────────────────
