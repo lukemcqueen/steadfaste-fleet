@@ -272,6 +272,8 @@ def test_codex_range_timeout_moves_the_next_close_to_exact_bulk_review(tmp_path,
     assert block is None, _block_text(block)
     assert requests == ["range", "bulk"]
     assert {"mcp-servers/big.py", "second.py"} <= set(cycle["_bulk_rows"])
+    assert mcp._adversarial_review_gate(lock, cycle, force=True, session_repo=repo) is None
+    assert requests == ["range", "bulk", "range"]
 
 
 def test_tests_do_not_pollute_the_production_log() -> None:

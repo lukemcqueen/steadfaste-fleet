@@ -9018,7 +9018,7 @@ def _adversarial_review_gate(lock: dict, cycle: dict,
         return None
 
     marker = lock.get("close_refused") or {}
-    if marker.get("cycle_id") == cycle.get("id") and marker.get("verdict") in {
+    if not force and marker.get("cycle_id") == cycle.get("id") and marker.get("verdict") in {
         "RANGE_REVIEW_TIMEOUT", "REVIEW_PENDING", "REVIEW_WINDOW_SPENT"
     }:
         # A previous close already routed this cycle to exact bulk coverage.
