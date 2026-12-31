@@ -54,6 +54,23 @@ def test_hermes_native_cap_and_explicit_precedence(tmp_path, existing, override,
     assert config.read_text().strip() == expected
 
 
+def test_hermes_aborts_if_the_per_host_context_override_cannot_be_read(tmp_path):
+    cli = tmp_path / "hermes"
+    cli.write_text('#!/bin/sh\ntouch "$HOME/config-accessed"\n')
+    cli.chmod(0o755)
+    awk = tmp_path / "awk"
+    awk.write_text("#!/bin/sh\nexit 2\n")
+    awk.chmod(0o755)
+    override_file = tmp_path / "steadfaste-fleet" / ".env"
+    override_file.parent.mkdir()
+    override_file.write_text("SOFT_SESSION_CAP_TOKENS=150000\n")
+    env = {"PATH": f"{tmp_path}:/usr/bin:/bin", "HOME": str(tmp_path), "PYTHON": sys.executable}
+    install = ROOT / "ops/scripts/install/install-soft-session-cap.sh"
+    result = subprocess.run(["bash", str(install)], env=env, text=True, capture_output=True, timeout=10)
+    assert result.returncode == 3 and "could not read" in result.stderr
+    assert not (tmp_path / "config-accessed").exists()
+
+
 @pytest.mark.parametrize("installer", [
     "install-codex-usage-defaults.sh", "install/install-soft-session-cap.sh",
 ])

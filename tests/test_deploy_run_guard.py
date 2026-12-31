@@ -67,6 +67,7 @@ def run_copy_file(tmp_path: Path, src: Path, dest: Path) -> subprocess.Completed
         'warn() { echo "WARN: $*" >&2; }',
         '_fleet_label() { echo "com.fleet.$1"; }',
         helper,
+        bash_function(UPDATE, "_deploy_executable"),
         bash_function(UPDATE, "copy_file"),
         'copy_file "$1" "$2"',
     ])

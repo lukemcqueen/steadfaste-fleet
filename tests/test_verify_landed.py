@@ -455,6 +455,21 @@ def test_an_intermediate_change_with_reverted_git_bytes_must_be_redeployed():
         assert _run(*_args(repo, intermediate, manifest, receipt_dir, ("--deploy-base", base))).returncode == 0
 
 
+def test_executable_only_change_requires_the_deployed_mode_to_match():
+    with tempfile.TemporaryDirectory() as td:
+        repo, source, base, deployed, manifest, receipt_dir = _fixture(td)
+        _git(repo, "update-index", "--chmod=+x", str(source))
+        _git(repo, "commit", "-qm", "make deployed script executable")
+        _git(repo, "push", "-q", "origin", "main")
+        _receipt(receipt_dir, repo, _tip(repo), base)
+        args = _args(repo, base, manifest, receipt_dir)
+        assert deployed.read_bytes() == source.read_bytes()
+        result = _run(*args)
+        assert result.returncode == 1 and "incorrect executable mode" in result.stdout
+        deployed.chmod(0o755)
+        assert _run(*args).returncode == 0
+
+
 def test_a_short_base_resolves_to_the_receipts_range():
     """`--base` may be given short; the comparison must be on CANONICAL revisions.
 

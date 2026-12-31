@@ -22,8 +22,13 @@ fi
 # This existing per-host override still takes priority over the Fleet default.
 CAP="${SOFT_SESSION_CAP_TOKENS:-}"
 FLEET_ENV="${HOME}/steadfaste-fleet/.env"
-if [[ -z "$CAP" && -f "$FLEET_ENV" ]]; then
-  CAP="$(grep -E '^SOFT_SESSION_CAP_TOKENS=' "$FLEET_ENV" | tail -1 | cut -d= -f2- | tr -d '"' || true)"
+if [[ -z "$CAP" && ( -e "$FLEET_ENV" || -L "$FLEET_ENV" ) ]]; then
+  if ! CAP="$(awk '/^SOFT_SESSION_CAP_TOKENS=/ {
+      cap = substr($0, length("SOFT_SESSION_CAP_TOKENS=") + 1); gsub(/"/, "", cap)
+    } END { print cap }' "$FLEET_ENV")"; then
+    echo "Hermes usage defaults: could not read the per-host context override" >&2
+    exit 3
+  fi
 fi
 
 KEY="compression.threshold_tokens"

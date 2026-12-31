@@ -35,6 +35,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -349,14 +350,32 @@ def main() -> int:
                         if not _verify_removed_destination(name, destination, unverified):
                             failed = True
                         continue
+                    path = Path(destination)
+                    try:
+                        installed_mode = path.stat().st_mode
+                    except OSError:
+                        installed_mode = None
+                    if installed_mode is not None and not stat.S_ISREG(installed_mode):
+                        print(f"{_FAIL} deployed: {name} is not a regular file at {destination}")
+                        failed = True
+                        continue
+                    mode_rc, entry = _git_bytes(repo, "--literal-pathspecs", "ls-tree", "-z", tip, "--", name)
+                    source_mode = entry.split(b" ", 1)[0]
                     rc, body = _git_bytes(repo, "cat-file", "blob", f"{tip}:{name}")
                     repo_hash = hashlib.sha256(body).hexdigest() if rc == 0 else None
-                    deployed_hash = _deployed_hash(destination)
-                    if repo_hash is None or deployed_hash is None:
+                    deployed_hash = _deployed_hash(destination) if installed_mode is not None else None
+                    if mode_rc or source_mode not in (b"100644", b"100755") or repo_hash is None or deployed_hash is None:
                         unverified.append(f"deployed tree: {name} unreadable on one side")
                         print(f"{_CANNOT}: {name} — repo={repo_hash} deployed={deployed_hash} "
                               f"({destination})")
                     elif repo_hash == deployed_hash:
+                        runtime_script = (path.is_relative_to(manifest.parent / "scripts")
+                                          and path.suffix in {".py", ".sh"})
+                        needs_exec = source_mode == b"100755" or runtime_script
+                        if needs_exec != bool(installed_mode & stat.S_IXUSR):
+                            print(f"{_FAIL} deployed: {name} has incorrect executable mode at {destination}")
+                            failed = True
+                            continue
                         print(f"{_PASS} deployed: {name} matches {destination}")
                     else:
                         failed = True

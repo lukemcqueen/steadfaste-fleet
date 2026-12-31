@@ -1553,12 +1553,22 @@ restart_health_server() {
 
 # ── Delta engine ────────────────────────────────────────────
 
+_deploy_executable() {
+  [[ -x "$1" ]] && return 0
+  [[ "$2" == "${FLEET_DEPLOY_HOME}/scripts/"* && ( "$2" == *.py || "$2" == *.sh ) ]]
+}
+
 needs_update() {
   local src="$1" dest="$2"
   # If destination doesn't exist, definitely needs update
   [[ ! -f "$dest" ]] && return 0
   # If source doesn't exist (file removed from repo), skip
   [[ ! -f "$src" ]] && return 1
+  if _deploy_executable "$src" "$dest"; then
+    [[ -x "$dest" ]] || return 0
+  elif [[ -x "$dest" ]]; then
+    return 0
+  fi
   # Compare checksums
   local src_hash dest_hash
   if command -v sha256sum &>/dev/null; then
@@ -1710,14 +1720,8 @@ copy_file() {
     _install_over "$tmp_src" "$dest"
     [[ "$tmp_src" != "$src" ]] && rm -f "$tmp_src"
     chmod 644 "$dest"
-    # Preserve executable bit
-    [[ -x "$src" ]] && chmod +x "$dest"
-    # Fallback: .py and .sh files in scripts dir must be executable for no_agent cron jobs
-    if [[ "$dest" == "${FLEET_DEPLOY_HOME}/scripts/"* ]]; then
-      case "$dest" in
-        *.py|*.sh) chmod +x "$dest" ;;
-      esac
-    fi
+    # Scripts in the deployed scripts directory also serve no_agent cron jobs.
+    if _deploy_executable "$src" "$dest"; then chmod +x "$dest"; fi
 
     # ── Record deployed checksum in manifest ──────────────────
     local new_hash=""
