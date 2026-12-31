@@ -314,7 +314,7 @@ def test_bulk_review_does_not_dispatch_when_tested_tip_or_base_moves(tmp_path, m
     git("add", "revision.py")
     git("commit", "-qm", "tested tip")
     lock = {"repo_path": str(repo), "repo_slug": SLUG, "session_id": "test-sid", "task_id": "test"}
-    cycle = {"id": 976}
+    cycle = {"id": 976, "_review_caller_repo": repo}
     # This fixture has no configured tests. Reuse that valid admission only
     # for the range it covered, even if a peer changes one of the refs.
     admission = mcp._focused_review_gate(lock, cycle)
@@ -510,7 +510,8 @@ def test_focused_only_receipt_expires_during_temporary_write(tmp_path, monkeypat
 
 
 @pytest.mark.parametrize("rewrite_opening", [False, True], ids=["narrow-window", "rewritten-opening"])
-def test_prior_unpushed_commits_require_exact_push_range_coverage(tmp_path, monkeypatch, rewrite_opening):
+@pytest.mark.parametrize("late_edit", [False, True])
+def test_prior_unpushed_commits_require_exact_push_range_coverage(tmp_path, monkeypatch, rewrite_opening, late_edit):
     if rewrite_opening:
         monkeypatch.setenv("GIT_COMMITTER_DATE", "2024-01-01T00:00:00Z")
     repo = _make_repo(tmp_path)
@@ -547,7 +548,8 @@ def test_prior_unpushed_commits_require_exact_push_range_coverage(tmp_path, monk
     lock = {"repo_path": str(repo), "repo_slug": SLUG, "session_id": "fixture",
             "task_id": "fixture", "started_at": "2022-01-01T00:00:00Z",
             "head_at_start": abandoned_opening}
-    cycle = {"id": 978}
+    cycle = {"id": 978, "_review_caller_repo": repo}
+    monkeypatch.setattr(mcp, "_session_repo_path", lambda *_: repo)
     assert mcp._review_window_base(repo, lock) == ("HEAD" if rewrite_opening else window_base)
     assert window_base != push_base
     assert mcp._focused_review_gate(lock, cycle) is None
@@ -571,8 +573,22 @@ def test_prior_unpushed_commits_require_exact_push_range_coverage(tmp_path, monk
     assert mcp._review_bulk_gate(lock, cycle, require_full=mcp._requires_bulk_review(978, None, marker),
                                 budget_s=240) is None
     assert len(received) == 1 and {"old.txt", "new.txt"} <= received[0].keys()
-    assert mcp._write_review_receipt(state=lock, bulk_coverage=cycle["_bulk_coverage"],
-                                     focused_range=(push_base, head)) is None
+    if late_edit:
+        render = mcp._bulk_file
+
+        def edit_while_rendering(*args, **kwargs):
+            result = render(*args, **kwargs)
+            (repo / "new.txt").write_text("uncommitted edit during receipt revalidation\n")
+            return result
+
+        monkeypatch.setattr(mcp, "_bulk_file", edit_while_rendering)
+    reason = mcp._write_review_receipt(state=lock, bulk_coverage=cycle["_bulk_coverage"],
+                                       focused_range=(push_base, head))
+    if late_edit:
+        assert reason and "uncommitted changes" in reason
+        assert not list(mcp.GOVERNANCE_STATE_DIR.glob(".reviewed-*.json"))
+        return
+    assert reason is None
     receipt, = mcp.GOVERNANCE_STATE_DIR.glob(".reviewed-*.json")
     assert json.loads(receipt.read_text())["reviewed_blobs"] == received[0]
 

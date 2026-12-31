@@ -552,6 +552,7 @@ class Landing:
         if not base:
             return
         try:
+            legacy = self.requires_legacy_recovery(unresolved)
             tip = self.fetch()
         except Stop as exc:
             self.result["notes"].append(f"deployment recovery pending: could not refresh origin/main ({exc})")
@@ -567,7 +568,7 @@ class Landing:
         if unresolved.get("rejected_tip"):
             self.result["deployment"]["restore_base"] = unresolved["base"]
             self.result["deployment"]["rejected_tip"] = unresolved["rejected_tip"]
-            if self.requires_legacy_recovery(unresolved):
+            if legacy:
                 self.result["deployment"]["legacy_restore_incomplete"] = True
         if remote_advanced:
             self.result["deployment"]["external_successor"] = True
@@ -578,7 +579,9 @@ class Landing:
         if not unresolved.get("base") or not unresolved.get("rejected_tip"):
             return False
         updater = git(self.repo.main, "show", f"{unresolved['base']}:ops/scripts/fleet-update.sh")
-        return updater.returncode == 0 and "# fleet-pinned-deploy-v1" not in updater.stdout
+        if updater.returncode != 0:
+            raise Stop(f"cannot classify the recovery updater at {unresolved['base'][:9]}")
+        return "# fleet-pinned-deploy-v1" not in updater.stdout
 
     def legacy_recovery_checkout(self, tip):
         """Keep an exact standalone clone for legacy installations that emit source paths."""
@@ -670,7 +673,12 @@ class Landing:
             trc = _lib("test-receipt-check")
             needs_review = trc.touches_always_review(main, base, tip)
             need_full = needs_review or (restoring and tip != deployment["restore_base"])
-            receipt, reason = trc.scan(state_dir(), self.repo.slug, main, base, tip, need_full)
+            if restoring and base == tip == deployment["restore_base"]:
+                # A rejected first push never introduced a remote change. The
+                # pre-push map and full pinned byte check below govern restoration.
+                receipt, reason = trc.NONE_NEEDED, ""
+            else:
+                receipt, reason = trc.scan(state_dir(), self.repo.slug, main, base, tip, need_full)
             if not receipt:
                 self.result["notes"].append(f"deployment verification pending: no test receipt for {tip[:9]} ({reason})")
                 return

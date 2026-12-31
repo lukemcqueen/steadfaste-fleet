@@ -207,8 +207,13 @@ def test_later_push_resolves_the_earlier_pending_deployment(tmp_path, monkeypatc
 def test_a_rejected_push_keeps_its_snapshot_for_a_different_tip(tmp_path, monkeypatch, interrupted):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    previous_base = git(host.main, "rev-parse", "HEAD")
+    _pinned_recovery_scripts(host)
     monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")
     repo = host.land.Repo(host.main)
+    repo.dir.mkdir(parents=True)
+    host.land.write_json(repo.pending_deployment, {"tip": git(host.main, "rev-parse", "HEAD"),
+                                                   "base": previous_base, "status": "pending"})
     first = host.branch("first", 1)
     host.close(first)
     live_map, old_map, new_map = _rewriting_push_hook(host, monkeypatch)
@@ -247,6 +252,7 @@ def test_a_rejected_push_keeps_its_snapshot_for_a_different_tip(tmp_path, monkey
 def test_successful_push_keeps_the_receipt_gap_after_a_rejected_push(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    _pinned_recovery_scripts(host)
     repo = host.land.Repo(host.main)
     monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")
     rejected = host.branch("rejected", file="rejected.txt")
@@ -313,7 +319,13 @@ def test_successful_push_keeps_the_receipt_gap_after_a_rejected_push(tmp_path, m
 def test_same_tip_retries_keep_each_changed_pre_push_map(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    previous_base = git(host.main, "rev-parse", "HEAD")
+    _pinned_recovery_scripts(host)
     monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")
+    repo = host.land.Repo(host.main)
+    repo.dir.mkdir(parents=True)
+    host.land.write_json(repo.pending_deployment, {"tip": git(host.main, "rev-parse", "HEAD"),
+                                                   "base": previous_base, "status": "pending"})
     topic = host.branch("topic", 1)
     host.close(topic)
     _, old_map, new_map = _rewriting_push_hook(host, monkeypatch)
@@ -547,6 +559,7 @@ def test_deployment_only_sweep_runs_with_recurring_locks_on_other_worktrees(tmp_
 def test_rejected_first_rollout_restores_the_legacy_tip_without_moving_local_main(tmp_path, monkeypatch, failure):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    previous_base = git(host.main, "rev-parse", "HEAD")
     repo = host.land.Repo(host.main)
     repo.dir.mkdir(parents=True)
     deploy = tmp_path / ".steadfaste-fleet"
@@ -601,8 +614,10 @@ def test_rejected_first_rollout_restores_the_legacy_tip_without_moving_local_mai
     assert installed.read_text() == "candidate bytes\n"
     hook.unlink()
     host.land.write_json(repo.in_flight, {"tip": attempted, "base": base, "previous_manifest": before})
-    if failure == "no-receipt":
+    if failure in {"", "no-receipt"}:
         real_lib = host.land._lib
+        if failure == "no-receipt":
+            host.land.write_json(repo.pending_deployment, {"base": previous_base, "tip": base, "status": "pending"})
 
         def without_receipt(name):
             module = real_lib(name)
@@ -614,6 +629,8 @@ def test_rejected_first_rollout_restores_the_legacy_tip_without_moving_local_mai
 
     result = host.run()["deployment"]
     assert result["status"] == ("pending" if failure else "verified")
+    if not failure:
+        assert result["test_receipt"] == "none-needed"
     assert result["tip"] == base
     assert git(host.main, "rev-parse", "origin/main") == (attempted if failure == "remote-advance" else base)
     assert git(host.main, "rev-parse", "HEAD") == attempted
@@ -1249,3 +1266,18 @@ def test_an_incomplete_push_journal_blocks_the_next_ready_branch(host):
     assert json.loads(repo.in_flight.read_text()) == journal
     assert not host.on_main(tree) and not result["landed"]
     assert "incomplete push journal" in " ".join(result["notes"])
+
+
+def test_an_unreadable_recovery_updater_holds_ready_branches(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    ready = host.branch("ready", 1)
+    host.close(ready)
+    rejected = host.branch("rejected", 2)
+    repo = host.land.Repo(host.main)
+    journal = {"base": git(host.main, "rev-parse", "HEAD"), "rejected_tip": git(rejected, "rev-parse", "HEAD")}
+    host.land.write_json(repo.unresolved_maps, journal)
+    result = host.run()
+    assert json.loads(repo.unresolved_maps.read_text()) == journal
+    assert not host.on_main(ready)
+    assert "cannot classify the recovery updater" in " ".join(result["notes"])

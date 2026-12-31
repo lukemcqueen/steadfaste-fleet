@@ -3709,6 +3709,13 @@ def _write_review_receipt(cycle_id=None, args: dict | None = None,
                 _bulk_seconds_left(receipt_deadline)
             _check_focused_review_range(repo_path, focused_range, deadline)
             tmp.write_text(payload)
+            if bulk_coverage is not None and focused_range is not None:
+                checkout = {"_focused_review_range": focused_range, "_review_caller_repo": _session_repo_path(args),
+                            "_review_deadline": receipt_deadline}
+                checkout_block = _bulk_review_checkout_gate(state, checkout, require_full=True)
+                if checkout_block is not None:
+                    tmp.unlink(missing_ok=True)
+                    return _receipt_bail(checkout_block.content[0].text)
             if receipt_deadline is not None and time.monotonic() >= receipt_deadline:
                 tmp.unlink(missing_ok=True)
                 return _receipt_bail("the review receipt expired before publication")
