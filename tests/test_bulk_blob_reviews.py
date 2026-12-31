@@ -588,11 +588,11 @@ def test_bulk_receipt_incorporates_peer_verdicts_without_requesting_peer_files(b
     paths = list(blobs)
     calls = []
 
-    def scope(_repo, sid, *, active_peers_only):
+    def scope(_repo, sid, *, active_peers_only, **_):
         assert active_peers_only
         owned = set(paths[:7] if sid == "first" else paths[7:])
         peers = set(blobs) - owned
-        return "test-base", {path: blobs[path] for path in owned}, [], peers, sorted(peers)
+        return "test-base", dict(blobs), [], peers, sorted(peers)
 
     def reviewer(prompt, **_):
         files = _response(mod, prompt)
@@ -638,6 +638,27 @@ def test_contention_opening_the_review_database_leaves_paths_uncovered(batch, mo
     # The ordinary governance entry point can still initialize the database.
     mod._db().close()
     assert not _judge(batch, lambda prompt, **_: json.dumps({"files": _response(mod, prompt)}))["remaining"]
+
+
+def test_range_resolution_consumes_the_same_deadline_as_transport(batch, monkeypatch):
+    mod, template, blobs, _ = batch
+    elapsed = 0.0
+
+    def scope(*args, **kwargs):
+        nonlocal elapsed
+        assert kwargs["deadline"] == 25
+        elapsed += 20
+        return "test-base", blobs, [], set(), []
+
+    def reviewer(prompt, *, timeout):
+        assert timeout == 5
+        return json.dumps({"files": _response(mod, prompt)})
+
+    monkeypatch.setattr(mod, "_session_push_blobs", scope)
+    monkeypatch.setattr(mod, "time", SimpleNamespace(monotonic=lambda: elapsed))
+    result = mod._complete_blob_reviews(
+        Path("/tmp"), template, {"head_sha": "test-head"}, reviewer, budget_s=25, bulk=True)
+    assert not result["remaining"]
 
 
 def test_contention_after_reviewer_reply_cannot_outlive_the_close_window(batch):

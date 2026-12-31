@@ -506,12 +506,12 @@ def get_session_id(args: dict | None = None) -> str:
 
 # ── Governance Lock Path ─────────────────────────────────────
 
-def _git_common_dir(path: Path) -> Optional[Path]:
+def _git_common_dir(path: Path, *, timeout=5) -> Optional[Path]:
     """The repository a checkout belongs to (shared by all its worktrees)."""
     try:
         out = subprocess.check_output(  # noqa: S603,S607 — fixed argv
             ["git", "-C", str(path), "rev-parse", "--git-common-dir"],
-            timeout=5, stderr=subprocess.DEVNULL, text=True,
+            timeout=timeout, stderr=subprocess.DEVNULL, text=True,
         ).strip()
         if not out:
             return None
@@ -2054,7 +2054,7 @@ def _review_uncovered_blobs(blobs: dict, *, reviewer, material_for,
             "invalidated_verdicts": invalidated}
 
 
-def _push_base_candidates(repo: Path) -> list[str]:
+def _push_base_candidates(repo: Path, *, deadline=None) -> list[str]:
     """Refs to try as the push base, MOST canonical first.
 
     `_git_capture(repo, *args)` is a PRE-EXISTING helper in this module, not part of this change: it
@@ -2070,7 +2070,7 @@ def _push_base_candidates(repo: Path) -> list[str]:
     """
     cands: list[str] = []
     default = _git_capture(repo, "symbolic-ref", "--quiet", "--short",
-                           "refs/remotes/origin/HEAD").strip()
+                           "refs/remotes/origin/HEAD", timeout=_bulk_git_timeout(deadline)).strip()
     if default:
         cands.append(default)
     remote = (_env_value("FLEET_PUSH_REMOTE") or "origin").strip() or "origin"
@@ -2084,7 +2084,7 @@ def _push_base_candidates(repo: Path) -> list[str]:
     return out
 
 
-def _push_base(repo: Path) -> str:
+def _push_base(repo: Path, *, head="HEAD", deadline=None) -> str:
     """The base of the range a PUSH would carry — the receipt's own base.
 
     Returns "" when nothing resolves (git failures surface as "" through `_git_capture`, a
@@ -2093,11 +2093,11 @@ def _push_base(repo: Path) -> str:
     DISCLOSED by :func:`_push_base_is_root_fallback` rather than being silent, because the range it
     produces is the whole history.
     """
-    for ref in _push_base_candidates(repo):
-        base = _git_capture(repo, "merge-base", ref, "HEAD").strip()
+    for ref in _push_base_candidates(repo, deadline=deadline):
+        base = _git_capture(repo, "merge-base", ref, head, timeout=_bulk_git_timeout(deadline)).strip()
         if base:
             return base
-    return _git_capture(repo, "rev-list", "--max-parents=0", "HEAD").strip()
+    return _git_capture(repo, "rev-list", "--max-parents=0", head, timeout=_bulk_git_timeout(deadline)).strip()
 
 
 def _push_base_is_root_fallback(repo: Path) -> bool:
@@ -2579,7 +2579,8 @@ def _blob_material(repo: Path, base: str, path: str, ctx: dict) -> str:
     )
 
 
-def _peer_session_range_paths(repo: Path, base: str, my_session_id: str, *, active_only=False) -> set:
+def _peer_session_range_paths(repo: Path, base: str, my_session_id: str, *, active_only=False,
+                              head="HEAD", deadline=None) -> set:
     """Paths in ``base..HEAD`` whose CURRENT content was committed by a DIFFERENT session.
 
     The per-blob demand judges the PUSH RANGE, and in a repo shared by 2-3 sessions that range
@@ -2595,20 +2596,23 @@ def _peer_session_range_paths(repo: Path, base: str, my_session_id: str, *, acti
         return set()
     active = None
     if active_only:
-        common = _git_common_dir(repo)
+        common = _git_common_dir(repo, timeout=_bulk_git_timeout(deadline, 5))
         active = {
             lock["session_id"] for lock in _live_locks()
-            if lock.get("repo_path") and common is not None
-            and _git_common_dir(Path(lock["repo_path"])) == common
+            if lock.get("repo_path") and common is not None and lock["session_id"] != my_session_id
+            and _git_common_dir(Path(lock["repo_path"]), timeout=_bulk_git_timeout(deadline, 5)) == common
         }
+        if not active:
+            return set()
     out = set()
     seen = set()
     other, first_path = "", False
     fields = iter(_git_capture(repo, "log", "--format=%x00%H", "--no-renames", "--name-only", "-z",
-                               base + "..HEAD", preserve_newlines=True).split("\0"))
+                               f"{base}..{head}", preserve_newlines=True,
+                               timeout=_bulk_git_timeout(deadline)).split("\0"))
     for field in fields:
         if not field:
-            other = _commit_session(repo, next(fields, ""))
+            other = _commit_session(repo, next(fields, ""), timeout=_bulk_git_timeout(deadline))
             first_path = True
             continue
         # Git places one formatting newline before the first NUL-terminated path.
@@ -2647,17 +2651,25 @@ def _split_deleted_blobs(blobs: dict):
     return reviewable, deleted
 
 
-def _session_push_blobs(repo: Path, sid: str, *, active_peers_only=False) -> tuple:
+def _session_push_blobs(repo: Path, sid: str, *, active_peers_only=False, head="HEAD", deadline=None) -> tuple:
     """``(base, {path: sha}, deleted, peers, dropped)`` — the blobs of the push range that THIS
     session answers for: deletions split off, peer-session paths dropped. ONE resolution, shared
     by the per-blob pass and the close's known-limits check (#471), so the two cannot disagree
     about which blobs the range holds."""
+    if active_peers_only:
+        base = _push_base(repo, head=head, deadline=deadline)
+        if not base or not head:
+            raise ValueError("Cannot pin the exact push range.")
+        objects = _range_objects(repo, base, head, timeout=_bulk_git_timeout(deadline))
+        if objects is None:
+            raise ValueError("Cannot enumerate the exact push range.")
+        blobs, deleted = _split_deleted_blobs({path: fields[3] for path, fields in objects.items()})
+        peers = _peer_session_range_paths(repo, base, sid, active_only=True, head=head, deadline=deadline)
+        return base, blobs, deleted, peers, sorted(set(blobs) & peers)
+
     base = _push_base(repo)
     blobs, deleted = _split_deleted_blobs(_push_range_blobs(repo) if base else {})
-    if active_peers_only and (blobs or deleted):
-        peers = _peer_session_range_paths(repo, base, sid, active_only=True)
-    else:
-        peers = _peer_session_range_paths(repo, base, sid) if blobs else set()
+    peers = _peer_session_range_paths(repo, base, sid) if blobs else set()
     dropped: list = []
     if peers:
         dropped = sorted(p for p in blobs if p in peers)
@@ -2676,6 +2688,10 @@ def _bulk_seconds_left(deadline: float) -> float:
     if left <= 0:
         raise TimeoutError("the close window was exhausted during bulk review preparation")
     return left
+
+
+def _bulk_git_timeout(deadline, limit=15):
+    return limit if deadline is None else min(limit, _bulk_seconds_left(deadline))
 
 
 def _bulk_patch(repo, path, args, deadline):
@@ -2902,9 +2918,8 @@ def _bulk_covered_paths(rows):
     return covered
 
 
-def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, budget_s, reviewer_label):
+def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, deadline, reviewer_label):
     """Persist all validated per-path replies atomically and only after a batch answers."""
-    deadline = time.monotonic() + budget_s
     rows, replies, failed, refused, keys = {}, {}, [], [], {}
     conn = None
     try:
@@ -2982,7 +2997,7 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, budg
 def _complete_blob_reviews(repo: Path, template: str, ctx: dict, run_reviewer,
                            cap: int = BLOB_REVIEW_CAP_PER_CLOSE,
                            budget_s: float = BLOB_REVIEW_BUDGET_S,
-                           reviewer_label: str = "", bulk: bool = False) -> dict:
+                           reviewer_label: str = "", bulk: bool = False, deadline=None) -> dict:
     """Judge the PUSH range's blobs that have no CLEAN verdict yet.
 
     The receipt authorises the PUSH range, so that is the set that must be judged —
@@ -2997,12 +3012,12 @@ def _complete_blob_reviews(repo: Path, template: str, ctx: dict, run_reviewer,
     "the owner of that work closes it".
     """
     sid = str(ctx.get("sid") or "")
-    base, blobs, deleted, peers, dropped = _session_push_blobs(repo, sid, active_peers_only=bulk)
+    if bulk and deadline is None:
+        deadline = time.monotonic() + budget_s
+    base, blobs, deleted, peers, dropped = _session_push_blobs(repo, sid, active_peers_only=bulk,
+                                                            head=ctx.get("head_sha", "HEAD"), deadline=deadline)
     if bulk:
         blobs.update(dict.fromkeys(deleted, BLOB_DELETED))
-        if dropped:
-            exact = _range_blobs(repo, base, ctx["head_sha"]) or {}
-            blobs.update({path: exact.get(path, "") for path in dropped})
     elif deleted:
         log.info("per-blob pass: %d path(s) do not exist at this tip — not demanded (a deletion has "
                  "no diff to judge): %s", len(deleted), ", ".join(deleted[:8]))
@@ -3023,7 +3038,7 @@ def _complete_blob_reviews(repo: Path, template: str, ctx: dict, run_reviewer,
     ctx = dict(ctx, base=base, rules_rev=_rev, peer_paths=peers)
     if bulk:
         result = _review_bulk(repo, base, ctx["head_sha"], blobs, template, ctx, run_reviewer,
-                              cap, budget_s, reviewer_label)
+                              cap, deadline, reviewer_label)
     else:
         result = _review_uncovered_blobs(
             blobs,
@@ -3051,6 +3066,7 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
     exceeded one reasoning budget): then every blob must be judged, not only the ones
     in an always-review range, because no whole-range verdict exists to stand behind.
     """
+    deadline = time.monotonic() + (BLOB_REVIEW_BUDGET_S if budget_s is None else budget_s)
     repo = _lock_repo(lock)
     if repo is None:
         return None                      # the gate already refused a repo-less close
@@ -3080,8 +3096,8 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
     ctx = {
         "sid": lock.get("session_id", ""),
         "author": author,
-        "branch": _git_capture(repo, "rev-parse", "--abbrev-ref", "HEAD").strip(),
-        "head_sha": _git_capture(repo, "rev-parse", "HEAD").strip(),
+        "branch": _git_capture(repo, "rev-parse", "--abbrev-ref", "HEAD", timeout=5).strip(),
+        "head_sha": _git_capture(repo, "rev-parse", "HEAD", timeout=5).strip(),
         "cycle_id": cycle.get("id", 0),
         "task_id": lock.get("task_id", ""),
         "description": lock.get("description", ""),
@@ -3123,15 +3139,19 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
     # The CLOSE hands this pass the REMAINDER of its one window and a per-window cap; a
     # sweep/CLI caller passes neither and keeps the module defaults exactly (no behaviour
     # change off the close path). See the ONE CLOCK note at the close's call site.
-    pb = _complete_blob_reviews(
-        repo, template, ctx,
-        lambda p, timeout: _call_reviewer(p, author=author, cx=cx, timeout=timeout),
-        # The label of the reviewer THIS close dispatched, handed to the store so every verdict
-        # names its judge. `cx` is what the tier was computed from, so this is the same resolution
-        # the call itself used — the record cannot disagree with what ran.
-        reviewer_label=_reviewer_label(cx), bulk=True,
-        **({"cap": int(cap)} if cap is not None else {}),
-        **({"budget_s": budget_s} if budget_s is not None else {}))
+    try:
+        pb = _complete_blob_reviews(
+            repo, template, ctx,
+            lambda p, timeout: _call_reviewer(p, author=author, cx=cx, timeout=timeout),
+            # The label follows the same backend selection used for dispatch.
+            reviewer_label=_reviewer_label(cx), bulk=True, deadline=deadline,
+            **({"cap": int(cap)} if cap is not None else {}),
+            **({"budget_s": budget_s} if budget_s is not None else {}))
+    except (TimeoutError, ValueError) as exc:
+        _mark_close_refused(cycle.get("id", 0), "REVIEW_INCOMPLETE", "[]", lock)
+        return CallToolResult(content=[TextContent(type="text", text=(
+            f"Cannot close: exact bulk review scope could not be prepared. {exc}"
+        ))])
     if "bulk_rows" in pb:
         cycle["_bulk_rows"] = pb["bulk_rows"]
         cycle["_bulk_coverage"] = pb["bulk_coverage"]
@@ -5873,7 +5893,7 @@ FLEET_SESSION_TRAILER = "FLEET-Session"
 PEER_SESSION_FILES_SHOWN = 20
 
 
-def _commit_session(repo: Path, sha: str) -> str:
+def _commit_session(repo: Path, sha: str, *, timeout=15) -> str:
     """The commit's ``FLEET-Session:`` trailer, or "" when absent or AMBIGUOUS.
 
     The trailer is written by the `prepare-commit-msg` hook from the LIVE governance lock — not
@@ -5886,7 +5906,7 @@ def _commit_session(repo: Path, sha: str) -> str:
     """
     if not sha:
         return ""
-    body = _git_capture(repo, "log", "-1", "--format=%B", sha)
+    body = _git_capture(repo, "log", "-1", "--format=%B", sha, timeout=timeout)
     values = []
     for line in (body or "").splitlines():
         stripped = line.strip()

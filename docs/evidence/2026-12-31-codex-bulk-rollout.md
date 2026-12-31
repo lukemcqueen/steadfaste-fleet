@@ -73,3 +73,21 @@ both boundaries. A pending response lets active sessions earn verdicts for
 their own paths before close. The test
 `test_bulk_receipt_incorporates_peer_verdicts_without_requesting_peer_files`
 exercises both owners completing exact coverage from the same stored verdicts.
+
+## Shared automation regression checks
+
+The focused run used for commit `9c10f015b` reported 67 passes.
+`/private/tmp/fleet-path-automatic-shared-focused.log` records the result
+and the Fleet receipt named `20261231T082023-53967.json`. The pre-commit
+run at that commit completed its normal syntax, self-test, and adversarial checks.
+
+```sh
+"$FLEET_PYTHON" -m pytest -q \
+  tests/test_bulk_blob_reviews.py \
+  tests/test_rereview_clears_stale_blob_verdicts.py \
+  tests/test_close_budget_bounds.py \
+  tests/test_fleet_land.py::test_landing_records_exact_deployment_evidence_and_sweep_retries_pending \
+  tests/test_verify_landed.py \
+  tests/test_test_select.py::test_fleet_test_restores_installed_tools_for_agents_with_a_minimal_path \
+  tests/test_skill_drift_parity.py
+```

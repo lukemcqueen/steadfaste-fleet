@@ -147,6 +147,7 @@ class Repo:
         self.slug = _lib("review-receipt-check").repo_slug(self.path)
         self.dir = state_dir() / "land-ready" / f"{self.slug}-{hashlib.sha256(self.common.encode()).hexdigest()[:8]}"
         self.last = self.dir / "last.json"
+        self.in_flight = self.dir / "pushing.json"
         self.log = self.dir / "land.log"
 
     def enabled(self) -> bool:
@@ -342,6 +343,10 @@ class Landing:
                         self.failed[merged[0]["tip"]] = why
                         self.left_out(merged[0], why)
                     return False
+                if self.repo.main == Path.home().resolve() / "steadfaste-fleet":
+                    write_json(self.repo.in_flight, {"base": base, "tip": tip,
+                                                    "branches": [r["branch"] for r in merged],
+                                                    "repo": str(self.repo.main)})
                 push = git(tree, "push", "origin", "HEAD:refs/heads/main")
                 now = self.fetch() if push.returncode != 0 else ""
                 if push.returncode == 0 or is_ancestor(self.repo.main, tip, MAIN):     # stopped, but it had arrived
@@ -349,16 +354,36 @@ class Landing:
                     if self.repo.main == Path.home().resolve() / "steadfaste-fleet":
                         self.result["deployment"] = {"status": "pending", "base": base, "tip": tip}
                     self.result["landed"] += [r["branch"] for r in merged]
+                    if self.repo.in_flight.is_file():
+                        self.save()
+                        self.repo.in_flight.unlink(missing_ok=True)
                     self.say(f"pushed {names(merged)}: main is {tip[:9]}")
                     self.fetch()
                     return True
                 if now == base:
+                    self.repo.in_flight.unlink(missing_ok=True)
                     raise Stop(f"the push was refused: {(push.stdout + push.stderr).strip()[-1500:]}")
                 self.say("main moved while this was tested: starting again")
             finally:
                 git(self.repo.main, "worktree", "remove", "--force", str(tree))     # made above, holds only merges
                 shutil.rmtree(where, ignore_errors=True)
         raise Stop(f"main moved {MAX_ROUNDS} times while this was tested")
+
+    def reconcile_push(self, remote_tip: str) -> None:
+        push = read_json(self.repo.in_flight)
+        tip, base = push.get("tip"), push.get("base")
+        if not tip or not base or not is_ancestor(self.repo.main, tip, MAIN):
+            return
+        self.pushed = tip
+        self.result["landed"] = list(push.get("branches") or [])
+        recorded = self.previous.get("deployment") or {}
+        if recorded.get("tip") == tip and recorded.get("status") == "verified":
+            self.result["deployment"] = dict(recorded)
+        else:
+            self.result["deployment"] = {"status": "pending" if remote_tip == tip else "superseded",
+                                         "base": base, "tip": tip}
+        self.save()
+        self.repo.in_flight.unlink(missing_ok=True)
 
     def deploy(self) -> None:
         main = self.repo.main
@@ -376,6 +401,8 @@ class Landing:
         elif main == Path.home().resolve() / "steadfaste-fleet":
             deployment = self.result["deployment"]
             base, tip = deployment["base"], deployment["tip"]
+            if deployment["status"] in {"verified", "superseded"}:
+                return
             if out(main, "rev-parse", MAIN) != tip:
                 deployment["status"] = "superseded"
                 self.result["notes"].append(f"deployment verification for {tip[:9]} superseded by newer main")
@@ -419,6 +446,8 @@ class Landing:
             if read_json(path).get("tip") == rec["tip"]:        # named once; a new close records it again
                 path.unlink(missing_ok=True)
         try:
+            if self.repo.in_flight.is_file():
+                self.reconcile_push(self.fetch())
             while True:
                 self.fetch()
                 ready = self.candidates()
@@ -462,15 +491,16 @@ def run(repo: Repo, if_idle: bool) -> int:
 def sweep() -> int:
     for directory in sorted((state_dir() / "land-ready").glob("*/")):
         last = read_json(directory / "last.json")
+        in_flight = read_json(directory / "pushing.json")
         record = next(iter(sorted(directory.glob("branch-*.json"))), None)
-        where = last.get("repo") or (read_json(record).get("repo") if record else "")
+        where = last.get("repo") or in_flight.get("repo") or (read_json(record).get("repo") if record else "")
         try:
             repo = Repo(where) if where else None
         except Stop:
             continue
         if repo and repo.enabled() and repo.dir == directory:
             waiting = [r for r in repo.records() if r["tip"] not in (last.get("failed") or {})]
-            pending_deploy = (last.get("deployment") or {}).get("status") == "pending"
+            pending_deploy = bool(in_flight) or (last.get("deployment") or {}).get("status") == "pending"
             if (waiting or pending_deploy) and (not repo.other_locks() or
                                                 (waiting and time.time() - waiting[0].get("at", 0) > MAX_WAIT_S)):
                 print(f"fleet-land: processing {names(waiting) or 'deployment verification'} in {repo.main}")

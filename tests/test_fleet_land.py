@@ -150,7 +150,26 @@ def test_landing_records_exact_deployment_evidence_and_sweep_retries_pending(tmp
 
     monkeypatch.setattr(host.land, "_lib", lib)
     host.close(topic)
+    real_git = host.land.git
+
+    def interrupt_after_push(repo, *args):
+        result = real_git(repo, *args)
+        if args[:3] == ("push", "origin", "HEAD:refs/heads/main"):
+            assert result.returncode == 0
+            raise SystemExit("interrupted after the remote accepted the push")
+        return result
+
+    with monkeypatch.context() as patcher:
+        patcher.setattr(host.land, "git", interrupt_after_push)
+        with pytest.raises(SystemExit, match="remote accepted"):
+            host.run()
+    landing_repo = host.land.Repo(host.main)
+    assert host.on_main(topic)
+    assert json.loads(landing_repo.in_flight.read_text())["tip"] == expected_tip
+    assert host.land.sweep() == 0
+    assert host.started[-1] == ("--if-idle",)
     result = host.run()
+    assert not landing_repo.in_flight.exists()
     assert result["landed"] == ["one"]
     assert result["deployment"] == {"base": base, "tip": expected_tip, "status": "pending",
                                     "test_receipt": str(test_receipt), "verification_exit": 2}
