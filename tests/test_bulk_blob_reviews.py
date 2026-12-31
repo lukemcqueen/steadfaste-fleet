@@ -560,6 +560,22 @@ def test_an_unrecorded_blocker_refuses_retry_even_with_cached_coverage(batch, mo
     assert block.is_error and "content is still present" in block.content[0].text
 
 
+def test_checkout_validation_cannot_extend_the_shared_bulk_review_window(batch, monkeypatch):
+    mod = batch[0]
+    now = 100.0
+
+    def validate(*args, **kwargs):
+        nonlocal now
+        now = 106.0
+
+    monkeypatch.setattr(mod, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(mod, "_bulk_review_checkout_gate", validate)
+    monkeypatch.setattr(mod, "_complete_push_range_blobs",
+                        lambda *a, **k: pytest.fail("checkout consumed the remaining review window"))
+    block = mod._review_bulk_gate({}, {"_review_deadline": 105.0}, require_full=True, budget_s=5)
+    assert block.is_error and "shared review window" in block.content[0].text
+
+
 def test_close_reviews_fourteen_files_in_one_request_and_keeps_receipt_coverage(batch, monkeypatch):
     mod, template, blobs, _ = batch
     monkeypatch.setattr(mod, "_lock_repo", lambda _: Path("/tmp"))

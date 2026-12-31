@@ -3202,6 +3202,8 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
     in an always-review range, because no whole-range verdict exists to stand behind.
     """
     deadline = time.monotonic() + (BLOB_REVIEW_BUDGET_S if budget_s is None else budget_s)
+    if cycle.get("_review_deadline") is not None:
+        deadline = min(deadline, cycle["_review_deadline"])
     repo = _lock_repo(lock)
     if repo is None:
         return None                      # the gate already refused a repo-less close
@@ -8348,6 +8350,11 @@ def _review_bulk_gate(lock, cycle, *, require_full, budget_s, rereview=False):
             return CallToolResult(content=[TextContent(type="text", text=(
                 "Cannot confirm bulk review: a blocking reply could not be written and its content is still present."
             ))], isError=True)
+    deadline = cycle.get("_review_deadline")
+    if deadline is not None and time.monotonic() >= deadline:
+        return CallToolResult(content=[TextContent(type="text", text=(
+            "Cannot complete bulk review: the shared review window was spent before dispatch."
+        ))], isError=True)
     if rereview:
         cycle["_recheck_bulk_blockers"] = True
     block = _complete_push_range_blobs(lock, cycle, require_full=require_full,

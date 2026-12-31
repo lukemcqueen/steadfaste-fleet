@@ -536,6 +536,8 @@ class Landing:
                     self.repo.in_flight.unlink(missing_ok=True)
                 if now == base:
                     raise Stop(f"the push was refused: {(push.stdout + push.stderr).strip()[-1500:]}")
+                if self.requires_legacy_recovery(read_json(self.repo.unresolved_maps)):
+                    raise Stop("the push was refused after origin/main advanced; legacy recovery must verify before retry")
                 self.say("main moved while this was tested: starting again")
             finally:
                 git(self.repo.main, "worktree", "remove", "--force", str(tree), lock_fd=self.lock_fd)
@@ -579,7 +581,7 @@ class Landing:
         if not is_ancestor(self.repo.main, restore_base, tip):
             self.result["notes"].append(f"deployment recovery pending: {base[:9]} is not in current main")
             return
-        earlier = self.previous.get("deployment") or {}
+        earlier = self.result.get("deployment") or self.previous.get("deployment") or {}
         remote_advanced = tip != restore_base
         if not remote_advanced and earlier.get("tip") == tip:
             base = earlier.get("base") or base
@@ -856,8 +858,8 @@ class Landing:
             self.say(str(stop))
             self.result["notes"].append(str(stop))
         unresolved = read_json(self.repo.unresolved_maps)
-        restoring_same_rejection = self.resumes_recovery(prior, unresolved)
-        if not self.pushed and not self.repo.in_flight.is_file() and unresolved and not restoring_same_rejection:
+        current = self.result.get("deployment") or prior
+        if unresolved and not self.repo.in_flight.is_file() and not self.resumes_recovery(current, unresolved):
             self.recover_rejected_deployment(unresolved)
         elif not self.pushed and prior.get("status") in {"pending", "superseded"} and prior.get("base") and prior.get("tip"):
             self.result["deployment"] = dict(prior)
@@ -871,6 +873,8 @@ class Landing:
             self.save()                             # a deploy takes minutes; the landing itself is known now
             if self.repo.in_flight.is_file():
                 self.result["notes"].append("deployment verification pending: the push journal has not been reconciled")
+            elif unresolved and not self.resumes_recovery(self.result.get("deployment") or {}, unresolved):
+                self.result["notes"].append("deployment verification pending: the rejected push has not been reconciled")
             else:
                 self.deploy()
         for note in self.result["notes"]:

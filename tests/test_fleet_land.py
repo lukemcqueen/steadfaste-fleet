@@ -580,6 +580,90 @@ def test_same_rejected_tip_with_new_rollback_base_does_not_resume_the_old_map(tm
     assert {str(first), str(second)} <= set(result["previous_manifests"])
 
 
+def test_a_rejection_after_a_successful_push_still_restores_the_new_journal(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    _pinned_recovery_scripts(host)
+    repo = host.land.Repo(host.main)
+    first = host.branch("first", 1)
+    host.close(first)
+    live_map, expected_map, rejected_map = _rewriting_push_hook(host, monkeypatch)
+    (host.hooks / "pre-push").unlink()
+    first_tip = git(first, "rev-parse", "HEAD")
+    real_git = host.land.git
+    attempted = []
+
+    def push(path, *args, **kwargs):
+        if args[0] != "push":
+            return real_git(path, *args, **kwargs)
+        attempted.append(git(path, "rev-parse", "HEAD"))
+        if len(attempted) == 1:
+            result = real_git(path, *args, **kwargs)
+            assert result.returncode == 0
+            second = host.branch("second", 2)
+            host.close(second)
+            return result
+        live_map.write_text(rejected_map)
+        return subprocess.CompletedProcess(args, 1, "", "second push was rejected")
+
+    real_lib = host.land._lib
+
+    def library(name):
+        lib = real_lib(name)
+        if name == "test-receipt-check":
+            lib.scan = lambda *_: (tmp_path / "receipt", "")
+        return lib
+
+    verified = []
+
+    def command(argv, *_, **_guard):
+        if argv[0] == "env":
+            live_map.write_text(expected_map)
+        if "--expected-manifest" in argv:
+            snapshot = Path(argv[argv.index("--expected-manifest") + 1])
+            assert snapshot.read_text() == live_map.read_text() == expected_map
+            assert "--verify-all-deployed" in argv
+            verified.append(snapshot)
+        return 0
+
+    monkeypatch.setattr(host.land, "git", push)
+    monkeypatch.setattr(host.land, "_lib", library)
+    monkeypatch.setattr(host.land, "deployment_command", command)
+    result = host.run()
+    assert len(attempted) == 2 and result["landed"] == ["first"]
+    assert result["deployment"]["restore_base"] == first_tip and len(verified) == 1
+    assert not repo.unresolved_maps.exists()
+
+
+def test_a_rejected_legacy_push_does_not_retry_against_an_advanced_remote(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    _pinned_recovery_scripts(host)
+    base = host.commit(host.main, "ops/scripts/fleet-update.sh", "exit 0\n")
+    git(host.main, "push", "origin", "main")
+    ready = host.branch("ready", 1)
+    external = host.branch("external", file="external.txt")
+    host.close(ready)
+    repo = host.land.Repo(host.main)
+    real_git = host.land.git
+    pushed = []
+
+    def push(path, *args, **kwargs):
+        if args[0] != "push":
+            return real_git(path, *args, **kwargs)
+        pushed.append(path)
+        if len(pushed) == 1:
+            git(external, "push", "origin", "HEAD:refs/heads/main")
+        return subprocess.CompletedProcess(args, 1, "", "remote advanced")
+
+    monkeypatch.setattr(host.land, "git", push)
+    monkeypatch.setattr(host.land.Landing, "tests", lambda *a: "")
+    result = host.run()
+    assert len(pushed) == 1 and not host.on_main(ready)
+    assert json.loads(repo.unresolved_maps.read_text())["restore_base"] == base
+    assert "legacy recovery must verify before retry" in " ".join(result["notes"])
+
+
 def test_deployment_only_sweep_runs_with_recurring_locks_on_other_worktrees(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
@@ -981,6 +1065,7 @@ def test_landing_records_exact_deployment_evidence_and_sweep_retries_pending(tmp
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
     scripts = host.main / "ops" / "scripts"
     (scripts / "manage").mkdir(parents=True)
+    (scripts / "fleet-update.sh").write_text("# fleet-pinned-deploy-v1\nexit 0\n")
     stalled = tmp_path / "deployment-stalls"
     (scripts / "fleet-dogfood.sh").write_text(
         f'#!/bin/bash\nif [[ -e "{stalled}" ]]; then sleep 10; fi\ngit merge --ff-only origin/main\n')
