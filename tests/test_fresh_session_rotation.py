@@ -1,5 +1,6 @@
 """Fleet runs each milestone in a fresh command and hands off only its checkpoint."""
 
+import fcntl
 import importlib.util
 import json
 import os
@@ -201,18 +202,14 @@ def test_ambiguous_interruption_is_never_replayed(rotation, monkeypatch, tmp_pat
     assert module.main(["hermes", "new verified task"]) == 0
 
 
-def test_running_agent_excludes_a_second_fleet_run(rotation, monkeypatch, tmp_path):
+def test_checkout_lock_excludes_a_different_state_root(rotation, monkeypatch, tmp_path, capsys):
     module, _ = rotation
-
-    def launch(*args):
-        with monkeypatch.context() as context:
-            context.setenv("STEADFASTE_STATE_DIR", str(tmp_path / "other-state"))
-            assert module.main(["pi", "overlapping task"]) == 3
-        return checkpoint("done")
-
-    monkeypatch.setattr(module, "launch", launch)
-    assert module.main(["pi", "single task"]) == 0
-
+    with Path(".git/fleet-rotation.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        monkeypatch.setenv("STEADFASTE_STATE_DIR", str(tmp_path / "other-state"))
+        assert module.main(["pi", "overlapping task"]) == 3
+    assert "another Fleet run owns this checkout" in capsys.readouterr().err
+    assert not Path(".git/fleet-rotation.interrupted").exists()
 
 def test_checkpoint_failure_never_launches_successor(rotation, monkeypatch):
     module, _ = rotation
@@ -248,8 +245,9 @@ def test_flat_deployment_finds_rotation_runner(tmp_path):
     assert "Run a coding task in bounded fresh sessions" in result.stdout
 
 
+@pytest.mark.parametrize("status", ["continue", "done"])
 @pytest.mark.parametrize("divergent", [False, True])
-def test_only_descendant_commit_is_a_new_milestone(rotation, monkeypatch, divergent):
+def test_rewritten_history_is_not_a_safe_boundary(rotation, monkeypatch, divergent, status):
     module, _ = rotation
     subprocess.run(["git", "commit", "--quiet", "--allow-empty", "-m", "starting point"], check=True)
     calls = []
@@ -263,7 +261,7 @@ def test_only_descendant_commit_is_a_new_milestone(rotation, monkeypatch, diverg
         else:
             other = "HEAD^"
         subprocess.run(["git", "reset", "--quiet", "--hard", other], check=True)
-        return checkpoint("continue", "next")
+        return checkpoint(status, "next" if status == "continue" else "")
 
     monkeypatch.setattr(module, "launch", launch)
     assert module.main(["pi", "task"]) == 3
@@ -332,3 +330,23 @@ def test_bad_governance_reply_prevents_child_launch(rotation, monkeypatch, tmp_p
     monkeypatch.setattr(module, "launch", launch)
     assert module.main(["pi", "task"]) == 3
     assert called == ([True] if after_first else [])
+
+
+@pytest.mark.parametrize("final_text", [None, checkpoint("done", done="final step")])
+def test_open_code_checkpoint_must_belong_to_final_completed_step(rotation, final_text):
+    module, _ = rotation
+    events = [
+        {"type": "step_start"},
+        {"type": "text", "part": {"text": checkpoint("done", done="pre-tool step")}},
+        {"type": "step_finish", "part": {"reason": "tool-calls"}},
+        {"type": "step_start"},
+    ]
+    if final_text is not None:
+        events.append({"type": "text", "part": {"text": final_text}})
+    events.append({"type": "step_finish", "part": {"reason": "stop"}})
+    output = "\n".join(json.dumps(event) for event in events)
+    if final_text is None:
+        with pytest.raises(module.RotationError, match="final completed step"):
+            module.read_checkpoint(output, "opencode")
+    else:
+        assert module.read_checkpoint(output, "opencode")["done"] == "final step"

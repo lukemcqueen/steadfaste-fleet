@@ -81,7 +81,7 @@ def unique_fields(items: list) -> dict:
 
 def open_code_answer(output: str) -> str:
     parts = []
-    completed = False
+    answer = None
     for line in output.splitlines():
         if not line.strip():
             continue
@@ -92,15 +92,18 @@ def open_code_answer(output: str) -> str:
         part = event.get("part")
         if kind == "error":
             raise RotationError("OpenCode reported an error")
+        if kind == "step_start":
+            parts.clear()
+            answer = None
         if kind == "text" and isinstance(part, dict) and isinstance(part.get("text"), str):
             parts.append(part["text"])
-            completed = False
-        if kind == "step_finish" and isinstance(part, dict):
-            completed = part.get("reason") == "stop"
-    if not completed:
-        raise RotationError("OpenCode did not report a completed step")
-    return "\n".join(parts)
-
+            answer = None
+        if kind == "step_finish":
+            answer = "\n".join(parts) if isinstance(part, dict) and part.get("reason") == "stop" else None
+            parts.clear()
+    if not answer:
+        raise RotationError("OpenCode's final completed step did not report an answer")
+    return answer
 
 def read_checkpoint(output: str, harness: str) -> dict:
     try:
@@ -231,13 +234,13 @@ def drive(repo: Path, path: Path, state: dict, args, lock_fd: int, interrupted: 
             print(data["pending"], file=sys.stderr)
             return 3
         next_head = boundary(repo, state["branch"])
-        if data["status"] == "continue":
-            if head == next_head:
-                raise RotationError("continuation requires a new committed milestone")
+        if data["status"] == "continue" and head == next_head:
+            raise RotationError("continuation requires a new committed milestone")
+        if head != next_head:
             history = subprocess.run(["git", "merge-base", "--is-ancestor", head, next_head],
                                      cwd=repo, capture_output=True, timeout=15)
             if history.returncode != 0:
-                raise RotationError("continuation requires a committed milestone descended from the previous HEAD")
+                raise RotationError("a changed HEAD must descend from the previous milestone")
         state.update(head=next_head, phase="done" if data["status"] == "done" else "ready")
         save(path, state)
         interrupted.unlink()
