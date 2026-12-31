@@ -3092,7 +3092,7 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
                     writer.execute("BEGIN IMMEDIATE")
                     writer.execute("PRAGMA busy_timeout = 0")
                     writer.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
-                    writer.executemany(
+                    write_sql = (
                         "INSERT INTO bulk_path_reviews (repo_key, path, blob_sha, diff_hash,"
                         " rules_rev, verdict, findings_json, reviewer_model, ts, batch_context, write_id)"
                         " VALUES (?,?,?,?,?,?,?,?,?,?,?)"
@@ -3103,10 +3103,13 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
                         # Retain a validated blocker even if another session wrote
                         # CLEAN after our snapshot. A stale CLEAN never wins the race.
                         " WHERE bulk_path_reviews.write_id IS ?"
-                        " OR (excluded.verdict='FINDINGS' AND bulk_path_reviews.verdict='CLEAN')",
-                        [(*keys[path], row["verdict"], row["findings_json"], actual_model or reviewer_label,
-                          _now_iso(), context, str(uuid.uuid4()), prior.get(path, {}).get("write_id"))
-                         for path, row in replies.items()])
+                        " OR (excluded.verdict='FINDINGS' AND bulk_path_reviews.verdict='CLEAN')")
+                    for path, row in replies.items():
+                        written = writer.execute(
+                            write_sql, (*keys[path], row["verdict"], row["findings_json"], actual_model or reviewer_label,
+                                        _now_iso(), context, str(uuid.uuid4()), prior.get(path, {}).get("write_id")))
+                        if written.rowcount != 1 and _blocking_findings(row["findings_json"])[0]:
+                            raise ValueError("A concurrent review prevented recording a blocking verdict.")
                     _bulk_seconds_left(deadline)
             except _FocusedReviewRangeChanged:
                 raise

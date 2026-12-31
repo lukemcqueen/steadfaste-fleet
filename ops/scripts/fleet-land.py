@@ -345,6 +345,12 @@ class Landing:
     def push_snapshot(self, push):
         snapshot = push.get("previous_manifest")
         if isinstance(snapshot, str) and snapshot:
+            if self.repo.main == Path.home().resolve() / "steadfaste-fleet":
+                prefix = f"manifest-before-{push.get('tip')}-"
+                name = Path(snapshot).name
+                digest = name.removeprefix(prefix).removesuffix(".tsv") if name.startswith(prefix) else ""
+                if len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest):
+                    raise Stop("the Fleet push snapshot has no recorded checksum for its exact tip")
             self.snapshot_checksum(snapshot)
             return snapshot
         if self.repo.main == Path.home().resolve() / "steadfaste-fleet":
@@ -487,6 +493,7 @@ class Landing:
     def merge(self, tree: Path, records: list) -> list:
         merged = []
         for rec in records:
+            before = out(tree, "rev-parse", "HEAD")
             r = git(tree, "merge", "-m", f"Merge {rec['branch']} (cycle {rec['cycle']})", rec["tip"],
                     lock_fd=self.lock_fd)
             if r.returncode == 0:
@@ -494,7 +501,9 @@ class Landing:
                 self.result["left_out"].pop(rec["branch"], None)
                 continue
             files = git(tree, "diff", "--name-only", "--diff-filter=U").stdout.split()
-            git(tree, "merge", "--abort", lock_fd=self.lock_fd)
+            aborted = git(tree, "merge", "--abort", lock_fd=self.lock_fd)
+            if aborted.returncode or out(tree, "rev-parse", "HEAD") != before or out(tree, "status", "--porcelain"):
+                raise Stop(f"could not restore the landing checkout after merging {rec['branch']}")
             why = f"conflicts in {', '.join(files)}" if files else (r.stderr or r.stdout).strip()[-400:]
             self.left_out(rec, f"{why}. Merge {MAIN} into it, then close again")
         return merged

@@ -449,9 +449,8 @@ def test_pending_deploy_waits_for_interrupted_push_journal_reconciliation(tmp_pa
     repo.dir.mkdir(parents=True)
     base = git(host.main, "rev-parse", "origin/main")
     host.land.write_json(repo.pending_deployment, {"tip": base, "base": base, "status": "pending"})
-    snapshot = tmp_path / "pre-push-map.tsv"
-    snapshot.write_text("pre-push map\n")
     tip = host.commit(host.main, "pushed.txt", "push accepted before interruption\n")
+    snapshot = host.land.Landing(repo).snapshot_deploy_manifest(tip)
     git(host.main, "push", "-q", "origin", "main")
     host.land.write_json(repo.in_flight, {"tip": tip, "base": base, "previous_manifest": str(snapshot)})
     original_fetch = host.land.Landing.fetch
@@ -484,7 +483,7 @@ def test_pending_deploy_waits_for_interrupted_push_journal_reconciliation(tmp_pa
     assert str(snapshot) in verification[-1]
 
 
-@pytest.mark.parametrize("damage", ["missing field", "unreadable snapshot", "bad checksum"])
+@pytest.mark.parametrize("damage", ["missing field", "unreadable snapshot", "bad checksum", "no recorded checksum"])
 def test_accepted_interrupted_fleet_push_keeps_a_journal_with_invalid_snapshot(tmp_path, monkeypatch, damage):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
@@ -494,7 +493,11 @@ def test_accepted_interrupted_fleet_push_keeps_a_journal_with_invalid_snapshot(t
     tip = host.commit(host.main, "accepted.txt", "accepted before interruption\n")
     git(host.main, "push", "-q", "origin", "main")
     journal = {"tip": tip, "base": base}
-    if damage != "missing field":
+    if damage == "no recorded checksum":
+        snapshot = tmp_path / "arbitrary.tsv"
+        snapshot.write_text("map with no recorded checksum\n")
+        journal["previous_manifest"] = str(snapshot)
+    elif damage != "missing field":
         snapshot = Path(host.land.Landing(repo).snapshot_deploy_manifest(tip))
         journal["previous_manifest"] = str(snapshot)
         if damage == "bad checksum":
@@ -503,10 +506,12 @@ def test_accepted_interrupted_fleet_push_keeps_a_journal_with_invalid_snapshot(t
             snapshot.unlink()
             snapshot.mkdir()
     host.land.write_json(repo.in_flight, journal)
+    host.land.write_json(repo.unresolved_maps, {"fixture": "retained until accepted push can reconcile"})
     monkeypatch.setattr(host.land.Landing, "deploy", lambda *_: pytest.fail("unverified rollback map"))
     result = host.run()
     assert "snapshot" in " ".join(result["notes"])
     assert json.loads(repo.in_flight.read_text()) == journal
+    assert repo.unresolved_maps.is_file()
     assert not repo.pending_deployment.exists()
 
 
@@ -562,8 +567,7 @@ def test_interrupted_rejected_push_recovers_deployment_without_a_branch_record(t
     base = git(host.main, "rev-parse", "origin/main")
     abandoned = host.branch("abandoned", file="abandoned.txt", reviewed=False)
     tip = git(abandoned, "rev-parse", "HEAD")
-    snapshot = tmp_path / "pre-push-map.tsv"
-    snapshot.write_text("prior deployed map\n")
+    snapshot = host.land.Landing(repo).snapshot_deploy_manifest(tip)
     if failure == "advanced map":
         successor = host.commit(host.main, "outside-queue.txt", "successor\n")
         git(host.main, "push", "origin", "main")
@@ -619,9 +623,14 @@ def test_same_rejected_tip_with_new_rollback_base_does_not_resume_the_old_map(tm
     git(host.main, "push", "origin", "main")
     topic = host.branch("rejected", file="not-installed.txt")
     rejected = git(topic, "rev-parse", "HEAD")
-    first, second = (tmp_path / "first-map.tsv", tmp_path / "second-map.tsv")
-    for manifest in (first, second):
-        manifest.write_text(f"shared.py\t{manifest.with_suffix('.py')}\n")
+    live = tmp_path / ".steadfaste-fleet" / "deploy-manifest.tsv"
+    live.parent.mkdir()
+    monkeypatch.setenv("FLEET_DEPLOY_HOME", str(live.parent))
+    snapshots = []
+    for dest in ("first.py", "second.py"):
+        live.write_text(f"shared.py\t{tmp_path / dest}\n")
+        snapshots.append(host.land.Landing(repo).snapshot_deploy_manifest(rejected))
+    first, second = snapshots
     host.land.write_json(repo.pending_deployment, {"base": old_base, "tip": old_base, "status": "pending",
                          "restore_base": old_base, "rejected_tip": rejected, "rollback_manifest": str(first),
                          "previous_manifests": [str(first)], "legacy_restore_incomplete": True})
@@ -1270,6 +1279,27 @@ def test_a_conflict_leaves_out_that_branch_only(host):
     result = host.run()
     assert result["landed"] == ["one", "two"] and "shared.py" in result["left_out"]["clash"]
     assert not host.on_main(clash)
+
+
+def test_a_failed_conflict_abort_stops_landing_before_the_next_candidate(host, monkeypatch):
+    first = host.branch("first", 1)
+    clash = host.branch("clash", 1)
+    next_branch = host.branch("next", file="next.py")
+    for tree in (first, clash, next_branch):
+        host.close(tree)
+    real_git = host.land.git
+
+    def abort_fails(tree, *args, **kwargs):
+        if args == ("merge", "--abort"):
+            return subprocess.CompletedProcess(args, 1, "", "fixture: cannot restore the index")
+        if args[:2] == ("merge", "-m") and "Merge next " in args[2]:
+            pytest.fail("the next candidate cannot merge after a failed abort")
+        return real_git(tree, *args, **kwargs)
+
+    monkeypatch.setattr(host.land, "git", abort_fails)
+    result = host.run()
+    assert "could not restore the landing checkout" in " ".join(result["notes"])
+    assert not host.on_main(first) and not host.runs()
 
 
 @pytest.mark.parametrize("how", ["no receipt", "held", "rewritten", "off"])

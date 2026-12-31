@@ -261,6 +261,31 @@ def test_a_blocking_reply_survives_a_concurrent_clean_insert(batch, monkeypatch,
     assert reused["blocking"] == result["blocking"]
 
 
+def test_concurrent_blockers_in_different_sibling_contexts_hold_close(batch):
+    mod = batch[0]
+
+    def reviewer(prompt):
+        files = _response(mod, prompt)
+        assert len(files) > 1
+
+        def peer_reviewer(message, timeout):
+            peer_files = _response(mod, message)
+            assert len(peer_files) == 1 and peer_files[0]["path"] == files[0]["path"]
+            peer_files[0].update(verdict="FINDINGS", findings=[_finding("high", "ADV-peer")])
+            return json.dumps({"files": peer_files})
+
+        peer = mod._complete_blob_reviews(Path("/tmp"), batch[1], {"head_sha": "test-head"},
+                                         peer_reviewer, cap=1, reviewer_label="peer", bulk=True)
+        assert peer["blocking"][0]["finding_id"] == "ADV-peer"
+        files[0].update(verdict="FINDINGS", findings=[_finding("high", "ADV-incoming")])
+        return json.dumps({"files": files})
+
+    result = _judge(batch, reviewer)
+    assert result["write_failed"]
+    assert result["blocking"][0]["finding_id"] == "ADV-incoming"
+    assert result["unrecorded_blobs"] == {"f00.py": batch[2]["f00.py"]}
+
+
 @pytest.mark.parametrize("focus_expires", [False, True])
 def test_failed_bulk_write_cannot_replace_a_validated_blocker_with_concurrent_clean(batch, monkeypatch, focus_expires):
     mod = batch[0]
@@ -590,6 +615,32 @@ def test_explicit_bulk_rereview_reuses_accepted_paths_and_records_the_actual_mod
     with mod._db() as conn:
         assert conn.execute("SELECT reviewer_model FROM adversarial_reviews WHERE cycle_id=1"
                             ).fetchone()[0] == "codex:requested:gpt-6.3-astra"
+
+
+@pytest.mark.parametrize("rereview", [False, True])
+def test_heavy_cycle_cost_route_persists_on_bulk_pending_retry(batch, monkeypatch, rereview):
+    from fleet_lib import codex_reviewer
+
+    mod, template, _, _ = batch
+    monkeypatch.setattr(mod, "_lock_repo", lambda _: Path("/tmp"))
+    monkeypatch.setattr(mod, "_review_template_text", lambda _: template)
+    monkeypatch.setattr(mod, "_agent_author", lambda _: "worker")
+    monkeypatch.setattr(mod, "_reviewer_backend", lambda: "codex")
+    monkeypatch.setattr(mod, "_complexity", lambda *_: {"paths": ["app.py"], "files": 1, "lines": 3000})
+    monkeypatch.setattr(codex_reviewer, "_setting", lambda _name, _env, default="": default)
+    monkeypatch.setattr(mod, "CLOSE_BLOBS_PER_WINDOW", 8)
+    models = []
+
+    def transport(_command, prompt, *, model, timeout, env):
+        models.append(model)
+        return json.dumps({"files": _response(mod, prompt)}), {}
+
+    monkeypatch.setattr(codex_reviewer, "run_isolated_review", transport)
+    cycle = {"id": 1}
+    assert mod._review_bulk_gate({}, cycle, require_full=True, budget_s=200, rereview=rereview)
+    cycle = {"id": 1}
+    assert mod._review_bulk_gate({}, cycle, require_full=True, budget_s=200, rereview=rereview) is None
+    assert models == ["gpt-6.3-astra", "gpt-6.3-astra"]
 
 
 @pytest.mark.parametrize("obstacle", ["different checkout", "uncommitted changes", "preexisting changes", "newly staged", "reset to base",
