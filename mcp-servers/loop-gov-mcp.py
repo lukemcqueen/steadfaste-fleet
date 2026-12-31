@@ -3031,7 +3031,10 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
                         " verdict=excluded.verdict, findings_json=excluded.findings_json,"
                         " reviewer_model=excluded.reviewer_model, ts=excluded.ts,"
                         " batch_context=excluded.batch_context, write_id=excluded.write_id"
-                        " WHERE bulk_path_reviews.write_id IS ?",
+                        # Retain a validated blocker even if another session wrote
+                        # CLEAN after our snapshot. A stale CLEAN never wins the race.
+                        " WHERE bulk_path_reviews.write_id IS ?"
+                        " OR (excluded.verdict='FINDINGS' AND bulk_path_reviews.verdict='CLEAN')",
                         [(*keys[path], row["verdict"], row["findings_json"], actual_model or reviewer_label,
                           _now_iso(), context, str(uuid.uuid4()), prior.get(path, {}).get("write_id"))
                          for path, row in replies.items()])

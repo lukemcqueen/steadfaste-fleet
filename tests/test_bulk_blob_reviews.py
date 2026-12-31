@@ -228,6 +228,31 @@ def test_a_concurrent_blocking_write_is_not_replaced_by_a_stale_clean_reply(batc
         conn.close()
 
 
+def test_a_blocking_reply_survives_a_concurrent_clean_insert(batch):
+    mod, _, blobs, diffs = batch
+    target = "f00.py"
+
+    def reviewer(prompt):
+        files = _response(mod, prompt)
+        finding = next(file for file in files if file["path"] == target)
+        context = json.dumps({target: (blobs[target], mod._bulk_diff_identity(diffs[target]))})
+        with mod.closing(mod._db()) as conn, conn:
+            conn.execute(
+                "INSERT INTO bulk_path_reviews (repo_key, path, blob_sha, diff_hash, rules_rev,"
+                " verdict, findings_json, reviewer_model, ts, batch_context, write_id)"
+                " VALUES (?, ?, ?, ?, ?, 'CLEAN', '[]', 'peer', '', ?, 'peer-insert')",
+                (mod._bulk_repo_key(Path("/tmp")), target, blobs[target],
+                 mod._bulk_diff_identity(diffs[target]), mod._bulk_rules_rev(batch[1]), context))
+        finding.update(verdict="FINDINGS", findings=[_finding("high")])
+        return json.dumps({"files": files})
+
+    result = _judge(batch, reviewer)
+    assert result["remaining_paths"] == [target]
+    assert [finding["finding_id"] for finding in result["blocking"]] == ["ADV-test-1"]
+    reused = _judge(batch, lambda _: pytest.fail("an unchanged known blocker needs no new review"))
+    assert reused["blocking"] == result["blocking"]
+
+
 def test_the_deadline_bounds_the_snapshot_of_a_range_larger_than_one_batch(batch, monkeypatch, tmp_path):
     mod, template, blobs, _ = batch
     elapsed = 0
