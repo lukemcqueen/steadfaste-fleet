@@ -213,9 +213,14 @@ def test_rereview_calls_the_invalidator_and_reports_the_count():
 
 
 def test_rereview_does_not_report_clean_while_required_bulk_coverage_is_pending():
+    _check_rereview_with_pending_paths("per-blob", "FINDINGS")
+    _check_rereview_with_pending_paths("t/judge", "REVIEW_INCOMPLETE")
+
+
+def _check_rereview_with_pending_paths(reviewer_id, refusal):
     mod = _mod()
-    _seed_cycle(mod, reviewer_id="per-blob")
-    lock = {"task_id": "t", "close_refused": {"cycle_id": 4242, "verdict": "FINDINGS"}}
+    _seed_cycle(mod, reviewer_id=reviewer_id)
+    lock = {"task_id": "t", "close_refused": {"cycle_id": 4242, "verdict": refusal}}
     mod._verify_lock_for_task = lambda *_: (lock, None)
     mod._read_lock = lambda _: lock
 

@@ -21,7 +21,6 @@ Tools:
 import ast
 import asyncio
 import importlib.util
-import glob
 import hashlib
 import json
 import logging
@@ -2737,53 +2736,8 @@ def _bulk_blob_reply(text: str, wave: list[tuple[str, str]]) -> dict[str, dict]:
     return rows
 
 
-def _legacy_bulk_receipts(repo_key: str, base: str) -> list[dict]:
-    """Only explicit coverage in accepted receipts can carry a legacy verdict forward."""
-    slug = Path(repo_key).parent.name
-    receipts = []
-    for path in GOVERNANCE_STATE_DIR.glob(f"{REVIEW_RECEIPT_PREFIX}{glob.escape(slug)}-*.json"):
-        try:
-            receipt = json.loads(path.read_text())
-            if (isinstance(receipt, dict) and receipt.get("verdict") == "CLEAN"
-                    and not receipt.get("review_scope")
-                    and receipt.get("base_sha") == base and isinstance(receipt.get("tip_sha"), str)
-                    and isinstance(receipt.get("reviewed_blobs"), dict)
-                    and isinstance(receipt.get("reviewed_files"), list)
-                    and all(isinstance(p, str) for p in receipt["reviewed_files"])
-                    and isinstance(receipt.get("repo_path"), str)
-                    and _bulk_repo_key(Path(receipt["repo_path"])) == repo_key):
-                receipts.append(receipt)
-        except (OSError, ValueError):
-            continue
-    return receipts
-
-
 def _bulk_diff_hash(entry: dict) -> str:
     return hashlib.sha256(entry["diff"].encode()).hexdigest()
-
-
-def _legacy_bulk_rows(repo, base, keys, receipts, legacy, rules_rev):
-    rows = {}
-    for receipt in receipts:
-        reviewed = receipt["reviewed_blobs"]
-        # Legacy receipts lack per-batch context. Treat every path in the receipt
-        # as potentially relevant, and reuse only when that whole context agrees.
-        if not reviewed or set(reviewed) != set(receipt["reviewed_files"]):
-            continue
-        if any(path not in keys or keys[path][2] != sha for path, sha in reviewed.items()):
-            continue
-        try:
-            if any(_bulk_diff_hash(_bulk_file(repo, base, receipt["tip_sha"], path, sha)[0]) != keys[path][3]
-                   for path, sha in reviewed.items()):
-                continue
-        except ValueError:
-            continue
-        for path, sha in reviewed.items():
-            row = legacy.get(sha)
-            if (list(reviewed.values()).count(sha) == 1 and row and row["verdict"] == "CLEAN"
-                    and _admissible(row, rules_rev)):
-                rows[path] = row
-    return rows
 
 
 def _bulk_context_matches(path, encoded_context, keys) -> bool:
@@ -2814,13 +2768,8 @@ def _bulk_snapshot(repo, base, head, blobs, rules_rev, conn, *, max_candidates=0
             " WHERE repo_key=? AND path=? AND blob_sha=? AND diff_hash=? AND rules_rev=?", key).fetchone()
         if recorded:
             prior[path] = dict(recorded)
+    # A legacy SHA-only row cannot identify what path the reviewer saw.
     rows = {path: row for path, row in prior.items() if _bulk_context_matches(path, row["batch_context"], keys)}
-    missing = {path: blobs[path] for path in keys if path not in prior}
-    receipts = _legacy_bulk_receipts(repo_key, base) if missing else []
-    if receipts:
-        legacy = _blob_verdict_rows(missing, conn=conn)
-        rows.update({path: row for path, row in _legacy_bulk_rows(
-            repo, base, keys, receipts, legacy, rules_rev).items() if path in missing})
     candidates = []
     for path in (p for p in keys if p not in rows):
         if len(candidates) >= max_candidates:
@@ -7718,7 +7667,7 @@ def _stored_review(cycle_id) -> Optional[dict]:
     conn = _db()
     try:
         row = conn.execute(
-            "SELECT verdict, findings_json, summary, fingerprint"
+            "SELECT verdict, findings_json, summary, fingerprint, reviewer_id"
             " FROM adversarial_reviews WHERE cycle_id=?", (cycle_id,)).fetchone()
         return dict(row) if row else None
     except sqlite3.Error:
@@ -7855,6 +7804,13 @@ def _invalidate_range_blob_verdicts(repo: Optional[Path], base: str, *,
     return cleared
 
 
+def _requires_bulk_review(cycle_id, review, *markers) -> bool:
+    return (review or {}).get("reviewer_id") in {"bulk", "per-blob"} or any(
+        marker.get("cycle_id") == cycle_id and marker.get("verdict") in {
+            "REVIEW_INCOMPLETE", "REVIEWER_UNAVAILABLE", "REVIEW_PENDING", "REVIEW_WINDOW_SPENT"}
+        for marker in markers)
+
+
 def _rereview_change(args: dict) -> CallToolResult:
     """Re-judge an OPEN cycle after its findings were fixed.
 
@@ -7934,6 +7890,7 @@ def _rereview_change(args: dict) -> CallToolResult:
     log.info("rereview: cycle %s task %s — verdict was %s, material changed",
              cycle_id, task_id, old_verdict)
 
+    previous_marker = dict((_read_lock(args) or {}).get("close_refused") or {})
     review_started = time.monotonic()
     block = _adversarial_review_gate(lock, cycle, force=True, medium_gate=False)
     if block is not None:
@@ -7945,10 +7902,7 @@ def _rereview_change(args: dict) -> CallToolResult:
             + "\n".join(c.text for c in block.content if getattr(c, "text", None))))])
 
     marker = (_read_lock(args) or {}).get("close_refused") or {}
-    needs_bulk = rev["reviewer_id"] == "per-blob" or (
-        marker.get("cycle_id") == cycle_id and marker.get("verdict") in {
-            "REVIEW_INCOMPLETE", "REVIEWER_UNAVAILABLE"})
-    if needs_bulk:
+    if _requires_bulk_review(cycle_id, dict(rev), previous_marker, marker):
         bulk_block = _complete_push_range_blobs(
             lock, cycle, require_full=True, cap=CLOSE_BLOBS_PER_WINDOW,
             budget_s=_close_budget_left(review_started))
@@ -9309,7 +9263,10 @@ def _end_change(args: dict) -> CallToolResult:
     plan_block = None if _eval_off else _plan_review_gate(cycle_data or {})
     if plan_block is not None:
         return plan_block
-    review_block = _adversarial_review_gate(lock, cycle_data or {},
+    cycle_data = cycle_data or {}
+    previous_marker = dict(lock.get("close_refused") or {})
+    previous_review = None if _eval_off else _stored_review(cycle_data.get("id"))
+    review_block = _adversarial_review_gate(lock, cycle_data,
                                             session_repo=_session_repo_path(args))
     if review_block is not None:
         return review_block
@@ -9323,14 +9280,15 @@ def _end_change(args: dict) -> CallToolResult:
     # into the review gate's own exits was the bug: the exit that writes no receipt
     # skipped it entirely (measured — a receipt with an EMPTY reviewed_blobs).
     blob_block = None if _eval_off else _complete_push_range_blobs(
-        lock, cycle_data or {},
+        lock, cycle_data,
         # REVIEW_WINDOW_SPENT is INCLUDED: a starved pass judged nothing, so there is still no
         # evidence standing behind any blob and the next close must keep demanding full coverage.
         # Dropping it here would let the early "not an always-review range" exit skip the pass
         # entirely on the retry — the close would then succeed with no per-blob coverage at all,
         # which is the opposite of what the engine-condition refusal is for.
-        require_full=str(((_read_lock(args) or {}).get("close_refused") or {})
-                         .get("verdict", "")) in ("REVIEW_INCOMPLETE", "REVIEW_WINDOW_SPENT"),
+        require_full=_requires_bulk_review(
+            cycle_data.get("id"), previous_review, previous_marker,
+            (_read_lock(args) or {}).get("close_refused") or {}),
         # What is LEFT of this close's window, and at most one blob call within it.
         cap=CLOSE_BLOBS_PER_WINDOW,
         budget_s=_close_budget_left(close_started))

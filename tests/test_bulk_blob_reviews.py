@@ -131,7 +131,7 @@ def test_reuse_requires_the_same_repo_and_diff(batch):
     assert requests == [list(blobs), list(blobs), list(blobs)]
 
 
-def test_legacy_receipt_reuses_only_the_exact_accepted_path(batch, tmp_path):
+def test_legacy_sha_only_row_cannot_be_promoted_by_a_receipt(batch, tmp_path):
     mod, template, blobs, _ = batch
     sha = blobs["f00.py"]
     blobs["f01.py"] = sha
@@ -144,11 +144,11 @@ def test_legacy_receipt_reuses_only_the_exact_accepted_path(batch, tmp_path):
 
     def responder(prompt):
         files = _response(mod, prompt)
-        assert [file["path"] for file in files] == list(blobs)[1:]
+        assert [file["path"] for file in files] == list(blobs)
         return json.dumps({"files": files})
 
     result = _judge(batch, responder)
-    assert result["calls"] == len(blobs) - 1 and not result["remaining"]
+    assert result["calls"] == len(blobs) and not result["remaining"]
 
 
 def test_deletion_only_requires_an_exact_diff_verdict(batch, monkeypatch, tmp_path):
