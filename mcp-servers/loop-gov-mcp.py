@@ -2880,9 +2880,14 @@ def _bulk_snapshot(repo, base, head, blobs, rules_rev, conn, *, deadline, max_ca
                 hinted.add(path)
     peers = set(peer_paths)
     paths = sorted(blobs, key=lambda path: (path in peers, path in hinted, path))
-    # Keep half of the remaining window for a response and the durable write.
-    prepare_until = (time.monotonic() + _bulk_seconds_left(deadline) / 2
-                     if max_candidates else deadline)
+    # Reserve reviewer time only if some paths lack even a cached verdict hint.
+    remaining = _bulk_seconds_left(deadline)
+    if not max_candidates:
+        prepare_until = deadline
+    elif len(hinted) == len(blobs) and not recheck_blockers:
+        prepare_until = deadline - min(10, remaining / 10)
+    else:
+        prepare_until = deadline - remaining / 2
     for path in paths:
         sha = blobs[path]
         try:
@@ -3169,6 +3174,9 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
     if "bulk_rows" in pb:
         cycle["_bulk_rows"] = pb["bulk_rows"]
         cycle["_bulk_coverage"] = pb["bulk_coverage"]
+        # The same close can publish its freshly captured cached verdicts.
+        # A model call can span configuration changes, so its result is rechecked.
+        cycle["_bulk_cached_snapshot"] = not (pb.get("calls") or pb.get("remaining"))
     remaining = pb.get("remaining") or []
     if pb.get("calls"):
         log.info("bulk close review: reviewed %d blob(s) of the push range in one request "
@@ -3420,7 +3428,7 @@ def _receipt_bail(reason: str, no_op: bool = False) -> str:
 
 def _write_review_receipt(cycle_id=None, args: dict | None = None,
                           state: dict | None = None, *, bulk_coverage: tuple | None = None,
-                          deadline: float | None = None) -> Optional[str]:
+                          deadline: float | None = None, cached_snapshot: bool = False) -> Optional[str]:
     """Write a SHA-bound CLEAN review receipt for the range about to be pushed.
 
     Returns None when a receipt was written, else the REASON it could not be.
@@ -3512,9 +3520,11 @@ def _write_review_receipt(cycle_id=None, args: dict | None = None,
             if any(objects[path][3] != sha for path, sha in reviewed_blobs.items()):
                 return _receipt_bail("reviewed blob identities do not match the exact bulk review range")
             patch_deadline = time.monotonic() + timeout if deadline is None else deadline
-            if any(_bulk_diff_identity(_bulk_file(repo_path, base, head, path, reviewed_blobs[path],
-                                                  patch_deadline)[0]["diff"]) != reviewed_diffs.get(path)
-                   for path in files):
+            if not cached_snapshot and any(
+                _bulk_diff_identity(_bulk_file(repo_path, base, head, path, reviewed_blobs[path],
+                                               patch_deadline)[0]["diff"]) != reviewed_diffs.get(path)
+                for path in files
+            ):
                 return _receipt_bail("Git diff inputs changed after bulk review")
             if deadline is not None:
                 _bulk_seconds_left(deadline)
@@ -9590,7 +9600,8 @@ def _end_change(args: dict) -> CallToolResult:
     # the gate stops objecting, whichever path got us there.
     bulk_coverage = cycle_data.get("_bulk_coverage")
     receipt_fail = _write_review_receipt(task_id, args, state=lock, **(
-        {"bulk_coverage": bulk_coverage, "deadline": close_started + CLOSE_TOTAL_BUDGET_S}
+        {"bulk_coverage": bulk_coverage, "deadline": close_started + CLOSE_TOTAL_BUDGET_S,
+         "cached_snapshot": cycle_data.get("_bulk_cached_snapshot", False)}
         if bulk_coverage is not None else {}))
     if bulk_coverage is not None and receipt_fail and not receipt_fail.startswith(_RECEIPT_NO_OP):
         return CallToolResult(content=[TextContent(type="text", text=(

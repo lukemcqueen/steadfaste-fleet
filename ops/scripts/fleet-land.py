@@ -168,6 +168,7 @@ class Repo:
         self.last = self.dir / "last.json"
         self.in_flight = self.dir / "pushing.json"
         self.unresolved_maps = self.dir / "unresolved-deploy-maps.json"
+        self.pending_deployment = self.dir / "pending-deployment.json"
         self.log = self.dir / "land.log"
 
     def enabled(self) -> bool:
@@ -271,6 +272,9 @@ class Landing:
         self.repo = repo
         self.lock_fd = lock_fd
         self.previous = read_json(repo.last)
+        saved = read_json(repo.pending_deployment)
+        if saved:
+            self.previous["deployment"] = saved
         self.failed = self.previous.get("failed") or {}      # tip -> why it failed when it was tried alone
         self.result = {"landed": [], "left_out": {}, "notes": []}
         self.pushed = ""
@@ -288,8 +292,12 @@ class Landing:
         deployment = self.result.get("deployment")
         if deployment:
             self.save_deployment(deployment)
+            if deployment["status"] != "verified":
+                write_json(self.repo.pending_deployment, deployment)
         write_json(self.repo.last, {**self.result, "failed": self.failed, "main": self.pushed,
                                     "repo": str(self.repo.main), "at": time.time()})
+        if deployment and deployment["status"] == "verified":
+            self.repo.pending_deployment.unlink(missing_ok=True)
 
     def save_deployment(self, deployment):
         write_json(self.repo.dir / f"deployment-{deployment['tip']}.json",
@@ -609,7 +617,8 @@ def sweep() -> int:
             continue
         if repo and repo.enabled() and repo.dir == directory and not landing_running(repo):
             waiting = [r for r in repo.records() if r["tip"] not in (last.get("failed") or {})]
-            pending_deploy = bool(in_flight) or (last.get("deployment") or {}).get("status") == "pending"
+            deployment = read_json(repo.pending_deployment) or last.get("deployment") or {}
+            pending_deploy = bool(in_flight) or deployment.get("status") == "pending"
             if (waiting or pending_deploy) and (not repo.other_locks() or
                                                 (waiting and time.time() - waiting[0].get("at", 0) > MAX_WAIT_S)):
                 print(f"fleet-land: processing {names(waiting) or 'deployment verification'} in {repo.main}")

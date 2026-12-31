@@ -223,7 +223,7 @@ def test_a_concurrent_blocking_write_is_not_replaced_by_a_stale_clean_reply(batc
         conn.close()
 
 
-def test_the_deadline_bounds_the_snapshot_of_a_range_larger_than_one_batch(batch, monkeypatch):
+def test_the_deadline_bounds_the_snapshot_of_a_range_larger_than_one_batch(batch, monkeypatch, tmp_path):
     mod, template, blobs, _ = batch
     elapsed = 0
     requests = []
@@ -246,8 +246,22 @@ def test_the_deadline_bounds_the_snapshot_of_a_range_larger_than_one_batch(batch
     for _ in range(0, len(blobs), 2):
         mod._complete_blob_reviews(*args, cap=16, budget_s=3, bulk=True)
     assert requests == [list(blobs)[i:i + 2] for i in range(0, len(blobs), 2)]
-    result = mod._complete_blob_reviews(*args, cap=16, budget_s=40, bulk=True)
-    assert not result["remaining"] and result["calls"] == 0
+    monkeypatch.setattr(mod, "_lock_repo", lambda _: Path("/tmp"))
+    monkeypatch.setattr(mod, "_review_template_text", lambda _: template)
+    monkeypatch.setattr(mod, "_agent_author", lambda _: "worker")
+    monkeypatch.setattr(mod, "_reviewer_label", lambda _: "test")
+    monkeypatch.setattr(mod, "BLOB_REVIEW_MIN_CALL_S", 1)
+    monkeypatch.setattr(mod, "_call_reviewer", lambda *a, **k: pytest.fail("the exact verdicts are already stored"))
+    cycle = {"id": 1}
+    started = elapsed
+    assert mod._complete_push_range_blobs({}, cycle, cx={"lines": 1}, require_full=True,
+                                          cap=16, budget_s=20) is None
+    assert cycle["_bulk_cached_snapshot"] and 10 < elapsed - started < 20
+    lock = {"repo_path": "/tmp", "repo_slug": "tmp"}
+    assert mod._write_review_receipt(state=lock, bulk_coverage=cycle["_bulk_coverage"],
+                                     cached_snapshot=True, deadline=started + 20) is None
+    assert elapsed - started == len(blobs)
+    assert len(list(tmp_path.glob(".reviewed-*.json"))) == 1
 
 
 def test_later_git_timeout_preserves_prepared_candidates(batch, monkeypatch):

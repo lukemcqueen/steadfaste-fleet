@@ -168,6 +168,13 @@ def test_later_push_resolves_the_earlier_pending_deployment(tmp_path, monkeypatc
         host.commit(host.main, "outside-queue.txt", "external advance\n")
         git(host.main, "push", "-q", "origin", "main")
         assert host.run()["deployment"]["status"] == "superseded"
+        abandoned = host.branch("abandoned", file="abandoned.txt", reviewed=False)
+        host.land.write_json(repo.in_flight, {"repo": str(host.main), "base": first_tip,
+                                              "tip": git(abandoned, "rev-parse", "HEAD")})
+        empty = host.run()
+        assert "did not reach main" in " ".join(empty["notes"])
+        assert not empty["landed"]
+        assert json.loads(repo.pending_deployment.read_text())["status"] == "superseded"
 
     second = host.branch("second", 2)
     host.close(second)
@@ -366,6 +373,7 @@ def test_landing_records_exact_deployment_evidence_and_sweep_retries_pending(tmp
     assert host.started[-1] == ("--if-idle",)
     result = host.run()
     assert result["deployment"]["status"] == "verified"
+    assert not landing_repo.pending_deployment.exists()
     assert result["deployment"]["verification_exit"] == 0
     receipt = host.land.Repo(host.main).dir / f"deployment-{expected_tip}.json"
     assert json.loads(receipt.read_text())["test_receipt"] == str(test_receipt)
