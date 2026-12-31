@@ -2706,8 +2706,11 @@ def _bulk_patch(repo, path, args, deadline):
     """Read at most one file's byte allowance and always reap Git."""
     deadline = min(deadline, time.monotonic() + 15)
     argv = ["git", "-C", str(repo), "--no-replace-objects", *args]
+    env = {**os.environ, "LC_ALL": "C"}
+    # Git lets this legacy variable override even the explicit -U3 flag.
+    env.pop("GIT_DIFF_OPTS", None)
     output = bytearray()
-    with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+    with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env) as proc:
         try:
             with selectors.DefaultSelector() as selector:
                 selector.register(proc.stdout, selectors.EVENT_READ)
@@ -2855,7 +2858,7 @@ def _bulk_render_inputs(repo, paths, deadline):
 
 
 def _bulk_diff_identity(objects, render_inputs) -> str:
-    return hashlib.sha256(("git-objects-v4 " + " ".join((*objects, *render_inputs))).encode()).hexdigest()
+    return hashlib.sha256(("git-objects-v5 " + " ".join((*objects, *render_inputs))).encode()).hexdigest()
 
 
 def _bulk_recorded_rows(conn, keys, deadline):

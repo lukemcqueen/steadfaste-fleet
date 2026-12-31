@@ -79,13 +79,14 @@ def _lib(name: str):
     return mod
 
 
-def git(repo, *args) -> subprocess.CompletedProcess:
+def git(repo, *args, lock_fd=None) -> subprocess.CompletedProcess:
     """Run git. A command that can hang (network, hooks) is stopped after its limit with exit 124: run.lock is held
     meanwhile, and a landing that never ends would block every later one without a word."""
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_NO_REPLACE_OBJECTS": "1"}
     cmd, limit = ["git", "-C", str(repo), *args], GIT_LIMIT_S.get(args[0])
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
-                            stdin=subprocess.DEVNULL, start_new_session=limit is not None)
+                            stdin=subprocess.DEVNULL, start_new_session=limit is not None,
+                            pass_fds=() if lock_fd is None else (lock_fd,))
     try:
         said, err = proc.communicate(timeout=limit)
         return subprocess.CompletedProcess(cmd, proc.returncode, said, err)
@@ -379,7 +380,7 @@ class Landing:
                     write_json(self.repo.in_flight, {"base": base, "tip": tip,
                                                     "branches": [r["branch"] for r in merged],
                                                     "repo": str(self.repo.main)})
-                push = git(tree, "push", "origin", "HEAD:refs/heads/main")
+                push = git(tree, "push", "origin", "HEAD:refs/heads/main", lock_fd=self.lock_fd)
                 now = self.fetch() if push.returncode != 0 else ""
                 if push.returncode == 0 or is_ancestor(self.repo.main, tip, MAIN):     # stopped, but it had arrived
                     self.pushed = tip

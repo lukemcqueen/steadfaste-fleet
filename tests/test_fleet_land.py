@@ -150,23 +150,32 @@ def test_later_push_resolves_the_earlier_pending_deployment(tmp_path, monkeypatc
     assert json.loads((repo.dir / f"deployment-{second_tip}.json").read_text())["status"] == "pending"
 
 
-def test_deployment_keeps_exclusive_landing_lock_after_worker_dies(host):
+@pytest.mark.parametrize("operation", ["push", "deploy"])
+def test_active_job_keeps_exclusive_landing_lock_after_worker_dies(host, operation):
     landing = host.land.Repo(host.main)
     landing.dir.mkdir(parents=True)
     tip = git(host.main, "rev-parse", "HEAD")
     host.land.write_json(landing.last, {"repo": str(host.main),
                                       "deployment": {"base": tip, "tip": tip, "status": "pending"}})
     pid_file = host.tmp / "deployment-pid"
+    if operation == "push":
+        host.commit(host.main, "push-test.txt", "work to push\n")
+        hook = host.hooks / "pre-push"
+        hook.write_text(f'#!/bin/bash\nprintf "%s" "$PPID" > "{pid_file}"\nsleep 20\n')
+        hook.chmod(0o755)
     worker_code = """import fcntl, runpy, sys
 from pathlib import Path
 land = runpy.run_path(sys.argv[1])
 child = [sys.executable, "-c", "import os,time,sys; open(sys.argv[1],'w').write(str(os.getpid())); time.sleep(20)", sys.argv[3]]
 with open(sys.argv[2], "w") as lock:
     fcntl.flock(lock, fcntl.LOCK_EX)
-    land["deployment_command"](child, Path.cwd(), 10, lock.fileno())
+    if sys.argv[4] == "push":
+        land["git"](Path.cwd(), "push", "origin", "HEAD:refs/heads/main", lock_fd=lock.fileno())
+    else:
+        land["deployment_command"](child, Path.cwd(), 10, lock.fileno())
 """
     worker = subprocess.Popen([sys.executable, "-c", worker_code, str(host.scripts / "fleet-land.py"),
-                               str(landing.dir / "run.lock"), str(pid_file)])
+                               str(landing.dir / "run.lock"), str(pid_file), operation], cwd=host.main)
     child = None
     try:
         stop = time.monotonic() + 5
@@ -236,10 +245,10 @@ def test_landing_records_exact_deployment_evidence_and_sweep_retries_pending(tmp
     host.close(topic)
     real_git = host.land.git
 
-    def interrupt_after_push(repo, *args):
+    def interrupt_after_push(repo, *args, **kwargs):
         if before_push and args[:3] == ("push", "origin", "HEAD:refs/heads/main"):
             raise SystemExit("interrupted before the push")
-        result = real_git(repo, *args)
+        result = real_git(repo, *args, **kwargs)
         if args[:3] == ("push", "origin", "HEAD:refs/heads/main"):
             assert result.returncode == 0
             raise SystemExit("interrupted after the remote accepted the push")
@@ -479,8 +488,8 @@ def test_a_push_that_arrived_before_it_was_stopped_counts_as_landed(host, monkey
     host.close(tree)
     real = host.land.git
 
-    def stopped(repo, *args):
-        r = real(repo, *args)
+    def stopped(repo, *args, **kwargs):
+        r = real(repo, *args, **kwargs)
         return subprocess.CompletedProcess(r.args, 124, "", "stopped") if args[0] == "push" else r
 
     monkeypatch.setattr(host.land, "git", stopped)

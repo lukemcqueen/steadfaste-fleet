@@ -848,12 +848,12 @@ def test_bulk_patch_preserves_carriage_returns_and_ignores_replacement_objects(b
     git("config", "core.autocrlf", "false")
     git("commit", "--allow-empty", "-qm", "root")
     path = repo / "text.txt"
-    path.write_bytes(b"one\ntwo\n")
+    path.write_bytes(b"surrounding line\none\ntwo\n")
     git("add", "text.txt")
     git("commit", "-qm", "base")
     base = git("rev-parse", "HEAD")
     git("update-ref", "refs/remotes/origin/main", base)
-    path.write_bytes(b"one\r\ntwo\r\n")
+    path.write_bytes(b"surrounding line\none\r\ntwo\r\n")
     git("add", "text.txt")
     git("commit", "-qm", "change line endings")
     head = git("rev-parse", "HEAD")
@@ -868,6 +868,17 @@ def test_bulk_patch_preserves_carriage_returns_and_ignores_replacement_objects(b
     result = mod._complete_blob_reviews(
         repo, template, {"head_sha": head}, reviewer, bulk=True)
     assert not result["remaining"]
+    sha = git("--no-replace-objects", "rev-parse", f"{head}:text.txt")
+    patch_before = mod._bulk_file(repo, base, head, "text.txt", sha, mod.time.monotonic() + 10)
+    monkeypatch.setenv("GIT_DIFF_OPTS", "--unified=0")
+    ambient = git("--no-replace-objects", "diff", "-U3", base, head)
+    assert "\n surrounding line\n" not in ambient
+    assert "\n surrounding line\n" in patch_before[0]["diff"]
+    assert mod._bulk_file(repo, base, head, "text.txt", sha, mod.time.monotonic() + 10) == patch_before
+    assert not mod._complete_blob_reviews(
+        repo, template, {"head_sha": head},
+        lambda *a, **kw: pytest.fail("identical pinned rendering reuses the verdict"),
+        bulk=True)["remaining"]
     monkeypatch.setattr(mod, "_review_template_text", lambda _: template)
     assert mod._write_review_receipt(state={"repo_path": str(repo), "repo_slug": repo.name},
                                      bulk_coverage=result["bulk_coverage"]) is None
