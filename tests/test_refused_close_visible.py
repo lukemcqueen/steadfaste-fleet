@@ -356,7 +356,9 @@ def test_bulk_review_does_not_dispatch_when_tested_tip_or_base_moves(tmp_path, m
     assert "tested review" in _block_text(block), _block_text(block)
 
 
-@pytest.mark.parametrize("case", ["HEAD", "refs/remotes/origin/main", "budget-remains", "budget-exhausted"])
+@pytest.mark.parametrize("case", [
+    "HEAD", "refs/remotes/origin/main", "budget-remains", "budget-exhausted", "budget-preparation",
+])
 def test_range_review_respects_the_admitted_refs_and_deadline(tmp_path, monkeypatch, case):
     repo = _make_repo(tmp_path)
     monkeypatch.setattr(mcp, "GOVERNANCE_STATE_DIR", tmp_path / "state")
@@ -385,6 +387,7 @@ def test_range_review_respects_the_admitted_refs_and_deadline(tmp_path, monkeypa
             "started_at": "2000-01-01T00:00:00Z"}
     cycle = {"id": 977}
     budget_test = case.startswith("budget")
+    git_waits = []
     if budget_test:
         clock = [100.0]
         monkeypatch.setattr(mcp.time, "monotonic", lambda: clock[0])
@@ -392,10 +395,15 @@ def test_range_review_respects_the_admitted_refs_and_deadline(tmp_path, monkeypa
         cycle["_review_deadline"] = 110.0
 
         def preflight(*args, **kwargs):
-            if "review-gate" not in args[0]:
-                return real_run(*args, **kwargs)
-            clock[0] += 8 if case == "budget-remains" else 10
-            return subprocess.CompletedProcess(args[0], 0)
+            command = args[0]
+            if "review-gate" in command:
+                clock[0] += 10 if case == "budget-exhausted" else 8
+                return subprocess.CompletedProcess(command, 0)
+            if case == "budget-preparation" and "log" in command and "--format=%H" in command:
+                git_waits.append(kwargs["timeout"])
+                clock[0] += kwargs["timeout"]
+                raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+            return real_run(*args, **kwargs)
 
         monkeypatch.setattr(mcp.subprocess, "run", preflight)
     assert mcp._focused_review_gate(lock, cycle) is None
@@ -415,8 +423,10 @@ def test_range_review_respects_the_admitted_refs_and_deadline(tmp_path, monkeypa
         assert calls == [2.0]
         assert block is None and recorded
         return
-    if case == "budget-exhausted":
+    if case in {"budget-exhausted", "budget-preparation"}:
         assert not calls and not recorded
+        if case == "budget-preparation":
+            assert git_waits == [2.0]
         assert "review window" in _block_text(block)
         return
     assert len(calls) == 1

@@ -39,6 +39,7 @@ import urllib.error
 import urllib.request
 import uuid
 from contextlib import ExitStack, closing
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -5912,7 +5913,10 @@ def _reviewer_env_timeout(env_name: str, default: int) -> int:
     return max(1, requested)
 
 
-def _git_capture(repo: Path, *args: str, timeout: int = 15, preserve_newlines: bool = False) -> str:
+_RANGE_REVIEW_DEADLINE: ContextVar[float | None] = ContextVar("range_review_deadline", default=None)
+
+
+def _git_capture(repo: Path, *args: str, timeout: float = 15, preserve_newlines: bool = False) -> str:
     """Run a read-only git command in `repo`, return stdout ("" on any error).
 
     Failures are LOGGED, never silently dropped (2026-10-07). "" is a legitimate
@@ -5924,6 +5928,8 @@ def _git_capture(repo: Path, *args: str, timeout: int = 15, preserve_newlines: b
     if not str(repo):
         log.warning("_git_capture called with an empty repo — refusing to guess")
         return ""
+    deadline = _RANGE_REVIEW_DEADLINE.get()
+    timeout = _bulk_git_timeout(deadline, timeout)
     try:
         p = subprocess.run(  # noqa: S603,S404 — fixed argv, git -C
             ["git", "-C", str(repo), "--no-replace-objects", *args],
@@ -5931,6 +5937,8 @@ def _git_capture(repo: Path, *args: str, timeout: int = 15, preserve_newlines: b
         )
         stdout = p.stdout.decode("utf-8") if preserve_newlines else p.stdout
     except Exception as e:
+        if deadline is not None and isinstance(e, subprocess.TimeoutExpired):
+            raise TimeoutError(f"Git timed out preparing the review range in {repo}") from e
         log.warning("_git_capture(%s) failed in %s: %s", args, repo, e)
         return ""
     if p.returncode != 0:
@@ -8878,6 +8886,21 @@ def _adversarial_review_gate(lock: dict, cycle: dict,
                             force: bool = False,
                             session_repo: Optional[Path] = None,
                             medium_gate: bool = True) -> Optional[CallToolResult]:
+    # All nested Git reads, including attribution and complexity measurement,
+    # draw from this review's deadline without affecting parallel sessions.
+    deadline_token = _RANGE_REVIEW_DEADLINE.set(cycle.get("_review_deadline"))
+    try:
+        return _review_committed_range(lock, cycle, force, session_repo, medium_gate)
+    except TimeoutError as exc:
+        return CallToolResult(content=[TextContent(
+            type="text", text=f"Cannot complete code review within the shared review window: {exc}")],
+            isError=True)
+    finally:
+        _RANGE_REVIEW_DEADLINE.reset(deadline_token)
+
+
+def _review_committed_range(lock: dict, cycle: dict, force: bool,
+                            session_repo: Optional[Path], medium_gate: bool) -> Optional[CallToolResult]:
     """The complexity-gated hard gate. Returns None (proceed) or a block result.
 
     Simple changes pass through. Complex changes must earn a CLEAN review;
@@ -9266,10 +9289,6 @@ def _adversarial_review_gate(lock: dict, cycle: dict,
     except _FocusedReviewRangeChanged as exc:
         return CallToolResult(content=[TextContent(type="text", text=f"Cannot start code review: {exc}")],
                               isError=True)
-    except TimeoutError:
-        return CallToolResult(content=[TextContent(
-            type="text", text="Cannot start code review: the review window was spent during preparation.")],
-            isError=True)
     try:
         reviewer_text = _call_reviewer(prompt, author=_author, cx=cx, **review_options)
     except CodexReviewTimeout:
@@ -9300,7 +9319,7 @@ def _adversarial_review_gate(lock: dict, cycle: dict,
         return None
 
     try:
-        _check_focused_review_range(repo, focused_range)
+        _check_focused_review_range(repo, focused_range, review_deadline)
     except _FocusedReviewRangeChanged as exc:
         return CallToolResult(content=[TextContent(type="text", text=f"Cannot finish code review: {exc}")],
                               isError=True)
@@ -9767,9 +9786,11 @@ def _end_change(args: dict) -> CallToolResult:
     focused_range = cycle_data.get("_focused_review_range")
     receipt_options = {}
     if bulk_coverage is not None:
-        receipt_options.update(bulk_coverage=bulk_coverage, deadline=close_started + CLOSE_TOTAL_BUDGET_S)
+        receipt_options["bulk_coverage"] = bulk_coverage
     if focused_range is not None:
         receipt_options["focused_range"] = focused_range
+    if receipt_options:
+        receipt_options["deadline"] = cycle_data["_review_deadline"]
     receipt_fail = _write_review_receipt(task_id, args, state=lock, **receipt_options)
     if (bulk_coverage is not None or focused_range is not None) and (
             receipt_fail and not receipt_fail.startswith(_RECEIPT_NO_OP)):
