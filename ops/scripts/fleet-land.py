@@ -496,20 +496,32 @@ class Landing:
         elif main == Path.home().resolve() / "steadfaste-fleet":
             deployment = self.result["deployment"]
             base, tip = deployment["base"], deployment["tip"]
-            if deployment["status"] in {"verified", "superseded"}:
+            if deployment["status"] == "verified":
                 return
             remote_tip = out(main, "rev-parse", MAIN)
             if remote_tip != tip:
-                deployment["status"] = "superseded"
-                deployment["superseded_by"] = remote_tip
-                self.result["notes"].append(f"deployment verification for {tip[:9]} superseded by newer main")
-                return
+                if not is_ancestor(main, tip, remote_tip):
+                    self.result["notes"].append(f"deployment verification pending: {tip[:9]} is not in current main")
+                    return
+                self.begin_deployment(tip, remote_tip, remote_tip, self.snapshot_deploy_manifest(remote_tip))
+                deployment = self.result["deployment"]
+                deployment["external_successor"] = True
+                self.pushed = tip = remote_tip
+                base = deployment["base"]
+                self.save()
+                self.result["notes"].append(f"carrying deployment verification forward to {tip[:9]}")
             trc = _lib("test-receipt-check")
-            receipt, reason = trc.scan(state_dir(), self.repo.slug, main, base, tip,
-                                       trc.touches_always_review(main, base, tip))
+            needs_review = trc.touches_always_review(main, base, tip)
+            receipt, reason = trc.scan(state_dir(), self.repo.slug, main, base, tip, needs_review)
             if not receipt:
                 self.result["notes"].append(f"deployment verification pending: no test receipt for {tip[:9]} ({reason})")
                 return
+            if deployment.get("external_successor") and needs_review:
+                reviewed, _ = _lib("review-receipt-check").scan_covering(
+                    state_dir(), self.repo.slug, tip, base, main)
+                if not reviewed:
+                    self.result["notes"].append(f"deployment verification pending: no review receipt for {tip[:9]}")
+                    return
             deployment["test_receipt"] = str(receipt)
             try:
                 rc = deployment_command(["bash", str(main / "ops/scripts/fleet-dogfood.sh"), "--quiet"],
@@ -567,7 +579,7 @@ class Landing:
             self.say(str(stop))
             self.result["notes"].append(str(stop))
         prior = self.previous.get("deployment") or {}
-        if not self.pushed and prior.get("status") == "pending" and prior.get("base") and prior.get("tip"):
+        if not self.pushed and prior.get("status") in {"pending", "superseded"} and prior.get("base") and prior.get("tip"):
             self.result["deployment"] = dict(prior)
             self.result["landed"] = list(self.previous.get("landed") or [])
             self.pushed = prior["tip"]
@@ -618,7 +630,7 @@ def sweep() -> int:
         if repo and repo.enabled() and repo.dir == directory and not landing_running(repo):
             waiting = [r for r in repo.records() if r["tip"] not in (last.get("failed") or {})]
             deployment = read_json(repo.pending_deployment) or last.get("deployment") or {}
-            pending_deploy = bool(in_flight) or deployment.get("status") == "pending"
+            pending_deploy = bool(in_flight) or deployment.get("status") in {"pending", "superseded"}
             if (waiting or pending_deploy) and (not repo.other_locks() or
                                                 (waiting and time.time() - waiting[0].get("at", 0) > MAX_WAIT_S)):
                 print(f"fleet-land: processing {names(waiting) or 'deployment verification'} in {repo.main}")

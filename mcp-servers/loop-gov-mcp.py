@@ -2794,6 +2794,13 @@ def _bulk_blob_reviews(template: str, ctx: dict, candidates, run_reviewer,
     return _bulk_blob_reply(text, submitted), oversized, getattr(text, "reviewer_model", "")
 
 
+def _valid_review_findings(findings) -> bool:
+    severities = {"critical", "high", "medium", "low", "info"}
+    return isinstance(findings, list) and all(
+        isinstance(finding, dict) and isinstance(finding.get("severity"), str)
+        and finding["severity"].lower() in severities for finding in findings)
+
+
 def _bulk_blob_reply(text: str, wave: list[tuple[str, str]]) -> dict[str, dict]:
     """Require an explicit verdict for every requested path and exact blob SHA."""
     reply = load_review_json(text)
@@ -2801,7 +2808,6 @@ def _bulk_blob_reply(text: str, wave: list[tuple[str, str]]) -> dict[str, dict]:
         raise ValueError("review batch must return one files list")
     pending = dict(wave)
     rows: dict[str, dict] = {}
-    severities = {"critical", "high", "medium", "low", "info"}
     for item in reply["files"]:
         if not isinstance(item, dict) or set(item) != {"path", "blob_sha", "verdict", "findings"}:
             raise ValueError("review batch contains a malformed file verdict")
@@ -2809,9 +2815,7 @@ def _bulk_blob_reply(text: str, wave: list[tuple[str, str]]) -> dict[str, dict]:
         if not isinstance(path, str) or path not in pending or pending.pop(path) != sha:
             raise ValueError("review batch returned an unknown, duplicate or mismatched path or blob SHA")
         findings = item["findings"]
-        if not isinstance(findings, list) or any(
-                not isinstance(finding, dict) or str(finding.get("severity", "")).lower() not in severities
-                for finding in findings):
+        if not _valid_review_findings(findings):
             raise ValueError("review batch contains a malformed finding")
         if item["verdict"] not in ("CLEAN", "APPROVE", "FINDINGS") or (item["verdict"] == "FINDINGS" and not findings):
             raise ValueError("review batch contains an unusable verdict")
@@ -2859,6 +2863,13 @@ def _bulk_matching_rows(rows, keys):
             if _bulk_context_matches(path, row["batch_context"], keys)}
 
 
+_BULK_SCAN_LIMIT = (
+    "The exact cached-patch scan ran out of preparation time. "
+    "If this persists with the full close window, reduce the landing range to smaller, "
+    "independently governed batches. Every exact path still needs coverage."
+)
+
+
 def _bulk_snapshot(repo, base, head, blobs, rules_rev, conn, *, deadline, max_candidates=0,
                    peer_paths=(), recheck_blockers=False):
     """Hash the actual patches and keep bounded payloads for paths needing a verdict."""
@@ -2902,7 +2913,7 @@ def _bulk_snapshot(repo, base, head, blobs, rules_rev, conn, *, deadline, max_ca
                 if path not in prior or (recheck_blockers and not _bulk_covered_paths({path: prior[path]})):
                     staged[path] = (entry, size)
         except TimeoutError as exc:
-            refused.append(str(exc))
+            refused.append(_BULK_SCAN_LIMIT if len(hinted) == len(blobs) else str(exc))
             break
         except subprocess.TimeoutExpired:
             refused.append(f"Git timed out while preparing the patch for {path!r}.")
@@ -3021,6 +3032,7 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
         "remaining": [blobs[p] for p in remaining], "remaining_paths": remaining,
         "already_judged_paths": [p for p in remaining if p in rows],
         "calls": len(replies), "failed": failed, "oversized": " ".join(refused),
+        "cached_scan_limited": _BULK_SCAN_LIMIT in refused and not replies,
         "blocking": [finding for row in rows.values()
                      for finding in _blocking_findings(row["findings_json"])[0]],
         "bulk_rows": rows, "codex_error": codex_error,
@@ -3233,6 +3245,11 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
             "authorised; no receipt is written for a range with blocking findings."
         ))])
     if remaining:
+        if pb.get("cached_scan_limited"):
+            _mark_close_refused(cycle.get("id", 0), "REVIEW_PENDING", "[]", lock)
+            return CallToolResult(content=[TextContent(type="text", text=(
+                "Cannot close: " + _BULK_SCAN_LIMIT
+            ))])
         judged_shas = list(pb.get("already_judged") or [])
         never_judged = [sha for sha in remaining if sha not in set(judged_shas)]
         _mark_close_refused(cycle.get("id", 0), "REVIEW_PENDING", "[]", lock)
@@ -7130,7 +7147,7 @@ def _extract_verdict(text: str):
             if codex:
                 verdict = obj.get("verdict")
                 if (verdict not in ("CLEAN", "APPROVE", "FINDINGS")
-                        or not isinstance(obj.get("findings"), list)
+                        or not _valid_review_findings(obj.get("findings"))
                         or (verdict == "FINDINGS" and not findings)):
                     return "UNJUDGED", "[]"
                 findings_json = json.dumps(findings)

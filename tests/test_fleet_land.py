@@ -165,16 +165,19 @@ def test_later_push_resolves_the_earlier_pending_deployment(tmp_path, monkeypatc
 
     if external_advance:
         git(host.main, "merge", "--ff-only", "origin/main")
-        host.commit(host.main, "outside-queue.txt", "external advance\n")
+        external_tip = host.commit(host.main, "outside-queue.txt", "external advance\n")
         git(host.main, "push", "-q", "origin", "main")
-        assert host.run()["deployment"]["status"] == "superseded"
+        external = host.run()["deployment"]
+        assert external["status"] == "pending" and external["tip"] == external_tip
+        assert external["external_successor"] and external["verify_base"] == first_landing.result["deployment"]["base"]
+        assert host.land.sweep() == 0 and host.started[-1] == ("--if-idle",)
         abandoned = host.branch("abandoned", file="abandoned.txt", reviewed=False)
         host.land.write_json(repo.in_flight, {"repo": str(host.main), "base": first_tip,
                                               "tip": git(abandoned, "rev-parse", "HEAD")})
         empty = host.run()
         assert "did not reach main" in " ".join(empty["notes"])
-        assert not empty["landed"]
-        assert json.loads(repo.pending_deployment.read_text())["status"] == "superseded"
+        assert empty["deployment"]["tip"] == external_tip
+        assert json.loads(repo.pending_deployment.read_text())["status"] == "pending"
 
     second = host.branch("second", 2)
     host.close(second)
@@ -186,9 +189,10 @@ def test_later_push_resolves_the_earlier_pending_deployment(tmp_path, monkeypatc
         assert first_result["superseded_by"] == second_tip
     second_result = json.loads((repo.dir / f"deployment-{second_tip}.json").read_text())
     assert second_result["status"] == "pending" and second_result["verify_base"] == first_result["base"]
-    earliest, intermediate = map(Path, second_result["previous_manifests"])
+    earliest, *intermediate = map(Path, second_result["previous_manifests"])
     assert earliest == snapshot and earliest.read_text() == old_map
-    assert intermediate != earliest and intermediate.read_text() == new_map
+    assert len(intermediate) == (2 if external_advance else 1)
+    assert all(path != earliest and path.read_text() == new_map for path in intermediate)
 
 
 @pytest.mark.parametrize("interrupted", [False, True])

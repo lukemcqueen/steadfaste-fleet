@@ -162,6 +162,14 @@ class RoutingTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "no usable verdict"):
                 plan._extract_reviewer_json(reviewer.CodexReviewText(text, LABEL))
 
+    def test_range_rejects_malformed_finding_entries(self):
+        close = self.load("codex_range_invalid_findings_test", "mcp-servers/loop-gov-mcp.py")
+        for finding in (None, "high", {}, {"severity": "unknown"}, {"severity": ["high"]}):
+            with self.subTest(finding=finding):
+                reply = reviewer.CodexReviewText(
+                    json.dumps({"verdict": "CLEAN", "findings": [finding]}), LABEL)
+                self.assertEqual(close._extract_verdict(reply), ("UNJUDGED", "[]"))
+
     def test_duplicate_plan_findings_never_write_a_verdict(self):
         plan = self.load("codex_plan_duplicate_test", "ops/scripts/orch-bus/adversarial-review.py")
         reply = reviewer.CodexReviewText(

@@ -253,6 +253,10 @@ def test_the_deadline_bounds_the_snapshot_of_a_range_larger_than_one_batch(batch
     monkeypatch.setattr(mod, "BLOB_REVIEW_MIN_CALL_S", 1)
     monkeypatch.setattr(mod, "_call_reviewer", lambda *a, **k: pytest.fail("the exact verdicts are already stored"))
     cycle = {"id": 1}
+    limited = mod._complete_push_range_blobs({}, cycle, cx={"lines": 1}, require_full=True,
+                                            cap=16, budget_s=8)
+    assert "smaller, independently governed batches" in limited.content[0].text
+    assert not list(tmp_path.glob(".reviewed-*.json"))
     started = elapsed
     assert mod._complete_push_range_blobs({}, cycle, cx={"lines": 1}, require_full=True,
                                           cap=16, budget_s=20) is None
