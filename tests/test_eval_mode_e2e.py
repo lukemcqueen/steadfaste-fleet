@@ -24,10 +24,10 @@ HIGH = {"verdict": "FINDINGS", "findings": [{
 
 
 class Stub:
-    """Chat-completions stub: records every request's auth header and answers a fixed verdict."""
+    """Chat-completions stub that returns a verdict for every file in the request."""
 
     def __init__(self, reply):
-        self.reply, self.auth, self.n = reply, [], 0
+        self.reply, self.auth, self.batches = reply, [], []
         outer = self
 
         class H(http.server.BaseHTTPRequestHandler):
@@ -35,10 +35,14 @@ class Stub:
                 pass
 
             def do_POST(self):
-                self.rfile.read(int(self.headers.get("Content-Length") or 0))
-                outer.n += 1
+                request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 outer.auth.append(self.headers.get("Authorization"))
-                body = json.dumps({"choices": [{"message": {"content": json.dumps(outer.reply)},
+                prompt = request["messages"][-1]["content"]
+                material = json.loads(prompt.rpartition("\n=== REVIEWED MATERIAL ===\n")[2])
+                batch = [{"path": file["path"], "blob_sha": file["blob_sha"]} for file in material["files"]]
+                outer.batches.append(batch)
+                reply = {"files": [{**file, **outer.reply} for file in batch]}
+                body = json.dumps({"choices": [{"message": {"content": json.dumps(reply)},
                                                 "finish_reason": "stop"}],
                                    "usage": {"prompt_tokens": 100, "completion_tokens": 10}}).encode()
                 self.send_response(200)
@@ -117,7 +121,10 @@ def test_llm_backend_reviews_through_the_stub_and_closes_clean(world):
     finally:
         stub.stop()
     assert closed.startswith("🔓 Governance session"), closed
-    assert stub.n >= 1 and set(stub.auth) == {"Bearer " + FAKE_KEY}
+    assert stub.auth == ["Bearer " + FAKE_KEY]
+    sha = subprocess.check_output(["git", "rev-parse", "HEAD:feature.py"], cwd=world["ws"],
+                                  env=throwaway_git_env(world["ws"]), text=True).strip()
+    assert stub.batches == [[{"path": "feature.py", "blob_sha": sha}]]
     s = _summary(world)
     assert s["cycles"]["closed"] == 1 and s["reviews"]["count"] == 1
     assert s["reviews"]["verdicts"] == {"CLEAN": 1} and s["reviews"]["skipped"] == 0
@@ -135,7 +142,7 @@ def test_off_backend_never_calls_the_reviewer_and_records_a_skip(world):
     finally:
         stub.stop()
     assert closed.startswith("🔓 Governance session"), closed
-    assert stub.n == 0
+    assert stub.auth == [] and stub.batches == []
     s = _summary(world)
     assert s["cycles"]["closed"] == 1 and s["reviews"]["count"] == 0
     assert s["reviews"]["skipped"] == 1 and s["closed_without_verdict"] == 1
@@ -151,6 +158,7 @@ def test_a_blocking_finding_refuses_the_close_and_is_counted(world):
     finally:
         stub.stop()
     assert not refused.startswith("🔓 Governance session"), refused
+    assert stub.auth == ["Bearer " + FAKE_KEY]
     s = _summary(world)
     assert s["cycles"]["closed"] == 0
     assert s["close_refusals"].get("FINDINGS") == 1

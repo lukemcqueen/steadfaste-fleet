@@ -188,6 +188,28 @@ def test_requires_one_standalone_template_marker(batch, duplicates):
                                lambda _: pytest.fail("fail before calling the reviewer"))
 
 
+def test_default_batch_can_exceed_the_individual_file_limit(batch):
+    mod, _, blobs, diffs = batch
+    diffs["f00.py"] += "x" * (100 * 1024)
+    diffs["f01.py"] += "x" * (100 * 1024)
+    diffs["f02.py"] += "x" * (160 * 1024)
+    diffs["f03.py"] += "x" * (70 * 1024)
+    batches = []
+
+    def responder(prompt):
+        files = _response(mod, prompt)
+        material = json.loads(prompt.rpartition(mod.REVIEW_MARKER)[2])
+        assert all(file["diff"] == diffs[file["path"]] for file in material["files"])
+        batches.append([file["path"] for file in files])
+        return json.dumps({"files": files})
+
+    _judge(batch, responder)
+    result = _judge(batch, responder)
+    assert batches == [["f00.py", "f01.py"], list(blobs)[3:]]
+    assert result["remaining"] == [blobs["f02.py"]]
+    assert "f02.py" in result["oversized"]
+
+
 def test_real_git_binary_diff_cannot_earn_a_text_receipt(batch, tmp_path):
     mod, template, blobs, diffs = batch
     before, after = tmp_path / "before", tmp_path / "after"

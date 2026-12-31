@@ -1351,7 +1351,8 @@ BLOB_REVIEW_BUDGET_S = CLOSE_TOTAL_BUDGET_S   # a pass may use the whole window 
 # closing a 15-file range (cycle 13287) took 15 end_change round trips, one blob judged each.
 BLOB_REVIEW_CONCURRENCY = 4                   # reviewer calls issued together in one window
 CLOSE_BLOBS_PER_WINDOW = 16                  # paths in one batch, not model calls
-BULK_REVIEW_INPUT_BYTES = 160 * 1024          # encoded review material, before fixed instructions
+BULK_REVIEW_INPUT_BYTES = 256 * 1024          # encoded review material, before fixed instructions
+BULK_REVIEW_FILE_BYTES = 160 * 1024           # one encoded file entry, including its path and SHA
 
 
 def _blob_budget_sentence(uncovered: int) -> str:
@@ -2685,6 +2686,7 @@ def _bulk_blob_reviews(repo: Path, base: str, head: str, template: str,
         if len(submitted) + len(paths) > max_files:
             break
         group = []
+        size = 0
         for path in paths:
             # Both the claimed blob and its diff must be from the pinned commit.
             if _git_capture(repo, "rev-parse", "--verify", f"{head}:{path}").strip() != sha:
@@ -2696,10 +2698,16 @@ def _bulk_blob_reviews(repo: Path, base: str, head: str, template: str,
             if diff.lstrip("\n").startswith("-\t-\t"):
                 oversized.append(f"A binary diff for {path!r} cannot be reviewed as text.")
                 break
-            group.append({"path": path, "blob_sha": sha, "diff": diff})
+            entry = {"path": path, "blob_sha": sha, "diff": diff}
+            entry_bytes = len(json.dumps(entry, ensure_ascii=False).encode())
+            if entry_bytes > BULK_REVIEW_FILE_BYTES:
+                oversized.append(f"The review entry for {path!r} requires {entry_bytes} bytes "
+                                 f"and exceeds the individual file limit of {BULK_REVIEW_FILE_BYTES} bytes.")
+                break
+            group.append(entry)
+            size += entry_bytes + 2  # JSON list separator
         if len(group) != len(paths):
             continue
-        size = sum(len(json.dumps(file, ensure_ascii=False).encode()) + 2 for file in group)
         if envelope_size + size > BULK_REVIEW_INPUT_BYTES:
             oversized.append(f"The review diff for {', '.join(repr(path) for path in paths)} requires "
                              f"{size} bytes and cannot fit in the batch.")
