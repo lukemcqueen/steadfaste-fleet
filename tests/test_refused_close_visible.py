@@ -279,17 +279,21 @@ def test_codex_range_timeout_moves_the_next_close_to_exact_bulk_review(tmp_path,
 
 
 @pytest.mark.parametrize("changed_ref", ["HEAD", "refs/remotes/origin/main"])
-def test_bulk_review_does_not_dispatch_when_tested_tip_or_base_moves(tmp_path, monkeypatch, changed_ref):
+@pytest.mark.parametrize("when", ["before-preparation", "after-preparation"])
+@pytest.mark.parametrize("backend", ["codex", "llm"])
+def test_bulk_review_does_not_dispatch_when_tested_tip_or_base_moves(tmp_path, monkeypatch,
+                                                                   changed_ref, when, backend):
     monkeypatch.setattr(mcp, "HOME", tmp_path)
     monkeypatch.setattr(mcp, "GOVERNANCE_STATE_DIR", tmp_path / "state")
     monkeypatch.setattr(mcp, "LOOP_DB", tmp_path / "loop-governance.db")
     monkeypatch.setattr(mcp, "_SCHEMA_DONE", set())
-    monkeypatch.setattr(mcp, "_reviewer_backend", lambda: "codex")
+    monkeypatch.setattr(mcp, "_reviewer_backend", lambda: backend)
+    monkeypatch.setattr(mcp, "_reviewer_label", lambda _: "fixture")
     mcp._db().close()
     repo = _make_repo(tmp_path)
     requests = []
 
-    def reviewer(prompt, *_):
+    def reviewer(prompt, *_, **_kwargs):
         requests.append(prompt)
         files = json.loads(prompt.partition(f"\n{mcp.REVIEW_MARKER}\n")[2])["files"]
         return json.dumps({"files": [{"path": f["path"], "blob_sha": f["blob_sha"],
@@ -299,6 +303,7 @@ def test_bulk_review_does_not_dispatch_when_tested_tip_or_base_moves(tmp_path, m
         return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
 
     monkeypatch.setattr(mcp, "_call_codex_close", reviewer)
+    monkeypatch.setattr(mcp, "_call_reviewer", reviewer)
     git("update-ref", "refs/remotes/origin/main", "HEAD")
     git("add", "-A")
     git("commit", "-qm", "review baseline")
@@ -313,12 +318,25 @@ def test_bulk_review_does_not_dispatch_when_tested_tip_or_base_moves(tmp_path, m
     admission = mcp._focused_review_gate(lock, cycle)
     assert admission is None
 
-    if changed_ref == "HEAD":
-        (repo / "revision.py").write_text("VALUE = 2\n")
-        git("add", "revision.py")
-        git("commit", "-qm", "new untested tip")
+    def move_ref():
+        if changed_ref == "HEAD":
+            (repo / "revision.py").write_text("VALUE = 2\n")
+            git("add", "revision.py")
+            git("commit", "-qm", "new untested tip")
+        else:
+            git("update-ref", changed_ref, next_base)
+
+    if when == "before-preparation":
+        move_ref()
     else:
-        git("update-ref", changed_ref, next_base)
+        real_snapshot = mcp._bulk_snapshot
+
+        def snapshot_then_move(*args, **kwargs):
+            snapshot = real_snapshot(*args, **kwargs)
+            move_ref()
+            return snapshot
+
+        monkeypatch.setattr(mcp, "_bulk_snapshot", snapshot_then_move)
     block = mcp._review_bulk_gate(lock, cycle, require_full=True, budget_s=240)
     assert not requests, "the review sent material for a range that had changed"
     assert "tested review" in _block_text(block), _block_text(block)

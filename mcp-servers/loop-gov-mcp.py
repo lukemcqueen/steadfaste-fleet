@@ -2702,6 +2702,19 @@ def _bulk_git_timeout(deadline, limit=15):
     return limit if deadline is None else min(limit, _bulk_seconds_left(deadline))
 
 
+class _FocusedReviewRangeChanged(ValueError):
+    """A live ref no longer matches the range admitted by the focused receipt."""
+
+
+def _check_focused_review_range(repo, admitted, deadline=None):
+    if admitted is None:
+        return
+    head = _git_capture(repo, "rev-parse", "HEAD", timeout=_bulk_git_timeout(deadline, 5)).strip()
+    base = _push_base(repo, head=head, deadline=deadline, prefer_main=True) if head == admitted[1] else ""
+    if (base, head) != admitted:
+        raise _FocusedReviewRangeChanged("The tested review range changed. Run focused tests for the new range.")
+
+
 def _bulk_patch(repo, path, args, deadline):
     """Read at most one file's byte allowance and always reap Git."""
     deadline = min(deadline, time.monotonic() + 15)
@@ -2974,6 +2987,7 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
     conn = None
 
     def dispatch(prompt, paths):
+        _check_focused_review_range(repo, ctx.get("focused_range"), deadline)
         timeout = _bulk_seconds_left(deadline)
         if review_batch is not None:
             return review_batch(prompt, paths=paths, timeout=timeout)
@@ -3021,6 +3035,8 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
                           _now_iso(), context, str(uuid.uuid4()), prior.get(path, {}).get("write_id"))
                          for path, row in replies.items()])
                     _bulk_seconds_left(deadline)
+            except _FocusedReviewRangeChanged as exc:
+                refused.append(str(exc))
             except Exception as exc:
                 replies = {}
                 failed = [blobs[entry["path"]] for entry, _ in candidates]
@@ -9236,14 +9252,11 @@ def _adversarial_review_gate(lock: dict, cycle: dict,
         _mark_close_refused(cycle.get("id", 0), "REVIEW_INCOMPLETE", "[]", lock)
         return None
 
-    if focused_range:
-        live_head = _git_capture(repo, "rev-parse", "HEAD").strip()
-        live_base = _push_base(repo, head=live_head, prefer_main=True) if live_head else ""
-        if (live_base, live_head) != focused_range:
-            return CallToolResult(content=[TextContent(type="text", text=(
-                "Cannot start code review: the tested review range changed. "
-                "Run focused tests for the new range."
-            ))], isError=True)
+    try:
+        _check_focused_review_range(repo, focused_range)
+    except _FocusedReviewRangeChanged as exc:
+        return CallToolResult(content=[TextContent(type="text", text=f"Cannot start code review: {exc}")],
+                              isError=True)
     try:
         reviewer_text = _call_reviewer(prompt, author=_author, cx=cx)
     except CodexReviewTimeout:
