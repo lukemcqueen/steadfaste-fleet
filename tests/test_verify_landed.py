@@ -320,6 +320,21 @@ def test_an_unedited_merge_reuses_parent_review_and_checks_committed_bytes():
         assert result.returncode == 1 and "FAIL  deployed:" in result.stdout
 
 
+def test_verifies_removal_of_a_deleted_mapped_path():
+    with tempfile.TemporaryDirectory() as td:
+        repo, source, base, deployed, manifest, receipt_dir = _fixture(td)
+        source.unlink()
+        _git(repo, "commit", "-qam", "delete mapped source")
+        _git(repo, "push", "-q", "origin", "main")
+        _receipt(receipt_dir, repo, _tip(repo), base)
+        result = _run(*_args(repo, base, manifest, receipt_dir))
+        assert result.returncode == 1 and "still exists" in result.stdout
+
+        deployed.unlink()
+        result = _run(*_args(repo, base, manifest, receipt_dir))
+        assert result.returncode == 0 and "PASS  deployed deletion:" in result.stdout
+
+
 def test_a_short_base_resolves_to_the_receipts_range():
     """`--base` may be given short; the comparison must be on CANONICAL revisions.
 

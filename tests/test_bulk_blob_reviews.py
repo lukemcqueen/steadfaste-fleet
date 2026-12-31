@@ -178,7 +178,7 @@ def test_deletion_only_requires_an_exact_diff_verdict(batch, monkeypatch, tmp_pa
     monkeypatch.setattr(mod, "_review_template_text", lambda _: template)
     lock = {"repo_path": "/tmp", "repo_slug": "tmp"}
     assert "uncovered exact path verdicts" in mod._write_review_receipt(
-        state=lock, bulk_coverage=("test-base", "test-head", mod._bulk_rules_rev(template), {}, {}))
+        state=lock, bulk_coverage=("test-base", "test-head", mod._bulk_rules_rev(template), {}, {}, {}))
 
     def responder(prompt):
         files = _response(mod, prompt)
@@ -781,6 +781,20 @@ def test_invalidation_cannot_delete_a_newer_verdict(batch, monkeypatch):
                            (target,)).fetchone()
         assert row[0] == "peer-version"
         assert json.loads(row[1])[0]["finding_id"] == "new"
+
+
+def test_new_medium_finding_requires_rechecking_before_receipt(batch, monkeypatch, tmp_path):
+    mod, template, _, _ = batch
+    result = _judge(batch, lambda prompt: json.dumps({"files": _response(mod, prompt)}))
+    assert not result["remaining"]
+    with sqlite3.connect(mod.LOOP_DB) as conn:
+        conn.execute("UPDATE bulk_path_reviews SET write_id=?, findings_json=? WHERE path=?",
+                     ("later", json.dumps([{"severity": "medium", "finding_id": "peer-medium"}]), "f00.py"))
+    monkeypatch.setattr(mod, "_review_template_text", lambda _: template)
+    refusal = mod._write_review_receipt(state={"repo_path": "/tmp", "repo_slug": "tmp"},
+                                        bulk_coverage=result["bulk_coverage"])
+    assert "changed after the findings check" in refusal
+    assert not list(tmp_path.glob(".reviewed-*.json"))
 
 
 @pytest.mark.parametrize("batch", [True], indirect=True)

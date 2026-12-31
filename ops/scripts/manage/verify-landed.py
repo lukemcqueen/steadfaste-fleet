@@ -199,9 +199,14 @@ def main() -> int:
     # VERIFY — a false alarm, and the reason this check was fixed. The mirror is also
     # COMPLETE: the receipt is validated by the same script the gate runs, so a receipt
     # earned for a different range is refused here too.
-    range_rc, range_names = _git_bytes(repo, "diff", "--no-renames", "--name-only", "-z", f"{base}..{tip}")
+    range_rc, range_names = _git_bytes(repo, "diff", "--no-renames", "--name-status", "-z", f"{base}..{tip}")
+    deleted = set()
     try:
-        changed = range_names.decode("utf-8").split("\0")[:-1]
+        fields = range_names.decode("utf-8").split("\0")[:-1]
+        statuses, changed = fields[::2], fields[1::2]
+        if len(statuses) != len(changed):
+            range_rc = 1
+        deleted = {path for status, path in zip(statuses, changed) if status == "D"}
     except UnicodeError:
         range_rc = 1
     if range_rc != 0:
@@ -279,6 +284,18 @@ def main() -> int:
                 registered = [n for n in changed if n in mapping]
                 for name in changed:
                     if name not in mapping:
+                        continue
+                    if name in deleted:
+                        try:
+                            Path(mapping[name]).lstat()
+                        except FileNotFoundError:
+                            print(f"{_PASS} deployed deletion: {name} removed from {mapping[name]}")
+                        except OSError as exc:
+                            unverified.append(f"deployed deletion: {name} ({exc})")
+                            print(f"{_CANNOT}: cannot check removal of {mapping[name]}: {exc}")
+                        else:
+                            failed = True
+                            print(f"{_FAIL} deployed deletion: {name} still exists at {mapping[name]}")
                         continue
                     rc, body = _git_bytes(repo, "cat-file", "blob", f"{tip}:{name}")
                     repo_hash = hashlib.sha256(body).hexdigest() if rc == 0 else None

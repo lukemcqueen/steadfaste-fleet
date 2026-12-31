@@ -3001,7 +3001,8 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
                      for finding in _blocking_findings(row["findings_json"])[0]],
         "bulk_rows": rows,
         "bulk_coverage": (base, head, ctx["rules_rev"], {path: blobs[path] for path in covered},
-                          {path: keys[path][3] for path in covered}),
+                          {path: keys[path][3] for path in covered},
+                          {path: rows[path]["write_id"] for path in covered}),
     }
 
 
@@ -3039,7 +3040,7 @@ def _complete_blob_reviews(repo: Path, template: str, ctx: dict, run_reviewer,
         return {"verdicts": {}, "remaining": [], "calls": 0, "blocking": [],
                 "peer_session_paths": sorted(peers), "deleted_paths": deleted,
                 **({"bulk_rows": {}, "bulk_coverage": (
-                    base, ctx["head_sha"], _bulk_rules_rev(template), {}, {})} if bulk else {})}
+                    base, ctx["head_sha"], _bulk_rules_rev(template), {}, {}, {})} if bulk else {})}
     # The RULES the reviewer is given ARE the template text, so that text is fingerprinted
     # and stored with every verdict: a rule change then invalidates the verdicts it
     # supersedes, instead of leaving them to refuse a close the new rules call clean.
@@ -3496,7 +3497,7 @@ def _write_review_receipt(cycle_id=None, args: dict | None = None,
                     no_op=True)
             return _receipt_bail(f"range {base[:12]}..{head[:12]} lists no files")
         if bulk_coverage is not None:
-            reviewed_base, reviewed_head, reviewed_rules, reviewed_blobs, reviewed_diffs = bulk_coverage
+            reviewed_base, reviewed_head, reviewed_rules, reviewed_blobs, reviewed_diffs, versions = bulk_coverage
             if (base, head) != (reviewed_base, reviewed_head):
                 return _receipt_bail("the tip or base changed after bulk review")
             if reviewed_rules != _bulk_rules_rev(_review_template_text(repo_path)):
@@ -3555,6 +3556,8 @@ def _write_review_receipt(cycle_id=None, args: dict | None = None,
                 rows = _bulk_matching_rows(_bulk_recorded_rows(current, keys, receipt_deadline), keys)
                 if _bulk_covered_paths(rows) != set(files):
                     return _receipt_bail("current stored verdicts do not cover every exact bulk path")
+                if {name: row["write_id"] for name, row in rows.items()} != versions:
+                    return _receipt_bail("stored bulk verdicts changed after the findings check")
                 _bulk_seconds_left(receipt_deadline)
             tmp.write_text(payload)
             if bulk_coverage is not None and time.monotonic() >= receipt_deadline:
