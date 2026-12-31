@@ -366,6 +366,7 @@ def test_push_with_external_advances_checks_the_entire_unverified_range(tmp_path
     [tip] = after_push
     assert checks == [("test", initial, tip), ("review", initial, tip)]
     assert deployment["status"] == "verified" and deployment["tip"] == tip
+    assert f"--deploy-tip={tip}" in commands[0]
     assert commands[-1][commands[-1].index("--tip") + 1] == tip
 
 

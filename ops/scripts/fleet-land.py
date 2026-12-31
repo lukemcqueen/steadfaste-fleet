@@ -537,8 +537,8 @@ class Landing:
                     return
             deployment["test_receipt"] = str(receipt)
             try:
-                rc = deployment_command(["bash", str(main / "ops/scripts/fleet-dogfood.sh"), "--quiet"],
-                                        main, DEPLOY_LIMIT_S, self.lock_fd)
+                rc = deployment_command(["bash", str(main / "ops/scripts/fleet-dogfood.sh"),
+                                         "--quiet", f"--deploy-tip={tip}"], main, DEPLOY_LIMIT_S, self.lock_fd)
             except (OSError, subprocess.TimeoutExpired) as exc:
                 self.result["notes"].append(f"deployment could not complete ({exc}; log: {self.repo.log})")
                 return

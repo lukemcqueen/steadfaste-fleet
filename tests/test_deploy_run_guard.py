@@ -155,6 +155,44 @@ def read_runs(home: Path) -> list[dict]:
     return [json.loads(line) for line in log.read_text().splitlines()]
 
 
+@pytest.mark.parametrize("dirty", [False, True])
+def test_dogfood_deploys_only_the_pinned_commit_when_the_remote_has_advanced(tmp_path, dirty):
+    home, env = dogfood_home(tmp_path, "print('all good')\n")
+    repo = home / "steadfaste-fleet"
+    updater = repo / "ops/scripts/fleet-update.sh"
+    observed = tmp_path / "deployed-sha"
+
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+            env=env, cwd=repo, text=True, stderr=subprocess.PIPE).strip()
+
+    initial = git("rev-parse", "HEAD")
+    updater.write_text(f'git -C "{repo}" rev-parse HEAD > "{observed}"\n')
+    git("add", "-A")
+    git("commit", "-qm", "tested revision")
+    target = git("rev-parse", "HEAD")
+    git("commit", "--allow-empty", "-qm", "later, untested revision")
+    later = git("rev-parse", "HEAD")
+    git("branch", "-M", "main")
+    git("clone", "-q", "--bare", ".", str(tmp_path / "origin.git"))
+    git("remote", "add", "origin", str(tmp_path / "origin.git"))
+    git("fetch", "-q", "origin", "main")
+    git("reset", "--hard", initial)
+    if dirty:
+        (repo / "uncommitted").write_text("do not deploy this tree\n")
+    done = subprocess.run(["bash", str(DOGFOOD), f"--deploy-tip={target}"],
+                          capture_output=True, text=True, env=env, timeout=60)
+    assert git("rev-parse", "origin/main") == later
+    if dirty:
+        assert done.returncode != 0 and "clean main checkout" in done.stdout + done.stderr
+        assert not observed.exists() and git("rev-parse", "HEAD") == initial
+    else:
+        assert done.returncode == 0, done.stdout + done.stderr
+        assert git("rev-parse", "HEAD") == target
+        assert observed.read_text().strip() == target
+
+
 def test_dogfood_records_the_run_and_says_when_it_passes_its_limit(tmp_path):
     home, env = dogfood_home(tmp_path, "import time\ntime.sleep(3)\nprint('all good')\n")
     done = subprocess.run(["bash", str(DOGFOOD), "--doctor-only"], capture_output=True, text=True,

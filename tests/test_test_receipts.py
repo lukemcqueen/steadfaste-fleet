@@ -285,7 +285,8 @@ def test_known_bad_a_targeted_run_never_covers_a_change_that_needs_the_full_suit
     assert "the gate asked for a full run" in _scan(tmp_path, repo, "HEAD~1", "HEAD", "--need-full")
 
 
-def test_review_gate_requires_applicable_focused_evidence_and_retains_full_landing_gate(repo, tmp_path):
+def test_review_gate_requires_applicable_focused_evidence_and_retains_full_landing_gate(
+        repo, tmp_path, monkeypatch):
     base = _git(repo, "rev-parse", "HEAD")
     _write(repo, {"conftest.py": "# test infrastructure\n"})
     _commit(repo, "change test infrastructure")
@@ -303,9 +304,22 @@ def test_review_gate_requires_applicable_focused_evidence_and_retains_full_landi
     assert run.returncode == 0 and "focused review check" in run.stdout, run.stdout + run.stderr
     receipt, _ = rc.scan(state, slug, repo, base, "HEAD", review=True)
     assert receipt and rc.scan(state, slug, repo, base, "HEAD")[0] is None
+    spec = importlib.util.spec_from_file_location("focused_review_receipt_gate",
+                                                 REPO / "mcp-servers/loop-gov-mcp.py")
+    server = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(server)
+    monkeypatch.setattr(server, "HOME", tmp_path / "home")
+    monkeypatch.setenv("STEADFASTE_STATE_DIR", str(state))
+    _git(repo, "update-ref", "refs/remotes/origin/main", base)
+    lock = {"repo_path": str(repo), "repo_slug": slug}
+    cycle = {}
+    block = server._focused_review_gate(lock, cycle)
+    assert block is None, block.content[0].text if block else ""
+    assert cycle["_focused_review_range"] == (base, _git(repo, "rev-parse", "HEAD"))
     _write(repo, {"conftest.py": "# different test infrastructure\n"})
     _commit(repo, "change after focused tests")
     assert rc.scan(state, slug, repo, base, "HEAD", review=True)[0] is None
+    assert server._focused_review_gate(lock, {}) is not None
 
 
 def test_known_bad_a_helper_the_run_saw_but_the_commit_lacks_is_not_covered(repo, tmp_path):

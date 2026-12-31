@@ -9824,7 +9824,8 @@ def _focused_review_gate(lock: dict, cycle: dict) -> CallToolResult | None:
     detail = "the Fleet test-receipt checker or committed review range is unavailable"
     if check.is_file() and base and head:
         try:
-            env = dict(os.environ, STEADFASTE_STATE_DIR=str(HOME / ".steadfaste-fleet" / "state"))
+            env = dict(os.environ, STEADFASTE_STATE_DIR=os.environ.get("STEADFASTE_STATE_DIR")
+                       or str(HOME / ".steadfaste-fleet" / "state"))
             result = subprocess.run(
                 [sys.executable, str(check), "review-gate", "--repo", str(repo), "--base", base, "--tip", head],
                 capture_output=True, text=True, timeout=30, env=env)
