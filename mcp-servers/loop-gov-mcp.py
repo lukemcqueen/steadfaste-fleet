@@ -2799,6 +2799,9 @@ def _bulk_blob_reviews(template: str, ctx: dict, candidates, run_reviewer,
         files.append(entry)
     if not files:
         return {}, oversized, ""
+    # Prefer prepared patches for packing, then give the reviewer a stable
+    # path order once the contents of the batch are fixed.
+    files.sort(key=lambda file: file["path"])
     prompt = (
         f"{instructions}\n{BULK_REVIEW_INSTRUCTIONS}\n\n{REVIEW_MARKER}\n"
         + json.dumps({**metadata, "files": files}, ensure_ascii=False)
