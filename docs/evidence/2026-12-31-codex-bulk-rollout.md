@@ -110,3 +110,10 @@ receipt `20261231T082942-3231.json`. The commit hook result is recorded in
   tests/test_fleet_land.py::test_landing_records_exact_deployment_evidence_and_sweep_retries_pending \
   tests/test_fleet_land.py::test_unpushed_attempt_without_a_ready_branch_does_not_schedule_forever
 ```
+
+The landing worker saves the deployed map in its push journal before the
+pre-push hook can update it. Interrupted pushes resume from that journal. A
+new push carries forward unresolved verification from an earlier landing.
+Verification uses both maps to check removed destinations and destinations
+reassigned to another source, including when the source is unchanged in Git.
+The push-hook fixture overwrites the live map to exercise this ordering.

@@ -68,6 +68,20 @@ def _changed_paths(repo, base, tip):
     return dict(zip(fields[1::2], fields[::2]))
 
 
+def _verify_removed_destination(name, destination, unverified):
+    try:
+        Path(destination).lstat()
+    except FileNotFoundError:
+        print(f"{_PASS} deployed deletion: {name} removed from {destination}")
+        return True
+    except OSError as exc:
+        unverified.append(f"deployed deletion: {name} ({exc})")
+        print(f"{_CANNOT}: cannot check removal of {destination}: {exc}")
+        return True
+    print(f"{_FAIL} deployed deletion: {name} still exists at {destination}")
+    return False
+
+
 _DEPLOY_HEADER_LINES = 3
 
 
@@ -302,33 +316,24 @@ def main() -> int:
                     mapping, previous = {}, {}
                     unverified.append(f"deployed tree: cannot read a deploy map ({exc})")
                     print(f"{_CANNOT}: cannot read a deploy map: {exc}")
-                prior_destinations = {previous[name] for name, status in deploy_changes.items()
-                                      if status == "D" and name in previous}
+                prior_destinations = set(previous.values())
+                active_destinations = set(mapping.values())
+                retired = {destination: name for name, destination in previous.items()
+                           if destination not in active_destinations}
+                for destination, name in retired.items():
+                    if not _verify_removed_destination(name, destination, unverified):
+                        failed = True
                 for name, destination in mapping.items():
-                    if destination in prior_destinations:
-                        # Reassigning a destination is a deployed change even when
-                        # its current source did not change in the Git range.
+                    if previous.get(name) != destination and (name in previous or destination in prior_destinations):
+                        # Moving or reassigning a destination can leave stale bytes
+                        # even when its current source did not change in Git.
                         deploy_changes.setdefault(name, "M")
                 registered = [name for name, status in deploy_changes.items()
                               if name in mapping or (status == "D" and name in previous)]
-                active_destinations = set(mapping.values())
                 for name, status in deploy_changes.items():
                     if status == "D":
-                        old = previous.get(name)
-                        removed = [mapping[name]] if name in mapping else []
-                        if old and old not in active_destinations:
-                            removed.append(old)
-                        for destination in dict.fromkeys(removed):
-                            try:
-                                Path(destination).lstat()
-                            except FileNotFoundError:
-                                print(f"{_PASS} deployed deletion: {name} removed from {destination}")
-                            except OSError as exc:
-                                unverified.append(f"deployed deletion: {name} ({exc})")
-                                print(f"{_CANNOT}: cannot check removal of {destination}: {exc}")
-                            else:
-                                failed = True
-                                print(f"{_FAIL} deployed deletion: {name} still exists at {destination}")
+                        if name in mapping and not _verify_removed_destination(name, mapping[name], unverified):
+                            failed = True
                         continue
                     if name not in mapping:
                         continue

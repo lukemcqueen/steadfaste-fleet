@@ -294,7 +294,7 @@ class Landing:
         write_json(self.repo.dir / f"deployment-{deployment['tip']}.json",
                    {**deployment, "log": str(self.repo.log), "at": time.time()})
 
-    def begin_deployment(self, base, tip, remote_tip):
+    def begin_deployment(self, base, tip, remote_tip, previous_manifest=None):
         earlier = self.result.get("deployment") or self.previous.get("deployment") or {}
         if earlier.get("status") == "pending" and earlier.get("tip") not in (None, tip):
             self.save_deployment({**earlier, "status": "superseded", "superseded_by": tip})
@@ -307,25 +307,30 @@ class Landing:
                 self.result["deployment"]["superseded_by"] = remote_tip
             if earlier.get("status") in {"pending", "superseded"} and earlier.get("base"):
                 self.result["deployment"]["verify_base"] = earlier.get("verify_base") or earlier["base"]
-                if earlier.get("previous_manifest"):
-                    self.result["deployment"]["previous_manifest"] = earlier["previous_manifest"]
+                previous_manifest = earlier.get("previous_manifest") or previous_manifest
+            if previous_manifest:
+                self.result["deployment"]["previous_manifest"] = previous_manifest
 
-    def retain_deploy_manifest(self, deployment):
-        if deployment.get("previous_manifest"):
-            return
+    def snapshot_deploy_manifest(self, tip):
+        earlier = self.result.get("deployment") or self.previous.get("deployment") or {}
+        if earlier.get("status") in {"pending", "superseded"} and earlier.get("previous_manifest"):
+            return earlier["previous_manifest"]
         default = Path.home() / ".steadfaste-fleet"
         deploy_home = Path(os.environ.get("FLEET_DEPLOY_HOME") or default)
         current = next((path for root in (deploy_home, default)
                         if (path := root / "deploy-manifest.tsv").is_file()), None)
-        if current is None:
-            return
-        snapshot = self.repo.dir / f"manifest-before-{deployment['tip']}.tsv"
+        snapshot = self.repo.dir / f"manifest-before-{tip}.tsv"
         if not snapshot.is_file():
             temp = snapshot.with_suffix(".tmp")
-            shutil.copyfile(current, temp)
-            temp.replace(snapshot)
-        deployment["previous_manifest"] = str(snapshot)
-        self.save()
+            try:
+                if current is None:
+                    temp.write_text("# No deployed map before this push.\n")
+                else:
+                    shutil.copyfile(current, temp)
+                temp.replace(snapshot)
+            except OSError as exc:
+                raise Stop(f"could not record the deployed map before pushing: {exc}") from exc
+        return str(snapshot)
 
     def fetch(self) -> str:
         out(self.repo.main, "fetch", "-q", "origin", "main")
@@ -399,16 +404,19 @@ class Landing:
                         self.failed[merged[0]["tip"]] = why
                         self.left_out(merged[0], why)
                     return False
+                previous_manifest = None
                 if self.repo.main == Path.home().resolve() / "steadfaste-fleet":
+                    previous_manifest = self.snapshot_deploy_manifest(tip)
                     write_json(self.repo.in_flight, {"base": base, "tip": tip,
                                                     "branches": [r["branch"] for r in merged],
-                                                    "repo": str(self.repo.main)})
+                                                    "repo": str(self.repo.main),
+                                                    "previous_manifest": previous_manifest})
                 push = git(tree, "push", "origin", "HEAD:refs/heads/main", lock_fd=self.lock_fd)
                 now = self.fetch() if push.returncode != 0 else ""
                 if push.returncode == 0 or is_ancestor(self.repo.main, tip, MAIN):     # stopped, but it had arrived
                     self.pushed = tip
                     if self.repo.main == Path.home().resolve() / "steadfaste-fleet":
-                        self.begin_deployment(base, tip, tip)
+                        self.begin_deployment(base, tip, tip, previous_manifest)
                     self.result["landed"] += [r["branch"] for r in merged]
                     if self.repo.in_flight.is_file():
                         self.save()
@@ -441,7 +449,7 @@ class Landing:
             raise Stop(f"could not reconcile interrupted push of {tip[:9]} ({ancestor.stderr.strip()})")
         self.pushed = tip
         self.result["landed"] = list(push.get("branches") or [])
-        self.begin_deployment(base, tip, remote_tip)
+        self.begin_deployment(base, tip, remote_tip, push.get("previous_manifest"))
         self.save()
         self.repo.in_flight.unlink(missing_ok=True)
 
@@ -477,7 +485,6 @@ class Landing:
                 return
             deployment["test_receipt"] = str(receipt)
             try:
-                self.retain_deploy_manifest(deployment)
                 rc = deployment_command(["bash", str(main / "ops/scripts/fleet-dogfood.sh"), "--quiet"],
                                         main, DEPLOY_LIMIT_S, self.lock_fd)
             except (OSError, subprocess.TimeoutExpired) as exc:

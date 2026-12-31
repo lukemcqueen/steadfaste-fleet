@@ -369,6 +369,33 @@ def test_outstanding_deployed_deletion_is_checked_after_unrelated_new_landing():
         assert result.returncode == 0 and "PASS  deployed: unchanged.txt" in result.stdout
 
 
+def test_an_unchanged_source_can_retire_or_move_its_deployed_destination():
+    for moved in (False, True):
+        with tempfile.TemporaryDirectory() as td:
+            repo, source, base, deployed, manifest, receipt_dir = _fixture(td)
+            (repo / "later.txt").write_text("unrelated change\n")
+            _git(repo, "add", "later.txt")
+            _git(repo, "commit", "-q", "-m", "unrelated change")
+            _git(repo, "push", "-q", "origin", "main")
+            previous = manifest.with_name("previous.tsv")
+            previous.write_text(manifest.read_text())
+            replacement = deployed.with_name("replacement.py")
+            manifest.write_text(f"{source.relative_to(repo)}\t{replacement}\n" if moved else "")
+            if moved:
+                replacement.write_text("stale data\n")
+
+            args = _args(repo, base, manifest, receipt_dir, ("--previous-manifest", str(previous)))
+            result = _run(*args)
+            assert result.returncode == 1 and f"still exists at {deployed}" in result.stdout
+            deployed.unlink()
+            if moved:
+                result = _run(*args)
+                assert result.returncode == 1 and "FAIL  deployed: mcp-servers/loop-gov-mcp.py" in result.stdout
+                replacement.write_bytes(source.read_bytes())
+            result = _run(*args)
+            assert result.returncode == 0 and "PASS  deployed deletion:" in result.stdout
+
+
 def test_a_short_base_resolves_to_the_receipts_range():
     """`--base` may be given short; the comparison must be on CANONICAL revisions.
 

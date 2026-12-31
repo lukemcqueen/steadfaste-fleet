@@ -116,6 +116,22 @@ def host(tmp_path, monkeypatch):
     return Host(tmp_path, monkeypatch)
 
 
+def _rewriting_push_hook(host, monkeypatch):
+    deploy_home = host.tmp / "deployed"
+    monkeypatch.setenv("FLEET_DEPLOY_HOME", str(deploy_home))
+    deploy_home.mkdir()
+    manifest = deploy_home / "deploy-manifest.tsv"
+    old = f"first.py\t{deploy_home / 'first.py'}\n"
+    new = f"second.py\t{deploy_home / 'second.py'}\n"
+    manifest.write_text(old)
+    replacement = deploy_home / "replacement.tsv"
+    replacement.write_text(new)
+    hook = host.hooks / "pre-push"
+    hook.write_text(f'#!/bin/bash\ncp "{replacement}" "{manifest}"\n')
+    hook.chmod(0o755)
+    return manifest, old, new
+
+
 def test_unpushed_attempt_without_a_ready_branch_does_not_schedule_forever(host):
     topic = host.branch("unrecorded", 1)
     landing = host.land.Repo(host.main)
@@ -137,17 +153,15 @@ def test_later_push_resolves_the_earlier_pending_deployment(tmp_path, monkeypatc
 
     first = host.branch("first", 1)
     host.close(first)
+    live_map, old_map, new_map = _rewriting_push_hook(host, monkeypatch)
     first_landing = host.land.Landing(repo)
     assert first_landing.attempt(repo.records())
     first_tip = git(first, "rev-parse", "HEAD")
     first_path = repo.dir / f"deployment-{first_tip}.json"
     assert json.loads(first_path.read_text())["status"] == "pending"
-    old_map = tmp_path / ".steadfaste-fleet" / "deploy-manifest.tsv"
-    old_map.parent.mkdir(exist_ok=True)
-    old_map.write_text(f"first.py\t{tmp_path / 'deployed.py'}\n")
-    first_landing.retain_deploy_manifest(first_landing.result["deployment"])
     snapshot = Path(first_landing.result["deployment"]["previous_manifest"])
-    assert snapshot.read_text() == old_map.read_text()
+    assert snapshot.read_text() == old_map
+    assert live_map.read_text() == new_map
 
     if external_advance:
         git(host.main, "merge", "--ff-only", "origin/main")
@@ -261,6 +275,7 @@ def test_landing_records_exact_deployment_evidence_and_sweep_retries_pending(tmp
 
     monkeypatch.setattr(host.land, "_lib", lib)
     host.close(topic)
+    live_map, old_map, new_map = _rewriting_push_hook(host, monkeypatch)
     real_git = host.land.git
 
     def interrupt_after_push(repo, *args, **kwargs):
@@ -278,7 +293,11 @@ def test_landing_records_exact_deployment_evidence_and_sweep_retries_pending(tmp
             host.run()
     landing_repo = host.land.Repo(host.main)
     assert host.on_main(topic) is not before_push
-    assert json.loads(landing_repo.in_flight.read_text())["tip"] == expected_tip
+    in_flight = json.loads(landing_repo.in_flight.read_text())
+    assert in_flight["tip"] == expected_tip
+    snapshot = Path(in_flight["previous_manifest"])
+    assert snapshot.read_text() == old_map
+    assert live_map.read_text() == (old_map if before_push else new_map)
     assert host.land.sweep() == 0
     assert host.started[-1] == ("--if-idle",)
     stalled.touch()
@@ -293,10 +312,12 @@ def test_landing_records_exact_deployment_evidence_and_sweep_retries_pending(tmp
     assert not landing_repo.in_flight.exists()
     assert result["landed"] == ["one"]
     assert result["deployment"] == {"base": base, "tip": expected_tip, "status": "pending",
-                                    "test_receipt": str(test_receipt), "verification_exit": 2}
+                                    "test_receipt": str(test_receipt), "verification_exit": 2,
+                                    "previous_manifest": str(snapshot)}
     argv = json.loads((tmp_path / "verified-args").read_text())
     assert argv == ["--repo", str(host.main), "--base", base, "--tip", expected_tip,
-                    "--receipt-dir", str(host.state)]
+                    "--receipt-dir", str(host.state), "--previous-manifest", str(snapshot)]
+    assert snapshot.read_text() == old_map and live_map.read_text() == new_map
     (tmp_path / "verification-passes").touch()
     assert host.land.sweep() == 0
     assert host.started[-1] == ("--if-idle",)
