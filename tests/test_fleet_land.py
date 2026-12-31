@@ -1255,13 +1255,17 @@ def test_landing_records_exact_deployment_evidence_and_sweep_retries_pending(tmp
     result = host.run()
     assert not landing_repo.in_flight.exists()
     assert result["landed"] == ["one"]
-    assert result["deployment"] == {"base": base, "tip": expected_tip, "status": "pending",
-                                    "test_receipt": str(test_receipt), "verification_exit": 2,
-                                    "previous_manifests": [str(snapshot)]}
+    expected = {"base": base, "tip": expected_tip, "status": "pending",
+                "test_receipt": str(test_receipt), "verification_exit": 2,
+                "previous_manifests": [str(snapshot)]}
+    if before_push:
+        expected["carried_rejection"] = True
+    assert result["deployment"] == expected
     argv = json.loads((tmp_path / "verified-args").read_text())
+    recovery_verification = ["--verify-all-deployed"] if before_push else []
     assert argv[:-1] == ["--repo", str(host.main), "--base", base, "--tip", expected_tip,
                          "--receipt-dir", str(host.state), "--previous-manifest", str(snapshot),
-                         "--require-deploy-map", "--expected-manifest"]
+                         *recovery_verification, "--require-deploy-map", "--expected-manifest"]
     assert Path(argv[-1]).name == "expected-map.tsv"
     assert snapshot.read_text() == old_map and live_map.read_text() == new_map
     (tmp_path / "verification-passes").touch()
