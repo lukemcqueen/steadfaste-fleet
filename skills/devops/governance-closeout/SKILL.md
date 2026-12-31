@@ -28,6 +28,22 @@ batches and each needs its own verdict.
 Binary diffs and entries that exceed the limits stay uncovered. A bulk receipt requires
 complete coverage of its exact range, including an explicit verdict for each deletion diff.
 
+Every coding agent using Fleet takes the same close and landing path. The bulk request carries
+the latest close and re-review evidence within the encoded request budget. The evidence gives
+the reviewer context and each path still requires its own exact verdict. A pending response
+lists the remaining paths. Active peers can submit their own batches while the range is
+pending, and later closes reuse their exact verdicts. A closed peer session cannot leave
+an uncovered path permanently unavailable to the current session.
+An ordinary close preserves existing blockers. An explicit re-review can present new
+evidence for a blocked path while reusing every still-valid accepted verdict.
+
+The test selector adds installed tool directories when the launcher supplies a minimal
+`PATH`, keeping caller-selected tools first. For Fleet's own checkout, the landing
+job records the tested range and verification result in its status. It runs the deployed
+file and remote checks after dogfood and reports the deployment as verified only when
+those checks pass. The hourly landing sweep resumes pending verification when the
+checkout is idle.
+
 ## A window cannot demand another window's content
 
 A per-blob window shows ONE file, so "commit the sibling's test bodies here" and "commit the

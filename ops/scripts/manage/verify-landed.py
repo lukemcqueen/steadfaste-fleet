@@ -50,11 +50,9 @@ def _git(repo, *args):
     return result.returncode, result.stdout.strip(), result.stderr.strip()
 
 
-def _sha256(path):
-    try:
-        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
-    except OSError:
-        return None
+def _git_bytes(repo, *args):
+    result = subprocess.run(["git", "-C", str(repo), "--no-replace-objects", *args], capture_output=True)
+    return result.returncode, result.stdout
 
 
 _DEPLOY_HEADER_LINES = 3
@@ -136,6 +134,19 @@ def _receipt_authorises(repo, receipt_path, tip, base):
     return proc.stdout.strip() == "1"
 
 
+def _covering_receipt(repo, receipt_dir, tip, base):
+    """Find the canonical push-gate evidence, including an unedited merge of reviewed parents."""
+    checker = repo / _RECEIPT_CHECK_REL
+    try:
+        result = subprocess.run(
+            [sys.executable, str(checker), "--scan-repo", str(receipt_dir), tip, base, "--repo", str(repo)],
+            capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    found = result.stdout.strip()
+    return found[2:] if result.returncode == 0 and found.startswith("1 ") else ""
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Verify that a change actually landed.")
     ap.add_argument("--repo", default=".")
@@ -188,17 +199,19 @@ def main() -> int:
     # VERIFY — a false alarm, and the reason this check was fixed. The mirror is also
     # COMPLETE: the receipt is validated by the same script the gate runs, so a receipt
     # earned for a different range is refused here too.
-    _, range_names, range_err = _git(repo, "diff", "--name-only", f"{base}..{tip}")
-    if range_err or _git(repo, "rev-parse", "--verify", f"{base}^{{commit}}")[0] != 0:
+    range_rc, range_names = _git_bytes(repo, "diff", "--no-renames", "--name-only", "-z", f"{base}..{tip}")
+    try:
+        changed = range_names.decode("utf-8").split("\0")[:-1]
+    except UnicodeError:
+        range_rc = 1
+    if range_rc != 0:
         # A base git cannot resolve makes the diff fail, which would yield an EMPTY range —
         # and an empty range reads as "no always-review path, receipt not required", i.e. a
         # silent PASS for a base the caller mistyped. Fail closed instead.
-        unverified.append(f"range: cannot diff {base[:12]}..{tip[:12]} ({range_err or 'bad rev'})")
-        print(f"{_CANNOT}: cannot diff {base[:12]}..{tip[:12]} — {range_err or 'unresolvable rev'}. "
+        unverified.append(f"range: cannot diff {base[:12]}..{tip[:12]}")
+        print(f"{_CANNOT}: cannot diff {base[:12]}..{tip[:12]}. "
               f"Nothing was checked.")
         changed = []
-    else:
-        changed = [n for n in range_names.splitlines() if n.strip()]
     receipt_dir = Path(args.receipt_dir) if args.receipt_dir else Path.home() / ".steadfaste-fleet" / "state"
     slug = repo.name
     patterns = _always_review_patterns(repo)
@@ -214,7 +227,11 @@ def main() -> int:
                   f"always-review path")
         else:
             receipt_path = receipt_dir / f".reviewed-{slug}-{tip}.json"
-            if not receipt_path.is_file():
+            covering = _covering_receipt(repo, receipt_dir, tip, base)
+            if covering:
+                print(f"{_PASS} receipt: {Path(covering).name} verdict=CLEAN "
+                      f"(covers {base[:12]}..{tip[:12]})")
+            elif not receipt_path.is_file():
                 unverified.append(f"receipt: {receipt_path} does not exist (this range "
                                   f"touches an always-review path: {', '.join(always)})")
                 print(f"{_CANNOT}: receipt {receipt_path} is absent, and this range "
@@ -263,7 +280,8 @@ def main() -> int:
                 for name in changed:
                     if name not in mapping:
                         continue
-                    repo_hash = _sha256(repo / name)
+                    rc, body = _git_bytes(repo, "cat-file", "blob", f"{tip}:{name}")
+                    repo_hash = hashlib.sha256(body).hexdigest() if rc == 0 else None
                     deployed_hash = _deployed_hash(mapping[name])
                     if repo_hash is None or deployed_hash is None:
                         unverified.append(f"deployed tree: {name} unreadable on one side")

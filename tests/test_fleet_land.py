@@ -27,7 +27,7 @@ def git(repo, *args):
 class Host:
     """One host: a state dir, an origin, a main checkout and one worktree per session."""
 
-    def __init__(self, tmp, monkeypatch):
+    def __init__(self, tmp, monkeypatch, name="proj"):
         self.tmp, self.state = tmp, tmp / "state"
         self.state.mkdir()
         for key, value in {"STEADFASTE_STATE_DIR": self.state, "GIT_AUTHOR_NAME": "t", "GIT_COMMITTER_NAME": "t",
@@ -46,7 +46,7 @@ class Host:
         self.started = []
         monkeypatch.setattr(self.land, "start_run", lambda repo, *flags: self.started.append(flags))
 
-        self.origin, self.main = tmp / "origin.git", tmp / "proj"
+        self.origin, self.main = tmp / "origin.git", tmp / name
         subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.origin)], check=True)
         subprocess.run(["git", "init", "-q", "-b", "main", str(self.main)], check=True)
         self.hooks = tmp / "hooks"
@@ -87,7 +87,7 @@ class Host:
 
     def receipt(self, tree, tip):
         base = git(tree, "merge-base", "origin/main", tip)
-        (self.state / f".reviewed-proj-{tip}.json").write_text(json.dumps(
+        (self.state / f".reviewed-{self.main.name}-{tip}.json").write_text(json.dumps(
             {"verdict": "CLEAN", "tip_sha": tip, "base_sha": base,
              "reviewed_blobs": self.rrc.range_blobs(tree, base, tip)}))
 
@@ -113,6 +113,58 @@ class Host:
 @pytest.fixture
 def host(tmp_path, monkeypatch):
     return Host(tmp_path, monkeypatch)
+
+
+def test_landing_records_exact_deployment_evidence_and_sweep_retries_pending(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    scripts = host.main / "ops" / "scripts"
+    (scripts / "manage").mkdir(parents=True)
+    (scripts / "fleet-dogfood.sh").write_text("#!/bin/bash\ngit merge --ff-only origin/main\n")
+    (scripts / "manage" / "verify-landed.py").write_text(
+        "import json, sys\nfrom pathlib import Path\n"
+        f"Path({str(tmp_path / 'verified-args')!r}).write_text(json.dumps(sys.argv[1:]))\n"
+        f"raise SystemExit(0 if Path({str(tmp_path / 'verification-passes')!r}).is_file() else 2)\n")
+    git(host.main, "add", "--all")
+    git(host.main, "commit", "-qm", "landing fixture")
+    git(host.main, "push", "-q", "origin", "main")
+    base = git(host.main, "rev-parse", "HEAD")
+    topic = host.branch("one", 1)
+    expected_tip = git(topic, "rev-parse", "HEAD")
+    test_receipt = host.state / "tested-candidate.json"
+    test_receipt.write_text("{}")
+    real_lib = host.land._lib
+
+    def lib(name):
+        if name != "test-receipt-check":
+            return real_lib(name)
+        receipt_tool = real_lib(name)
+
+        def scan(_state, _slug, repo, base_arg, tip_arg, need_full):
+            assert base_arg == base
+            assert git(repo, "rev-parse", tip_arg) == expected_tip
+            return test_receipt, "fixture test receipt"
+
+        receipt_tool.scan = scan
+        return receipt_tool
+
+    monkeypatch.setattr(host.land, "_lib", lib)
+    host.close(topic)
+    result = host.run()
+    assert result["landed"] == ["one"]
+    assert result["deployment"] == {"base": base, "tip": expected_tip, "status": "pending",
+                                    "test_receipt": str(test_receipt), "verification_exit": 2}
+    argv = json.loads((tmp_path / "verified-args").read_text())
+    assert argv == ["--repo", str(host.main), "--base", base, "--tip", expected_tip,
+                    "--receipt-dir", str(host.state)]
+    (tmp_path / "verification-passes").touch()
+    assert host.land.sweep() == 0
+    assert host.started[-1] == ("--if-idle",)
+    result = host.run()
+    assert result["deployment"]["status"] == "verified"
+    assert result["deployment"]["verification_exit"] == 0
+    receipt = host.land.Repo(host.main).dir / f"deployment-{expected_tip}.json"
+    assert json.loads(receipt.read_text())["test_receipt"] == str(test_receipt)
 
 
 def test_the_last_session_lands_the_work_of_both(host):

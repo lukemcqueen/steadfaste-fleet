@@ -258,6 +258,21 @@ def test_fleet_test_dry_run_runs_nothing(repo):
     assert out.returncode == 0 and "tests/test_tool.py" in out.stdout and "passed" not in out.stdout
 
 
+def test_fleet_test_restores_installed_tools_for_agents_with_a_minimal_path(repo, monkeypatch, tmp_path):
+    home_bin = tmp_path / "home" / ".local" / "bin"
+    home_bin.mkdir(parents=True)
+    tool = home_bin / "fixture-helper"
+    tool.write_text("#!/bin/sh\necho ready\n")
+    tool.chmod(0o755)
+    _git(repo, "checkout", "-q", "-b", "work")
+    _write(repo, {"tests/test_tool.py": "import subprocess\n\ndef test_tool():\n"
+                  "    assert subprocess.check_output(['fixture-helper'], text=True).strip() == 'ready'\n"})
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    out = _fleet_test(repo, "--base", "main", "--", "-q")
+    assert out.returncode == 0 and "1 passed" in out.stdout, out.stdout + out.stderr
+
+
 def test_fleet_test_nothing_to_run_for_a_docs_change(repo):
     _git(repo, "checkout", "-q", "-b", "work")
     _write(repo, {"docs/guide.md": "# changed\n"})

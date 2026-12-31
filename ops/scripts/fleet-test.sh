@@ -30,6 +30,16 @@
 # Interpreter: $FLEET_TEST_PYTHON, else the repo's .venv, else the fleet venv, else python3.
 set -uo pipefail
 
+# Launchers and coding agents can inherit only the system PATH. Keep the caller's
+# tool choices first and add installed Fleet and package-manager bins as fallbacks.
+for tool_dir in "${HOME}/.steadfaste-fleet/venv/bin" "${HOME}/.hermes/bin" "${HOME}/.local/bin" \
+                /opt/homebrew/opt/libpq/bin /opt/homebrew/bin /usr/local/bin; do
+  if [[ -d "$tool_dir" && ":${PATH:-}:" != *":$tool_dir:"* ]]; then
+    PATH="${PATH:+$PATH:}$tool_dir"
+  fi
+done
+export PATH
+
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 STATE="${STEADFASTE_STATE_DIR:-${HOME}/.steadfaste-fleet/state}"
 full=0; in_place=0; dry=0; alone=0; base=""; pytest_args=(); combine=()

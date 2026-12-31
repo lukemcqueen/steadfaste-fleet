@@ -299,6 +299,27 @@ def test_a_receipt_bound_to_this_range_authorises_it():
         print("  receipt bound to this range -> exit 0 ✓")
 
 
+def test_an_unedited_merge_reuses_parent_review_and_checks_committed_bytes():
+    with tempfile.TemporaryDirectory() as td:
+        repo, source, base, deployed, manifest, receipt_dir = _fixture(td)
+        _git(repo, "checkout", "-qb", "topic")
+        source.write_text("v2\n")
+        _git(repo, "commit", "-qam", "reviewed content")
+        _receipt(receipt_dir, repo, _tip(repo), base)
+        _git(repo, "checkout", "-q", "main")
+        _git(repo, "merge", "--no-ff", "-qm", "land topic", "topic")
+        _git(repo, "push", "-q", "origin", "main")
+        deployed.write_text("v2\n")
+        # A dirty source can neither create a false mismatch nor hide drift at the landed tip.
+        source.write_text("local edits\n")
+        result = _run(*_args(repo, base, manifest, receipt_dir))
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "verdict=CLEAN" in result.stdout
+        deployed.write_text("local edits\n")
+        result = _run(*_args(repo, base, manifest, receipt_dir))
+        assert result.returncode == 1 and "FAIL  deployed:" in result.stdout
+
+
 def test_a_short_base_resolves_to_the_receipts_range():
     """`--base` may be given short; the comparison must be on CANONICAL revisions.
 

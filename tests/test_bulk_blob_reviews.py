@@ -312,6 +312,29 @@ def test_fresh_range_review_reopens_a_blocker_without_discarding_clean_siblings(
     assert not _judge(batch, reviewer)["remaining"]
 
 
+def test_explicit_bulk_rereview_judges_only_uncovered_paths_with_the_new_evidence(batch):
+    mod, template, _, _ = batch
+
+    def initial(prompt):
+        files = _response(mod, prompt)
+        files[0].update(verdict="FINDINGS", findings=[{"severity": "high", "finding_id": "ADV-test-1"}])
+        return json.dumps({"files": files})
+
+    assert _judge(batch, initial)["remaining_paths"] == ["f00.py"]
+    assert _judge(batch, lambda _: pytest.fail("ordinary close must reuse the blocker"))["blocking"]
+
+    def reviewer(prompt, *, timeout):
+        files = _response(mod, prompt)
+        assert [file["path"] for file in files] == ["f00.py"]
+        assert json.loads(prompt.rpartition(mod.REVIEW_MARKER)[2])["close_evidence"] == "New measured evidence."
+        return json.dumps({"files": files})
+
+    result = mod._complete_blob_reviews(
+        Path("/tmp"), template, {"head_sha": "test-head", "recheck_blockers": True,
+                                 "close_evidence": "New measured evidence."}, reviewer, bulk=True)
+    assert not result["remaining"]
+
+
 def test_close_reviews_fourteen_files_in_one_request_and_keeps_receipt_coverage(batch, monkeypatch):
     mod, template, blobs, _ = batch
     monkeypatch.setattr(mod, "_lock_repo", lambda _: Path("/tmp"))
@@ -322,13 +345,16 @@ def test_close_reviews_fourteen_files_in_one_request_and_keeps_receipt_coverage(
 
     def reviewer(prompt, **kwargs):
         assert 0 < kwargs["timeout"] <= mod.CLOSE_TOTAL_BUDGET_S
+        material = json.loads(prompt.rpartition(mod.REVIEW_MARKER)[2])
+        assert material["close_evidence"] == "Focused tests passed.\nReceipt covers the pinned tip."
         files = _response(mod, prompt)
         requests.append(files)
         return json.dumps({"files": files})
 
     monkeypatch.setattr(mod, "_call_reviewer", reviewer)
     for _ in range(2):  # an identical retry uses the stored verdicts
-        assert mod._complete_push_range_blobs({}, {"id": 1}, cx={"lines": 1}, require_full=True,
+        cycle = {"id": 1, "outcome_note": "Focused tests passed.", "close_note": "Receipt covers the pinned tip."}
+        assert mod._complete_push_range_blobs({}, cycle, cx={"lines": 1}, require_full=True,
                                               cap=mod.CLOSE_BLOBS_PER_WINDOW) is None
     assert len(requests) == 1
     assert {file["path"]: file["blob_sha"] for file in requests[0]} == blobs

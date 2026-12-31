@@ -248,7 +248,8 @@ def record(repo: Repo, cycle: str, task: str, hold: str) -> str:
 class Landing:
     def __init__(self, repo: Repo):
         self.repo = repo
-        self.failed = read_json(repo.last).get("failed") or {}      # tip -> why it failed when it was tried alone
+        self.previous = read_json(repo.last)
+        self.failed = self.previous.get("failed") or {}      # tip -> why it failed when it was tried alone
         self.result = {"landed": [], "left_out": {}, "notes": []}
         self.pushed = ""
 
@@ -262,7 +263,12 @@ class Landing:
     def save(self) -> None:
         tips = {r["tip"] for r in self.repo.records()}
         self.failed = {t: w for t, w in self.failed.items() if t in tips}
-        write_json(self.repo.last, {**self.result, "failed": self.failed, "main": self.pushed, "at": time.time()})
+        deployment = self.result.get("deployment")
+        if deployment:
+            write_json(self.repo.dir / f"deployment-{deployment['tip']}.json",
+                       {**deployment, "log": str(self.repo.log), "at": time.time()})
+        write_json(self.repo.last, {**self.result, "failed": self.failed, "main": self.pushed,
+                                    "repo": str(self.repo.main), "at": time.time()})
 
     def fetch(self) -> str:
         out(self.repo.main, "fetch", "-q", "origin", "main")
@@ -340,6 +346,8 @@ class Landing:
                 now = self.fetch() if push.returncode != 0 else ""
                 if push.returncode == 0 or is_ancestor(self.repo.main, tip, MAIN):     # stopped, but it had arrived
                     self.pushed = tip
+                    if self.repo.main == Path.home().resolve() / "steadfaste-fleet":
+                        self.result["deployment"] = {"status": "pending", "base": base, "tip": tip}
                     self.result["landed"] += [r["branch"] for r in merged]
                     self.say(f"pushed {names(merged)}: main is {tip[:9]}")
                     self.fetch()
@@ -366,10 +374,38 @@ class Landing:
         if why:
             self.result["notes"].append(f"{main} was not updated: {why}")
         elif main == Path.home().resolve() / "steadfaste-fleet":
+            deployment = self.result["deployment"]
+            base, tip = deployment["base"], deployment["tip"]
+            if out(main, "rev-parse", MAIN) != tip:
+                deployment["status"] = "superseded"
+                self.result["notes"].append(f"deployment verification for {tip[:9]} superseded by newer main")
+                return
+            trc = _lib("test-receipt-check")
+            receipt, reason = trc.scan(state_dir(), self.repo.slug, main, base, tip,
+                                       trc.touches_always_review(main, base, tip))
+            if not receipt:
+                self.result["notes"].append(f"deployment verification pending: no test receipt for {tip[:9]} ({reason})")
+                return
+            deployment["test_receipt"] = str(receipt)
             rc = subprocess.run(["bash", str(main / "ops/scripts/fleet-dogfood.sh"), "--quiet"], cwd=main,
                                 stdin=subprocess.DEVNULL).returncode
-            self.result["notes"].append("deployed" if rc == 0 else
-                                        f"the deploy failed (exit {rc}; log: {self.repo.log})")
+            if rc != 0:
+                self.result["notes"].append(f"the deploy failed (exit {rc}; log: {self.repo.log})")
+                return
+            try:
+                rc = subprocess.run([sys.executable, str(main / "ops/scripts/manage/verify-landed.py"),
+                                     "--repo", str(main), "--base", base, "--tip", tip,
+                                     "--receipt-dir", str(state_dir())], cwd=main,
+                                    stdin=subprocess.DEVNULL, timeout=120).returncode
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                self.result["notes"].append(f"deployment verification could not run ({exc}; log: {self.repo.log})")
+                return
+            deployment["verification_exit"] = rc
+            if rc == 0:
+                deployment["status"] = "verified"
+                self.result["notes"].append(f"deployed and verified {tip[:9]}")
+            else:
+                self.result["notes"].append(f"deployment verification failed for {tip[:9]} (exit {rc}; log: {self.repo.log})")
         else:
             r = git(main, "merge", "--ff-only", MAIN)
             self.result["notes"].append(f"{main} updated" if r.returncode == 0 else
@@ -396,6 +432,11 @@ class Landing:
         except Stop as stop:
             self.say(str(stop))
             self.result["notes"].append(str(stop))
+        prior = self.previous.get("deployment") or {}
+        if not self.pushed and prior.get("status") == "pending" and prior.get("base") and prior.get("tip"):
+            self.result["deployment"] = dict(prior)
+            self.result["landed"] = list(self.previous.get("landed") or [])
+            self.pushed = prior["tip"]
         if self.pushed:
             self.save()                             # a deploy takes minutes; the landing itself is known now
             self.deploy()
@@ -419,16 +460,20 @@ def run(repo: Repo, if_idle: bool) -> int:
 
 
 def sweep() -> int:
-    for path in sorted((state_dir() / "land-ready").glob("*/branch-*.json")):
-        where = read_json(path).get("repo", "")
+    for directory in sorted((state_dir() / "land-ready").glob("*/")):
+        last = read_json(directory / "last.json")
+        record = next(iter(sorted(directory.glob("branch-*.json"))), None)
+        where = last.get("repo") or (read_json(record).get("repo") if record else "")
         try:
             repo = Repo(where) if where else None
         except Stop:
             continue
-        if repo and repo.enabled() and repo.dir == path.parent:
-            waiting = [r for r in repo.records() if r["tip"] not in (read_json(repo.last).get("failed") or {})]
-            if waiting and (not repo.other_locks() or time.time() - waiting[0].get("at", 0) > MAX_WAIT_S):
-                print(f"fleet-land: landing {names(waiting)} in {repo.main}")
+        if repo and repo.enabled() and repo.dir == directory:
+            waiting = [r for r in repo.records() if r["tip"] not in (last.get("failed") or {})]
+            pending_deploy = (last.get("deployment") or {}).get("status") == "pending"
+            if (waiting or pending_deploy) and (not repo.other_locks() or
+                                                (waiting and time.time() - waiting[0].get("at", 0) > MAX_WAIT_S)):
+                print(f"fleet-land: processing {names(waiting) or 'deployment verification'} in {repo.main}")
                 start_run(repo, "--if-idle")
     return 0
 
