@@ -13,12 +13,17 @@ import pytest
 SCRIPTS = Path(__file__).resolve().parents[1] / "ops" / "scripts"
 
 
-@pytest.fixture
-def rotation(tmp_path, monkeypatch):
+def load_rotation():
     path = SCRIPTS / "fleet-session-rotation.py"
     spec = importlib.util.spec_from_file_location("session_rotation", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture
+def rotation(tmp_path, monkeypatch):
+    module = load_rotation()
     repo = tmp_path / "repo"
     repo.mkdir()
     subprocess.run(["git", "init", "--quiet", repo], check=True)
@@ -30,6 +35,7 @@ def rotation(tmp_path, monkeypatch):
     subprocess.run(["git", "commit", "--quiet", "--allow-empty", "-m", "base"], check=True)
     state = tmp_path / "state"
     monkeypatch.setenv("STEADFASTE_STATE_DIR", str(state))
+    module.real_require_unlocked = module.require_unlocked
     monkeypatch.setattr(module, "require_unlocked", lambda repo: None)
     return module, state
 
@@ -167,7 +173,7 @@ def test_a_bounded_run_can_resume_only_at_the_saved_commit(rotation, monkeypatch
     assert module.main(["--resume", run_id]) == 0
 
 
-def test_ambiguous_interruption_is_never_replayed(rotation, monkeypatch):
+def test_ambiguous_interruption_is_never_replayed(rotation, monkeypatch, tmp_path):
     module, state = rotation
 
     def launch(*args):
@@ -182,14 +188,26 @@ def test_ambiguous_interruption_is_never_replayed(rotation, monkeypatch):
         pytest.fail("interrupted child was replayed")
 
     monkeypatch.setattr(module, "launch", cannot_launch)
+    path = next(state.glob("rotation/*/*.json"))
+    before = json.loads(path.read_text())
     assert module.main(["--resume", run_id]) != 0
+    assert module.main(["hermes", "new task before inspection"]) != 0
+    with monkeypatch.context() as context:
+        context.setenv("STEADFASTE_STATE_DIR", str(tmp_path / "other-state"))
+        assert module.main(["hermes", "different state cannot clear the hold"]) != 0
+    assert module.main(["--abandon", run_id]) == 0
+    assert json.loads(path.read_text()) == {**before, "phase": "abandoned"}
+    monkeypatch.setattr(module, "launch", lambda *args: checkpoint("done"))
+    assert module.main(["hermes", "new verified task"]) == 0
 
 
-def test_running_agent_excludes_a_second_fleet_run(rotation, monkeypatch):
+def test_running_agent_excludes_a_second_fleet_run(rotation, monkeypatch, tmp_path):
     module, _ = rotation
 
     def launch(*args):
-        assert module.main(["pi", "overlapping task"]) == 3
+        with monkeypatch.context() as context:
+            context.setenv("STEADFASTE_STATE_DIR", str(tmp_path / "other-state"))
+            assert module.main(["pi", "overlapping task"]) == 3
         return checkpoint("done")
 
     monkeypatch.setattr(module, "launch", launch)
@@ -207,7 +225,7 @@ def test_checkpoint_failure_never_launches_successor(rotation, monkeypatch):
         return checkpoint("continue", "second step")
 
     def fail_final_write(path, state):
-        if state["checkpoint"]:
+        if state.get("checkpoint") and state.get("phase") == "ready":
             raise OSError("checkpoint store unavailable")
         save(path, state)
 
@@ -228,3 +246,89 @@ def test_flat_deployment_finds_rotation_runner(tmp_path):
                             capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stderr
     assert "Run a coding task in bounded fresh sessions" in result.stdout
+
+
+@pytest.mark.parametrize("divergent", [False, True])
+def test_only_descendant_commit_is_a_new_milestone(rotation, monkeypatch, divergent):
+    module, _ = rotation
+    subprocess.run(["git", "commit", "--quiet", "--allow-empty", "-m", "starting point"], check=True)
+    calls = []
+
+    def launch(*args):
+        calls.append(1)
+        if divergent:
+            tree = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], text=True).strip()
+            other = subprocess.check_output(["git", "commit-tree", tree, "-m", "unrelated"],
+                                            text=True).strip()
+        else:
+            other = "HEAD^"
+        subprocess.run(["git", "reset", "--quiet", "--hard", other], check=True)
+        return checkpoint("continue", "next")
+
+    monkeypatch.setattr(module, "launch", launch)
+    assert module.main(["pi", "task"]) == 3
+    assert calls == [1]
+
+
+def test_interrupted_peer_run_blocks_ready_resume(rotation, monkeypatch):
+    module, state = rotation
+
+    def first_milestone(*args):
+        subprocess.run(["git", "commit", "--quiet", "--allow-empty", "-m", "progress"], check=True)
+        return checkpoint("continue", "next")
+
+    monkeypatch.setattr(module, "launch", first_milestone)
+    assert module.main(["pi", "--max-sessions", "1", "first task"]) == 3
+    ready = next(state.glob("rotation/*/*.json"))
+
+    def interrupted(*args):
+        raise module.RotationError("interrupted before a checkpoint")
+
+    monkeypatch.setattr(module, "launch", interrupted)
+    assert module.main(["pi", "second task"]) == 3
+    other = next(path for path in state.glob("rotation/*/*.json") if path != ready)
+    called = []
+    monkeypatch.setattr(module, "launch", lambda *args: called.append(True) or checkpoint("done"))
+    assert module.main(["--resume", ready.stem]) == 3
+    assert called == []
+    assert module.main(["--abandon", other.stem]) == 0
+    assert module.main(["--resume", ready.stem]) == 0
+    assert called == [True]
+
+
+@pytest.mark.parametrize(("stdout", "rc"), [
+    ('{"covered": true, "repo_path": "__REPO__"}', 0),
+    ('not a conclusive result', 1),
+    ('{"covered": false, "repo_path": "/different"}', 1),
+    ('{"covered": false, "repo_path": "__REPO__"}', 3),
+])
+@pytest.mark.parametrize("after_first", [False, True])
+def test_bad_governance_reply_prevents_child_launch(rotation, monkeypatch, tmp_path, stdout, rc, after_first):
+    module, _ = rotation
+    deploy = tmp_path / "test-fleet"
+    scripts = deploy / "scripts"
+    scripts.mkdir(parents=True)
+    cli = scripts / "loop-gov.py"
+    repo = os.getcwd()
+
+    def write_verdict(payload, status):
+        cli.write_text(f"print({payload!r})\nraise SystemExit({status})\n")
+
+    if after_first:
+        write_verdict(json.dumps({"repo_path": repo, "covered": False}), 1)
+    else:
+        write_verdict(stdout.replace("__REPO__", repo), rc)
+    monkeypatch.setenv("FLEET_DEPLOY_HOME", str(deploy))
+    # Reload the real executable-probe implementation hidden by the unit fixture.
+    module.require_unlocked = module.real_require_unlocked
+    called = []
+
+    def launch(*args):
+        called.append(True)
+        subprocess.run(["git", "commit", "--quiet", "--allow-empty", "-m", "progress"], check=True)
+        write_verdict(stdout.replace("__REPO__", repo), rc)
+        return checkpoint("continue", "next")
+
+    monkeypatch.setattr(module, "launch", launch)
+    assert module.main(["pi", "task"]) == 3
+    assert called == ([True] if after_first else [])

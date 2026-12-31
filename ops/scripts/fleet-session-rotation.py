@@ -206,7 +206,7 @@ def task_prompt(state: dict) -> str:
     )
 
 
-def drive(repo: Path, path: Path, state: dict, args, lock_fd: int) -> int:
+def drive(repo: Path, path: Path, state: dict, args, lock_fd: int, interrupted: Path) -> int:
     for _ in range(args.max_sessions):
         head = boundary(repo, state["branch"])
         if head != state["head"]:
@@ -215,6 +215,9 @@ def drive(repo: Path, path: Path, state: dict, args, lock_fd: int) -> int:
         env = {**os.environ, "FLEET_SESSION_KEY": key, "FLEET_SESSION_HARNESS": state["harness"],
                "FLEET_SESSION_REPO": str(repo), "FLEET_SESSION_BRANCH": state["branch"].removeprefix("refs/heads/"),
                "HERMES_GATEWAY_WORKDIR": str(repo)}
+        # Reserve the checkout before writing the running checkpoint. If the
+        # process dies in either write, another state root must still see the hold.
+        save(interrupted, {"version": 1, "checkpoint": str(path)})
         state.update(phase="running")
         save(path, state)
         output = launch(command(state["harness"], key), task_prompt(state), repo,
@@ -224,13 +227,20 @@ def drive(repo: Path, path: Path, state: dict, args, lock_fd: int) -> int:
         if data["status"] == "blocked":
             state["phase"] = "blocked"
             save(path, state)
+            interrupted.unlink()
             print(data["pending"], file=sys.stderr)
             return 3
         next_head = boundary(repo, state["branch"])
-        if data["status"] == "continue" and head == next_head:
-            raise RotationError("continuation requires a new committed milestone")
+        if data["status"] == "continue":
+            if head == next_head:
+                raise RotationError("continuation requires a new committed milestone")
+            history = subprocess.run(["git", "merge-base", "--is-ancestor", head, next_head],
+                                     cwd=repo, capture_output=True, timeout=15)
+            if history.returncode != 0:
+                raise RotationError("continuation requires a committed milestone descended from the previous HEAD")
         state.update(head=next_head, phase="done" if data["status"] == "done" else "ready")
         save(path, state)
+        interrupted.unlink()
         if state["phase"] == "done":
             print(f"Agent reported completion: {data['done']}\nEvidence reported: {data['evidence']}")
             return 0
@@ -259,19 +269,30 @@ def execute(args, parser) -> int:
     if directory.stat().st_uid != os.getuid() or directory.stat().st_mode & 0o077:
         raise RotationError("Fleet rotation state directory is not private to this user")
     path = directory / f"{run_id}.json"
-    with (directory / "run.lock").open("a") as locker:
+    # Git resolves this to the checkout's administrative directory, including
+    # the private directory of a linked worktree. State-root overrides cannot
+    # create a second lock for the same checkout.
+    checkout_lock = Path(git(repo, "rev-parse", "--path-format=absolute", "--git-path", "fleet-rotation.lock"))
+    interrupted = checkout_lock.with_suffix(".interrupted")
+    with checkout_lock.open("a") as locker:
         try:
             fcntl.flock(locker, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise RotationError("another Fleet run owns this checkout") from exc
+        pending = load(interrupted)["checkpoint"] if interrupted.exists() else None
         if args.abandon:
             state = load(path)
-            if state["phase"] not in ("running", "blocked", "ready"):
+            if pending != str(path) and state["phase"] not in ("running", "blocked", "ready"):
                 raise RotationError("only an unfinished run can be abandoned")
             state["phase"] = "abandoned"
             save(path, state)
+            if pending == str(path):
+                interrupted.unlink()
             print(f"Run {run_id} abandoned. Checkpoint retained at {path}")
             return 0
+        if pending or any(load(saved).get("phase") == "running" for saved in directory.glob("*.json")):
+            where = f": {pending}" if pending else ""
+            raise RotationError(f"an interrupted run needs inspection and explicit abandonment{where}")
         branch = git(repo, "symbolic-ref", "HEAD")
         head = boundary(repo, branch)
         if args.resume:
@@ -281,13 +302,11 @@ def execute(args, parser) -> int:
             if (state["repo"], state["branch"], state["head"]) != (str(repo), branch, head):
                 raise RotationError("checkout no longer matches the saved checkpoint")
         else:
-            if any(load(saved).get("phase") == "running" for saved in directory.glob("*.json")):
-                raise RotationError("an interrupted run needs inspection and explicit abandonment")
             state = {"version": 1, "repo": str(repo), "branch": branch, "head": head,
                      "harness": args.harness, "task": args.task, "checkpoint": None, "phase": "ready"}
             save(path, state)
         print(f"Fleet run {run_id}. Checkpoint: {path}", flush=True)
-        return drive(repo, path, state, args, locker.fileno())
+        return drive(repo, path, state, args, locker.fileno(), interrupted)
 
 
 def main(argv=None) -> int:
