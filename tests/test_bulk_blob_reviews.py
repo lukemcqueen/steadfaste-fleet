@@ -578,10 +578,14 @@ def test_bulk_receipt_incorporates_peer_verdicts_without_requesting_peer_files(b
         for sid in ("first", "second"))
     assert first["remaining_paths"] == paths[7:]
     assert not second["remaining_paths"]
+    first_retry = mod._complete_blob_reviews(
+        Path("/tmp"), template, {"head_sha": "test-head", "sid": "first"}, reviewer, bulk=True)
+    assert not first_retry["remaining_paths"]
     assert calls == [paths[:7], paths[7:]]
     monkeypatch.setattr(mod, "_review_template_text", lambda _: template)
-    assert mod._write_review_receipt(state={"repo_path": "/tmp", "repo_slug": "tmp"},
-                                     bulk_coverage=second["bulk_coverage"]) is None
+    for outcome in (second, first_retry):
+        assert mod._write_review_receipt(state={"repo_path": "/tmp", "repo_slug": "tmp"},
+                                         bulk_coverage=outcome["bulk_coverage"]) is None
     receipt, = tmp_path.glob(".reviewed-*.json")
     assert json.loads(receipt.read_text())["reviewed_blobs"] == blobs
 

@@ -1,4 +1,4 @@
-# Codex bulk review rollout evidence
+# Codex bulk review reproduction and acceptance checks
 
 The Fleet selector ran the full suite at `cf74d4b73` and reported 13 failures,
 9,231 passes, and 43 skips. A focused run at base `821488db9` under the same
@@ -49,10 +49,35 @@ receipt applies to that tested revision.
 The selector output is `/private/tmp/fleet-codex-ce8b1ea88-final-tests.log`.
 The mirrored Fleet test receipt is `20261231T065931-68652.json`.
 
-Cycle 18717 governs the subsequent exact verdict and receipt fixes.
-Fleet's landing workflow requires the current revision's review and test
-receipts and runs its deployment checks.
+## Exact review checks
 
-**Rollout verification is pending.** This record is a pre-landing reproduction.
-The landing job and its receipt and deployment checks will determine the
-status of the actual landed revision after the pre-landing gates pass.
+The committed live compatibility check runs a harmless turn through the actual
+Codex app-server isolation handshake and checks the response and measured usage.
+`TestExchange` separately verifies that Fleet refuses to send a prompt if the
+handshake does not confirm isolation.
+
+```sh
+FLEET_CODEX_REVIEWER_SMOKE=1 "$FLEET_PYTHON" -m pytest -q \
+  tests/test_codex_reviewer.py::LiveIsolationTests \
+  tests/test_codex_rpc.py::TestExchange
+```
+
+The run against Codex CLI 0.180.0 passed all eight selected tests. Its log is
+`/private/tmp/fleet-path-codex-isolation-live.log`.
+
+Bulk review leaves binary and oversized paths explicitly uncovered until an
+exact-content review path can handle them. The real Git tests
+`test_real_git_binary_diff_cannot_earn_a_text_receipt` and
+`test_git_patch_capture_stops_at_the_file_limit_and_reaps_the_child` verify
+both boundaries. A pending response lets active sessions earn verdicts for
+their own paths before close. The test
+`test_bulk_receipt_incorporates_peer_verdicts_without_requesting_peer_files`
+exercises both owners completing exact coverage from the same stored verdicts.
+
+## After landing
+
+Cycle 18717 governs the exact verdict and receipt fixes. The rollout
+remains pending until the exact test receipt and governed landing succeed.
+Run `"$FLEET_PYTHON" ops/scripts/manage/verify-landed.py --repo . --base 821488db9`
+against the landed revision to verify remote tip, review coverage, and the
+deployed copies.
