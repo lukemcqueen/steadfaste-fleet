@@ -303,7 +303,9 @@ class Landing:
         else:
             self.result["deployment"] = {"status": "pending" if remote_tip == tip else "superseded",
                                          "base": base, "tip": tip}
-            if earlier.get("status") == "pending" and earlier.get("base"):
+            if remote_tip != tip:
+                self.result["deployment"]["superseded_by"] = remote_tip
+            if earlier.get("status") in {"pending", "superseded"} and earlier.get("base"):
                 self.result["deployment"]["verify_base"] = earlier.get("verify_base") or earlier["base"]
                 if earlier.get("previous_manifest"):
                     self.result["deployment"]["previous_manifest"] = earlier["previous_manifest"]
@@ -461,8 +463,10 @@ class Landing:
             base, tip = deployment["base"], deployment["tip"]
             if deployment["status"] in {"verified", "superseded"}:
                 return
-            if out(main, "rev-parse", MAIN) != tip:
+            remote_tip = out(main, "rev-parse", MAIN)
+            if remote_tip != tip:
                 deployment["status"] = "superseded"
+                deployment["superseded_by"] = remote_tip
                 self.result["notes"].append(f"deployment verification for {tip[:9]} superseded by newer main")
                 return
             trc = _lib("test-receipt-check")

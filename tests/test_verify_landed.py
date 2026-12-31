@@ -338,6 +338,11 @@ def test_verifies_removal_of_a_deleted_mapped_path():
 def test_outstanding_deployed_deletion_is_checked_after_unrelated_new_landing():
     with tempfile.TemporaryDirectory() as td:
         repo, source, original_base, deployed, manifest, receipt_dir = _fixture(td)
+        unchanged = repo / "unchanged.txt"
+        unchanged.write_text("unchanged current source\n")
+        _git(repo, "add", "unchanged.txt")
+        _git(repo, "commit", "-qm", "already present replacement source")
+        original_base = _tip(repo)
         previous_manifest = Path(td) / "before-deploy.tsv"
         previous_manifest.write_text(manifest.read_text())
         source.unlink()
@@ -355,10 +360,13 @@ def test_outstanding_deployed_deletion_is_checked_after_unrelated_new_landing():
         deployed.unlink()
         result = _run(*args)
         assert result.returncode == 0 and "PASS  deployed deletion:" in result.stdout
-        manifest.write_text(f"later.txt\t{deployed}\n")
-        deployed.write_text("later and unrelated\n")
+        manifest.write_text(f"unchanged.txt\t{deployed}\n")
+        deployed.write_text("v1\n")
         result = _run(*args)
-        assert result.returncode == 0 and "PASS  deployed: later.txt" in result.stdout
+        assert result.returncode == 1 and "FAIL  deployed: unchanged.txt" in result.stdout
+        deployed.write_text("unchanged current source\n")
+        result = _run(*args)
+        assert result.returncode == 0 and "PASS  deployed: unchanged.txt" in result.stdout
 
 
 def test_a_short_base_resolves_to_the_receipts_range():

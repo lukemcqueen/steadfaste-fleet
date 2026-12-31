@@ -302,6 +302,13 @@ def main() -> int:
                     mapping, previous = {}, {}
                     unverified.append(f"deployed tree: cannot read a deploy map ({exc})")
                     print(f"{_CANNOT}: cannot read a deploy map: {exc}")
+                prior_destinations = {previous[name] for name, status in deploy_changes.items()
+                                      if status == "D" and name in previous}
+                for name, destination in mapping.items():
+                    if destination in prior_destinations:
+                        # Reassigning a destination is a deployed change even when
+                        # its current source did not change in the Git range.
+                        deploy_changes.setdefault(name, "M")
                 registered = [name for name, status in deploy_changes.items()
                               if name in mapping or (status == "D" and name in previous)]
                 active_destinations = set(mapping.values())

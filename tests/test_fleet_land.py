@@ -128,7 +128,8 @@ def test_unpushed_attempt_without_a_ready_branch_does_not_schedule_forever(host)
     assert host.land.sweep() == 0 and not host.started
 
 
-def test_later_push_resolves_the_earlier_pending_deployment(tmp_path, monkeypatch):
+@pytest.mark.parametrize("external_advance", [True, False])
+def test_later_push_resolves_the_earlier_pending_deployment(tmp_path, monkeypatch, external_advance):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
     monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")
@@ -148,12 +149,20 @@ def test_later_push_resolves_the_earlier_pending_deployment(tmp_path, monkeypatc
     snapshot = Path(first_landing.result["deployment"]["previous_manifest"])
     assert snapshot.read_text() == old_map.read_text()
 
+    if external_advance:
+        git(host.main, "merge", "--ff-only", "origin/main")
+        host.commit(host.main, "outside-queue.txt", "external advance\n")
+        git(host.main, "push", "-q", "origin", "main")
+        assert host.run()["deployment"]["status"] == "superseded"
+
     second = host.branch("second", 2)
     host.close(second)
     assert host.land.Landing(repo).attempt(repo.records())
     second_tip = git(second, "rev-parse", "HEAD")
     first_result = json.loads(first_path.read_text())
-    assert first_result["status"] == "superseded" and first_result["superseded_by"] == second_tip
+    assert first_result["status"] == "superseded"
+    if not external_advance:
+        assert first_result["superseded_by"] == second_tip
     second_result = json.loads((repo.dir / f"deployment-{second_tip}.json").read_text())
     assert second_result["status"] == "pending" and second_result["verify_base"] == first_result["base"]
     assert second_result["previous_manifest"] == str(snapshot)

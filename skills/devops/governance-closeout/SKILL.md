@@ -42,7 +42,8 @@ The test selector adds installed tool directories when the launcher supplies a m
 job records the tested range and verification result in its status. It runs the deployed
 file and remote checks after dogfood and reports the deployment as verified only when
 those checks pass. The hourly landing sweep resumes pending verification when the
-checkout is idle.
+checkout is idle. If main advances first, the next governed deployment also verifies
+the outstanding changes against the deployed files.
 
 ## A window cannot demand another window's content
 
