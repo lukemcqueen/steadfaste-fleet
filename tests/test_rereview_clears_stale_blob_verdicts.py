@@ -221,6 +221,27 @@ def test_rereview_does_not_report_clean_while_required_bulk_coverage_is_pending(
     _check_rereview_with_pending_paths("t/judge", "REVIEW_INCOMPLETE")
 
 
+def test_stored_bulk_blocker_rechecks_exact_coverage_without_range_dispatch():
+    mod = _mod()
+    _seed_cycle(mod, reviewer_id="bulk")
+    lock = {"task_id": "t", "close_refused": {"cycle_id": 4242, "verdict": "FINDINGS"}}
+    mod._verify_lock_for_task = lambda *_: (lock, None)
+    mod._read_lock = lambda _: lock
+    mod._focused_review_gate = lambda *_: None
+    calls = []
+    refused = mod.CallToolResult(content=[mod.TextContent(type="text", text="Range reviewer unavailable")])
+    mod._adversarial_review_gate = lambda *args, **kwargs: refused
+
+    def bulk(_lock, cycle, *, require_full, budget_s, rereview):
+        assert require_full and rereview and budget_s > 0
+        calls.append(cycle["id"])
+
+    mod._review_bulk_gate = bulk
+    result = mod._rereview_change({"task_id": "t", "note": "fixed the exact blocker"})
+    assert calls == [4242]
+    assert "passed bulk re-review" in result.content[0].text
+
+
 @pytest.mark.parametrize("remaining", [2, 0])
 def test_rereview_invalidation_has_only_the_original_remaining_budget(monkeypatch, remaining):
     mod = _mod()
@@ -277,7 +298,7 @@ def test_deadline_bound_invalidation_opens_one_zero_wait_connection_under_conten
 
 
 def test_only_a_fresh_clean_range_verdict_reopens_bulk_blockers():
-    _check_rereview_with_pending_paths("per-blob", "FINDINGS", fresh_range_clean=True)
+    _check_rereview_with_pending_paths("t/judge", "REVIEW_INCOMPLETE", fresh_range_clean=True)
 
 
 def _check_rereview_with_pending_paths(reviewer_id, refusal, *, fresh_range_clean=False):

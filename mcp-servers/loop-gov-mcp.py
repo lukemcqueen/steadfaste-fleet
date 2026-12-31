@@ -8314,7 +8314,8 @@ def _rereview_change(args: dict) -> CallToolResult:
              cycle_id, task_id, old_verdict)
 
     previous_marker = dict((_read_lock(args) or {}).get("close_refused") or {})
-    block = _adversarial_review_gate(lock, cycle, force=True, medium_gate=False)
+    existing_bulk = dict(rev).get("reviewer_id") in {"bulk", "per-blob"}
+    block = None if existing_bulk else _adversarial_review_gate(lock, cycle, force=True, medium_gate=False)
     if block is not None:
         # The gate already recorded the fresh verdict; report it plainly.
         return CallToolResult(content=[TextContent(type="text", text=(

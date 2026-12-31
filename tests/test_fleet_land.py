@@ -382,6 +382,36 @@ def test_pending_deploy_waits_for_interrupted_push_journal_reconciliation(tmp_pa
     assert str(snapshot) in verification[-1]
 
 
+def test_interrupted_rejected_push_recovers_deployment_without_a_branch_record(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    repo = host.land.Repo(host.main)
+    repo.dir.mkdir(parents=True)
+    base = git(host.main, "rev-parse", "origin/main")
+    abandoned = host.branch("abandoned", file="abandoned.txt", reviewed=False)
+    tip = git(abandoned, "rev-parse", "HEAD")
+    snapshot = tmp_path / "pre-push-map.tsv"
+    snapshot.write_text("prior deployed map\n")
+    host.land.write_json(repo.in_flight, {"tip": tip, "base": base, "previous_manifest": str(snapshot)})
+    assert not repo.records()
+    commands = []
+
+    def deploy(cmd, *_):
+        commands.append(cmd)
+        return 2 if len(commands) == 1 else 0
+
+    monkeypatch.setattr(host.land, "deployment_command", deploy)
+    pending = host.run()["deployment"]
+    assert pending["status"] == "pending" and pending["tip"] == base
+    assert not repo.in_flight.exists()
+    assert host.land.sweep() == 0 and host.started == [("--if-idle",)]
+    verified = host.run()["deployment"]
+    assert verified["status"] == "verified" and verified["tip"] == base
+    assert commands[-2][-1] == f"--deploy-tip={base}"
+    assert str(snapshot) in commands[-1] and not repo.unresolved_maps.exists()
+    assert not host.on_main(abandoned)
+
+
 @pytest.mark.parametrize("push_status", [0, 1])
 def test_push_with_external_advances_checks_the_entire_unverified_range(tmp_path, monkeypatch, push_status):
     monkeypatch.setenv("HOME", str(tmp_path))

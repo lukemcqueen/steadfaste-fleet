@@ -312,15 +312,17 @@ class Landing:
     def keep_unresolved_deploy_map(self, push):
         snapshot = push.get("previous_manifest")
         if snapshot:
-            snapshots = self.deployment_manifests(read_json(self.repo.unresolved_maps))
+            unresolved = read_json(self.repo.unresolved_maps)
+            snapshots = self.deployment_manifests(unresolved)
             write_json(self.repo.unresolved_maps,
-                       {"previous_manifests": list(dict.fromkeys([*snapshots, snapshot]))})
+                       {"repo": str(self.repo.main), "base": unresolved.get("base") or push.get("base"),
+                        "previous_manifests": list(dict.fromkeys([*snapshots, snapshot]))})
 
-    def begin_deployment(self, base, tip, remote_tip, previous_manifest=None):
+    def begin_deployment(self, base, tip, remote_tip, previous_manifest=None, *, restore=False):
         earlier = self.result.get("deployment") or self.previous.get("deployment") or {}
         if earlier.get("status") == "pending" and earlier.get("tip") not in (None, tip):
             self.save_deployment({**earlier, "status": "superseded", "superseded_by": tip})
-        if earlier.get("tip") == tip and earlier.get("status") == "verified":
+        if not restore and earlier.get("tip") == tip and earlier.get("status") == "verified":
             self.result["deployment"] = dict(earlier)
         else:
             self.result["deployment"] = {"status": "pending" if remote_tip == tip else "superseded",
@@ -489,6 +491,24 @@ class Landing:
         self.repo.unresolved_maps.unlink(missing_ok=True)
         self.repo.in_flight.unlink(missing_ok=True)
 
+    def recover_rejected_deployment(self, unresolved):
+        base = unresolved.get("base")
+        if not base:
+            return
+        try:
+            tip = self.fetch()
+        except Stop as exc:
+            self.result["notes"].append(f"deployment recovery pending: could not refresh origin/main ({exc})")
+            return
+        if not is_ancestor(self.repo.main, base, tip):
+            self.result["notes"].append(f"deployment recovery pending: {base[:9]} is not in current main")
+            return
+        self.begin_deployment(base, tip, tip, restore=True)
+        if tip != base:
+            self.result["deployment"]["external_successor"] = True
+        self.pushed = tip
+        self.result["notes"].append(f"restoring governed deployment at {tip[:9]} after a rejected push")
+
     def deploy(self) -> None:
         main = self.repo.main
         why = ""
@@ -603,6 +623,12 @@ class Landing:
             self.result["deployment"] = dict(prior)
             self.result["landed"] = list(self.previous.get("landed") or [])
             self.pushed = prior["tip"]
+            unresolved = self.deployment_manifests(read_json(self.repo.unresolved_maps))
+            if unresolved:
+                snapshots = self.deployment_manifests(prior)
+                self.result["deployment"]["previous_manifests"] = list(dict.fromkeys([*snapshots, *unresolved]))
+        elif not self.pushed and not self.repo.in_flight.is_file() and self.repo.unresolved_maps.is_file():
+            self.recover_rejected_deployment(read_json(self.repo.unresolved_maps))
         if self.pushed:
             self.save()                             # a deploy takes minutes; the landing itself is known now
             if self.repo.in_flight.is_file():
@@ -613,6 +639,8 @@ class Landing:
             self.say(note)
         if self.result["landed"] or self.result["left_out"] or self.result["notes"]:
             self.save()
+            if self.result.get("deployment", {}).get("status") == "verified":
+                self.repo.unresolved_maps.unlink(missing_ok=True)
 
 
 def run(repo: Repo, if_idle: bool) -> int:
@@ -644,8 +672,10 @@ def sweep() -> int:
     for directory in sorted((state_dir() / "land-ready").glob("*/")):
         last = read_json(directory / "last.json")
         in_flight = read_json(directory / "pushing.json")
+        unresolved = read_json(directory / "unresolved-deploy-maps.json")
         record = next(iter(sorted(directory.glob("branch-*.json"))), None)
-        where = last.get("repo") or in_flight.get("repo") or (read_json(record).get("repo") if record else "")
+        where = (last.get("repo") or in_flight.get("repo") or unresolved.get("repo")
+                 or (read_json(record).get("repo") if record else ""))
         try:
             repo = Repo(where) if where else None
         except Stop:
@@ -653,7 +683,7 @@ def sweep() -> int:
         if repo and repo.enabled() and repo.dir == directory and not landing_running(repo):
             waiting = [r for r in repo.records() if r["tip"] not in (last.get("failed") or {})]
             deployment = read_json(repo.pending_deployment) or last.get("deployment") or {}
-            pending_deploy = bool(in_flight) or deployment.get("status") in {"pending", "superseded"}
+            pending_deploy = bool(in_flight or unresolved.get("base")) or deployment.get("status") in {"pending", "superseded"}
             if (waiting or pending_deploy) and (not repo.other_locks() or
                                                 (waiting and time.time() - waiting[0].get("at", 0) > MAX_WAIT_S)):
                 print(f"fleet-land: processing {names(waiting) or 'deployment verification'} in {repo.main}")
