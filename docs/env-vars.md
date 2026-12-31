@@ -92,7 +92,7 @@ names are the contract — never invent a new name without checking here first
 | `FLEET_ENV_FILE` | Explicit path to the env file the **gate** reads for its own config (reviewer backend/model, triage switch, credentials). Unset ⇒ it resolves `$FLEET_REPO/.env` (default `~/steadfaste-fleet/.env`), then the deploy root, and only **last** `~/.hermes/.env` |
 | `FLEET_REPO` | Fleet repo root, used to locate the canonical env when `FLEET_ENV_FILE` is unset |
 | `ADVERSARIAL_REVIEW_BACKEND` | Selects the reviewer for complex changes. `llm` is the default fleet route. `agent` is the coding-agent fallback. `claude` uses Claude Code's subscription login for every review tier and plan review and requires `apiKeySource=none`. `codex` uses the Codex CLI's ChatGPT login for the same reviews. See [reviewer transport](runbooks/review-triage-system-one.md). |
-| `CODEX_REVIEWER_MODEL` | _codex backend._ Required model available to the signed-in ChatGPT account. Use a model independent of the worker. Review records use `codex:requested:<model>` and the app-server must confirm the selected model before receiving review material. |
+| `CODEX_REVIEWER_MODEL` | _codex backend._ Optional GPT model ID that pins every Codex review to that model and disables escalation. Leave it unset for automatic Sol/Astra selection. The selected model must be available to the signed-in ChatGPT account. |
 | `CODEX_REVIEWER_CLI` | _codex backend._ Codex executable name or absolute path. Defaults to `codex`. Requires app-server support for isolated dynamic tools. The backend checks that the ephemeral thread has no environments or loaded instruction sources before sending a review prompt. |
 | `ADVERSARIAL_REVIEWER_MODEL` | _llm backend._ Per-host reviewer-model override. Without it, reviewer selection is routed by `fleet_lib.models`; routing failures fall back to `REVIEWER_MODEL_DEFAULT`. The shared implementation contract, consumers, tests, and the light-tier override exception are documented in [`docs/design/reviewer-model-resolution.md`](design/reviewer-model-resolution.md). Use a model DIFFERENT from the worker's — a model reviewing its own output is not a review (Waived on the `claude` backend by the 2026-12-03 operator directive — Opus reviews in a fresh, tool-less session; see docs/design/reviewer-model-resolution.md.) |
 | `ADVERSARIAL_REVIEW_LIGHT_MODEL` | _llm backend._ Explicit model override for the light-but-complex transport tier. Unset uses `fleet_lib.models.get_reviewer_default()` (routed default, deliberately ignoring `ADVERSARIAL_REVIEWER_MODEL`); see [`docs/design/reviewer-model-resolution.md`](design/reviewer-model-resolution.md) and `docs/runbooks/review-triage-system-one.md` |
@@ -119,6 +119,15 @@ names are the contract — never invent a new name without checking here first
 | `FLEET_BUS_PG_*` (HOST/PORT/DB/USER/PASS) | Bus Postgres connection |
 | `FLEET_INBOX_URL` | Agent inbox v2 API base |
 | `FLEET_NGINX_PORT_PREFIX` | Nginx port prefixing |
+
+For Fleet Codex reviews, set `ADVERSARIAL_REVIEW_BACKEND=codex` in the reviewing process or Fleet env file and use the Codex CLI's existing ChatGPT sign-in. Set `CODEX_REVIEWER_CLI` if the executable is outside `PATH`.
+
+- Range and bulk closeout use `gpt-6.2-sol` for light, low-risk reviews. Heavy changes and risk class C use `gpt-6.3-astra`. Bulk closeout also classifies the actual file paths in the batch.
+- Plan reviews, plan re-reviews, and sweeps default to Astra. Use `adversarial-review.py --review-depth routine` for mechanical checks such as coverage or ledger consistency. Use the default deep review to judge whether a numbered Hebrew or Greek source word maps to the cited Arabic phrase.
+- Automatic Sol can explicitly abstain and trigger one Astra attempt within the original review deadline. A supported blocking verdict ends routing. Range reviews retain deterministic evidence checks and use Codex as their sole model judge. A model or transport failure reports the selected model. A bulk attempt still requires verdicts for every exact path and blob SHA in the submitted batch. Retries reuse admissible verdicts under the existing coverage rules.
+- The `review_calls` ledger records each Codex attempt with the requested model in `reviewer_model` and the routing reason in `reviewer_id`. It records the reason for escalation and carries no review prompt text. The app-server confirms the selected model before receiving review material.
+
+Interactive Codex sessions use their own model selection. The candor probe measures the configured reviewer or routine default without escalating, so its score belongs to one model.
 
 ### Health-probe variables (`~/.hermes/.env` — the file the gateway/cron reads)
 

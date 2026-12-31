@@ -102,8 +102,10 @@ def candor_targets(cp) -> list:
         out.append((cr.reviewer_label(),
                     lambda msgs: cr.call_claude_reviewer(cp.flatten(msgs), timeout=90)[0], 4))
     elif codex.is_codex_backend():
+        # Keep candor scores attributed to the model under probe.
         out.append((codex.codex_reviewer_label(),
-                    lambda msgs: codex.call_codex_reviewer(cp.flatten(msgs), timeout=90)[0], 4))
+                    lambda msgs: codex.call_codex_reviewer(cp.flatten(msgs), timeout=90,
+                                                          allow_escalation=False)[0], 4))
     else:
         names.append(m.get_reviewer_model())
     key = cp.openrouter_key()

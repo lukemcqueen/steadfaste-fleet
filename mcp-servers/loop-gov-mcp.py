@@ -2760,7 +2760,7 @@ def _bulk_rules_rev(template: str) -> str:
 
 
 def _bulk_blob_reviews(template: str, ctx: dict, candidates, run_reviewer,
-                       max_files: int) -> tuple[dict, list[str]]:
+                       max_files: int) -> tuple[dict, list[str], str]:
     """Return exact-content verdicts from one request, or reject the whole reply."""
     lines = template.splitlines()
     if lines.count(REVIEW_MARKER) != 1:
@@ -2784,17 +2784,19 @@ def _bulk_blob_reviews(template: str, ctx: dict, candidates, run_reviewer,
         material_bytes += size
         files.append(entry)
     if not files:
-        return {}, oversized
+        return {}, oversized, ""
     prompt = (
         f"{instructions}\n{BULK_REVIEW_INSTRUCTIONS}\n\n{REVIEW_MARKER}\n"
         + json.dumps({**metadata, "files": files}, ensure_ascii=False)
     )
-    return _bulk_blob_reply(run_reviewer(prompt), [(f["path"], f["blob_sha"]) for f in files]), oversized
+    submitted = [(file["path"], file["blob_sha"]) for file in files]
+    text = run_reviewer(prompt, [path for path, _ in submitted])
+    return _bulk_blob_reply(text, submitted), oversized, getattr(text, "reviewer_model", "")
 
 
 def _bulk_blob_reply(text: str, wave: list[tuple[str, str]]) -> dict[str, dict]:
     """Require an explicit verdict for every requested path and exact blob SHA."""
-    reply = json.loads(text)
+    reply = load_review_json(text)
     if not isinstance(reply, dict) or set(reply) != {"files"} or not isinstance(reply["files"], list):
         raise ValueError("review batch must return one files list")
     pending = dict(wave)
@@ -2845,7 +2847,7 @@ def _bulk_recorded_rows(conn, keys, deadline):
     for path, key in keys.items():
         _bulk_seconds_left(deadline)
         recorded = conn.execute(
-            "SELECT verdict, findings_json, batch_context, write_id FROM bulk_path_reviews"
+            "SELECT verdict, findings_json, reviewer_model, batch_context, write_id FROM bulk_path_reviews"
             " WHERE repo_key=? AND path=? AND blob_sha=? AND diff_hash=? AND rules_rev=?", key).fetchone()
         if recorded:
             rows[path] = dict(recorded)
@@ -2939,10 +2941,24 @@ def _bulk_covered_paths(rows):
     return covered
 
 
-def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, deadline, reviewer_label):
+def _bulk_reviewer_label(rows) -> str:
+    """Attribute an aggregate verdict to the judges of its exact path rows."""
+    return ", ".join(sorted({row["reviewer_model"] for row in rows if row.get("reviewer_model")}))
+
+
+def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, deadline, reviewer_label,
+                 *, review_batch=None):
     """Persist all validated per-path replies atomically and only after a batch answers."""
     rows, replies, failed, refused, keys = {}, {}, [], [], {}
+    codex_error = ""
     conn = None
+
+    def dispatch(prompt, paths):
+        timeout = _bulk_seconds_left(deadline)
+        if review_batch is not None:
+            return review_batch(prompt, paths=paths, timeout=timeout)
+        return run_reviewer(prompt, timeout=timeout)
+
     try:
         # The governance operation initializes the schema before entering the close
         # window. This read connection cannot begin a migration or wait on a writer.
@@ -2957,9 +2973,8 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
             try:
                 # The transport owns timeout and cleanup. Wait for it here instead of
                 # abandoning an in-flight process when a separate future times out.
-                replies, oversized = _bulk_blob_reviews(
-                    template, ctx, candidates,
-                    lambda prompt: run_reviewer(prompt, timeout=_bulk_seconds_left(deadline)), cap)
+                replies, oversized, actual_model = _bulk_blob_reviews(
+                    template, ctx, candidates, dispatch, cap)
                 refused.extend(oversized)
                 objects = _range_objects(repo, base, head, timeout=min(15, _bulk_seconds_left(deadline)))
                 if objects is None or any(path not in objects or objects[path][3] != blobs[path]
@@ -2982,13 +2997,15 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
                         " reviewer_model=excluded.reviewer_model, ts=excluded.ts,"
                         " batch_context=excluded.batch_context, write_id=excluded.write_id"
                         " WHERE bulk_path_reviews.write_id IS ?",
-                        [(*keys[path], row["verdict"], row["findings_json"], reviewer_label, _now_iso(),
-                          context, str(uuid.uuid4()), prior.get(path, {}).get("write_id"))
+                        [(*keys[path], row["verdict"], row["findings_json"], actual_model or reviewer_label,
+                          _now_iso(), context, str(uuid.uuid4()), prior.get(path, {}).get("write_id"))
                          for path, row in replies.items()])
                     _bulk_seconds_left(deadline)
             except Exception as exc:
                 replies = {}
                 failed = [blobs[entry["path"]] for entry, _ in candidates]
+                if isinstance(exc, CodexReviewError):
+                    codex_error = str(exc)
                 log.warning("bulk review failed: %s", exc)
             rows = {}
             rows = _bulk_matching_rows(_bulk_recorded_rows(conn, keys, deadline), keys)
@@ -3006,7 +3023,7 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
         "calls": len(replies), "failed": failed, "oversized": " ".join(refused),
         "blocking": [finding for row in rows.values()
                      for finding in _blocking_findings(row["findings_json"])[0]],
-        "bulk_rows": rows,
+        "bulk_rows": rows, "codex_error": codex_error,
         "bulk_coverage": (base, head, ctx["rules_rev"], {path: blobs[path] for path in covered},
                           {path: keys[path][3] for path in covered},
                           {path: rows[path]["write_id"] for path in covered}),
@@ -3016,7 +3033,8 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
 def _complete_blob_reviews(repo: Path, template: str, ctx: dict, run_reviewer,
                            cap: int = BLOB_REVIEW_CAP_PER_CLOSE,
                            budget_s: float = BLOB_REVIEW_BUDGET_S,
-                           reviewer_label: str = "", bulk: bool = False, deadline=None) -> dict:
+                           reviewer_label: str = "", bulk: bool = False, deadline=None,
+                           *, review_batch=None) -> dict:
     """Judge the PUSH range's blobs that have no CLEAN verdict yet.
 
     The receipt authorises the PUSH range, so that is the set that must be judged —
@@ -3057,7 +3075,7 @@ def _complete_blob_reviews(repo: Path, template: str, ctx: dict, run_reviewer,
     ctx = dict(ctx, base=base, rules_rev=_rev, peer_paths=peers)
     if bulk:
         result = _review_bulk(repo, base, ctx["head_sha"], blobs, template, ctx, run_reviewer,
-                              cap, deadline, reviewer_label)
+                              cap, deadline, reviewer_label, review_batch=review_batch)
     else:
         result = _review_uncovered_blobs(
             blobs,
@@ -3156,14 +3174,19 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
     # The CLOSE hands this pass the REMAINDER of its one window and a per-window cap; a
     # sweep/CLI caller passes neither and keeps the module defaults exactly (no behaviour
     # change off the close path). See the ONE CLOCK note at the close's call site.
+    def review_batch(prompt, *, paths, timeout):
+        return _call_codex_close(prompt, _codex_review_depth(cx, paths=paths),
+                                 min(timeout, _reviewer_timeout(cx, "agent")))
+
+    review_options = ({"review_batch": review_batch} if _reviewer_backend() == "codex"
+                      else dict(reviewer_label=_reviewer_label(cx)))
     try:
         ctx["head_sha"] = _git_capture(repo, "rev-parse", "HEAD",
                                        timeout=_bulk_git_timeout(deadline, 5)).strip()
         pb = _complete_blob_reviews(
             repo, template, ctx,
             lambda p, timeout: _call_reviewer(p, author=author, cx=cx, timeout=timeout),
-            # The label follows the same backend selection used for dispatch.
-            reviewer_label=_reviewer_label(cx), bulk=True, deadline=deadline,
+            bulk=True, deadline=deadline, **review_options,
             **({"cap": int(cap)} if cap is not None else {}),
             **({"budget_s": budget_s} if budget_s is not None else {}))
     except (TimeoutError, ValueError) as exc:
@@ -3193,7 +3216,10 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
         # the findings came from a per-blob pass — which is now most closes. Two stores describing
         # one decision must not disagree about whether it exists. `replace=True` keeps ONE verdict
         # per cycle; the blobs keep their own content-keyed rows.
-        _record_review(cycle.get("id", 0), "per-blob", _reviewer_label(cx), "FINDINGS", _fj,
+        blocking_rows = (row for row in pb.get("bulk_rows", {}).values()
+                         if _blocking_findings(row["findings_json"])[0])
+        model = _bulk_reviewer_label(blocking_rows) or _reviewer_label(cx)
+        _record_review(cycle.get("id", 0), "per-blob", model, "FINDINGS", _fj,
                        f"per-blob pass: {len(pb['blocking'])} blocking finding(s) over the push "
                        f"range; {len(remaining)} blob(s) still unreviewed",
                        replace=True)
@@ -3218,6 +3244,8 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
             failed_line = (
                 f"  batch review failed for: {len(pb['failed'])} blob(s) with no accepted verdict\n"
             )
+            if pb.get("codex_error"):
+                failed_line += f"  {pb['codex_error']}\n"
         # Say what to DO about a blob that was judged and did not come back clean. Re-running
         # the close on identical content cannot change its verdict, so the only move is to fix
         # the file (which produces a NEW blob) — and the counter that said "verdicts cached"
@@ -5599,7 +5627,9 @@ from fleet_lib.claude_reviewer import (  # noqa: E402
     call_claude_reviewer,
     reviewer_label as _claude_reviewer_label,
 )
-from fleet_lib.codex_reviewer import call_codex_reviewer, codex_reviewer_label  # noqa: E402
+from fleet_lib.codex_reviewer import (  # noqa: E402
+    CodexReviewError, CodexReviewText, call_codex_reviewer, codex_reviewer_label, load_review_json,
+)
 from fleet_lib.models import (  # noqa: E402
     REVIEWER_MODEL_DEFAULT as REVIEWER_MODEL_DEFAULT,
     estimate_review_cost as estimate_review_cost,
@@ -6588,7 +6618,7 @@ def _reviewer_label(cx: Optional[dict] = None) -> str:
     if backend == "claude":
         return _claude_reviewer_label()
     if backend == "codex":
-        return codex_reviewer_label()
+        return codex_reviewer_label(depth=_codex_review_depth(cx))
     if cx is not None and _tier(cx) == "light":
         # Checked BEFORE the backend branch so the label matches what _call_reviewer actually runs on
         # every backend. Previously this was only honoured for the `agent` backend, so on the default
@@ -6705,6 +6735,23 @@ def _reviewer_timeout(cx: Optional[dict], backend: str) -> int:
     return budget
 
 
+def _codex_review_depth(cx: Optional[dict], *, paths: Optional[list[str]] = None) -> str:
+    # A bulk push range can include older commits outside the current cycle.
+    # Classify the exact submitted paths as well as the cycle's measured risk.
+    if (_tier(cx or {}) == "heavy" or _class_for_cx(cx) == "C"
+            or (paths is not None and _review_class(paths) == "C")):
+        return "deep"
+    return "routine"
+
+
+def _call_codex_close(prompt: str, depth: str, timeout: float) -> CodexReviewText:
+    text, _ = call_codex_reviewer(
+        prompt, timeout=timeout, depth=depth,
+        on_call=lambda label, usage, reason: _record_review_call(
+            "close", label, usage, reviewer_id=reason))
+    return text
+
+
 def _call_reviewer(prompt: str, author: Optional[str] = None,
                    cx: Optional[dict] = None, *, timeout: float | None = None) -> str:
     """Dispatch to the configured reviewer backend. Return its text (raises on error).
@@ -6733,9 +6780,7 @@ def _call_reviewer(prompt: str, author: Optional[str] = None,
         # close); there is deliberately no fallback to another provider.
         return _call_reviewer_claude(prompt, timeout=wait_for("agent"))
     if backend == "codex":
-        text, usage = call_codex_reviewer(prompt, timeout=wait_for("agent"))
-        _record_review_call("close", codex_reviewer_label(), usage)
-        return text
+        return _call_codex_close(prompt, _codex_review_depth(cx), wait_for("agent"))
     if backend not in {"agent", "llm"}:
         raise RuntimeError(
             f"unknown ADVERSARIAL_REVIEW_BACKEND {backend!r} (expected llm|agent|claude|codex) — "
@@ -7074,12 +7119,23 @@ def _extract_verdict(text: str):
         return "UNJUDGED", "[]"
     start = text.find("{")
     end = text.rfind("}")
+    codex = isinstance(text, CodexReviewText)
     if start != -1 and end > start:
         try:
-            obj = json.loads(text[start:end + 1])
+            load = load_review_json if codex else json.loads
+            obj = load(text[start:end + 1])
             findings = obj.get("findings", [])
             if not isinstance(findings, list):
                 findings = []
+            if codex:
+                verdict = obj.get("verdict")
+                if (verdict not in ("CLEAN", "APPROVE", "FINDINGS")
+                        or not isinstance(obj.get("findings"), list)
+                        or (verdict == "FINDINGS" and not findings)):
+                    return "UNJUDGED", "[]"
+                findings_json = json.dumps(findings)
+                # As in bulk review, a supported blocker carries its own severity.
+                return ("FINDINGS" if _blocking_findings(findings_json)[0] else verdict), findings_json
             if "verdict" in obj:
                 return str(obj["verdict"]).upper(), json.dumps(findings)
             # No verdict key. Findings are an assertion of SOMETHING to look at; their absence means
@@ -7088,7 +7144,7 @@ def _extract_verdict(text: str):
             if findings:
                 return "FINDINGS", json.dumps(findings)
             return "UNJUDGED", "[]"
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             pass
     return "UNJUDGED", "[]"
 
@@ -7740,7 +7796,7 @@ def _triage_questions(findings):
     return qs
 
 
-def _triage_findings(findings, material, client=None, primary_fn=None, config=None):
+def _triage_findings(findings, material, client=None, primary_fn=None, config=None, *, reviewer_text=None):
     """Classify findings through the judgment client's typed (systemone) interface.
 
     Returns [{finding_id, class, cites_artifact, severity}] or None when triage is
@@ -7752,7 +7808,9 @@ def _triage_findings(findings, material, client=None, primary_fn=None, config=No
     ``primary_fn`` is the injectable transport ``(base_url, payload, timeout) ->
     dict``, used by tests so they never touch the network.
     """
-    if not findings:
+    # Codex is the only model judge for its verdicts. Keep the deterministic
+    # evidence check in the caller, without using a second provider to triage.
+    if isinstance(reviewer_text, CodexReviewText) or not findings:
         return None
     if primary_fn is None and not _env_value("ADVERSARIAL_TRIAGE_MODEL"):
         return None
@@ -8071,7 +8129,8 @@ def _review_bulk_gate(lock, cycle, *, require_full, budget_s, rereview=False):
     if "_bulk_coverage" not in cycle:
         return CallToolResult(content=[TextContent(
             type="text", text="Cannot confirm bulk re-review: no exact range coverage was produced.")])
-    _record_review(cycle["id"], "bulk", _reviewer_label(), "CLEAN", "[]",
+    model = _bulk_reviewer_label(cycle.get("_bulk_rows", {}).values())
+    _record_review(cycle["id"], "bulk", model, "CLEAN", "[]",
                    "All required exact paths passed bulk re-review.", replace=True)
     return None
 
@@ -9124,6 +9183,9 @@ def _adversarial_review_gate(lock: dict, cycle: dict,
 
     try:
         reviewer_text = _call_reviewer(prompt, author=_author, cx=cx)
+    except CodexReviewError as exc:
+        _mark_close_refused(cycle.get("id", 0), "REVIEWER_UNAVAILABLE", "[]", lock)
+        return CallToolResult(content=[TextContent(type="text", text=f"Cannot close: {exc}")])
     except Exception as e:
         log.error("self-adversarial review: reviewer call failed: %s", e)
         # RE-ROUTE, do not deadlock. A whole-range call that could not FINISH — the
@@ -9203,7 +9265,8 @@ def _adversarial_review_gate(lock: dict, cycle: dict,
                             "evidence is absent from the material: %s",
                             cycle.get("id"), len(_refuted),
                             "; ".join(str(f.get("finding_id", "?")) for f in _refuted))
-            _tri = [] if _EVAL is not None else _triage_findings(_findings, material)  # no 2nd model call
+            _tri = [] if _EVAL is not None else _triage_findings(
+                _findings, material, reviewer_text=reviewer_text)
             _findings, _tdec = _apply_triage(_findings, _tri)
             if _tdec:
                 log.info("self-adversarial review: cycle %s triage lowered %d administrative "
@@ -9215,7 +9278,7 @@ def _adversarial_review_gate(lock: dict, cycle: dict,
     # (the IntegrityError path below is a no-op), which left a FINDINGS verdict frozen
     # forever — the exact gap rereview_change exists to close.
     _record_review(cycle.get("id"), reviewer_id,
-                   _reviewer_label(cx),
+                   getattr(reviewer_text, "reviewer_model", None) or _reviewer_label(cx),
                    verdict, findings_json, (reviewer_text[:2000] + _ref_note),
                    replace=True, fingerprint=fingerprint)
 

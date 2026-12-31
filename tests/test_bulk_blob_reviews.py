@@ -326,27 +326,52 @@ def test_fresh_range_review_reopens_a_blocker_without_discarding_clean_siblings(
     assert not _judge(batch, reviewer)["remaining"]
 
 
-def test_explicit_bulk_rereview_judges_only_uncovered_paths_with_the_new_evidence(batch):
-    mod, template, _, _ = batch
+def test_explicit_bulk_rereview_reuses_accepted_paths_and_records_the_actual_models(batch, monkeypatch):
+    from fleet_lib import codex_reviewer
+
+    mod, template, blobs, diffs = batch
+    target = "tests/test_changed.py"
+    blobs[target] = blobs.pop("f00.py")
+    diffs[target] = diffs.pop("f00.py")
 
     def initial(prompt):
         files = _response(mod, prompt)
-        files[0].update(verdict="FINDINGS", findings=[{"severity": "high", "finding_id": "ADV-test-1"}])
+        next(file for file in files if file["path"] == target).update(
+            verdict="FINDINGS", findings=[{"severity": "high", "finding_id": "ADV-test-1"}])
         return json.dumps({"files": files})
 
-    assert _judge(batch, initial)["remaining_paths"] == ["f00.py"]
+    assert _judge(batch, initial)["remaining_paths"] == [target]
     assert _judge(batch, lambda _: pytest.fail("ordinary close must reuse the blocker"))["blocking"]
 
-    def reviewer(prompt, *, timeout):
-        files = _response(mod, prompt)
-        assert [file["path"] for file in files] == ["f00.py"]
-        assert json.loads(prompt.rpartition(mod.REVIEW_MARKER)[2])["close_evidence"] == "New measured evidence."
-        return json.dumps({"files": files})
+    monkeypatch.setattr(mod, "_lock_repo", lambda _: Path("/tmp"))
+    monkeypatch.setattr(mod, "_review_template_text", lambda _: template)
+    monkeypatch.setattr(mod, "_agent_author", lambda _: "worker")
+    monkeypatch.setattr(mod, "_reviewer_backend", lambda: "codex")
+    monkeypatch.setattr(mod, "_complexity", lambda *_: {"paths": [target], "files": 1, "lines": 5})
+    settings = {}
+    monkeypatch.setattr(codex_reviewer, "_setting", lambda name, _env, default="": settings.get(name, default))
+    models = []
 
-    result = mod._complete_blob_reviews(
-        Path("/tmp"), template, {"head_sha": "test-head", "recheck_blockers": True,
-                                 "close_evidence": "New measured evidence."}, reviewer, bulk=True)
-    assert not result["remaining"]
+    def transport(_command, prompt, *, model, timeout, env):
+        files = _response(mod, prompt)
+        assert [file["path"] for file in files] == [target]
+        assert json.loads(prompt.rpartition(mod.REVIEW_MARKER)[2])["close_evidence"] == "New measured evidence."
+        models.append(model)
+        usage = {"prompt_tokens": 100, "completion_tokens": 28}
+        if len(models) == 1:
+            return '{"verdict":"ABSTAIN","findings":[]}', usage
+        settings["CODEX_REVIEWER_MODEL"] = "gpt-6.1-sol"
+        return json.dumps({"files": files}), usage
+
+    monkeypatch.setattr(codex_reviewer, "run_isolated_review", transport)
+    for _ in range(2):
+        cycle = {"id": 1, "outcome_note": "New measured evidence."}
+        assert mod._review_bulk_gate({}, cycle, require_full=True, budget_s=200, rereview=True) is None
+        assert mod._bulk_covered_paths(cycle["_bulk_rows"]) == set(blobs)
+    assert models == ["gpt-6.2-sol", "gpt-6.3-astra"]
+    with mod._db() as conn:
+        assert conn.execute("SELECT reviewer_model FROM adversarial_reviews WHERE cycle_id=1"
+                            ).fetchone()[0] == "codex:requested:gpt-6.3-astra, test:reviewer"
 
 
 def test_close_reviews_fourteen_files_in_one_request_and_keeps_receipt_coverage(batch, monkeypatch):
@@ -354,6 +379,7 @@ def test_close_reviews_fourteen_files_in_one_request_and_keeps_receipt_coverage(
     monkeypatch.setattr(mod, "_lock_repo", lambda _: Path("/tmp"))
     monkeypatch.setattr(mod, "_review_template_text", lambda _: template)
     monkeypatch.setattr(mod, "_agent_author", lambda _: "worker")
+    monkeypatch.setattr(mod, "_reviewer_backend", lambda: "llm")
     monkeypatch.setattr(mod, "_reviewer_label", lambda _: "test:reviewer")
     requests = []
 
@@ -376,7 +402,72 @@ def test_close_reviews_fourteen_files_in_one_request_and_keeps_receipt_coverage(
     assert mod._bulk_covered_paths(result["bulk_rows"]) == set(blobs)
 
 
-@pytest.mark.parametrize("invalid", ["missing", "mismatched", "duplicate", "abstain"])
+@pytest.mark.parametrize(("case", "models"), [
+    ("escalate", ["gpt-6.2-sol", "gpt-6.3-astra"]),
+    ("block", ["gpt-6.2-sol"]),
+    ("escalate-block", ["gpt-6.2-sol", "gpt-6.3-astra"]),
+    ("deep", ["gpt-6.3-astra"]),
+])
+def test_codex_batch_routes_exact_blobs_and_reuses_verdicts(batch, monkeypatch, case, models):
+    from fleet_lib import codex_reviewer
+
+    mod, template, blobs, diffs = batch
+    cx = {"paths": ["src/simple.py", "tests/test_simple.py"], "files": 2, "lines": 25}
+    if case != "deep":
+        blobs["tests/test_simple.py"] = blobs.pop("f00.py")
+        diffs["tests/test_simple.py"] = diffs.pop("f00.py")
+    monkeypatch.setattr(mod, "_lock_repo", lambda _: Path("/tmp"))
+    monkeypatch.setattr(mod, "_review_template_text", lambda _: template)
+    monkeypatch.setattr(mod, "_agent_author", lambda _: "worker")
+    monkeypatch.setattr(mod, "_reviewer_backend", lambda: "codex")
+    monkeypatch.setattr(mod, "_mark_close_refused", lambda *_: None)
+    monkeypatch.setattr(mod, "_push_range_blobs", lambda *_: blobs)
+    monkeypatch.setattr(mod, "_blob_paths_for",
+                        lambda _, shas: [path for path, sha in blobs.items() if sha in shas])
+    settings = {}
+    monkeypatch.setattr(codex_reviewer, "_setting", lambda name, _env, default="": settings.get(name, default))
+    blocking = case in ("block", "escalate-block")
+    requests = []
+    timeouts = []
+
+    def transport(_cmd, prompt, *, model, timeout, env):
+        assert 0 < timeout <= 200
+        files = _response(mod, prompt)
+        requests.append((model, files))
+        timeouts.append(timeout)
+        usage = {"prompt_tokens": 100, "completion_tokens": 28}
+        if case.startswith("escalate") and len(requests) == 1:
+            return '{"verdict":"ABSTAIN","findings":[]}', usage
+        if blocking:
+            files[0].update(verdict="FINDINGS", findings=[{"severity": "high", "finding_id": "block"}])
+        return json.dumps({"files": files}), usage
+
+    monkeypatch.setattr(codex_reviewer, "run_isolated_review", transport)
+    for _ in range(2):
+        refusal = mod._complete_push_range_blobs(
+            {}, {"id": 1}, cx=cx, require_full=True, budget_s=200, cap=mod.CLOSE_BLOBS_PER_WINDOW)
+        assert (refusal is not None) == blocking
+        settings["CODEX_REVIEWER_MODEL"] = "gpt-6.1-sol"
+    assert [model for model, _ in requests] == models
+    if len(timeouts) == 2:
+        assert timeouts[1] <= timeouts[0]
+    for _, files in requests:
+        assert {row["path"]: row["blob_sha"] for row in files} == blobs
+    with mod._db() as conn:
+        rows = conn.execute(
+            "SELECT path, blob_sha, verdict, reviewer_model FROM bulk_path_reviews").fetchall()
+        assert {row[0]: row[1] for row in rows} == blobs
+        assert {row[3] for row in rows} == {f"codex:requested:{models[-1]}"}
+        assert sum(row[2] == "FINDINGS" for row in rows) == int(blocking)
+        if blocking:
+            assert conn.execute("SELECT reviewer_model FROM adversarial_reviews WHERE cycle_id=1"
+                                ).fetchone()[0] == f"codex:requested:{models[-1]}"
+        assert conn.execute("SELECT count(*) FROM review_calls").fetchone()[0] == len(models)
+
+
+@pytest.mark.parametrize("invalid", [
+    "missing", "mismatched", "duplicate", "abstain", "duplicate-files", "duplicate-findings",
+])
 def test_an_incomplete_batch_credits_no_files(batch, invalid):
     mod, template, blobs, _ = batch
 
@@ -388,6 +479,11 @@ def test_an_incomplete_batch_credits_no_files(batch, invalid):
             files[-1]["blob_sha"] = "f" * 40
         elif invalid == "abstain":
             files[-1]["verdict"] = "ABSTAIN"
+        elif invalid == "duplicate-files":
+            return '{"files":[],"files":' + json.dumps(files) + '}'
+        elif invalid == "duplicate-findings":
+            payload = json.dumps({"files": files})
+            return payload.replace('"findings": []', '"findings": [{"severity":"high"}], "findings": []', 1)
         else:
             files.append(files[-1])
         return json.dumps({"files": files})

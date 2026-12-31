@@ -492,3 +492,15 @@ def test_an_absolute_or_prefixed_path_still_names_the_file(repo):
                   "tests/test_abs.py": "P = '/srv/checkout/b/utils.py'\n\ndef test_a():\n    assert True\n"})
     assert ts.select(repo, ["b/utils.py"])["verdict"] == "targeted"
     assert ts.select(repo, ["a/utils.py"])["verdict"] == "full-required"
+
+
+def test_summary_only_changes_the_human_report():
+    result = {
+        "changed": ["a.py"], "verdict": "full-required", "full_reasons": ["reason"],
+        "tests": [{"file": "tests/test_a.py", "reasons": ["imports a"]}],
+        "hubs_not_followed": [{"file": "scripts/b.sh", "tests": 80}],
+    }
+    assert "tests/test_a.py" in ts.render(result)
+    assert ts.render(result, summary=True).splitlines() == [
+        "changed paths: 1", "verdict: FULL RUN REQUIRED", "  - reason",
+    ]

@@ -61,6 +61,7 @@ _pin_stdlib_queue()
 _scripts_dir = Path(__file__).resolve().parents[2]
 if str(_scripts_dir) not in sys.path:
     sys.path.insert(0, str(_scripts_dir))
+from fleet_lib.context_budget import COMPACT_AT_TOKENS as _USAGE_COMPACT_WINDOW
 from fleet_lib.env import get as fleet_env_get
 
 from .router_layer import config_model_state
@@ -1685,7 +1686,6 @@ _USAGE_DENY_RULES = (
   "Read(node_modules/**)", "Read(.venv/**)", "Read(__pycache__/**)", "Read(dist/**)",
   "Read(*.min.js)", "Read(package-lock.json)", "Read(yarn.lock)", "Read(pnpm-lock.yaml)",
   "Read(poetry.lock)", "Read(uv.lock)", "Read(Cargo.lock)")
-_USAGE_COMPACT_WINDOW = 200000
 _USAGE_MAX_CLAUDE_MD_LINES = 200
 
 

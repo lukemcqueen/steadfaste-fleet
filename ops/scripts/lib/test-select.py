@@ -437,7 +437,7 @@ def check_map(repo: Path) -> list[str]:
     return problems
 
 
-def render(result: dict) -> str:
+def render(result: dict, *, summary: bool = False) -> str:
     lines = [f"changed paths: {len(result['changed'])}"]
     if result["verdict"] == "full-required":
         lines.append("verdict: FULL RUN REQUIRED")
@@ -446,6 +446,10 @@ def render(result: dict) -> str:
         est = result["estimate_s"]
         lines.append(f"verdict: targeted, {len(result['test_files'])} of {result['suite_files']} test files"
                      + (f", estimated {est:.0f} s ({result['lane_hint']} lane)" if est is not None else ""))
+    if summary:
+        if result["verdict"] == "targeted" and not result["tests"]:
+            lines.append("  nothing to run: no changed path needs a test")
+        return "\n".join(lines)
     for t in result["tests"]:
         lines.append(f"  {t['file']}  [{'; '.join(t['reasons'][:3])}{' ...' if len(t['reasons']) > 3 else ''}]")
     for h in result.get("hubs_not_followed", []):
@@ -462,6 +466,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--base", help="ref to diff from (default: origin/main, origin/master, main, master)")
     ap.add_argument("--paths", nargs="*", help="use these changed paths and skip git diff")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--summary", action="store_true", help="omit individual test paths from text output")
     ap.add_argument("--json-file", help="also write the JSON result here (the text still goes to stdout)")
     ap.add_argument("--check-map", action="store_true")
     ap.add_argument("--rules-hash", action="store_true")
@@ -489,7 +494,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if args.json_file:
         Path(args.json_file).write_text(json.dumps(result))
-    print(json.dumps(result, indent=1) if args.json else render(result))
+    print(json.dumps(result, indent=1) if args.json else render(result, summary=args.summary))
     return 3 if result["verdict"] == "full-required" else 0
 
 

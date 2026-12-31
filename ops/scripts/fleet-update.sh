@@ -643,6 +643,7 @@ register "ops/scripts/install/install-claude-mcp.sh"       "${FLEET_DEPLOY_HOME}
 register "ops/scripts/install/install-claude-usage-defaults.sh" "${FLEET_DEPLOY_HOME}/scripts/install-claude-usage-defaults.sh"
 register "ops/scripts/install/install-codex-mcp.sh"        "${FLEET_DEPLOY_HOME}/scripts/install-codex-mcp.sh"
 register "ops/scripts/install/install-codex-governance.sh" "${FLEET_DEPLOY_HOME}/scripts/install-codex-governance.sh"
+register "ops/scripts/install-codex-usage-defaults.sh" "${FLEET_DEPLOY_HOME}/scripts/install-codex-usage-defaults.sh"
 register "ops/scripts/install/install-opencode-governance.sh" "${FLEET_DEPLOY_HOME}/scripts/install-opencode-governance.sh"
 register "ops/scripts/install/install-opencode-mcp.sh"     "${FLEET_DEPLOY_HOME}/scripts/install-opencode-mcp.sh"
 # opencode-fleet — the fleet entrypoint (injects OPENROUTER_API_KEY from .env,
@@ -1077,6 +1078,9 @@ register "ops/scripts/fleet_lib/__init__.py"      "${FLEET_DEPLOY_HOME}/scripts/
 register "ops/scripts/fleet_lib/claude_reviewer.py" "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/claude_reviewer.py"
 register "ops/scripts/fleet_lib/codex_reviewer.py"  "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/codex_reviewer.py"
 register "ops/scripts/fleet_lib/codex_rpc.py"       "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/codex_rpc.py"
+register "ops/scripts/fleet_lib/codex_usage_defaults.py" "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/codex_usage_defaults.py"
+register "ops/scripts/fleet_lib/context_budget.py" "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/context_budget.py"
+register "ops/scripts/fleet_lib/context_budget.json" "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/context_budget.json"
 register "ops/scripts/fleet_lib/tz.py"            "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/tz.py"
 register "ops/scripts/fleet_lib/paths.py"         "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/paths.py"
 register "ops/scripts/fleet_lib/session_repo.py"  "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/session_repo.py"
@@ -4340,15 +4344,6 @@ print("in-sync" if (d.get("drifted") == [] and d.get("missing") == []
       warn "  install-profile-reader-role.sh failed (non-fatal)"
   fi
 
-  # O7-S2 soft session cap — converges
-  # compression.threshold_tokens to SOFT_SESSION_CAP_TOKENS when set.
-  # UNSET = no-op (control host / value pending Luke) — safe fleet-wide.
-  # Idempotent; no restart needed (compressor reads config per session).
-  if [[ -f "${FLEET_DEPLOY_HOME}/scripts/install-soft-session-cap.sh" ]]; then
-    bash "${FLEET_DEPLOY_HOME}/scripts/install-soft-session-cap.sh" 2>&1 | sed 's/^/    /' || \
-      warn "  install-soft-session-cap.sh failed (non-fatal)"
-  fi
-
   # ── Bridge KillMode auto-repair (fleet update path) ────────
   # Every fleet-bridge-*.service is Type=oneshot, whose systemd default
   # KillMode (control-group) tears down the unit cgroup when the tick's
@@ -4401,9 +4396,9 @@ print("in-sync" if (d.get("drifted") == [] and d.get("missing") == []
   if $NO_WIRE; then
     info "--no-wire: harness wiring skipped (fleet install wires each allowed harness)"
   fi
-  for _harness_pair in hermes:install-hermes-mcp.sh pi:install-pi-mcp.sh \
+  for _harness_pair in hermes:install-hermes-mcp.sh hermes:install-soft-session-cap.sh pi:install-pi-mcp.sh \
                        claude-code:install-claude-mcp.sh claude-code:install-claude-governance.sh \
-                       codex:install-codex-mcp.sh codex:install-codex-governance.sh \
+                       codex:install-codex-mcp.sh codex:install-codex-governance.sh codex:install-codex-usage-defaults.sh \
                        opencode:install-opencode-mcp.sh opencode:install-opencode-governance.sh \
                        -:install-fleet-mcp.sh; do
     $NO_WIRE && break

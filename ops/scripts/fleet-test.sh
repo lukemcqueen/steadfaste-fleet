@@ -101,6 +101,7 @@ fi
 
 choose() {  # sets selection and sel_rc for REPO
   local sel_file; local sel_args=(--repo "$REPO"); [[ -n "$base" ]] && sel_args+=(--base "$base")
+  [[ "$dry" == 0 ]] && sel_args+=(--summary)
   sel_file="$(mktemp "${TMPDIR:-/tmp}/fleet-test-selection.XXXXXX")"
   python3 "$SELECT" "${sel_args[@]}" --json-file "$sel_file"; sel_rc=$?
   selection="$(cat "$sel_file" 2>/dev/null)"; rm -f "$sel_file"

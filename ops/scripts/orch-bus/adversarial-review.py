@@ -106,9 +106,11 @@ from fleet_lib.claude_reviewer import (  # noqa: E402
     reviewer_label as claude_reviewer_label,
 )
 from fleet_lib.codex_reviewer import (  # noqa: E402
+    CodexReviewText,
     call_codex_reviewer,
     codex_reviewer_label,
     is_codex_backend,
+    load_review_json,
 )
 from fleet_lib.models import (  # noqa: E402
     estimate_review_cost,
@@ -142,6 +144,7 @@ PRIOR_FINDINGS_CLOSE = "--- END PRIOR ROUND BLOCKING FINDINGS ---"
 
 # Blocking = what the close gate blocks on (loop-gov-mcp BLOCKING_SEVERITIES).
 BLOCKING_SEVERITIES = ("critical", "high")
+FINDING_SEVERITIES = BLOCKING_SEVERITIES + ("medium", "low", "info")
 REREVIEW_CAP_DEFAULT = 1
 
 
@@ -184,7 +187,7 @@ def _blocking_of(findings_json: str, verdict: str) -> list:
                    "recommendation": "reviewer output could not be parsed into findings"}
     if not isinstance(items, list):
         return [placeholder]
-    known = BLOCKING_SEVERITIES + ("medium", "low", "info")
+    known = FINDING_SEVERITIES
     blocking = []
     for it in items:
         sev = str(it.get("severity", "")).lower() if isinstance(it, dict) else ""
@@ -425,7 +428,7 @@ def _material_for(row: dict) -> str:
 
 
 def _record_review_call(db_path: Path, source: str, model: str,
-                        usage: dict | None = None) -> None:
+                        usage: dict | None = None, *, reviewer_id: str = "") -> None:
     """Write ONE ledger row per model call (2026-11-10).
 
     The plan-review sweep is a separate cost surface from the close gate; the
@@ -501,7 +504,7 @@ def _record_review_call(db_path: Path, source: str, model: str,
                 " (review_id, source, reviewer_model, reviewer_id,"
                 "  prompt_tokens, completion_tokens, reasoning_tokens, ts)"
                 " VALUES (?,?,?,?,?,?,?,?)",
-                (str(uuid.uuid4()), source, model, "",
+                (str(uuid.uuid4()), source, model, reviewer_id,
                  usage.get("prompt_tokens"), usage.get("completion_tokens"),
                  (usage.get("completion_tokens_details") or {})
                  .get("reasoning_tokens"),
@@ -547,7 +550,7 @@ def _record_review_call(db_path: Path, source: str, model: str,
             "  prompt_tokens, completion_tokens, reasoning_tokens, ts,"
             "  estimated_cost_usd, price_snapshot)"
             " VALUES (?,?,?,?,?,?,?,?,?,?)",
-            (str(uuid.uuid4()), source, model, "",
+            (str(uuid.uuid4()), source, model, reviewer_id,
              usage.get("prompt_tokens"), usage.get("completion_tokens"),
              (usage.get("completion_tokens_details") or {})
              .get("reasoning_tokens"),
@@ -578,17 +581,20 @@ _RETRY_STATUSES = frozenset({408, 425, 429, 500, 502, 503, 504})
 def _reviewer_name() -> str:
     """The reviewer identity recorded alongside the verdict."""
     if is_codex_backend():
-        return codex_reviewer_label()
+        return codex_reviewer_label(depth="deep")
     return claude_reviewer_label() if is_claude_backend() else get_reviewer_model()
 
 
-def _call_model(prompt: str, db_path: str | None = None) -> str:
+def _call_model(prompt: str, db_path: str | None = None, *, depth: str = "deep") -> str:
     if is_codex_backend():
+        db = Path(db_path or DEFAULT_DB).expanduser()
         try:
-            text, usage = call_codex_reviewer(prompt, timeout=900)
+            text, _ = call_codex_reviewer(
+                prompt, timeout=900, depth=depth,
+                on_call=lambda label, usage, reason: _record_review_call(
+                    db, "plan", label, usage, reviewer_id=reason))
         except ReviewerError as exc:
-            raise SystemExit(f"Error: Codex reviewer failed — {exc}. No review row was written.") from exc
-        _record_review_call(Path(db_path or DEFAULT_DB).expanduser(), "plan", codex_reviewer_label(), usage)
+            raise SystemExit(f"Error: Codex reviewer failed — {exc}. No verdict was recorded.") from exc
         return text
     # Claude reviewer (2026-12-03, operator directive): on
     # ADVERSARIAL_REVIEW_BACKEND=claude the plan review runs on Claude Opus via the
@@ -767,17 +773,34 @@ def _extract_reviewer_json(text: str) -> tuple[str, str]:
         )
     start = text.find("{")
     end = text.rfind("}")
+    codex = isinstance(text, CodexReviewText)
     if start != -1 and end > start:
         try:
-            obj = json.loads(text[start:end + 1])
+            load = load_review_json if codex else json.loads
+            obj = load(text[start:end + 1])
+            if codex:
+                if isinstance(obj, dict):
+                    findings, verdict = obj.get("findings"), obj.get("verdict")
+                    if (verdict in ("CLEAN", "APPROVE", "FINDINGS") and isinstance(findings, list)
+                            and (findings or verdict != "FINDINGS") and all(
+                                isinstance(finding, dict)
+                                and str(finding.get("severity", "")).lower() in FINDING_SEVERITIES
+                                for finding in findings)):
+                        if any(str(finding["severity"]).lower() in BLOCKING_SEVERITIES
+                               for finding in findings):
+                            verdict = "FINDINGS"
+                        return json.dumps(findings), verdict
+                raise SystemExit("Error: Codex plan review returned no usable verdict. No verdict was recorded.")
             findings = obj.get("findings", [])
             if not isinstance(findings, list):
                 findings = []
             verdict = obj.get("verdict", "FINDINGS" if findings else "CLEAN")
             return json.dumps(findings), str(verdict)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             pass
-    # Unparseable reviewer output: never dropped, never trusted as CLEAN.
+    if codex:
+        raise SystemExit("Error: Codex plan review returned no usable verdict. No verdict was recorded.")
+    # Legacy backend: keep the unparseable response in the audit trail as FINDINGS.
     return "[]", "FINDINGS"
 
 
@@ -923,6 +946,9 @@ def main() -> int:
                    help="path to a file holding the reviewed output; prefer this "
                         "over --material from a worker (avoids `$(cat ...)` "
                         "metachar in the invocation)")
+    p.add_argument("--review-depth", choices=("routine", "deep"), default="deep",
+                   help="Codex review depth. Use routine for coverage and mechanical checks. "
+                        "Use deep for substantive source or semantic judgments (default).")
     p.add_argument("--db", default=str(DEFAULT_DB),
                    help="loop-governance DB path")
     p.add_argument("--reviewer-id", default=None,
@@ -966,13 +992,13 @@ def main() -> int:
             print("silent: no unreviewed completed cycles")
             return 0
         reviewer_id = args.reviewer_id or f"adv-review-{uuid.uuid4().hex[:8]}"
-        model = _reviewer_name()
         print(f"sweep: {len(pending)} cycle(s) to review (reviewer {reviewer_id})")
         failed = 0
         for row in pending:
             try:
                 prompt = assemble_prompt(_material_for(row))
-                text = _call_model(prompt, db_path=str(db_path))
+                text = _call_model(prompt, db_path=str(db_path), depth=args.review_depth)
+                model = getattr(text, "reviewer_model", None) or _reviewer_name()
                 rc = _record(db_path, row["id"], reviewer_id, model, text)
                 if rc != 0:
                     failed += 1
@@ -1042,8 +1068,8 @@ def main() -> int:
     if not args.review and not args.re_review:
         p.error("nothing to do: pass --dry-run, --review, --re-review, or --sweep")
 
-    model = _reviewer_name()
-    text = _call_model(prompt, db_path=args.db)
+    text = _call_model(prompt, db_path=args.db, depth=args.review_depth)
+    model = getattr(text, "reviewer_model", None) or _reviewer_name()
     reviewer_id = args.reviewer_id or f"adv-review-{uuid.uuid4().hex[:8]}"
     rc = _record(db_path, args.cycle_id, reviewer_id,
                  model, text, re_review=args.re_review)

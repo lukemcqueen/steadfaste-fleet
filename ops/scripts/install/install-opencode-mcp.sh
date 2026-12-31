@@ -236,13 +236,20 @@ if os.path.isfile(path):
         sys.exit(1)
 data.setdefault("$schema", "https://opencode.ai/config.json")
 
+if os.environ.get("FLEET_SCRIPTS_DIR"):
+    sys.path.insert(0, os.environ["FLEET_SCRIPTS_DIR"])
+from fleet_lib.context_budget import set_opencode_compaction_default
+try:
+    set_opencode_compaction_default(data, major=major)
+except ValueError as exc:
+    print(f"  ✗ {exc}")
+    sys.exit(1)
+
 if major == "2":
     # v2 shape: mcp.servers.<name>, no `enabled` key; plus the fleet model must
     # be declared (its catalog lacks it) and the model key set when absent.
     mcp = data.setdefault("mcp", {}).setdefault("servers", {})
     try:
-        if os.environ.get("FLEET_SCRIPTS_DIR"):
-            sys.path.insert(0, os.environ["FLEET_SCRIPTS_DIR"])
         from fleet_lib.models import resolve_session_target
         t = resolve_session_target()
         bare = t.get("model") or ""

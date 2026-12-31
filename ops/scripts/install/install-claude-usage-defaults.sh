@@ -58,14 +58,15 @@ if [[ -z "$LIB" ]]; then
 fi
 
 "$PY" - "$LIB" "${HOME}/.claude/settings.json" <<'PYEOF'
+from pathlib import Path
 import sys
 
-sys.path.insert(0, sys.argv[1])
+sys.path[:0] = [sys.argv[1], str(Path(sys.argv[1]).parent)]
 import claude_settings as cs  # noqa: E402
+from fleet_lib.context_budget import COMPACT_AT_TOKENS as WINDOW  # noqa: E402
 
 path = sys.argv[2]
 MODEL = "opusplan"
-WINDOW = 200000
 SUBAGENT_MODEL = "sonnet"
 DENY = ["Read(node_modules/**)", "Read(.venv/**)", "Read(__pycache__/**)", "Read(dist/**)",
         "Read(*.min.js)", "Read(package-lock.json)", "Read(yarn.lock)", "Read(pnpm-lock.yaml)",

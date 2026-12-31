@@ -78,6 +78,20 @@ const GOV_CLI =
  */
 const PYTHON = process.env.FLEET_CONTEXT_PYTHON ?? "python3";
 
+// This is a soft cap: use Pi's own compactor and only between agent runs.
+function fleetCompactionLimit(): number | undefined {
+  try {
+    const policy = path.join(process.env.FLEET_DEPLOY_HOME ?? path.join(
+      process.env.HOME ?? "", ".steadfaste-fleet"), "scripts", "fleet_lib", "context_budget.json");
+    const limit = JSON.parse(fs.readFileSync(policy, "utf8")).compact_at_tokens;
+    if (Number.isSafeInteger(limit) && limit > 0) return limit;
+  } catch {
+    // Older installs can rely on Pi's native automatic compaction.
+  }
+  return undefined;
+}
+
+
 async function cortex(tool: string, args: Record<string, unknown> = {}): Promise<string> {
   try {
     const { stdout, stderr } = await run(PYTHON, [CLI, tool, JSON.stringify(args)], {
@@ -241,6 +255,28 @@ async function gateSessionKey(): Promise<string> {
 }
 
 export default function (pi: any) {
+  const compactionLimit = fleetCompactionLimit();
+  let lastCompaction: { session: string; at: number } | undefined;
+  if (compactionLimit !== undefined) {
+    pi.on("agent_settled", (event: any, ctx: any) => {
+      if (event?.aborted || ctx.hasPendingMessages?.()) return;
+      const usage = ctx.getContextUsage?.();
+      const session = ctx.sessionManager?.getSessionId?.();
+      if (typeof session !== "string" || !Number.isSafeInteger(usage?.tokens) ||
+          !Number.isSafeInteger(usage?.contextWindow) || usage.contextWindow <= compactionLimit ||
+          usage.tokens < compactionLimit || typeof ctx.compact !== "function") return;
+      const now = Date.now();
+      // A failed or low-yield compaction must not start a paid summary loop.
+      if (lastCompaction?.session === session && now - lastCompaction.at < 5 * 60_000) return;
+      lastCompaction = { session, at: now };
+      ctx.compact({
+        customInstructions:
+          "Preserve the active task, constraints, decisions, exact verification evidence and next unfinished step.",
+        onError: () => note("FLEET_COMPACTION native compaction failed; cooldown applies\n"),
+      });
+    });
+  }
+
   // ── 1. Session start: RESUME + checklist, injected via the return value ──
   pi.on("before_agent_start", async (event: any, ctx: any) => {
     // Give the governance MCP child a UNIQUE, STABLE session identity.
@@ -313,11 +349,10 @@ export default function (pi: any) {
     await cortex("session_checkpoint", { done, notes });
   });
 
-  // ── 3. Before compaction: the moment continuity is most at risk ──
+  // A notice belongs in the timeline. A notes-only checkpoint would replace
+  // the latest progress snapshot when the next turn restores context.
   pi.on("session_before_compact", async () => {
-    await cortex("session_checkpoint", {
-      notes: "checkpoint taken before context compaction",
-    });
+    await cortex("session_note", { text: "Native context compaction started." });
   });
 
   // ── 4. Record skill loads: the pre-commit reflexion gate's evidence ──────
