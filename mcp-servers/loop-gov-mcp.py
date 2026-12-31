@@ -2599,21 +2599,22 @@ def _peer_session_range_paths(repo: Path, base: str, my_session_id: str, *, acti
         }
     out = set()
     seen = set()
-    current = ""
-    for line in _git_capture(repo, "log", "--format=%H", "--no-renames", "--name-only",
-                             base + "..HEAD").splitlines():
-        entry = line.strip()
-        if not entry:
+    other, first_path = "", False
+    fields = iter(_git_capture(repo, "log", "--format=%x00%H", "--no-renames", "--name-only", "-z",
+                               base + "..HEAD", preserve_newlines=True).split("\0"))
+    for field in fields:
+        if not field:
+            other = _commit_session(repo, next(fields, ""))
+            first_path = True
             continue
-        if len(entry) == 40 and all(c in "0123456789abcdef" for c in entry):
-            current = entry
+        # Git places one formatting newline before the first NUL-terminated path.
+        path = field.removeprefix("\n") if first_path else field
+        first_path = False
+        if not path or path in seen:
             continue
-        if entry in seen:
-            continue
-        seen.add(entry)
-        other = _commit_session(repo, current)
+        seen.add(path)
         if other and other != my_session_id and (active is None or other in active):
-            out.add(entry)
+            out.add(path)
     return out
 
 
@@ -2706,7 +2707,7 @@ def _bulk_file(repo: Path, base: str, head: str, path: str, sha: str,
     # at its old path. When a tree becomes a file, its deleted children are separate.
     status_filter = "--diff-filter=D" if sha == BLOB_DELETED else "--diff-filter=AMT"
     flags = ("--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-renames",
-             "--no-color", "--ignore-submodules=none", "--diff-algorithm=myers",
+             "--no-color", "--ignore-submodules=dirty", "--submodule=short", "--diff-algorithm=myers",
              "--no-indent-heuristic", "--no-function-context", "--full-index", "--patch",
              "--numstat", "-U3", status_filter, f"{base}..{head}", "--", path)
     diff = _bulk_patch(repo, path, flags, deadline)
@@ -2823,7 +2824,7 @@ def _bulk_render_inputs(repo, paths, deadline):
 
 
 def _bulk_diff_identity(objects, render_inputs) -> str:
-    return hashlib.sha256(("git-objects-v3 " + " ".join((*objects, *render_inputs))).encode()).hexdigest()
+    return hashlib.sha256(("git-objects-v4 " + " ".join((*objects, *render_inputs))).encode()).hexdigest()
 
 
 def _bulk_recorded_rows(conn, keys, deadline):
@@ -5771,7 +5772,7 @@ def _reviewer_env_timeout(env_name: str, default: int) -> int:
     return max(1, requested)
 
 
-def _git_capture(repo: Path, *args: str, timeout: int = 15) -> str:
+def _git_capture(repo: Path, *args: str, timeout: int = 15, preserve_newlines: bool = False) -> str:
     """Run a read-only git command in `repo`, return stdout ("" on any error).
 
     Failures are LOGGED, never silently dropped (2026-10-07). "" is a legitimate
@@ -5786,15 +5787,16 @@ def _git_capture(repo: Path, *args: str, timeout: int = 15) -> str:
     try:
         p = subprocess.run(  # noqa: S603,S404 — fixed argv, git -C
             ["git", "-C", str(repo), "--no-replace-objects", *args],
-            capture_output=True, text=True, timeout=timeout,
+            capture_output=True, text=not preserve_newlines, timeout=timeout,
         )
+        stdout = p.stdout.decode("utf-8") if preserve_newlines else p.stdout
     except Exception as e:
         log.warning("_git_capture(%s) failed in %s: %s", args, repo, e)
         return ""
     if p.returncode != 0:
         log.warning("_git_capture(%s) exited %s in %s: %s",
                     args, p.returncode, repo, (p.stderr or "").strip()[:300])
-    return p.stdout
+    return stdout
 
 
 def _parse_numstat(text: str):

@@ -839,3 +839,46 @@ def test_git_patch_capture_stops_at_the_file_limit_and_reaps_the_child(batch, mo
     assert sum(lengths) == mod.BULK_REVIEW_FILE_BYTES + 1
     proc, = processes
     assert proc.poll() is not None and proc.stdout.closed
+
+
+@pytest.mark.parametrize("batch", [True], indirect=True)
+def test_submodule_patch_and_verdict_are_independent_of_local_checkout(batch, tmp_path):
+    mod, template, _, _ = batch
+    repo, module = tmp_path / "repo", tmp_path / "module"
+    repo.mkdir()
+    module.mkdir()
+
+    def git(cwd, *args):
+        return subprocess.check_output(
+            ["git", "-C", str(cwd), "-c", "user.name=Test", "-c",
+             "user.email=test@example.com", *args], text=True).strip()
+
+    git(module, "init", "-q")
+    git(module, "commit", "--allow-empty", "-qm", "module base")
+    old = git(module, "rev-parse", "HEAD")
+    (module / "changed.txt").write_text("module content\n")
+    git(module, "add", "changed.txt")
+    git(module, "commit", "-qm", "module change")
+    new = git(module, "rev-parse", "HEAD")
+
+    git(repo, "init", "-q")
+    git(repo, "config", "diff.submodule", "diff")
+    git(repo, "commit", "--allow-empty", "-qm", "root")
+    git(repo, "update-index", "--add", "--cacheinfo", f"160000,{old},vendor")
+    git(repo, "commit", "-qm", "base")
+    base = git(repo, "rev-parse", "HEAD")
+    git(repo, "update-ref", "refs/remotes/origin/main", base)
+    git(repo, "update-index", "--cacheinfo", f"160000,{new},vendor")
+    git(repo, "commit", "-qm", "update submodule pointer")
+    head = git(repo, "rev-parse", "HEAD")
+    initial = mod._bulk_file(repo, base, head, "vendor", new, mod.time.monotonic() + 10)
+    assert f"-Subproject commit {old}\n+Subproject commit {new}" in initial[0]["diff"]
+
+    assert not mod._complete_blob_reviews(
+        repo, template, {"head_sha": head},
+        lambda prompt: json.dumps({"files": _response(mod, prompt)}), bulk=True)["remaining"]
+    git(repo, "clone", "-q", str(module), "vendor")
+    assert mod._bulk_file(repo, base, head, "vendor", new, mod.time.monotonic() + 10) == initial
+    assert not mod._complete_blob_reviews(
+        repo, template, {"head_sha": head}, lambda _: pytest.fail("reuse the exact gitlink verdict"),
+        bulk=True)["remaining"]
