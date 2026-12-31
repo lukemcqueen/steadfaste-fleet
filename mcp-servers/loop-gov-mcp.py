@@ -8935,6 +8935,8 @@ def _adversarial_review_gate(lock: dict, cycle: dict,
         with _range_review_deadline(cycle.get("_review_deadline")):
             return _review_committed_range(lock, cycle, force, session_repo, medium_gate)
     except TimeoutError as exc:
+        if cycle.get("_focused_review_range"):
+            _mark_close_refused(cycle.get("id", 0), "REVIEW_WINDOW_SPENT", "[]", lock)
         return CallToolResult(content=[TextContent(
             type="text", text=f"Cannot complete code review within the shared review window: {exc}")],
             isError=True)
@@ -9763,7 +9765,7 @@ def _end_change(args: dict) -> CallToolResult:
     focused_block = None if _eval_off else _focused_review_gate(lock, cycle_data)
     if focused_block is not None:
         return focused_block
-    existing_bulk = (previous_review or {}).get("reviewer_id") in {"bulk", "per-blob"}
+    existing_bulk = _requires_bulk_review(cycle_data.get("id"), previous_review, previous_marker)
     review_block = None if existing_bulk else _adversarial_review_gate(
         lock, cycle_data, session_repo=_session_repo_path(args))
     if review_block is not None:

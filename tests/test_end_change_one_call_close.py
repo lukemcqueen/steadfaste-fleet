@@ -112,6 +112,34 @@ def test_opening_head_is_used_only_while_it_is_an_ancestor(gov):
     assert mod._review_window_base(repo, lock) == git("rev-parse", "HEAD")
 
 
+def test_retry_after_range_preparation_timeout_uses_exact_bulk_coverage(gov, monkeypatch):
+    mod, state = gov
+    batches = []
+    monkeypatch.setattr(mod, "_review_template_text", lambda _: mod.REVIEW_MARKER)
+    monkeypatch.setattr(mod, "_reviewer_backend", lambda: "llm")
+    monkeypatch.setattr(mod, "_reviewer_label", lambda _: "fixture")
+
+    def range_preparation(*args, **kwargs):
+        raise TimeoutError("range preparation ran out of time")
+
+    def reviewer(prompt, **kwargs):
+        files = json.loads(prompt.rpartition(f"\n{mod.REVIEW_MARKER}\n")[2])["files"]
+        batches.append([file["path"] for file in files])
+        return json.dumps({"files": [
+            {"path": file["path"], "blob_sha": file["blob_sha"], "verdict": "CLEAN", "findings": []}
+            for file in files
+        ]})
+
+    monkeypatch.setattr(mod, "_review_committed_range", range_preparation)
+    monkeypatch.setattr(mod, "_call_reviewer", reviewer)
+    first = mod._end_change({"task_id": "oc-1", "note": "test result",
+                             "completeness": 8, "quality": 8, "progress": 8})
+    assert "review window" in first.content[0].text and _locks(state)
+    second = mod._end_change({"task_id": "oc-1"})
+    assert not _locks(state), second.content[0].text
+    assert batches == [["work.txt"]]
+
+
 def test_unscored_reason_on_end_change_close_and_release(gov):
     mod, state = gov
     text = mod._end_change({"task_id": "oc-1", "note": "audit",
