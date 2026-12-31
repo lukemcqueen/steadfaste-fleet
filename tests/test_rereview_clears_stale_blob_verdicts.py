@@ -221,6 +221,27 @@ def test_rereview_does_not_report_clean_while_required_bulk_coverage_is_pending(
     _check_rereview_with_pending_paths("t/judge", "REVIEW_INCOMPLETE")
 
 
+def test_rereview_refuses_a_range_change_after_the_range_verdict(monkeypatch):
+    mod = _mod()
+    _seed_cycle(mod)
+    lock = {"task_id": "t", "session_id": "s"}
+    monkeypatch.setattr(mod, "_verify_lock_for_task", lambda *_: (lock, None))
+    monkeypatch.setattr(mod, "_read_lock", lambda _: lock)
+    monkeypatch.setattr(mod, "_focused_review_gate", lambda *_: None)
+    monkeypatch.setattr(mod, "_adversarial_review_gate", lambda *a, **k: None)
+    monkeypatch.setattr(mod, "_lock_repo", lambda _: Path("/tmp/repo"))
+    monkeypatch.setattr(mod, "_mark_close_refused", lambda *args: lock.update(refused=args[1]))
+
+    def moved(*_):
+        raise mod._FocusedReviewRangeChanged("The tested review range changed.")
+
+    monkeypatch.setattr(mod, "_check_focused_review_range", moved)
+    result = mod._rereview_change({"task_id": "t", "note": "new tested content"})
+    assert "tested review range changed" in result.content[0].text
+    assert result.is_error
+    assert lock["refused"] == "REVIEW_INCOMPLETE"
+
+
 def test_stored_bulk_blocker_rechecks_exact_coverage_without_range_dispatch():
     mod = _mod()
     _seed_cycle(mod, reviewer_id="bulk")

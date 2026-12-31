@@ -583,26 +583,33 @@ class Landing:
                         f"deployment verification pending: could not fast-forward to {tip[:9]} "
                         f"({(update.stderr or update.stdout).strip()[-600:]})")
                     return
+            phase = "deployment"
             try:
-                rc = deployment_command(["bash", str(main / "ops/scripts/fleet-dogfood.sh"),
-                                         "--quiet", f"--deploy-tip={tip}"], main, DEPLOY_LIMIT_S, self.lock_fd)
-            except (OSError, subprocess.TimeoutExpired) as exc:
-                self.result["notes"].append(f"deployment could not complete ({exc}; log: {self.repo.log})")
-                return
-            if rc != 0:
-                self.result["notes"].append(f"the deploy failed (exit {rc}; log: {self.repo.log})")
-                return
-            try:
-                verify_range = ["--deploy-base", deployment["verify_base"]] if deployment.get("verify_base") else []
-                previous_map = [arg for path in self.deployment_manifests(deployment)
-                                for arg in ("--previous-manifest", path)]
-                rc = deployment_command([sys.executable, str(main / "ops/scripts/manage/verify-landed.py"),
-                                         "--repo", str(main), "--base", base, "--tip", tip,
-                                         "--receipt-dir", str(state_dir()), *verify_range, *previous_map],
-                                        main, VERIFY_DEPLOY_LIMIT_S,
-                                        self.lock_fd)
-            except (OSError, subprocess.TimeoutExpired) as exc:
-                self.result["notes"].append(f"deployment verification could not run ({exc}; log: {self.repo.log})")
+                with tempfile.TemporaryDirectory(prefix="fleet-land-deploy.") as tmp:
+                    source = Path(tmp) / self.repo.slug
+                    try:
+                        out(main, "worktree", "add", "-q", "--detach", str(source), tip)
+                        if out(source, "rev-parse", "HEAD") != tip or out(source, "status", "--porcelain"):
+                            raise Stop(f"could not isolate a clean deployment source at {tip[:9]}")
+                        rc = deployment_command(["bash", str(source / "ops/scripts/fleet-dogfood.sh"),
+                                                 "--quiet", f"--deploy-tip={tip}"], main, DEPLOY_LIMIT_S, self.lock_fd)
+                        if rc != 0:
+                            self.result["notes"].append(f"the deploy failed (exit {rc}; log: {self.repo.log})")
+                            return
+                        phase = "deployment verification"
+                        verify_range = (["--deploy-base", deployment["verify_base"]]
+                                        if deployment.get("verify_base") else [])
+                        previous_map = [arg for path in self.deployment_manifests(deployment)
+                                        for arg in ("--previous-manifest", path)]
+                        rc = deployment_command([sys.executable, str(source / "ops/scripts/manage/verify-landed.py"),
+                                                 "--repo", str(main), "--base", base, "--tip", tip,
+                                                 "--receipt-dir", str(state_dir()), *verify_range, *previous_map],
+                                                main, VERIFY_DEPLOY_LIMIT_S, self.lock_fd)
+                    finally:
+                        if source.exists():
+                            git(main, "worktree", "remove", "--force", str(source))
+            except (OSError, subprocess.TimeoutExpired, Stop) as exc:
+                self.result["notes"].append(f"{phase} could not complete ({exc}; log: {self.repo.log})")
                 return
             deployment["verification_exit"] = rc
             if rc == 0:

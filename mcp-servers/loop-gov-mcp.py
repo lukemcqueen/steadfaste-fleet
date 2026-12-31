@@ -8387,6 +8387,10 @@ def _rereview_change(args: dict) -> CallToolResult:
                     cleared = _invalidate_range_blob_verdicts(
                         repo, _review_window_base(repo, lock), rules_rev=_rules_rev(template),
                         bulk_rules_rev=_bulk_rules_rev(template))
+        except (_FocusedReviewRangeChanged, TimeoutError) as exc:
+            _mark_close_refused(cycle_id, "REVIEW_INCOMPLETE", "[]", lock)
+            return CallToolResult(content=[TextContent(
+                type="text", text=f"Cannot confirm re-review: {exc}")], isError=True)
         except Exception as e:  # noqa: BLE001 — a cache clear must never break the rereview itself
             log.warning("rereview: could not clear stale per-blob verdicts: %s", e)
     if needs_bulk:

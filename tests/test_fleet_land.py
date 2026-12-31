@@ -547,6 +547,40 @@ def test_rejected_hook_mutation_restores_the_previously_verified_range(tmp_path,
     assert live_map.read_text() == old_map and not host.on_main(topic)
 
 
+def test_deployment_verifier_code_is_pinned_when_main_moves_during_dogfood(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    repo = host.land.Repo(host.main)
+    repo.dir.mkdir(parents=True)
+    base = git(host.main, "rev-parse", "HEAD")
+    verifier = "ops/scripts/manage/verify-landed.py"
+    script = host.main / verifier
+    script.parent.mkdir(parents=True)
+    observed = tmp_path / "used-verifier"
+    tip = host.commit(host.main, verifier, f"from pathlib import Path\nPath({str(observed)!r}).write_text('pinned')\n")
+    git(host.main, "push", "origin", "main")
+    host.land.write_json(repo.pending_deployment, {"base": base, "tip": tip, "status": "pending"})
+    real_lib = host.land._lib
+
+    def library(name):
+        lib = real_lib(name)
+        if name == "test-receipt-check":
+            lib.scan = lambda *_: (tmp_path / "receipt", "")
+        return lib
+
+    def deploy_command(args, worktree, *_):
+        if args[0] == "bash":
+            host.commit(host.main, verifier, f"from pathlib import Path\nPath({str(observed)!r}).write_text('newer')\n")
+            return 0
+        return subprocess.run(args, cwd=worktree, check=False).returncode
+
+    monkeypatch.setattr(host.land, "_lib", library)
+    monkeypatch.setattr(host.land, "deployment_command", deploy_command)
+    assert host.run()["deployment"]["status"] == "verified"
+    assert observed.read_text() == "pinned"
+    assert git(host.main, "worktree", "list", "--porcelain").count("worktree ") == 1
+
+
 @pytest.mark.parametrize("push_status", [0, 1])
 def test_push_with_external_advances_checks_the_entire_unverified_range(tmp_path, monkeypatch, push_status):
     monkeypatch.setenv("HOME", str(tmp_path))
