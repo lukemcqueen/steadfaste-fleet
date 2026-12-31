@@ -208,7 +208,7 @@ def test_later_push_resolves_the_earlier_pending_deployment(tmp_path, monkeypatc
         assert first_result["superseded_by"] == second_tip
     second_result = json.loads((repo.dir / f"deployment-{second_tip}.json").read_text())
     assert second_result["status"] == "pending" and second_result["verify_base"] == first_result["base"]
-    assert second_result["base"] == (first_tip if external_advance else git(second, "rev-parse", "HEAD^"))
+    assert second_result["base"] == (first_result["base"] if external_advance else git(second, "rev-parse", "HEAD^"))
     assert bool(second_result.get("external_successor")) is external_advance
     earliest, *intermediate = map(Path, second_result["previous_manifests"])
     assert earliest == snapshot and earliest.read_text() == old_map
@@ -221,12 +221,9 @@ def test_a_rejected_push_keeps_its_snapshot_for_a_different_tip(tmp_path, monkey
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
     _pinned_recovery_scripts(host)
-    previous_base = git(host.main, "rev-parse", "HEAD")
     monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")
     repo = host.land.Repo(host.main)
     repo.dir.mkdir(parents=True)
-    host.land.write_json(repo.pending_deployment, {"tip": git(host.main, "rev-parse", "HEAD"),
-                                                   "base": previous_base, "status": "pending"})
     first = host.branch("first", 1)
     host.close(first)
     live_map, old_map, new_map = _rewriting_push_hook(host, monkeypatch)
@@ -346,12 +343,9 @@ def test_same_tip_waits_for_recovery_with_its_original_pre_push_map(tmp_path, mo
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
     _pinned_recovery_scripts(host)
-    previous_base = git(host.main, "rev-parse", "HEAD")
     monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")
     repo = host.land.Repo(host.main)
     repo.dir.mkdir(parents=True)
-    host.land.write_json(repo.pending_deployment, {"tip": git(host.main, "rev-parse", "HEAD"),
-                                                   "base": previous_base, "status": "pending"})
     topic = host.branch("topic", 1)
     host.close(topic)
     _, old_map, new_map = _rewriting_push_hook(host, monkeypatch)
@@ -387,7 +381,9 @@ def test_external_successors_keep_the_unverified_receipt_range(tmp_path, monkeyp
     monkeypatch.setenv("FLEET_DEPLOY_HOME", str(live.parent))
     previous = tmp_path / "initial-map.tsv"
     previous.write_text("initial deployed map\n")
-    host.land.write_json(repo.pending_deployment, {"tip": initial, "base": initial, "status": "pending",
+    pending_tip = host.commit(host.main, "pending.txt", "previous deployment never verified\n")
+    git(host.main, "push", "-q", "origin", "main")
+    host.land.write_json(repo.pending_deployment, {"tip": pending_tip, "base": initial, "status": "pending",
                                                    "previous_manifests": [str(previous)]})
     checks = []
     reviewed = []
@@ -396,7 +392,7 @@ def test_external_successors_keep_the_unverified_receipt_range(tmp_path, monkeyp
 
     def reject_receipt(_state, _slug, _repo, base, tip, _need_full):
         checks.append((base, tip))
-        if accepted:
+        if accepted or base == pending_tip:
             return tmp_path / "test-receipt", ""
         return None, "fixture has no matching receipt"
 
@@ -1220,6 +1216,8 @@ def test_push_with_external_advances_checks_the_entire_unverified_range(tmp_path
         return 0
 
     monkeypatch.setattr(host.land, "deployment_command", deploy_command)
+    transition = host.land.Landing(repo)
+    assert transition.attempt(repo.records())
     deployment = host.run()["deployment"]
     [tip] = after_push
     assert checks == [("test", initial, tip), ("review", initial, tip)]

@@ -473,6 +473,20 @@ def test_governed_deployment_requires_a_nonempty_map(tmp_path):
     assert result.returncode == 1 and "there are no mapped files" in result.stdout
 
 
+def test_recovery_rejects_empty_installed_and_rollback_maps_for_a_populated_deployment(tmp_path):
+    repo, _, base, deployed, manifest, receipt_dir = _fixture(tmp_path)
+    previous = manifest.with_name("previous.tsv")
+    previous.write_text(manifest.read_text())
+    manifest.write_text("# missing live map after the interrupted push\n")
+    rollback = manifest.with_name("rollback.tsv")
+    rollback.write_text(manifest.read_text())
+    assert deployed.is_file()
+    args = _args(repo, base, manifest, receipt_dir, ("--verify-all-deployed", "--require-deploy-map",
+                 "--expected-manifest", str(rollback), "--previous-manifest", str(previous)))
+    result = _run(*args)
+    assert result.returncode == 1 and "restored map does not match" in result.stdout
+
+
 def test_governed_deployment_rejects_an_omitted_registered_destination(tmp_path):
     repo, source, base, deployed, manifest, receipt_dir = _fixture(tmp_path)
     expected = manifest.with_name("registered.tsv")

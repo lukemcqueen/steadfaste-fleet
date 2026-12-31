@@ -317,7 +317,8 @@ class Landing:
 
     def deployment_pending(self) -> bool:
         deployment = self.result.get("deployment") or self.previous.get("deployment") or {}
-        return deployment.get("status") in {"pending", "superseded"}
+        return (self.repo.main == Path.home().resolve() / "steadfaste-fleet"
+                and deployment.get("status") in {"pending", "superseded"})
 
     def left_out(self, rec: dict, why: str) -> None:
         self.say(f"left out {rec['branch']}: {why}")
@@ -752,6 +753,7 @@ class Landing:
                     return
                 self.begin_deployment(tip, remote_tip, remote_tip, self.snapshot_deploy_manifest(remote_tip))
                 deployment = self.result["deployment"]
+                deployment["base"] = base
                 deployment["external_successor"] = True
                 if restoring:
                     for key in ("restore_base", "rejected_tip", "rollback_manifest", "rollback_digest",
@@ -845,7 +847,7 @@ class Landing:
                             if tip != journal_base and git(main, "diff", "--quiet", journal_base, tip,
                                                             "--", "ops/scripts/fleet-update.sh").returncode != 0:
                                 raise Stop("origin/main changed the deployment registry; no verified map exists for recovery")
-                            recovery_args = ["--verify-all-deployed", "--expected-manifest", rollback_map]
+                            recovery_args = ["--verify-all-deployed", "--require-deploy-map", "--expected-manifest", rollback_map]
                             if deployment_command(["bash", str(authority), "--authorize-only"],
                                                   main, VERIFY_DEPLOY_LIMIT_S, self.lock_fd, **guard_options) != 0:
                                 raise Stop("legacy recovery is not authorized by Fleet dogfood")
