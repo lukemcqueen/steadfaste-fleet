@@ -111,7 +111,8 @@ def rule_checks(rrc, tmp):
     check("a covering receipt authorises", ok, True)
     check("scan names the receipt it used", bool(path) and str(path).endswith(".json"), True)
     scoped = {**covering, "review_scope": "path-and-diff"}
-    check("bulk receipt authorises its exact reviewed range", rrc.authorises(scoped, tip, base, blobs), True)
+    check("bulk receipt without verdict versions cannot authorise even its exact range",
+          rrc.authorises(scoped, tip, base, blobs), False)
     check("bulk receipt requires resolvable path coverage", rrc.authorises(scoped, tip, base), False)
     check("bulk receipt cannot authorise an extra path even at the exact tip",
           rrc.authorises(scoped, tip, base, {**blobs, "extra.py": next(iter(blobs.values()))}), False)

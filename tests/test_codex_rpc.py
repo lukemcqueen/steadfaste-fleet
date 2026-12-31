@@ -117,6 +117,12 @@ class TestExchange(unittest.TestCase):
             with self.subTest(event=event), self.assertRaises(ReviewerError):
                 codex_rpc._exchange(FakeConnection(event=event), PROMPT, MODEL)
 
+    def test_rejects_tool_activity_in_turn_start_snapshot(self):
+        rpc = FakeConnection()
+        rpc.responses["turn/start"]["turn"]["items"] = [{"type": "mcpToolCall"}]
+        with self.assertRaisesRegex(ReviewerError, "unsupported reviewer item"):
+            codex_rpc._exchange(rpc, PROMPT, MODEL)
+
     def test_rejects_tool_or_usage_event_buffered_after_completion(self):
         for event in (notice("item/started", item={"type": "mcpToolCall"}),
                       notice("thread/tokenUsage/updated", tokenUsage={"total": {**NATIVE_USAGE, "outputTokens": 22}})):

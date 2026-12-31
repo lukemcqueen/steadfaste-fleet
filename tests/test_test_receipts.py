@@ -288,7 +288,8 @@ def test_known_bad_a_targeted_run_never_covers_a_change_that_needs_the_full_suit
 def test_review_gate_requires_applicable_focused_evidence_and_retains_full_landing_gate(
         repo, tmp_path, monkeypatch):
     base = _git(repo, "rev-parse", "HEAD")
-    _write(repo, {"conftest.py": "# test infrastructure\n"})
+    _write(repo, {"conftest.py": "# test infrastructure\n",
+                  "tests/test_a.py": TEST_A + "\n# focused check for the changed infrastructure\n"})
     _commit(repo, "change test infrastructure")
     slug = rc.repo_slug(repo)
     state = _state(tmp_path)
@@ -327,6 +328,31 @@ def test_review_gate_requires_applicable_focused_evidence_and_retains_full_landi
     _commit(repo, "change after focused tests")
     assert rc.scan(state, slug, repo, base, "HEAD", review=True)[0] is None
     assert server._focused_review_gate(lock, {}) is not None
+
+
+def test_review_rejects_a_passing_run_when_only_unrelated_tests_passed(repo, tmp_path):
+    base = _git(repo, "rev-parse", "HEAD")
+    _write(repo, {"tests/test_a.py": "import pytest\nA = 'src/a.py'\n"
+                                    "def test_a(): pytest.skip('applicable test did not exercise code')\n"})
+    _commit(repo, "change an applicable test")
+    run = _pytest(repo, tmp_path, "tests/test_a.py", "tests/test_b.py")
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "1 passed" in run.stdout and "1 skipped" in run.stdout
+    receipt, reason = rc.scan(_state(tmp_path), rc.repo_slug(repo), repo, base, "HEAD", review=True)
+    assert receipt is None and "applicable" in reason
+
+
+def test_review_requires_exact_full_evidence_if_no_focused_test_is_mapped(repo, tmp_path):
+    base = _git(repo, "rev-parse", "HEAD")
+    _write(repo, {"src/unknown.py": "NEW = True\n"})
+    _commit(repo, "unmapped code")
+    run = _pytest(repo, tmp_path, "tests/test_a.py")
+    assert run.returncode == 0
+    state, slug = _state(tmp_path), rc.repo_slug(repo)
+    receipt, reason = rc.scan(state, slug, repo, base, "HEAD", review=True)
+    assert receipt is None and "full" in reason
+    assert _pytest(repo, tmp_path).returncode == 0
+    assert rc.scan(state, slug, repo, base, "HEAD", review=True)[0]
 
 
 def test_known_bad_a_helper_the_run_saw_but_the_commit_lacks_is_not_covered(repo, tmp_path):

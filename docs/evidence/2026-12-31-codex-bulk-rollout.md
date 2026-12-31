@@ -133,3 +133,26 @@ the search path:
 
 Fleet keeps the full test receipt and post-push deployment verification
 record tied to the final landing revision.
+
+## Combined acceptance history
+
+The first complete combined run at `16a868d9a995ee8bc320323331734d734737fef2`
+reported three closeout failures, 9,405 passes, 41 skips, and 30 passing subtests.
+The same three cases passed on base `821488db93a9dd08c51491af84dca7aa7c0ea7d7`.
+The fixes record the opening commit of each cycle and give the two closeout
+fixtures their own checkout explicitly.
+
+The next full run exited 0 with 9,412 passes, 41 skips, and 30 passing
+subtests. Fleet verified the following clean-tree receipt with
+`test-receipt-check.py --need-full`.
+
+| Field | Value |
+| --- | --- |
+| Tested commit | `f4827d84feda3f13297878b5135dab31081bb1be` |
+| Tested tree | `a9d601ad978031b7a44b602c9612c04138d7b730` |
+| Base | `821488db93a9dd08c51491af84dca7aa7c0ea7d7` |
+| Receipt | `20261231T122133-46205.json` |
+
+These measurements describe the revisions in the table. The landing gate
+checks the actual candidate against its runtime receipt. The deployment
+record identifies the remote tip and the result of installed-file verification.

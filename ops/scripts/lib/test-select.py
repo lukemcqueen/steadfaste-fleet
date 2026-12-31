@@ -399,8 +399,6 @@ def select(repo: Path, changed: list[str], files: list[str] | None = None,
     review_tests = sorted(set(chosen) & set(changed))
     if not review_tests and chosen:
         review_tests = chosen[:1]
-    if not review_tests and full and tests:
-        review_tests = sorted(tests)[:1]
     est, suite = estimate(chosen, durations), estimate(tests, durations)
     if est is not None and suite:
         share, basis = est / suite, "recorded durations"

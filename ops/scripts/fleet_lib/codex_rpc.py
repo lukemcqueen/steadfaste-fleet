@@ -189,6 +189,11 @@ def _review_turn(rpc, thread_id, prompt):
     }).get("turn")
     if not isinstance(response, dict) or not isinstance(turn_id := response.get("id"), str) or not turn_id:
         raise ReviewerError("Codex app-server returned no reviewer turn ID")
+    items = response.get("items")
+    if not isinstance(items, list):
+        raise ReviewerError("Codex app-server returned an invalid reviewer start snapshot")
+    for item in items:
+        _item_type(item)
     final_answer = ""
     usage = None
     pending = iter(rpc.notifications)

@@ -150,8 +150,7 @@ def authorises(receipt, tip, base, queried_blobs=None):
         # A fresh close can reuse the stored verdict when that diff still matches.
         return (exact and _covered(receipt.get("reviewed_blobs"), queried_blobs)
                 and set(receipt["reviewed_blobs"]) == set(queried_blobs)
-                and ("bulk_verdicts" not in receipt
-                     or _bulk_versions_current(receipt["bulk_verdicts"], queried_blobs)))
+                and _bulk_versions_current(receipt.get("bulk_verdicts"), queried_blobs))
     if exact:
         return True
     # Content coverage — only when the caller could resolve the range's blobs.

@@ -136,7 +136,7 @@ for paths in (files, selected):
         for path in paths
     ):
         sys.exit("invalid selected file list")
-if (selected and not files) or (int(sys.argv[1]) == 3 and suite and not files):
+if selected and not files:
     sys.exit("applicable tests were omitted from the focused selection")
 print("\n".join(files))
 ' "$sel_rc" <<<"$selection")"; then
@@ -156,6 +156,10 @@ print("\n".join(files))
       exit 2
     fi
     exec "$PY" "$HERE/lib/test-receipt-check.py" run --repo "$REPO" -- ops/scripts/test-command.sh
+  fi
+  if [[ $sel_rc -eq 3 && "$(field suite_files)" -gt 0 ]]; then
+    echo "fleet-test: no focused tests are mapped for this range. Run fleet-test.sh for the required full tests." >&2
+    exit 3
   fi
   echo "fleet-test: no configured tests selected for code review"
   exit 0
