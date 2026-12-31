@@ -184,7 +184,7 @@ def test_rereview_calls_the_invalidator_and_reports_the_count():
         {"session_id": "s", "task_id": task_id, "repo_path": "/tmp/repo"}, None)
     mod._read_lock = lambda args: {}
     mod._adversarial_review_gate = lambda lock, cycle, force=False, **kw: None
-    mod._focused_review_gate = lambda lock: None
+    mod._focused_review_gate = lambda lock, cycle: None
     mod._lock_repo = lambda lock: Path("/tmp/repo")
     mod._review_template_text = lambda repo: mod.REVIEW_MARKER + "\n"
     mod._rules_rev = lambda text: REV
@@ -235,7 +235,7 @@ def _check_rereview_with_pending_paths(reviewer_id, refusal, *, fresh_range_clea
             cycle["_fresh_range_clean"] = True
 
     mod._adversarial_review_gate = clean_range
-    mod._focused_review_gate = lambda lock: None
+    mod._focused_review_gate = lambda lock, cycle: None
     calls = []
     pending = mod.CallToolResult(content=[mod.TextContent(type="text", text="One exact path remains.")])
     mod._lock_repo = lambda _: Path("/tmp/repo")

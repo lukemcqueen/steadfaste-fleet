@@ -29,6 +29,8 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location("loop_gov_mcp_refused", REPO / "mcp-servers" / "loop-gov-mcp.py")
 mcp = importlib.util.module_from_spec(_spec)
@@ -274,6 +276,52 @@ def test_codex_range_timeout_moves_the_next_close_to_exact_bulk_review(tmp_path,
     assert {"mcp-servers/big.py", "second.py"} <= set(cycle["_bulk_rows"])
     assert mcp._adversarial_review_gate(lock, cycle, force=True, session_repo=repo) is None
     assert requests == ["range", "bulk", "range"]
+
+
+@pytest.mark.parametrize("changed_ref", ["HEAD", "refs/remotes/origin/main"])
+def test_bulk_review_does_not_dispatch_when_tested_tip_or_base_moves(tmp_path, monkeypatch, changed_ref):
+    monkeypatch.setattr(mcp, "HOME", tmp_path)
+    monkeypatch.setattr(mcp, "GOVERNANCE_STATE_DIR", tmp_path / "state")
+    monkeypatch.setattr(mcp, "LOOP_DB", tmp_path / "loop-governance.db")
+    monkeypatch.setattr(mcp, "_SCHEMA_DONE", set())
+    monkeypatch.setattr(mcp, "_reviewer_backend", lambda: "codex")
+    mcp._db().close()
+    repo = _make_repo(tmp_path)
+    requests = []
+
+    def reviewer(prompt, *_):
+        requests.append(prompt)
+        files = json.loads(prompt.partition(f"\n{mcp.REVIEW_MARKER}\n")[2])["files"]
+        return json.dumps({"files": [{"path": f["path"], "blob_sha": f["blob_sha"],
+                                     "verdict": "CLEAN", "findings": []} for f in files]})
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+
+    monkeypatch.setattr(mcp, "_call_codex_close", reviewer)
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    git("add", "-A")
+    git("commit", "-qm", "review baseline")
+    next_base = git("rev-parse", "HEAD")
+    (repo / "revision.py").write_text("VALUE = 1\n")
+    git("add", "revision.py")
+    git("commit", "-qm", "tested tip")
+    lock = {"repo_path": str(repo), "repo_slug": SLUG, "session_id": "test-sid", "task_id": "test"}
+    cycle = {"id": 976}
+    # This fixture has no configured tests. Reuse that valid admission only
+    # for the range it covered, even if a peer changes one of the refs.
+    admission = mcp._focused_review_gate(lock, cycle)
+    assert admission is None
+
+    if changed_ref == "HEAD":
+        (repo / "revision.py").write_text("VALUE = 2\n")
+        git("add", "revision.py")
+        git("commit", "-qm", "new untested tip")
+    else:
+        git("update-ref", changed_ref, next_base)
+    block = mcp._review_bulk_gate(lock, cycle, require_full=True, budget_s=240)
+    assert not requests, "the review sent material for a range that had changed"
+    assert "tested review" in _block_text(block), _block_text(block)
 
 
 def test_tests_do_not_pollute_the_production_log() -> None:

@@ -3074,6 +3074,8 @@ def _complete_blob_reviews(repo: Path, template: str, ctx: dict, run_reviewer,
         deadline = time.monotonic() + budget_s
     base, blobs, deleted, peers, dropped = _session_push_blobs(repo, sid, active_peers_only=bulk,
                                                             head=ctx.get("head_sha", "HEAD"), deadline=deadline)
+    if bulk and ctx.get("focused_range") and (base, ctx.get("head_sha")) != ctx["focused_range"]:
+        raise ValueError("The tested review range changed. Run focused tests for the new range.")
     if bulk:
         blobs.update(dict.fromkeys(deleted, BLOB_DELETED))
     elif deleted:
@@ -3204,6 +3206,9 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
     try:
         ctx["head_sha"] = _git_capture(repo, "rev-parse", "HEAD",
                                        timeout=_bulk_git_timeout(deadline, 5)).strip()
+        ctx["focused_range"] = cycle.get("_focused_review_range")
+        if ctx["focused_range"] and ctx["head_sha"] != ctx["focused_range"][1]:
+            raise ValueError("The tested review tip changed. Run focused tests for the new range.")
         pb = _complete_blob_reviews(
             repo, template, ctx,
             lambda p, timeout: _call_reviewer(p, author=author, cx=cx, timeout=timeout),
@@ -6078,7 +6083,7 @@ def _peer_session_block(repo: Path, shas: list) -> str:
     return "".join(lines)
 
 
-def _provenance_block(repo: Path, base: str, own_author: str) -> str:
+def _provenance_block(repo: Path, base: str, own_author: str, *, head: str = "HEAD") -> str:
     """Authorship disclosure appended to the reviewed diff — never narrow silently.
 
     A lock window (last commit before the lock .. HEAD) spans whatever a pull or
@@ -6094,14 +6099,14 @@ def _provenance_block(repo: Path, base: str, own_author: str) -> str:
     """
     if own_author:
         _mine = set(_authored_commits(repo, base, own_author))
-        shas = [s for s in _git_capture(repo, "log", "--format=%H", base + "..HEAD").split()
+        shas = [s for s in _git_capture(repo, "log", "--format=%H", f"{base}..{head}").split()
                 if s and s not in _mine]
         log = _git_capture(repo, "log", "--format=%h %an <%ae> %s", *shas).strip() if shas else ""
         if not log:
             return ""
         return ("\n\n[provenance — commits in this window NOT authored by this session; "
                 "author identity shown per commit. Included for completeness.]\n" + log + "\n")
-    log = _git_capture(repo, "log", "--format=%h %an <%ae> %s", base + "..HEAD").strip()
+    log = _git_capture(repo, "log", "--format=%h %an <%ae> %s", f"{base}..{head}").strip()
     if not log:
         return ""
     return ("\n\n[provenance — this session's git identity could NOT be resolved on this host, "
@@ -6496,7 +6501,7 @@ def _range_path_set(numstat: str) -> set:
 
 
 def _material_scope(repo: Path, base: str, author: str, authored: bool, cx: dict,
-                    own_shas: list | None = None) -> dict:
+                    own_shas: list | None = None, *, head: str = "HEAD") -> dict:
     """The Diff stat for the reviewer's MATERIAL — the same range as the diff body.
 
     `_complexity` deliberately measures a WIDER set than the material can show: it
@@ -6522,9 +6527,9 @@ def _material_scope(repo: Path, base: str, author: str, authored: bool, cx: dict
         range_numstat = _git_capture(repo, "show", "--numstat", "--format=", *own_shas)
     elif authored:
         range_numstat = _git_capture(repo, "log", "--numstat", "--format=",
-                                     "--author=" + author, base + "..HEAD")
+                                     "--author=" + author, f"{base}..{head}")
     else:
-        range_numstat = _git_capture(repo, "diff", "--numstat", base + "..HEAD")
+        range_numstat = _git_capture(repo, "diff", "--numstat", f"{base}..{head}")
     range_files, added, removed = _parse_numstat(range_numstat)
     # Counts are read back from the SAME rows that are printed, so the header can
     # never disagree with the stat, nor the stat with the diff body.
@@ -8229,7 +8234,9 @@ def _rereview_change(args: dict) -> CallToolResult:
                 f"#{cycle_id}. Re-review exists for a FIXED change — describe what "
                 "changed and attach the evidence (command output, not prose)."))])
 
-        focused_block = _focused_review_gate(lock)
+        cycle = dict(row)
+        cycle["outcome_note"] = new_note
+        focused_block = _focused_review_gate(lock, cycle)
         if focused_block is not None:
             return focused_block
 
@@ -8237,8 +8244,6 @@ def _rereview_change(args: dict) -> CallToolResult:
         conn.execute("UPDATE loop_cycles SET outcome_note=? WHERE id=?",
                      (new_note, cycle_id))
         conn.commit()
-        cycle = dict(row)
-        cycle["outcome_note"] = new_note
     finally:
         conn.close()
 
@@ -9040,7 +9045,12 @@ def _adversarial_review_gate(lock: dict, cycle: dict,
     task_id = lock.get("task_id", "")
     description = lock.get("description", "")
     outcome_note = cycle.get("outcome_note") or "(no note)"
+    focused_range = cycle.get("_focused_review_range")
+    review_head = focused_range[1] if focused_range else "HEAD"
+    review_refs = {"head": review_head} if focused_range else {}
     _base = _review_window_base(repo, lock)
+    if focused_range and _base == "HEAD":
+        _base = review_head
     _author = _agent_author(repo)
     # SESSION scope (2026-10-19). The author filter cannot separate two sessions on one host —
     # they share a git identity — so a peer session's commit entered this cycle's material, its
@@ -9048,15 +9058,22 @@ def _adversarial_review_gate(lock: dict, cycle: dict,
     _scope_sid = lock.get("session_id", "") or get_session_id(None)
     _peer_shas = _excluded_session_commits(repo, _base, _scope_sid)
     _authored = _own_commit_shas(repo, _base, _author, _scope_sid)
+    range_shas = (_git_capture(repo, "log", "--format=%H", f"{_base}..{review_head}").split()
+                  if _authored or focused_range else [])
+    if focused_range:
+        # Attribution helpers may observe a newer checkout. Only the commits
+        # reachable from the receipt's pinned tip can supply review material.
+        eligible = set(range_shas)
+        _authored = [sha for sha in _authored if sha in eligible]
+        _peer_shas = [sha for sha in _peer_shas if sha in eligible]
     if _authored:
         # AUDIT this session's own commits; the rest of the window stays disclosed below.
         diff_text = _git_capture(repo, "show", "-p", "--no-ext-diff", "-U3", *_authored)
         _mine = set(_authored)
         _peer = set(_peer_shas)
-        _theirs = [s for s in _git_capture(repo, "log", "--format=%H", _base + "..HEAD").split()
-                   if s and s not in _mine and s not in _peer]
+        _theirs = [s for s in range_shas if s not in _mine and s not in _peer]
         if _theirs:
-            diff_text += _provenance_block(repo, _base, _author)
+            diff_text += _provenance_block(repo, _base, _author, **review_refs)
             diff_text += _git_capture(repo, "show", "-p", "--no-ext-diff", "-U3", *_theirs)
         if _peer_shas:
             # Another SESSION's work: named, and deliberately not presented as reviewable content.
@@ -9072,8 +9089,8 @@ def _adversarial_review_gate(lock: dict, cycle: dict,
         # always-review fail-safe in _complexity() still forces this review.
         # Only the authorship is disclosed — and it comes from git, not from the
         # worker's claim, so it cannot be forged from the note.
-        diff_text = _git_capture(repo, "diff", "--no-ext-diff", "-U3", _base + "..HEAD")
-        diff_text += _provenance_block(repo, _base, "")
+        diff_text = _git_capture(repo, "diff", "--no-ext-diff", "-U3", f"{_base}..{review_head}")
+        diff_text += _provenance_block(repo, _base, "", **review_refs)
     # Bound the diff so a huge change still fits the reviewer (head+tail, with the
     # cut DISCLOSED — see _bound_diff; a silent mid-line cut made a reviewer report
     # committed evidence as missing).
@@ -9097,7 +9114,7 @@ def _adversarial_review_gate(lock: dict, cycle: dict,
     # reviewed against the primary tree). Both are attribution failures, so the
     # material states its own identity.
     _sid = lock.get("session_id", "") or get_session_id(None)
-    _head_sha = _git_capture(repo, "rev-parse", "--short", "HEAD").strip()
+    _head_sha = _git_capture(repo, "rev-parse", "--short", review_head).strip()
     _branch = _git_capture(repo, "rev-parse", "--abbrev-ref", "HEAD").strip()
     # Never claim the range is narrowed when it is not: an unresolved identity
     # means the window holds whatever a pull brought in.
@@ -9112,7 +9129,7 @@ def _adversarial_review_gate(lock: dict, cycle: dict,
     # below, so the material can never name a path whose diff is absent (cycle 10877
     # was charged as fabrication for exactly that). Working-tree paths the complexity
     # measurement counted are DISCLOSED, never named as though their diff were here.
-    _scope = _material_scope(repo, _base, _author, bool(_authored), cx, own_shas=_authored)
+    _scope = _material_scope(repo, _base, _author, bool(_authored), cx, own_shas=_authored, **review_refs)
     _excluded_note = ""
     if _scope["excluded"]:
         _names = ", ".join(_scope["excluded"][:15])
@@ -9219,6 +9236,14 @@ def _adversarial_review_gate(lock: dict, cycle: dict,
         _mark_close_refused(cycle.get("id", 0), "REVIEW_INCOMPLETE", "[]", lock)
         return None
 
+    if focused_range:
+        live_head = _git_capture(repo, "rev-parse", "HEAD").strip()
+        live_base = _push_base(repo, head=live_head, prefer_main=True) if live_head else ""
+        if (live_base, live_head) != focused_range:
+            return CallToolResult(content=[TextContent(type="text", text=(
+                "Cannot start code review: the tested review range changed. "
+                "Run focused tests for the new range."
+            ))], isError=True)
     try:
         reviewer_text = _call_reviewer(prompt, author=_author, cx=cx)
     except CodexReviewTimeout:
@@ -9638,7 +9663,7 @@ def _end_change(args: dict) -> CallToolResult:
     cycle_data = cycle_data or {}
     previous_marker = dict(lock.get("close_refused") or {})
     previous_review = None if _eval_off else _stored_review(cycle_data.get("id"))
-    focused_block = None if _eval_off else _focused_review_gate(lock)
+    focused_block = None if _eval_off else _focused_review_gate(lock, cycle_data)
     if focused_block is not None:
         return focused_block
     review_block = _adversarial_review_gate(lock, cycle_data,
@@ -9755,7 +9780,7 @@ _TESTS_WAIVER = re.compile(r"^\s*(?:[-*]\s*)?Known limits\s*:\s*tests\s*[—–-
 TEST_RECEIPT_TIMEOUT_S = 120
 
 
-def _focused_review_gate(lock: dict) -> CallToolResult | None:
+def _focused_review_gate(lock: dict, cycle: dict) -> CallToolResult | None:
     """Enforce focused evidence on the shared MCP/CLI code-review boundary."""
     repo = _lock_repo(lock)
     if repo is None:
@@ -9766,6 +9791,7 @@ def _focused_review_gate(lock: dict) -> CallToolResult | None:
     head = _git_capture(repo, "rev-parse", "HEAD").strip()
     base = _push_base(repo, head=head, prefer_main=True) if head else ""
     if head and head == base:
+        cycle["_focused_review_range"] = (base, head)
         return None  # There is no committed push range to test.
     detail = "the Fleet test-receipt checker or committed review range is unavailable"
     if check.is_file() and base and head:
@@ -9775,6 +9801,7 @@ def _focused_review_gate(lock: dict) -> CallToolResult | None:
                 [sys.executable, str(check), "review-gate", "--repo", str(repo), "--base", base, "--tip", head],
                 capture_output=True, text=True, timeout=30, env=env)
             if result.returncode == 0:
+                cycle["_focused_review_range"] = (base, head)
                 return None
             detail = (result.stdout or result.stderr).strip()[-400:] or "the checker did not verify a receipt"
         except (OSError, subprocess.TimeoutExpired) as exc:

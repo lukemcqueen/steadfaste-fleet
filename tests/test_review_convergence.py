@@ -57,7 +57,7 @@ class _Model:
     def __init__(self, reply):
         self.reply, self.prompts = reply, []
 
-    def __call__(self, prompt, db_path=None):
+    def __call__(self, prompt, db_path=None, *, depth="deep"):
         self.prompts.append(prompt)
         return self.reply
 

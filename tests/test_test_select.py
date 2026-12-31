@@ -243,6 +243,28 @@ def _fleet_test(repo, *args, state=None):
                           timeout=110)
 
 
+@pytest.mark.parametrize("dry", [False, True])
+@pytest.mark.parametrize(("status", "payload"), [
+    (2, '{"verdict":"targeted","review_test_files":[],"test_files":[],"suite_files":0}'),
+    (0, 'not JSON'),
+    (0, '{"verdict":"targeted","review_test_files":"tests/test_tool.py","test_files":[],"suite_files":1}'),
+    (0, '{"verdict":"targeted","review_test_files":[],"test_files":["tests/test_tool.py"],"suite_files":1}'),
+    (0, '{"verdict":"full-required","review_test_files":[],"test_files":[],"suite_files":1}'),
+])
+def test_review_rejects_failed_or_invalid_selection(repo, tmp_path, dry, status, payload):
+    selector = tmp_path / "bad_selector.py"
+    selector.write_text("import sys\nfrom pathlib import Path\n"
+                        f"Path(sys.argv[sys.argv.index('--json-file') + 1]).write_text({payload!r})\n"
+                        f"sys.exit({status})\n")
+    env = {**os.environ, "FLEET_TEST_SELECT": str(selector), "FLEET_TEST_PYTHON": sys.executable}
+    args = ["bash", str(FLEET_TEST), "--review"]
+    if dry:
+        args.append("--dry-run")
+    run = subprocess.run(args, cwd=repo, capture_output=True, text=True, env=env, timeout=20)
+    assert run.returncode == 2, run.stdout + run.stderr
+    assert "no configured tests" not in run.stdout
+
+
 def test_fleet_test_runs_only_the_selected_files(repo):
     _git(repo, "checkout", "-q", "-b", "work")
     _write(repo, {"scripts/tool.sh": "#!/bin/sh\necho changed\n"})

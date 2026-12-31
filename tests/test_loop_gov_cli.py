@@ -228,7 +228,7 @@ def test_gate_accepts_force_but_the_repo_check_runs_first(gov):
 def test_focused_receipt_is_checked_before_close_and_rereview_dispatch(gov):
     for entry in (gov._end_change, gov._rereview_change):
         source = inspect.getsource(entry)
-        assert source.index("_focused_review_gate(lock)") < source.index("_adversarial_review_gate(")
+        assert source.index("_focused_review_gate(lock,") < source.index("_adversarial_review_gate(")
 
 
 def test_refusal_detector_covers_the_no_session_phrasing():

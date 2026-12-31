@@ -117,8 +117,30 @@ choose
 field() { python3 -c 'import json,sys; d=json.load(sys.stdin); v=d[sys.argv[1]]; print("\n".join(v) if isinstance(v,list) else v)' "$1" <<<"$selection"; }
 
 if [[ "$review" == 1 ]]; then
+  if ! review_files="$(python3 -c '
+import json, sys
+selection = json.load(sys.stdin)
+files = selection["review_test_files"]
+selected = selection["test_files"]
+suite = selection["suite_files"]
+verdict_status = {"targeted": 0, "full-required": 3}
+if verdict_status.get(selection["verdict"]) != int(sys.argv[1]) or type(suite) is not int or suite < 0:
+    sys.exit("invalid selector verdict")
+for paths in (files, selected):
+    if not isinstance(paths, list) or any(
+        not isinstance(path, str) or not path or path.startswith("-") or "\n" in path or "\r" in path
+        for path in paths
+    ):
+        sys.exit("invalid selected file list")
+if (selected and not files) or (int(sys.argv[1]) == 3 and suite and not files):
+    sys.exit("applicable tests were omitted from the focused selection")
+print("\n".join(files))
+' "$sel_rc" <<<"$selection")"; then
+    echo "fleet-test: the selector returned an invalid focused selection" >&2
+    exit 2
+  fi
   [[ "$dry" == 0 ]] || exit 0
-  files=(); while IFS= read -r f; do [[ -n "$f" ]] && files+=("$f"); done < <(field review_test_files)
+  files=(); while IFS= read -r f; do [[ -n "$f" ]] && files+=("$f"); done <<<"$review_files"
   cd "$REPO" || exit 2
   if [[ ${#files[@]} -gt 0 ]]; then
     printf 'fleet-test: focused review check: %s\n' "${files[@]}"
