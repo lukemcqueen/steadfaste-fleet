@@ -15,7 +15,7 @@ import time
 from collections.abc import Callable
 
 from fleet_lib.claude_reviewer import ReviewerError
-from fleet_lib.codex_rpc import run_isolated_review
+from fleet_lib.codex_rpc import CodexRPCDeadline, run_isolated_review
 from fleet_lib.envfile import env_value
 
 DEFAULT_TIMEOUT = 900
@@ -75,6 +75,10 @@ class CodexReviewError(ReviewerError):
     """A Codex routing or transport failure without a review verdict."""
 
 
+class CodexReviewTimeout(CodexReviewError):
+    """The review's wall-clock budget expired before it could answer."""
+
+
 class CodexReviewText(str):
     """Verdict text carrying the confirmed requested model through existing parsers."""
 
@@ -124,7 +128,7 @@ def call_codex_reviewer(prompt: str, timeout: float | None = None, *,
         _LOG.info("Codex review route model=%s reason=%s", model, reason)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise CodexReviewError(f"Codex reviewer {model}: no time left ({reason})")
+            raise CodexReviewTimeout(f"Codex reviewer {model}: no time left ({reason})")
         label = _label(model)
         try:
             text, usage = run_isolated_review(command, material, model=model, timeout=remaining,
@@ -132,7 +136,8 @@ def call_codex_reviewer(prompt: str, timeout: float | None = None, *,
         except ReviewerError as exc:
             if on_call is not None:
                 on_call(label, None, reason + ":failed")
-            raise CodexReviewError(f"Codex reviewer {model} failed ({reason}): {exc}") from exc
+            failure = CodexReviewTimeout if isinstance(exc, CodexRPCDeadline) else CodexReviewError
+            raise failure(f"Codex reviewer {model} failed ({reason}): {exc}") from exc
         abstained = _abstained(text)
         if on_call is not None:
             on_call(label, usage, reason + (":abstained" if abstained else ""))

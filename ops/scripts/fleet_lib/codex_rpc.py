@@ -23,6 +23,10 @@ _TEXT_DELTAS = {"item/agentMessage/delta", "item/reasoning/summaryTextDelta",
                 "item/reasoning/summaryPartAdded", "item/reasoning/textDelta"}
 
 
+class CodexRPCDeadline(ReviewerError):
+    """The isolated app-server exceeded its I/O deadline."""
+
+
 class _Stdio:
     def __init__(self, process: subprocess.Popen, deadline: float):
         self.stdin = process.stdin.fileno()
@@ -39,7 +43,7 @@ class _Stdio:
     def _remaining(self):
         remaining = self.deadline - time.monotonic()
         if remaining <= 0:
-            raise ReviewerError("Codex reviewer exceeded its wall-clock timeout")
+            raise CodexRPCDeadline("Codex reviewer exceeded its wall-clock timeout")
         return remaining
 
     def send(self, method, params=None, request_id=None):
@@ -51,7 +55,7 @@ class _Stdio:
         data = memoryview((json.dumps(message, ensure_ascii=False) + "\n").encode("utf-8"))
         while data:
             if not select.select([], [self.stdin], [], self._remaining())[1]:
-                raise ReviewerError("Codex reviewer exceeded its wall-clock timeout")
+                raise CodexRPCDeadline("Codex reviewer exceeded its wall-clock timeout")
             try:
                 data = data[os.write(self.stdin, data):]
             except BlockingIOError:
@@ -69,7 +73,7 @@ class _Stdio:
                 self.frame_bytes = end + 1
                 break
             if not select.select([self.stdout], [], [], self._remaining())[0]:
-                raise ReviewerError("Codex reviewer exceeded its wall-clock timeout")
+                raise CodexRPCDeadline("Codex reviewer exceeded its wall-clock timeout")
             try:
                 chunk = os.read(self.stdout, 65536)
             except BlockingIOError:

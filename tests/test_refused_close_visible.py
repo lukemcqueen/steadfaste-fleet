@@ -236,6 +236,44 @@ def test_refused_close_visible() -> None:
     assert not _F, f"{len(_F)} refused-close check(s) failed: {', '.join(_F)}"
 
 
+def test_codex_range_timeout_moves_the_next_close_to_exact_bulk_review(tmp_path, monkeypatch):
+    repo = _make_repo(tmp_path)
+    subprocess.run(["git", "update-ref", "refs/remotes/origin/main", "HEAD"], cwd=repo, check=True)
+    (repo / "second.py").write_text("VALUE = 2\n")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "two reviewable paths"], cwd=repo, check=True)
+    state = tmp_path / "state"
+    state.mkdir()
+    monkeypatch.setattr(mcp, "HOME", tmp_path)
+    monkeypatch.setattr(mcp, "GOVERNANCE_STATE_DIR", state)
+    monkeypatch.setattr(mcp, "LOOP_DB", tmp_path / "loop-governance.db")
+    monkeypatch.setattr(mcp, "_SCHEMA_DONE", set())
+    monkeypatch.setattr(mcp, "CLOSE_SPLIT_OWN_LINES", 10**9)
+    mcp._db().close()
+    cycle = {"id": 975, "outcome_note": "timeout regression"}
+    lock = {"repo_path": str(repo), "repo_slug": SLUG, "session_id": "test-sid", "task_id": "test"}
+    requests = []
+
+    def reviewer(prompt, **_):
+        if "## Bulk review mode" not in prompt:
+            requests.append("range")
+            raise mcp.CodexReviewTimeout("deadline expired")
+        files = json.loads(prompt.partition(f"\n{mcp.REVIEW_MARKER}\n")[2])["files"]
+        requests.append("bulk")
+        return json.dumps({"files": [{"path": f["path"], "blob_sha": f["blob_sha"],
+                                     "verdict": "CLEAN", "findings": []} for f in files]})
+
+    monkeypatch.setattr(mcp, "_call_reviewer", reviewer)
+    assert mcp._adversarial_review_gate(lock, cycle, session_repo=repo) is None
+    assert lock["close_refused"]["verdict"] == "RANGE_REVIEW_TIMEOUT"
+    assert mcp._requires_bulk_review(cycle["id"], None, lock["close_refused"])
+    assert mcp._adversarial_review_gate(lock, cycle, session_repo=repo) is None
+    block = mcp._review_bulk_gate(lock, cycle, require_full=True, budget_s=240)
+    assert block is None, _block_text(block)
+    assert requests == ["range", "bulk"]
+    assert {"mcp-servers/big.py", "second.py"} <= set(cycle["_bulk_rows"])
+
+
 def test_tests_do_not_pollute_the_production_log() -> None:
     """Running the gate under test must not append to the governance audit log.
 

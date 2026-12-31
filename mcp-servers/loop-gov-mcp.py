@@ -5645,7 +5645,7 @@ from fleet_lib.claude_reviewer import (  # noqa: E402
     reviewer_label as _claude_reviewer_label,
 )
 from fleet_lib.codex_reviewer import (  # noqa: E402
-    CodexReviewError, CodexReviewText, call_codex_reviewer, codex_reviewer_label, load_review_json,
+    CodexReviewError, CodexReviewText, CodexReviewTimeout, call_codex_reviewer, codex_reviewer_label, load_review_json,
 )
 from fleet_lib.models import (  # noqa: E402
     REVIEWER_MODEL_DEFAULT as REVIEWER_MODEL_DEFAULT,
@@ -8131,7 +8131,8 @@ def _invalidate_range_blob_verdicts(repo: Optional[Path], base: str, *,
 def _requires_bulk_review(cycle_id, review, *markers) -> bool:
     return (review or {}).get("reviewer_id") in {"bulk", "per-blob"} or any(
         marker.get("cycle_id") == cycle_id and marker.get("verdict") in {
-            "REVIEW_INCOMPLETE", "REVIEWER_UNAVAILABLE", "REVIEW_PENDING", "REVIEW_WINDOW_SPENT"}
+            "REVIEW_INCOMPLETE", "REVIEWER_UNAVAILABLE", "REVIEW_PENDING", "REVIEW_WINDOW_SPENT",
+            "RANGE_REVIEW_TIMEOUT"}
         for marker in markers)
 
 
@@ -9016,6 +9017,13 @@ def _adversarial_review_gate(lock: dict, cycle: dict,
         _eval_log({"event": "review_skip", "class": _cls})
         return None
 
+    marker = lock.get("close_refused") or {}
+    if marker.get("cycle_id") == cycle.get("id") and marker.get("verdict") in {
+        "RANGE_REVIEW_TIMEOUT", "REVIEW_PENDING", "REVIEW_WINDOW_SPENT"
+    }:
+        # A previous close already routed this cycle to exact bulk coverage.
+        return None
+
     task_id = lock.get("task_id", "")
     description = lock.get("description", "")
     outcome_note = cycle.get("outcome_note") or "(no note)"
@@ -9200,6 +9208,9 @@ def _adversarial_review_gate(lock: dict, cycle: dict,
 
     try:
         reviewer_text = _call_reviewer(prompt, author=_author, cx=cx)
+    except CodexReviewTimeout:
+        _mark_close_refused(cycle.get("id", 0), "RANGE_REVIEW_TIMEOUT", "[]", lock)
+        return None
     except CodexReviewError as exc:
         _mark_close_refused(cycle.get("id", 0), "REVIEWER_UNAVAILABLE", "[]", lock)
         return CallToolResult(content=[TextContent(type="text", text=f"Cannot close: {exc}")])

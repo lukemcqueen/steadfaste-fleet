@@ -23,6 +23,15 @@ LABEL = "codex:requested:gpt-6.2-sol"
 
 
 class TransportTests(unittest.TestCase):
+    def test_only_transport_deadlines_are_reported_as_review_timeouts(self):
+        with (patch.object(reviewer, "run_isolated_review", side_effect=reviewer.CodexRPCDeadline("expired")),
+              self.assertRaises(reviewer.CodexReviewTimeout)):
+            reviewer.call_codex_reviewer("material", env={})
+        with (patch.object(reviewer, "run_isolated_review", side_effect=reviewer.ReviewerError("isolation refused")),
+              self.assertRaises(reviewer.CodexReviewError) as failure):
+            reviewer.call_codex_reviewer("material", env={})
+        self.assertNotIsInstance(failure.exception, reviewer.CodexReviewTimeout)
+
     def test_uses_only_the_configured_cli_model_and_existing_codex_login(self):
         env = {"CODEX_REVIEWER_MODEL": "gpt-6.2-sol", "CODEX_REVIEWER_CLI": "/some/codex",
                "HOME": "/some/home", "PATH": "/some/bin", "CODEX_HOME": "/some/codex-home",
