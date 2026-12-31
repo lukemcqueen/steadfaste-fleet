@@ -2084,7 +2084,7 @@ def _push_base_candidates(repo: Path, *, deadline=None) -> list[str]:
     return out
 
 
-def _push_base(repo: Path, *, head="HEAD", deadline=None) -> str:
+def _push_base(repo: Path, *, head="HEAD", deadline=None, prefer_main=False) -> str:
     """The base of the range a PUSH would carry — the receipt's own base.
 
     Returns "" when nothing resolves (git failures surface as "" through `_git_capture`, a
@@ -2093,6 +2093,14 @@ def _push_base(repo: Path, *, head="HEAD", deadline=None) -> str:
     DISCLOSED by :func:`_push_base_is_root_fallback` rather than being silent, because the range it
     produces is the whole history.
     """
+    if prefer_main:
+        # The pre-push and landing gates query origin/main, with a root fallback.
+        base = _git_capture(repo, "merge-base", "origin/main", head, timeout=_bulk_git_timeout(deadline)).strip()
+        if base:
+            return base
+        roots = _git_capture(repo, "rev-list", "--max-parents=0", head,
+                             timeout=_bulk_git_timeout(deadline)).splitlines()
+        return roots[-1].strip() if roots else ""
     for ref in _push_base_candidates(repo, deadline=deadline):
         base = _git_capture(repo, "merge-base", ref, head, timeout=_bulk_git_timeout(deadline)).strip()
         if base:
@@ -2657,7 +2665,7 @@ def _session_push_blobs(repo: Path, sid: str, *, active_peers_only=False, head="
     by the per-blob pass and the close's known-limits check (#471), so the two cannot disagree
     about which blobs the range holds."""
     if active_peers_only:
-        base = _push_base(repo, head=head, deadline=deadline)
+        base = _push_base(repo, head=head, deadline=deadline, prefer_main=True)
         if not base or not head:
             raise ValueError("Cannot pin the exact push range.")
         objects = _range_objects(repo, base, head, timeout=_bulk_git_timeout(deadline))
@@ -3453,7 +3461,9 @@ def _write_review_receipt(cycle_id=None, args: dict | None = None,
         if not head:
             return _receipt_bail(
                 f"could not resolve HEAD in {repo} (git failed or produced no output)")
-        base = git("merge-base", "origin/main", head).strip()
+        repo_path = Path(repo)
+        base = (_push_base(repo_path, head=head, deadline=deadline, prefer_main=True)
+                if bulk_coverage is not None else git("merge-base", "origin/main", head).strip())
         if not base:
             base = git("rev-list", "--max-parents=0", head).strip()
         # A receipt with an EMPTY base_sha is worse than no receipt: it is
@@ -3464,7 +3474,6 @@ def _write_review_receipt(cycle_id=None, args: dict | None = None,
             return _receipt_bail(
                 f"could not determine base for {repo} (head={head[:12] or '?'}) — an "
                 "empty base would be a hollow authorisation")
-        repo_path = Path(repo)
         if bulk_coverage is not None:
             timeout = min(15, _bulk_seconds_left(deadline)) if deadline is not None else 15
             objects = _range_objects(repo_path, base, head, timeout=timeout)

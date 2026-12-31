@@ -539,6 +539,10 @@ def test_real_rename_requires_both_paths_at_close_and_push(batch, tmp_path, monk
     git("mv", "before.py", "after.py")
     git("commit", "-qm", "rename")
     head = git("rev-parse", "HEAD")
+    git("update-ref", "refs/remotes/origin/default", head)
+    git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/default")
+    assert git("merge-base", "origin/HEAD", head) == head
+    assert git("merge-base", "origin/main", head) == base
     assert git("diff", "--name-only", base, head) == "after.py"
 
     def reviewer(prompt, **_):
@@ -549,6 +553,7 @@ def test_real_rename_requires_both_paths_at_close_and_push(batch, tmp_path, monk
 
     result = mod._complete_blob_reviews(repo, template, {"head_sha": head}, reviewer, bulk=True)
     assert not result["remaining"]
+    assert result["bulk_coverage"][:2] == (base, head)
     monkeypatch.setattr(mod, "_review_template_text", lambda _: template)
     lock = {"repo_path": str(repo), "repo_slug": repo.name}
     assert mod._write_review_receipt(state=lock, bulk_coverage=result["bulk_coverage"]) is None

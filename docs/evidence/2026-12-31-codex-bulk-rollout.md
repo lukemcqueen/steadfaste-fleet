@@ -91,3 +91,22 @@ run at that commit completed its normal syntax, self-test, and adversarial check
   tests/test_test_select.py::test_fleet_test_restores_installed_tools_for_agents_with_a_minimal_path \
   tests/test_skill_drift_parity.py
 ```
+
+The follow-up at `c923c7c480660c0e46910e09cc4ee9c55883b140` verifies the
+pre-push and post-push interruption cases, a killed deployment job, and
+the earliest lookups in the close deadline. The Fleet interpreter was
+used with the normal installed toolchain search path from the baseline
+comparison. The exact command reported 92 passes in
+`/private/tmp/fleet-path-landing-timeout-final-focused.log`, test
+receipt `20261231T082942-3231.json`. The commit hook result is recorded in
+`/private/tmp/fleet-path-landing-timeout-commit.log`.
+
+```sh
+"$FLEET_PYTHON" -m pytest -q \
+  tests/test_bulk_blob_reviews.py \
+  tests/test_close_budget_bounds.py \
+  tests/test_review_convergence.py \
+  tests/test_perblob_zero_work_is_engine_condition.py \
+  tests/test_fleet_land.py::test_landing_records_exact_deployment_evidence_and_sweep_retries_pending \
+  tests/test_fleet_land.py::test_unpushed_attempt_without_a_ready_branch_does_not_schedule_forever
+```
