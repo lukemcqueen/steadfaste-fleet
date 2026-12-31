@@ -601,6 +601,29 @@ def test_contention_opening_the_review_database_leaves_paths_uncovered(batch, mo
     assert not _judge(batch, lambda prompt: json.dumps({"files": _response(mod, prompt)}))["remaining"]
 
 
+def test_contention_after_reviewer_reply_cannot_outlive_the_close_window(batch):
+    mod, template, blobs, _ = batch
+    clock = mod.time.monotonic
+    peer = sqlite3.connect(mod.LOOP_DB, check_same_thread=False)
+
+    def reviewer(prompt):
+        peer.execute("BEGIN IMMEDIATE")
+        return json.dumps({"files": _response(mod, prompt)})
+
+    try:
+        start = clock()
+        result = mod._complete_blob_reviews(Path("/tmp"), template, {"head_sha": "test-head"},
+                                            reviewer, budget_s=0.3, bulk=True)
+        assert clock() - start < 2
+    finally:
+        peer.close()
+
+    assert result["remaining_paths"] == list(blobs)
+    assert not result["verdicts"]
+    with sqlite3.connect(mod.LOOP_DB) as conn:
+        assert conn.execute("SELECT count(*) FROM bulk_path_reviews").fetchone()[0] == 0
+
+
 @pytest.mark.parametrize("batch", [True], indirect=True)
 @pytest.mark.parametrize("file_becomes_tree", [True, False])
 def test_file_and_tree_replacements_receive_exact_verdicts(batch, monkeypatch, tmp_path, file_becomes_tree):

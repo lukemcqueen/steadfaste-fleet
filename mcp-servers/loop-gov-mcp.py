@@ -2869,7 +2869,13 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, budg
                 ):
                     raise ValueError("Git diff inputs changed during the bulk review.")
                 context = json.dumps({path: keys[path][2:4] for path in sorted(replies)})
-                with closing(_db(timeout=min(30, _bulk_seconds_left(deadline)))) as writer, writer:
+                # The read connection already initialized the schema. Only the write-lock
+                # acquisition may wait on other sessions. Recheck the same deadline before commit.
+                write_timeout = min(30, _bulk_seconds_left(deadline))
+                with closing(sqlite3.connect(str(LOOP_DB), timeout=write_timeout)) as writer, writer:
+                    writer.execute("BEGIN IMMEDIATE")
+                    writer.execute("PRAGMA busy_timeout = 0")
+                    writer.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
                     writer.executemany(
                         "INSERT INTO bulk_path_reviews (repo_key, path, blob_sha, diff_hash,"
                         " rules_rev, verdict, findings_json, reviewer_model, ts, batch_context, write_id)"
@@ -2882,6 +2888,7 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, budg
                         [(*keys[path], row["verdict"], row["findings_json"], reviewer_label, _now_iso(),
                           context, str(uuid.uuid4()), prior.get(path, {}).get("write_id"))
                          for path, row in replies.items()])
+                    _bulk_seconds_left(deadline)
                 for path in replies:
                     stored = conn.execute(
                         "SELECT verdict, findings_json, batch_context FROM bulk_path_reviews"

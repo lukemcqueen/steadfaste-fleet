@@ -51,5 +51,8 @@ The mirrored Fleet test receipt is `20261231T065931-68652.json`.
 
 Cycle 18717 governs the subsequent exact verdict and receipt fixes.
 Fleet's landing workflow requires the current revision's review and test
-receipts and runs its deployment checks. The landing and deployment results
-must come from that workflow. This evidence reports pre-landing results only.
+receipts and runs its deployment checks.
+
+**Rollout verification is pending.** This record is a pre-landing reproduction.
+The landing job and its receipt and deployment checks will determine the
+status of the actual landed revision after the pre-landing gates pass.
