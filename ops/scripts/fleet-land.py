@@ -281,10 +281,23 @@ class Landing:
         self.failed = {t: w for t, w in self.failed.items() if t in tips}
         deployment = self.result.get("deployment")
         if deployment:
-            write_json(self.repo.dir / f"deployment-{deployment['tip']}.json",
-                       {**deployment, "log": str(self.repo.log), "at": time.time()})
+            self.save_deployment(deployment)
         write_json(self.repo.last, {**self.result, "failed": self.failed, "main": self.pushed,
                                     "repo": str(self.repo.main), "at": time.time()})
+
+    def save_deployment(self, deployment):
+        write_json(self.repo.dir / f"deployment-{deployment['tip']}.json",
+                   {**deployment, "log": str(self.repo.log), "at": time.time()})
+
+    def begin_deployment(self, base, tip, remote_tip):
+        earlier = self.result.get("deployment") or self.previous.get("deployment") or {}
+        if earlier.get("status") == "pending" and earlier.get("tip") not in (None, tip):
+            self.save_deployment({**earlier, "status": "superseded", "superseded_by": tip})
+        if earlier.get("tip") == tip and earlier.get("status") == "verified":
+            self.result["deployment"] = dict(earlier)
+        else:
+            self.result["deployment"] = {"status": "pending" if remote_tip == tip else "superseded",
+                                         "base": base, "tip": tip}
 
     def fetch(self) -> str:
         out(self.repo.main, "fetch", "-q", "origin", "main")
@@ -367,7 +380,7 @@ class Landing:
                 if push.returncode == 0 or is_ancestor(self.repo.main, tip, MAIN):     # stopped, but it had arrived
                     self.pushed = tip
                     if self.repo.main == Path.home().resolve() / "steadfaste-fleet":
-                        self.result["deployment"] = {"status": "pending", "base": base, "tip": tip}
+                        self.begin_deployment(base, tip, tip)
                     self.result["landed"] += [r["branch"] for r in merged]
                     if self.repo.in_flight.is_file():
                         self.save()
@@ -400,12 +413,7 @@ class Landing:
             raise Stop(f"could not reconcile interrupted push of {tip[:9]} ({ancestor.stderr.strip()})")
         self.pushed = tip
         self.result["landed"] = list(push.get("branches") or [])
-        recorded = self.previous.get("deployment") or {}
-        if recorded.get("tip") == tip and recorded.get("status") == "verified":
-            self.result["deployment"] = dict(recorded)
-        else:
-            self.result["deployment"] = {"status": "pending" if remote_tip == tip else "superseded",
-                                         "base": base, "tip": tip}
+        self.begin_deployment(base, tip, remote_tip)
         self.save()
         self.repo.in_flight.unlink(missing_ok=True)
 

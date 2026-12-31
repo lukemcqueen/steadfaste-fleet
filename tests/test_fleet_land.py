@@ -127,6 +127,28 @@ def test_unpushed_attempt_without_a_ready_branch_does_not_schedule_forever(host)
     assert host.land.sweep() == 0 and not host.started
 
 
+def test_later_push_resolves_the_earlier_pending_deployment(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")
+    repo = host.land.Repo(host.main)
+
+    first = host.branch("first", 1)
+    host.close(first)
+    assert host.land.Landing(repo).attempt(repo.records())
+    first_tip = git(first, "rev-parse", "HEAD")
+    first_path = repo.dir / f"deployment-{first_tip}.json"
+    assert json.loads(first_path.read_text())["status"] == "pending"
+
+    second = host.branch("second", 2)
+    host.close(second)
+    assert host.land.Landing(repo).attempt(repo.records())
+    second_tip = git(second, "rev-parse", "HEAD")
+    first_result = json.loads(first_path.read_text())
+    assert first_result["status"] == "superseded" and first_result["superseded_by"] == second_tip
+    assert json.loads((repo.dir / f"deployment-{second_tip}.json").read_text())["status"] == "pending"
+
+
 @pytest.mark.parametrize("before_push", [True, False])
 def test_landing_records_exact_deployment_evidence_and_sweep_retries_pending(tmp_path, monkeypatch, before_push):
     monkeypatch.setenv("HOME", str(tmp_path))
