@@ -345,6 +345,35 @@ def test_later_git_timeout_preserves_prepared_candidates(batch, monkeypatch):
     assert "Git timed out" in result["oversized"]
 
 
+def test_staged_patches_take_priority_when_preparation_runs_out(batch, monkeypatch):
+    mod, template, blobs, diffs = batch
+    assert not _judge(batch, lambda prompt: json.dumps({"files": _response(mod, prompt)}))["remaining"]
+    blobs["z-new.py"] = "a" * 40
+    diffs["z-new.py"] = "new exact patch\n"
+    diffs["f13.py"] += "changed context\n"
+    elapsed = [10.0]
+    mod.time = SimpleNamespace(monotonic=lambda: elapsed[0])
+    render = mod._bulk_file
+    requests = []
+
+    def near_cutoff(repo, base, head, path, sha, deadline):
+        if path == "f13.py":
+            elapsed[0] = deadline - 0.01
+            raise subprocess.TimeoutExpired(["git", "diff"], 15)
+        return render(repo, base, head, path, sha, deadline)
+
+    def reviewer(prompt, **kwargs):
+        assert kwargs["timeout"] > 0
+        reply = _response(mod, prompt)
+        requests.append([file["path"] for file in reply])
+        return json.dumps({"files": reply})
+
+    monkeypatch.setattr(mod, "_bulk_file", near_cutoff)
+    mod._complete_blob_reviews(Path("/tmp"), template, {"head_sha": "test-head"},
+                              reviewer, cap=1, budget_s=30, bulk=True)
+    assert requests == [["z-new.py"]]
+
+
 def test_changing_only_bulk_instructions_invalidates_reviews(batch, monkeypatch):
     mod, _, blobs, _ = batch
     requests = []

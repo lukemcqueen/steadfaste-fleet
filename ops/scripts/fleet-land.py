@@ -503,8 +503,12 @@ class Landing:
         if not is_ancestor(self.repo.main, base, tip):
             self.result["notes"].append(f"deployment recovery pending: {base[:9]} is not in current main")
             return
+        earlier = self.previous.get("deployment") or {}
+        remote_advanced = tip != base
+        if not remote_advanced and earlier.get("status") == "verified" and earlier.get("tip") == tip:
+            base = earlier.get("base") or base
         self.begin_deployment(base, tip, tip, restore=True)
-        if tip != base:
+        if remote_advanced:
             self.result["deployment"]["external_successor"] = True
         self.pushed = tip
         self.result["notes"].append(f"restoring governed deployment at {tip[:9]} after a rejected push")

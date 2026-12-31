@@ -2959,14 +2959,11 @@ def _bulk_snapshot(repo, base, head, blobs, rules_rev, conn, *, deadline, max_ca
     rows = _bulk_matching_rows(prior, keys, required_models)
     # A stored path can lose coverage when a sibling it was reviewed alongside changes.
     # Re-render only those candidates whose exact bytes were not retained in the first pass.
-    candidates = []
+    candidates = [staged[path] for path in sorted(staged)]
     for path in sorted(keys):
         if len(candidates) >= max_candidates:
             break
-        if path in peers or (path in rows and path not in staged):
-            continue
-        if path in staged:
-            candidates.append(staged[path])
+        if path in peers or path in rows or path in staged:
             continue
         try:
             _bulk_seconds_left(prepare_until)

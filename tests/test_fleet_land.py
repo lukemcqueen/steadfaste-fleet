@@ -431,6 +431,56 @@ def test_deployment_only_sweep_runs_with_recurring_locks_on_other_worktrees(tmp_
     assert host.started == [("--if-idle",), ("--if-idle",)]
 
 
+def test_rejected_hook_mutation_restores_the_previously_verified_range(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    repo = host.land.Repo(host.main)
+    repo.dir.mkdir(parents=True)
+    previous_base = git(host.main, "rev-parse", "HEAD")
+    governed = host.commit(host.main, "installed.txt", "current governed revision\n")
+    git(host.main, "push", "-q", "origin", "main")
+    evidence = tmp_path / "original-test-receipt"
+    evidence.write_text("{}")
+    host.land.write_json(repo.last, {"repo": str(host.main), "landed": [],
+        "deployment": {"tip": governed, "base": previous_base, "status": "verified",
+                       "test_receipt": str(evidence)}})
+    topic = host.branch("abandoned", file="unlanded.txt", reviewed=False)
+    attempted = git(topic, "rev-parse", "HEAD")
+    live_map, old_map, unlanded_map = _rewriting_push_hook(host, monkeypatch)
+    with (host.hooks / "pre-push").open("a") as hook:
+        hook.write("exit 1\n")
+    snapshots = host.land.Landing(repo)
+    before = snapshots.snapshot_deploy_manifest(attempted)
+    host.land.write_json(repo.in_flight, {"tip": attempted, "base": governed, "previous_manifest": before})
+    assert host.land.git(topic, "push", "origin", "HEAD:refs/heads/main").returncode != 0
+    assert live_map.read_text() == unlanded_map
+    assert not repo.records()
+
+    real_lib = host.land._lib
+
+    def library(name):
+        lib = real_lib(name)
+        if name == "test-receipt-check":
+            def accepted(_state, _slug, _repo, base, tip, _need_full):
+                return (evidence, "") if (base, tip) == (previous_base, governed) else (None, "wrong range")
+            lib.scan = accepted
+        return lib
+
+    def command(args, *_):
+        if args[0] == "bash":
+            assert args[-1] == f"--deploy-tip={governed}"
+            live_map.write_text(old_map)
+        else:
+            assert args[args.index("--base") + 1] == previous_base and before in args
+        return 0
+
+    monkeypatch.setattr(host.land, "_lib", library)
+    monkeypatch.setattr(host.land, "deployment_command", command)
+    restored = host.run()["deployment"]
+    assert restored["status"] == "verified" and restored["test_receipt"] == str(evidence)
+    assert live_map.read_text() == old_map and not host.on_main(topic)
+
+
 @pytest.mark.parametrize("push_status", [0, 1])
 def test_push_with_external_advances_checks_the_entire_unverified_range(tmp_path, monkeypatch, push_status):
     monkeypatch.setenv("HOME", str(tmp_path))
