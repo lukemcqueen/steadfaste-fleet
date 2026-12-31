@@ -2924,6 +2924,15 @@ def _bulk_matching_rows(rows, keys, required_models=()):
             and _bulk_context_matches(path, row["batch_context"], keys)}
 
 
+def _bulk_blocker_siblings(rows, paths):
+    siblings = set()
+    for path in paths:
+        row = rows.get(path)
+        if row and _blocking_findings(row["findings_json"])[0]:
+            siblings.update(json.loads(row["batch_context"] or "{}").keys())
+    return siblings
+
+
 _BULK_SCAN_LIMIT = (
     "The exact cached-patch scan ran out of preparation time. "
     "If this persists with the full close window, reduce the landing range to smaller, "
@@ -2990,10 +2999,11 @@ def _bulk_snapshot(repo, base, head, blobs, rules_rev, conn, *, deadline, max_ca
     # A stored path can lose coverage when a sibling it was reviewed alongside changes.
     # Re-render only those candidates whose exact bytes were not retained in the first pass.
     candidates = [staged[path] for path in sorted(staged)]
-    for path in sorted(keys):
+    siblings = _bulk_blocker_siblings(rows, staged) if recheck_blockers else set()
+    for path in sorted(keys, key=lambda path: (path not in siblings, path)):
         if len(candidates) >= max_candidates:
             break
-        if path in peers or path in rows or path in staged:
+        if path in peers or (path in rows and path not in siblings) or path in staged:
             continue
         try:
             _bulk_seconds_left(prepare_until)
@@ -3061,6 +3071,9 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
                                           for path in keys):
                     raise ValueError("Git objects changed during the bulk review.")
                 context = json.dumps({path: keys[path][2:4] for path in sorted(replies)})
+                cleared = _bulk_covered_paths(replies)
+                if _bulk_blocker_siblings(rows, cleared) & (set(keys) - set(replies)):
+                    raise ValueError("A narrower batch cannot replace a finding from a wider sibling context.")
                 # The read connection already initialized the schema. Only the write-lock
                 # acquisition may wait on other sessions. Recheck the same deadline before commit.
                 write_timeout = min(30, _bulk_seconds_left(deadline))
@@ -3099,7 +3112,9 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
             rows = _bulk_matching_rows(_bulk_recorded_rows(conn, keys, deadline), keys, required_models)
         _check_focused_review_range(repo, ctx.get("focused_range"), deadline)
     except _FocusedReviewRangeChanged:
-        raise
+        if not unpersisted_blockers:
+            raise
+        rows = {}  # Retain the blocking reply even when the original review window expired.
     except (ValueError, TimeoutError, OSError, subprocess.SubprocessError, sqlite3.Error) as exc:
         refused.append(str(exc))
     finally:

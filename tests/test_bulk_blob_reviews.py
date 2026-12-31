@@ -261,9 +261,17 @@ def test_a_blocking_reply_survives_a_concurrent_clean_insert(batch, monkeypatch,
     assert reused["blocking"] == result["blocking"]
 
 
-def test_failed_bulk_write_cannot_replace_a_validated_blocker_with_concurrent_clean(batch, monkeypatch):
+@pytest.mark.parametrize("focus_expires", [False, True])
+def test_failed_bulk_write_cannot_replace_a_validated_blocker_with_concurrent_clean(batch, monkeypatch, focus_expires):
     mod = batch[0]
     real_connect = sqlite3.connect
+    expired = False
+
+    def check_focus(_repo, focus, _deadline):
+        if focus and expired:
+            raise mod._FocusedReviewRangeChanged("fixture exhausted the focused review deadline")
+
+    monkeypatch.setattr(mod, "_check_focused_review_range", check_focus)
 
     def reviewer(prompt):
         rows = _response(mod, prompt)
@@ -271,7 +279,9 @@ def test_failed_bulk_write_cannot_replace_a_validated_blocker_with_concurrent_cl
         assert not peer["remaining_paths"]
 
         def fail_writer(database, *args, **kwargs):
+            nonlocal expired
             if kwargs.get("timeout", 0) > 0:
+                expired = focus_expires
                 raise sqlite3.OperationalError("fixture write failure")
             return real_connect(database, *args, **kwargs)
 
@@ -279,10 +289,29 @@ def test_failed_bulk_write_cannot_replace_a_validated_blocker_with_concurrent_cl
         rows[0].update(verdict="FINDINGS", findings=[_finding("high")])
         return json.dumps({"files": rows})
 
-    result = _judge(batch, reviewer)
-    assert result["write_failed"] and result["remaining_paths"] == ["f00.py"]
+    result = mod._complete_blob_reviews(
+        Path("/tmp"), batch[1], {"head_sha": "test-head", "focused_range": ("test-base", "test-head")},
+        lambda prompt, timeout: reviewer(prompt), cap=mod.CLOSE_BLOBS_PER_WINDOW, reviewer_label="test", bulk=True)
+    assert result["write_failed"]
+    assert result["remaining_paths"] == (sorted(batch[2]) if focus_expires else ["f00.py"])
     assert [finding["finding_id"] for finding in result["blocking"]] == ["ADV-test-1"]
     assert result["unrecorded_blobs"] == {"f00.py": batch[2]["f00.py"]}
+
+
+def test_a_narrower_re_review_cannot_overrule_a_cross_file_blocker(batch):
+    mod = batch[0]
+
+    def original(prompt):
+        files = _response(mod, prompt)
+        files[0].update(verdict="FINDINGS", findings=[_finding("high")])
+        return json.dumps({"files": files})
+
+    assert _judge(batch, original)["blocking"]
+    result = mod._complete_blob_reviews(
+        Path("/tmp"), batch[1], {"head_sha": "test-head", "recheck_blockers": True},
+        lambda prompt, timeout: json.dumps({"files": _response(mod, prompt)}),
+        cap=1, reviewer_label="test", bulk=True)
+    assert result["blocking"] and result["remaining_paths"] == ["f00.py"]
 
 
 def test_the_deadline_bounds_the_snapshot_of_a_range_larger_than_one_batch(batch, monkeypatch, tmp_path):
@@ -482,7 +511,7 @@ def test_explicit_bulk_rereview_reuses_accepted_paths_and_records_the_actual_mod
 
     def transport(_command, prompt, *, model, timeout, env):
         files = _response(mod, prompt)
-        assert [file["path"] for file in files] == [target]
+        assert {file["path"] for file in files} == set(blobs)
         assert json.loads(prompt.rpartition(mod.REVIEW_MARKER)[2])["close_evidence"] == "New measured evidence."
         models.append(model)
         usage = {"prompt_tokens": 100, "completion_tokens": 28}
@@ -499,7 +528,7 @@ def test_explicit_bulk_rereview_reuses_accepted_paths_and_records_the_actual_mod
     assert models == ["gpt-6.2-sol", "gpt-6.3-astra"]
     with mod._db() as conn:
         assert conn.execute("SELECT reviewer_model FROM adversarial_reviews WHERE cycle_id=1"
-                            ).fetchone()[0] == "codex:requested:gpt-6.3-astra, test:reviewer"
+                            ).fetchone()[0] == "codex:requested:gpt-6.3-astra"
 
 
 @pytest.mark.parametrize("obstacle", ["different checkout", "uncommitted changes", "newly staged", "reset to base",

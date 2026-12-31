@@ -685,6 +685,7 @@ def test_deployment_only_sweep_runs_with_recurring_locks_on_other_worktrees(tmp_
 
 @pytest.mark.parametrize("failure", [
     "", "no-receipt", "authorization", "partial-update", "verification", "wrong-map", "remote-advance",
+    "worker-replaced", "damaged-snapshot",
 ])
 def test_rejected_first_rollout_restores_the_legacy_tip_without_moving_local_main(tmp_path, monkeypatch, failure):
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -704,6 +705,11 @@ def test_rejected_first_rollout_restores_the_legacy_tip_without_moving_local_mai
     changed_during_update = {
         "": f'printf "raise SystemExit(91)\\n" > "{host.scripts / "fleet-land.py"}"\n',
         "partial-update": f'printf "partial update\\n" > "{installed}"\nexit 7\n',
+        "damaged-snapshot": f'printf "partial update\\n" > "{installed}"\nexit 7\n',
+        "worker-replaced": (f'if [[ ! -f "{tmp_path / "stopped"}" ]]; then\n'
+                            f'  touch "{tmp_path / "stopped"}"\n'
+                            f'  printf "raise SystemExit(91)\\n" > "{host.scripts / "fleet-land.py"}"\n'
+                            '  exit 7\nfi\n'),
         "wrong-map": f'printf "# missing mapping\\n" > "{manifest}"\n',
         "remote-advance": f'git -C "{host.main}" push origin HEAD:refs/heads/main\n',
     }.get(failure, "")
@@ -765,7 +771,7 @@ def test_rejected_first_rollout_restores_the_legacy_tip_without_moving_local_mai
     assert git(host.main, "rev-parse", "origin/main") == (attempted if failure == "remote-advance" else base)
     assert git(host.main, "rev-parse", "HEAD") == attempted
     expected = {"authorization": "candidate bytes\n", "no-receipt": "candidate bytes\n",
-                "partial-update": "partial update\n"}
+                "partial-update": "partial update\n", "damaged-snapshot": "partial update\n"}
     assert installed.read_text() == expected.get(failure, "legacy bytes\n")
     assert (deploy / "state/source-dir").read_text().strip() == str(host.main)
     assert not repo.in_flight.exists()
@@ -777,8 +783,13 @@ def test_rejected_first_rollout_restores_the_legacy_tip_without_moving_local_mai
             failure not in {"authorization", "no-receipt"})
         monkeypatch.setattr(host.land.Landing, "candidates",
                             lambda _: pytest.fail("no new landing until restoration verifies"))
+        if failure == "damaged-snapshot":
+            Path(before).write_text("foreign.txt\t/replaced\n")
         retried = host.run()
-        assert retried["deployment"]["status"] == "pending"
+        assert retried["deployment"]["status"] == ("verified" if failure == "worker-replaced" else "pending")
+        if failure == "damaged-snapshot":
+            assert "does not match its recorded checksum" in " ".join(retried["notes"])
+            assert repo.unresolved_maps.exists()
         if failure == "remote-advance":
             assert retried["deployment"]["tip"] == attempted
             assert "no test receipt" in " ".join(retried["notes"])

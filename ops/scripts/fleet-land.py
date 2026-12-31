@@ -302,6 +302,8 @@ class Landing:
     def __init__(self, repo: Repo, lock_fd=None):
         self.repo = repo
         self.lock_fd = lock_fd
+        self.recovery_guard = {}
+        self.supervisor_dir = None
         self.previous = read_json(repo.last)
         saved = read_json(repo.pending_deployment)
         if saved:
@@ -348,9 +350,13 @@ class Landing:
             restore_base = push.get("base")
             same_base = restore_base == (unresolved.get("restore_base") or unresolved.get("base"))
             rollback_map = self.recovery_snapshot(unresolved) if same_base else snapshot
+            rollback_digest = unresolved.get("rollback_digest") if same_base else None
+            if rollback_map:
+                rollback_digest = self.snapshot_checksum(rollback_map, rollback_digest)
             write_json(self.repo.unresolved_maps,
                        {"repo": str(self.repo.main), "base": unresolved.get("base") or restore_base,
                         "restore_base": restore_base, "rollback_manifest": rollback_map,
+                        "rollback_digest": rollback_digest,
                         "rejected_tip": push.get("tip") or unresolved.get("rejected_tip"),
                         "previous_manifests": list(dict.fromkeys([*snapshots, snapshot]))})
 
@@ -366,7 +372,8 @@ class Landing:
         return (prior.get("status") in {"pending", "superseded"} and prior.get("restore_base") and
                 prior.get("restore_base") == (unresolved.get("restore_base") or unresolved.get("base")) and
                 prior.get("rejected_tip") == unresolved.get("rejected_tip") and
-                prior.get("rollback_manifest") == self.recovery_snapshot(unresolved))
+                prior.get("rollback_manifest") == self.recovery_snapshot(unresolved) and
+                prior.get("rollback_digest") == unresolved.get("rollback_digest"))
 
     def begin_deployment(self, base, tip, remote_tip, previous_manifest=None, *, restore=False):
         earlier = self.result.get("deployment") or self.previous.get("deployment") or {}
@@ -424,14 +431,29 @@ class Landing:
                 temp = snapshot.with_suffix(".tmp")
                 temp.write_bytes(content)
                 temp.replace(snapshot)
+            self.snapshot_checksum(snapshot, checksum)
         except OSError as exc:
             raise Stop(f"could not record the deployed map before pushing: {exc}") from exc
         return str(snapshot)
 
+    @staticmethod
+    def snapshot_checksum(snapshot, expected=None):
+        path = Path(snapshot)
+        if path.is_symlink() or not path.is_file():
+            raise Stop("the deployment map snapshot is not a regular file")
+        try:
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        except OSError as exc:
+            raise Stop(f"cannot read the deployment map snapshot ({exc})") from exc
+        recorded = path.stem.rsplit("-", 1)[-1] if path.name.startswith("manifest-before-") else None
+        if (recorded and digest != recorded) or (expected and digest != expected):
+            raise Stop("the deployment map snapshot does not match its recorded checksum")
+        return digest
+
     def fetch(self, **guard_options) -> str:
         tracking = "refs/remotes/origin/main"
         out(self.repo.main, "fetch", "-q", "origin", f"+refs/heads/main:{tracking}",
-            lock_fd=self.lock_fd, **guard_options)
+            lock_fd=self.lock_fd, **(guard_options or self.recovery_guard))
         return out(self.repo.main, "rev-parse", tracking)
 
     def candidates(self) -> list:
@@ -590,6 +612,7 @@ class Landing:
             self.result["deployment"]["restore_base"] = restore_base
             self.result["deployment"]["rejected_tip"] = unresolved["rejected_tip"]
             self.result["deployment"]["rollback_manifest"] = self.recovery_snapshot(unresolved)
+            self.result["deployment"]["rollback_digest"] = unresolved.get("rollback_digest")
             if legacy:
                 self.result["deployment"]["legacy_restore_incomplete"] = True
         if remote_advanced:
@@ -624,8 +647,8 @@ class Landing:
             with tempfile.TemporaryDirectory(prefix="clone.", dir=root) as staging:
                 clone = Path(staging) / "source"
                 out(main, "clone", "--quiet", "--no-checkout", "--", str(main), str(clone),
-                    lock_fd=self.lock_fd)
-                out(clone, "checkout", "-B", "main", tip, lock_fd=self.lock_fd)
+                    lock_fd=self.lock_fd, **self.recovery_guard)
+                out(clone, "checkout", "-B", "main", tip, lock_fd=self.lock_fd, **self.recovery_guard)
                 remote = out(main, "remote", "get-url", "origin")
                 out(clone, "remote", "set-url", "origin", remote)
                 clone.rename(source)
@@ -639,6 +662,22 @@ class Landing:
             if not config.is_symlink() or config.resolve() != (main / ".env").resolve():
                 raise Stop("legacy recovery cannot safely use the canonical .env")
         return source
+
+    def pin_recovery_supervisor(self, rejected_tip):
+        """Restore the small worker from Git before timed recovery operations."""
+        if (not isinstance(rejected_tip, str) or len(rejected_tip) not in (40, 64)
+                or any(char not in "0123456789abcdef" for char in rejected_tip)):
+            raise Stop("cannot pin a supervisor without an exact rejected commit ID")
+        self.supervisor_dir = tempfile.TemporaryDirectory(prefix="fleet-recovery-guard.")
+        root = Path(self.supervisor_dir.name)
+        (root / "lib").mkdir()
+        for relative in ("fleet-land.py", "lib/heavy-slot.py"):
+            process = subprocess.run(["git", "-C", str(self.repo.main), "--no-replace-objects", "show",
+                                      f"{rejected_tip}:ops/scripts/{relative}"], capture_output=True, timeout=10)
+            if process.returncode or not process.stdout:
+                raise Stop("cannot pin the supervisor from the rejected candidate")
+            (root / relative).write_bytes(process.stdout)
+        self.recovery_guard = {"guard_script": root / "fleet-land.py"}
 
     def snapshot_expected_manifest(self, updater, path, tip):
         """Derive the expected map from the pinned registry before updating files."""
@@ -683,7 +722,8 @@ class Landing:
                 deployment = self.result["deployment"]
                 deployment["external_successor"] = True
                 if restoring:
-                    for key in ("restore_base", "rejected_tip", "rollback_manifest", "legacy_restore_incomplete"):
+                    for key in ("restore_base", "rejected_tip", "rollback_manifest", "rollback_digest",
+                                "legacy_restore_incomplete"):
                         if key in pending:
                             deployment[key] = pending[key]
                 self.pushed = tip = remote_tip
@@ -724,9 +764,10 @@ class Landing:
                 with tempfile.TemporaryDirectory(prefix="fleet-land-deploy.") as tmp:
                     source = Path(tmp) / self.repo.slug
                     verifier = Path(tmp) / "verifier"
-                    guard_options = {}
+                    guard_options = self.recovery_guard
                     try:
-                        out(main, "worktree", "add", "-q", "--detach", str(source), tip, lock_fd=self.lock_fd)
+                        out(main, "worktree", "add", "-q", "--detach", str(source), tip,
+                            lock_fd=self.lock_fd, **guard_options)
                         if out(source, "rev-parse", "HEAD") != tip or out(source, "status", "--porcelain"):
                             raise Stop(f"could not isolate a clean deployment source at {tip[:9]}")
                         dogfood = source / "ops/scripts/fleet-dogfood.sh"
@@ -751,7 +792,7 @@ class Landing:
                             if rejected == journal_base or not is_ancestor(main, journal_base, rejected):
                                 raise Stop("legacy recovery has no verified candidate source in the push journal")
                             out(main, "worktree", "add", "-q", "--detach", str(verifier), rejected,
-                                lock_fd=self.lock_fd)
+                                lock_fd=self.lock_fd, **guard_options)
                             authority = verifier / "ops/scripts/fleet-dogfood.sh"
                             supervisor = verifier / "ops/scripts/fleet-land.py"
                             if (out(verifier, "rev-parse", "HEAD") != rejected
@@ -763,12 +804,16 @@ class Landing:
                             rollback_map = deployment.get("rollback_manifest")
                             if not rollback_map or not Path(rollback_map).is_file():
                                 raise Stop("recovery needs the exact rollback deployment map")
+                            digest = deployment.get("rollback_digest")
+                            if not digest and not Path(rollback_map).name.startswith("manifest-before-"):
+                                raise Stop("recovery needs a checksum for its rollback deployment map")
+                            self.snapshot_checksum(rollback_map, digest)
                             if tip != journal_base and git(main, "diff", "--quiet", journal_base, tip,
                                                             "--", "ops/scripts/fleet-update.sh").returncode != 0:
                                 raise Stop("origin/main changed the deployment registry; no verified map exists for recovery")
                             recovery_args = ["--verify-all-deployed", "--expected-manifest", rollback_map]
                             if deployment_command(["bash", str(authority), "--authorize-only"],
-                                                  main, VERIFY_DEPLOY_LIMIT_S, self.lock_fd) != 0:
+                                                  main, VERIFY_DEPLOY_LIMIT_S, self.lock_fd, **guard_options) != 0:
                                 raise Stop("legacy recovery is not authorized by Fleet dogfood")
                             deploy_source = self.legacy_recovery_checkout(tip) if legacy else source
                             deploy_cwd = deploy_source
@@ -830,6 +875,14 @@ class Landing:
 
     def main(self) -> None:
         prior = self.previous.get("deployment") or {}
+        if prior.get("legacy_restore_incomplete") and prior.get("rejected_tip"):
+            try:
+                self.pin_recovery_supervisor(prior["rejected_tip"])
+            except (OSError, subprocess.TimeoutExpired, Stop) as exc:
+                self.result["deployment"] = dict(prior)
+                self.result["notes"].append(f"deployment recovery pending: {exc}")
+                self.save()
+                return
         tried = None
         for rec in self.repo.gone():
             self.left_out(rec, GONE)
@@ -894,7 +947,12 @@ def run(repo: Repo, if_idle: bool) -> int:
             fcntl.flock(lock, fcntl.LOCK_EX | (fcntl.LOCK_NB if if_idle else 0))
         except OSError:
             return 0
-        Landing(repo, lock.fileno()).main()
+        landing = Landing(repo, lock.fileno())
+        try:
+            landing.main()
+        finally:
+            if landing.supervisor_dir is not None:
+                landing.supervisor_dir.cleanup()
     return 0
 
 
