@@ -331,6 +331,11 @@ class Landing:
             if earlier.get("status") in {"pending", "superseded"} and earlier.get("base"):
                 self.result["deployment"]["verify_base"] = earlier.get("verify_base") or earlier["base"]
                 snapshots.extend(self.deployment_manifests(earlier))
+                if earlier.get("external_successor"):
+                    # Never discard a possible coverage gap until it has passed
+                    # both receipt checks and deployment verification.
+                    self.result["deployment"]["base"] = earlier["base"]
+                    self.result["deployment"]["external_successor"] = True
             if previous_manifest:
                 snapshots.append(previous_manifest)
             if snapshots:

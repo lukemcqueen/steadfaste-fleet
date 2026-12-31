@@ -189,6 +189,8 @@ def test_later_push_resolves_the_earlier_pending_deployment(tmp_path, monkeypatc
         assert first_result["superseded_by"] == second_tip
     second_result = json.loads((repo.dir / f"deployment-{second_tip}.json").read_text())
     assert second_result["status"] == "pending" and second_result["verify_base"] == first_result["base"]
+    assert second_result["base"] == (first_tip if external_advance else git(second, "rev-parse", "HEAD^"))
+    assert bool(second_result.get("external_successor")) is external_advance
     earliest, *intermediate = map(Path, second_result["previous_manifests"])
     assert earliest == snapshot and earliest.read_text() == old_map
     assert len(intermediate) == (2 if external_advance else 1)
@@ -234,6 +236,39 @@ def test_a_rejected_push_keeps_its_snapshot_for_a_different_tip(tmp_path, monkey
     result = host.run()["deployment"]
     assert host.on_main(second) and not repo.unresolved_maps.exists() and not repo.in_flight.exists()
     assert [Path(path).read_text() for path in result["previous_manifests"]] == [old_map, new_map]
+
+
+def test_external_successors_keep_the_unverified_receipt_range(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    repo = host.land.Repo(host.main)
+    repo.dir.mkdir(parents=True)
+    initial = git(host.main, "rev-parse", "origin/main")
+    host.land.write_json(repo.pending_deployment, {"tip": initial, "base": initial, "status": "pending"})
+    checks = []
+    real_lib = host.land._lib
+
+    def reject_receipt(_state, _slug, _repo, base, tip, _need_full):
+        checks.append((base, tip))
+        return None, "fixture has no matching receipt"
+
+    def library(name):
+        mod = real_lib(name)
+        if name == "test-receipt-check":
+            mod.scan = reject_receipt
+        return mod
+
+    monkeypatch.setattr(host.land, "_lib", library)
+    monkeypatch.setattr(host.land, "deployment_command",
+                        lambda *a, **k: pytest.fail("never deploy an unverified successor"))
+    tips = []
+    for name in ("first-external.txt", "second-external.txt"):
+        tips.append(host.commit(host.main, name, "external change\n"))
+        git(host.main, "push", "-q", "origin", "main")
+        result = host.run()
+        assert result["deployment"]["status"] == "pending"
+        assert result["deployment"]["base"] == initial
+    assert checks == [(initial, tip) for tip in tips]
 
 
 def test_pending_deployment_does_not_use_a_stale_remote_ref(tmp_path, monkeypatch):
