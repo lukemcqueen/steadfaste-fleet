@@ -200,6 +200,9 @@ def main() -> int:
     ap.add_argument("--deploy-base", default=None, help="earlier ancestor for outstanding deployment checks")
     ap.add_argument("--previous-manifest", action="append", default=[],
                     help="deploy map captured before an outstanding deployment (repeatable)")
+    ap.add_argument("--verify-all-deployed", action="store_true",
+                    help="check every mapped destination when restoring a deployment")
+    ap.add_argument("--expected-manifest", help="require the restored map to match this pre-push snapshot")
     ap.add_argument("--receipt-dir", default=None)
     ap.add_argument("--no-remote", action="store_true",
                     help="skip check 3 (for a repo with no remote configured)")
@@ -329,6 +332,14 @@ def main() -> int:
                 try:
                     mapping = set(read_manifest(manifest, all_entries=True))
                     previous = [set(read_manifest(path, all_entries=True)) for path in args.previous_manifest]
+                    if args.expected_manifest:
+                        expected = set(read_manifest(args.expected_manifest, all_entries=True))
+                        if not expected or expected != mapping:
+                            failed = True
+                            print(f"{_FAIL} deployed: the restored map does not match the pre-push snapshot")
+                    elif args.verify_all_deployed and not mapping:
+                        failed = True
+                        print(f"{_FAIL} deployed: there are no mapped files to verify")
                 except (OSError, UnicodeError) as exc:
                     mapping, previous = set(), []
                     unverified.append(f"deployed tree: cannot read a deploy map ({exc})")
@@ -343,7 +354,8 @@ def main() -> int:
                 for name, destination in sorted(mapping):
                     # New, moved and reassigned destinations need verification even
                     # when their current sources did not change in Git.
-                    if name not in deploy_changes and all((name, destination) in old_map for old_map in previous):
+                    if (not args.verify_all_deployed and name not in deploy_changes
+                            and all((name, destination) in old_map for old_map in previous)):
                         continue
                     checked.add(name)
                     if deploy_changes.get(name) == "D":

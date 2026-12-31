@@ -25,7 +25,7 @@ def test_the_hook_and_the_script_use_one_rule(name):
     assert function("fleet-dogfood.sh", name) == function("pre-push-pull", name)
 
 
-def run_dogfood(tmp_path: Path, row: str) -> subprocess.CompletedProcess:
+def run_dogfood(tmp_path: Path, row: str, arg="--not-an-option") -> subprocess.CompletedProcess:
     """Run the real script with an unknown argument: parsed only past the gate."""
     home = tmp_path / "home"
     repo = home / "steadfaste-fleet"
@@ -44,13 +44,20 @@ def run_dogfood(tmp_path: Path, row: str) -> subprocess.CompletedProcess:
                  ["-c", "user.name=t", "-c", "user.email=t@example.com",
                   "commit", "-qm", "seed"]):
         subprocess.run(["git", *args], cwd=repo, env=env, check=True, capture_output=True)
-    return subprocess.run(["bash", str(SCRIPTS / "fleet-dogfood.sh"), "--not-an-option"],
+    return subprocess.run(["bash", str(SCRIPTS / "fleet-dogfood.sh"), arg],
                           capture_output=True, text=True, env=env, timeout=60)
 
 
 def test_a_full_committer_gets_past_the_gate(tmp_path):
     done = run_dogfood(tmp_path, "{home} full\n")
     assert done.returncode == 2 and "unknown arg" in done.stdout, done.stdout
+
+
+@pytest.mark.parametrize("allowed", [True, False])
+def test_recovery_authorization_has_the_same_gate_and_does_not_deploy(tmp_path, allowed):
+    result = run_dogfood(tmp_path, "{home} full\n" if allowed else "{home}\n", "--authorize-only")
+    assert result.returncode == (0 if allowed else 1), result.stdout + result.stderr
+    assert not (tmp_path / "home/.steadfaste-fleet/state/dogfood-runs.jsonl").exists()
 
 
 @pytest.mark.parametrize("row", ["{home}\n", "{home}/other full\n", "# {home} full\n"])

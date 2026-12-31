@@ -497,6 +497,79 @@ def test_deployment_only_sweep_runs_with_recurring_locks_on_other_worktrees(tmp_
     assert host.started == [("--if-idle",), ("--if-idle",)]
 
 
+@pytest.mark.parametrize("failure", ["", "authorization", "partial-update", "verification", "remote-advance"])
+def test_rejected_first_rollout_restores_the_legacy_tip_without_moving_local_main(tmp_path, monkeypatch, failure):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    repo = host.land.Repo(host.main)
+    repo.dir.mkdir(parents=True)
+    deploy = tmp_path / ".steadfaste-fleet"
+    (deploy / "state").mkdir(parents=True)
+    (deploy / "state/source-dir").write_text(str(host.main) + "\n")
+    installed = deploy / "payload.txt"
+    manifest = deploy / "deploy-manifest.tsv"
+    manifest.write_text(f"payload.txt\t{installed}\n")
+    installed.write_text("legacy bytes\n")
+    updater = host.main / "ops/scripts/fleet-update.sh"
+    updater.parent.mkdir(parents=True)
+    changed_during_update = {
+        "partial-update": f'printf "partial update\\n" > "{installed}"\nexit 7\n',
+        "remote-advance": f'git -C "{host.main}" push origin HEAD:refs/heads/main\n',
+    }.get(failure, "")
+    updater.write_text(
+        'set -eu\n[ "$#" -eq 0 ]\n[ -d "$FLEET_REPO/.git" ]\n[ "$(pwd -P)" = "$FLEET_REPO" ]\n'
+        f'cp "$FLEET_REPO/payload.txt" "{installed}"\n' + changed_during_update)
+    (updater.parent / "fleet-dogfood.sh").write_text(
+        '#!/bin/bash\nfor arg in "$@"; do\n'
+        '  case "$arg" in --quiet) ;; *) echo "unknown arg: $arg"; exit 2 ;; esac\n'
+        'done\nexit 3\n')
+    (host.main / "AGENTS.md").write_text("legacy checkout\n")
+    base = host.commit(host.main, "payload.txt", "legacy bytes\n")
+    git(host.main, "push", "origin", "main")
+
+    verifier = host.main / "ops/scripts/manage/verify-landed.py"
+    verifier.parent.mkdir()
+    verifier.write_text(
+        "import sys\nfrom pathlib import Path\n"
+        f"assert sys.argv[sys.argv.index('--tip') + 1] == {base!r}\n"
+        "assert '--verify-all-deployed' in sys.argv\n"
+        f"assert Path({str(installed)!r}).read_text() == 'legacy bytes\\n'\n"
+        f"raise SystemExit({2 if failure == 'verification' else 0})\n")
+    (updater.parent / "fleet-dogfood.sh").write_text(
+        f'#!/bin/bash\n[[ "$1" == --authorize-only ]] && exit {1 if failure == "authorization" else 0}\n'
+        'exit 3\n')
+    attempted = host.commit(host.main, "payload.txt", "candidate bytes\n")
+    before = host.land.Landing(repo).snapshot_deploy_manifest(attempted)
+    hook = host.hooks / "pre-push"
+    hook.write_text(f'#!/bin/bash\nprintf "candidate bytes\\n" > "{installed}"\nexit 1\n')
+    hook.chmod(0o755)
+    assert host.land.git(host.main, "push", "origin", "HEAD:refs/heads/main").returncode != 0
+    assert installed.read_text() == "candidate bytes\n"
+    hook.unlink()
+    host.land.write_json(repo.in_flight, {"tip": attempted, "base": base, "previous_manifest": before})
+
+    result = host.run()["deployment"]
+    assert result["status"] == ("pending" if failure else "verified")
+    assert result["tip"] == base
+    assert git(host.main, "rev-parse", "origin/main") == (attempted if failure == "remote-advance" else base)
+    assert git(host.main, "rev-parse", "HEAD") == attempted
+    expected = {"authorization": "candidate bytes\n", "partial-update": "partial update\n"}
+    assert installed.read_text() == expected.get(failure, "legacy bytes\n")
+    assert (deploy / "state/source-dir").read_text().strip() == str(host.main)
+    assert not repo.in_flight.exists()
+    assert repo.unresolved_maps.exists() is bool(failure)
+    if failure:
+        assert result["legacy_restore_incomplete"]
+        assert (Path(repo.common) / "fleet-legacy-recovery" / base).is_dir() is (failure != "authorization")
+        monkeypatch.setattr(host.land.Landing, "candidates",
+                            lambda _: pytest.fail("no new landing until restoration verifies"))
+        retried = host.run()
+        assert retried["deployment"]["status"] == "pending"
+        if failure == "remote-advance":
+            assert retried["deployment"]["tip"] == attempted
+            assert "no test receipt" in " ".join(retried["notes"])
+
+
 def test_rejected_hook_mutation_restores_the_previously_verified_range(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")

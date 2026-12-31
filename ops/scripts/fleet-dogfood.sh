@@ -97,6 +97,11 @@ if ! _detect_orch && ! _is_full_fleet_committer; then
   exit 1
 fi
 
+# Landing uses the same authorization before restoring a pre-pin revision.
+if [[ "$#" == 1 && "$1" == "--authorize-only" ]]; then
+  exit 0
+fi
+
 for arg in "$@"; do
   case "$arg" in
     --quiet) QUIET=1 ;;

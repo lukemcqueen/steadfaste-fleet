@@ -93,6 +93,19 @@ def _args(repo, base, manifest, receipt_dir, extra=()):
             "--receipt-dir", str(receipt_dir), *extra]
 
 
+def test_recovery_checks_unchanged_mappings_against_the_exact_tip(tmp_path):
+    repo, _, base, deployed, manifest, receipt_dir = _fixture(tmp_path)
+    deployed.write_text("rejected rollout bytes\n")
+    args = _args(repo, base, manifest, receipt_dir,
+                 ["--previous-manifest", str(manifest), "--verify-all-deployed"])
+    rejected = _run(*args)
+    assert rejected.returncode == 1 and "mcp-servers/loop-gov-mcp.py" in rejected.stdout
+    deployed.write_text("v1\n")
+    restored = _run(*args)
+    assert restored.returncode == 0, restored.stdout + restored.stderr
+    assert "1 current sources checked" in restored.stdout
+
+
 def test_passes_when_all_three_checks_hold():
     with tempfile.TemporaryDirectory() as td:
         repo, source, base, deployed, manifest, receipt_dir = _fixture(td)

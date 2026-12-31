@@ -57,7 +57,7 @@ MAX_WAIT_S = 3600
 DEFAULT_TTL_S = 3600
 # Seconds. A push runs the repo's push hook, which may queue for the deploy slot and then deploy; merge and worktree
 # run hooks too. The other git commands touch neither the network nor a hook.
-GIT_LIMIT_S = {"fetch": 300, "push": 7200, "merge": 1800, "worktree": 600}
+GIT_LIMIT_S = {"fetch": 300, "push": 7200, "merge": 1800, "worktree": 600, "clone": 600, "checkout": 600}
 DEPLOY_LIMIT_S = 3600
 VERIFY_DEPLOY_LIMIT_S = 120
 GONE = "the commit that was closed is no longer on this branch (rebased, amended or deleted); close it again"
@@ -339,6 +339,7 @@ class Landing:
             snapshots = self.deployment_manifests(unresolved)
             write_json(self.repo.unresolved_maps,
                        {"repo": str(self.repo.main), "base": unresolved.get("base") or push.get("base"),
+                        "rejected_tip": push.get("tip") or unresolved.get("rejected_tip"),
                         "previous_manifests": list(dict.fromkeys([*snapshots, snapshot]))})
 
     def begin_deployment(self, base, tip, remote_tip, previous_manifest=None, *, restore=False):
@@ -402,7 +403,7 @@ class Landing:
         return str(snapshot)
 
     def fetch(self) -> str:
-        out(self.repo.main, "fetch", "-q", "origin", "main")
+        out(self.repo.main, "fetch", "-q", "origin", "main", lock_fd=self.lock_fd)
         return out(self.repo.main, "rev-parse", MAIN)
 
     def candidates(self) -> list:
@@ -545,13 +546,52 @@ class Landing:
         if not remote_advanced and earlier.get("status") == "verified" and earlier.get("tip") == tip:
             base = earlier.get("base") or base
         self.begin_deployment(base, tip, tip, restore=True)
+        if unresolved.get("rejected_tip"):
+            self.result["deployment"]["restore_base"] = unresolved["base"]
+            self.result["deployment"]["rejected_tip"] = unresolved["rejected_tip"]
         if remote_advanced:
             self.result["deployment"]["external_successor"] = True
         self.pushed = tip
         self.result["notes"].append(f"restoring governed deployment at {tip[:9]} after a rejected push")
 
+    def legacy_recovery_checkout(self, tip):
+        """Keep an exact standalone clone for legacy installations that emit source paths."""
+        main = self.repo.main
+        deployed = Path(os.environ.get("FLEET_DEPLOY_HOME") or Path.home() / ".steadfaste-fleet")
+        record = deployed / "state/source-dir"
+        if not record.is_file() or Path(record.read_text().strip()).resolve() != main:
+            raise Stop("legacy recovery needs Fleet's existing canonical source-dir record")
+        root = Path(self.repo.common) / "fleet-legacy-recovery"
+        root.mkdir(mode=0o700, exist_ok=True)
+        if root.is_symlink():
+            raise Stop("legacy recovery storage must be a real directory")
+        source = root / tip
+        if source.is_symlink():
+            raise Stop("legacy recovery checkout must be a real directory")
+        if not source.exists():
+            with tempfile.TemporaryDirectory(prefix="clone.", dir=root) as staging:
+                clone = Path(staging) / "source"
+                out(main, "clone", "--quiet", "--no-checkout", "--", str(main), str(clone),
+                    lock_fd=self.lock_fd)
+                out(clone, "checkout", "-B", "main", tip, lock_fd=self.lock_fd)
+                remote = out(main, "remote", "get-url", "origin")
+                out(clone, "remote", "set-url", "origin", remote)
+                clone.rename(source)
+        if (not (source / ".git").is_dir() or out(source, "rev-parse", "HEAD") != tip
+                or out(source, "status", "--porcelain")):
+            raise Stop("legacy recovery checkout is dirty or no longer at the admitted tip")
+        if (main / ".env").is_file():
+            config = source / ".env"
+            if not config.exists() and git(source, "check-ignore", "--quiet", ".env").returncode == 0:
+                config.symlink_to(main / ".env")
+            if not config.is_symlink() or config.resolve() != (main / ".env").resolve():
+                raise Stop("legacy recovery cannot safely use the canonical .env")
+        return source
+
     def deploy(self) -> None:
         main = self.repo.main
+        pending = self.result.get("deployment") or {}
+        restoring = bool(pending.get("restore_base") and pending.get("rejected_tip"))
         why = ""
         if git(main, "symbolic-ref", "--quiet", "--short", "HEAD").stdout.strip() != "main":
             why = "it is not on main"
@@ -559,7 +599,7 @@ class Landing:
             why = "it has uncommitted changes"
         elif any(os.path.realpath(str(o.get("repo_path"))) == str(main) for o in self.repo.other_locks()):
             why = "a session is working in it"
-        elif not is_ancestor(main, "main", MAIN):
+        elif not restoring and not is_ancestor(main, "main", MAIN):
             why = "it has commits that are not on origin"
         if why:
             self.result["notes"].append(f"{main} was not updated: {why}")
@@ -580,6 +620,10 @@ class Landing:
                 self.begin_deployment(tip, remote_tip, remote_tip, self.snapshot_deploy_manifest(remote_tip))
                 deployment = self.result["deployment"]
                 deployment["external_successor"] = True
+                if restoring:
+                    for key in ("restore_base", "rejected_tip", "legacy_restore_incomplete"):
+                        if key in pending:
+                            deployment[key] = pending[key]
                 self.pushed = tip = remote_tip
                 base = deployment["base"]
                 self.save()
@@ -589,7 +633,8 @@ class Landing:
                 return
             trc = _lib("test-receipt-check")
             needs_review = trc.touches_always_review(main, base, tip)
-            receipt, reason = trc.scan(state_dir(), self.repo.slug, main, base, tip, needs_review)
+            need_full = needs_review or (restoring and tip != deployment["restore_base"])
+            receipt, reason = trc.scan(state_dir(), self.repo.slug, main, base, tip, need_full)
             if not receipt:
                 self.result["notes"].append(f"deployment verification pending: no test receipt for {tip[:9]} ({reason})")
                 return
@@ -600,7 +645,7 @@ class Landing:
                     self.result["notes"].append(f"deployment verification pending: no review receipt for {tip[:9]}")
                     return
             deployment["test_receipt"] = str(receipt)
-            if git(main, "rev-parse", "HEAD").stdout.strip() != tip:
+            if not restoring and git(main, "rev-parse", "HEAD").stdout.strip() != tip:
                 update = git(main, "merge", "--ff-only", tip, lock_fd=self.lock_fd)
                 if update.returncode != 0 or git(main, "rev-parse", "HEAD").stdout.strip() != tip:
                     self.result["notes"].append(
@@ -611,12 +656,56 @@ class Landing:
             try:
                 with tempfile.TemporaryDirectory(prefix="fleet-land-deploy.") as tmp:
                     source = Path(tmp) / self.repo.slug
+                    verifier = Path(tmp) / "verifier"
                     try:
                         out(main, "worktree", "add", "-q", "--detach", str(source), tip, lock_fd=self.lock_fd)
                         if out(source, "rev-parse", "HEAD") != tip or out(source, "status", "--porcelain"):
                             raise Stop(f"could not isolate a clean deployment source at {tip[:9]}")
-                        rc = deployment_command(["bash", str(source / "ops/scripts/fleet-dogfood.sh"),
-                                                 "--quiet", f"--deploy-tip={tip}"], main, DEPLOY_LIMIT_S, self.lock_fd)
+                        dogfood = source / "ops/scripts/fleet-dogfood.sh"
+                        updater = source / "ops/scripts/fleet-update.sh"
+                        legacy = (restoring and dogfood.is_file() and updater.is_file()
+                                  and "# fleet-pinned-deploy-v1" not in updater.read_text())
+                        recovery_args = []
+                        verify_source = source
+                        deploy_cwd = main
+                        command = ["bash", str(dogfood), "--quiet", f"--deploy-tip={tip}"]
+                        if restoring and dogfood.is_file() and updater.is_file():
+                            rejected = deployment["rejected_tip"]
+                            journal_base = deployment["restore_base"]
+                            if rejected == journal_base or not is_ancestor(main, journal_base, rejected):
+                                raise Stop("legacy recovery has no verified candidate source in the push journal")
+                            out(main, "worktree", "add", "-q", "--detach", str(verifier), rejected,
+                                lock_fd=self.lock_fd)
+                            authority = verifier / "ops/scripts/fleet-dogfood.sh"
+                            if (out(verifier, "rev-parse", "HEAD") != rejected
+                                    or out(verifier, "status", "--porcelain") or not authority.is_file()
+                                    or not (verifier / "ops/scripts/manage/verify-landed.py").is_file()):
+                                raise Stop("legacy recovery cannot pin its verification entrypoint")
+                            verify_source = verifier
+                            previous = self.deployment_manifests(deployment)
+                            if not previous:
+                                raise Stop("legacy recovery needs the pre-push deployment map")
+                            recovery_args = ["--verify-all-deployed"]
+                            if tip == journal_base:
+                                recovery_args += ["--expected-manifest", previous[0]]
+                            deployment["legacy_restore_incomplete"] = True
+                            self.save()
+                            if deployment_command(["bash", str(authority), "--authorize-only"],
+                                                  main, VERIFY_DEPLOY_LIMIT_S, self.lock_fd) != 0:
+                                raise Stop("legacy recovery is not authorized by Fleet dogfood")
+                            deploy_source = self.legacy_recovery_checkout(tip) if legacy else source
+                            deploy_cwd = deploy_source
+                            if self.fetch() != tip:
+                                raise Stop("origin/main changed before legacy recovery could start")
+                            observed = self.snapshot_deploy_manifest(tip)
+                            deployment["previous_manifests"] = list(dict.fromkeys(
+                                [*self.deployment_manifests(deployment), observed]))
+                            self.save()
+                            command = ["env", f"FLEET_REPO={deploy_source if legacy else main}", "bash",
+                                       str(deploy_source / "ops/scripts/fleet-update.sh")]
+                            if not legacy:
+                                command.append(f"--pinned-tip={tip}")
+                        rc = deployment_command(command, deploy_cwd, DEPLOY_LIMIT_S, self.lock_fd)
                         if rc != 0:
                             self.result["notes"].append(f"the deploy failed (exit {rc}; log: {self.repo.log})")
                             return
@@ -625,18 +714,23 @@ class Landing:
                                         if deployment.get("verify_base") else [])
                         previous_map = [arg for path in self.deployment_manifests(deployment)
                                         for arg in ("--previous-manifest", path)]
-                        rc = deployment_command([sys.executable, str(source / "ops/scripts/manage/verify-landed.py"),
+                        rc = deployment_command([sys.executable, str(verify_source / "ops/scripts/manage/verify-landed.py"),
                                                  "--repo", str(main), "--base", base, "--tip", tip,
-                                                 "--receipt-dir", str(state_dir()), *verify_range, *previous_map],
+                                                 "--receipt-dir", str(state_dir()), *verify_range, *previous_map,
+                                                 *recovery_args],
                                                 main, VERIFY_DEPLOY_LIMIT_S, self.lock_fd)
+                        if rc == 0 and recovery_args and self.fetch() != tip:
+                            raise Stop("origin/main changed before recovery could be certified")
                     finally:
-                        if source.exists():
-                            git(main, "worktree", "remove", "--force", str(source), lock_fd=self.lock_fd)
+                        for checkout in (verifier, source):
+                            if checkout.exists():
+                                git(main, "worktree", "remove", "--force", str(checkout), lock_fd=self.lock_fd)
             except (OSError, subprocess.TimeoutExpired, Stop) as exc:
                 self.result["notes"].append(f"{phase} could not complete ({exc}; log: {self.repo.log})")
                 return
             deployment["verification_exit"] = rc
             if rc == 0:
+                deployment.pop("legacy_restore_incomplete", None)
                 deployment["status"] = "verified"
                 self.result["notes"].append(f"deployed and verified {tip[:9]}")
             else:
@@ -647,6 +741,7 @@ class Landing:
                                         f"{main} was not updated: {r.stderr.strip()}")
 
     def main(self) -> None:
+        prior = self.previous.get("deployment") or {}
         tried = None
         for rec in self.repo.gone():
             self.left_out(rec, GONE)
@@ -657,6 +752,8 @@ class Landing:
             if self.repo.in_flight.is_file():
                 self.reconcile_push(self.fetch())
             while True:
+                if prior.get("legacy_restore_incomplete"):
+                    break  # Finish and verify the interrupted restoration before another push.
                 self.fetch()
                 ready = self.candidates()
                 tips = {r["tip"] for r in ready}
@@ -669,7 +766,6 @@ class Landing:
         except Stop as stop:
             self.say(str(stop))
             self.result["notes"].append(str(stop))
-        prior = self.previous.get("deployment") or {}
         if not self.pushed and prior.get("status") in {"pending", "superseded"} and prior.get("base") and prior.get("tip"):
             self.result["deployment"] = dict(prior)
             self.result["landed"] = list(self.previous.get("landed") or [])
