@@ -3621,14 +3621,18 @@ def _write_review_receipt(cycle_id=None, args: dict | None = None,
             if any(objects[path][3] != sha for path, sha in reviewed_blobs.items()):
                 return _receipt_bail("reviewed blob identities do not match the exact bulk review range")
             patch_deadline = time.monotonic() + timeout if deadline is None else deadline
-            if any(
-                _bulk_diff_identity(_bulk_file(repo_path, base, head, path, reviewed_blobs[path],
-                                               patch_deadline)[0]["diff"]) != reviewed_diffs.get(path)
-                for path in files
-            ):
+            try:
+                changed = any(
+                    _bulk_diff_identity(_bulk_file(repo_path, base, head, path, reviewed_blobs[path],
+                                                   patch_deadline)[0]["diff"]) != reviewed_diffs.get(path)
+                    for path in files
+                )
+                _bulk_seconds_left(patch_deadline)
+            except (TimeoutError, subprocess.TimeoutExpired):
+                return _receipt_bail("exact patch revalidation exceeded the close window. "
+                                     "If it persists, use smaller independently governed ranges")
+            if changed:
                 return _receipt_bail("Git diff inputs changed after bulk review")
-            if deadline is not None:
-                _bulk_seconds_left(deadline)
         else:
             with _range_review_deadline(deadline):
                 reviewed_blobs = _receipt_blobs(

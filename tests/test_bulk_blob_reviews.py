@@ -293,13 +293,21 @@ def test_the_deadline_bounds_the_snapshot_of_a_range_larger_than_one_batch(batch
                                             cap=16, budget_s=8)
     assert "smaller, independently governed batches" in limited.content[0].text
     assert not list(tmp_path.glob(".reviewed-*.json"))
-    started = elapsed
-    assert mod._complete_push_range_blobs({}, cycle, cx={"lines": 1}, require_full=True,
-                                          cap=16, budget_s=20) is None
-    assert elapsed - started == len(blobs)
     lock = {"repo_path": "/tmp", "repo_slug": "tmp"}
+    started = elapsed
+    tight = started + 20
+    assert mod._complete_push_range_blobs({}, cycle, cx={"lines": 1}, require_full=True,
+                                          cap=16, budget_s=tight - elapsed) is None
+    reason = mod._write_review_receipt(state=lock, bulk_coverage=cycle["_bulk_coverage"], deadline=tight)
+    assert reason and "revalidation exceeded the close window" in reason
+    assert not list(tmp_path.glob(".reviewed-*.json"))
+
+    started = elapsed
+    deadline = started + 32
+    assert mod._complete_push_range_blobs({}, cycle, cx={"lines": 1}, require_full=True,
+                                          cap=16, budget_s=deadline - elapsed) is None
     assert mod._write_review_receipt(state=lock, bulk_coverage=cycle["_bulk_coverage"],
-                                     deadline=started + 32) is None
+                                     deadline=deadline) is None
     assert elapsed - started == 2 * len(blobs)
     assert len(list(tmp_path.glob(".reviewed-*.json"))) == 1
 
