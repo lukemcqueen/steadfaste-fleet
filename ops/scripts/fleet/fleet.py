@@ -1330,6 +1330,15 @@ def cmd_harness(cfg: dict, args: list):
     sys.exit(subprocess.run([sys.executable, str(mod_path), *args]).returncode)
 
 
+def cmd_run(cfg, args):
+    """Run a task through Fleet's fresh-session supervisor."""
+    here = Path(__file__).resolve().parent
+    for path in (here / "session_rotation.py", here / "fleet-session-rotation.py"):
+        if path.is_file():
+            os.execv(sys.executable, [sys.executable, str(path), *args])
+    sys.exit("Fleet's session rotation runner is missing. Run fleet update.")
+
+
 def _resolve_script(name: str):
     """Find a cortex script: repo checkout first, then the deployed tree.
 
@@ -1880,6 +1889,7 @@ def cmd_help(cfg: dict, args: list):
     print("  fleet update             — pull the recorded clone and deploy it")
     print("  fleet uninstall [<h>…|--all [--purge]] [--dry-run]  — remove the fleet's wiring")
     print("  fleet mcp list|verify    — the deployed MCP surface (files only, no lock)")
+    print("  fleet run <agent> <task>  — run a task in fresh, checkpointed sessions")
     print("  fleet harness <cmd>      — wire a coding agent to the fleet context store")
     print("                          (list | show | install | verify | add)")
     print("  fleet pi <cmd>           — Pi's cortex wiring on THIS host, user scope")
@@ -1907,6 +1917,7 @@ COMMANDS = {
     "uninstall": cmd_uninstall,
     "mcp": cmd_mcp,
     "harness": cmd_harness,
+    "run": cmd_run,
     "pi": cmd_pi,
     "model": cmd_model,
     "dashboard": cmd_dashboard,

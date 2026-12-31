@@ -752,6 +752,7 @@ register "ops/scripts/manage/fleet_doctor/task_integrity.py" "${FLEET_DEPLOY_HOM
 register "ops/scripts/manage/fleet-agent-manager.py"  "${FLEET_DEPLOY_HOME}/scripts/fleet-agent-manager.py"
 
 register "ops/scripts/fleet/fleet.py"                "${FLEET_DEPLOY_HOME}/scripts/fleet.py"
+register "ops/scripts/fleet/session_rotation.py"     "${FLEET_DEPLOY_HOME}/scripts/fleet-session-rotation.py"
 register "ops/scripts/fleet/harness.py"              "${FLEET_DEPLOY_HOME}/scripts/fleet-harness.py"
 register "ops/scripts/fleet/mcp_manifest.py"         "${FLEET_DEPLOY_HOME}/scripts/mcp_manifest.py"
 register "ops/scripts/fleet/bin/fleet"               "${FLEET_DEPLOY_HOME}/scripts/fleet"
