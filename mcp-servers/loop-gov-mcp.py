@@ -2981,7 +2981,7 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
                 # editing the file is not. Measured 2026-11-24: the sole outstanding
                 # blob carried NO verdict at all, yet the close blamed content.
                 no_work_line = (
-                    "  the batch returned no usable verdicts before the deadline or failed validation. "
+                    "  the batch timed out or failed before returning usable verdicts. "
                     "Retry end_change with the same committed files.\n"
                 )
             else:
