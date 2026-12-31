@@ -261,6 +261,30 @@ def test_a_blocking_reply_survives_a_concurrent_clean_insert(batch, monkeypatch,
     assert reused["blocking"] == result["blocking"]
 
 
+def test_failed_bulk_write_cannot_replace_a_validated_blocker_with_concurrent_clean(batch, monkeypatch):
+    mod = batch[0]
+    real_connect = sqlite3.connect
+
+    def reviewer(prompt):
+        rows = _response(mod, prompt)
+        peer = _judge(batch, lambda payload: json.dumps({"files": _response(mod, payload)}))
+        assert not peer["remaining_paths"]
+
+        def fail_writer(database, *args, **kwargs):
+            if kwargs.get("timeout", 0) > 0:
+                raise sqlite3.OperationalError("fixture write failure")
+            return real_connect(database, *args, **kwargs)
+
+        monkeypatch.setattr(mod.sqlite3, "connect", fail_writer)
+        rows[0].update(verdict="FINDINGS", findings=[_finding("high")])
+        return json.dumps({"files": rows})
+
+    result = _judge(batch, reviewer)
+    assert result["write_failed"] and result["remaining_paths"] == ["f00.py"]
+    assert [finding["finding_id"] for finding in result["blocking"]] == ["ADV-test-1"]
+    assert result["unrecorded_blobs"] == {"f00.py": batch[2]["f00.py"]}
+
+
 def test_the_deadline_bounds_the_snapshot_of_a_range_larger_than_one_batch(batch, monkeypatch, tmp_path):
     mod, template, blobs, diffs = batch
     cap = mod.CLOSE_BLOBS_PER_WINDOW
@@ -508,6 +532,32 @@ def test_pending_bulk_review_validates_the_checkout_again(batch, monkeypatch, tm
     assert block.is_error
     expected = {"different checkout": "different checkout", "missing checkout": "could not be verified"}
     assert expected.get(obstacle, "uncommitted changes") in block.content[0].text
+
+
+def test_mandatory_bulk_close_refuses_if_checkout_disappears_after_validation(batch, monkeypatch, tmp_path):
+    mod = batch[0]
+    repo = tmp_path / "checkout"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    resolutions = iter([repo, None])
+    monkeypatch.setattr(mod, "_lock_repo", lambda _: next(resolutions))
+    monkeypatch.setattr(mod, "_git_capture", lambda repo, *args, **kwargs: subprocess.run(
+        ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout)
+    cycle = {"id": 1, "_focused_review_range": ("base", "tip"), "_review_caller_repo": repo}
+    block = mod._review_bulk_gate({}, cycle, require_full=True, budget_s=200)
+    assert block.is_error and "no exact range coverage" in block.content[0].text
+    assert not list(tmp_path.glob(".reviewed-*.json"))
+
+
+def test_an_unrecorded_blocker_refuses_retry_even_with_cached_coverage(batch, monkeypatch, tmp_path):
+    mod, _, blobs, _ = batch
+    monkeypatch.setattr(mod, "_bulk_review_checkout_gate", lambda *a, **k: None)
+    monkeypatch.setattr(mod, "_lock_repo", lambda _: tmp_path)
+    monkeypatch.setattr(mod, "_complete_push_range_blobs",
+                        lambda *a, **k: pytest.fail("cached coverage cannot overrule the blocker"))
+    lock = {"close_refused": {"cycle_id": 1, "unrecorded_blobs": {"f00.py": blobs["f00.py"]}}}
+    cycle = {"id": 1, "_focused_review_range": ("test-base", "test-head")}
+    block = mod._review_bulk_gate(lock, cycle, require_full=True, budget_s=200)
+    assert block.is_error and "content is still present" in block.content[0].text
 
 
 def test_close_reviews_fourteen_files_in_one_request_and_keeps_receipt_coverage(batch, monkeypatch):

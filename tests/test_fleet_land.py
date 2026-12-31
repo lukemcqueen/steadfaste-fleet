@@ -520,18 +520,64 @@ def test_interrupted_rejected_push_recovers_deployment_without_a_branch_record(t
         return 0
 
     monkeypatch.setattr(host.land, "deployment_command", deploy)
-    pending = host.run()["deployment"]
+    result = host.run()
+    if failure == "missing updater":
+        assert not commands and not repo.in_flight.exists() and repo.unresolved_maps.is_file()
+        assert "cannot classify the recovery updater" in " ".join(result["notes"])
+        return
+    pending = result["deployment"]
     assert pending["status"] == "pending" and pending["tip"] == (successor if failure == "advanced map" else base)
     assert not repo.in_flight.exists()
     assert host.land.sweep() == 0 and host.started == [("--if-idle",)]
     verified = host.run()["deployment"]
     assert verified["status"] == ("pending" if failure else "verified")
-    if failure == "missing updater":
-        assert not commands
-    elif not failure:
+    if not failure:
         assert verified["tip"] == base and commands[-2][-1] == f"--pinned-tip={base}"
         assert str(snapshot) in commands[-1] and not repo.unresolved_maps.exists()
     assert not host.on_main(abandoned)
+
+
+def test_same_rejected_tip_with_new_rollback_base_does_not_resume_the_old_map(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    _pinned_recovery_scripts(host)
+    repo = host.land.Repo(host.main)
+    repo.dir.mkdir(parents=True)
+    old_base = git(host.main, "rev-parse", "HEAD")
+    new_base = host.commit(host.main, "new-rollback.txt", "new base\n")
+    git(host.main, "push", "origin", "main")
+    topic = host.branch("rejected", file="not-installed.txt")
+    rejected = git(topic, "rev-parse", "HEAD")
+    first, second = (tmp_path / "first-map.tsv", tmp_path / "second-map.tsv")
+    for manifest in (first, second):
+        manifest.write_text(f"shared.py\t{manifest.with_suffix('.py')}\n")
+    host.land.write_json(repo.pending_deployment, {"base": old_base, "tip": old_base, "status": "pending",
+                         "restore_base": old_base, "rejected_tip": rejected, "rollback_manifest": str(first),
+                         "previous_manifests": [str(first)], "legacy_restore_incomplete": True})
+    landing = host.land.Landing(repo)
+    landing.keep_unresolved_deploy_map({"base": old_base, "tip": rejected, "previous_manifest": str(first)})
+    landing.keep_unresolved_deploy_map({"base": new_base, "tip": rejected, "previous_manifest": str(second)})
+    real_lib = host.land._lib
+
+    def library(name):
+        lib = real_lib(name)
+        if name == "test-receipt-check":
+            lib.scan = lambda *_: (tmp_path / "receipt", "")
+        return lib
+
+    verified = []
+
+    def command(argv, *_, **_guard):
+        if "--expected-manifest" in argv:
+            verified.append(argv[argv.index("--expected-manifest") + 1])
+        return 0
+
+    monkeypatch.setattr(host.land, "_lib", library)
+    monkeypatch.setattr(host.land, "deployment_command", command)
+    result = host.run()["deployment"]
+    assert result["status"] == "verified" and result["restore_base"] == new_base
+    assert result["rollback_manifest"] == str(second) and verified == [str(second)]
+    assert {str(first), str(second)} <= set(result["previous_manifests"])
 
 
 def test_deployment_only_sweep_runs_with_recurring_locks_on_other_worktrees(tmp_path, monkeypatch):

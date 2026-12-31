@@ -345,10 +345,28 @@ class Landing:
         if snapshot:
             unresolved = read_json(self.repo.unresolved_maps)
             snapshots = self.deployment_manifests(unresolved)
+            restore_base = push.get("base")
+            same_base = restore_base == (unresolved.get("restore_base") or unresolved.get("base"))
+            rollback_map = self.recovery_snapshot(unresolved) if same_base else snapshot
             write_json(self.repo.unresolved_maps,
-                       {"repo": str(self.repo.main), "base": unresolved.get("base") or push.get("base"),
+                       {"repo": str(self.repo.main), "base": unresolved.get("base") or restore_base,
+                        "restore_base": restore_base, "rollback_manifest": rollback_map,
                         "rejected_tip": push.get("tip") or unresolved.get("rejected_tip"),
                         "previous_manifests": list(dict.fromkeys([*snapshots, snapshot]))})
+
+    def recovery_snapshot(self, unresolved):
+        # Older journals named just one pre-push snapshot. More than one
+        # historical map cannot identify the rollback map by position.
+        if "rollback_manifest" in unresolved:
+            return unresolved["rollback_manifest"]
+        snapshots = self.deployment_manifests(unresolved)
+        return snapshots[0] if len(snapshots) == 1 else None
+
+    def resumes_recovery(self, prior, unresolved):
+        return (prior.get("status") in {"pending", "superseded"} and prior.get("restore_base") and
+                prior.get("restore_base") == (unresolved.get("restore_base") or unresolved.get("base")) and
+                prior.get("rejected_tip") == unresolved.get("rejected_tip") and
+                prior.get("rollback_manifest") == self.recovery_snapshot(unresolved))
 
     def begin_deployment(self, base, tip, remote_tip, previous_manifest=None, *, restore=False):
         earlier = self.result.get("deployment") or self.previous.get("deployment") or {}
@@ -551,23 +569,25 @@ class Landing:
         base = unresolved.get("base")
         if not base:
             return
+        restore_base = unresolved.get("restore_base") or base
         try:
             legacy = self.requires_legacy_recovery(unresolved)
             tip = self.fetch()
         except Stop as exc:
             self.result["notes"].append(f"deployment recovery pending: could not refresh origin/main ({exc})")
             return
-        if not is_ancestor(self.repo.main, base, tip):
+        if not is_ancestor(self.repo.main, restore_base, tip):
             self.result["notes"].append(f"deployment recovery pending: {base[:9]} is not in current main")
             return
         earlier = self.previous.get("deployment") or {}
-        remote_advanced = tip != base
+        remote_advanced = tip != restore_base
         if not remote_advanced and earlier.get("tip") == tip:
             base = earlier.get("base") or base
         self.begin_deployment(base, tip, tip, restore=True)
         if unresolved.get("rejected_tip"):
-            self.result["deployment"]["restore_base"] = unresolved["base"]
+            self.result["deployment"]["restore_base"] = restore_base
             self.result["deployment"]["rejected_tip"] = unresolved["rejected_tip"]
+            self.result["deployment"]["rollback_manifest"] = self.recovery_snapshot(unresolved)
             if legacy:
                 self.result["deployment"]["legacy_restore_incomplete"] = True
         if remote_advanced:
@@ -576,11 +596,12 @@ class Landing:
         self.result["notes"].append(f"restoring governed deployment at {tip[:9]} after a rejected push")
 
     def requires_legacy_recovery(self, unresolved):
-        if not unresolved.get("base") or not unresolved.get("rejected_tip"):
+        restore_base = unresolved.get("restore_base") or unresolved.get("base")
+        if not restore_base or not unresolved.get("rejected_tip"):
             return False
-        updater = git(self.repo.main, "show", f"{unresolved['base']}:ops/scripts/fleet-update.sh")
+        updater = git(self.repo.main, "show", f"{restore_base}:ops/scripts/fleet-update.sh")
         if updater.returncode != 0:
-            raise Stop(f"cannot classify the recovery updater at {unresolved['base'][:9]}")
+            raise Stop(f"cannot classify the recovery updater at {restore_base[:9]}")
         return "# fleet-pinned-deploy-v1" not in updater.stdout
 
     def legacy_recovery_checkout(self, tip):
@@ -660,7 +681,7 @@ class Landing:
                 deployment = self.result["deployment"]
                 deployment["external_successor"] = True
                 if restoring:
-                    for key in ("restore_base", "rejected_tip", "legacy_restore_incomplete"):
+                    for key in ("restore_base", "rejected_tip", "rollback_manifest", "legacy_restore_incomplete"):
                         if key in pending:
                             deployment[key] = pending[key]
                 self.pushed = tip = remote_tip
@@ -737,13 +758,13 @@ class Landing:
                                     or not (verifier / "ops/scripts/manage/verify-landed.py").is_file()):
                                 raise Stop("legacy recovery cannot pin its verification entrypoint")
                             verify_source = verifier
-                            previous = self.deployment_manifests(deployment)
-                            if not previous:
-                                raise Stop("legacy recovery needs the pre-push deployment map")
+                            rollback_map = deployment.get("rollback_manifest")
+                            if not rollback_map or not Path(rollback_map).is_file():
+                                raise Stop("recovery needs the exact rollback deployment map")
                             if tip != journal_base and git(main, "diff", "--quiet", journal_base, tip,
                                                             "--", "ops/scripts/fleet-update.sh").returncode != 0:
                                 raise Stop("origin/main changed the deployment registry; no verified map exists for recovery")
-                            recovery_args = ["--verify-all-deployed", "--expected-manifest", previous[0]]
+                            recovery_args = ["--verify-all-deployed", "--expected-manifest", rollback_map]
                             if deployment_command(["bash", str(authority), "--authorize-only"],
                                                   main, VERIFY_DEPLOY_LIMIT_S, self.lock_fd) != 0:
                                 raise Stop("legacy recovery is not authorized by Fleet dogfood")
@@ -818,7 +839,7 @@ class Landing:
                 self.reconcile_push(self.fetch())
             unresolved = read_json(self.repo.unresolved_maps)
             legacy_first = not self.pushed and self.requires_legacy_recovery(unresolved)
-            if legacy_first and not prior.get("legacy_restore_incomplete"):
+            if legacy_first and not self.resumes_recovery(prior, unresolved):
                 self.recover_rejected_deployment(unresolved)
             # Finish and verify the interrupted restoration before another push.
             while not legacy_first and not prior.get("legacy_restore_incomplete") and not self.repo.recovery_paused():
@@ -835,9 +856,7 @@ class Landing:
             self.say(str(stop))
             self.result["notes"].append(str(stop))
         unresolved = read_json(self.repo.unresolved_maps)
-        restoring_same_rejection = (prior.get("status") in {"pending", "superseded"} and
-                                    prior.get("restore_base") and
-                                    prior.get("rejected_tip") == unresolved.get("rejected_tip"))
+        restoring_same_rejection = self.resumes_recovery(prior, unresolved)
         if not self.pushed and not self.repo.in_flight.is_file() and unresolved and not restoring_same_rejection:
             self.recover_rejected_deployment(unresolved)
         elif not self.pushed and prior.get("status") in {"pending", "superseded"} and prior.get("base") and prior.get("tip"):

@@ -1268,7 +1268,7 @@ def _release_lock_after_metadata_refusal(cycle_id: int, verdict: str, reason: st
 
 
 def _mark_close_refused(cycle_id: int, verdict: str, findings_json: str,
-                        state: dict | None = None) -> None:
+                        state: dict | None = None, *, unrecorded_blobs=None) -> None:
     """Record ON THE LOCK that the adversarial review refused this close.
 
     Why this exists (2026-10-02, Luke: "will your lock issue be a continual
@@ -1306,6 +1306,8 @@ def _mark_close_refused(cycle_id: int, verdict: str, findings_json: str,
             "low": len(_annot),
             "finding_ids": [str((f or {}).get("finding_id", "?")) for f in (found or [])][:12],
         }
+        if unrecorded_blobs:
+            lock_state["close_refused"]["unrecorded_blobs"] = unrecorded_blobs
         _write_lock(lock_state, None)
         _eval_log({"event": "close_refusal", "reason": str(verdict or "FINDINGS").upper()})
         log.warning("close refused for cycle %s (%s) — marker written to the lock; "
@@ -3021,6 +3023,8 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
                  *, review_batch=None):
     """Persist all validated per-path replies atomically and only after a batch answers."""
     rows, replies, failed, refused, keys = {}, {}, [], [], {}
+    unpersisted_blockers = {}
+    write_failed = False
     codex_error = ""
     conn = None
     required_depth = ctx.get("review_depth", "routine")
@@ -3083,6 +3087,9 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
             except _FocusedReviewRangeChanged:
                 raise
             except Exception as exc:
+                write_failed = bool(replies)
+                unpersisted_blockers = {path: row for path, row in replies.items()
+                                        if _blocking_findings(row["findings_json"])[0]}
                 replies = {}
                 failed = [blobs[entry["path"]] for entry, _ in candidates]
                 if isinstance(exc, CodexReviewError):
@@ -3098,6 +3105,7 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
     finally:
         if conn is not None:
             conn.close()
+    rows.update(unpersisted_blockers)
     covered = _bulk_covered_paths(rows)
     remaining = sorted(set(blobs) - covered)
     return {
@@ -3108,7 +3116,8 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
         "cached_scan_limited": _BULK_SCAN_LIMIT in refused and not replies,
         "blocking": [finding for row in rows.values()
                      for finding in _blocking_findings(row["findings_json"])[0]],
-        "bulk_rows": rows, "codex_error": codex_error,
+        "bulk_rows": rows, "codex_error": codex_error, "write_failed": write_failed,
+        "unrecorded_blobs": {path: blobs[path] for path in unpersisted_blockers},
         "bulk_coverage": (base, head, ctx["rules_rev"], {path: blobs[path] for path in covered},
                           {path: keys[path][3] for path in covered},
                           {path: rows[path]["write_id"] for path in covered}),
@@ -3310,11 +3319,16 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
         blocking_rows = (row for row in pb.get("bulk_rows", {}).values()
                          if _blocking_findings(row["findings_json"])[0])
         model = _bulk_reviewer_label(blocking_rows) or _reviewer_label(cx)
+        unrecorded = pb.get("unrecorded_blobs")
+        if unrecorded:
+            _mark_close_refused(cycle.get("id", 0), "BULK_BLOCKER_WRITE_FAILED", _fj, lock,
+                                unrecorded_blobs=unrecorded)
         _record_review(cycle.get("id", 0), "per-blob", model, "FINDINGS", _fj,
                        f"per-blob pass: {len(pb['blocking'])} blocking finding(s) over the push "
                        f"range; {len(remaining)} blob(s) still unreviewed",
                        replace=True)
-        _mark_close_refused(cycle.get("id", 0), "FINDINGS", _fj, lock)
+        if not unrecorded:
+            _mark_close_refused(cycle.get("id", 0), "FINDINGS", _fj, lock)
         return CallToolResult(content=[TextContent(type="text", text=(
             "❌ Self-adversarial review FAILED on a per-blob verdict — this change cannot "
             "close.\n\n"
@@ -3323,6 +3337,11 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
             "it produces a new blob judged on its own. The lock is HELD and nothing is "
             "authorised; no receipt is written for a range with blocking findings."
         ))])
+    if pb.get("write_failed"):
+        _mark_close_refused(cycle.get("id", 0), "REVIEW_PENDING", "[]", lock)
+        return CallToolResult(content=[TextContent(type="text", text=(
+            "Cannot close: the validated bulk reply could not be recorded. No receipt was written."
+        ))], isError=True)
     if remaining:
         if pb.get("cached_scan_limited"):
             _mark_close_refused(cycle.get("id", 0), "REVIEW_PENDING", "[]", lock)
@@ -8280,6 +8299,7 @@ def _requires_bulk_review(cycle_id, review, *markers) -> bool:
     return (review or {}).get("reviewer_id") in {"bulk", "per-blob"} or any(
         marker.get("cycle_id") == cycle_id and marker.get("verdict") in {
             "REVIEW_INCOMPLETE", "REVIEWER_UNAVAILABLE", "REVIEW_PENDING", "REVIEW_WINDOW_SPENT",
+            "BULK_BLOCKER_WRITE_FAILED",
             "RANGE_REVIEW_TIMEOUT"}
         for marker in markers)
 
@@ -8317,15 +8337,28 @@ def _review_bulk_gate(lock, cycle, *, require_full, budget_s, rereview=False):
     checkout_block = _bulk_review_checkout_gate(lock, cycle, require_full=require_full)
     if checkout_block is not None:
         return checkout_block
+    marker = lock.get("close_refused") or {}
+    unrecorded = marker.get("unrecorded_blobs") if marker.get("cycle_id") == cycle.get("id") else None
+    if unrecorded:
+        focused = cycle.get("_focused_review_range")
+        repo = _lock_repo(lock)
+        objects = (_range_objects(repo, *focused, timeout=_bulk_git_timeout(cycle.get("_review_deadline"), 15))
+                   if repo and focused else None)
+        if objects is None or any(path in objects and objects[path][3] == blob for path, blob in unrecorded.items()):
+            return CallToolResult(content=[TextContent(type="text", text=(
+                "Cannot confirm bulk review: a blocking reply could not be written and its content is still present."
+            ))], isError=True)
     if rereview:
         cycle["_recheck_bulk_blockers"] = True
     block = _complete_push_range_blobs(lock, cycle, require_full=require_full,
                                        cap=CLOSE_BLOBS_PER_WINDOW, budget_s=budget_s)
-    if block is not None or not rereview:
+    if block is not None:
         return block
-    if "_bulk_coverage" not in cycle:
+    if (require_full or rereview) and "_bulk_coverage" not in cycle:
         return CallToolResult(content=[TextContent(
-            type="text", text="Cannot confirm bulk re-review: no exact range coverage was produced.")])
+            type="text", text="Cannot confirm bulk review: no exact range coverage was produced.")], isError=True)
+    if not rereview:
+        return None
     model = _bulk_reviewer_label(cycle.get("_bulk_rows", {}).values())
     _record_review(cycle["id"], "bulk", model, "CLEAN", "[]",
                    "All required exact paths passed bulk re-review.", replace=True)
