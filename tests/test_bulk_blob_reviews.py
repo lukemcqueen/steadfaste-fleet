@@ -588,16 +588,19 @@ def test_contention_opening_the_review_database_leaves_paths_uncovered(batch, mo
     peer = sqlite3.connect(locked_db)
     try:
         peer.execute("BEGIN EXCLUSIVE")
+        started = mod.time.monotonic()
         result = mod._complete_blob_reviews(
             Path("/tmp"), template, {"head_sha": "test-head"},
             lambda _: pytest.fail("database contention must stop the review"),
             budget_s=0.02, bulk=True)
+        assert mod.time.monotonic() - started < 1
         assert result["remaining_paths"] == list(blobs)
         assert "locked" in result["oversized"] or "exhausted" in result["oversized"]
     finally:
         peer.close()
 
-    # A failed initialization must leave the schema retryable in the same process.
+    # The ordinary governance entry point can still initialize the database.
+    mod._db().close()
     assert not _judge(batch, lambda prompt: json.dumps({"files": _response(mod, prompt)}))["remaining"]
 
 

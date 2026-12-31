@@ -2850,7 +2850,12 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, budg
     rows, replies, failed, refused, keys = {}, {}, [], [], {}
     conn = None
     try:
-        conn = _db(timeout=min(30, _bulk_seconds_left(deadline)))
+        # The governance operation initializes the schema before entering the close
+        # window. This read connection cannot begin a migration or wait on a writer.
+        _bulk_seconds_left(deadline)
+        conn = sqlite3.connect(LOOP_DB.resolve().as_uri() + "?mode=ro", uri=True, timeout=0)
+        conn.row_factory = sqlite3.Row
+        conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
         keys, rows, candidates, refused, prior = _bulk_snapshot(
             repo, base, head, blobs, ctx["rules_rev"], conn, deadline=deadline, max_candidates=cap,
             peer_paths=ctx.get("peer_paths", ()))
@@ -4172,7 +4177,7 @@ def _decision_class(decision) -> str:
     return text
 
 
-def _ensure_schema(conn: sqlite3.Connection, timeout: float) -> None:
+def _ensure_schema(conn: sqlite3.Connection) -> None:
     """Run schema DDL once per DATABASE (guard: _SCHEMA_DONE), not once per process.
 
     2026-09-29 friction fix: the DDL block was previously inlined in _db()
@@ -4192,15 +4197,11 @@ def _ensure_schema(conn: sqlite3.Connection, timeout: float) -> None:
     guard is now keyed by the database FILE the connection is attached to.
     """
     key = _db_file(conn)
-    if not _SCHEMA_LOCK.acquire(timeout=timeout):
-        raise TimeoutError("timed out waiting for the governance database schema")
-    try:
+    with _SCHEMA_LOCK:
         if key in _SCHEMA_DONE:
             return
         _init_schema(conn)
         _SCHEMA_DONE.add(key)
-    finally:
-        _SCHEMA_LOCK.release()
 
 
 def _init_schema(conn: sqlite3.Connection) -> None:
@@ -4356,7 +4357,7 @@ def _init_schema(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
-def _db(*, timeout: float = 30.0) -> sqlite3.Connection:
+def _db() -> sqlite3.Connection:
     """Get or create the loop-governance DB with auto-schema init.
 
     Multi-session concurrency (2026-09-29): every interactive Hermes session
@@ -4374,10 +4375,9 @@ def _db(*, timeout: float = 30.0) -> sqlite3.Connection:
     their verification is unchanged — concurrency safety is not relaxed.
     """
     LOOP_DB.parent.mkdir(parents=True, exist_ok=True)
-    started = time.monotonic()
     # timeout=busy_timeout: wait up to 30s for a concurrent writer to release
     # (default 5s is too short under real interleaved begin_change contention).
-    conn = sqlite3.connect(str(LOOP_DB), timeout=timeout)
+    conn = sqlite3.connect(str(LOOP_DB), timeout=30.0)
     conn.row_factory = sqlite3.Row
     try:
         # WAL: concurrent readers never block the single writer; a second
@@ -4396,13 +4396,13 @@ def _db(*, timeout: float = 30.0) -> sqlite3.Connection:
             bt = conn.execute("PRAGMA busy_timeout").fetchone()[0]
             if str(jm).lower() != "wal":
                 log.warning("loop-gov: journal_mode=%s (expected wal) on %s", jm, LOOP_DB)
-            if int(bt) < int(timeout * 1000):
-                log.warning("loop-gov: busy_timeout=%s (expected >=%dms) on %s", bt, timeout * 1000, LOOP_DB)
+            if int(bt) < 30000:
+                log.warning("loop-gov: busy_timeout=%s (expected >=30000ms) on %s", bt, LOOP_DB)
         except sqlite3.OperationalError as e:
             log.warning("loop-gov: could not verify pragmas on %s: %s", LOOP_DB, e)
 
     try:
-        _ensure_schema(conn, max(0, timeout - (time.monotonic() - started)))
+        _ensure_schema(conn)
     except Exception:
         conn.close()
         raise
