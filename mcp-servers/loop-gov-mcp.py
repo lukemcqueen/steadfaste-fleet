@@ -8039,6 +8039,22 @@ def _requires_bulk_review(cycle_id, review, *markers) -> bool:
         for marker in markers)
 
 
+def _review_bulk_gate(lock, cycle, *, require_full, budget_s, rereview=False):
+    """Share the exact coverage gate across close and explicit re-review."""
+    if rereview:
+        cycle["_recheck_bulk_blockers"] = True
+    block = _complete_push_range_blobs(lock, cycle, require_full=require_full,
+                                       cap=CLOSE_BLOBS_PER_WINDOW, budget_s=budget_s)
+    if block is not None or not rereview:
+        return block
+    if "_bulk_coverage" not in cycle:
+        return CallToolResult(content=[TextContent(
+            type="text", text="Cannot confirm bulk re-review: no exact range coverage was produced.")])
+    _record_review(cycle["id"], "bulk", _reviewer_label(), "CLEAN", "[]",
+                   "All required exact paths passed bulk re-review.", replace=True)
+    return None
+
+
 def _rereview_change(args: dict) -> CallToolResult:
     """Re-judge an OPEN cycle after its findings were fixed.
 
@@ -8145,14 +8161,10 @@ def _rereview_change(args: dict) -> CallToolResult:
     if needs_bulk:
         # An explicit re-review already supplied a new evidence note. Keep every
         # CLEAN row and ask again only for paths that still lack accepted coverage.
-        cycle["_recheck_bulk_blockers"] = True
-        bulk_block = _complete_push_range_blobs(
-            lock, cycle, require_full=True, cap=CLOSE_BLOBS_PER_WINDOW,
-            budget_s=_close_budget_left(review_started))
+        bulk_block = _review_bulk_gate(lock, cycle, require_full=True, rereview=True,
+                                      budget_s=_close_budget_left(review_started))
         if bulk_block is not None:
             return bulk_block
-        _record_review(cycle_id, "bulk", _reviewer_label(), "CLEAN", "[]",
-                       "All required exact paths passed bulk re-review.", replace=True)
         return CallToolResult(content=[TextContent(type="text", text=(
             f"✅ Cycle #{cycle_id} passed bulk re-review. "
             f"Call end_change('{task_id}') to check the receipt and release the lock."
@@ -9514,7 +9526,7 @@ def _end_change(args: dict) -> CallToolResult:
     # a series of small calls instead of one a reasoning model cannot finish. Wiring it
     # into the review gate's own exits was the bug: the exit that writes no receipt
     # skipped it entirely (measured — a receipt with an EMPTY reviewed_blobs).
-    blob_block = None if _eval_off else _complete_push_range_blobs(
+    blob_block = None if _eval_off else _review_bulk_gate(
         lock, cycle_data,
         # REVIEW_WINDOW_SPENT is INCLUDED: a starved pass judged nothing, so there is still no
         # evidence standing behind any blob and the next close must keep demanding full coverage.
@@ -9525,7 +9537,6 @@ def _end_change(args: dict) -> CallToolResult:
             cycle_data.get("id"), previous_review, previous_marker,
             (_read_lock(args) or {}).get("close_refused") or {}),
         # What is LEFT of this close's window, and at most one blob call within it.
-        cap=CLOSE_BLOBS_PER_WINDOW,
         budget_s=_close_budget_left(close_started))
     if blob_block is not None:
         return blob_block

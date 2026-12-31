@@ -340,7 +340,7 @@ def test_a_required_pass_refuses_when_the_template_is_missing(tmp_path):
 
 
 def test_the_per_blob_pass_has_exactly_one_call_site(tmp_path):
-    """The pass is defined once and asked for once, from the close.
+    """Close and explicit re-review share exactly one entry to per-blob review.
 
     A pass wired into several call sites is one that some path will skip; the
     receipt then names fewer blobs than the range changes, or none at all.
@@ -362,10 +362,11 @@ def test_the_per_blob_pass_has_exactly_one_call_site(tmp_path):
             if isinstance(call, ast.Call) and \
                     getattr(call.func, "id", "") == "_complete_push_range_blobs":
                 callers.append(fn.name)
-    assert callers == ["_end_change"], (
-        "the per-blob pass must be asked for from ONE place — the close — so no "
-        f"close path can skip it: {callers}"
-    )
+    assert callers == ["_review_bulk_gate"], f"the exact coverage pass has separate call sites: {callers}"
+    gate_callers = {fn.name for fn in ast.walk(tree) if isinstance(fn, ast.FunctionDef)
+                    for call in ast.walk(fn) if isinstance(call, ast.Call)
+                    and getattr(call.func, "id", "") == "_review_bulk_gate"}
+    assert gate_callers == {"_end_change", "_rereview_change"}, gate_callers
     assert "_finish_blobs" not in src, (
         "the per-exit wiring was deleted on purpose: a second copy of the pass is how "
         "the exits drifted apart in the first place"
