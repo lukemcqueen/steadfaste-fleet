@@ -2642,12 +2642,14 @@ def _bulk_repo_key(repo: Path) -> str:
 
 
 def _bulk_file(repo: Path, base: str, head: str, path: str, sha: str) -> tuple[dict, int]:
-    if _git_capture(repo, "rev-parse", "--verify", f"{head}:{path}").strip() != sha:
+    actual = _git_capture(repo, "rev-parse", "--verify", "--quiet", f"{head}:{path}").strip()
+    if sha != BLOB_DELETED and actual != sha:
         raise ValueError(f"Cannot pin {path!r} to {sha}.")
+    flags = ("--diff-filter=D",) if sha == BLOB_DELETED else ()
     diff = _git_capture(repo, "--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv",
                         "--no-renames", "--full-index", "--patch", "--numstat", "-U3",
-                        f"{base}..{head}", "--", path)
-    if not diff.strip():
+                        *flags, f"{base}..{head}", "--", path)
+    if not diff.strip() or (sha == BLOB_DELETED and actual):
         raise ValueError(f"No review diff is available for {path!r}.")
     if "\0" in diff or diff.lstrip("\n").startswith("-\t-\t"):
         raise ValueError(f"A binary diff for {path!r} cannot be reviewed as text.")
@@ -2747,6 +2749,7 @@ def _legacy_bulk_receipts(repo_key: str, base: str) -> list[dict]:
                     and receipt.get("base_sha") == base and isinstance(receipt.get("tip_sha"), str)
                     and isinstance(receipt.get("reviewed_blobs"), dict)
                     and isinstance(receipt.get("reviewed_files"), list)
+                    and all(isinstance(p, str) for p in receipt["reviewed_files"])
                     and isinstance(receipt.get("repo_path"), str)
                     and _bulk_repo_key(Path(receipt["repo_path"])) == repo_key):
                 receipts.append(receipt)
@@ -2755,22 +2758,41 @@ def _legacy_bulk_receipts(repo_key: str, base: str) -> list[dict]:
     return receipts
 
 
-def _legacy_bulk_row(repo, base, entry, receipts, legacy, rules_rev):
-    path, sha = entry["path"], entry["blob_sha"]
-    row = legacy.get(sha)
-    if not row or row["verdict"] != "CLEAN" or not _admissible(row, rules_rev):
-        return None
+def _bulk_diff_hash(entry: dict) -> str:
+    return hashlib.sha256(entry["diff"].encode()).hexdigest()
+
+
+def _legacy_bulk_rows(repo, base, keys, receipts, legacy, rules_rev):
+    rows = {}
     for receipt in receipts:
         reviewed = receipt["reviewed_blobs"]
-        if path not in receipt["reviewed_files"] or reviewed.get(path) != sha or list(reviewed.values()).count(sha) != 1:
+        # Legacy receipts lack per-batch context. Treat every path in the receipt
+        # as potentially relevant, and reuse only when that whole context agrees.
+        if not reviewed or set(reviewed) != set(receipt["reviewed_files"]):
+            continue
+        if any(path not in keys or keys[path][2] != sha for path, sha in reviewed.items()):
             continue
         try:
-            previous, _ = _bulk_file(repo, base, receipt["tip_sha"], path, sha)
+            if any(_bulk_diff_hash(_bulk_file(repo, base, receipt["tip_sha"], path, sha)[0]) != keys[path][3]
+                   for path, sha in reviewed.items()):
+                continue
         except ValueError:
             continue
-        if previous == entry:
-            return row
-    return None
+        for path, sha in reviewed.items():
+            row = legacy.get(sha)
+            if (list(reviewed.values()).count(sha) == 1 and row and row["verdict"] == "CLEAN"
+                    and _admissible(row, rules_rev)):
+                rows[path] = row
+    return rows
+
+
+def _bulk_context_matches(path, encoded_context, keys) -> bool:
+    try:
+        context = json.loads(encoded_context)
+    except (ValueError, TypeError):
+        return False
+    return (isinstance(context, dict) and path in context
+            and all(p in keys and identity == list(keys[p][2:4]) for p, identity in context.items()))
 
 
 def _bulk_snapshot(repo, base, head, blobs, rules_rev, conn, *, max_candidates=0):
@@ -2778,26 +2800,39 @@ def _bulk_snapshot(repo, base, head, blobs, rules_rev, conn, *, max_candidates=0
     repo_key = _bulk_repo_key(repo)
     if not repo_key or not rules_rev:
         raise ValueError("Cannot verify the repository or review rules for this batch.")
-    receipts = _legacy_bulk_receipts(repo_key, base)
-    legacy = _blob_verdict_rows(blobs, conn=conn) if receipts else {}
-    keys, rows, candidates, refused = {}, {}, [], []
+    keys, prior, refused = {}, {}, []
     for path, sha in sorted(blobs.items()):
         try:
-            entry, size = _bulk_file(repo, base, head, path, sha)
+            entry, _ = _bulk_file(repo, base, head, path, sha)
         except ValueError as exc:
             refused.append(str(exc))
             continue
-        key = (repo_key, path, sha, hashlib.sha256(entry["diff"].encode()).hexdigest(), rules_rev)
+        key = (repo_key, path, sha, _bulk_diff_hash(entry), rules_rev)
         keys[path] = key
         recorded = conn.execute(
-            "SELECT verdict, findings_json FROM bulk_path_reviews"
+            "SELECT verdict, findings_json, batch_context FROM bulk_path_reviews"
             " WHERE repo_key=? AND path=? AND blob_sha=? AND diff_hash=? AND rules_rev=?", key).fetchone()
-        row = dict(recorded) if recorded else _legacy_bulk_row(repo, base, entry, receipts, legacy, rules_rev)
-        if row:
-            rows[path] = row
-        elif len(candidates) < max_candidates:
+        if recorded:
+            prior[path] = dict(recorded)
+    rows = {path: row for path, row in prior.items() if _bulk_context_matches(path, row["batch_context"], keys)}
+    missing = {path: blobs[path] for path in keys if path not in prior}
+    receipts = _legacy_bulk_receipts(repo_key, base) if missing else []
+    if receipts:
+        legacy = _blob_verdict_rows(missing, conn=conn)
+        rows.update({path: row for path, row in _legacy_bulk_rows(
+            repo, base, keys, receipts, legacy, rules_rev).items() if path in missing})
+    candidates = []
+    for path in (p for p in keys if p not in rows):
+        if len(candidates) >= max_candidates:
+            break
+        try:
+            entry, size = _bulk_file(repo, base, head, path, blobs[path])
+            if _bulk_diff_hash(entry) != keys[path][3]:
+                raise ValueError(f"The review diff for {path!r} changed while preparing the batch.")
             candidates.append((entry, size))
-    return keys, rows, candidates, refused
+        except ValueError as exc:
+            refused.append(str(exc))
+    return keys, rows, candidates, refused, prior
 
 
 def _bulk_covered_paths(rows):
@@ -2817,7 +2852,7 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, budg
     rows, replies, failed, refused = {}, {}, [], []
     conn = _db()
     try:
-        keys, rows, candidates, refused = _bulk_snapshot(
+        keys, rows, candidates, refused, prior = _bulk_snapshot(
             repo, base, head, blobs, ctx["rules_rev"], conn, max_candidates=cap)
         if candidates and cap > 0:
             left = budget_s - (time.monotonic() - started)
@@ -2828,18 +2863,26 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, budg
                 future = pool.submit(_bulk_blob_reviews, template, ctx, candidates, run_reviewer, cap)
                 replies, oversized = future.result(timeout=left)
                 refused.extend(oversized)
+                context = json.dumps({path: keys[path][2:4] for path in sorted(replies)})
                 with conn:
                     conn.executemany(
                         "INSERT INTO bulk_path_reviews (repo_key, path, blob_sha, diff_hash,"
-                        " rules_rev, verdict, findings_json, reviewer_model, ts) VALUES (?,?,?,?,?,?,?,?,?)"
-                        " ON CONFLICT(repo_key, path, blob_sha, diff_hash, rules_rev) DO NOTHING",
-                        [(*keys[path], row["verdict"], row["findings_json"], reviewer_label, _now_iso())
+                        " rules_rev, verdict, findings_json, reviewer_model, ts, batch_context)"
+                        " VALUES (?,?,?,?,?,?,?,?,?,?)"
+                        " ON CONFLICT(repo_key, path, blob_sha, diff_hash, rules_rev) DO UPDATE SET"
+                        " verdict=excluded.verdict, findings_json=excluded.findings_json,"
+                        " reviewer_model=excluded.reviewer_model, ts=excluded.ts,"
+                        " batch_context=excluded.batch_context WHERE bulk_path_reviews.batch_context IS ?",
+                        [(*keys[path], row["verdict"], row["findings_json"], reviewer_label, _now_iso(),
+                          context, prior.get(path, {}).get("batch_context"))
                          for path, row in replies.items()])
                 for path in replies:
-                    rows[path] = dict(conn.execute(
-                        "SELECT verdict, findings_json FROM bulk_path_reviews"
+                    stored = conn.execute(
+                        "SELECT verdict, findings_json, batch_context FROM bulk_path_reviews"
                         " WHERE repo_key=? AND path=? AND blob_sha=? AND diff_hash=? AND rules_rev=?",
-                        keys[path]).fetchone())
+                        keys[path]).fetchone()
+                    if stored and _bulk_context_matches(path, stored["batch_context"], keys):
+                        rows[path] = dict(stored)
             except Exception as exc:
                 replies = {}
                 failed = [blobs[entry["path"]] for entry, _ in candidates]
@@ -2881,7 +2924,9 @@ def _complete_blob_reviews(repo: Path, template: str, ctx: dict, run_reviewer,
     "the owner of that work closes it".
     """
     base, blobs, deleted, peers, dropped = _session_push_blobs(repo, str(ctx.get("sid") or ""))
-    if deleted:
+    if bulk:
+        blobs.update(dict.fromkeys((path for path in deleted if path not in peers), BLOB_DELETED))
+    elif deleted:
         log.info("per-blob pass: %d path(s) do not exist at this tip — not demanded (a deletion has "
                  "no diff to judge): %s", len(deleted), ", ".join(deleted[:8]))
     if dropped:
@@ -3055,6 +3100,11 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
                 "CHANGE; re-reviewing identical bytes cannot produce a different verdict, and "
                 "committing different content is a new blob judged on its own\n"
             )
+        elif pb.get("already_judged_paths"):
+            judged_line = (
+                f"  judged and NOT clean  : {len(pb['already_judged_paths'])} path(s) — fix the "
+                "finding in the reviewed content; the same diff context keeps the existing verdict\n"
+            )
         # WHY ZERO WORK HAPPENED, said in its own words (2026-10-27). `calls == 0` has two very
         # different causes and they used to read identically: the window was already spent (an
         # ENGINE condition, refused above) or there was nothing eligible to send (every
@@ -3108,7 +3158,7 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
         paths_line = ("  never judged — still need a verdict:\n" + _path_list(remaining_paths)
                       ) if remaining_paths else ""
         judged_paths_line = (
-            "  judged and NOT clean — fix these, the fix is a NEW blob:\n" + _path_list(judged_paths)
+            "  judged and NOT clean — resolve the findings for these paths:\n" + _path_list(judged_paths)
         ) if judged_paths else ""
         return CallToolResult(content=[TextContent(type="text", text=(
             f"⏳ Cannot close yet: {len(remaining)} blob(s) of the push range are not covered by a "
@@ -3315,16 +3365,15 @@ def _write_review_receipt(cycle_id=None, args: dict | None = None,
             blobs = _range_blobs(repo_path, base, head)
             if not blobs or set(blobs) != set(files):
                 return _receipt_bail("could not resolve every path in the exact bulk review range")
-            reviewable, deleted = _split_deleted_blobs(blobs)
             conn = _db()
             try:
-                _, rows, _, _ = _bulk_snapshot(repo_path, base, head, reviewable, rules_rev, conn)
+                _, rows, _, _, _ = _bulk_snapshot(repo_path, base, head, blobs, rules_rev, conn)
             finally:
                 conn.close()
-            uncovered = sorted(set(reviewable) - _bulk_covered_paths(rows))
+            uncovered = sorted(set(blobs) - _bulk_covered_paths(rows))
             if uncovered:
                 return _receipt_bail("uncovered exact path verdicts: " + ", ".join(uncovered[:12]))
-            reviewed_blobs = {**reviewable, **dict.fromkeys(deleted, BLOB_DELETED)}
+            reviewed_blobs = blobs
         else:
             reviewed_blobs = _receipt_blobs(repo_path, base, head, rules_rev=rules_rev)
         receipt = {
@@ -4175,9 +4224,16 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             findings_json  TEXT NOT NULL,
             reviewer_model TEXT NOT NULL,
             ts             TEXT NOT NULL,
+            batch_context  TEXT,
             PRIMARY KEY (repo_key, path, blob_sha, diff_hash, rules_rev)
         )"""
     )
+    if "batch_context" not in {row[1] for row in conn.execute("PRAGMA table_info(bulk_path_reviews)")}:
+        try:
+            conn.execute("ALTER TABLE bulk_path_reviews ADD COLUMN batch_context TEXT")
+        except sqlite3.OperationalError:
+            if "batch_context" not in {row[1] for row in conn.execute("PRAGMA table_info(bulk_path_reviews)")}:
+                raise
     # rules_rev (2026-10-20): WHICH RULES produced a verdict. Added for stores that predate
     # it, guarded by a membership test on the REAL columns rather than by swallowing the
     # duplicate-column error, so a failure to migrate is visible. Existing rows keep NULL,
@@ -7772,9 +7828,8 @@ def _invalidate_range_blob_verdicts(repo: Optional[Path], base: str, *,
     conn = _db()
     cleared = 0
     try:
-        reviewable, _ = _split_deleted_blobs(blobs)
         try:
-            keys, rows, _, _ = _bulk_snapshot(repo, base, "HEAD", reviewable, rules_rev, conn)
+            keys, rows, _, _, _ = _bulk_snapshot(repo, base, "HEAD", blobs, rules_rev, conn)
         except ValueError:
             keys, rows = {}, {}
         for path in set(rows) - _bulk_covered_paths(rows):
@@ -7847,7 +7902,7 @@ def _rereview_change(args: dict) -> CallToolResult:
         cycle_id, old_note, decision = row["id"], (row["outcome_note"] or ""), row["decision"]
 
         rev = conn.execute(
-            "SELECT verdict, findings_json FROM adversarial_reviews WHERE cycle_id=?",
+            "SELECT verdict, findings_json, reviewer_id FROM adversarial_reviews WHERE cycle_id=?",
             (cycle_id,)).fetchone()
         if rev is None:
             return CallToolResult(content=[TextContent(type="text", text=(
@@ -7890,8 +7945,10 @@ def _rereview_change(args: dict) -> CallToolResult:
             + "\n".join(c.text for c in block.content if getattr(c, "text", None))))])
 
     marker = (_read_lock(args) or {}).get("close_refused") or {}
-    if marker.get("cycle_id") == cycle_id and marker.get("verdict") in {
-            "REVIEW_INCOMPLETE", "REVIEWER_UNAVAILABLE"}:
+    needs_bulk = rev["reviewer_id"] == "per-blob" or (
+        marker.get("cycle_id") == cycle_id and marker.get("verdict") in {
+            "REVIEW_INCOMPLETE", "REVIEWER_UNAVAILABLE"})
+    if needs_bulk:
         bulk_block = _complete_push_range_blobs(
             lock, cycle, require_full=True, cap=CLOSE_BLOBS_PER_WINDOW,
             budget_s=_close_budget_left(review_started))

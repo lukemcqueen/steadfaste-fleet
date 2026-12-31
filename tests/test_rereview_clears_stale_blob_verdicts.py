@@ -155,7 +155,7 @@ def test_the_cleared_blob_is_re_judged_not_covered():
         f"the still-covered blob must not be re-bought: {seen}")
 
 
-def _seed_cycle(mod):
+def _seed_cycle(mod, reviewer_id="t/judge"):
     # The cycle row and its FINDINGS review are what rereview reads before re-judging. The columns
     # are NOT NULL in the real schema, so the row is built from the module's own CREATE TABLE rather
     # than a guess (a fixture that omits one fails on the constraint, not on the behaviour).
@@ -170,7 +170,7 @@ def _seed_cycle(mod):
     db.close()
     # Seed the FINDINGS verdict with the module's OWN writer (it creates the table exactly as the
     # reviewer script does) rather than hand-rolling DDL a fixture can get wrong.
-    mod._record_review(4242, "t/judge", "t/judge", "FINDINGS",
+    mod._record_review(4242, reviewer_id, "t/judge", "FINDINGS",
                        '[{"finding_id": "F0", "severity": "high"}]', "older findings")
 
 
@@ -214,11 +214,15 @@ def test_rereview_calls_the_invalidator_and_reports_the_count():
 
 def test_rereview_does_not_report_clean_while_required_bulk_coverage_is_pending():
     mod = _mod()
-    _seed_cycle(mod)
-    lock = {"task_id": "t", "close_refused": {"cycle_id": 4242, "verdict": "REVIEW_INCOMPLETE"}}
+    _seed_cycle(mod, reviewer_id="per-blob")
+    lock = {"task_id": "t", "close_refused": {"cycle_id": 4242, "verdict": "FINDINGS"}}
     mod._verify_lock_for_task = lambda *_: (lock, None)
     mod._read_lock = lambda _: lock
-    mod._adversarial_review_gate = lambda *args, **kwargs: None
+
+    def clean_range(*args, **kwargs):
+        lock.pop("close_refused")
+
+    mod._adversarial_review_gate = clean_range
     calls = []
     pending = mod.CallToolResult(content=[mod.TextContent(type="text", text="One exact path remains.")])
 

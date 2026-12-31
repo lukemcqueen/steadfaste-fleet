@@ -40,7 +40,7 @@ def batch(monkeypatch, tmp_path):
         if args[:2] == ("rev-parse", "--verify"):
             head, _, path = args[-1].partition(":")
             assert head == "test-head"
-            return blobs[path]
+            return "" if blobs[path] == mod.BLOB_DELETED else blobs[path]
         assert args[:2] == ("--literal-pathspecs", "diff"), args
         assert "test-base..test-head" in args
         return diffs[args[-1]]
@@ -128,7 +128,7 @@ def test_reuse_requires_the_same_repo_and_diff(batch):
     _judge(batch, responder, repo=Path("/other"))
     diffs["f01.py"] += "-different base\n"
     _judge(batch, responder)
-    assert requests == [list(blobs), list(blobs), ["f01.py"]]
+    assert requests == [list(blobs), list(blobs), list(blobs)]
 
 
 def test_legacy_receipt_reuses_only_the_exact_accepted_path(batch, tmp_path):
@@ -149,6 +149,28 @@ def test_legacy_receipt_reuses_only_the_exact_accepted_path(batch, tmp_path):
 
     result = _judge(batch, responder)
     assert result["calls"] == len(blobs) - 1 and not result["remaining"]
+
+
+def test_deletion_only_requires_an_exact_diff_verdict(batch, monkeypatch, tmp_path):
+    mod, template, blobs, diffs = batch
+    path = "removed.py"
+    blobs.clear()
+    blobs[path] = mod.BLOB_DELETED
+    diffs[path] = "diff for removed.py\ndeleted file mode 100644\n-line\n"
+    monkeypatch.setattr(mod, "_session_push_blobs", lambda *_: ("test-base", {}, [path], set(), []))
+    monkeypatch.setattr(mod, "_review_template_text", lambda _: template)
+    lock = {"repo_path": "/tmp", "repo_slug": "tmp"}
+    assert "uncovered exact path verdicts" in mod._write_review_receipt(state=lock, require_bulk=True)
+
+    def responder(prompt):
+        files = _response(mod, prompt)
+        assert [(f["path"], f["blob_sha"]) for f in files] == [(path, mod.BLOB_DELETED)]
+        return json.dumps({"files": files})
+
+    assert not _judge(batch, responder)["remaining"]
+    assert mod._write_review_receipt(state=lock, require_bulk=True) is None
+    receipt, = tmp_path.glob(".reviewed-*.json")
+    assert json.loads(receipt.read_text())["reviewed_blobs"] == {path: mod.BLOB_DELETED}
 
 def test_close_reviews_fourteen_files_in_one_request_and_keeps_receipt_coverage(batch, monkeypatch):
     mod, template, blobs, _ = batch
@@ -211,7 +233,7 @@ def test_findings_severity_controls_coverage_even_if_the_batch_mislabels_their_v
 
 
 def test_a_clean_alias_cannot_erase_a_cross_file_high_finding(batch):
-    mod, template, blobs, _ = batch
+    mod, template, blobs, diffs = batch
     blobs["f01.py"] = blobs["f00.py"]
 
     def responder(prompt):
@@ -227,6 +249,15 @@ def test_a_clean_alias_cannot_erase_a_cross_file_high_finding(batch):
     retry = _judge(batch, lambda _: pytest.fail("a recorded blocking verdict cannot be re-rolled"))
     assert retry["remaining_paths"] == ["f00.py"]
     assert [f["finding_id"] for f in retry["blocking"]] == ["ADV-0-1"]
+    blobs["f01.py"] = "a" * 40
+    diffs["f01.py"] += "+fix the cross-file issue\n"
+
+    def fixed(prompt):
+        files = _response(mod, prompt)
+        assert [f["path"] for f in files][:2] == ["f00.py", "f01.py"]
+        return json.dumps({"files": files})
+
+    assert not _judge(batch, fixed)["remaining"]
 
 def test_byte_limit_defers_an_alias_without_crediting_it(batch, monkeypatch):
     mod, template, blobs, diffs = batch

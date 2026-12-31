@@ -23,9 +23,10 @@ The single-file windows discussed below describe earlier failures and their safe
 
 Fleet allows up to 16 paths and 256 KiB of encoded review material per batch, with a 160 KiB
 limit per encoded file entry. Verdicts bind to the repository, exact path, blob SHA, diff,
-and reviewer rules. Paths that share a blob can span batches and each needs its own verdict.
+reviewer rules, and the other diffs shown in that request. Paths that share a blob can span
+batches and each needs its own verdict.
 Binary diffs and entries that exceed the limits stay uncovered. A bulk receipt requires
-complete coverage of its exact range.
+complete coverage of its exact range, including an explicit verdict for each deletion diff.
 
 ## A window cannot demand another window's content
 
@@ -59,7 +60,7 @@ never close. Widening coverage this way is not weaker severity gating: a blockin
 refuses the close, and an UNJUDGED blob is still uncovered. When a range looks unclosable, check
 whether a judged blob is being held to CLEAN by mistake.
 
-## A path that does not exist at the tip is NOT reviewable — demanding it is a deadlock
+## How the earlier single-file review handled deletions
 
 `range_blobs` records a path the range changed but that is ABSENT at the tip with the sentinel
 `"deleted"` — a deletion, or every old path of a file that was RENAMED while the stored base
