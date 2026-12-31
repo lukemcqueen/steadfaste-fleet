@@ -466,6 +466,13 @@ def test_deployment_verification_rejects_malformed_manifest(tmp_path, which):
     assert result.returncode == 2 and "malformed deploy map" in result.stdout
 
 
+def test_governed_deployment_requires_a_nonempty_map(tmp_path):
+    repo, source, base, deployed, manifest, receipt_dir = _fixture(tmp_path)
+    manifest.write_text("# interrupted write left no deploy map entries\n")
+    result = _run(*_args(repo, base, manifest, receipt_dir, ("--require-deploy-map",)))
+    assert result.returncode == 1 and "there are no mapped files" in result.stdout
+
+
 def test_deployment_verification_rejects_a_symlink_with_matching_bytes(tmp_path):
     repo, source, base, deployed, manifest, receipt_dir = _fixture(tmp_path)
     deployed.unlink()

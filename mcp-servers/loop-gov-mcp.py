@@ -8277,10 +8277,10 @@ def _requires_bulk_review(cycle_id, review, *markers) -> bool:
         for marker in markers)
 
 
-def _bulk_review_checkout_gate(lock, cycle):
+def _bulk_review_checkout_gate(lock, cycle, *, require_full=False):
     """Recheck the caller and require a clean index and worktree for exact coverage."""
     focused = cycle.get("_focused_review_range")
-    if not focused or focused[0] == focused[1]:
+    if not focused or (focused[0] == focused[1] and not require_full):
         return None
     repo = _lock_repo(lock)
     caller = cycle.get("_review_caller_repo")
@@ -8304,7 +8304,7 @@ def _bulk_review_checkout_gate(lock, cycle):
 
 def _review_bulk_gate(lock, cycle, *, require_full, budget_s, rereview=False):
     """Share the exact coverage gate across close and explicit re-review."""
-    checkout_block = _bulk_review_checkout_gate(lock, cycle)
+    checkout_block = _bulk_review_checkout_gate(lock, cycle, require_full=require_full)
     if checkout_block is not None:
         return checkout_block
     if rereview:
@@ -9913,7 +9913,7 @@ def _end_change(args: dict) -> CallToolResult:
             "      Known limits: tests — <reason>\n"))], isError=True)
     tests_note = f"\n🧪 {_tests_text}\n" if _tests_text else ""
     if cycle_data.get("_bulk_coverage") is not None:
-        checkout_block = _bulk_review_checkout_gate(lock, cycle_data)
+        checkout_block = _bulk_review_checkout_gate(lock, cycle_data, require_full=True)
         if checkout_block is not None:
             return checkout_block
 

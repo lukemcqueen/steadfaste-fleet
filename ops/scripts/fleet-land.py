@@ -687,13 +687,17 @@ class Landing:
                             raise Stop(f"could not isolate a clean deployment source at {tip[:9]}")
                         dogfood = source / "ops/scripts/fleet-dogfood.sh"
                         updater = source / "ops/scripts/fleet-update.sh"
-                        legacy = (restoring and dogfood.is_file() and updater.is_file()
-                                  and "# fleet-pinned-deploy-v1" not in updater.read_text())
+                        if restoring:
+                            deployment["legacy_restore_incomplete"] = True
+                            self.save()
+                            if not dogfood.is_file() or not updater.is_file():
+                                raise Stop("recovery requires the pinned dogfood and updater scripts")
+                        legacy = restoring and "# fleet-pinned-deploy-v1" not in updater.read_text()
                         recovery_args = []
                         verify_source = source
                         deploy_cwd = main
                         command = ["bash", str(dogfood), "--quiet", f"--deploy-tip={tip}"]
-                        if restoring and dogfood.is_file() and updater.is_file():
+                        if restoring:
                             rejected = deployment["rejected_tip"]
                             journal_base = deployment["restore_base"]
                             if rejected == journal_base or not is_ancestor(main, journal_base, rejected):
@@ -711,11 +715,10 @@ class Landing:
                             previous = self.deployment_manifests(deployment)
                             if not previous:
                                 raise Stop("legacy recovery needs the pre-push deployment map")
-                            recovery_args = ["--verify-all-deployed"]
-                            if tip == journal_base:
-                                recovery_args += ["--expected-manifest", previous[0]]
-                            deployment["legacy_restore_incomplete"] = True
-                            self.save()
+                            if tip != journal_base and git(main, "diff", "--quiet", journal_base, tip,
+                                                            "--", "ops/scripts/fleet-update.sh").returncode != 0:
+                                raise Stop("origin/main changed the deployment registry; no verified map exists for recovery")
+                            recovery_args = ["--verify-all-deployed", "--expected-manifest", previous[0]]
                             if deployment_command(["bash", str(authority), "--authorize-only"],
                                                   main, VERIFY_DEPLOY_LIMIT_S, self.lock_fd) != 0:
                                 raise Stop("legacy recovery is not authorized by Fleet dogfood")
@@ -748,10 +751,11 @@ class Landing:
                                         if deployment.get("verify_base") else [])
                         previous_map = [arg for path in self.deployment_manifests(deployment)
                                         for arg in ("--previous-manifest", path)]
+                        map_check = recovery_args or ["--require-deploy-map"]
                         rc = deployment_command([sys.executable, str(verify_source / "ops/scripts/manage/verify-landed.py"),
                                                  "--repo", str(main), "--base", base, "--tip", tip,
                                                  "--receipt-dir", str(state_dir()), *verify_range, *previous_map,
-                                                 *recovery_args],
+                                                 *map_check],
                                                 main, VERIFY_DEPLOY_LIMIT_S, self.lock_fd, **guard_options)
                         if rc == 0 and self.fetch(**guard_options) != tip:
                             raise Stop("origin/main changed before the deployment could be certified")

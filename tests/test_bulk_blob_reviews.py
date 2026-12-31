@@ -478,7 +478,7 @@ def test_explicit_bulk_rereview_reuses_accepted_paths_and_records_the_actual_mod
                             ).fetchone()[0] == "codex:requested:gpt-6.3-astra, test:reviewer"
 
 
-@pytest.mark.parametrize("obstacle", ["different checkout", "uncommitted changes", "newly staged"])
+@pytest.mark.parametrize("obstacle", ["different checkout", "uncommitted changes", "newly staged", "reset to base"])
 @pytest.mark.parametrize("rereview", [False, True])
 def test_pending_bulk_review_validates_the_checkout_again(batch, monkeypatch, tmp_path, obstacle, rereview):
     mod = batch[0]
@@ -488,7 +488,7 @@ def test_pending_bulk_review_validates_the_checkout_again(batch, monkeypatch, tm
     subprocess.run(["git", "init", "-q", str(peer)], check=True)
     monkeypatch.setattr(mod, "_git_capture", lambda repo, *args, **kwargs: subprocess.run(
         ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout)
-    if obstacle == "uncommitted changes":
+    if obstacle in {"uncommitted changes", "reset to base"}:
         (repo / "pending.py").write_text("value = 1\n")
     snapshot = {}
     if obstacle == "newly staged":
@@ -497,7 +497,7 @@ def test_pending_bulk_review_validates_the_checkout_again(batch, monkeypatch, tm
         snapshot[pending.name] = mod._file_hash(pending)
         subprocess.run(["git", "-C", str(repo), "add", pending.name], check=True)
     lock = {"repo_path": str(repo), "dirty_at_start": snapshot}
-    cycle = {"id": 1, "_focused_review_range": ("base", "tip"),
+    cycle = {"id": 1, "_focused_review_range": ("base", "base" if obstacle == "reset to base" else "tip"),
              "_review_caller_repo": peer if obstacle == "different checkout" else repo}
     monkeypatch.setattr(mod, "_complete_push_range_blobs",
                         lambda *a, **k: pytest.fail("an invalid checkout cannot dispatch a review"))

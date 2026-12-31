@@ -202,6 +202,8 @@ def main() -> int:
                     help="deploy map captured before an outstanding deployment (repeatable)")
     ap.add_argument("--verify-all-deployed", action="store_true",
                     help="check every mapped destination when restoring a deployment")
+    ap.add_argument("--require-deploy-map", action="store_true",
+                    help="reject an empty manifest for a governed fleet deployment")
     ap.add_argument("--expected-manifest", help="require the restored map to match this pre-push snapshot")
     ap.add_argument("--receipt-dir", default=None)
     ap.add_argument("--no-remote", action="store_true",
@@ -338,7 +340,7 @@ def main() -> int:
                         if not expected or expected != mapping:
                             failed = True
                             print(f"{_FAIL} deployed: the restored map does not match the pre-push snapshot")
-                    elif args.verify_all_deployed and not mapping:
+                    elif (args.verify_all_deployed or args.require_deploy_map) and not mapping:
                         failed = True
                         print(f"{_FAIL} deployed: there are no mapped files to verify")
                 except (OSError, ValueError) as exc:

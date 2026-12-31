@@ -449,9 +449,26 @@ def test_pending_deploy_waits_for_interrupted_push_journal_reconciliation(tmp_pa
     assert str(snapshot) in verification[-1]
 
 
-def test_interrupted_rejected_push_recovers_deployment_without_a_branch_record(tmp_path, monkeypatch):
+def _pinned_recovery_scripts(host, *, missing_updater=False):
+    scripts = host.main / "ops/scripts"
+    scripts.mkdir(parents=True)
+    (scripts / "fleet-dogfood.sh").write_text("exit 0\n")
+    if not missing_updater:
+        (scripts / "fleet-update.sh").write_text("# fleet-pinned-deploy-v1\nexit 0\n")
+    (scripts / "manage").mkdir()
+    (scripts / "manage/verify-landed.py").write_text("pass\n")
+    (scripts / "lib").mkdir()
+    shutil.copy(SCRIPTS / "fleet-land.py", scripts)
+    shutil.copy(SCRIPTS / "lib/heavy-slot.py", scripts / "lib")
+    host.commit(host.main, "recovery-scripts.txt", "fixture\n")
+    git(host.main, "push", "origin", "main")
+
+
+@pytest.mark.parametrize("failure", ["", "missing updater", "advanced map"])
+def test_interrupted_rejected_push_recovers_deployment_without_a_branch_record(tmp_path, monkeypatch, failure):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    _pinned_recovery_scripts(host, missing_updater=failure == "missing updater")
     repo = host.land.Repo(host.main)
     repo.dir.mkdir(parents=True)
     base = git(host.main, "rev-parse", "origin/main")
@@ -459,23 +476,44 @@ def test_interrupted_rejected_push_recovers_deployment_without_a_branch_record(t
     tip = git(abandoned, "rev-parse", "HEAD")
     snapshot = tmp_path / "pre-push-map.tsv"
     snapshot.write_text("prior deployed map\n")
+    if failure == "advanced map":
+        successor = host.commit(host.main, "outside-queue.txt", "successor\n")
+        git(host.main, "push", "origin", "main")
+        test_library = host.land._lib
+
+        def library(name):
+            lib = test_library(name)
+            if name == "test-receipt-check":
+                lib.scan = lambda *_: (tmp_path / "receipt", "")
+            return lib
+
+        monkeypatch.setattr(host.land, "_lib", library)
     host.land.write_json(repo.in_flight, {"tip": tip, "base": base, "previous_manifest": str(snapshot)})
     assert not repo.records()
     commands = []
 
-    def deploy(cmd, *_):
+    def deploy(cmd, *_, **_guard):
         commands.append(cmd)
-        return 2 if len(commands) == 1 else 0
+        if cmd[0] == "env" and sum(command[0] == "env" for command in commands) == 1:
+            return 2
+        if cmd[0] == sys.executable and failure == "advanced map":
+            assert cmd[cmd.index("--tip") + 1] == successor
+            assert cmd[cmd.index("--expected-manifest") + 1] == str(snapshot)
+            return 1  # verifier rejected an incomplete installed map
+        return 0
 
     monkeypatch.setattr(host.land, "deployment_command", deploy)
     pending = host.run()["deployment"]
-    assert pending["status"] == "pending" and pending["tip"] == base
+    assert pending["status"] == "pending" and pending["tip"] == (successor if failure == "advanced map" else base)
     assert not repo.in_flight.exists()
     assert host.land.sweep() == 0 and host.started == [("--if-idle",)]
     verified = host.run()["deployment"]
-    assert verified["status"] == "verified" and verified["tip"] == base
-    assert commands[-2][-1] == f"--deploy-tip={base}"
-    assert str(snapshot) in commands[-1] and not repo.unresolved_maps.exists()
+    assert verified["status"] == ("pending" if failure else "verified")
+    if failure == "missing updater":
+        assert not commands
+    elif not failure:
+        assert verified["tip"] == base and commands[-2][-1] == f"--pinned-tip={base}"
+        assert str(snapshot) in commands[-1] and not repo.unresolved_maps.exists()
     assert not host.on_main(abandoned)
 
 
@@ -598,6 +636,7 @@ def test_rejected_first_rollout_restores_the_legacy_tip_without_moving_local_mai
 def test_rejected_hook_mutation_restores_the_previous_range(tmp_path, monkeypatch, prior_status):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    _pinned_recovery_scripts(host)
     repo = host.land.Repo(host.main)
     repo.dir.mkdir(parents=True)
     previous_base = git(host.main, "rev-parse", "HEAD")
@@ -631,9 +670,11 @@ def test_rejected_hook_mutation_restores_the_previous_range(tmp_path, monkeypatc
             lib.scan = accepted
         return lib
 
-    def command(args, *_):
+    def command(args, *_, **_guard):
         if args[0] == "bash":
-            assert args[-1] == f"--deploy-tip={governed}"
+            assert args[-1] == "--authorize-only"
+        elif args[0] == "env":
+            assert args[-1] == f"--pinned-tip={governed}"
             live_map.write_text(old_map)
         else:
             assert args[args.index("--base") + 1] == previous_base and before in args
