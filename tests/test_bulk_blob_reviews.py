@@ -1,8 +1,10 @@
 """A production review batch credits only explicit verdicts for its exact blobs."""
+import hashlib
 import importlib.util
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,7 +16,7 @@ SERVER = Path(os.environ.get("SERVER_UNDER_TEST") or
 
 
 @pytest.fixture
-def batch(monkeypatch, tmp_path):
+def batch(monkeypatch, tmp_path, request):
     spec = importlib.util.spec_from_file_location("loop_gov_bulk_review", SERVER)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
@@ -46,11 +48,18 @@ def batch(monkeypatch, tmp_path):
         assert "test-base..test-head" in args
         return diffs[args[-1]]
 
-    monkeypatch.setattr(mod, "_git_capture", git)
-    monkeypatch.setattr(mod, "_bulk_repo_key", lambda repo: str(repo / ".git"))
-    monkeypatch.setattr(mod, "_range_blobs", lambda *_: dict(blobs))
-    monkeypatch.setattr(mod, "_session_push_blobs",
-                        lambda *_: ("test-base", blobs, [], set(), []))
+    def objects(_repo, _base, _head, **_kwargs):
+        return {path: ("100644", "100644" if sha != mod.BLOB_DELETED else "000000",
+                       hashlib.sha1(diffs[path].encode()).hexdigest(), sha)
+                for path, sha in blobs.items()}
+
+    if not getattr(request, "param", False):
+        monkeypatch.setattr(mod, "_git_capture", git)
+        monkeypatch.setattr(mod, "_range_objects", objects)
+        monkeypatch.setattr(mod, "_bulk_repo_key", lambda repo: str(repo / ".git"))
+        monkeypatch.setattr(mod, "_range_blobs", lambda *_: dict(blobs))
+        monkeypatch.setattr(mod, "_session_push_blobs",
+                            lambda *_: ("test-base", blobs, [], set(), []))
     monkeypatch.setattr(mod, "_blob_material",
                         lambda *_: pytest.fail("production must not fan out per file"))
     template = (f"Inline mention `{mod.REVIEW_MARKER}` with more instructions.\n"
@@ -189,7 +198,8 @@ def test_a_concurrent_blocking_write_is_not_replaced_by_a_stale_clean_reply(batc
 
     def responder(prompt):
         files = _response(mod, prompt)
-        context = json.dumps({f["path"]: (f["blob_sha"], mod._bulk_diff_hash({"diff": diffs[f["path"]]}))
+        objects = mod._range_objects(None, None, None)
+        context = json.dumps({f["path"]: (f["blob_sha"], mod._bulk_diff_identity(objects[f["path"]]))
                               for f in files}) if refresh_context else None
         peer = mod._db()
         try:
@@ -227,12 +237,15 @@ def test_the_deadline_bounds_the_snapshot_of_a_range_larger_than_one_batch(batch
 
     monkeypatch.setattr(mod, "_bulk_file", slow_file)
     monkeypatch.setattr(mod, "time", SimpleNamespace(monotonic=lambda: elapsed))
-    result = mod._complete_blob_reviews(Path("/tmp"), template, {"head_sha": "test-head"},
-                                        lambda _: pytest.fail("no time remains for a batch"),
-                                        cap=2, budget_s=3, bulk=True)
-    assert visited == list(blobs)[:3]
-    assert result["remaining_paths"] == list(blobs)
-    assert "close window was exhausted" in result["oversized"]
+    for offset in range(0, len(blobs), 2):
+        result = mod._complete_blob_reviews(
+            Path("/tmp"), template, {"head_sha": "test-head"},
+            lambda prompt: json.dumps({"files": _response(mod, prompt)}),
+            cap=16, budget_s=3, bulk=True)
+        assert result["remaining_paths"] == list(blobs)[offset + 2:]
+    assert visited == list(blobs)
+
+
 def test_close_reviews_fourteen_files_in_one_request_and_keeps_receipt_coverage(batch, monkeypatch):
     mod, template, blobs, _ = batch
     monkeypatch.setattr(mod, "_lock_repo", lambda _: Path("/tmp"))
@@ -409,3 +422,53 @@ def test_real_git_binary_diff_cannot_earn_a_text_receipt(batch, tmp_path):
     result = _judge(batch, responder)
     assert blobs["f00.py"] in result["remaining"] and result["calls"] == 13
     assert "cannot be reviewed as text" in result["oversized"]
+
+
+@pytest.mark.parametrize("batch", [True], indirect=True)
+def test_real_rename_requires_both_paths_at_close_and_push(batch, tmp_path, monkeypatch):
+    mod, template, _, _ = batch
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-C", str(repo), "-c", "user.name=Test", "-c",
+             "user.email=test@example.com", *args], text=True).strip()
+
+    git("init", "-q")
+    git("config", "diff.renames", "true")
+    git("commit", "--allow-empty", "-qm", "root")
+    (repo / "before.py").write_text("value = 1\n")
+    git("add", "before.py")
+    git("commit", "-qm", "base")
+    base = git("rev-parse", "HEAD")
+    git("update-ref", "refs/remotes/origin/main", base)
+    git("mv", "before.py", "after.py")
+    git("commit", "-qm", "rename")
+    head = git("rev-parse", "HEAD")
+    assert git("diff", "--name-only", base, head) == "after.py"
+
+    def reviewer(prompt):
+        files = _response(mod, prompt)
+        assert [f["path"] for f in files] == ["after.py", "before.py"]
+        assert files[1]["blob_sha"] == mod.BLOB_DELETED
+        return json.dumps({"files": files})
+
+    result = mod._complete_blob_reviews(repo, template, {"head_sha": head}, reviewer, bulk=True)
+    assert not result["remaining"]
+    monkeypatch.setattr(mod, "_review_template_text", lambda _: template)
+    lock = {"repo_path": str(repo), "repo_slug": repo.name}
+    assert mod._write_review_receipt(state=lock, bulk_coverage=result["bulk_coverage"]) is None
+    receipt, = tmp_path.glob(".reviewed-*.json")
+    checker = SERVER.parent.parent / mod._REVIEW_RECEIPT_CHECK_REL
+
+    def check():
+        return subprocess.check_output(
+            [sys.executable, str(checker), str(receipt), head, base, "--repo", str(repo)],
+            text=True).strip()
+
+    assert check() == "1"
+    data = json.loads(receipt.read_text())
+    del data["reviewed_blobs"]["before.py"]
+    receipt.write_text(json.dumps(data))
+    assert check() == "0"

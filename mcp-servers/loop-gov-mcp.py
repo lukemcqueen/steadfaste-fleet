@@ -2655,7 +2655,9 @@ def _bulk_file(repo: Path, base: str, head: str, path: str, sha: str,
         raise ValueError(f"Cannot pin {path!r} to {sha}.")
     flags = ("--diff-filter=D",) if sha == BLOB_DELETED else ()
     diff = _git_capture(repo, "--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv",
-                        "--no-renames", "--full-index", "--patch", "--numstat", "-U3",
+                        "--no-renames", "--no-color", "--ignore-submodules=none",
+                        "--diff-algorithm=myers", "--no-indent-heuristic", "--no-function-context",
+                        "--full-index", "--patch", "--numstat", "-U3",
                         *flags, f"{base}..{head}", "--", path,
                         timeout=min(15, _bulk_seconds_left(deadline)))
     _bulk_seconds_left(deadline)
@@ -2747,10 +2749,6 @@ def _bulk_blob_reply(text: str, wave: list[tuple[str, str]]) -> dict[str, dict]:
     return rows
 
 
-def _bulk_diff_hash(entry: dict) -> str:
-    return hashlib.sha256(entry["diff"].encode()).hexdigest()
-
-
 def _bulk_context_matches(path, encoded_context, keys) -> bool:
     try:
         context = json.loads(encoded_context)
@@ -2760,20 +2758,25 @@ def _bulk_context_matches(path, encoded_context, keys) -> bool:
             and all(p in keys and identity == list(keys[p][2:4]) for p, identity in context.items()))
 
 
+def _bulk_diff_identity(objects) -> str:
+    return hashlib.sha256(("git-objects-v1 " + " ".join(objects)).encode()).hexdigest()
+
+
 def _bulk_snapshot(repo, base, head, blobs, rules_rev, conn, *, deadline, max_candidates=0):
-    """Read exactly the paths that may enter the batch and their reusable verdicts."""
+    """Look up exact changed objects in one Git call, then render only uncovered candidates."""
     repo_key = _bulk_repo_key(repo)
     if not repo_key or not rules_rev:
         raise ValueError("Cannot verify the repository or review rules for this batch.")
+    objects = _range_objects(repo, base, head, timeout=min(15, _bulk_seconds_left(deadline)))
+    if objects is None or any(path not in objects or objects[path][3] != sha
+                              for path, sha in blobs.items()):
+        raise ValueError("Cannot pin the bulk review paths and blob identities to the Git range.")
     keys, prior, refused = {}, {}, []
     for path, sha in sorted(blobs.items()):
-        try:
-            _bulk_seconds_left(deadline)
-            entry, _ = _bulk_file(repo, base, head, path, sha, deadline)
-        except ValueError as exc:
-            refused.append(str(exc))
-            continue
-        key = (repo_key, path, sha, _bulk_diff_hash(entry), rules_rev)
+        _bulk_seconds_left(deadline)
+        # The old and new Git objects and modes pin both sides of the patch.
+        # The explicit prefix separates this identity from old rendered-patch hashes.
+        key = (repo_key, path, sha, _bulk_diff_identity(objects[path]), rules_rev)
         keys[path] = key
         recorded = conn.execute(
             "SELECT verdict, findings_json, batch_context, write_id FROM bulk_path_reviews"
@@ -2783,14 +2786,17 @@ def _bulk_snapshot(repo, base, head, blobs, rules_rev, conn, *, deadline, max_ca
     # A legacy SHA-only row cannot identify what path the reviewer saw.
     rows = {path: row for path, row in prior.items() if _bulk_context_matches(path, row["batch_context"], keys)}
     candidates = []
+    # Keep half of the remaining window for a response and the durable write.
+    prepare_until = time.monotonic() + _bulk_seconds_left(deadline) / 2
     for path in (p for p in keys if p not in rows):
         if len(candidates) >= max_candidates:
             break
         try:
-            entry, size = _bulk_file(repo, base, head, path, blobs[path], deadline)
-            if _bulk_diff_hash(entry) != keys[path][3]:
-                raise ValueError(f"The review diff for {path!r} changed while preparing the batch.")
+            entry, size = _bulk_file(repo, base, head, path, blobs[path], prepare_until)
             candidates.append((entry, size))
+        except TimeoutError as exc:
+            refused.append(str(exc))
+            break
         except ValueError as exc:
             refused.append(str(exc))
     return keys, rows, candidates, refused, prior
@@ -3181,8 +3187,8 @@ def _receipt_blobs(repo: Path, base: str, head: str, *, rules_rev: str = ""):
     return out
 
 
-def _range_blobs(repo: Path, base: str, head: str):
-    """{path: blob-sha at head} for base..head, or None when unresolvable.
+def _range_objects(repo: Path, base: str, head: str, *, timeout=30):
+    """Exact changed objects for base..head, or None when unresolvable.
 
     Resolution, not a single guess (2026-10-13, deep code review). The old form looked ONLY under
     `Path(__file__).parent.parent`, correct in the repo and WRONG in the deployed layout (the deployed
@@ -3218,13 +3224,15 @@ def _range_blobs(repo: Path, base: str, head: str):
             return None
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
-        blobs = mod.range_blobs(repo, base, head)
-        log.info("review receipt: blobs from %s (%s entries)", path,
-                 "null" if blobs is None else len(blobs))
-        return blobs
+        return mod.range_objects(repo, base, head, timeout=timeout)
     except Exception as e:  # noqa: BLE001 — a missing helper must not lose the receipt
         log.warning("review receipt: range-blob helper failed (%s) — no reviewed_blobs", e)
         return None
+
+
+def _range_blobs(repo: Path, base: str, head: str):
+    objects = _range_objects(repo, base, head)
+    return None if objects is None else {path: fields[3] for path, fields in objects.items()}
 
 
 _RECEIPT_NO_OP = "[no-op] "
@@ -3315,7 +3323,13 @@ def _write_review_receipt(cycle_id=None, args: dict | None = None,
             return _receipt_bail(
                 f"could not determine base for {repo} (head={head[:12] or '?'}) — an "
                 "empty base would be a hollow authorisation")
-        files = [f for f in git("diff", "--name-only", base + ".." + head).splitlines() if f.strip()]
+        repo_path = Path(repo)
+        if bulk_coverage is not None:
+            timeout = min(15, _bulk_seconds_left(deadline)) if deadline is not None else 15
+            objects = _range_objects(repo_path, base, head, timeout=timeout)
+            files = sorted(objects) if objects is not None else []
+        else:
+            files = [f for f in git("diff", "--no-renames", "--name-only", base + ".." + head).splitlines() if f.strip()]
         if not files:
             # base == head means HEAD *is* the merge-base with origin/main: the
             # cycle committed nothing (or the branch is behind). Nothing can be
@@ -3328,7 +3342,6 @@ def _write_review_receipt(cycle_id=None, args: dict | None = None,
                     "(an empty range cannot be authorised, so no receipt is written)",
                     no_op=True)
             return _receipt_bail(f"range {base[:12]}..{head[:12]} lists no files")
-        repo_path = Path(repo)
         if bulk_coverage is not None:
             reviewed_base, reviewed_head, reviewed_rules, reviewed_blobs = bulk_coverage
             if (base, head) != (reviewed_base, reviewed_head):
@@ -3340,6 +3353,8 @@ def _write_review_receipt(cycle_id=None, args: dict | None = None,
                 return _receipt_bail("uncovered exact path verdicts: " + ", ".join(uncovered[:12]))
             if set(reviewed_blobs) != set(files):
                 return _receipt_bail("reviewed paths do not match the exact bulk review range")
+            if any(objects[path][3] != sha for path, sha in reviewed_blobs.items()):
+                return _receipt_bail("reviewed blob identities do not match the exact bulk review range")
             if deadline is not None:
                 _bulk_seconds_left(deadline)
         else:

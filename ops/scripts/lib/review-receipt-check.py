@@ -58,27 +58,32 @@ from pathlib import Path
 DELETED = "deleted"
 
 
-def range_blobs(repo, base, tip):
-    """{path: blob-sha at tip} for every path the range base..tip changes.
-
-    Returns None when the range cannot be resolved (bad revision, git missing),
-    so the caller treats it as "could not verify" rather than "nothing changed".
-    """
+def range_objects(repo, base, tip, *, timeout=30):
+    """Return each path's old and new object IDs and modes from the pinned trees."""
     try:
-        diff = subprocess.run(["git", "-C", str(repo), "diff", "--name-only", f"{base}..{tip}"],
-                              capture_output=True, text=True, timeout=30)
+        diff = subprocess.run(["git", "-C", str(repo), "diff", "--raw", "-z",
+                               "--no-renames", "--no-abbrev", "--ignore-submodules=none",
+                               f"{base}..{tip}", "--"],
+                              capture_output=True, timeout=timeout)
         if diff.returncode != 0:
             return None
+        fields = iter(diff.stdout.split(b"\0")[:-1])
         out = {}
-        for path in [ln.strip() for ln in diff.stdout.splitlines() if ln.strip()]:
-            rev = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "--quiet",
-                                  f"{tip}:{path}"],
-                                 capture_output=True, text=True, timeout=30)
-            sha = (rev.stdout or "").strip()
-            out[path] = sha if sha else DELETED
+        for header in fields:
+            old_mode, new_mode, old_sha, new_sha, _ = header.decode("ascii").split()
+            if not old_mode.startswith(":"):
+                return None
+            path = next(fields).decode("utf-8")
+            out[path] = (old_mode[1:], new_mode, old_sha, new_sha if new_mode != "000000" else DELETED)
         return out
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, ValueError, StopIteration, subprocess.SubprocessError):
         return None
+
+
+def range_blobs(repo, base, tip):
+    """Return exact tip blobs for all changed paths, including both sides of a rename."""
+    objects = range_objects(repo, base, tip)
+    return None if objects is None else {path: fields[3] for path, fields in objects.items()}
 
 
 def _covered(reviewed, queried):
@@ -116,7 +121,8 @@ def authorises(receipt, tip, base, queried_blobs=None):
     if receipt.get("review_scope") == "path-and-diff":
         # A different base or tip can change the reviewed diff even for an identical blob.
         # A fresh close can reuse the stored verdict when that diff still matches.
-        return exact and _covered(receipt.get("reviewed_blobs"), queried_blobs)
+        return (exact and _covered(receipt.get("reviewed_blobs"), queried_blobs)
+                and set(receipt["reviewed_blobs"]) == set(queried_blobs))
     if exact:
         return True
     # Content coverage — only when the caller could resolve the range's blobs.
