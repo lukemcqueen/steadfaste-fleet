@@ -3355,7 +3355,8 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
         if unrecorded:
             _mark_close_refused(cycle.get("id", 0), "BULK_BLOCKER_WRITE_FAILED", _fj, lock,
                                 unrecorded_blobs=unrecorded)
-        _record_review(cycle.get("id", 0), "per-blob", model, "FINDINGS", _fj,
+        recorded = json.dumps([*pb["blocking"], *_stored_range_mediums(_stored_review(cycle.get("id")))])
+        _record_review(cycle.get("id", 0), "per-blob", model, "FINDINGS", recorded,
                        f"per-blob pass: {len(pb['blocking'])} blocking finding(s) over the push "
                        f"range; {len(remaining)} blob(s) still unreviewed",
                        replace=True)
@@ -7576,6 +7577,13 @@ def _merge_mediums(*groups: list) -> list:
     return out
 
 
+def _stored_range_mediums(review):
+    """Carry unresolved range findings across exact bulk continuation."""
+    _, annotations = _blocking_findings((review or {}).get("findings_json") or "[]")
+    return [finding for finding in annotations
+            if str(finding.get("severity", "")).lower() == "medium" and not finding.get("_batch_review")]
+
+
 def _medium_gate(mediums: list, cycle: dict) -> Optional[CallToolResult]:
     """Refuse the close while a MEDIUM finding (from _medium_findings) is undocumented;
     otherwise stash the documented ones on ``cycle['_known_limits']`` for _end_change to
@@ -8354,12 +8362,15 @@ def _bulk_review_checkout_gate(lock, cycle, *, require_full=False):
         try:
             with _range_review_deadline(cycle.get("_review_deadline")):
                 dirty = _git_capture(repo, "status", "--porcelain", "--untracked-files=all", allow_status=())
+                opening_only = (dirty and all(line.startswith(("??", " ")) for line in dirty.splitlines())
+                                and _own_working_tree_paths(repo, lock.get("dirty_at_start")) == set())
         except (ValueError, TimeoutError) as exc:
             reason = f"the worktree status could not be verified ({exc})"
         else:
             if not dirty:
                 return None
-            reason = "the checkout has uncommitted changes; finish them or use a clean worktree"
+            scope = " recorded at cycle start" if opening_only else " outside the verified opening state"
+            reason = f"the checkout has uncommitted changes{scope}; exact review requires a clean worktree"
     return CallToolResult(content=[TextContent(type="text", text=f"Cannot complete bulk review: {reason}.")],
                           isError=True)
 
@@ -8397,7 +8408,8 @@ def _review_bulk_gate(lock, cycle, *, require_full, budget_s, rereview=False):
     if not rereview:
         return None
     model = _bulk_reviewer_label(cycle.get("_bulk_rows", {}).values())
-    _record_review(cycle["id"], "bulk", model, "CLEAN", "[]",
+    stored_mediums = json.dumps(_stored_range_mediums(_stored_review(cycle["id"])))
+    _record_review(cycle["id"], "bulk", model, "CLEAN", stored_mediums,
                    "All required exact paths passed bulk re-review.", replace=True)
     return None
 
@@ -9942,6 +9954,8 @@ def _end_change(args: dict) -> CallToolResult:
     if focused_block is not None:
         return focused_block
     existing_bulk = _requires_bulk_review(cycle_data.get("id"), previous_review, previous_marker)
+    if existing_bulk:
+        _collect_mediums(_stored_range_mediums(previous_review), cycle_data)
     review_block = None if existing_bulk else _adversarial_review_gate(
         lock, cycle_data, session_repo=cycle_data["_review_caller_repo"])
     if review_block is not None:

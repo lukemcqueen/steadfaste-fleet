@@ -140,6 +140,34 @@ def test_retry_after_range_preparation_timeout_uses_exact_bulk_coverage(gov, mon
     assert batches == [["work.txt"]]
 
 
+def test_bulk_continuation_requires_the_stored_range_medium_disposition(gov, monkeypatch):
+    mod, state = gov
+    range_calls = []
+    medium = {"finding_id": "ADV-range-medium", "severity": "medium", "target": "work.txt"}
+
+    def range_review(_lock, cycle, **kwargs):
+        range_calls.append(cycle["id"])
+        mod._record_review(cycle["id"], "fixture", "fixture", "FINDINGS", json.dumps([medium]), "", replace=True)
+        mod._collect_mediums([medium], cycle)
+
+    def bulk_review(lock, cycle, *, require_full, budget_s):
+        if not require_full:
+            mod._mark_close_refused(cycle["id"], "REVIEW_PENDING", "[]", lock)
+            return mod.CallToolResult(content=[mod.TextContent(type="text", text="bulk remains pending")])
+        cycle["_bulk_rows"] = {}
+
+    monkeypatch.setattr(mod, "_adversarial_review_gate", range_review)
+    monkeypatch.setattr(mod, "_review_bulk_gate", bulk_review)
+    first = mod._end_change({"task_id": "oc-1", "note": "test result",
+                             "completeness": 8, "quality": 8, "progress": 8})
+    assert "bulk remains pending" in first.content[0].text and _locks(state)
+    second = mod._end_change({"task_id": "oc-1"})
+    assert medium["finding_id"] in second.content[0].text and _locks(state)
+    third = mod._end_change({"task_id": "oc-1", "note": "Known limits: ADV-range-medium — Coverage is intentionally bounded."})
+    assert not _locks(state), third.content[0].text
+    assert len(range_calls) == 1
+
+
 def test_unscored_reason_on_end_change_close_and_release(gov):
     mod, state = gov
     text = mod._end_change({"task_id": "oc-1", "note": "audit",

@@ -565,9 +565,10 @@ class Landing:
                         raise Stop(f"could not reconcile push of {tip[:9]} ({reachability.stderr.strip()})")
                     arrived = reachability.returncode == 0
                 if arrived:
-                    self.pushed = tip
                     if self.repo.main == Path.home().resolve() / "steadfaste-fleet":
+                        previous_manifest = self.push_snapshot(read_json(self.repo.in_flight))
                         self.begin_deployment(base, tip, now, previous_manifest)
+                    self.pushed = tip
                     self.result["landed"] += [r["branch"] for r in merged]
                     if self.repo.in_flight.is_file():
                         self.save()
@@ -785,6 +786,8 @@ class Landing:
                     return
             phase = "deployment"
             try:
+                for path in self.deployment_manifests(deployment):
+                    self.snapshot_checksum(path)
                 with tempfile.TemporaryDirectory(prefix="fleet-land-deploy.") as tmp:
                     source = Path(tmp) / self.repo.slug
                     verifier = Path(tmp) / "verifier"
@@ -866,8 +869,10 @@ class Landing:
                         phase = "deployment verification"
                         verify_range = (["--deploy-base", deployment["verify_base"]]
                                         if deployment.get("verify_base") else [])
-                        previous_map = [arg for path in self.deployment_manifests(deployment)
-                                        for arg in ("--previous-manifest", path)]
+                        previous_map = []
+                        for path in self.deployment_manifests(deployment):
+                            self.snapshot_checksum(path)
+                            previous_map.extend(("--previous-manifest", path))
                         if deployment.get("carried_rejection") and not recovery_args:
                             recovery_args = ["--verify-all-deployed"]
                         rc = deployment_command([sys.executable, str(verify_source / "ops/scripts/manage/verify-landed.py"),

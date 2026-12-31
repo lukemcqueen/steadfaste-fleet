@@ -643,8 +643,8 @@ def test_heavy_cycle_cost_route_persists_on_bulk_pending_retry(batch, monkeypatc
     assert models == ["gpt-6.3-astra", "gpt-6.3-astra"]
 
 
-@pytest.mark.parametrize("obstacle", ["different checkout", "uncommitted changes", "preexisting changes", "newly staged", "reset to base",
-                                      "missing checkout"])
+@pytest.mark.parametrize("obstacle", ["different checkout", "uncommitted changes", "preexisting changes",
+                                      "newly modified", "newly staged", "reset to base", "missing checkout"])
 @pytest.mark.parametrize("rereview", [False, True])
 def test_pending_bulk_review_validates_the_checkout_again(batch, monkeypatch, tmp_path, obstacle, rereview):
     mod = batch[0]
@@ -657,12 +657,14 @@ def test_pending_bulk_review_validates_the_checkout_again(batch, monkeypatch, tm
     if obstacle in {"uncommitted changes", "reset to base"}:
         (repo / "pending.py").write_text("value = 1\n")
     snapshot = {}
-    if obstacle in {"preexisting changes", "newly staged"}:
+    if obstacle in {"preexisting changes", "newly modified", "newly staged"}:
         pending = repo / "pending.py"
         pending.write_text("value = 1\n")
         snapshot[pending.name] = mod._file_hash(pending)
         if obstacle == "newly staged":
             subprocess.run(["git", "-C", str(repo), "add", pending.name], check=True)
+        if obstacle == "newly modified":
+            pending.write_text("value = 2\n")
     locked_path = tmp_path / "unavailable" if obstacle == "missing checkout" else repo
     lock = {"repo_path": str(locked_path), "dirty_at_start": snapshot}
     focused = None if obstacle == "missing checkout" else ("base", "base" if obstacle == "reset to base" else "tip")
@@ -674,6 +676,9 @@ def test_pending_bulk_review_validates_the_checkout_again(batch, monkeypatch, tm
     assert block.is_error
     expected = {"different checkout": "different checkout", "missing checkout": "could not be verified"}
     assert expected.get(obstacle, "uncommitted changes") in block.content[0].text
+    if obstacle in {"preexisting changes", "newly modified", "newly staged"}:
+        detail = "recorded at cycle start" if obstacle == "preexisting changes" else "outside the verified opening state"
+        assert detail in block.content[0].text
 
 
 def test_mandatory_bulk_close_refuses_if_checkout_disappears_after_validation(batch, monkeypatch, tmp_path):
