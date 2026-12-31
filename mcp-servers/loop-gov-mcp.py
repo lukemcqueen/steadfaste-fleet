@@ -9761,8 +9761,9 @@ def _end_change(args: dict) -> CallToolResult:
     focused_block = None if _eval_off else _focused_review_gate(lock, cycle_data)
     if focused_block is not None:
         return focused_block
-    review_block = _adversarial_review_gate(lock, cycle_data,
-                                            session_repo=_session_repo_path(args))
+    existing_bulk = (previous_review or {}).get("reviewer_id") in {"bulk", "per-blob"}
+    review_block = None if existing_bulk else _adversarial_review_gate(
+        lock, cycle_data, session_repo=_session_repo_path(args))
     if review_block is not None:
         return review_block
 
