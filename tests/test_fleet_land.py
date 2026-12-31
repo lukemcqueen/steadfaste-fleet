@@ -238,6 +238,72 @@ def test_a_rejected_push_keeps_its_snapshot_for_a_different_tip(tmp_path, monkey
     assert [Path(path).read_text() for path in result["previous_manifests"]] == [old_map, new_map]
 
 
+def test_successful_push_keeps_the_receipt_gap_after_a_rejected_push(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    repo = host.land.Repo(host.main)
+    monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")
+    rejected = host.branch("rejected", file="rejected.txt")
+    host.close(rejected)
+    _, old_map, _ = _rewriting_push_hook(host, monkeypatch)
+    hook = host.hooks / "pre-push"
+    with hook.open("a") as stream:
+        stream.write("exit 1\n")
+    with pytest.raises(host.land.Stop, match="the push was refused"):
+        host.land.Landing(repo).attempt(repo.records())
+    assert repo.unresolved_maps.is_file() and not repo.pending_deployment.exists()
+    hook.unlink()
+    host.close(rejected, hold="rejected topic")
+
+    base = git(host.main, "rev-parse", "HEAD")
+    external = host.commit(host.main, "external.py", "VALUE = 2\n")
+    git(host.main, "push", "origin", "main")
+    queued = host.branch("queued", file="queued.py")
+    tip = git(queued, "rev-parse", "HEAD")
+    host.close(queued)
+
+    test_ranges, commands = [], []
+    full_range_tested = False
+    real_lib = host.land._lib
+
+    def library(name):
+        mod = real_lib(name)
+        if name == "test-receipt-check":
+            def scan(_state, _slug, _repo, start, end, need_full):
+                test_ranges.append((start, end))
+                assert need_full
+                if start == external or full_range_tested:
+                    return tmp_path / "test-receipt", ""
+                return None, "external advance is untested"
+
+            mod.scan = scan
+            mod.touches_always_review = lambda *_: True
+        return mod
+
+    def deploy_command(command, *_):
+        commands.append(command)
+        return 0
+
+    monkeypatch.setattr(host.land, "_lib", library)
+    monkeypatch.setattr(host.land, "deployment_command", deploy_command)
+    waiting = host.run()["deployment"]
+    assert host.on_main(queued) and waiting["status"] == "pending"
+    assert waiting["base"] == base and test_ranges == [(base, tip)] and not commands
+    assert Path(waiting["previous_manifests"][0]).read_text() == old_map
+
+    full_range_tested = True
+    assert "no review receipt" in " ".join(host.run()["notes"])
+    assert not commands
+    git(host.main, "fetch", "origin", "main")
+    (host.state / f".reviewed-{repo.slug}-{tip}.json").write_text(json.dumps({
+        "verdict": "CLEAN", "tip_sha": tip, "base_sha": base,
+        "reviewed_blobs": host.rrc.range_blobs(host.main, base, tip),
+    }))
+    assert host.run()["deployment"]["status"] == "verified"
+    assert commands[0][-1] == f"--deploy-tip={tip}"
+    assert commands[-1][commands[-1].index("--base") + 1] == base
+
+
 def test_same_tip_retries_keep_each_changed_pre_push_map(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")

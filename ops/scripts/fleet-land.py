@@ -329,7 +329,8 @@ class Landing:
                                          "base": base, "tip": tip}
             if remote_tip != tip:
                 self.result["deployment"]["superseded_by"] = remote_tip
-            snapshots = self.deployment_manifests(read_json(self.repo.unresolved_maps))
+            unresolved = read_json(self.repo.unresolved_maps)
+            snapshots = self.deployment_manifests(unresolved)
             if earlier.get("status") in {"pending", "superseded"} and earlier.get("base"):
                 self.result["deployment"]["verify_base"] = earlier.get("verify_base") or earlier["base"]
                 snapshots.extend(self.deployment_manifests(earlier))
@@ -343,6 +344,18 @@ class Landing:
                     # receipts say nothing about the gap since the pending tip.
                     self.result["deployment"]["base"] = earlier["tip"]
                     self.result["deployment"]["external_successor"] = True
+            deployment = self.result["deployment"]
+            unresolved_base = unresolved.get("base")
+            if unresolved_base and not (
+                is_ancestor(self.repo.main, deployment["base"], unresolved_base)
+                and is_ancestor(self.repo.main, unresolved_base, tip)
+            ):
+                # The newer push receipt cannot cover an advance after the rejected push.
+                deployment["base"] = unresolved_base
+                deployment["external_successor"] = True
+                verify_base = deployment.get("verify_base")
+                if verify_base and is_ancestor(self.repo.main, unresolved_base, verify_base):
+                    del deployment["verify_base"]
             if previous_manifest:
                 snapshots.append(previous_manifest)
             if snapshots:
@@ -547,6 +560,9 @@ class Landing:
                 base = deployment["base"]
                 self.save()
                 self.result["notes"].append(f"carrying deployment verification forward to {tip[:9]}")
+            if not is_ancestor(main, base, tip):
+                self.result["notes"].append(f"deployment verification pending: {base[:9]} is not an ancestor of {tip[:9]}")
+                return
             trc = _lib("test-receipt-check")
             needs_review = trc.touches_always_review(main, base, tip)
             receipt, reason = trc.scan(state_dir(), self.repo.slug, main, base, tip, needs_review)
