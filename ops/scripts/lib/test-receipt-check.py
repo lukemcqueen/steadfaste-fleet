@@ -197,15 +197,15 @@ def _range(repo, base, tip) -> dict:
     return _RANGE[key]
 
 
-def covers(receipt, repo, base, tip, need_full=False) -> tuple[bool, str]:
+def covers(receipt, repo, base, tip, need_full=False, *, review=False) -> tuple[bool, str]:
     """(does `receipt` cover base..tip, why or why not). Never raises: an error is a no."""
     try:
-        return _covers(receipt, Path(repo), base, tip, need_full)
+        return _covers(receipt, Path(repo), base, tip, need_full, review=review)
     except Exception as exc:  # fail closed
         return False, f"could not verify: {exc}"
 
 
-def _covers(receipt, repo, base, tip, need_full):
+def _covers(receipt, repo, base, tip, need_full, *, review=False):
     if not isinstance(receipt, dict) or receipt.get("schema") != 1:
         return False, "not a test receipt"
     if receipt.get("repo_slug") != repo_slug(repo):
@@ -247,6 +247,17 @@ def _covers(receipt, repo, base, tip, need_full):
                            + ", which the tip does not hold in that form (commit it, or rerun on the tip with a "
                              "clean tree)")
     ran = set(receipt.get("files_run_fully") or [])
+    if review:
+        if counts.get("pass", 0) < 1:
+            return False, "no selected test actually passed"
+        if receipt.get("kind") == "full" and not dirty and receipt.get("tree") == rng["tree"]:
+            return True, "passing full receipt of the exact tree"
+        applicable = set(verdict["test_files"] or verdict.get("review_test_files") or [])
+        if not applicable and verdict["verdict"] == "full-required":
+            return False, "an exact-tree full receipt is required because no focused tests are mapped"
+        if applicable & set(receipt.get("files_passed") or []):
+            return True, "passing focused tests applicable to the exact review range"
+        return False, "no applicable focused test passed for this review range"
     if verdict["verdict"] == "targeted" and not need_full:
         missing = [t for t in verdict["test_files"] if t not in ran]
         if not missing:
@@ -295,9 +306,10 @@ def touches_always_review(repo, base, tip) -> bool:
     return any(frag in p for p in _range(Path(repo), base, tip)["paths"] for frag in review)
 
 
-def scan(state: Path, slug: str, repo, base, tip, need_full=False) -> tuple[Path | str | None, str]:
+def scan(state: Path, slug: str, repo, base, tip, need_full=False, *, review=False) -> tuple[Path | str | None, str]:
     """(covering receipt, NONE_NEEDED or None; reason). Newest first; the newest candidate's reason explains a no."""
-    if not need_full and needs_no_test(repo, base, tip):
+    custom_review_runner = review and (Path(repo) / "ops/scripts/test-command.sh").is_file()
+    if not need_full and not custom_review_runner and needs_no_test(repo, base, tip):
         return NONE_NEEDED, "the range changes nothing a test reads"
     files = sorted(receipts_dir(slug, state).glob("*.json"), key=lambda p: p.name, reverse=True)[:SCAN]
     first_reason = ""
@@ -306,7 +318,7 @@ def scan(state: Path, slug: str, repo, base, tip, need_full=False) -> tuple[Path
             receipt = json.loads(f.read_text())
         except (OSError, ValueError):
             continue
-        ok, reason = covers(receipt, repo, base, tip, need_full)
+        ok, reason = covers(receipt, repo, base, tip, need_full, review=review)
         if ok:
             return f, reason
         first_reason = first_reason or f"{f.name}: {reason}"
@@ -422,6 +434,15 @@ def main(argv=None) -> int:
         res = staged(_opt(argv, "--repo", "."))
         print(f"PASS_PCT={res['pass_pct']}\nMEASURED={1 if res['measured'] else 0}\nREASON={res['reason']}")
         return 0
+    if argv[:1] == ["review-gate"]:
+        repo = Path(_opt(argv, "--repo", "."))
+        base, tip = _opt(argv, "--base"), _opt(argv, "--tip", "HEAD")
+        if not base:
+            print("could not resolve a committed review range")
+            return 2
+        found, reason = scan(state_dir(), repo_slug(repo), repo, base, tip, review=True)
+        print(f"{reason} ({found})" if found else reason)
+        return 0 if found else 1
     if argv[:1] == ["gate"]:
         name, base, tip = _opt(argv, "--gate"), _opt(argv, "--base"), _opt(argv, "--tip", "HEAD")
         if name in ENFORCE and base:

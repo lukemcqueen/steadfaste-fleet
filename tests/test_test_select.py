@@ -243,6 +243,28 @@ def _fleet_test(repo, *args, state=None):
                           timeout=110)
 
 
+@pytest.mark.parametrize("dry", [False, True])
+@pytest.mark.parametrize(("status", "payload"), [
+    (2, '{"verdict":"targeted","review_test_files":[],"test_files":[],"suite_files":0}'),
+    (0, 'not JSON'),
+    (0, '{"verdict":"targeted","review_test_files":"tests/test_tool.py","test_files":[],"suite_files":1}'),
+    (0, '{"verdict":"targeted","review_test_files":[],"test_files":["tests/test_tool.py"],"suite_files":1}'),
+    (0, '{"verdict":"full-required","review_test_files":[],"test_files":[],"suite_files":1}'),
+])
+def test_review_rejects_failed_or_invalid_selection(repo, tmp_path, dry, status, payload):
+    selector = tmp_path / "bad_selector.py"
+    selector.write_text("import sys\nfrom pathlib import Path\n"
+                        f"Path(sys.argv[sys.argv.index('--json-file') + 1]).write_text({payload!r})\n"
+                        f"sys.exit({status})\n")
+    env = {**os.environ, "FLEET_TEST_SELECT": str(selector), "FLEET_TEST_PYTHON": sys.executable}
+    args = ["bash", str(FLEET_TEST), "--review"]
+    if dry:
+        args.append("--dry-run")
+    run = subprocess.run(args, cwd=repo, capture_output=True, text=True, env=env, timeout=20)
+    assert run.returncode == 2, run.stdout + run.stderr
+    assert "no configured tests" not in run.stdout
+
+
 def test_fleet_test_runs_only_the_selected_files(repo):
     _git(repo, "checkout", "-q", "-b", "work")
     _write(repo, {"scripts/tool.sh": "#!/bin/sh\necho changed\n"})
@@ -251,11 +273,34 @@ def test_fleet_test_runs_only_the_selected_files(repo):
     assert "verdict: targeted, 1 of" in out.stdout and "1 passed" in out.stdout
 
 
+@pytest.mark.parametrize("args", [("--review", "--combine", "main"), ("--combine", "main", "--review")])
+def test_fleet_test_rejects_review_and_combine_together(repo, args):
+    out = _fleet_test(repo, *args)
+    assert out.returncode == 2
+    assert "--review does not go with --combine" in out.stderr
+    assert not out.stdout
+
+
 def test_fleet_test_dry_run_runs_nothing(repo):
     _git(repo, "checkout", "-q", "-b", "work")
     _write(repo, {"scripts/tool.sh": "#!/bin/sh\necho changed\n"})
     out = _fleet_test(repo, "--base", "main", "--dry-run")
     assert out.returncode == 0 and "tests/test_tool.py" in out.stdout and "passed" not in out.stdout
+
+
+def test_fleet_test_restores_installed_tools_for_agents_with_a_minimal_path(repo, monkeypatch, tmp_path):
+    home_bin = tmp_path / "home" / ".local" / "bin"
+    home_bin.mkdir(parents=True)
+    tool = home_bin / "fixture-helper"
+    tool.write_text("#!/bin/sh\necho ready\n")
+    tool.chmod(0o755)
+    _git(repo, "checkout", "-q", "-b", "work")
+    _write(repo, {"tests/test_tool.py": "import subprocess\n\ndef test_tool():\n"
+                  "    assert subprocess.check_output(['fixture-helper'], text=True).strip() == 'ready'\n"})
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    out = _fleet_test(repo, "--base", "main", "--", "-q")
+    assert out.returncode == 0 and "1 passed" in out.stdout, out.stdout + out.stderr
 
 
 def test_fleet_test_nothing_to_run_for_a_docs_change(repo):
@@ -477,3 +522,15 @@ def test_an_absolute_or_prefixed_path_still_names_the_file(repo):
                   "tests/test_abs.py": "P = '/srv/checkout/b/utils.py'\n\ndef test_a():\n    assert True\n"})
     assert ts.select(repo, ["b/utils.py"])["verdict"] == "targeted"
     assert ts.select(repo, ["a/utils.py"])["verdict"] == "full-required"
+
+
+def test_summary_only_changes_the_human_report():
+    result = {
+        "changed": ["a.py"], "verdict": "full-required", "full_reasons": ["reason"],
+        "tests": [{"file": "tests/test_a.py", "reasons": ["imports a"]}],
+        "hubs_not_followed": [{"file": "scripts/b.sh", "tests": 80}],
+    }
+    assert "tests/test_a.py" in ts.render(result)
+    assert ts.render(result, summary=True).splitlines() == [
+        "changed paths: 1", "verdict: FULL RUN REQUIRED", "  - reason",
+    ]

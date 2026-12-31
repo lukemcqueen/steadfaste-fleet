@@ -24,10 +24,10 @@ HIGH = {"verdict": "FINDINGS", "findings": [{
 
 
 class Stub:
-    """Chat-completions stub: records every request's auth header and answers a fixed verdict."""
+    """Chat-completions stub that returns a verdict for every file in the request."""
 
     def __init__(self, reply):
-        self.reply, self.auth, self.n = reply, [], 0
+        self.reply, self.auth, self.batches, self.ranges = reply, [], [], []
         outer = self
 
         class H(http.server.BaseHTTPRequestHandler):
@@ -35,10 +35,19 @@ class Stub:
                 pass
 
             def do_POST(self):
-                self.rfile.read(int(self.headers.get("Content-Length") or 0))
-                outer.n += 1
+                request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 outer.auth.append(self.headers.get("Authorization"))
-                body = json.dumps({"choices": [{"message": {"content": json.dumps(outer.reply)},
+                prompt = request["messages"][-1]["content"]
+                try:
+                    material = json.loads(prompt.rpartition("\n=== REVIEWED MATERIAL ===\n")[2])
+                except ValueError:
+                    outer.ranges.append(prompt)
+                    reply = HIGH
+                else:
+                    batch = [{"path": file["path"], "blob_sha": file["blob_sha"]} for file in material["files"]]
+                    outer.batches.append(batch)
+                    reply = {"files": [{**file, **outer.reply} for file in batch]}
+                body = json.dumps({"choices": [{"message": {"content": json.dumps(reply)},
                                                 "finish_reason": "stop"}],
                                    "usage": {"prompt_tokens": 100, "completion_tokens": 10}}).encode()
                 self.send_response(200)
@@ -117,7 +126,10 @@ def test_llm_backend_reviews_through_the_stub_and_closes_clean(world):
     finally:
         stub.stop()
     assert closed.startswith("🔓 Governance session"), closed
-    assert stub.n >= 1 and set(stub.auth) == {"Bearer " + FAKE_KEY}
+    assert stub.auth == ["Bearer " + FAKE_KEY]
+    sha = subprocess.check_output(["git", "rev-parse", "HEAD:feature.py"], cwd=world["ws"],
+                                  env=throwaway_git_env(world["ws"]), text=True).strip()
+    assert stub.batches == [[{"path": "feature.py", "blob_sha": sha}]]
     s = _summary(world)
     assert s["cycles"]["closed"] == 1 and s["reviews"]["count"] == 1
     assert s["reviews"]["verdicts"] == {"CLEAN": 1} and s["reviews"]["skipped"] == 0
@@ -135,7 +147,7 @@ def test_off_backend_never_calls_the_reviewer_and_records_a_skip(world):
     finally:
         stub.stop()
     assert closed.startswith("🔓 Governance session"), closed
-    assert stub.n == 0
+    assert stub.auth == [] and stub.batches == []
     s = _summary(world)
     assert s["cycles"]["closed"] == 1 and s["reviews"]["count"] == 0
     assert s["reviews"]["skipped"] == 1 and s["closed_without_verdict"] == 1
@@ -151,11 +163,62 @@ def test_a_blocking_finding_refuses_the_close_and_is_counted(world):
     finally:
         stub.stop()
     assert not refused.startswith("🔓 Governance session"), refused
+    assert stub.auth == ["Bearer " + FAKE_KEY]
     s = _summary(world)
     assert s["cycles"]["closed"] == 0
     assert s["close_refusals"].get("FINDINGS") == 1
     assert s["calls"]["refused_by_tool"].get("end_change") == 1
     assert set(s["reviews"]["verdicts"]) == {"FINDINGS"}      # the range row and its blob row
+
+
+def test_close_after_exact_bulk_rereview_does_not_call_the_range_reviewer(world):
+    _give_origin(world)
+    stub = Stub(HIGH)
+    env = {**base_env(world, "llm"), "ADVERSARIAL_REVIEW_BASE_URL": stub.url}
+    server = Srv(env, key=FAKE_KEY)
+    ws = world["ws"]
+    path = ws / "mcp-servers" / "loop-gov-mcp.py"
+    try:
+        wait_ready(world["root"])
+        server.start()
+        began = server.tool("begin_change", task_id="t1", description="add reviewed feature", repo_path=str(ws))
+        assert began.startswith("🔒 Governance session started"), began
+        time.sleep(1.2)
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("".join(f"value_{i} = {i}\n" for i in range(80)))
+        git(ws, "add", str(path.relative_to(ws)))
+        git(ws, "commit", "-qm", "wide feature")
+        scores = {"completeness": 8, "quality": 8, "progress": 8}
+        refused = server.tool("end_change", task_id="t1", note="initial version", **scores)
+        assert "ADV-STUB-1" in refused, refused
+
+        path.write_text("VALUE = 1\n")
+        git(ws, "add", str(path.relative_to(ws)))
+        git(ws, "commit", "--amend", "-qm", "narrow fix")
+        stub.reply = CLEAN
+        read_key, write_key = os.pipe()
+        try:
+            os.write(write_key, FAKE_KEY.encode())
+            os.close(write_key)
+            reviewed = subprocess.run(
+                [sys.executable, str(REPO / "ops/scripts/loop-gov.py"), "rereview_change",
+                 json.dumps({"task_id": "t1", "note": "fixed exact finding"})],
+                env={**env, "FLEET_EVAL_KEY_FD": str(read_key)}, pass_fds=(read_key,),
+                cwd=ws, capture_output=True, text=True, timeout=60)
+        finally:
+            os.close(read_key)
+        assert reviewed.returncode == 0 and "passed bulk re-review" in reviewed.stdout, (
+            reviewed.stdout + reviewed.stderr)
+        assert len(stub.batches) == 2 and not stub.ranges
+
+        closed = server.tool("end_change", task_id="t1", note="close after exact re-review", **scores)
+        # The fixture has no full receipt for this always-review path. Reaching
+        # the separate acceptance gate proves the ordinary close reused review.
+        assert "no test receipt covers this range" in closed, closed
+        assert len(stub.batches) == 2 and not stub.ranges
+    finally:
+        server.close()
+        stub.stop()
 
 
 def test_off_is_refused_outside_eval_mode():

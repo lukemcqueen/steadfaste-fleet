@@ -34,6 +34,8 @@ import subprocess
 import time
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location(
     "loop_gov_session_scope", REPO / "mcp-servers" / "loop-gov-mcp.py")
@@ -410,6 +412,38 @@ def test_peer_session_paths_are_not_demanded_of_this_session(tmp_path):
     peers = mcp._peer_session_range_paths(repo, base, MY_SESSION)
     assert peers == {"peer/thing.py"}
     assert "mine.py" not in peers
+
+
+def test_bulk_review_can_cover_uncovered_paths_after_the_peer_session_closes(tmp_path, monkeypatch):
+    repo = _init_repo(tmp_path)
+    base = _commit(repo, "base.txt", "chore: base")
+    path = "peer/tab\tand trailing space "
+    _commit(repo, path, "feat: peer", trailer=OTHER_SESSION)
+    _commit(repo, "mine.py", "feat: mine", trailer=MY_SESSION)
+    lock = {"session_id": OTHER_SESSION, "repo_path": str(repo)}
+    monkeypatch.setattr(mcp, "_live_locks", lambda: [lock])
+    assert mcp._peer_session_range_paths(repo, base, MY_SESSION, active_only=True) == {path}
+    monkeypatch.setattr(mcp, "_live_locks", lambda: [])
+    assert mcp._peer_session_range_paths(repo, base, MY_SESSION, active_only=True) == set()
+
+
+def test_bulk_review_refuses_a_present_peers_unresolved_git_identity(tmp_path, monkeypatch):
+    repo = _init_repo(tmp_path)
+    base = _commit(repo, "base.txt", "chore: base")
+    _commit(repo, "peer.py", "feat: peer", trailer=OTHER_SESSION)
+    _commit(repo, "mine.py", "feat: mine", trailer=MY_SESSION)
+    peer = tmp_path / "active-peer"
+    _git(repo, "worktree", "add", "--detach", str(peer))
+    real_common = mcp._git_common_dir
+    lock = {"session_id": OTHER_SESSION, "repo_path": str(peer)}
+    monkeypatch.setattr(mcp, "_live_locks", lambda: [lock])
+    monkeypatch.setattr(mcp, "_git_common_dir", lambda path, **kwargs:
+                        None if path == peer else real_common(path, **kwargs))
+    with pytest.raises(ValueError, match="cannot verify repository ownership for the active peer"):
+        mcp._peer_session_range_paths(repo, base, MY_SESSION, active_only=True)
+    # A lock for a session with no commit trailer in this range cannot own a path here.
+    lock["session_id"] = "unrelated-session"
+    assert mcp._peer_session_range_paths(repo, base, MY_SESSION, active_only=True) == set()
 
 
 def test_a_path_i_touched_last_is_mine_again(tmp_path):

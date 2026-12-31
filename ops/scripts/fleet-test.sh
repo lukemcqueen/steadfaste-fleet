@@ -4,6 +4,7 @@
 #
 #   fleet-test.sh                 select (lib/test-select.py), print the selection and reasons, run those test files
 #   fleet-test.sh --dry-run       print the selection and stop
+#   fleet-test.sh --review        run a small applicable selection for the code-review gate
 #   fleet-test.sh --full          full suite in a temporary clean worktree of HEAD (uncommitted changes are NOT in it)
 #                                 A full run (asked for or required) also takes in all work already merged into the
 #                                 repo's main branch, here or on origin, on a new land/<time> branch: land that one.
@@ -30,14 +31,25 @@
 # Interpreter: $FLEET_TEST_PYTHON, else the repo's .venv, else the fleet venv, else python3.
 set -uo pipefail
 
+# Launchers and coding agents can inherit only the system PATH. Keep the caller's
+# tool choices first and add installed Fleet and package-manager bins as fallbacks.
+for tool_dir in "${HOME}/.steadfaste-fleet/venv/bin" "${HOME}/.hermes/bin" "${HOME}/.local/bin" \
+                /opt/homebrew/opt/libpq/bin /opt/homebrew/bin /usr/local/bin; do
+  if [[ -d "$tool_dir" && ":${PATH:-}:" != *":$tool_dir:"* ]]; then
+    PATH="${PATH:+$PATH:}$tool_dir"
+  fi
+done
+export PATH
+
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 STATE="${STEADFASTE_STATE_DIR:-${HOME}/.steadfaste-fleet/state}"
-full=0; in_place=0; dry=0; alone=0; base=""; pytest_args=(); combine=()
+full=0; in_place=0; dry=0; alone=0; review=0; base=""; pytest_args=(); combine=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --full) full=1 ;;
     --in-place) in_place=1 ;;
     --dry-run) dry=1 ;;
+    --review) review=1 ;;
     --alone) alone=1 ;;
     --combine)
       while [[ $# -ge 2 && "$2" != -* ]]; do combine+=("$2"); shift; done
@@ -50,10 +62,18 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
+if [[ "$review" == 1 && ${#combine[@]} -gt 0 ]]; then
+  echo "fleet-test: --review does not go with --combine" >&2
+  exit 2
+fi
 if [[ ${#combine[@]} -gt 0 && ( "$in_place" == 1 || "$dry" == 1 ) ]]; then
   echo "fleet-test: --combine does not go with --in-place or --dry-run" >&2; exit 2
 fi
 if [[ "$in_place" == 1 && "$full" == 0 ]]; then echo "fleet-test: --in-place goes with --full" >&2; exit 2; fi
+if [[ "$review" == 1 && ( "$full" == 1 || "$alone" == 1 ) ]]; then
+  echo "fleet-test: --review selects focused checks before the separate full gate" >&2
+  exit 2
+fi
 
 REPO="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "fleet-test: not in a git checkout" >&2; exit 2; }
 SELECT="${FLEET_TEST_SELECT:-}"
@@ -91,6 +111,7 @@ fi
 
 choose() {  # sets selection and sel_rc for REPO
   local sel_file; local sel_args=(--repo "$REPO"); [[ -n "$base" ]] && sel_args+=(--base "$base")
+  [[ "$dry" == 0 ]] && sel_args+=(--summary)
   sel_file="$(mktemp "${TMPDIR:-/tmp}/fleet-test-selection.XXXXXX")"
   python3 "$SELECT" "${sel_args[@]}" --json-file "$sel_file"; sel_rc=$?
   selection="$(cat "$sel_file" 2>/dev/null)"; rm -f "$sel_file"
@@ -98,6 +119,51 @@ choose() {  # sets selection and sel_rc for REPO
 }
 choose
 field() { python3 -c 'import json,sys; d=json.load(sys.stdin); v=d[sys.argv[1]]; print("\n".join(v) if isinstance(v,list) else v)' "$1" <<<"$selection"; }
+
+if [[ "$review" == 1 ]]; then
+  if ! review_files="$(python3 -c '
+import json, sys
+selection = json.load(sys.stdin)
+files = selection["review_test_files"]
+selected = selection["test_files"]
+suite = selection["suite_files"]
+verdict_status = {"targeted": 0, "full-required": 3}
+if verdict_status.get(selection["verdict"]) != int(sys.argv[1]) or type(suite) is not int or suite < 0:
+    sys.exit("invalid selector verdict")
+for paths in (files, selected):
+    if not isinstance(paths, list) or any(
+        not isinstance(path, str) or not path or path.startswith("-") or "\n" in path or "\r" in path
+        for path in paths
+    ):
+        sys.exit("invalid selected file list")
+if selected and not files:
+    sys.exit("applicable tests were omitted from the focused selection")
+print("\n".join(files))
+' "$sel_rc" <<<"$selection")"; then
+    echo "fleet-test: the selector returned an invalid focused selection" >&2
+    exit 2
+  fi
+  [[ "$dry" == 0 ]] || exit 0
+  files=(); while IFS= read -r f; do [[ -n "$f" ]] && files+=("$f"); done <<<"$review_files"
+  cd "$REPO" || exit 2
+  if [[ ${#files[@]} -gt 0 ]]; then
+    printf 'fleet-test: focused review check: %s\n' "${files[@]}"
+    FLEET_TEST_KIND=targeted exec "$PY" -m pytest "${files[@]}" ${pytest_args[@]+"${pytest_args[@]}"}
+  fi
+  if [[ -f ops/scripts/test-command.sh ]]; then
+    if [[ ! -x ops/scripts/test-command.sh ]]; then
+      echo "fleet-test: configured ops/scripts/test-command.sh is not executable" >&2
+      exit 2
+    fi
+    exec "$PY" "$HERE/lib/test-receipt-check.py" run --repo "$REPO" -- ops/scripts/test-command.sh
+  fi
+  if [[ $sel_rc -eq 3 && "$(field suite_files)" -gt 0 ]]; then
+    echo "fleet-test: no focused tests are mapped for this range. Run fleet-test.sh for the required full tests." >&2
+    exit 3
+  fi
+  echo "fleet-test: no configured tests selected for code review"
+  exit 0
+fi
 
 dirty=0; [[ -n "$(git -C "$REPO" status --porcelain 2>/dev/null)" ]] && dirty=1
 if [[ "$full" == 0 && $sel_rc -eq 3 ]]; then

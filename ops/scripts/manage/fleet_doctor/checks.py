@@ -61,6 +61,7 @@ _pin_stdlib_queue()
 _scripts_dir = Path(__file__).resolve().parents[2]
 if str(_scripts_dir) not in sys.path:
     sys.path.insert(0, str(_scripts_dir))
+from fleet_lib.context_budget import COMPACT_AT_TOKENS as _USAGE_COMPACT_WINDOW
 from fleet_lib.env import get as fleet_env_get
 
 from .router_layer import config_model_state
@@ -1361,11 +1362,13 @@ _CANDOR_MAX_AGE_DAYS = 15  # the probe is weekly: two missed runs
 
 def _candor_models() -> list:
     """Every model the weekly probe should have measured on this host."""
-    from fleet_lib import claude_reviewer, models
+    from fleet_lib import claude_reviewer, codex_reviewer, models
     names = [models.get_session_model()["model"], models.get_cron_model()]
     names = [models._strip_routing_label(n)[0] for n in names if n]
     if claude_reviewer.is_claude_backend():
         names.append(claude_reviewer.reviewer_label())
+    elif codex_reviewer.is_codex_backend():
+        names.append(codex_reviewer.codex_reviewer_label())
     else:
         names.append(models._strip_routing_label(models.get_reviewer_model())[0])
     return list(dict.fromkeys(names))
@@ -1683,7 +1686,6 @@ _USAGE_DENY_RULES = (
   "Read(node_modules/**)", "Read(.venv/**)", "Read(__pycache__/**)", "Read(dist/**)",
   "Read(*.min.js)", "Read(package-lock.json)", "Read(yarn.lock)", "Read(pnpm-lock.yaml)",
   "Read(poetry.lock)", "Read(uv.lock)", "Read(Cargo.lock)")
-_USAGE_COMPACT_WINDOW = 200000
 _USAGE_MAX_CLAUDE_MD_LINES = 200
 
 

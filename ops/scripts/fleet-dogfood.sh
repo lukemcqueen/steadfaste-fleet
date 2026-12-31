@@ -13,6 +13,7 @@
 #    fleet-dogfood.sh --quiet    # doctor output compact
 #    fleet-dogfood.sh --doctor-only  # skip pull/deploy, just verify
 #    fleet-dogfood.sh --force    # fleet-update --force-all
+#    fleet-dogfood.sh --deploy-tip=<sha>  # deploy the exact tip selected by Fleet landing
 #
 #  Exit 0 = deployed state verified clean (doctor no FAIL).
 #  Exit 1 = something failed; fix before claiming done.
@@ -49,6 +50,8 @@ DOCTOR="${REPO}/ops/scripts/manage/fleet-doctor.py"
 QUIET=""
 FORCE=""
 DOCTOR_ONLY=""
+DEPLOY_TIP=""
+DEPLOY_SOURCE=""
 
 # Orchestrator scope (Luke correction 2026-08-05): dogfood verifies the
 # deployed steadfaste-fleet state end-to-end — that is an orchestrator's
@@ -94,14 +97,29 @@ if ! _detect_orch && ! _is_full_fleet_committer; then
   exit 1
 fi
 
+# Landing uses the same authorization before restoring a pre-pin revision.
+if [[ "$#" == 1 && "$1" == "--authorize-only" ]]; then
+  exit 0
+fi
+
 for arg in "$@"; do
   case "$arg" in
     --quiet) QUIET=1 ;;
     --force) FORCE="--force-all" ;;
     --doctor-only) DOCTOR_ONLY=1 ;;
-    *) echo "unknown arg: $arg (use --quiet / --force / --doctor-only)"; exit 2 ;;
+    --deploy-tip=*)
+      DEPLOY_TIP="${arg#*=}"
+      if [[ ! "$DEPLOY_TIP" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+        echo "fleet-dogfood: --deploy-tip requires a full commit SHA" >&2
+        exit 2
+      fi ;;
+    *) echo "unknown arg: $arg (use --quiet / --force / --doctor-only / --deploy-tip=<sha>)"; exit 2 ;;
   esac
 done
+if [[ -n "$DEPLOY_TIP" && -n "$DOCTOR_ONLY" ]]; then
+  echo "fleet-dogfood: --deploy-tip requires deployment" >&2
+  exit 2
+fi
 
 [[ -f "$DOCTOR" ]] || { echo "❌ doctor not found at $DOCTOR"; exit 1; }
 
@@ -202,6 +220,9 @@ if [[ -z "$DOCTOR_ONLY" ]]; then
   # idempotent, so a run that never unlocked is a harmless no-op.
   _dogfood_relock() {
     local _rc=$?
+    if [[ -n "$DEPLOY_SOURCE" ]]; then
+      git -C "$REPO" worktree remove --force "$DEPLOY_SOURCE" 2>/dev/null || rmdir "$DEPLOY_SOURCE" 2>/dev/null || true
+    fi
     _dogfood_finish "$_rc"
     bash -c 'hermes-plugin-lock lock 2>/dev/null || sudo -n hermes-plugin-lock lock' >/dev/null 2>&1 || true
     if [[ $_rc -ne 0 ]]; then
@@ -218,7 +239,33 @@ if [[ -z "$DOCTOR_ONLY" ]]; then
   # not rebase over it: refuse when anything local exists, and abort a failed
   # rebase rather than walking away from it.
   _pull_log="${TMPDIR:-/tmp}/fleet-dogfood-pull.log"
-  (cd "$REPO" && {
+  if [[ -n "$DEPLOY_TIP" ]]; then
+    if [[ "$(git -C "$REPO" symbolic-ref --quiet --short HEAD)" != main ]] ||
+       ! _tree_status=$(git -C "$REPO" status --porcelain) || [[ -n "$_tree_status" ]]; then
+      echo "fleet-dogfood: pinned deployment requires a clean main checkout" >&2
+      exit 1
+    fi
+    if ! git -C "$REPO" merge-base --is-ancestor "$DEPLOY_TIP" refs/remotes/origin/main ||
+       ! git -C "$REPO" merge --ff-only "$DEPLOY_TIP" ||
+       [[ "$(git -C "$REPO" rev-parse HEAD)" != "$DEPLOY_TIP" ]] ||
+       ! _tree_status=$(git -C "$REPO" status --porcelain) || [[ -n "$_tree_status" ]]; then
+      echo "fleet-dogfood: could not prepare the exact landing tip $DEPLOY_TIP" >&2
+      exit 1
+    fi
+    DEPLOY_SOURCE=$(mktemp -d "${TMPDIR:-/tmp}/fleet-dogfood-source.XXXXXX") || exit 1
+    if ! git -C "$REPO" worktree add --quiet --detach "$DEPLOY_SOURCE" "$DEPLOY_TIP"; then
+      echo "fleet-dogfood: could not isolate deployment source at $DEPLOY_TIP" >&2
+      exit 1
+    fi
+    UPDATE="$DEPLOY_SOURCE/ops/scripts/fleet-update.sh"
+    DOCTOR="$DEPLOY_SOURCE/ops/scripts/manage/fleet-doctor.py"
+    if [[ ! -f "$DOCTOR" ]] || ! grep -Fqx '# fleet-pinned-deploy-v1' "$UPDATE"; then
+      echo "fleet-dogfood: $DEPLOY_TIP does not support pinned deployment"
+      exit 1
+    fi
+    export FLEET_REPO="$REPO"
+  else
+    (cd "$REPO" && {
       if [[ -n "$(git log --oneline "origin/${_DEFAULT_BRANCH}..HEAD" 2>/dev/null)" ]]; then
         echo "   (unpushed local commits present — skipping pull; local work is what we verify)"
       elif [[ -n "$(git status --porcelain 2>/dev/null)" ]]; then
@@ -231,6 +278,7 @@ if [[ -z "$DOCTOR_ONLY" ]]; then
         git rebase --abort 2>/dev/null || true
       fi
     })
+  fi
 
   echo "   ✓ pull: $((SECONDS - _P0))s"
 
@@ -241,10 +289,16 @@ if [[ -z "$DOCTOR_ONLY" ]]; then
     _P0=$SECONDS
     # The deploy writes the start of each of its steps into this run's record (see _step
     # in fleet-update.sh), so the record says where inside the deploy the time went.
-    FLEET_DOGFOOD_RUNS="$_RUNS" FLEET_DOGFOOD_RUN_ID="$_RUN_ID" \
-      bash "$UPDATE" ${FORCE:-} 2>&1 | awk '{ print "   " $0; fflush() }'
+    _deploy_args=()
+    if [[ -n "$FORCE" ]]; then _deploy_args+=("$FORCE"); fi
+    if [[ -n "$DEPLOY_TIP" ]]; then _deploy_args+=("--pinned-tip=$DEPLOY_TIP"); fi
+    if ! FLEET_DOGFOOD_RUNS="$_RUNS" FLEET_DOGFOOD_RUN_ID="$_RUN_ID" \
+      bash "$UPDATE" ${_deploy_args[@]+"${_deploy_args[@]}"} 2>&1 | awk '{ print "   " $0; fflush() }'; then
+      exit 1
+    fi
     echo "   ✓ deploy: $((SECONDS - _P0))s"
   else
+    [[ -z "$DEPLOY_TIP" ]] || { echo "fleet-dogfood: update script not found at $UPDATE" >&2; exit 1; }
     echo "⚠️  update script not found — skipping deploy (doctor-only state)"
   fi
 else

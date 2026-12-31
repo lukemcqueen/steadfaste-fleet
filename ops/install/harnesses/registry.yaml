@@ -282,6 +282,11 @@ harnesses:
       - 'hermes mcp list | grep fleet-context'
       - 'Call mcp__fleet_context__mem_context; the peer card must come back.'
     capabilities:
+      compaction:
+        adapter: native-config
+        register: ops/scripts/install/install-soft-session-cap.sh
+        why: |
+          Applies the shared compaction limit through the Hermes configuration CLI.
       context:
         adapter: mcp
         register: ops/scripts/install/install-hermes-mcp.sh
@@ -527,6 +532,11 @@ harnesses:
       - 'Call session_identity on the registered review transport; until a session-key adapter is tested, it must report per-repo, shared (not env, unique). [RAN 2026-12-01: identity_source=per-repo, shared_identity=true — matches the documented fail-closed expectation]'
       - 'OWED (needs a Codex account session, not yet run): Codex /skills lists the deployed ~/.agents/skills and a fleet skill can be explicitly invoked. The deployed tree itself is verified: ~/.agents/skills is a symlink to the deployed skills dir (78 entries).'
     capabilities:
+      compaction:
+        adapter: native-config
+        register: ops/scripts/install-codex-usage-defaults.sh
+        why: |
+          Installs the shared default through the native Codex config API and preserves explicit settings.
       context:
         adapter: mcp
         register: ops/scripts/install/install-codex-mcp.sh

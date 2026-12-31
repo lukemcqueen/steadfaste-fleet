@@ -238,6 +238,7 @@ def summarize(root):
         # blob_reviews, which carries no cycle id. The DB is private to one cell, so every row there is
         # this cell's. They are counted as real reviews, split out so a reader can tell the two apart.
         blobs = _query(conn, "SELECT verdict FROM blob_reviews")
+        blobs += _query(conn, "SELECT verdict FROM bulk_path_reviews")
         blob_verdicts = {}
         for b in blobs:
             blob_verdicts[b["verdict"]] = blob_verdicts.get(b["verdict"], 0) + 1

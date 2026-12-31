@@ -80,6 +80,10 @@ console.log(`ext : ${EXT}\n`);
 
 // ── a stub CLI: records what the extension asked for, touches no store ──────
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-verify-"));
+const policyDir = path.join(tmp, "scripts", "fleet_lib");
+fs.mkdirSync(policyDir, { recursive: true });
+fs.writeFileSync(path.join(policyDir, "context_budget.json"), JSON.stringify({ compact_at_tokens: 200_000 }));
+process.env.FLEET_DEPLOY_HOME = tmp;
 const callsLog = path.join(tmp, "calls.jsonl");
 const stubCli = path.join(tmp, "stub-cli.py");
 fs.writeFileSync(stubCli, `import json, os, sys
@@ -168,6 +172,33 @@ note(tools.length === 0,
 // ── 2. the hooks that own WHEN a checkpoint is written ──────────────────────
 for (const h of ["before_agent_start", "turn_end", "session_before_compact", "tool_result"]) {
   note(typeof hooks[h] === "function", `hook registered: ${h}`);
+}
+
+// Demonstrate the real Pi extension calls native compaction once in the
+// supported settled hook and leaves interrupted or queued work alone.
+if (typeof hooks.agent_settled === "function") {
+  let count = 0;
+  let tokens = 199_999;
+  let pending = false;
+  const ctx = {
+    getContextUsage: () => ({ tokens, contextWindow: 400_000 }),
+    sessionManager: { getSessionId: () => "compaction-test" },
+    hasPendingMessages: () => pending,
+    compact: () => { count += 1; },
+  };
+  await hooks.agent_settled({}, ctx);
+  note(count === 0, "Fleet compaction stays quiet below the shared threshold");
+  tokens = 200_000;
+  await hooks.agent_settled({ aborted: true }, ctx);
+  pending = true;
+  await hooks.agent_settled({}, ctx);
+  note(count === 0, "Fleet compaction leaves interrupted or queued work alone");
+  pending = false;
+  await hooks.agent_settled({}, ctx);
+  await hooks.agent_settled({}, ctx);
+  note(count === 1, "Fleet compaction runs at the threshold and suppresses immediate retries");
+} else {
+  note(false, "Fleet automatic compaction hook is registered");
 }
 
 // ── 3. DRIVE the hooks and check what the extension asked the store to do ───

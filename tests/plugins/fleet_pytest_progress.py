@@ -188,6 +188,7 @@ class ProgressPlugin:
         self.all_ids: list = []
         self.parallel = False                  # True once a pytest-xdist worker has reported its collection
         self.finished: set = set()
+        self.passed_files: set[str] = set()
         self.counts = {"pass": 0, "fail": 0, "skip": 0}
         self.current = None
         self.current_started = 0.0
@@ -267,6 +268,7 @@ class ProgressPlugin:
                 "kind": "full" if full else "targeted", "declared_kind": os.environ.get("FLEET_TEST_KIND"),
                 "files_run_fully": sorted(rel(f) for f in by_file if f not in partial),
                 "files_partial": sorted(rel(f) for f in partial), "counts": dict(self.counts),
+                "files_passed": sorted(rel(f) for f in self.passed_files),
                 "exit_status": int(exitstatus), "narrowing": narrowing, "args": args,
                 "started": round(self.started), "finished": round(time.time())})
             _say(f"[test-receipt] {path}")
@@ -352,6 +354,8 @@ class ProgressPlugin:
                 self.finished.add(report.nodeid)
                 key = "fail" if report.failed else "skip" if report.skipped else "pass"
                 self.counts[key] += 1
+                if key == "pass":
+                    self.passed_files.add(report.nodeid.split("::", 1)[0])
             elif report.when == "teardown" and report.failed:
                 self.counts["fail"] += 1
 

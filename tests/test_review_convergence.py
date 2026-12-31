@@ -57,7 +57,7 @@ class _Model:
     def __init__(self, reply):
         self.reply, self.prompts = reply, []
 
-    def __call__(self, prompt, db_path=None):
+    def __call__(self, prompt, db_path=None, *, depth="deep"):
         self.prompts.append(prompt)
         return self.reply
 
@@ -307,7 +307,7 @@ def ranged(gov, monkeypatch):
     """The close's range resolution pointed at a fixed blob set; no git, no network."""
     monkeypatch.setattr(gov, "_lock_repo", lambda lock: Path("/nonexistent-repo"))
     monkeypatch.setattr(gov, "_session_push_blobs",
-                        lambda repo, sid: ("base", dict(BLOBS), [], set(), []))
+                        lambda repo, sid, **_: ("base", dict(BLOBS), [], set(), []))
     monkeypatch.setattr(gov, "_review_template_text", lambda repo: _TEMPLATE_TEXT)
     return gov
 

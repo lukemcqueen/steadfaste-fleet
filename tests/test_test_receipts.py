@@ -285,6 +285,76 @@ def test_known_bad_a_targeted_run_never_covers_a_change_that_needs_the_full_suit
     assert "the gate asked for a full run" in _scan(tmp_path, repo, "HEAD~1", "HEAD", "--need-full")
 
 
+def test_review_gate_requires_applicable_focused_evidence_and_retains_full_landing_gate(
+        repo, tmp_path, monkeypatch):
+    base = _git(repo, "rev-parse", "HEAD")
+    _write(repo, {"conftest.py": "# test infrastructure\n",
+                  "tests/test_a.py": TEST_A + "\n# focused check for the changed infrastructure\n"})
+    _commit(repo, "change test infrastructure")
+    slug = rc.repo_slug(repo)
+    state = _state(tmp_path)
+    assert rc.scan(state, slug, repo, base, "HEAD", review=True)[0] is None
+    env = {k: v for k, v in os.environ.items() if k not in CLEAN}
+    env.update(PYTHONPATH=str(REPO / "tests/plugins"), HOME=str(tmp_path / "home"),
+               FLEET_TEST_PYTHON=PY, STEADFASTE_STATE_DIR=str(state),
+               STEADFASTE_HEAVY_SLOT_DIR=str(tmp_path / "slots"),
+               STEADFASTE_PROGRESS_FILE=str(tmp_path / "p.json"),
+               STEADFASTE_PROGRESS_HISTORY=str(tmp_path / "h.json"))
+    _write(repo, {"conftest.py": "# different working tree, suite still passes\n"})
+    run = subprocess.run(["bash", str(REPO / "ops/scripts/fleet-test.sh"), "--review", "--base", base],
+                         cwd=repo, env=env, capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0 and "focused review check" in run.stdout, run.stdout + run.stderr
+    receipt, reason = rc.scan(state, slug, repo, base, "HEAD", review=True)
+    assert receipt is None and "conftest.py" in reason
+    _git(repo, "restore", "conftest.py")
+    run = subprocess.run(["bash", str(REPO / "ops/scripts/fleet-test.sh"), "--review", "--base", base],
+                         cwd=repo, env=env, capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0, run.stdout + run.stderr
+    receipt, _ = rc.scan(state, slug, repo, base, "HEAD", review=True)
+    assert receipt and rc.scan(state, slug, repo, base, "HEAD")[0] is None
+    spec = importlib.util.spec_from_file_location("focused_review_receipt_gate",
+                                                 REPO / "mcp-servers/loop-gov-mcp.py")
+    server = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(server)
+    monkeypatch.setattr(server, "HOME", tmp_path / "home")
+    monkeypatch.setenv("STEADFASTE_STATE_DIR", str(state))
+    _git(repo, "update-ref", "refs/remotes/origin/main", base)
+    lock = {"repo_path": str(repo), "repo_slug": slug}
+    cycle = {}
+    block = server._focused_review_gate(lock, cycle)
+    assert block is None, block.content[0].text if block else ""
+    assert cycle["_focused_review_range"] == (base, _git(repo, "rev-parse", "HEAD"))
+    _write(repo, {"conftest.py": "# different test infrastructure\n"})
+    _commit(repo, "change after focused tests")
+    assert rc.scan(state, slug, repo, base, "HEAD", review=True)[0] is None
+    assert server._focused_review_gate(lock, {}) is not None
+
+
+def test_review_rejects_a_passing_run_when_only_unrelated_tests_passed(repo, tmp_path):
+    base = _git(repo, "rev-parse", "HEAD")
+    _write(repo, {"tests/test_a.py": "import pytest\nA = 'src/a.py'\n"
+                                    "def test_a(): pytest.skip('applicable test did not exercise code')\n"})
+    _commit(repo, "change an applicable test")
+    run = _pytest(repo, tmp_path, "tests/test_a.py", "tests/test_b.py")
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "1 passed" in run.stdout and "1 skipped" in run.stdout
+    receipt, reason = rc.scan(_state(tmp_path), rc.repo_slug(repo), repo, base, "HEAD", review=True)
+    assert receipt is None and "applicable" in reason
+
+
+def test_review_requires_exact_full_evidence_if_no_focused_test_is_mapped(repo, tmp_path):
+    base = _git(repo, "rev-parse", "HEAD")
+    _write(repo, {"src/unknown.py": "NEW = True\n"})
+    _commit(repo, "unmapped code")
+    run = _pytest(repo, tmp_path, "tests/test_a.py")
+    assert run.returncode == 0
+    state, slug = _state(tmp_path), rc.repo_slug(repo)
+    receipt, reason = rc.scan(state, slug, repo, base, "HEAD", review=True)
+    assert receipt is None and "full" in reason
+    assert _pytest(repo, tmp_path).returncode == 0
+    assert rc.scan(state, slug, repo, base, "HEAD", review=True)[0]
+
+
 def test_known_bad_a_helper_the_run_saw_but_the_commit_lacks_is_not_covered(repo, tmp_path):
     """The tests passed with an uncommitted helper in the tree; the commit holds only the caller."""
     _write(repo, {"src/a.py": "A = 2\n", "src/helper.py": "H = 1\n",

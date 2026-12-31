@@ -64,9 +64,11 @@ def gov(monkeypatch):
     monkeypatch.chdir(proj)
 
     mod._begin_change({"task_id": "oc-1", "description": "one-call close"})
+    started_at = mod._read_lock(None)["started_at"]
     (proj / "work.txt").write_text("x\ny\n")
     subprocess.run(["git", "-C", str(proj), "add", "work.txt"], capture_output=True)
-    subprocess.run(["git", "-C", str(proj), "commit", "-q", "-m", "work"], capture_output=True)
+    subprocess.run(["git", "-C", str(proj), "commit", "-q", "-m", "work"], capture_output=True,
+                   env={**os.environ, "GIT_COMMITTER_DATE": started_at}, check=True)
     return mod, state
 
 
@@ -92,6 +94,50 @@ def test_scores_on_end_change_close_and_release(gov):
     row = _latest_cycle(mod)
     assert row is not None and row["decision"] != "PENDING"
     assert float(row["composite"]) > 0
+
+
+def test_opening_head_is_used_only_while_it_is_an_ancestor(gov):
+    mod, _ = gov
+    repo = Path.cwd()
+    lock = mod._read_lock(None)
+
+    def git(*args, env=None):
+        return subprocess.check_output(["git", *args], cwd=repo, env=env,
+                                       text=True, stderr=subprocess.PIPE).strip()
+
+    assert mod._review_window_base(repo, lock) == git("rev-parse", "HEAD^") == lock["head_at_start"]
+    git("checkout", "--orphan", "rewritten")
+    git("commit", "-qm", "replacement history",
+        env={**os.environ, "GIT_COMMITTER_DATE": lock["started_at"]})
+    assert mod._review_window_base(repo, lock) == git("rev-parse", "HEAD")
+
+
+def test_retry_after_range_preparation_timeout_uses_exact_bulk_coverage(gov, monkeypatch):
+    mod, state = gov
+    batches = []
+    monkeypatch.setattr(mod, "_review_template_text", lambda _: mod.REVIEW_MARKER)
+    monkeypatch.setattr(mod, "_reviewer_backend", lambda: "llm")
+    monkeypatch.setattr(mod, "_reviewer_label", lambda _: "fixture")
+
+    def range_preparation(*args, **kwargs):
+        raise TimeoutError("range preparation ran out of time")
+
+    def reviewer(prompt, **kwargs):
+        files = json.loads(prompt.rpartition(f"\n{mod.REVIEW_MARKER}\n")[2])["files"]
+        batches.append([file["path"] for file in files])
+        return json.dumps({"files": [
+            {"path": file["path"], "blob_sha": file["blob_sha"], "verdict": "CLEAN", "findings": []}
+            for file in files
+        ]})
+
+    monkeypatch.setattr(mod, "_review_committed_range", range_preparation)
+    monkeypatch.setattr(mod, "_call_reviewer", reviewer)
+    first = mod._end_change({"task_id": "oc-1", "note": "test result",
+                             "completeness": 8, "quality": 8, "progress": 8})
+    assert "review window" in first.content[0].text and _locks(state)
+    second = mod._end_change({"task_id": "oc-1"})
+    assert not _locks(state), second.content[0].text
+    assert batches == [["work.txt"]]
 
 
 def test_unscored_reason_on_end_change_close_and_release(gov):

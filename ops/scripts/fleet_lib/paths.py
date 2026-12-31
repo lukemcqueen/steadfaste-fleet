@@ -74,16 +74,16 @@ def _repo_roots():
             if (p / "ops" / "scripts").is_dir()]
 
 
-def read_manifest(path) -> dict:
-    """Parse a ``deploy-manifest.tsv`` into a repo-path → deployed-path map."""
-    mapping = {}
+def read_manifest(path, *, all_entries=False):
+    """Read the deploy map. Verification can retain every registered destination."""
+    entries = []
     for line in Path(path).read_text().splitlines():
         if not line.strip() or line.startswith("#"):
             continue
         parts = line.split("\t")
         if len(parts) == 2:
-            mapping[parts[0]] = parts[1]
-    return mapping
+            entries.append((parts[0], parts[1]))
+    return entries if all_entries else dict(entries)
 
 
 def deploy_manifest():

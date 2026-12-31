@@ -49,8 +49,10 @@ missing value, unresolvable revision, or uncovered blob prints 0. Anything that 
 not an explicit, matching CLEAN is a no.
 """
 import json
+import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from pathlib import Path
 
 # Both sides of the comparison use this convention for a path that no longer
@@ -58,27 +60,32 @@ from pathlib import Path
 DELETED = "deleted"
 
 
-def range_blobs(repo, base, tip):
-    """{path: blob-sha at tip} for every path the range base..tip changes.
-
-    Returns None when the range cannot be resolved (bad revision, git missing),
-    so the caller treats it as "could not verify" rather than "nothing changed".
-    """
+def range_objects(repo, base, tip, *, timeout=30):
+    """Return each path's old and new object IDs and modes from the pinned trees."""
     try:
-        diff = subprocess.run(["git", "-C", str(repo), "diff", "--name-only", f"{base}..{tip}"],
-                              capture_output=True, text=True, timeout=30)
+        diff = subprocess.run(["git", "-C", str(repo), "--no-replace-objects", "diff", "--raw", "-z",
+                               "--no-renames", "--no-abbrev", "--ignore-submodules=none",
+                               f"{base}..{tip}", "--"],
+                              capture_output=True, timeout=timeout)
         if diff.returncode != 0:
             return None
+        fields = iter(diff.stdout.split(b"\0")[:-1])
         out = {}
-        for path in [ln.strip() for ln in diff.stdout.splitlines() if ln.strip()]:
-            rev = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "--quiet",
-                                  f"{tip}:{path}"],
-                                 capture_output=True, text=True, timeout=30)
-            sha = (rev.stdout or "").strip()
-            out[path] = sha if sha else DELETED
+        for header in fields:
+            old_mode, new_mode, old_sha, new_sha, _ = header.decode("ascii").split()
+            if not old_mode.startswith(":"):
+                return None
+            path = next(fields).decode("utf-8")
+            out[path] = (old_mode[1:], new_mode, old_sha, new_sha if new_mode != "000000" else DELETED)
         return out
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, ValueError, StopIteration, subprocess.SubprocessError):
         return None
+
+
+def range_blobs(repo, base, tip):
+    """Return exact tip blobs for all changed paths, including both sides of a rename."""
+    objects = range_objects(repo, base, tip)
+    return None if objects is None else {path: fields[3] for path, fields in objects.items()}
 
 
 def _covered(reviewed, queried):
@@ -89,6 +96,31 @@ def _covered(reviewed, queried):
         if reviewed.get(path) != sha:
             return False
     return True
+
+
+def _bulk_versions_current(evidence, blobs):
+    """Recheck exact verdict versions in a single read snapshot of the local store."""
+    if not isinstance(evidence, dict):
+        return False
+    database, repo_key, rules_rev = (evidence.get(k) for k in ("database", "repo_key", "rules_rev"))
+    diffs, versions = evidence.get("diffs"), evidence.get("versions")
+    if (not all(isinstance(value, str) and value for value in (database, repo_key, rules_rev))
+            or not isinstance(diffs, dict) or not isinstance(versions, dict)
+            or set(diffs) != set(blobs) or set(versions) != set(blobs)):
+        return False
+    try:
+        uri = Path(database).as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=0)) as conn:
+            conn.execute("BEGIN")
+            for path, sha in blobs.items():
+                row = conn.execute(
+                    "SELECT write_id FROM bulk_path_reviews WHERE repo_key=? AND path=? AND blob_sha=?"
+                    " AND diff_hash=? AND rules_rev=?", (repo_key, path, sha, diffs[path], rules_rev)).fetchone()
+                if row is None or not versions[path] or row[0] != versions[path]:
+                    return False
+            return True
+    except (OSError, ValueError, sqlite3.Error):
+        return False
 
 
 def authorises(receipt, tip, base, queried_blobs=None):
@@ -112,7 +144,14 @@ def authorises(receipt, tip, base, queried_blobs=None):
     # range: got True, want False).
     if tip == base:
         return False
-    if str(receipt.get("tip_sha") or "") == tip and str(receipt.get("base_sha") or "") == base:
+    exact = str(receipt.get("tip_sha") or "") == tip and str(receipt.get("base_sha") or "") == base
+    if receipt.get("review_scope") == "path-and-diff":
+        # A different base or tip can change the reviewed diff even for an identical blob.
+        # A fresh close can reuse the stored verdict when that diff still matches.
+        return (exact and _covered(receipt.get("reviewed_blobs"), queried_blobs)
+                and set(receipt["reviewed_blobs"]) == set(queried_blobs)
+                and _bulk_versions_current(receipt.get("bulk_verdicts"), queried_blobs))
+    if exact:
         return True
     # Content coverage — only when the caller could resolve the range's blobs.
     if queried_blobs is None:
@@ -155,7 +194,8 @@ MAX_MERGE_DEPTH = 12
 def _git_out(repo, *args):
     """The command's output, or None when it fails or cannot run."""
     try:
-        r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=60)
+        r = subprocess.run(["git", "-C", str(repo), "--no-replace-objects", *args],
+                           capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.SubprocessError):
         return None
     return r.stdout.strip() if r.returncode == 0 else None

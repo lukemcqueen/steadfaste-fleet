@@ -12,6 +12,39 @@ metadata:
     related_skills: [loop-governance, governance-lock-lifecycle, two-hard-rules]
 ---
 
+## Submit related work in bulk
+
+Use one request for a bounded batch of related changes. Consolidate whenever more than a few files
+or passages fit together. Each file still needs a verdict for its exact content. When a batch cannot
+fit, split by input size or dependencies and keep the remaining material in the largest coherent
+batches. Reuse covered verdicts and review only changed or uncovered files. If bulk review is missing,
+record the blocker instead of starting a series of one-file requests. This is the current workflow.
+The single-file windows discussed below describe earlier failures and their safeguards.
+
+Fleet allows up to 16 paths and 256 KiB of encoded review material per batch, with a 160 KiB
+limit per encoded file entry. Verdicts bind to the repository, exact path, blob SHA, diff,
+reviewer rules, and the other diffs shown in that request. Paths that share a blob can span
+batches and each needs its own verdict.
+Binary diffs and entries that exceed the limits stay uncovered. A bulk receipt requires
+complete coverage of its exact range, including an explicit verdict for each deletion diff.
+
+Every coding agent using Fleet takes the same close and landing path. The bulk request carries
+the latest close and re-review evidence within the encoded request budget. The evidence gives
+the reviewer context and each path still requires its own exact verdict. A pending response
+lists the remaining paths. Active peers can submit their own batches while the range is
+pending, and later closes reuse their exact verdicts. A closed peer session cannot leave
+an uncovered path permanently unavailable to the current session.
+An ordinary close preserves existing blockers. An explicit re-review can present new
+evidence for a blocked path while reusing every still-valid accepted verdict.
+
+The test selector adds installed tool directories when the launcher supplies a minimal
+`PATH`, keeping caller-selected tools first. For Fleet's own checkout, the landing
+job records the tested range and verification result in its status. It runs the deployed
+file and remote checks after dogfood and reports the deployment as verified only when
+those checks pass. The hourly landing sweep resumes pending verification when the
+checkout is idle. If main advances first, the next governed deployment also verifies
+the outstanding changes against the deployed files.
+
 ## A window cannot demand another window's content
 
 A per-blob window shows ONE file, so "commit the sibling's test bodies here" and "commit the
@@ -44,7 +77,7 @@ never close. Widening coverage this way is not weaker severity gating: a blockin
 refuses the close, and an UNJUDGED blob is still uncovered. When a range looks unclosable, check
 whether a judged blob is being held to CLEAN by mistake.
 
-## A path that does not exist at the tip is NOT reviewable — demanding it is a deadlock
+## How the earlier single-file review handled deletions
 
 `range_blobs` records a path the range changed but that is ABSENT at the tip with the sentinel
 `"deleted"` — a deletion, or every old path of a file that was RENAMED while the stored base
@@ -251,7 +284,7 @@ it actually needs. `unscored_reason` is for a cycle where NOTHING could be measu
 timed out, no change made — never a substitute for scores you can defend. Decisions are
 compared by CLASS, so a `LOOP` result still closes.
 
-## A close judges a WAVE of blobs per pass — count the passes before you start
+## Historical per-blob review windows
 
 The per-blob pass judges up to `CLOSE_BLOBS_PER_WINDOW` blobs per close, CONCURRENTLY, inside one
 bounded window (the window stays below the MCP client ceiling and is never raised). Verdicts are keyed

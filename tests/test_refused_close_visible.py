@@ -29,6 +29,8 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location("loop_gov_mcp_refused", REPO / "mcp-servers" / "loop-gov-mcp.py")
 mcp = importlib.util.module_from_spec(_spec)
@@ -234,6 +236,345 @@ def test_refused_close_visible() -> None:
                bool(m3) and str(m3.get("verdict")) == "REVIEWER_UNAVAILABLE", f"marker={m3}")
 
     assert not _F, f"{len(_F)} refused-close check(s) failed: {', '.join(_F)}"
+
+
+def test_codex_range_timeout_moves_the_next_close_to_exact_bulk_review(tmp_path, monkeypatch):
+    repo = _make_repo(tmp_path)
+    subprocess.run(["git", "update-ref", "refs/remotes/origin/main", "HEAD"], cwd=repo, check=True)
+    (repo / "second.py").write_text("VALUE = 2\n")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "two reviewable paths"], cwd=repo, check=True)
+    state = tmp_path / "state"
+    state.mkdir()
+    monkeypatch.setattr(mcp, "HOME", tmp_path)
+    monkeypatch.setattr(mcp, "GOVERNANCE_STATE_DIR", state)
+    monkeypatch.setattr(mcp, "LOOP_DB", tmp_path / "loop-governance.db")
+    monkeypatch.setattr(mcp, "_SCHEMA_DONE", set())
+    monkeypatch.setattr(mcp, "CLOSE_SPLIT_OWN_LINES", 10**9)
+    mcp._db().close()
+    cycle = {"id": 975, "outcome_note": "timeout regression"}
+    lock = {"repo_path": str(repo), "repo_slug": SLUG, "session_id": "test-sid", "task_id": "test"}
+    requests = []
+
+    def reviewer(prompt, **_):
+        if "## Bulk review mode" not in prompt:
+            requests.append("range")
+            raise mcp.CodexReviewTimeout("deadline expired")
+        files = json.loads(prompt.partition(f"\n{mcp.REVIEW_MARKER}\n")[2])["files"]
+        requests.append("bulk")
+        return json.dumps({"files": [{"path": f["path"], "blob_sha": f["blob_sha"],
+                                     "verdict": "CLEAN", "findings": []} for f in files]})
+
+    monkeypatch.setattr(mcp, "_call_reviewer", reviewer)
+    assert mcp._adversarial_review_gate(lock, cycle, session_repo=repo) is None
+    assert lock["close_refused"]["verdict"] == "RANGE_REVIEW_TIMEOUT"
+    assert mcp._requires_bulk_review(cycle["id"], None, lock["close_refused"])
+    assert mcp._adversarial_review_gate(lock, cycle, session_repo=repo) is None
+    block = mcp._review_bulk_gate(lock, cycle, require_full=True, budget_s=240)
+    assert block is None, _block_text(block)
+    assert requests == ["range", "bulk"]
+    assert {"mcp-servers/big.py", "second.py"} <= set(cycle["_bulk_rows"])
+    assert mcp._adversarial_review_gate(lock, cycle, force=True, session_repo=repo) is None
+    assert requests == ["range", "bulk", "range"]
+
+
+@pytest.mark.parametrize("changed_ref,when", [
+    (ref, when) for ref in ("HEAD", "refs/remotes/origin/main")
+    for when in ("before-preparation", "after-preparation", "peer-completes-cache")
+] + [("git-failure", "after-preparation"), ("git-failure", "peer-completes-cache")])
+@pytest.mark.parametrize("backend", ["codex", "llm"])
+def test_bulk_review_does_not_dispatch_when_tested_tip_or_base_moves(tmp_path, monkeypatch,
+                                                                   changed_ref, when, backend):
+    monkeypatch.setattr(mcp, "HOME", tmp_path)
+    monkeypatch.setattr(mcp, "GOVERNANCE_STATE_DIR", tmp_path / "state")
+    monkeypatch.setattr(mcp, "LOOP_DB", tmp_path / "loop-governance.db")
+    monkeypatch.setattr(mcp, "_SCHEMA_DONE", set())
+    monkeypatch.setattr(mcp, "_reviewer_backend", lambda: backend)
+    monkeypatch.setattr(mcp, "_reviewer_label", lambda _: "fixture")
+    mcp._db().close()
+    repo = _make_repo(tmp_path)
+    requests = []
+
+    def reviewer(prompt, *_, **_kwargs):
+        requests.append(prompt)
+        files = json.loads(prompt.partition(f"\n{mcp.REVIEW_MARKER}\n")[2])["files"]
+        return json.dumps({"files": [{"path": f["path"], "blob_sha": f["blob_sha"],
+                                     "verdict": "CLEAN", "findings": []} for f in files]})
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+
+    monkeypatch.setattr(mcp, "_call_codex_close", reviewer)
+    monkeypatch.setattr(mcp, "_call_reviewer", reviewer)
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    git("add", "-A")
+    git("commit", "-qm", "review baseline")
+    next_base = git("rev-parse", "HEAD")
+    (repo / "revision.py").write_text("VALUE = 1\n")
+    git("add", "revision.py")
+    git("commit", "-qm", "tested tip")
+    lock = {"repo_path": str(repo), "repo_slug": SLUG, "session_id": "test-sid", "task_id": "test"}
+    cycle = {"id": 976}
+    # This fixture has no configured tests. Reuse that valid admission only
+    # for the range it covered, even if a peer changes one of the refs.
+    admission = mcp._focused_review_gate(lock, cycle)
+    assert admission is None
+
+    def move_ref():
+        if changed_ref == "git-failure":
+            real_run = mcp.subprocess.run
+
+            def fail_merge_base(command, *args, **kwargs):
+                if "merge-base" in command and "refs/remotes/origin/main" in command:
+                    return subprocess.CompletedProcess(command, 128, "", "cannot read commit object")
+                return real_run(command, *args, **kwargs)
+
+            monkeypatch.setattr(mcp.subprocess, "run", fail_merge_base)
+        elif changed_ref == "HEAD":
+            (repo / "revision.py").write_text("VALUE = 2\n")
+            git("add", "revision.py")
+            git("commit", "-qm", "new untested tip")
+        else:
+            git("update-ref", changed_ref, next_base)
+
+    if when == "before-preparation":
+        move_ref()
+    else:
+        real_snapshot = mcp._bulk_snapshot
+
+        def snapshot_then_move(*args, **kwargs):
+            snapshot = real_snapshot(*args, **kwargs)
+            if when == "peer-completes-cache":
+                keys = snapshot[0]
+                model = mcp.codex_reviewer_label(depth="deep") if backend == "codex" else "peer"
+                conn = mcp._db()
+                try:
+                    conn.executemany(
+                        "INSERT INTO bulk_path_reviews (repo_key, path, blob_sha, diff_hash,"
+                        " rules_rev, verdict, findings_json, reviewer_model, ts, batch_context, write_id)"
+                        " VALUES (?, ?, ?, ?, ?, 'CLEAN', '[]', ?, '', ?, ?)",
+                        [(*key, model, json.dumps({path: key[2:4]}), f"peer-{path}")
+                         for path, key in keys.items()])
+                    conn.commit()
+                finally:
+                    conn.close()
+                if changed_ref == "git-failure":
+                    snapshot = real_snapshot(*args, **kwargs)
+                    assert set(snapshot[1]) == set(keys) and not snapshot[2]
+            move_ref()
+            return snapshot
+
+        monkeypatch.setattr(mcp, "_bulk_snapshot", snapshot_then_move)
+    block = mcp._review_bulk_gate(lock, cycle, require_full=True, budget_s=240,
+                                  rereview=when == "peer-completes-cache")
+    assert not requests, "the review sent material for a range that had changed"
+    assert "tested review" in _block_text(block), _block_text(block)
+    assert "_bulk_coverage" not in cycle
+
+
+@pytest.mark.parametrize("case", [
+    "HEAD", "refs/remotes/origin/main", "budget-remains", "budget-exhausted", "budget-preparation",
+    "base-timeout", "base-error", "missing-ref", "unrelated-ref",
+])
+def test_range_review_respects_the_admitted_refs_and_deadline(tmp_path, monkeypatch, case):
+    repo = _make_repo(tmp_path)
+    monkeypatch.setattr(mcp, "GOVERNANCE_STATE_DIR", tmp_path / "state")
+    monkeypatch.setattr(mcp, "LOOP_DB", tmp_path / "loop-governance.db")
+    monkeypatch.setattr(mcp, "_SCHEMA_DONE", set())
+    mcp._db().close()
+    recorded = []
+    monkeypatch.setattr(mcp, "_record_review", lambda *args, **kwargs: recorded.append(args))
+    monkeypatch.setattr(mcp, "_clear_close_refused", lambda *args, **kwargs: None)
+    monkeypatch.setattr(mcp, "_reviewer_backend", lambda: "llm")
+    monkeypatch.setattr(mcp, "_reviewer_label", lambda _: "fixture")
+    monkeypatch.setattr(mcp, "_review_skip_needed", lambda _: (False, "C"))
+    monkeypatch.setattr(mcp, "_repos_with_own_window_work", lambda *args, **kwargs: [])
+    monkeypatch.setattr(mcp, "CLOSE_SPLIT_OWN_LINES", 10**9)
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+
+    opening = git("rev-parse", "HEAD")
+    git("update-ref", "refs/remotes/origin/main", opening)
+    git("add", "-A")
+    git("commit", "-qm", "candidate")
+    (repo / "second.py").write_text("VALUE = 2\n")
+    git("add", "second.py")
+    git("commit", "-qm", "tested tip")
+    lock = {"repo_path": str(repo), "repo_slug": SLUG, "session_id": "fixture", "task_id": "fixture",
+            "started_at": "2000-01-01T00:00:00Z", "head_at_start": opening}
+    cycle = {"id": 977}
+    budget_test = case.startswith("budget")
+    git_waits = []
+    if case in {"missing-ref", "unrelated-ref"}:
+        if case == "missing-ref":
+            git("update-ref", "-d", "refs/remotes/origin/main")
+        else:
+            unrelated = git("commit-tree", "HEAD^{tree}", "-m", "unrelated history")
+            git("update-ref", "refs/remotes/origin/main", unrelated)
+        assert mcp._push_base(repo, prefer_main=True) == opening
+        return
+    if case.startswith("base-"):
+        real_run = mcp.subprocess.run
+
+        def fail_merge_base(command, *args, **kwargs):
+            if "merge-base" in command and any(arg.endswith("origin/main") for arg in command):
+                if case == "base-timeout":
+                    raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+                return subprocess.CompletedProcess(command, 128, "", "cannot read commit object")
+            return real_run(command, *args, **kwargs)
+
+        monkeypatch.setattr(mcp.subprocess, "run", fail_merge_base)
+        monkeypatch.setattr(mcp, "_call_reviewer", lambda *a, **k: pytest.fail("unverified base"))
+        block = mcp._focused_review_gate(lock, cycle)
+        assert "cannot start code review" in _block_text(block).lower()
+        assert "_focused_review_range" not in cycle and not recorded
+        return
+    if budget_test:
+        clock = [100.0]
+        monkeypatch.setattr(mcp.time, "monotonic", lambda: clock[0])
+        real_run = mcp.subprocess.run
+        cycle["_review_deadline"] = 110.0
+
+        def preflight(*args, **kwargs):
+            command = args[0]
+            if "review-gate" in command:
+                clock[0] += 10 if case == "budget-exhausted" else 8
+                return subprocess.CompletedProcess(command, 0)
+            if case == "budget-preparation" and "log" in command and "--format=%H" in command:
+                git_waits.append(kwargs["timeout"])
+                clock[0] += kwargs["timeout"]
+                raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+            return real_run(*args, **kwargs)
+
+        monkeypatch.setattr(mcp.subprocess, "run", preflight)
+    assert mcp._focused_review_gate(lock, cycle) is None
+    calls = []
+
+    def reviewer(*args, **kwargs):
+        calls.append(kwargs.get("timeout"))
+        if case == "HEAD":
+            git("commit", "--allow-empty", "-qm", "new untested tip")
+        elif case == "refs/remotes/origin/main":
+            git("update-ref", case, "HEAD^")
+        return CLEAN_JSON
+
+    monkeypatch.setattr(mcp, "_call_reviewer", reviewer)
+    block = mcp._adversarial_review_gate(lock, cycle, force=True)
+    if case == "budget-remains":
+        assert calls == [2.0]
+        assert block is None and recorded
+        return
+    if case in {"budget-exhausted", "budget-preparation"}:
+        assert not calls and not recorded
+        if case == "budget-preparation":
+            assert git_waits == [2.0]
+        assert "review window" in _block_text(block)
+        return
+    assert len(calls) == 1
+    assert "tested review range changed" in _block_text(block).lower()
+    assert not recorded
+    reason = mcp._write_review_receipt(state=lock, focused_range=cycle["_focused_review_range"])
+    assert reason and "tested review range changed" in reason.lower()
+    assert not list(mcp.GOVERNANCE_STATE_DIR.glob(".reviewed-*.json"))
+
+
+def test_focused_only_receipt_expires_during_temporary_write(tmp_path, monkeypatch):
+    repo = _make_repo(tmp_path)
+    monkeypatch.setattr(mcp, "GOVERNANCE_STATE_DIR", tmp_path / "receipts")
+    monkeypatch.setattr(mcp, "_receipt_blobs", lambda *a, **k: {})
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+
+    base = git("rev-parse", "HEAD")
+    git("update-ref", "refs/remotes/origin/main", base)
+    git("add", "-A")
+    git("commit", "-qm", "tested change")
+    head = git("rev-parse", "HEAD")
+    clock = [100.0]
+    monkeypatch.setattr(mcp.time, "monotonic", lambda: clock[0])
+    write_text = Path.write_text
+
+    def slow_write(path, payload, *args, **kwargs):
+        written = write_text(path, payload, *args, **kwargs)
+        if path.parent == mcp.GOVERNANCE_STATE_DIR:
+            clock[0] = 102.0
+        return written
+
+    monkeypatch.setattr(Path, "write_text", slow_write)
+    lock = {"repo_path": str(repo), "repo_slug": SLUG}
+    reason = mcp._write_review_receipt(state=lock, focused_range=(base, head), deadline=101.0)
+    assert reason and "expired before publication" in reason
+    assert not list(mcp.GOVERNANCE_STATE_DIR.iterdir())
+
+
+@pytest.mark.parametrize("rewrite_opening", [False, True], ids=["narrow-window", "rewritten-opening"])
+def test_prior_unpushed_commits_require_exact_push_range_coverage(tmp_path, monkeypatch, rewrite_opening):
+    if rewrite_opening:
+        monkeypatch.setenv("GIT_COMMITTER_DATE", "2024-01-01T00:00:00Z")
+    repo = _make_repo(tmp_path)
+    monkeypatch.setattr(mcp, "LOOP_DB", tmp_path / "loop-governance.db")
+    monkeypatch.setattr(mcp, "_SCHEMA_DONE", set())
+    monkeypatch.setattr(mcp, "GOVERNANCE_STATE_DIR", tmp_path / "receipts")
+    monkeypatch.setattr(mcp, "_reviewer_backend", lambda: "llm")
+    monkeypatch.setattr(mcp, "_reviewer_label", lambda _: "fixture")
+    monkeypatch.setattr(mcp, "_review_skip_needed", lambda _: (True, "A0"))
+    mcp._db().close()
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+
+    (repo / "mcp-servers/big.py").unlink()
+    push_base = git("rev-parse", "HEAD")
+    git("update-ref", "refs/remotes/origin/main", push_base)
+    abandoned_opening = None
+    if rewrite_opening:
+        git("commit", "--allow-empty", "-qm", "opening commit before history rewrite")
+        abandoned_opening = git("rev-parse", "HEAD")
+        git("reset", "--hard", push_base)
+    (repo / "old.txt").write_text("an earlier unpushed change\n")
+    git("add", "-A")
+    if not rewrite_opening:
+        monkeypatch.setenv("GIT_COMMITTER_DATE", "2020-01-01T00:00:00Z")
+    git("commit", "-qm", "earlier work")
+    window_base = git("rev-parse", "HEAD")
+    (repo / "new.txt").write_text("the current cycle change\n")
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "2024-01-01T00:00:00Z")
+    git("add", "new.txt")
+    git("commit", "-qm", "current work")
+    head = git("rev-parse", "HEAD")
+    lock = {"repo_path": str(repo), "repo_slug": SLUG, "session_id": "fixture",
+            "task_id": "fixture", "started_at": "2022-01-01T00:00:00Z",
+            "head_at_start": abandoned_opening}
+    cycle = {"id": 978}
+    assert mcp._review_window_base(repo, lock) == ("HEAD" if rewrite_opening else window_base)
+    assert window_base != push_base
+    assert mcp._focused_review_gate(lock, cycle) is None
+    received = []
+    marker = {}
+
+    def refuse(cycle_id, verdict, _findings, _lock):
+        marker.update(cycle_id=cycle_id, verdict=verdict)
+
+    def reviewer(prompt, **_kwargs):
+        files = json.loads(prompt.partition(f"\n{mcp.REVIEW_MARKER}\n")[2])["files"]
+        received.append({f["path"]: f["blob_sha"] for f in files})
+        return json.dumps({"files": [{"path": f["path"], "blob_sha": f["blob_sha"],
+                                     "verdict": "CLEAN", "findings": []} for f in files]})
+
+    monkeypatch.setattr(mcp, "_call_reviewer", reviewer)
+    monkeypatch.setattr(mcp, "_mark_close_refused", refuse)
+    assert mcp._adversarial_review_gate(lock, cycle, session_repo=repo) is None
+    assert marker.get("verdict") == "REVIEW_INCOMPLETE"
+    assert not list(mcp.GOVERNANCE_STATE_DIR.glob(".reviewed-*.json"))
+    assert mcp._review_bulk_gate(lock, cycle, require_full=mcp._requires_bulk_review(978, None, marker),
+                                budget_s=240) is None
+    assert len(received) == 1 and {"old.txt", "new.txt"} <= received[0].keys()
+    assert mcp._write_review_receipt(state=lock, bulk_coverage=cycle["_bulk_coverage"],
+                                     focused_range=(push_base, head)) is None
+    receipt, = mcp.GOVERNANCE_STATE_DIR.glob(".reviewed-*.json")
+    assert json.loads(receipt.read_text())["reviewed_blobs"] == received[0]
 
 
 def test_tests_do_not_pollute_the_production_log() -> None:

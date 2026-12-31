@@ -14,6 +14,9 @@
 # ─────────────────────────────────────────────────────────────
 set -euo pipefail
 
+# Review and test the objects the remote will receive, regardless of local replacement refs.
+export GIT_NO_REPLACE_OBJECTS=1
+
 # ── Git hooks integrity check ─────────────────────────────
 # Verify core.hooksPath points to our hooks directory.
 # If it doesn't, governance hooks aren't running at all.

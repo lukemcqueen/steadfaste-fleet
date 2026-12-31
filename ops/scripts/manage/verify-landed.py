@@ -35,6 +35,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -45,16 +46,56 @@ _CANNOT = "COULD NOT VERIFY"
 
 
 def _git(repo, *args):
-    result = subprocess.run(["git", "-C", str(repo), *args],
+    result = subprocess.run(["git", "-C", str(repo), "--no-replace-objects", *args],
                             capture_output=True, text=True)
     return result.returncode, result.stdout.strip(), result.stderr.strip()
 
 
-def _sha256(path):
-    try:
-        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
-    except OSError:
+def _git_bytes(repo, *args):
+    result = subprocess.run(["git", "-C", str(repo), "--no-replace-objects", *args], capture_output=True)
+    return result.returncode, result.stdout
+
+
+def _changed_paths(repo, base, tip):
+    rc, names = _git_bytes(repo, "diff", "--no-renames", "--name-status", "-z", f"{base}..{tip}")
+    if rc != 0:
         return None
+    try:
+        fields = names.decode("utf-8").split("\0")[:-1]
+    except UnicodeError:
+        return None
+    if len(fields) % 2:
+        return None
+    return dict(zip(fields[1::2], fields[::2]))
+
+
+def _outstanding_deploy_paths(repo, base, tip):
+    """Include paths that changed on first-parent history and then reverted."""
+    rc, history = _git_bytes(repo, "log", "--first-parent", "--diff-merges=first-parent",
+                             "--no-renames", "--format=", "--name-only", "-z", f"{base}..{tip}")
+    tree_rc, tree = _git_bytes(repo, "ls-tree", "-rz", "--name-only", tip)
+    if rc or tree_rc:
+        return None
+    try:
+        tracked = set(tree.decode("utf-8").split("\0"))
+        return {name: "M" if name in tracked else "D"
+                for name in sorted(set(history.decode("utf-8").split("\0"))) if name}
+    except UnicodeError:
+        return None
+
+
+def _verify_removed_destination(name, destination, unverified):
+    try:
+        Path(destination).lstat()
+    except FileNotFoundError:
+        print(f"{_PASS} deployed deletion: {name} removed from {destination}")
+        return True
+    except OSError as exc:
+        unverified.append(f"deployed deletion: {name} ({exc})")
+        print(f"{_CANNOT}: cannot check removal of {destination}: {exc}")
+        return True
+    print(f"{_FAIL} deployed deletion: {name} still exists at {destination}")
+    return False
 
 
 _DEPLOY_HEADER_LINES = 3
@@ -136,6 +177,19 @@ def _receipt_authorises(repo, receipt_path, tip, base):
     return proc.stdout.strip() == "1"
 
 
+def _covering_receipt(repo, receipt_dir, tip, base):
+    """Find the canonical push-gate evidence, including an unedited merge of reviewed parents."""
+    checker = repo / _RECEIPT_CHECK_REL
+    try:
+        result = subprocess.run(
+            [sys.executable, str(checker), "--scan-repo", str(receipt_dir), tip, base, "--repo", str(repo)],
+            capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    found = result.stdout.strip()
+    return found[2:] if result.returncode == 0 and found.startswith("1 ") else ""
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Verify that a change actually landed.")
     ap.add_argument("--repo", default=".")
@@ -143,6 +197,12 @@ def main() -> int:
     ap.add_argument("--base", default=None, help="default: merge-base with origin/<branch>")
     ap.add_argument("--tip", default=None, help="default: HEAD")
     ap.add_argument("--manifest", default=None)
+    ap.add_argument("--deploy-base", default=None, help="earlier ancestor for outstanding deployment checks")
+    ap.add_argument("--previous-manifest", action="append", default=[],
+                    help="deploy map captured before an outstanding deployment (repeatable)")
+    ap.add_argument("--verify-all-deployed", action="store_true",
+                    help="check every mapped destination when restoring a deployment")
+    ap.add_argument("--expected-manifest", help="require the restored map to match this pre-push snapshot")
     ap.add_argument("--receipt-dir", default=None)
     ap.add_argument("--no-remote", action="store_true",
                     help="skip check 3 (for a repo with no remote configured)")
@@ -188,17 +248,15 @@ def main() -> int:
     # VERIFY — a false alarm, and the reason this check was fixed. The mirror is also
     # COMPLETE: the receipt is validated by the same script the gate runs, so a receipt
     # earned for a different range is refused here too.
-    _, range_names, range_err = _git(repo, "diff", "--name-only", f"{base}..{tip}")
-    if range_err or _git(repo, "rev-parse", "--verify", f"{base}^{{commit}}")[0] != 0:
+    changed = _changed_paths(repo, base, tip)
+    if changed is None:
         # A base git cannot resolve makes the diff fail, which would yield an EMPTY range —
         # and an empty range reads as "no always-review path, receipt not required", i.e. a
         # silent PASS for a base the caller mistyped. Fail closed instead.
-        unverified.append(f"range: cannot diff {base[:12]}..{tip[:12]} ({range_err or 'bad rev'})")
-        print(f"{_CANNOT}: cannot diff {base[:12]}..{tip[:12]} — {range_err or 'unresolvable rev'}. "
+        unverified.append(f"range: cannot diff {base[:12]}..{tip[:12]}")
+        print(f"{_CANNOT}: cannot diff {base[:12]}..{tip[:12]}. "
               f"Nothing was checked.")
-        changed = []
-    else:
-        changed = [n for n in range_names.splitlines() if n.strip()]
+        changed = {}
     receipt_dir = Path(args.receipt_dir) if args.receipt_dir else Path.home() / ".steadfaste-fleet" / "state"
     slug = repo.name
     patterns = _always_review_patterns(repo)
@@ -214,7 +272,11 @@ def main() -> int:
                   f"always-review path")
         else:
             receipt_path = receipt_dir / f".reviewed-{slug}-{tip}.json"
-            if not receipt_path.is_file():
+            covering = _covering_receipt(repo, receipt_dir, tip, base)
+            if covering:
+                print(f"{_PASS} receipt: {Path(covering).name} verdict=CLEAN "
+                      f"(covers {base[:12]}..{tip[:12]})")
+            elif not receipt_path.is_file():
                 unverified.append(f"receipt: {receipt_path} does not exist (this range "
                                   f"touches an always-review path: {', '.join(always)})")
                 print(f"{_CANNOT}: receipt {receipt_path} is absent, and this range "
@@ -242,6 +304,15 @@ def main() -> int:
                               f"(not CLEAN, or bound to a different range)")
 
     # ── 2. is the DEPLOYED tree current with the range? ──────────────────────
+    deploy_changes = changed
+    if args.deploy_base:
+        earlier = (_outstanding_deploy_paths(repo, args.deploy_base, tip)
+                   if _git(repo, "merge-base", "--is-ancestor", args.deploy_base, base)[0] == 0 else None)
+        if earlier is None:
+            unverified.append("deployed tree: cannot resolve the outstanding deployment range")
+            print(f"{_CANNOT}: cannot resolve the outstanding deployment range.")
+        else:
+            deploy_changes = earlier
     dp = _sibling("deployed-path.py")
     if dp is None:
         unverified.append("deployed tree: deployed-path.py not found beside this script")
@@ -258,24 +329,71 @@ def main() -> int:
                 unverified.append("deployed tree: cannot import fleet_lib.paths.read_manifest")
                 print(f"{_CANNOT}: cannot read the deploy map; the deployed tree was NOT checked.")
             else:
-                mapping = read_manifest(manifest)
-                registered = [n for n in changed if n in mapping]
-                for name in changed:
-                    if name not in mapping:
+                try:
+                    mapping = set(read_manifest(manifest, all_entries=True))
+                    previous = [set(read_manifest(path, all_entries=True)) for path in args.previous_manifest]
+                    if args.expected_manifest:
+                        expected = set(read_manifest(args.expected_manifest, all_entries=True))
+                        if not expected or expected != mapping:
+                            failed = True
+                            print(f"{_FAIL} deployed: the restored map does not match the pre-push snapshot")
+                    elif args.verify_all_deployed and not mapping:
+                        failed = True
+                        print(f"{_FAIL} deployed: there are no mapped files to verify")
+                except (OSError, UnicodeError) as exc:
+                    mapping, previous = set(), []
+                    unverified.append(f"deployed tree: cannot read a deploy map ({exc})")
+                    print(f"{_CANNOT}: cannot read a deploy map: {exc}")
+                active_destinations = {destination for _, destination in mapping}
+                retired = {destination: name for old_map in previous for name, destination in sorted(old_map)
+                           if destination not in active_destinations}
+                for destination, name in retired.items():
+                    if not _verify_removed_destination(name, destination, unverified):
+                        failed = True
+                checked = set()
+                for name, destination in sorted(mapping):
+                    # New, moved and reassigned destinations need verification even
+                    # when their current sources did not change in Git.
+                    if (not args.verify_all_deployed and name not in deploy_changes
+                            and all((name, destination) in old_map for old_map in previous)):
                         continue
-                    repo_hash = _sha256(repo / name)
-                    deployed_hash = _deployed_hash(mapping[name])
-                    if repo_hash is None or deployed_hash is None:
+                    checked.add(name)
+                    if deploy_changes.get(name) == "D":
+                        if not _verify_removed_destination(name, destination, unverified):
+                            failed = True
+                        continue
+                    path = Path(destination)
+                    try:
+                        installed_mode = path.stat().st_mode
+                    except OSError:
+                        installed_mode = None
+                    if installed_mode is not None and not stat.S_ISREG(installed_mode):
+                        print(f"{_FAIL} deployed: {name} is not a regular file at {destination}")
+                        failed = True
+                        continue
+                    mode_rc, entry = _git_bytes(repo, "--literal-pathspecs", "ls-tree", "-z", tip, "--", name)
+                    source_mode = entry.split(b" ", 1)[0]
+                    rc, body = _git_bytes(repo, "cat-file", "blob", f"{tip}:{name}")
+                    repo_hash = hashlib.sha256(body).hexdigest() if rc == 0 else None
+                    deployed_hash = _deployed_hash(destination) if installed_mode is not None else None
+                    if mode_rc or source_mode not in (b"100644", b"100755") or repo_hash is None or deployed_hash is None:
                         unverified.append(f"deployed tree: {name} unreadable on one side")
                         print(f"{_CANNOT}: {name} — repo={repo_hash} deployed={deployed_hash} "
-                              f"({mapping[name]})")
+                              f"({destination})")
                     elif repo_hash == deployed_hash:
-                        print(f"{_PASS} deployed: {name} matches {mapping[name]}")
+                        runtime_script = (path.is_relative_to(manifest.parent / "scripts")
+                                          and path.suffix in {".py", ".sh"})
+                        needs_exec = source_mode == b"100755" or runtime_script
+                        if needs_exec != bool(installed_mode & stat.S_IXUSR):
+                            print(f"{_FAIL} deployed: {name} has incorrect executable mode at {destination}")
+                            failed = True
+                            continue
+                        print(f"{_PASS} deployed: {name} matches {destination}")
                     else:
                         failed = True
                         print(f"{_FAIL} deployed: {name} repo={repo_hash[:12]} "
                               f"deployed={deployed_hash[:12]} — deploy the tip, then re-run")
-                print(f"# {len(registered)} of {len(changed)} changed files are deployed sources; "
+                print(f"# {len(checked)} current sources checked; "
                       f"{len(mapping)} entries in the map")
 
     # ── 3. is the tip actually on the remote? ────────────────────────────────

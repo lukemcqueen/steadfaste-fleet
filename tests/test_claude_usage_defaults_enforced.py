@@ -81,6 +81,9 @@ def test_the_deployed_layout_works(tmp_path):
     for name in ("install-claude-usage-defaults.sh", "mcp-surface.inc.sh"):
         shutil.copy2(INSTALL / name, scripts / name)
     shutil.copy2(REPO / "ops/scripts/lib/claude_settings.py", scripts / "lib/claude_settings.py")
+    (scripts / "fleet_lib").mkdir()
+    for name in ("context_budget.py", "context_budget.json"):
+        shutil.copy2(REPO / "ops/scripts/fleet_lib" / name, scripts / "fleet_lib" / name)
     home = _claude_host(tmp_path / "home")
     r = _run(scripts / "install-claude-usage-defaults.sh", home)
     assert r.returncode == 0, (r.stdout, r.stderr)

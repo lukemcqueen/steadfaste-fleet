@@ -93,6 +93,19 @@ def _args(repo, base, manifest, receipt_dir, extra=()):
             "--receipt-dir", str(receipt_dir), *extra]
 
 
+def test_recovery_checks_unchanged_mappings_against_the_exact_tip(tmp_path):
+    repo, _, base, deployed, manifest, receipt_dir = _fixture(tmp_path)
+    deployed.write_text("rejected rollout bytes\n")
+    args = _args(repo, base, manifest, receipt_dir,
+                 ["--previous-manifest", str(manifest), "--verify-all-deployed"])
+    rejected = _run(*args)
+    assert rejected.returncode == 1 and "mcp-servers/loop-gov-mcp.py" in rejected.stdout
+    deployed.write_text("v1\n")
+    restored = _run(*args)
+    assert restored.returncode == 0, restored.stdout + restored.stderr
+    assert "1 current sources checked" in restored.stdout
+
+
 def test_passes_when_all_three_checks_hold():
     with tempfile.TemporaryDirectory() as td:
         repo, source, base, deployed, manifest, receipt_dir = _fixture(td)
@@ -297,6 +310,177 @@ def test_a_receipt_bound_to_this_range_authorises_it():
         assert result.returncode == 0, result.stdout + result.stderr
         assert "verdict=CLEAN" in result.stdout, result.stdout
         print("  receipt bound to this range -> exit 0 ✓")
+
+
+def test_an_unedited_merge_reuses_parent_review_and_checks_committed_bytes():
+    with tempfile.TemporaryDirectory() as td:
+        repo, source, base, deployed, manifest, receipt_dir = _fixture(td)
+        _git(repo, "checkout", "-qb", "topic")
+        source.write_text("v2\n")
+        _git(repo, "commit", "-qam", "reviewed content")
+        _receipt(receipt_dir, repo, _tip(repo), base)
+        _git(repo, "checkout", "-q", "main")
+        _git(repo, "merge", "--no-ff", "-qm", "land topic", "topic")
+        _git(repo, "push", "-q", "origin", "main")
+        deployed.write_text("v2\n")
+        # A dirty source can neither create a false mismatch nor hide drift at the landed tip.
+        source.write_text("local edits\n")
+        result = _run(*_args(repo, base, manifest, receipt_dir))
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "verdict=CLEAN" in result.stdout
+        deployed.write_text("local edits\n")
+        result = _run(*_args(repo, base, manifest, receipt_dir))
+        assert result.returncode == 1 and "FAIL  deployed:" in result.stdout
+
+
+def test_verifies_removal_of_a_deleted_mapped_path():
+    with tempfile.TemporaryDirectory() as td:
+        repo, source, base, deployed, manifest, receipt_dir = _fixture(td)
+        source.unlink()
+        _git(repo, "commit", "-qam", "delete mapped source")
+        _git(repo, "push", "-q", "origin", "main")
+        _receipt(receipt_dir, repo, _tip(repo), base)
+        result = _run(*_args(repo, base, manifest, receipt_dir))
+        assert result.returncode == 1 and "still exists" in result.stdout
+
+        deployed.unlink()
+        result = _run(*_args(repo, base, manifest, receipt_dir))
+        assert result.returncode == 0 and "PASS  deployed deletion:" in result.stdout
+
+
+def test_outstanding_deployed_deletion_is_checked_after_unrelated_new_landing():
+    with tempfile.TemporaryDirectory() as td:
+        repo, source, original_base, deployed, manifest, receipt_dir = _fixture(td)
+        unchanged = repo / "unchanged.txt"
+        unchanged.write_text("unchanged current source\n")
+        _git(repo, "add", "unchanged.txt")
+        _git(repo, "commit", "-qm", "already present replacement source")
+        original_base = _tip(repo)
+        previous_manifest = Path(td) / "before-deploy.tsv"
+        previous_manifest.write_text(manifest.read_text())
+        source.unlink()
+        _git(repo, "commit", "-qam", "delete mapped source")
+        base = _tip(repo)
+        (repo / "later.txt").write_text("later and unrelated\n")
+        _git(repo, "add", "--all")
+        _git(repo, "commit", "-qm", "land unrelated work")
+        _git(repo, "push", "-q", "origin", "main")
+        manifest.write_text("# no current deployment mapping for deleted source\n")
+        args = _args(repo, base, manifest, receipt_dir,
+                     extra=("--deploy-base", original_base, "--previous-manifest", str(previous_manifest)))
+        result = _run(*args)
+        assert result.returncode == 1 and "still exists" in result.stdout
+        deployed.unlink()
+        result = _run(*args)
+        assert result.returncode == 0 and "PASS  deployed deletion:" in result.stdout
+        manifest.write_text(f"unchanged.txt\t{deployed}\n")
+        deployed.write_text("v1\n")
+        result = _run(*args)
+        assert result.returncode == 1 and "FAIL  deployed: unchanged.txt" in result.stdout
+        deployed.write_text("unchanged current source\n")
+        result = _run(*args)
+        assert result.returncode == 0 and "PASS  deployed: unchanged.txt" in result.stdout
+
+
+def test_an_unchanged_source_can_retire_or_move_its_deployed_destination():
+    for moved in (False, True):
+        with tempfile.TemporaryDirectory() as td:
+            repo, source, base, deployed, manifest, receipt_dir = _fixture(td)
+            (repo / "later.txt").write_text("unrelated change\n")
+            _git(repo, "add", "later.txt")
+            _git(repo, "commit", "-q", "-m", "unrelated change")
+            _git(repo, "push", "-q", "origin", "main")
+            previous = manifest.with_name("previous.tsv")
+            previous.write_text(manifest.read_text())
+            replacement = deployed.with_name("replacement.py")
+            manifest.write_text(f"{source.relative_to(repo)}\t{replacement}\n" if moved else "")
+            if moved:
+                replacement.write_text("stale data\n")
+
+            args = _args(repo, base, manifest, receipt_dir, ("--previous-manifest", str(previous)))
+            result = _run(*args)
+            assert result.returncode == 1 and f"still exists at {deployed}" in result.stdout
+            deployed.unlink()
+            if moved:
+                result = _run(*args)
+                assert result.returncode == 1 and "FAIL  deployed: mcp-servers/loop-gov-mcp.py" in result.stdout
+                replacement.write_bytes(source.read_bytes())
+            result = _run(*args)
+            assert result.returncode == 0 and "PASS  deployed deletion:" in result.stdout
+
+
+def test_intermediate_destination_and_new_registration_are_verified():
+    with tempfile.TemporaryDirectory() as td:
+        repo, source, base, deployed, manifest, receipt_dir = _fixture(td)
+        (repo / "later.txt").write_text("unrelated change\n")
+        _git(repo, "add", "later.txt")
+        _git(repo, "commit", "-q", "-m", "unrelated change")
+        _git(repo, "push", "-q", "origin", "main")
+        earliest = manifest.with_name("earliest.tsv")
+        earliest.write_text("")
+        intermediate = manifest.with_name("intermediate.tsv")
+        intermediate.write_text(manifest.read_text())
+        current = deployed.with_name("current.py")
+        manifest.write_text(f"{source.relative_to(repo)}\t{current}\n")
+        args = _args(repo, base, manifest, receipt_dir,
+                     ("--previous-manifest", str(earliest), "--previous-manifest", str(intermediate)))
+
+        result = _run(*args)
+        assert result.returncode == 1 and f"still exists at {deployed}" in result.stdout
+        deployed.unlink()
+        result = _run(*_args(repo, base, manifest, receipt_dir, ("--previous-manifest", str(earliest))))
+        assert result.returncode == 2 and "unreadable on one side" in result.stdout
+        current.write_bytes(source.read_bytes())
+        assert _run(*args).returncode == 0
+
+
+def test_all_destinations_of_one_source_are_verified():
+    with tempfile.TemporaryDirectory() as td:
+        repo, source, base, deployed, manifest, receipt_dir = _fixture(td)
+        source.write_text("v2\n")
+        _git(repo, "commit", "-qam", "update both deployed copies")
+        _git(repo, "push", "-q", "origin", "main")
+        second = deployed.with_name("second.py")
+        second.write_text("v2\n")
+        manifest.write_text(manifest.read_text() + f"{source.relative_to(repo)}\t{second}\n")
+        _receipt(receipt_dir, repo, _tip(repo), base)
+        result = _run(*_args(repo, base, manifest, receipt_dir))
+        assert result.returncode == 1 and f"matches {second}" in result.stdout
+        deployed.write_text("v2\n")
+        assert _run(*_args(repo, base, manifest, receipt_dir)).returncode == 0
+
+
+def test_an_intermediate_change_with_reverted_git_bytes_must_be_redeployed():
+    with tempfile.TemporaryDirectory() as td:
+        repo, source, base, deployed, manifest, receipt_dir = _fixture(td)
+        source.write_text("v2\n")
+        _git(repo, "commit", "-qam", "intermediate change")
+        _git(repo, "push", "-q", "origin", "main")
+        intermediate = _tip(repo)
+        deployed.write_text("v2\n")
+        source.write_text("v1\n")
+        _git(repo, "commit", "-qam", "revert intermediate change")
+        _git(repo, "push", "-q", "origin", "main")
+        _receipt(receipt_dir, repo, _tip(repo), intermediate)
+        result = _run(*_args(repo, intermediate, manifest, receipt_dir, ("--deploy-base", base)))
+        assert result.returncode == 1 and "FAIL  deployed: mcp-servers/loop-gov-mcp.py" in result.stdout
+        deployed.write_text("v1\n")
+        assert _run(*_args(repo, intermediate, manifest, receipt_dir, ("--deploy-base", base))).returncode == 0
+
+
+def test_executable_only_change_requires_the_deployed_mode_to_match():
+    with tempfile.TemporaryDirectory() as td:
+        repo, source, base, deployed, manifest, receipt_dir = _fixture(td)
+        _git(repo, "update-index", "--chmod=+x", str(source))
+        _git(repo, "commit", "-qm", "make deployed script executable")
+        _git(repo, "push", "-q", "origin", "main")
+        _receipt(receipt_dir, repo, _tip(repo), base)
+        args = _args(repo, base, manifest, receipt_dir)
+        assert deployed.read_bytes() == source.read_bytes()
+        result = _run(*args)
+        assert result.returncode == 1 and "incorrect executable mode" in result.stdout
+        deployed.chmod(0o755)
+        assert _run(*args).returncode == 0
 
 
 def test_a_short_base_resolves_to_the_receipts_range():

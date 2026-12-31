@@ -30,7 +30,7 @@ _spec.loader.exec_module(mcp)
 
 
 @pytest.fixture
-def isolated():
+def isolated(monkeypatch):
     """Repoint the MCP module's DB + state dir to a temp sandbox."""
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -65,6 +65,8 @@ def isolated():
         sp.run(["git", "add", "-A"], cwd=repo, env=env, check=True, capture_output=True)
         sp.run(["git", "commit", "-qm", "tiny"], cwd=repo, env=env, check=True, capture_output=True)
         mcp.HOME = tmp
+        monkeypatch.setenv("FLEET_SESSION_REPO", str(repo))
+        monkeypatch.chdir(repo)
         yield tmp
         for k, v in originals.items():
             setattr(mcp, k, v)

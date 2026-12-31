@@ -225,6 +225,12 @@ def test_gate_accepts_force_but_the_repo_check_runs_first(gov):
     assert "no governed repo" in text, f"expected a fail-closed repo refusal, got: {text[:120]}"
 
 
+def test_focused_receipt_is_checked_before_close_and_rereview_dispatch(gov):
+    for entry in (gov._end_change, gov._rereview_change):
+        source = inspect.getsource(entry)
+        assert source.index("_focused_review_gate(lock,") < source.index("_adversarial_review_gate(")
+
+
 def test_refusal_detector_covers_the_no_session_phrasing():
     """The SECOND wording of the same refusal class, pinned hermetically.
 

@@ -30,6 +30,9 @@ FORCE_ALL=true
 CLEAN_STALE=false
 DELTA=false
 NO_WIRE=false
+PINNED_TIP=""
+CANONICAL_REPO=""
+# fleet-pinned-deploy-v1
 
 _fu_usage() {
   echo "Usage: bash fleet-update.sh [--dry-run|--delta|--status|--no-wire|--clean-stale]"
@@ -53,6 +56,11 @@ for arg in "$@"; do
     --force-all)   ;;  # default since 2026-07-27
     --clean-stale) CLEAN_STALE=true ;;
     --no-wire)     NO_WIRE=true ;;
+    --pinned-tip=*) PINNED_TIP="${arg#*=}"
+      if [[ ! "$PINNED_TIP" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+        echo "fleet-update.sh: --pinned-tip requires a full commit SHA" >&2
+        exit 2
+      fi ;;
     --help|-h)     _fu_usage; exit 0 ;;
     *)
       echo "fleet-update.sh: unknown option: ${arg}" >&2
@@ -258,11 +266,33 @@ fi
 # <deploy>/state/source-dir → walk-up from this copy → ~/steadfaste-fleet →
 # ~/git/steadfaste-fleet. An invalid RECORDED candidate is fatal, naming the fix.
 # Write runs also record it (state/source-dir + the .install baseline).
-if $READ_ONLY; then
+# Dogfood supplies a private linked checkout for file reads. Keep the permanent
+# checkout as the source recorded in runtime configuration and operator hints.
+if [[ -n "$PINNED_TIP" ]]; then
+  if $READ_ONLY || $DELTA || [[ -z "${FLEET_REPO:-}" ]]; then
+    error "Pinned deploy requires a full update with the permanent source checkout set in FLEET_REPO."
+    exit 2
+  fi
+  CANONICAL_REPO="$(fleet_resolve_source_dir update)" || exit 1
+  REPO_DIR="$(cd -P "${_FU_HERE}/../.." && pwd)" || exit 1
+  if [[ ! -d "${CANONICAL_REPO}/.git" || ! -f "${REPO_DIR}/.git" ]] ||
+     ! _canonical_git=$(git -C "$CANONICAL_REPO" rev-parse --path-format=absolute --git-common-dir) ||
+     ! _source_git=$(git -C "$REPO_DIR" rev-parse --path-format=absolute --git-common-dir) ||
+     [[ "$_canonical_git" != "$_source_git" ]] ||
+     git -C "$REPO_DIR" symbolic-ref --quiet HEAD >/dev/null ||
+     [[ "$(git -C "$REPO_DIR" rev-parse HEAD)" != "$PINNED_TIP" ]] ||
+     ! _pinned_status=$(git -C "$REPO_DIR" status --porcelain) || [[ -n "$_pinned_status" ]] ||
+     ! git -C "$CANONICAL_REPO" merge-base --is-ancestor "$PINNED_TIP" refs/remotes/origin/main; then
+    error "Pinned deploy requires a clean detached source at $PINNED_TIP in the permanent checkout's Git repository."
+    exit 1
+  fi
+  fleet_resolve_source_dir update --write >/dev/null || exit 1
+elif $READ_ONLY; then
   REPO_DIR="$(fleet_resolve_source_dir update)" || exit 1
 else
   REPO_DIR="$(fleet_resolve_source_dir update --write)" || exit 1
 fi
+CANONICAL_REPO="${CANONICAL_REPO:-$REPO_DIR}"
 
 # ── Deploy sentinel ──────────────────────────────────────────
 # Marks the deploy dir as ours: `uninstall --purge` refuses a dir without it.
@@ -294,12 +324,12 @@ if ! $READ_ONLY && [[ -f "${REPO_DIR}/ops/scripts/manage/consolidate-env.sh" ]];
     printf '    %s\n' "$_ce_out" | sed 's/^/    /' >&2 || warn "    (no output captured)"
   fi
 fi
-if [[ -f "${REPO_DIR}/.env" ]]; then
-  set -a; source "${REPO_DIR}/.env"; set +a
+if [[ -f "${CANONICAL_REPO}/.env" ]]; then
+  set -a; source "${CANONICAL_REPO}/.env"; set +a
 fi
 
 # ── Clean up stale files from old env architecture ───────────
-for stale in "${HOME}/.hermes/models.env" "${HOME}/.hermes/steadfaste-fleet.env" "${REPO_DIR}/ops/install/deploy/hermes-services.env" "${REPO_DIR}/ops/install/deploy/nginx/hermes-services.env"; do
+for stale in "${HOME}/.hermes/models.env" "${HOME}/.hermes/steadfaste-fleet.env" "${CANONICAL_REPO}/ops/install/deploy/hermes-services.env" "${CANONICAL_REPO}/ops/install/deploy/nginx/hermes-services.env"; do
   if ! $READ_ONLY && [[ -f "$stale" ]]; then
     rm -f "$stale"
     echo "  → Removed stale env file: ${stale}"
@@ -643,6 +673,7 @@ register "ops/scripts/install/install-claude-mcp.sh"       "${FLEET_DEPLOY_HOME}
 register "ops/scripts/install/install-claude-usage-defaults.sh" "${FLEET_DEPLOY_HOME}/scripts/install-claude-usage-defaults.sh"
 register "ops/scripts/install/install-codex-mcp.sh"        "${FLEET_DEPLOY_HOME}/scripts/install-codex-mcp.sh"
 register "ops/scripts/install/install-codex-governance.sh" "${FLEET_DEPLOY_HOME}/scripts/install-codex-governance.sh"
+register "ops/scripts/install-codex-usage-defaults.sh" "${FLEET_DEPLOY_HOME}/scripts/install-codex-usage-defaults.sh"
 register "ops/scripts/install/install-opencode-governance.sh" "${FLEET_DEPLOY_HOME}/scripts/install-opencode-governance.sh"
 register "ops/scripts/install/install-opencode-mcp.sh"     "${FLEET_DEPLOY_HOME}/scripts/install-opencode-mcp.sh"
 # opencode-fleet — the fleet entrypoint (injects OPENROUTER_API_KEY from .env,
@@ -1076,6 +1107,11 @@ register "ops/scripts/fleet_lib/__init__.py"      "${FLEET_DEPLOY_HOME}/scripts/
 # Claude Opus reviewer on the subscription login (2026-12-03) — shared by loop-gov and
 # adversarial-review.py; ADVERSARIAL_REVIEW_BACKEND=claude turns it on per host.
 register "ops/scripts/fleet_lib/claude_reviewer.py" "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/claude_reviewer.py"
+register "ops/scripts/fleet_lib/codex_reviewer.py"  "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/codex_reviewer.py"
+register "ops/scripts/fleet_lib/codex_rpc.py"       "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/codex_rpc.py"
+register "ops/scripts/fleet_lib/codex_usage_defaults.py" "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/codex_usage_defaults.py"
+register "ops/scripts/fleet_lib/context_budget.py" "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/context_budget.py"
+register "ops/scripts/fleet_lib/context_budget.json" "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/context_budget.json"
 register "ops/scripts/fleet_lib/tz.py"            "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/tz.py"
 register "ops/scripts/fleet_lib/paths.py"         "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/paths.py"
 register "ops/scripts/fleet_lib/session_repo.py"  "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/session_repo.py"
@@ -1548,12 +1584,22 @@ restart_health_server() {
 
 # ── Delta engine ────────────────────────────────────────────
 
+_deploy_executable() {
+  [[ -x "$1" ]] && return 0
+  [[ "$2" == "${FLEET_DEPLOY_HOME}/scripts/"* && ( "$2" == *.py || "$2" == *.sh ) ]]
+}
+
 needs_update() {
   local src="$1" dest="$2"
   # If destination doesn't exist, definitely needs update
   [[ ! -f "$dest" ]] && return 0
   # If source doesn't exist (file removed from repo), skip
   [[ ! -f "$src" ]] && return 1
+  if _deploy_executable "$src" "$dest"; then
+    [[ -x "$dest" ]] || return 0
+  elif [[ -x "$dest" ]]; then
+    return 0
+  fi
   # Compare checksums
   local src_hash dest_hash
   if command -v sha256sum &>/dev/null; then
@@ -1600,6 +1646,7 @@ _install_over() {
 copy_file() {
   local src="$1" dest="$2"
   local src_rel="${src/#$REPO_DIR\//}"
+  local source_root="${CANONICAL_REPO:-$REPO_DIR}"
   local backup_dir="${STATE_DIR}/deploy-backups"
   local manifest_file="${STATE_DIR}/deploy-manifest.txt"
 
@@ -1641,7 +1688,7 @@ copy_file() {
           warn "⚠️  Deployed file was manually edited — backed up to:"
           warn "    ${backup_file/$HOME/~}"
           warn "    Source (fix this, don't edit the deployed copy):"
-          warn "    ${REPO_DIR/$HOME/~}/${src_rel}"
+          warn "    ${source_root/$HOME/~}/${src_rel}"
           warn "    Edit the source, commit, push, then re-run fleet-update.sh"
           warn ""
         fi
@@ -1686,14 +1733,14 @@ copy_file() {
         if head -1 "$src" | grep -q '^#!'; then
           {
             head -1 "$src"
-            echo "# SOURCE: ${REPO_DIR/$HOME/~}/${src_rel}"
+            echo "# SOURCE: ${source_root/$HOME/~}/${src_rel}"
             echo "# Do NOT edit this file — edit the source above and run: bash fleet-update.sh"
             echo ""
             tail -n +2 "$src"
           } > "$tmp_src"
         else
           {
-            echo "# SOURCE: ${REPO_DIR/$HOME/~}/${src_rel}"
+            echo "# SOURCE: ${source_root/$HOME/~}/${src_rel}"
             echo "# Do NOT edit this file — edit the source above and run: bash fleet-update.sh"
             echo ""
             cat "$src"
@@ -1705,14 +1752,8 @@ copy_file() {
     _install_over "$tmp_src" "$dest"
     [[ "$tmp_src" != "$src" ]] && rm -f "$tmp_src"
     chmod 644 "$dest"
-    # Preserve executable bit
-    [[ -x "$src" ]] && chmod +x "$dest"
-    # Fallback: .py and .sh files in scripts dir must be executable for no_agent cron jobs
-    if [[ "$dest" == "${FLEET_DEPLOY_HOME}/scripts/"* ]]; then
-      case "$dest" in
-        *.py|*.sh) chmod +x "$dest" ;;
-      esac
-    fi
+    # Scripts in the deployed scripts directory also serve no_agent cron jobs.
+    if _deploy_executable "$src" "$dest"; then chmod +x "$dest"; fi
 
     # ── Record deployed checksum in manifest ──────────────────
     local new_hash=""
@@ -3396,7 +3437,7 @@ main() {
   # under review is never deployed from its worktree (2026-12-03: --status used
   # to fail in every worktree with a misleading "Not a git repository").
   _step "git state"
-  if [[ ! -d "${REPO_DIR}/.git" ]]; then
+  if [[ -z "$PINNED_TIP" && ! -d "${REPO_DIR}/.git" ]]; then
     if $STATUS_ONLY && [[ -f "${REPO_DIR}/.git" ]]; then
       :
     elif [[ -f "${REPO_DIR}/.git" ]]; then
@@ -3937,7 +3978,7 @@ main() {
     install_precommit_hook
 
     # Its pre-push gate runs for minutes while the SSH connection sits idle
-    fleet_ensure_push_keepalive "$REPO_DIR"
+    fleet_ensure_push_keepalive "$CANONICAL_REPO"
   fi
 
   _step "gateway configs"
@@ -4081,7 +4122,7 @@ print("in-sync" if (d.get("drifted") == [] and d.get("missing") == []
         warn "Fleet cron bridge: COULD NOT VERIFY an interpreter that imports yaml — fleet crons NOT installed (install PyYAML into the fleet venv, or set FLEET_PYTHON in ~/.steadfaste-fleet/agent.env)"
       else
         _bg_rc=0
-        _bg_out="$(FLEET_REPO="${REPO_DIR:-$HOME/steadfaste-fleet}" "$_bg_py" "$_bg_script" --from-manifest --activate $_bg_mode 2>&1)" || _bg_rc=$?
+        _bg_out="$(FLEET_REPO="$CANONICAL_REPO" "$_bg_py" "$_bg_script" --from-manifest --manifest "$REPO_DIR/ops/install/cron-manifest.yaml" --activate $_bg_mode 2>&1)" || _bg_rc=$?
         # A downgraded delivery or a double owner exits 0 but must not be invisible.
         if [[ "$_bg_out" == *DOWNGRADED-DELIVERY* || "$_bg_out" == *DOUBLE-OWNER* ]]; then
           printf '%s\n' "$_bg_out" | grep -E 'DOWNGRADED-DELIVERY|DOUBLE-OWNER' | while IFS= read -r _l; do warn "Fleet cron bridge: ${_l#\[bridge\] }"; done
@@ -4279,7 +4320,7 @@ print("in-sync" if (d.get("drifted") == [] and d.get("missing") == []
     # so `:-default` in the installer would re-apply it forever). Only
     # unset when the per-machine override is NOT declared in
     # ~/steadfaste-fleet/.env (sourced above) — an explicit line survives.
-    if ! grep -q '^HERMES_CRON_TIMEOUT=' "${REPO_DIR}/.env" 2>/dev/null; then
+    if ! grep -q '^HERMES_CRON_TIMEOUT=' "${CANONICAL_REPO}/.env" 2>/dev/null; then
       unset HERMES_CRON_TIMEOUT
     fi
     bash "${FLEET_DEPLOY_HOME}/scripts/install-gateway-cron-timeout.sh" 2>&1 | sed 's/^/    /' || \
@@ -4294,7 +4335,7 @@ print("in-sync" if (d.get("drifted") == [] and d.get("missing") == []
   # restart; until then hermes_tz.py falls back to system local (which
   # matches HERMES_TIMEZONE on every current fleet host).
   if [[ -f "${FLEET_DEPLOY_HOME}/scripts/install-gateway-timezone.sh" ]]; then
-    if ! grep -q '^HERMES_TIMEZONE=' "${REPO_DIR}/.env" 2>/dev/null; then
+    if ! grep -q '^HERMES_TIMEZONE=' "${CANONICAL_REPO}/.env" 2>/dev/null; then
       unset HERMES_TIMEZONE
     fi
     bash "${FLEET_DEPLOY_HOME}/scripts/install-gateway-timezone.sh" 2>&1 | sed 's/^/    /' || \
@@ -4339,15 +4380,6 @@ print("in-sync" if (d.get("drifted") == [] and d.get("missing") == []
       warn "  install-profile-reader-role.sh failed (non-fatal)"
   fi
 
-  # O7-S2 soft session cap — converges
-  # compression.threshold_tokens to SOFT_SESSION_CAP_TOKENS when set.
-  # UNSET = no-op (control host / value pending Luke) — safe fleet-wide.
-  # Idempotent; no restart needed (compressor reads config per session).
-  if [[ -f "${FLEET_DEPLOY_HOME}/scripts/install-soft-session-cap.sh" ]]; then
-    bash "${FLEET_DEPLOY_HOME}/scripts/install-soft-session-cap.sh" 2>&1 | sed 's/^/    /' || \
-      warn "  install-soft-session-cap.sh failed (non-fatal)"
-  fi
-
   # ── Bridge KillMode auto-repair (fleet update path) ────────
   # Every fleet-bridge-*.service is Type=oneshot, whose systemd default
   # KillMode (control-group) tears down the unit cgroup when the tick's
@@ -4389,7 +4421,7 @@ print("in-sync" if (d.get("drifted") == [] and d.get("missing") == []
   if ! $READ_ONLY; then
     _mf_inc="${FLEET_DEPLOY_HOME}/scripts/mcp-surface.inc.sh"
     [[ -f "$_mf_inc" ]] || _mf_inc="${_FU_HERE}/install/mcp-surface.inc.sh"
-    if [[ -f "$_mf_inc" ]] && bash "$_mf_inc" manifest "${REPO_DIR}" </dev/null; then
+    if [[ -f "$_mf_inc" ]] && bash "$_mf_inc" manifest "${CANONICAL_REPO}" </dev/null; then
       :
     else
       warn "MCP manifest NOT written (${FLEET_DEPLOY_HOME}/mcp/servers.json) — \`fleet mcp verify\` and the doctor will report it"
@@ -4400,9 +4432,9 @@ print("in-sync" if (d.get("drifted") == [] and d.get("missing") == []
   if $NO_WIRE; then
     info "--no-wire: harness wiring skipped (fleet install wires each allowed harness)"
   fi
-  for _harness_pair in hermes:install-hermes-mcp.sh pi:install-pi-mcp.sh \
+  for _harness_pair in hermes:install-hermes-mcp.sh hermes:install-soft-session-cap.sh pi:install-pi-mcp.sh \
                        claude-code:install-claude-mcp.sh claude-code:install-claude-governance.sh \
-                       codex:install-codex-mcp.sh codex:install-codex-governance.sh \
+                       codex:install-codex-mcp.sh codex:install-codex-governance.sh codex:install-codex-usage-defaults.sh \
                        opencode:install-opencode-mcp.sh opencode:install-opencode-governance.sh \
                        -:install-fleet-mcp.sh; do
     $NO_WIRE && break
@@ -4589,8 +4621,8 @@ except: print('error')
 
   # The last session to finish lands everyone's finished work (fleet-land.py). Set only when unset:
   # `git config fleet.autoland false` turns it off and stays.
-  if ! $DRY_RUN && ! git -C "$REPO_DIR" config --get fleet.autoland >/dev/null 2>&1; then
-    git -C "$REPO_DIR" config fleet.autoland true || warn "could not set fleet.autoland (non-fatal)"
+  if ! $DRY_RUN && ! git -C "$CANONICAL_REPO" config --get fleet.autoland >/dev/null 2>&1; then
+    git -C "$CANONICAL_REPO" config fleet.autoland true || warn "could not set fleet.autoland (non-fatal)"
   fi
 
   _step "janitor and worktree rule"
@@ -4603,7 +4635,7 @@ except: print('error')
   if ! $DRY_RUN && [[ -f "${FLEET_DEPLOY_HOME}/scripts/agent-janitor.py" ]]; then
     _jan_py="${_fleet_venv:-}"; [[ -x "$_jan_py" ]] || _jan_py="python3"
     "$_jan_py" "${FLEET_DEPLOY_HOME}/scripts/agent-janitor.py" --apply --no-tasks --quiet \
-      --repo "$REPO_DIR" 2>&1 | sed 's/^/  /' || warn "agent-janitor failed (non-fatal)"
+      --repo "$CANONICAL_REPO" 2>&1 | sed 's/^/  /' || warn "agent-janitor failed (non-fatal)"
   fi
 
   # ── Worktree rule: every agent's instruction files (2026-12-10) ──

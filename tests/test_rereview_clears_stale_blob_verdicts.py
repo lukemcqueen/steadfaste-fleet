@@ -29,9 +29,12 @@ Run: python3 tests/test_rereview_clears_stale_blob_verdicts.py
 import importlib.util
 import logging as _logging
 import os
+import sqlite3
 import sys
 import tempfile
 from pathlib import Path
+
+import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 SERVER = Path(os.environ.get("SERVER_UNDER_TEST") or (REPO / "mcp-servers" / "loop-gov-mcp.py"))
@@ -155,31 +158,7 @@ def test_the_cleared_blob_is_re_judged_not_covered():
         f"the still-covered blob must not be re-bought: {seen}")
 
 
-def test_rereview_calls_the_invalidator_and_reports_the_count():
-    """D. Wiring: a CLEAN re-review clears the stale verdicts and says so."""
-    mod = _mod()
-    conn = _seed(mod)
-    conn.close()
-
-    calls = []
-    mod._verify_lock_for_task = lambda task_id, args: (
-        {"session_id": "s", "task_id": task_id, "repo_path": "/tmp/repo"}, None)
-    mod._adversarial_review_gate = lambda lock, cycle, force=False, **kw: None    # CLEAN
-    mod._lock_repo = lambda lock: Path("/tmp/repo")
-    mod._review_template_text = lambda repo: mod.REVIEW_MARKER + "\n"
-    mod._rules_rev = lambda text: REV      # the fixture's rows are stamped with THIS revision
-    mod._review_window_base = lambda repo, lock: "base-sha"
-
-    real = _inv(mod)
-
-    def _spy(repo, base, *, rules_rev=""):
-        got = real(repo, base, rules_rev=rules_rev)
-        calls.append({"repo": repo, "base": base, "rules_rev": rules_rev, "cleared": got})
-        return got
-
-    mod._invalidate_range_blob_verdicts = _spy
-    mod._range_blobs = lambda repo, base, head: dict(RANGE)
-
+def _seed_cycle(mod, reviewer_id="t/judge"):
     # The cycle row and its FINDINGS review are what rereview reads before re-judging. The columns
     # are NOT NULL in the real schema, so the row is built from the module's own CREATE TABLE rather
     # than a guess (a fixture that omits one fails on the constraint, not on the behaviour).
@@ -194,9 +173,34 @@ def test_rereview_calls_the_invalidator_and_reports_the_count():
     db.close()
     # Seed the FINDINGS verdict with the module's OWN writer (it creates the table exactly as the
     # reviewer script does) rather than hand-rolling DDL a fixture can get wrong.
-    mod._record_review(4242, "t/judge", "t/judge", "FINDINGS",
+    mod._record_review(4242, reviewer_id, "t/judge", "FINDINGS",
                        '[{"finding_id": "F0", "severity": "high"}]', "older findings")
 
+
+def test_rereview_calls_the_invalidator_and_reports_the_count():
+    """D. Wiring: a CLEAN range re-review clears the stale verdicts and says so."""
+    mod = _mod()
+    _seed(mod).close()
+    _seed_cycle(mod)
+    calls = []
+    mod._verify_lock_for_task = lambda task_id, args: (
+        {"session_id": "s", "task_id": task_id, "repo_path": "/tmp/repo"}, None)
+    mod._read_lock = lambda args: {}
+    mod._adversarial_review_gate = lambda lock, cycle, force=False, **kw: None
+    mod._focused_review_gate = lambda lock, cycle: None
+    mod._lock_repo = lambda lock: Path("/tmp/repo")
+    mod._review_template_text = lambda repo: mod.REVIEW_MARKER + "\n"
+    mod._rules_rev = lambda text: REV
+    mod._review_window_base = lambda repo, lock: "base-sha"
+    real = _inv(mod)
+
+    def _spy(repo, base, *, rules_rev="", bulk_rules_rev=""):
+        got = real(repo, base, rules_rev=rules_rev, bulk_rules_rev=bulk_rules_rev)
+        calls.append({"repo": repo, "base": base, "rules_rev": rules_rev, "cleared": got})
+        return got
+
+    mod._invalidate_range_blob_verdicts = _spy
+    mod._range_blobs = lambda repo, base, head: dict(RANGE)
     res = mod._rereview_change({"task_id": "t", "note": "NEW note: the finding was fixed; "
                                                        "see the committed test output"})
     text = "\n".join(c.text for c in res.content if getattr(c, "text", None))
@@ -210,6 +214,149 @@ def test_rereview_calls_the_invalidator_and_reports_the_count():
 
     left = _rows(mod._db())
     assert STALE_SHA not in left, f"the stale verdict must be gone from the store: {left}"
+
+
+def test_rereview_does_not_report_clean_while_required_bulk_coverage_is_pending():
+    _check_rereview_with_pending_paths("per-blob", "FINDINGS")
+    _check_rereview_with_pending_paths("t/judge", "REVIEW_INCOMPLETE")
+
+
+def test_rereview_refuses_a_range_change_after_the_range_verdict(monkeypatch):
+    mod = _mod()
+    _seed_cycle(mod)
+    lock = {"task_id": "t", "session_id": "s"}
+    monkeypatch.setattr(mod, "_verify_lock_for_task", lambda *_: (lock, None))
+    monkeypatch.setattr(mod, "_read_lock", lambda _: lock)
+    monkeypatch.setattr(mod, "_focused_review_gate", lambda *_: None)
+    monkeypatch.setattr(mod, "_adversarial_review_gate", lambda *a, **k: None)
+    monkeypatch.setattr(mod, "_lock_repo", lambda _: Path("/tmp/repo"))
+    monkeypatch.setattr(mod, "_mark_close_refused", lambda *args: lock.update(refused=args[1]))
+
+    def moved(*_):
+        raise mod._FocusedReviewRangeChanged("The tested review range changed.")
+
+    monkeypatch.setattr(mod, "_check_focused_review_range", moved)
+    result = mod._rereview_change({"task_id": "t", "note": "new tested content"})
+    assert "tested review range changed" in result.content[0].text
+    assert result.is_error
+    assert lock["refused"] == "REVIEW_INCOMPLETE"
+
+
+def test_stored_bulk_blocker_rechecks_exact_coverage_without_range_dispatch():
+    mod = _mod()
+    _seed_cycle(mod, reviewer_id="bulk")
+    lock = {"task_id": "t", "close_refused": {"cycle_id": 4242, "verdict": "FINDINGS"}}
+    mod._verify_lock_for_task = lambda *_: (lock, None)
+    mod._read_lock = lambda _: lock
+    mod._focused_review_gate = lambda *_: None
+    calls = []
+    refused = mod.CallToolResult(content=[mod.TextContent(type="text", text="Range reviewer unavailable")])
+    mod._adversarial_review_gate = lambda *args, **kwargs: refused
+
+    def bulk(_lock, cycle, *, require_full, budget_s, rereview):
+        assert require_full and rereview and budget_s > 0
+        calls.append(cycle["id"])
+
+    mod._review_bulk_gate = bulk
+    result = mod._rereview_change({"task_id": "t", "note": "fixed the exact blocker"})
+    assert calls == [4242]
+    assert "passed bulk re-review" in result.content[0].text
+
+
+@pytest.mark.parametrize("remaining", [2, 0])
+def test_rereview_invalidation_has_only_the_original_remaining_budget(monkeypatch, remaining):
+    mod = _mod()
+    _seed(mod).close()
+    _seed_cycle(mod)
+    clock = [100.0]
+    monkeypatch.setattr(mod.time, "monotonic", lambda: clock[0])
+    mod._verify_lock_for_task = lambda task_id, args: ({"task_id": task_id, "session_id": "s"}, None)
+    mod._focused_review_gate = lambda *_: None
+    mod._read_lock = lambda _: {}
+    mod._lock_repo = lambda _: Path("/tmp/repo")
+    mod._review_template_text = lambda _: mod.REVIEW_MARKER + "\n"
+    mod._git_capture = lambda *args, **kwargs: "tip"
+    mod._range_blobs = lambda *args: dict(RANGE)
+    deadlines = []
+
+    def reviewer(_lock, cycle, **_kwargs):
+        clock[0] = cycle["_review_deadline"] - remaining
+
+    def snapshot(*args, deadline, **kwargs):
+        deadlines.append(deadline)
+        return {}, {}, [], [], {}
+
+    mod._adversarial_review_gate = reviewer
+    mod._bulk_snapshot = snapshot
+    mod._rereview_change({"task_id": "t", "note": "changed material"})
+    assert deadlines == ([clock[0] + remaining] if remaining else [])
+
+
+def test_deadline_bound_invalidation_opens_one_zero_wait_connection_under_contention(monkeypatch):
+    mod = _mod()
+    _seed(mod).close()
+    mod._range_blobs = lambda *args: dict(RANGE)
+    writer = mod._db()
+    writer.execute("BEGIN IMMEDIATE")
+    real_connect = sqlite3.connect
+    timeouts = []
+
+    def connect(*args, **kwargs):
+        timeouts.append(kwargs.get("timeout"))
+        if kwargs.get("timeout") != 0:
+            raise AssertionError("invalidation opened a waiting connection")
+        return real_connect(*args, **kwargs)
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(mod.sqlite3, "connect", connect)
+            with mod._range_review_deadline(mod.time.monotonic() + 2):
+                assert mod._invalidate_range_blob_verdicts(Path("/tmp/repo"), "base", rules_rev=REV) == 0
+        assert timeouts == [0]
+        assert _rows(writer)[STALE_SHA] == "FINDINGS"
+    finally:
+        writer.close()
+
+
+def test_only_a_fresh_clean_range_verdict_reopens_bulk_blockers():
+    _check_rereview_with_pending_paths("t/judge", "REVIEW_INCOMPLETE", fresh_range_clean=True)
+
+
+def _check_rereview_with_pending_paths(reviewer_id, refusal, *, fresh_range_clean=False):
+    mod = _mod()
+    _seed_cycle(mod, reviewer_id=reviewer_id)
+    lock = {"task_id": "t", "close_refused": {"cycle_id": 4242, "verdict": refusal}}
+    mod._verify_lock_for_task = lambda *_: (lock, None)
+    mod._read_lock = lambda _: lock
+
+    def clean_range(_lock, cycle, **kwargs):
+        lock.pop("close_refused")
+        if fresh_range_clean:
+            cycle["_fresh_range_clean"] = True
+
+    mod._adversarial_review_gate = clean_range
+    mod._focused_review_gate = lambda lock, cycle: None
+    calls = []
+    pending = mod.CallToolResult(content=[mod.TextContent(type="text", text="One exact path remains.")])
+    mod._lock_repo = lambda _: Path("/tmp/repo")
+    mod._review_template_text = lambda repo: mod.REVIEW_MARKER + "\n"
+    mod._review_window_base = lambda *_: "base-sha"
+
+    def clear_stale(*args, **kwargs):
+        calls.append("clear stale")
+        return 1
+
+    mod._invalidate_range_blob_verdicts = clear_stale
+
+    def bulk(lock, cycle, **kwargs):
+        assert kwargs["require_full"] is True
+        calls.append(cycle["id"])
+        return pending
+
+    mod._complete_push_range_blobs = bulk
+    assert mod._rereview_change({"task_id": "t", "note": "Findings fixed in the new commit."}) is pending
+    assert calls == (["clear stale", 4242] if fresh_range_clean else [4242])
+    assert mod._stored_review(4242)["verdict"] == "FINDINGS"
 
 
 mod_global = _mod()

@@ -43,7 +43,6 @@ import importlib.util
 import json
 import os
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
@@ -58,7 +57,10 @@ MAX_WAIT_S = 3600
 DEFAULT_TTL_S = 3600
 # Seconds. A push runs the repo's push hook, which may queue for the deploy slot and then deploy; merge and worktree
 # run hooks too. The other git commands touch neither the network nor a hook.
-GIT_LIMIT_S = {"fetch": 300, "push": 7200, "merge": 1800, "worktree": 600}
+GIT_LIMIT_S = {"fetch": 300, "push": 7200, "merge": 1800, "worktree": 600, "clone": 600, "checkout": 600}
+DEPLOY_LIMIT_S = 3600
+VERIFY_DEPLOY_LIMIT_S = 120
+RECOVERY_PAUSE = "legacy-recovery-pending"
 GONE = "the commit that was closed is no longer on this branch (rebased, amended or deleted); close it again"
 TESTS_FAILED = (1, 11)          # ci-offload: failed, or stopped at the suite's own limit. Anything else says nothing.
 
@@ -77,37 +79,79 @@ def _lib(name: str):
     return mod
 
 
-def git(repo, *args) -> subprocess.CompletedProcess:
-    """Run git. A command that can hang (network, hooks) is stopped after its limit with exit 124: run.lock is held
-    meanwhile, and a landing that never ends would block every later one without a word."""
-    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
-    cmd, limit = ["git", "-C", str(repo), *args], GIT_LIMIT_S.get(args[0])
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
-                            stdin=subprocess.DEVNULL, start_new_session=limit is not None)
+def _guard_command(command, limit, capture):
+    """Keep the inherited landing lock until the job exits or its process tree stops."""
+    process_tools = _lib("heavy-slot")
+    proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, start_new_session=True,
+                            stdout=subprocess.PIPE if capture else None,
+                            stderr=subprocess.PIPE if capture else None)
+    deadline = time.monotonic() + limit
     try:
-        said, err = proc.communicate(timeout=limit)
-        return subprocess.CompletedProcess(cmd, proc.returncode, said, err)
+        if capture:
+            stdout, stderr = proc.communicate(timeout=limit)
+        else:
+            proc.wait(timeout=limit)
+        # A shell can exit while a background child in its group keeps working.
+        # Confirm that group is quiescent before accepting the shell's exit code.
+        while process_tools._probe(proc.pid, group=True):
+            rows = process_tools._proc_table()
+            if rows is not None and not any(group == proc.pid and not zombie for _, _, group, zombie in rows):
+                break
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise subprocess.TimeoutExpired(command, limit)
+            time.sleep(min(0.1, left))
     except subprocess.TimeoutExpired:
-        pass
-    # The whole group: a hook or ssh left alive would keep the pipes open. TERM first, so a deploy can relock.
-    for sig, wait in ((signal.SIGTERM, 30), (signal.SIGKILL, 10)):
-        try:
-            os.killpg(proc.pid, sig)
-        except ProcessLookupError:
-            pass
-        try:
-            proc.communicate(timeout=wait)
-            break
-        except subprocess.TimeoutExpired:
-            continue
-    return subprocess.CompletedProcess(cmd, 124, "", f"stopped after {limit} s without an end")
+        # TERM gives the deploy a chance to relock. Use the same process tree
+        # cleanup as heavy-slot so separately grouped hooks are stopped too.
+        while not process_tools._stop_tree(proc.pid, 15, group=proc.pid, reap=proc.poll):
+            try:
+                print(f"fleet-land: still stopping job {proc.pid}; landing lock retained", file=sys.stderr, flush=True)
+            except BrokenPipeError:
+                pass  # The worker died and closed its log pipe; keep enforcing the deadline.
+        return 124
+    if capture:
+        sys.stdout.buffer.write(stdout)
+        sys.stderr.buffer.write(stderr)
+    return proc.returncode if proc.returncode >= 0 else 128 - proc.returncode
 
 
-def out(repo, *args) -> str:
-    r = git(repo, *args)
+def _timed_command(command, limit, lock_fd, *, capture=False, guard_script=None, **kwargs):
+    # The detached guard, not the worker or the job, owns the inherited fd.
+    # It can enforce the deadline after the worker dies. The job does not
+    # inherit the fd, so background descendants cannot retain it on exit.
+    guard = [sys.executable, str(guard_script or __file__), "_guard",
+             str(limit), "capture" if capture else "stream", *command]
+    return subprocess.run(guard, stdin=subprocess.DEVNULL, start_new_session=True,
+                          pass_fds=() if lock_fd is None else (lock_fd,),
+                          capture_output=capture, text=True, **kwargs)
+
+
+def git(repo, *args, lock_fd=None, **guard_options) -> subprocess.CompletedProcess:
+    """Run Git with deadlines on operations involving network access or hooks."""
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_NO_REPLACE_OBJECTS": "1"}
+    cmd, limit = ["git", "-C", str(repo), *args], GIT_LIMIT_S.get(args[0])
+    if limit is None:
+        return subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env)
+    result = _timed_command(cmd, limit, lock_fd, capture=True, env=env, **guard_options)
+    if result.returncode == 124:
+        return subprocess.CompletedProcess(cmd, 124, "", f"stopped after {limit} s without an end")
+    return subprocess.CompletedProcess(cmd, result.returncode, result.stdout, result.stderr)
+
+
+def out(repo, *args, lock_fd=None, **guard_options) -> str:
+    r = git(repo, *args, lock_fd=lock_fd, **guard_options)
     if r.returncode != 0:
         raise Stop(f"git {' '.join(args[:3])}: {(r.stderr or r.stdout).strip()[-400:]}")
     return r.stdout.strip()
+
+
+def deployment_command(command, cwd, limit, lock_fd=None, **guard_options):
+    """Run with live logs and a deadline that survives the landing worker."""
+    rc = _timed_command(command, limit, lock_fd, cwd=cwd, **guard_options).returncode
+    if rc == 124:
+        raise subprocess.TimeoutExpired(command, limit)
+    return rc
 
 
 def is_ancestor(repo, old, new) -> bool:
@@ -147,10 +191,16 @@ class Repo:
         self.slug = _lib("review-receipt-check").repo_slug(self.path)
         self.dir = state_dir() / "land-ready" / f"{self.slug}-{hashlib.sha256(self.common.encode()).hexdigest()[:8]}"
         self.last = self.dir / "last.json"
+        self.in_flight = self.dir / "pushing.json"
+        self.unresolved_maps = self.dir / "unresolved-deploy-maps.json"
+        self.pending_deployment = self.dir / "pending-deployment.json"
         self.log = self.dir / "land.log"
 
     def enabled(self) -> bool:
         return git(self.path, "config", "--type=bool", "--get", "fleet.autoland").stdout.strip() == "true"
+
+    def recovery_paused(self) -> bool:
+        return git(self.main, "config", "--local", "--get", "fleet.autoland").stdout.strip() == RECOVERY_PAUSE
 
     def record_path(self, branch: str) -> Path:
         return self.dir / f"branch-{hashlib.sha256(branch.encode()).hexdigest()[:16]}.json"
@@ -216,7 +266,8 @@ def start_run(repo: Repo, *flags) -> None:
 
 
 def record(repo: Repo, cycle: str, task: str, hold: str) -> str:
-    if not repo.enabled():
+    paused = repo.recovery_paused()
+    if not repo.enabled() and not paused:
         return ""
     branch = git(repo.path, "symbolic-ref", "--quiet", "--short", "HEAD").stdout.strip()
     if not branch:
@@ -232,6 +283,8 @@ def record(repo: Repo, cycle: str, task: str, hold: str) -> str:
     write_json(path, {"branch": branch, "tip": tip, "cycle": cycle, "task": task,
                       "repo": str(repo.main), "at": time.time()})
     status = f"python3 {Path(__file__).resolve()} status --repo {repo.main}"
+    if paused:
+        return f"{branch} at {tip[:9]} is recorded. Landing resumes after recovery verifies. Status: {status}"
     others = repo.other_locks()
     if others:
         who = ", ".join(sorted({str(o.get("task_id")) for o in others}))
@@ -246,9 +299,14 @@ def record(repo: Repo, cycle: str, task: str, hold: str) -> str:
 # ── run ────────────────────────────────────────────────────────────
 
 class Landing:
-    def __init__(self, repo: Repo):
+    def __init__(self, repo: Repo, lock_fd=None):
         self.repo = repo
-        self.failed = read_json(repo.last).get("failed") or {}      # tip -> why it failed when it was tried alone
+        self.lock_fd = lock_fd
+        self.previous = read_json(repo.last)
+        saved = read_json(repo.pending_deployment)
+        if saved:
+            self.previous["deployment"] = saved
+        self.failed = self.previous.get("failed") or {}      # tip -> why it failed when it was tried alone
         self.result = {"landed": [], "left_out": {}, "notes": []}
         self.pushed = ""
 
@@ -262,10 +320,98 @@ class Landing:
     def save(self) -> None:
         tips = {r["tip"] for r in self.repo.records()}
         self.failed = {t: w for t, w in self.failed.items() if t in tips}
-        write_json(self.repo.last, {**self.result, "failed": self.failed, "main": self.pushed, "at": time.time()})
+        deployment = self.result.get("deployment")
+        if deployment:
+            self.save_deployment(deployment)
+            if deployment["status"] != "verified":
+                write_json(self.repo.pending_deployment, deployment)
+        write_json(self.repo.last, {**self.result, "failed": self.failed, "main": self.pushed,
+                                    "repo": str(self.repo.main), "at": time.time()})
+        if deployment and deployment["status"] == "verified":
+            self.repo.pending_deployment.unlink(missing_ok=True)
 
-    def fetch(self) -> str:
-        out(self.repo.main, "fetch", "-q", "origin", "main")
+    def save_deployment(self, deployment):
+        write_json(self.repo.dir / f"deployment-{deployment['tip']}.json",
+                   {**deployment, "log": str(self.repo.log), "at": time.time()})
+
+    @staticmethod
+    def deployment_manifests(deployment):
+        snapshots = deployment.get("previous_manifests")
+        return snapshots if snapshots is not None else (
+            [deployment["previous_manifest"]] if deployment.get("previous_manifest") else [])
+
+    def keep_unresolved_deploy_map(self, push):
+        snapshot = push.get("previous_manifest")
+        if snapshot:
+            unresolved = read_json(self.repo.unresolved_maps)
+            snapshots = self.deployment_manifests(unresolved)
+            write_json(self.repo.unresolved_maps,
+                       {"repo": str(self.repo.main), "base": unresolved.get("base") or push.get("base"),
+                        "rejected_tip": push.get("tip") or unresolved.get("rejected_tip"),
+                        "previous_manifests": list(dict.fromkeys([*snapshots, snapshot]))})
+
+    def begin_deployment(self, base, tip, remote_tip, previous_manifest=None, *, restore=False):
+        earlier = self.result.get("deployment") or self.previous.get("deployment") or {}
+        if earlier.get("status") == "pending" and earlier.get("tip") not in (None, tip):
+            self.save_deployment({**earlier, "status": "superseded", "superseded_by": tip})
+        if not restore and earlier.get("tip") == tip and earlier.get("status") == "verified":
+            self.result["deployment"] = dict(earlier)
+        else:
+            self.result["deployment"] = {"status": "pending" if remote_tip == tip else "superseded",
+                                         "base": base, "tip": tip}
+            if remote_tip != tip:
+                self.result["deployment"]["superseded_by"] = remote_tip
+            unresolved = read_json(self.repo.unresolved_maps)
+            snapshots = self.deployment_manifests(unresolved)
+            if earlier.get("status") in {"pending", "superseded"} and earlier.get("base"):
+                self.result["deployment"]["verify_base"] = earlier.get("verify_base") or earlier["base"]
+                snapshots.extend(self.deployment_manifests(earlier))
+                if earlier.get("external_successor"):
+                    # Never discard a possible coverage gap until it has passed
+                    # both receipt checks and deployment verification.
+                    self.result["deployment"]["base"] = earlier["base"]
+                    self.result["deployment"]["external_successor"] = True
+                elif earlier.get("tip") and earlier["tip"] not in (base, tip):
+                    # The push started after an external advance. Its own
+                    # receipts say nothing about the gap since the pending tip.
+                    self.result["deployment"]["base"] = earlier["tip"]
+                    self.result["deployment"]["external_successor"] = True
+            deployment = self.result["deployment"]
+            unresolved_base = unresolved.get("base")
+            if unresolved_base and not (
+                is_ancestor(self.repo.main, deployment["base"], unresolved_base)
+                and is_ancestor(self.repo.main, unresolved_base, tip)
+            ):
+                # The newer push receipt cannot cover an advance after the rejected push.
+                deployment["base"] = unresolved_base
+                deployment["external_successor"] = True
+                verify_base = deployment.get("verify_base")
+                if verify_base and is_ancestor(self.repo.main, unresolved_base, verify_base):
+                    del deployment["verify_base"]
+            if previous_manifest:
+                snapshots.append(previous_manifest)
+            if snapshots:
+                self.result["deployment"]["previous_manifests"] = list(dict.fromkeys(snapshots))
+
+    def snapshot_deploy_manifest(self, tip):
+        default = Path.home() / ".steadfaste-fleet"
+        deploy_home = Path(os.environ.get("FLEET_DEPLOY_HOME") or default)
+        current = next((path for root in (deploy_home, default)
+                        if (path := root / "deploy-manifest.tsv").is_file()), None)
+        try:
+            content = (current.read_bytes() if current else b"# No deployed map before this push.\n")
+            checksum = hashlib.sha256(content).hexdigest()
+            snapshot = self.repo.dir / f"manifest-before-{tip}-{checksum}.tsv"
+            if not snapshot.is_file():
+                temp = snapshot.with_suffix(".tmp")
+                temp.write_bytes(content)
+                temp.replace(snapshot)
+        except OSError as exc:
+            raise Stop(f"could not record the deployed map before pushing: {exc}") from exc
+        return str(snapshot)
+
+    def fetch(self, **guard_options) -> str:
+        out(self.repo.main, "fetch", "-q", "origin", "main", lock_fd=self.lock_fd, **guard_options)
         return out(self.repo.main, "rev-parse", MAIN)
 
     def candidates(self) -> list:
@@ -285,13 +431,14 @@ class Landing:
     def merge(self, tree: Path, records: list) -> list:
         merged = []
         for rec in records:
-            r = git(tree, "merge", "-m", f"Merge {rec['branch']} (cycle {rec['cycle']})", rec["tip"])
+            r = git(tree, "merge", "-m", f"Merge {rec['branch']} (cycle {rec['cycle']})", rec["tip"],
+                    lock_fd=self.lock_fd)
             if r.returncode == 0:
                 merged.append(rec)
                 self.result["left_out"].pop(rec["branch"], None)
                 continue
             files = git(tree, "diff", "--name-only", "--diff-filter=U").stdout.split()
-            git(tree, "merge", "--abort")
+            git(tree, "merge", "--abort", lock_fd=self.lock_fd)
             why = f"conflicts in {', '.join(files)}" if files else (r.stderr or r.stdout).strip()[-400:]
             self.left_out(rec, f"{why}. Merge {MAIN} into it, then close again")
         return merged
@@ -324,7 +471,7 @@ class Landing:
             where = Path(tempfile.mkdtemp(prefix="fleet-land."))
             tree = where / self.repo.slug
             try:
-                out(self.repo.main, "worktree", "add", "-q", "--detach", str(tree), base)
+                out(self.repo.main, "worktree", "add", "-q", "--detach", str(tree), base, lock_fd=self.lock_fd)
                 merged = self.merge(tree, records)
                 tip = out(tree, "rev-parse", "HEAD")
                 if tip == base:
@@ -336,24 +483,131 @@ class Landing:
                         self.failed[merged[0]["tip"]] = why
                         self.left_out(merged[0], why)
                     return False
-                push = git(tree, "push", "origin", "HEAD:refs/heads/main")
+                previous_manifest = None
+                if self.repo.main == Path.home().resolve() / "steadfaste-fleet":
+                    previous_manifest = self.snapshot_deploy_manifest(tip)
+                    write_json(self.repo.in_flight, {"base": base, "tip": tip,
+                                                    "branches": [r["branch"] for r in merged],
+                                                    "repo": str(self.repo.main),
+                                                    "previous_manifest": previous_manifest})
+                push = git(tree, "push", "origin", "HEAD:refs/heads/main", lock_fd=self.lock_fd)
                 now = self.fetch() if push.returncode != 0 else ""
                 if push.returncode == 0 or is_ancestor(self.repo.main, tip, MAIN):     # stopped, but it had arrived
                     self.pushed = tip
+                    if self.repo.main == Path.home().resolve() / "steadfaste-fleet":
+                        self.begin_deployment(base, tip, now or tip, previous_manifest)
                     self.result["landed"] += [r["branch"] for r in merged]
+                    if self.repo.in_flight.is_file():
+                        self.save()
+                        self.repo.unresolved_maps.unlink(missing_ok=True)
+                        self.repo.in_flight.unlink(missing_ok=True)
                     self.say(f"pushed {names(merged)}: main is {tip[:9]}")
                     self.fetch()
                     return True
+                if self.repo.in_flight.is_file():
+                    self.keep_unresolved_deploy_map(read_json(self.repo.in_flight))
+                    self.repo.in_flight.unlink(missing_ok=True)
                 if now == base:
                     raise Stop(f"the push was refused: {(push.stdout + push.stderr).strip()[-1500:]}")
                 self.say("main moved while this was tested: starting again")
             finally:
-                git(self.repo.main, "worktree", "remove", "--force", str(tree))     # made above, holds only merges
+                git(self.repo.main, "worktree", "remove", "--force", str(tree), lock_fd=self.lock_fd)
                 shutil.rmtree(where, ignore_errors=True)
         raise Stop(f"main moved {MAX_ROUNDS} times while this was tested")
 
+    def reconcile_push(self, remote_tip: str) -> None:
+        push = read_json(self.repo.in_flight)
+        tip, base = push.get("tip"), push.get("base")
+        if not tip or not base:
+            return
+        ancestor = git(self.repo.main, "merge-base", "--is-ancestor", tip, remote_tip)
+        if ancestor.returncode == 1:
+            # Fetch succeeded and the attempt never arrived. The normal queue
+            # below can retry any branch that still has a valid landing record.
+            self.keep_unresolved_deploy_map(push)
+            self.repo.in_flight.unlink(missing_ok=True)
+            self.result["notes"].append(f"interrupted push of {tip[:9]} did not reach main; checking the queue")
+            return
+        if ancestor.returncode != 0:
+            raise Stop(f"could not reconcile interrupted push of {tip[:9]} ({ancestor.stderr.strip()})")
+        self.pushed = tip
+        self.result["landed"] = list(push.get("branches") or [])
+        self.begin_deployment(base, tip, remote_tip, push.get("previous_manifest"))
+        self.save()
+        self.repo.unresolved_maps.unlink(missing_ok=True)
+        self.repo.in_flight.unlink(missing_ok=True)
+
+    def recover_rejected_deployment(self, unresolved):
+        base = unresolved.get("base")
+        if not base:
+            return
+        try:
+            tip = self.fetch()
+        except Stop as exc:
+            self.result["notes"].append(f"deployment recovery pending: could not refresh origin/main ({exc})")
+            return
+        if not is_ancestor(self.repo.main, base, tip):
+            self.result["notes"].append(f"deployment recovery pending: {base[:9]} is not in current main")
+            return
+        earlier = self.previous.get("deployment") or {}
+        remote_advanced = tip != base
+        if not remote_advanced and earlier.get("status") == "verified" and earlier.get("tip") == tip:
+            base = earlier.get("base") or base
+        self.begin_deployment(base, tip, tip, restore=True)
+        if unresolved.get("rejected_tip"):
+            self.result["deployment"]["restore_base"] = unresolved["base"]
+            self.result["deployment"]["rejected_tip"] = unresolved["rejected_tip"]
+            if self.requires_legacy_recovery(unresolved):
+                self.result["deployment"]["legacy_restore_incomplete"] = True
+        if remote_advanced:
+            self.result["deployment"]["external_successor"] = True
+        self.pushed = tip
+        self.result["notes"].append(f"restoring governed deployment at {tip[:9]} after a rejected push")
+
+    def requires_legacy_recovery(self, unresolved):
+        if not unresolved.get("base") or not unresolved.get("rejected_tip"):
+            return False
+        updater = git(self.repo.main, "show", f"{unresolved['base']}:ops/scripts/fleet-update.sh")
+        return updater.returncode == 0 and "# fleet-pinned-deploy-v1" not in updater.stdout
+
+    def legacy_recovery_checkout(self, tip):
+        """Keep an exact standalone clone for legacy installations that emit source paths."""
+        main = self.repo.main
+        deployed = Path(os.environ.get("FLEET_DEPLOY_HOME") or Path.home() / ".steadfaste-fleet")
+        record = deployed / "state/source-dir"
+        if not record.is_file() or Path(record.read_text().strip()).resolve() != main:
+            raise Stop("legacy recovery needs Fleet's existing canonical source-dir record")
+        root = Path(self.repo.common) / "fleet-legacy-recovery"
+        root.mkdir(mode=0o700, exist_ok=True)
+        if root.is_symlink():
+            raise Stop("legacy recovery storage must be a real directory")
+        source = root / tip
+        if source.is_symlink():
+            raise Stop("legacy recovery checkout must be a real directory")
+        if not source.exists():
+            with tempfile.TemporaryDirectory(prefix="clone.", dir=root) as staging:
+                clone = Path(staging) / "source"
+                out(main, "clone", "--quiet", "--no-checkout", "--", str(main), str(clone),
+                    lock_fd=self.lock_fd)
+                out(clone, "checkout", "-B", "main", tip, lock_fd=self.lock_fd)
+                remote = out(main, "remote", "get-url", "origin")
+                out(clone, "remote", "set-url", "origin", remote)
+                clone.rename(source)
+        if (not (source / ".git").is_dir() or out(source, "rev-parse", "HEAD") != tip
+                or out(source, "status", "--porcelain")):
+            raise Stop("legacy recovery checkout is dirty or no longer at the admitted tip")
+        if (main / ".env").is_file():
+            config = source / ".env"
+            if not config.exists() and git(source, "check-ignore", "--quiet", ".env").returncode == 0:
+                config.symlink_to(main / ".env")
+            if not config.is_symlink() or config.resolve() != (main / ".env").resolve():
+                raise Stop("legacy recovery cannot safely use the canonical .env")
+        return source
+
     def deploy(self) -> None:
         main = self.repo.main
+        pending = self.result.get("deployment") or {}
+        restoring = bool(pending.get("restore_base") and pending.get("rejected_tip"))
         why = ""
         if git(main, "symbolic-ref", "--quiet", "--short", "HEAD").stdout.strip() != "main":
             why = "it is not on main"
@@ -361,21 +615,163 @@ class Landing:
             why = "it has uncommitted changes"
         elif any(os.path.realpath(str(o.get("repo_path"))) == str(main) for o in self.repo.other_locks()):
             why = "a session is working in it"
-        elif not is_ancestor(main, "main", MAIN):
+        elif not restoring and not is_ancestor(main, "main", MAIN):
             why = "it has commits that are not on origin"
         if why:
             self.result["notes"].append(f"{main} was not updated: {why}")
         elif main == Path.home().resolve() / "steadfaste-fleet":
-            rc = subprocess.run(["bash", str(main / "ops/scripts/fleet-dogfood.sh"), "--quiet"], cwd=main,
-                                stdin=subprocess.DEVNULL).returncode
-            self.result["notes"].append("deployed" if rc == 0 else
-                                        f"the deploy failed (exit {rc}; log: {self.repo.log})")
+            deployment = self.result["deployment"]
+            base, tip = deployment["base"], deployment["tip"]
+            if deployment["status"] == "verified":
+                return
+            try:
+                remote_tip = self.fetch()
+            except Stop as exc:
+                self.result["notes"].append(f"deployment verification pending: could not refresh origin/main ({exc})")
+                return
+            if remote_tip != tip:
+                if not is_ancestor(main, tip, remote_tip):
+                    self.result["notes"].append(f"deployment verification pending: {tip[:9]} is not in current main")
+                    return
+                self.begin_deployment(tip, remote_tip, remote_tip, self.snapshot_deploy_manifest(remote_tip))
+                deployment = self.result["deployment"]
+                deployment["external_successor"] = True
+                if restoring:
+                    for key in ("restore_base", "rejected_tip", "legacy_restore_incomplete"):
+                        if key in pending:
+                            deployment[key] = pending[key]
+                self.pushed = tip = remote_tip
+                base = deployment["base"]
+                self.save()
+                self.result["notes"].append(f"carrying deployment verification forward to {tip[:9]}")
+            if not is_ancestor(main, base, tip):
+                self.result["notes"].append(f"deployment verification pending: {base[:9]} is not an ancestor of {tip[:9]}")
+                return
+            trc = _lib("test-receipt-check")
+            needs_review = trc.touches_always_review(main, base, tip)
+            need_full = needs_review or (restoring and tip != deployment["restore_base"])
+            receipt, reason = trc.scan(state_dir(), self.repo.slug, main, base, tip, need_full)
+            if not receipt:
+                self.result["notes"].append(f"deployment verification pending: no test receipt for {tip[:9]} ({reason})")
+                return
+            if deployment.get("external_successor") and needs_review:
+                reviewed, _ = _lib("review-receipt-check").scan_covering(
+                    state_dir(), self.repo.slug, tip, base, main)
+                if not reviewed:
+                    self.result["notes"].append(f"deployment verification pending: no review receipt for {tip[:9]}")
+                    return
+            deployment["test_receipt"] = str(receipt)
+            if not restoring and git(main, "rev-parse", "HEAD").stdout.strip() != tip:
+                update = git(main, "merge", "--ff-only", tip, lock_fd=self.lock_fd)
+                if update.returncode != 0 or git(main, "rev-parse", "HEAD").stdout.strip() != tip:
+                    self.result["notes"].append(
+                        f"deployment verification pending: could not fast-forward to {tip[:9]} "
+                        f"({(update.stderr or update.stdout).strip()[-600:]})")
+                    return
+            phase = "deployment"
+            try:
+                with tempfile.TemporaryDirectory(prefix="fleet-land-deploy.") as tmp:
+                    source = Path(tmp) / self.repo.slug
+                    verifier = Path(tmp) / "verifier"
+                    guard_options = {}
+                    try:
+                        out(main, "worktree", "add", "-q", "--detach", str(source), tip, lock_fd=self.lock_fd)
+                        if out(source, "rev-parse", "HEAD") != tip or out(source, "status", "--porcelain"):
+                            raise Stop(f"could not isolate a clean deployment source at {tip[:9]}")
+                        dogfood = source / "ops/scripts/fleet-dogfood.sh"
+                        updater = source / "ops/scripts/fleet-update.sh"
+                        legacy = (restoring and dogfood.is_file() and updater.is_file()
+                                  and "# fleet-pinned-deploy-v1" not in updater.read_text())
+                        recovery_args = []
+                        verify_source = source
+                        deploy_cwd = main
+                        command = ["bash", str(dogfood), "--quiet", f"--deploy-tip={tip}"]
+                        if restoring and dogfood.is_file() and updater.is_file():
+                            rejected = deployment["rejected_tip"]
+                            journal_base = deployment["restore_base"]
+                            if rejected == journal_base or not is_ancestor(main, journal_base, rejected):
+                                raise Stop("legacy recovery has no verified candidate source in the push journal")
+                            out(main, "worktree", "add", "-q", "--detach", str(verifier), rejected,
+                                lock_fd=self.lock_fd)
+                            authority = verifier / "ops/scripts/fleet-dogfood.sh"
+                            supervisor = verifier / "ops/scripts/fleet-land.py"
+                            if (out(verifier, "rev-parse", "HEAD") != rejected
+                                    or out(verifier, "status", "--porcelain") or not authority.is_file()
+                                    or not supervisor.is_file()
+                                    or not (verifier / "ops/scripts/manage/verify-landed.py").is_file()):
+                                raise Stop("legacy recovery cannot pin its verification entrypoint")
+                            verify_source = verifier
+                            previous = self.deployment_manifests(deployment)
+                            if not previous:
+                                raise Stop("legacy recovery needs the pre-push deployment map")
+                            recovery_args = ["--verify-all-deployed"]
+                            if tip == journal_base:
+                                recovery_args += ["--expected-manifest", previous[0]]
+                            deployment["legacy_restore_incomplete"] = True
+                            self.save()
+                            if deployment_command(["bash", str(authority), "--authorize-only"],
+                                                  main, VERIFY_DEPLOY_LIMIT_S, self.lock_fd) != 0:
+                                raise Stop("legacy recovery is not authorized by Fleet dogfood")
+                            deploy_source = self.legacy_recovery_checkout(tip) if legacy else source
+                            deploy_cwd = deploy_source
+                            if self.fetch() != tip:
+                                raise Stop("origin/main changed before legacy recovery could start")
+                            observed = self.snapshot_deploy_manifest(tip)
+                            deployment["previous_manifests"] = list(dict.fromkeys(
+                                [*self.deployment_manifests(deployment), observed]))
+                            self.save()
+                            if legacy and not self.repo.recovery_paused():
+                                if not self.repo.enabled():
+                                    raise Stop("autoland was disabled before legacy recovery")
+                                # The old worker may itself be restored before verification.
+                                # Its boolean gate refuses this value; the new worker retries recovery only.
+                                out(main, "config", "--local", "fleet.autoland", RECOVERY_PAUSE)
+                            # The previous release may replace the deployed worker on disk.
+                            guard_options = {"guard_script": supervisor}
+                            command = ["env", f"FLEET_REPO={deploy_source if legacy else main}", "bash",
+                                       str(deploy_source / "ops/scripts/fleet-update.sh")]
+                            if not legacy:
+                                command.append(f"--pinned-tip={tip}")
+                        rc = deployment_command(command, deploy_cwd, DEPLOY_LIMIT_S, self.lock_fd, **guard_options)
+                        if rc != 0:
+                            self.result["notes"].append(f"the deploy failed (exit {rc}; log: {self.repo.log})")
+                            return
+                        phase = "deployment verification"
+                        verify_range = (["--deploy-base", deployment["verify_base"]]
+                                        if deployment.get("verify_base") else [])
+                        previous_map = [arg for path in self.deployment_manifests(deployment)
+                                        for arg in ("--previous-manifest", path)]
+                        rc = deployment_command([sys.executable, str(verify_source / "ops/scripts/manage/verify-landed.py"),
+                                                 "--repo", str(main), "--base", base, "--tip", tip,
+                                                 "--receipt-dir", str(state_dir()), *verify_range, *previous_map,
+                                                 *recovery_args],
+                                                main, VERIFY_DEPLOY_LIMIT_S, self.lock_fd, **guard_options)
+                        if rc == 0 and recovery_args and self.fetch(**guard_options) != tip:
+                            raise Stop("origin/main changed before recovery could be certified")
+                    finally:
+                        for checkout in (source, verifier):
+                            if checkout.exists():
+                                git(main, "worktree", "remove", "--force", str(checkout),
+                                    lock_fd=self.lock_fd, **guard_options)
+            except (OSError, subprocess.TimeoutExpired, Stop) as exc:
+                self.result["notes"].append(f"{phase} could not complete ({exc}; log: {self.repo.log})")
+                return
+            deployment["verification_exit"] = rc
+            if rc == 0:
+                if recovery_args and self.repo.recovery_paused():
+                    out(main, "config", "--local", "fleet.autoland", "true")
+                deployment.pop("legacy_restore_incomplete", None)
+                deployment["status"] = "verified"
+                self.result["notes"].append(f"deployed and verified {tip[:9]}")
+            else:
+                self.result["notes"].append(f"deployment verification failed for {tip[:9]} (exit {rc}; log: {self.repo.log})")
         else:
-            r = git(main, "merge", "--ff-only", MAIN)
+            r = git(main, "merge", "--ff-only", MAIN, lock_fd=self.lock_fd)
             self.result["notes"].append(f"{main} updated" if r.returncode == 0 else
                                         f"{main} was not updated: {r.stderr.strip()}")
 
     def main(self) -> None:
+        prior = self.previous.get("deployment") or {}
         tried = None
         for rec in self.repo.gone():
             self.left_out(rec, GONE)
@@ -383,7 +779,14 @@ class Landing:
             if read_json(path).get("tip") == rec["tip"]:        # named once; a new close records it again
                 path.unlink(missing_ok=True)
         try:
-            while True:
+            if self.repo.in_flight.is_file():
+                self.reconcile_push(self.fetch())
+            unresolved = read_json(self.repo.unresolved_maps)
+            legacy_first = not self.pushed and self.requires_legacy_recovery(unresolved)
+            if legacy_first and not prior.get("legacy_restore_incomplete"):
+                self.recover_rejected_deployment(unresolved)
+            # Finish and verify the interrupted restoration before another push.
+            while not legacy_first and not prior.get("legacy_restore_incomplete") and not self.repo.recovery_paused():
                 self.fetch()
                 ready = self.candidates()
                 tips = {r["tip"] for r in ready}
@@ -396,17 +799,32 @@ class Landing:
         except Stop as stop:
             self.say(str(stop))
             self.result["notes"].append(str(stop))
+        if not self.pushed and prior.get("status") in {"pending", "superseded"} and prior.get("base") and prior.get("tip"):
+            self.result["deployment"] = dict(prior)
+            self.result["landed"] = list(self.previous.get("landed") or [])
+            self.pushed = prior["tip"]
+            unresolved = self.deployment_manifests(read_json(self.repo.unresolved_maps))
+            if unresolved:
+                snapshots = self.deployment_manifests(prior)
+                self.result["deployment"]["previous_manifests"] = list(dict.fromkeys([*snapshots, *unresolved]))
+        elif not self.pushed and not self.repo.in_flight.is_file() and self.repo.unresolved_maps.is_file():
+            self.recover_rejected_deployment(read_json(self.repo.unresolved_maps))
         if self.pushed:
             self.save()                             # a deploy takes minutes; the landing itself is known now
-            self.deploy()
+            if self.repo.in_flight.is_file():
+                self.result["notes"].append("deployment verification pending: the push journal has not been reconciled")
+            else:
+                self.deploy()
         for note in self.result["notes"]:
             self.say(note)
         if self.result["landed"] or self.result["left_out"] or self.result["notes"]:
             self.save()
+            if self.result.get("deployment", {}).get("status") == "verified":
+                self.repo.unresolved_maps.unlink(missing_ok=True)
 
 
 def run(repo: Repo, if_idle: bool) -> int:
-    if not repo.enabled():
+    if not repo.enabled() and not repo.recovery_paused():
         return 0
     repo.dir.mkdir(parents=True, exist_ok=True)
     with (repo.dir / "run.lock").open("w") as lock:
@@ -414,38 +832,64 @@ def run(repo: Repo, if_idle: bool) -> int:
             fcntl.flock(lock, fcntl.LOCK_EX | (fcntl.LOCK_NB if if_idle else 0))
         except OSError:
             return 0
-        Landing(repo).main()
+        Landing(repo, lock.fileno()).main()
     return 0
 
 
+def landing_running(repo: Repo) -> bool:
+    path = repo.dir / "run.lock"
+    try:
+        with path.open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except FileNotFoundError:
+        return False
+    except (BlockingIOError, PermissionError):
+        return True
+    return False
+
+
 def sweep() -> int:
-    for path in sorted((state_dir() / "land-ready").glob("*/branch-*.json")):
-        where = read_json(path).get("repo", "")
+    for directory in sorted((state_dir() / "land-ready").glob("*/")):
+        last = read_json(directory / "last.json")
+        in_flight = read_json(directory / "pushing.json")
+        unresolved = read_json(directory / "unresolved-deploy-maps.json")
+        record = next(iter(sorted(directory.glob("branch-*.json"))), None)
+        where = (last.get("repo") or in_flight.get("repo") or unresolved.get("repo")
+                 or (read_json(record).get("repo") if record else ""))
         try:
             repo = Repo(where) if where else None
         except Stop:
             continue
-        if repo and repo.enabled() and repo.dir == path.parent:
-            waiting = [r for r in repo.records() if r["tip"] not in (read_json(repo.last).get("failed") or {})]
-            if waiting and (not repo.other_locks() or time.time() - waiting[0].get("at", 0) > MAX_WAIT_S):
-                print(f"fleet-land: landing {names(waiting)} in {repo.main}")
+        if repo and (repo.enabled() or repo.recovery_paused()) and repo.dir == directory and not landing_running(repo):
+            waiting = [r for r in repo.records() if r["tip"] not in (last.get("failed") or {})]
+            deployment = read_json(repo.pending_deployment) or last.get("deployment") or {}
+            pending_deploy = bool(in_flight or unresolved.get("base")) or deployment.get("status") in {"pending", "superseded"}
+            locks = repo.other_locks()
+            stale_branch = waiting and time.time() - waiting[0].get("at", 0) > MAX_WAIT_S
+            deployment_only = pending_deploy and (not waiting or repo.recovery_paused()) and not any(
+                os.path.realpath(str(lock.get("repo_path"))) == str(repo.main) for lock in locks)
+            if (waiting or pending_deploy) and (not locks or stale_branch or deployment_only):
+                print(f"fleet-land: processing {names(waiting) or 'deployment verification'} in {repo.main}")
                 start_run(repo, "--if-idle")
     return 0
 
 
 def status(repo: Repo) -> str:
-    if not repo.enabled():
+    paused = repo.recovery_paused()
+    if not repo.enabled() and not paused:
         return f"automatic landing is off here (on: git -C {repo.main} config fleet.autoland true)"
     lines = []
-    with (repo.dir / "run.lock").open("a") if repo.dir.is_dir() else open(os.devnull, "w") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            lines.append(f"landing now (log: {repo.log})")
+    if paused:
+        lines.append("automatic landing is paused until legacy recovery verifies")
+    if landing_running(repo):
+        lines.append(f"landing now (log: {repo.log})")
     waiting = repo.records()
     if waiting:
         lines.append(f"recorded, not on main yet: {names(waiting)}")
     lines += [f"recorded but cannot land: {names([rec])}: {GONE}" for rec in repo.gone()]
+    if read_json(repo.unresolved_maps):
+        lines.append("deployment verification unresolved after a rejected or interrupted push; "
+                     "the next governed landing will verify the retained destinations")
     last = read_json(repo.last)
     if last:
         done = f"{', '.join(last['landed'])} on main {last.get('main', '')[:9]}" if last.get("landed") else "nothing"
@@ -456,6 +900,17 @@ def status(repo: Repo) -> str:
 
 
 def main(argv=None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["_guard"]:
+        if len(argv) < 4 or argv[2] not in ("capture", "stream"):
+            return 2
+        try:
+            limit = float(argv[1])
+        except ValueError:
+            return 2
+        if not 0 < limit < float("inf"):
+            return 2
+        return _guard_command(argv[3:], limit, argv[2] == "capture")
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("what", choices=["record", "run", "sweep", "status"])
     p.add_argument("--repo", default=".")
