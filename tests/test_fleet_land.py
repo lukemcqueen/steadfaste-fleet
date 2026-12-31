@@ -136,10 +136,17 @@ def test_later_push_resolves_the_earlier_pending_deployment(tmp_path, monkeypatc
 
     first = host.branch("first", 1)
     host.close(first)
-    assert host.land.Landing(repo).attempt(repo.records())
+    first_landing = host.land.Landing(repo)
+    assert first_landing.attempt(repo.records())
     first_tip = git(first, "rev-parse", "HEAD")
     first_path = repo.dir / f"deployment-{first_tip}.json"
     assert json.loads(first_path.read_text())["status"] == "pending"
+    old_map = tmp_path / ".steadfaste-fleet" / "deploy-manifest.tsv"
+    old_map.parent.mkdir(exist_ok=True)
+    old_map.write_text(f"first.py\t{tmp_path / 'deployed.py'}\n")
+    first_landing.retain_deploy_manifest(first_landing.result["deployment"])
+    snapshot = Path(first_landing.result["deployment"]["previous_manifest"])
+    assert snapshot.read_text() == old_map.read_text()
 
     second = host.branch("second", 2)
     host.close(second)
@@ -147,7 +154,9 @@ def test_later_push_resolves_the_earlier_pending_deployment(tmp_path, monkeypatc
     second_tip = git(second, "rev-parse", "HEAD")
     first_result = json.loads(first_path.read_text())
     assert first_result["status"] == "superseded" and first_result["superseded_by"] == second_tip
-    assert json.loads((repo.dir / f"deployment-{second_tip}.json").read_text())["status"] == "pending"
+    second_result = json.loads((repo.dir / f"deployment-{second_tip}.json").read_text())
+    assert second_result["status"] == "pending" and second_result["verify_base"] == first_result["base"]
+    assert second_result["previous_manifest"] == str(snapshot)
 
 
 @pytest.mark.parametrize("operation", ["push", "deploy"])

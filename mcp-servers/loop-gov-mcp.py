@@ -7118,7 +7118,7 @@ def _blocking_findings(findings_json, *, siblings=None, reviewed_path=""):
     for it in items:
         sev = str((it or {}).get("severity", "")).lower() if isinstance(it, dict) else ""
         if sev in BLOCKING_SEVERITIES:
-            if _is_material_limit_finding(it):
+            if not it.get("_batch_review") and _is_material_limit_finding(it):
                 # Window-only complaint: recorded, not blocking (see the helper). Tagged so
                 # an auditor can see the downgrade rather than infer it.
                 it = dict(it)

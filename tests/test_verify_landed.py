@@ -335,6 +335,32 @@ def test_verifies_removal_of_a_deleted_mapped_path():
         assert result.returncode == 0 and "PASS  deployed deletion:" in result.stdout
 
 
+def test_outstanding_deployed_deletion_is_checked_after_unrelated_new_landing():
+    with tempfile.TemporaryDirectory() as td:
+        repo, source, original_base, deployed, manifest, receipt_dir = _fixture(td)
+        previous_manifest = Path(td) / "before-deploy.tsv"
+        previous_manifest.write_text(manifest.read_text())
+        source.unlink()
+        _git(repo, "commit", "-qam", "delete mapped source")
+        base = _tip(repo)
+        (repo / "later.txt").write_text("later and unrelated\n")
+        _git(repo, "add", "--all")
+        _git(repo, "commit", "-qm", "land unrelated work")
+        _git(repo, "push", "-q", "origin", "main")
+        manifest.write_text("# no current deployment mapping for deleted source\n")
+        args = _args(repo, base, manifest, receipt_dir,
+                     extra=("--deploy-base", original_base, "--previous-manifest", str(previous_manifest)))
+        result = _run(*args)
+        assert result.returncode == 1 and "still exists" in result.stdout
+        deployed.unlink()
+        result = _run(*args)
+        assert result.returncode == 0 and "PASS  deployed deletion:" in result.stdout
+        manifest.write_text(f"later.txt\t{deployed}\n")
+        deployed.write_text("later and unrelated\n")
+        result = _run(*args)
+        assert result.returncode == 0 and "PASS  deployed: later.txt" in result.stdout
+
+
 def test_a_short_base_resolves_to_the_receipts_range():
     """`--base` may be given short; the comparison must be on CANONICAL revisions.
 

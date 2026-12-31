@@ -797,6 +797,27 @@ def test_new_medium_finding_requires_rechecking_before_receipt(batch, monkeypatc
     assert not list(tmp_path.glob(".reviewed-*.json"))
 
 
+def test_explicit_bulk_blocker_cannot_be_downgraded_into_coverage(batch, monkeypatch, tmp_path):
+    mod, template, _, _ = batch
+    finding = {"finding_id": "bulk-high", "severity": "high", "evidence": "MATERIAL LIMIT",
+               "recommendation": "Show the full material."}
+    assert mod._blocking_findings(json.dumps([finding]))[0] == []
+
+    def reviewer(prompt):
+        files = _response(mod, prompt)
+        files[0].update(verdict="FINDINGS", findings=[finding])
+        return json.dumps({"files": files})
+
+    result = _judge(batch, reviewer)
+    assert result["remaining_paths"] == ["f00.py"]
+    assert result["blocking"][0]["finding_id"] == "bulk-high"
+    monkeypatch.setattr(mod, "_review_template_text", lambda _: template)
+    refusal = mod._write_review_receipt(state={"repo_path": "/tmp", "repo_slug": "tmp"},
+                                        bulk_coverage=result["bulk_coverage"])
+    assert "uncovered exact path" in refusal
+    assert not list(tmp_path.glob(".reviewed-*.json"))
+
+
 @pytest.mark.parametrize("batch", [True], indirect=True)
 @pytest.mark.parametrize("file_becomes_tree", [True, False])
 def test_file_and_tree_replacements_receive_exact_verdicts(batch, monkeypatch, tmp_path, file_becomes_tree):

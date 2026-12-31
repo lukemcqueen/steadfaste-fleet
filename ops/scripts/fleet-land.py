@@ -303,6 +303,27 @@ class Landing:
         else:
             self.result["deployment"] = {"status": "pending" if remote_tip == tip else "superseded",
                                          "base": base, "tip": tip}
+            if earlier.get("status") == "pending" and earlier.get("base"):
+                self.result["deployment"]["verify_base"] = earlier.get("verify_base") or earlier["base"]
+                if earlier.get("previous_manifest"):
+                    self.result["deployment"]["previous_manifest"] = earlier["previous_manifest"]
+
+    def retain_deploy_manifest(self, deployment):
+        if deployment.get("previous_manifest"):
+            return
+        default = Path.home() / ".steadfaste-fleet"
+        deploy_home = Path(os.environ.get("FLEET_DEPLOY_HOME") or default)
+        current = next((path for root in (deploy_home, default)
+                        if (path := root / "deploy-manifest.tsv").is_file()), None)
+        if current is None:
+            return
+        snapshot = self.repo.dir / f"manifest-before-{deployment['tip']}.tsv"
+        if not snapshot.is_file():
+            temp = snapshot.with_suffix(".tmp")
+            shutil.copyfile(current, temp)
+            temp.replace(snapshot)
+        deployment["previous_manifest"] = str(snapshot)
+        self.save()
 
     def fetch(self) -> str:
         out(self.repo.main, "fetch", "-q", "origin", "main")
@@ -452,6 +473,7 @@ class Landing:
                 return
             deployment["test_receipt"] = str(receipt)
             try:
+                self.retain_deploy_manifest(deployment)
                 rc = deployment_command(["bash", str(main / "ops/scripts/fleet-dogfood.sh"), "--quiet"],
                                         main, DEPLOY_LIMIT_S, self.lock_fd)
             except (OSError, subprocess.TimeoutExpired) as exc:
@@ -461,9 +483,13 @@ class Landing:
                 self.result["notes"].append(f"the deploy failed (exit {rc}; log: {self.repo.log})")
                 return
             try:
+                verify_range = ["--deploy-base", deployment["verify_base"]] if deployment.get("verify_base") else []
+                previous_map = (["--previous-manifest", deployment["previous_manifest"]]
+                                if deployment.get("previous_manifest") else [])
                 rc = deployment_command([sys.executable, str(main / "ops/scripts/manage/verify-landed.py"),
                                          "--repo", str(main), "--base", base, "--tip", tip,
-                                         "--receipt-dir", str(state_dir())], main, VERIFY_DEPLOY_LIMIT_S,
+                                         "--receipt-dir", str(state_dir()), *verify_range, *previous_map],
+                                        main, VERIFY_DEPLOY_LIMIT_S,
                                         self.lock_fd)
             except (OSError, subprocess.TimeoutExpired) as exc:
                 self.result["notes"].append(f"deployment verification could not run ({exc}; log: {self.repo.log})")

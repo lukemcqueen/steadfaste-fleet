@@ -55,6 +55,19 @@ def _git_bytes(repo, *args):
     return result.returncode, result.stdout
 
 
+def _changed_paths(repo, base, tip):
+    rc, names = _git_bytes(repo, "diff", "--no-renames", "--name-status", "-z", f"{base}..{tip}")
+    if rc != 0:
+        return None
+    try:
+        fields = names.decode("utf-8").split("\0")[:-1]
+    except UnicodeError:
+        return None
+    if len(fields) % 2:
+        return None
+    return dict(zip(fields[1::2], fields[::2]))
+
+
 _DEPLOY_HEADER_LINES = 3
 
 
@@ -154,6 +167,8 @@ def main() -> int:
     ap.add_argument("--base", default=None, help="default: merge-base with origin/<branch>")
     ap.add_argument("--tip", default=None, help="default: HEAD")
     ap.add_argument("--manifest", default=None)
+    ap.add_argument("--deploy-base", default=None, help="earlier ancestor for outstanding deployment checks")
+    ap.add_argument("--previous-manifest", default=None, help="deploy map captured before outstanding deployments")
     ap.add_argument("--receipt-dir", default=None)
     ap.add_argument("--no-remote", action="store_true",
                     help="skip check 3 (for a repo with no remote configured)")
@@ -199,24 +214,15 @@ def main() -> int:
     # VERIFY — a false alarm, and the reason this check was fixed. The mirror is also
     # COMPLETE: the receipt is validated by the same script the gate runs, so a receipt
     # earned for a different range is refused here too.
-    range_rc, range_names = _git_bytes(repo, "diff", "--no-renames", "--name-status", "-z", f"{base}..{tip}")
-    deleted = set()
-    try:
-        fields = range_names.decode("utf-8").split("\0")[:-1]
-        statuses, changed = fields[::2], fields[1::2]
-        if len(statuses) != len(changed):
-            range_rc = 1
-        deleted = {path for status, path in zip(statuses, changed) if status == "D"}
-    except UnicodeError:
-        range_rc = 1
-    if range_rc != 0:
+    changed = _changed_paths(repo, base, tip)
+    if changed is None:
         # A base git cannot resolve makes the diff fail, which would yield an EMPTY range —
         # and an empty range reads as "no always-review path, receipt not required", i.e. a
         # silent PASS for a base the caller mistyped. Fail closed instead.
         unverified.append(f"range: cannot diff {base[:12]}..{tip[:12]}")
         print(f"{_CANNOT}: cannot diff {base[:12]}..{tip[:12]}. "
               f"Nothing was checked.")
-        changed = []
+        changed = {}
     receipt_dir = Path(args.receipt_dir) if args.receipt_dir else Path.home() / ".steadfaste-fleet" / "state"
     slug = repo.name
     patterns = _always_review_patterns(repo)
@@ -264,6 +270,15 @@ def main() -> int:
                               f"(not CLEAN, or bound to a different range)")
 
     # ── 2. is the DEPLOYED tree current with the range? ──────────────────────
+    deploy_changes = changed
+    if args.deploy_base:
+        earlier = (_changed_paths(repo, args.deploy_base, tip)
+                   if _git(repo, "merge-base", "--is-ancestor", args.deploy_base, base)[0] == 0 else None)
+        if earlier is None:
+            unverified.append("deployed tree: cannot resolve the outstanding deployment range")
+            print(f"{_CANNOT}: cannot resolve the outstanding deployment range.")
+        else:
+            deploy_changes = earlier
     dp = _sibling("deployed-path.py")
     if dp is None:
         unverified.append("deployed tree: deployed-path.py not found beside this script")
@@ -280,22 +295,35 @@ def main() -> int:
                 unverified.append("deployed tree: cannot import fleet_lib.paths.read_manifest")
                 print(f"{_CANNOT}: cannot read the deploy map; the deployed tree was NOT checked.")
             else:
-                mapping = read_manifest(manifest)
-                registered = [n for n in changed if n in mapping]
-                for name in changed:
-                    if name not in mapping:
+                try:
+                    mapping = read_manifest(manifest)
+                    previous = read_manifest(args.previous_manifest) if args.previous_manifest else {}
+                except (OSError, UnicodeError) as exc:
+                    mapping, previous = {}, {}
+                    unverified.append(f"deployed tree: cannot read a deploy map ({exc})")
+                    print(f"{_CANNOT}: cannot read a deploy map: {exc}")
+                registered = [name for name, status in deploy_changes.items()
+                              if name in mapping or (status == "D" and name in previous)]
+                active_destinations = set(mapping.values())
+                for name, status in deploy_changes.items():
+                    if status == "D":
+                        old = previous.get(name)
+                        removed = [mapping[name]] if name in mapping else []
+                        if old and old not in active_destinations:
+                            removed.append(old)
+                        for destination in dict.fromkeys(removed):
+                            try:
+                                Path(destination).lstat()
+                            except FileNotFoundError:
+                                print(f"{_PASS} deployed deletion: {name} removed from {destination}")
+                            except OSError as exc:
+                                unverified.append(f"deployed deletion: {name} ({exc})")
+                                print(f"{_CANNOT}: cannot check removal of {destination}: {exc}")
+                            else:
+                                failed = True
+                                print(f"{_FAIL} deployed deletion: {name} still exists at {destination}")
                         continue
-                    if name in deleted:
-                        try:
-                            Path(mapping[name]).lstat()
-                        except FileNotFoundError:
-                            print(f"{_PASS} deployed deletion: {name} removed from {mapping[name]}")
-                        except OSError as exc:
-                            unverified.append(f"deployed deletion: {name} ({exc})")
-                            print(f"{_CANNOT}: cannot check removal of {mapping[name]}: {exc}")
-                        else:
-                            failed = True
-                            print(f"{_FAIL} deployed deletion: {name} still exists at {mapping[name]}")
+                    if name not in mapping:
                         continue
                     rc, body = _git_bytes(repo, "cat-file", "blob", f"{tip}:{name}")
                     repo_hash = hashlib.sha256(body).hexdigest() if rc == 0 else None
@@ -310,7 +338,7 @@ def main() -> int:
                         failed = True
                         print(f"{_FAIL} deployed: {name} repo={repo_hash[:12]} "
                               f"deployed={deployed_hash[:12]} — deploy the tip, then re-run")
-                print(f"# {len(registered)} of {len(changed)} changed files are deployed sources; "
+                print(f"# {len(registered)} of {len(deploy_changes)} changed files are deployed sources; "
                       f"{len(mapping)} entries in the map")
 
     # ── 3. is the tip actually on the remote? ────────────────────────────────
