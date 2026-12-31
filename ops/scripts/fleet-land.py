@@ -137,8 +137,8 @@ def git(repo, *args, lock_fd=None) -> subprocess.CompletedProcess:
     return subprocess.CompletedProcess(cmd, result.returncode, result.stdout, result.stderr)
 
 
-def out(repo, *args) -> str:
-    r = git(repo, *args)
+def out(repo, *args, lock_fd=None) -> str:
+    r = git(repo, *args, lock_fd=lock_fd)
     if r.returncode != 0:
         raise Stop(f"git {' '.join(args[:3])}: {(r.stderr or r.stdout).strip()[-400:]}")
     return r.stdout.strip()
@@ -422,13 +422,14 @@ class Landing:
     def merge(self, tree: Path, records: list) -> list:
         merged = []
         for rec in records:
-            r = git(tree, "merge", "-m", f"Merge {rec['branch']} (cycle {rec['cycle']})", rec["tip"])
+            r = git(tree, "merge", "-m", f"Merge {rec['branch']} (cycle {rec['cycle']})", rec["tip"],
+                    lock_fd=self.lock_fd)
             if r.returncode == 0:
                 merged.append(rec)
                 self.result["left_out"].pop(rec["branch"], None)
                 continue
             files = git(tree, "diff", "--name-only", "--diff-filter=U").stdout.split()
-            git(tree, "merge", "--abort")
+            git(tree, "merge", "--abort", lock_fd=self.lock_fd)
             why = f"conflicts in {', '.join(files)}" if files else (r.stderr or r.stdout).strip()[-400:]
             self.left_out(rec, f"{why}. Merge {MAIN} into it, then close again")
         return merged
@@ -461,7 +462,7 @@ class Landing:
             where = Path(tempfile.mkdtemp(prefix="fleet-land."))
             tree = where / self.repo.slug
             try:
-                out(self.repo.main, "worktree", "add", "-q", "--detach", str(tree), base)
+                out(self.repo.main, "worktree", "add", "-q", "--detach", str(tree), base, lock_fd=self.lock_fd)
                 merged = self.merge(tree, records)
                 tip = out(tree, "rev-parse", "HEAD")
                 if tip == base:
@@ -501,7 +502,7 @@ class Landing:
                     raise Stop(f"the push was refused: {(push.stdout + push.stderr).strip()[-1500:]}")
                 self.say("main moved while this was tested: starting again")
             finally:
-                git(self.repo.main, "worktree", "remove", "--force", str(tree))     # made above, holds only merges
+                git(self.repo.main, "worktree", "remove", "--force", str(tree), lock_fd=self.lock_fd)
                 shutil.rmtree(where, ignore_errors=True)
         raise Stop(f"main moved {MAX_ROUNDS} times while this was tested")
 
@@ -611,7 +612,7 @@ class Landing:
                 with tempfile.TemporaryDirectory(prefix="fleet-land-deploy.") as tmp:
                     source = Path(tmp) / self.repo.slug
                     try:
-                        out(main, "worktree", "add", "-q", "--detach", str(source), tip)
+                        out(main, "worktree", "add", "-q", "--detach", str(source), tip, lock_fd=self.lock_fd)
                         if out(source, "rev-parse", "HEAD") != tip or out(source, "status", "--porcelain"):
                             raise Stop(f"could not isolate a clean deployment source at {tip[:9]}")
                         rc = deployment_command(["bash", str(source / "ops/scripts/fleet-dogfood.sh"),
@@ -630,7 +631,7 @@ class Landing:
                                                 main, VERIFY_DEPLOY_LIMIT_S, self.lock_fd)
                     finally:
                         if source.exists():
-                            git(main, "worktree", "remove", "--force", str(source))
+                            git(main, "worktree", "remove", "--force", str(source), lock_fd=self.lock_fd)
             except (OSError, subprocess.TimeoutExpired, Stop) as exc:
                 self.result["notes"].append(f"{phase} could not complete ({exc}; log: {self.repo.log})")
                 return
@@ -641,7 +642,7 @@ class Landing:
             else:
                 self.result["notes"].append(f"deployment verification failed for {tip[:9]} (exit {rc}; log: {self.repo.log})")
         else:
-            r = git(main, "merge", "--ff-only", MAIN)
+            r = git(main, "merge", "--ff-only", MAIN, lock_fd=self.lock_fd)
             self.result["notes"].append(f"{main} updated" if r.returncode == 0 else
                                         f"{main} was not updated: {r.stderr.strip()}")
 

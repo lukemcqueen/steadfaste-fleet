@@ -649,8 +649,13 @@ def test_push_with_external_advances_checks_the_entire_unverified_range(tmp_path
     assert commands[-1][commands[-1].index("--tip") + 1] == tip
 
 
-@pytest.mark.parametrize("operation", ["push", "deploy"])
-def test_active_job_keeps_landing_lock_until_its_deadline_after_worker_dies(host, operation):
+@pytest.mark.parametrize("operation", ["push", "deploy", "candidate-worktree", "deployment-worktree"])
+def test_active_job_keeps_landing_lock_until_its_deadline_after_worker_dies(tmp_path, monkeypatch, operation):
+    if operation == "deployment-worktree":
+        monkeypatch.setenv("HOME", str(tmp_path))
+        host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    else:
+        host = Host(tmp_path, monkeypatch)
     landing = host.land.Repo(host.main)
     landing.dir.mkdir(parents=True)
     tip = git(host.main, "rev-parse", "HEAD")
@@ -662,15 +667,34 @@ def test_active_job_keeps_landing_lock_until_its_deadline_after_worker_dies(host
         hook = host.hooks / "pre-push"
         hook.write_text(f'#!/bin/bash\nprintf "%s" "$PPID" > "{pid_file}"\nsleep 20\n')
         hook.chmod(0o755)
+    elif operation.endswith("worktree"):
+        hook = host.hooks / "post-checkout"
+        hook.write_text(f'#!/bin/bash\nprintf "%s" "$PPID" > "{pid_file}"\nsleep 20\n')
+        hook.chmod(0o755)
     worker_code = """import fcntl, runpy, sys
 from pathlib import Path
 land = runpy.run_path(sys.argv[1])
-land["GIT_LIMIT_S"]["push"] = 2.5
+land["GIT_LIMIT_S"].update(push=2.5, worktree=2.5)
 child = [sys.executable, "-c", "import os,time,sys; open(sys.argv[1],'w').write(str(os.getpid())); time.sleep(20)", sys.argv[3]]
 with open(sys.argv[2], "w") as lock:
     fcntl.flock(lock, fcntl.LOCK_EX)
     if sys.argv[4] == "push":
         land["git"](Path.cwd(), "push", "origin", "HEAD:refs/heads/main", lock_fd=lock.fileno())
+    elif sys.argv[4].endswith("worktree"):
+        repo = land["Repo"](Path.cwd())
+        landing = land["Landing"](repo, lock.fileno())
+        if sys.argv[4] == "candidate-worktree":
+            landing.attempt([])
+        else:
+            real_lib = land["_lib"]
+            def lib(name):
+                result = real_lib(name)
+                if name == "test-receipt-check":
+                    result.scan = lambda *_: ("fixture receipt", "")
+                return result
+            land["Landing"].deploy.__globals__["_lib"] = lib
+            landing.result["deployment"] = landing.previous["deployment"]
+            landing.deploy()
     else:
         land["deployment_command"](child, Path.cwd(), 2.5, lock.fileno())
 """
