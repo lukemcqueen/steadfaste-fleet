@@ -548,13 +548,11 @@ class Landing:
                         self.failed[merged[0]["tip"]] = why
                         self.left_out(merged[0], why)
                     return False
-                previous_manifest = None
+                journal = None
                 if self.repo.main == Path.home().resolve() / "steadfaste-fleet":
-                    previous_manifest = self.snapshot_deploy_manifest(tip)
-                    write_json(self.repo.in_flight, {"base": base, "tip": tip,
-                                                    "branches": [r["branch"] for r in merged],
-                                                    "repo": str(self.repo.main),
-                                                    "previous_manifest": previous_manifest})
+                    journal = {"base": base, "tip": tip, "branches": [r["branch"] for r in merged],
+                               "repo": str(self.repo.main), "previous_manifest": self.snapshot_deploy_manifest(tip)}
+                    write_json(self.repo.in_flight, journal)
                 push = git(tree, "push", "origin", "HEAD:refs/heads/main", lock_fd=self.lock_fd)
                 now = self.fetch() if push.returncode != 0 else tip
                 arrived = push.returncode == 0
@@ -564,11 +562,11 @@ class Landing:
                     if reachability.returncode not in (0, 1):
                         raise Stop(f"could not reconcile push of {tip[:9]} ({reachability.stderr.strip()})")
                     arrived = reachability.returncode == 0
+                if journal is not None and read_json(self.repo.in_flight) != journal:
+                    write_json(self.repo.in_flight, journal)
+                    raise Stop("the deployment map snapshot journal changed during the push; original range retained")
                 if arrived:
-                    if self.repo.main == Path.home().resolve() / "steadfaste-fleet":
-                        journal = read_json(self.repo.in_flight)
-                        if (journal.get("base"), journal.get("tip")) != (base, tip):
-                            raise Stop("the deployment map snapshot journal no longer matches the accepted push range")
+                    if journal is not None:
                         previous_manifest = self.push_snapshot(journal)
                         self.begin_deployment(base, tip, now, previous_manifest)
                     self.pushed = tip
@@ -580,8 +578,8 @@ class Landing:
                     self.say(f"pushed {names(merged)}: main is {tip[:9]}")
                     self.fetch()
                     return True
-                if self.repo.in_flight.is_file():
-                    self.keep_unresolved_deploy_map(read_json(self.repo.in_flight))
+                if journal is not None:
+                    self.keep_unresolved_deploy_map(journal)
                     self.repo.in_flight.unlink(missing_ok=True)
                 if now == base:
                     raise Stop(f"the push was refused: {(push.stdout + push.stderr).strip()[-1500:]}")

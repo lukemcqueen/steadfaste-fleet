@@ -734,6 +734,60 @@ def test_an_unrecorded_blocker_refuses_retry_even_with_cached_coverage(batch, mo
     assert block.is_error and "content is still present" in block.content[0].text
 
 
+def test_explicit_rereview_can_recover_an_unrecorded_blocker_without_changing_the_blob(batch, monkeypatch):
+    mod, template, blobs, _ = batch
+    repo = Path("/tmp")
+    real_connect = sqlite3.connect
+
+    def blocking_reviewer(prompt):
+        files = _response(mod, prompt)
+        files[0].update(verdict="FINDINGS", findings=[_finding("high")])
+
+        def fail_writer(database, *args, **kwargs):
+            if kwargs.get("timeout", 0) > 0:
+                raise sqlite3.OperationalError("fixture writer temporarily failed")
+            return real_connect(database, *args, **kwargs)
+
+        monkeypatch.setattr(mod.sqlite3, "connect", fail_writer)
+        return json.dumps({"files": files})
+
+    failed = _judge(batch, blocking_reviewer)
+    monkeypatch.setattr(mod.sqlite3, "connect", real_connect)
+    assert failed["unrecorded_blobs"] == {"f00.py": blobs["f00.py"]}
+    monkeypatch.setattr(mod, "_write_lock", lambda *_: None)
+    monkeypatch.setattr(mod, "_lock_repo", lambda _: repo)
+    monkeypatch.setattr(mod, "_bulk_review_checkout_gate", lambda *a, **k: None)
+    monkeypatch.setattr(mod, "_check_focused_review_range", lambda *a: None)
+    monkeypatch.setattr(mod, "_agent_author", lambda _: "worker")
+    monkeypatch.setattr(mod, "_review_template_text", lambda _: template)
+    monkeypatch.setattr(mod, "_complexity", lambda *_: {"paths": ["app.py"], "files": 1, "lines": 5})
+    monkeypatch.setattr(mod, "_reviewer_backend", lambda: "llm")
+    monkeypatch.setattr(mod, "_reviewer_label", lambda *_: "fixture")
+    lock = {"task_id": "recovery"}
+    mod._mark_close_refused(1, "BULK_BLOCKER_WRITE_FAILED", json.dumps(failed["blocking"]), lock,
+                           unrecorded_blobs=failed["unrecorded_blobs"],
+                           unrecorded_context=failed["unrecorded_context"])
+    assert not _judge(batch, lambda prompt: json.dumps({"files": _response(mod, prompt)}))["remaining"]
+    calls = []
+
+    def reviewer(prompt, **kwargs):
+        files = _response(mod, prompt)
+        calls.append({file["path"] for file in files})
+        return json.dumps({"files": files})
+
+    monkeypatch.setattr(mod, "_call_reviewer", reviewer)
+    cycle = {"id": 1, "_focused_review_range": ("test-base", "test-head")}
+    assert mod._review_bulk_gate(lock, dict(cycle), require_full=True, budget_s=200).is_error
+    with monkeypatch.context() as cap:
+        cap.setattr(mod, "CLOSE_BLOBS_PER_WINDOW", 1)
+        assert mod._review_bulk_gate(lock, dict(cycle), require_full=True, budget_s=200, rereview=True)
+    assert not calls and lock["close_refused"]["unrecorded_blobs"] == {"f00.py": blobs["f00.py"]}
+
+    assert mod._review_bulk_gate(lock, dict(cycle), require_full=True, budget_s=200, rereview=True) is None
+    assert calls == [set(blobs)]
+    assert "close_refused" not in lock
+
+
 def test_checkout_validation_cannot_extend_the_shared_bulk_review_window(batch, monkeypatch):
     mod = batch[0]
     now = 100.0

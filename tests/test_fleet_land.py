@@ -515,8 +515,9 @@ def test_accepted_interrupted_fleet_push_keeps_a_journal_with_invalid_snapshot(t
     assert not repo.pending_deployment.exists()
 
 
-@pytest.mark.parametrize("damage", ["changed snapshot", "removed snapshot", "different valid journal"])
-def test_successful_push_preserves_journal_if_its_snapshot_changes(tmp_path, monkeypatch, damage):
+@pytest.mark.parametrize("accepted", [True, False])
+@pytest.mark.parametrize("damage", ["changed snapshot", "removed snapshot", "different valid journal", "missing journal"])
+def test_push_preserves_original_journal_if_its_snapshot_changes(tmp_path, monkeypatch, damage, accepted):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
     _pinned_recovery_scripts(host)
@@ -524,31 +525,40 @@ def test_successful_push_preserves_journal_if_its_snapshot_changes(tmp_path, mon
     topic = host.branch("accepted", file="accepted.txt")
     host.close(topic)
     real_git = host.land.git
+    observed_journal = []
+    if not accepted:
+        hook = host.hooks / "pre-push"
+        hook.write_text("#!/bin/bash\nexit 1\n")
+        hook.chmod(0o755)
 
     def mutate_snapshot_after_push(tree, *args, **kwargs):
         result = real_git(tree, *args, **kwargs)
         if args == ("push", "origin", "HEAD:refs/heads/main"):
-            assert result.returncode == 0
+            assert (result.returncode == 0) is accepted
             journal = json.loads(repo.in_flight.read_text())
+            observed_journal.append(dict(journal))
             snapshot = Path(journal["previous_manifest"])
             if damage == "removed snapshot":
                 snapshot.unlink()
             elif damage == "changed snapshot":
                 snapshot.write_text("changed after origin accepted the push\n")
-            else:
+            elif damage == "different valid journal":
                 wrong_tip = journal["base"]
                 journal["tip"] = wrong_tip
                 journal["previous_manifest"] = host.land.Landing(repo).snapshot_deploy_manifest(wrong_tip)
                 host.land.write_json(repo.in_flight, journal)
+            else:
+                repo.in_flight.unlink()
         return result
 
     monkeypatch.setattr(host.land, "git", mutate_snapshot_after_push)
     monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")
     monkeypatch.setattr(host.land.Landing, "deploy", lambda *_: pytest.fail("unverified rollback map"))
     result = host.run()
-    assert host.on_main(topic)
+    assert host.on_main(topic) is accepted
     assert "snapshot" in " ".join(result["notes"])
     assert repo.in_flight.is_file() and not repo.pending_deployment.exists()
+    assert json.loads(repo.in_flight.read_text()) == observed_journal[0]
 
 
 def test_remote_advance_during_worktree_cleanup_prevents_certification(tmp_path, monkeypatch):
