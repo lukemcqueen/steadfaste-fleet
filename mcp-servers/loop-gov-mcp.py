@@ -2896,8 +2896,6 @@ def _bulk_covered_paths(rows):
 
 def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, budget_s, reviewer_label):
     """Persist all validated per-path replies atomically and only after a batch answers."""
-    from concurrent.futures import ThreadPoolExecutor
-
     deadline = time.monotonic() + budget_s
     rows, replies, failed, refused, keys = {}, {}, [], [], {}
     conn = None
@@ -2912,11 +2910,12 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, budg
             repo, base, head, blobs, ctx["rules_rev"], conn, deadline=deadline, max_candidates=cap,
             peer_paths=ctx.get("peer_paths", ()))
         if candidates and cap > 0:
-            pool = ThreadPoolExecutor(max_workers=1)
             try:
-                left = _bulk_seconds_left(deadline)
-                future = pool.submit(_bulk_blob_reviews, template, ctx, candidates, run_reviewer, cap)
-                replies, oversized = future.result(timeout=left)
+                # The transport owns timeout and cleanup. Wait for it here instead of
+                # abandoning an in-flight process when a separate future times out.
+                replies, oversized = _bulk_blob_reviews(
+                    template, ctx, candidates,
+                    lambda prompt: run_reviewer(prompt, timeout=_bulk_seconds_left(deadline)), cap)
                 refused.extend(oversized)
                 objects = _range_objects(repo, base, head, timeout=min(15, _bulk_seconds_left(deadline)))
                 render_inputs = _bulk_render_inputs(repo, keys, deadline)
@@ -2950,8 +2949,6 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, budg
                 replies = {}
                 failed = [blobs[entry["path"]] for entry, _ in candidates]
                 log.warning("bulk review failed: %s", exc)
-            finally:
-                pool.shutdown(wait=False, cancel_futures=True)
             rows = {}
             rows = _bulk_matching_rows(_bulk_recorded_rows(conn, keys, deadline), keys)
     except (ValueError, TimeoutError, OSError, subprocess.SubprocessError, sqlite3.Error) as exc:
@@ -3112,7 +3109,8 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
     # sweep/CLI caller passes neither and keeps the module defaults exactly (no behaviour
     # change off the close path). See the ONE CLOCK note at the close's call site.
     pb = _complete_blob_reviews(
-        repo, template, ctx, lambda p: _call_reviewer(p, author=author, cx=cx),
+        repo, template, ctx,
+        lambda p, timeout: _call_reviewer(p, author=author, cx=cx, timeout=timeout),
         # The label of the reviewer THIS close dispatched, handed to the store so every verdict
         # names its judge. `cx` is what the tier was computed from, so this is the same resolution
         # the call itself used — the record cannot disagree with what ran.
@@ -6646,7 +6644,7 @@ def _reviewer_timeout(cx: Optional[dict], backend: str) -> int:
 
 
 def _call_reviewer(prompt: str, author: Optional[str] = None,
-                   cx: Optional[dict] = None) -> str:
+                   cx: Optional[dict] = None, *, timeout: float | None = None) -> str:
     """Dispatch to the configured reviewer backend. Return its text (raises on error).
 
     The backend is pluggable; the CONTRACT is not: given the review prompt, return
@@ -6662,14 +6660,18 @@ def _call_reviewer(prompt: str, author: Optional[str] = None,
     change's measured size via _reviewer_timeout, so a large diff gets a
     proportional review window instead of a flat per-backend cutoff.
     """
+    def wait_for(route):
+        configured = _reviewer_timeout(cx, route)
+        return configured if timeout is None else min(configured, timeout)
+
     backend = _reviewer_backend()
     if backend == "claude":
         # EVERY tier, light included: the light-tier shortcut below calls OpenRouter,
         # which this backend exists to rule out. A failure raises (refusing the
         # close); there is deliberately no fallback to another provider.
-        return _call_reviewer_claude(prompt, timeout=_reviewer_timeout(cx, "agent"))
+        return _call_reviewer_claude(prompt, timeout=wait_for("agent"))
     if backend == "codex":
-        text, usage = call_codex_reviewer(prompt, timeout=_reviewer_timeout(cx, "agent"))
+        text, usage = call_codex_reviewer(prompt, timeout=wait_for("agent"))
         _record_review_call("close", codex_reviewer_label(), usage)
         return text
     if backend not in {"agent", "llm"}:
@@ -6687,8 +6689,8 @@ def _call_reviewer(prompt: str, author: Optional[str] = None,
         # the wiring) nor 202 stored pro-only review rows revealed, because "all pro" was explained
         # away as always-review surfaces. Check the wiring, not the constant.
         return _call_reviewer_llm(prompt, model=_light_reviewer_model(),
-                                  timeout=_reviewer_timeout(cx, "llm"))
-    wait = _reviewer_timeout(cx, backend)
+                                  timeout=wait_for("llm"))
+    wait = wait_for(backend)
     if backend == "agent":
         return _call_reviewer_agent(prompt, author=author, timeout=wait)
     return _call_reviewer_llm(prompt, timeout=wait)

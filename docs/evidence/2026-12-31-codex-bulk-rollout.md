@@ -73,11 +73,3 @@ both boundaries. A pending response lets active sessions earn verdicts for
 their own paths before close. The test
 `test_bulk_receipt_incorporates_peer_verdicts_without_requesting_peer_files`
 exercises both owners completing exact coverage from the same stored verdicts.
-
-## After landing
-
-Cycle 18717 governs the exact verdict and receipt fixes. The rollout
-remains pending until the exact test receipt and governed landing succeed.
-Run `"$FLEET_PYTHON" ops/scripts/manage/verify-landed.py --repo . --base 821488db9`
-against the landed revision to verify remote tip, review coverage, and the
-deployed copies.

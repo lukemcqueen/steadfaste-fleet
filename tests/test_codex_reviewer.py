@@ -63,6 +63,8 @@ class RoutingTests(unittest.TestCase):
                     self.assertEqual(close._reviewer_label({"files": 1}), LABEL)
             self.assertEqual(codex.call_count, 2)
             record.assert_called_with("close", LABEL, USAGE)
+            self.assertEqual(close._call_reviewer("packet", cx={"files": 1}, timeout=0.15), VERDICT)
+            codex.assert_called_with("packet", timeout=0.15)
             llm.assert_not_called()
 
     def test_plan_records_codex_usage_and_refuses_failure(self):

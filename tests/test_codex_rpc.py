@@ -137,6 +137,24 @@ class TestExchange(unittest.TestCase):
         self.assertEqual(codex_rpc._exchange(rpc, PROMPT, MODEL)[0], VERDICT)
 
 class TestStdio(unittest.TestCase):
+    def test_timeout_reaps_process_before_the_next_review_can_start(self):
+        started = []
+        launch = codex_rpc.subprocess.Popen
+
+        def track(*args, **kwargs):
+            proc = launch(*args, **kwargs)
+            started.append(proc)
+            return proc
+
+        with patch.object(codex_rpc.subprocess, "Popen", side_effect=track):
+            for _ in range(2):
+                with self.assertRaisesRegex(ReviewerError, "wall-clock timeout"):
+                    codex_rpc.run_isolated_review(
+                        [sys.executable, "-c", "import time; time.sleep(10)"], PROMPT,
+                        model=MODEL, timeout=0.15, env=dict(os.environ))
+                self.assertTrue(all(proc.poll() is not None for proc in started))
+        self.assertEqual(len(started), 2)
+
     def test_bounds_pending_notifications_before_the_first_response(self):
         event = (json.dumps(notice("item/started", item={"type": "agentMessage"})) + "\n").encode()
         response = b'{"id":1,"result":{}}\n'

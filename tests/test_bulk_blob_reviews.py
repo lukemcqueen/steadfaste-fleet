@@ -81,7 +81,7 @@ def _response(mod, prompt):
 def _judge(batch, responder, repo=Path("/tmp")):
     mod, template, _, _ = batch
     return mod._complete_blob_reviews(repo, template, {"head_sha": "test-head"},
-                                      responder, cap=mod.CLOSE_BLOBS_PER_WINDOW,
+                                      lambda prompt, timeout: responder(prompt), cap=mod.CLOSE_BLOBS_PER_WINDOW,
                                       reviewer_label="test:reviewer", bulk=True)
 
 
@@ -196,7 +196,7 @@ def test_deletion_only_requires_an_exact_diff_verdict(batch, monkeypatch, tmp_pa
 def test_a_concurrent_blocking_write_is_not_replaced_by_a_stale_clean_reply(batch, refresh_context):
     mod, _, blobs, diffs = batch
     target = "f00.py"
-    _judge(batch, lambda prompt: json.dumps({"files": _response(mod, prompt)}))
+    _judge(batch, lambda prompt, **_: json.dumps({"files": _response(mod, prompt)}))
     diffs["f01.py"] += "+different sibling context\n"
 
     def responder(prompt):
@@ -244,7 +244,7 @@ def test_the_deadline_bounds_the_snapshot_of_a_range_larger_than_one_batch(batch
     for offset in range(0, len(blobs), 2):
         result = mod._complete_blob_reviews(
             Path("/tmp"), template, {"head_sha": "test-head"},
-            lambda prompt: json.dumps({"files": _response(mod, prompt)}),
+            lambda prompt, **_: json.dumps({"files": _response(mod, prompt)}),
             cap=16, budget_s=3, bulk=True)
         assert result["remaining_paths"] == list(blobs)[offset + 2:]
     assert visited == list(blobs)
@@ -262,7 +262,7 @@ def test_later_git_timeout_preserves_prepared_candidates(batch, monkeypatch):
 
     monkeypatch.setattr(mod, "_bulk_file", render_with_timeout)
 
-    def reviewer(prompt):
+    def reviewer(prompt, **_):
         files = _response(mod, prompt)
         assert [file["path"] for file in files] == [path for path in blobs if path != target]
         return json.dumps({"files": files})
@@ -276,7 +276,7 @@ def test_changing_only_bulk_instructions_invalidates_reviews(batch, monkeypatch)
     mod, _, blobs, _ = batch
     requests = []
 
-    def reviewer(prompt):
+    def reviewer(prompt, **_):
         files = _response(mod, prompt)
         requests.append([file["path"] for file in files])
         return json.dumps({"files": files})
@@ -304,7 +304,7 @@ def test_fresh_range_review_reopens_a_blocker_without_discarding_clean_siblings(
         Path("/tmp"), "test-base", rules_rev=mod._rules_rev(template),
         bulk_rules_rev=mod._bulk_rules_rev(template)) == 1
 
-    def reviewer(prompt):
+    def reviewer(prompt, **_):
         files = _response(mod, prompt)
         assert [file["path"] for file in files] == [target, "fix.py"]
         return json.dumps({"files": files})
@@ -321,6 +321,7 @@ def test_close_reviews_fourteen_files_in_one_request_and_keeps_receipt_coverage(
     requests = []
 
     def reviewer(prompt, **kwargs):
+        assert 0 < kwargs["timeout"] <= mod.CLOSE_TOTAL_BUDGET_S
         files = _response(mod, prompt)
         requests.append(files)
         return json.dumps({"files": files})
@@ -514,7 +515,7 @@ def test_real_rename_requires_both_paths_at_close_and_push(batch, tmp_path, monk
     head = git("rev-parse", "HEAD")
     assert git("diff", "--name-only", base, head) == "after.py"
 
-    def reviewer(prompt):
+    def reviewer(prompt, **_):
         files = _response(mod, prompt)
         assert [f["path"] for f in files] == ["after.py", "before.py"]
         assert files[1]["blob_sha"] == mod.BLOB_DELETED
@@ -544,7 +545,7 @@ def test_real_rename_requires_both_paths_at_close_and_push(batch, tmp_path, monk
     assert "Git diff inputs changed" in mod._write_review_receipt(
         state=lock, bulk_coverage=result["bulk_coverage"])
 
-    def review_remaining(prompt):
+    def review_remaining(prompt, **_):
         files = _response(mod, prompt)
         assert [file["path"] for file in files] == ["before.py"]
         return json.dumps({"files": files})
@@ -567,7 +568,7 @@ def test_bulk_receipt_incorporates_peer_verdicts_without_requesting_peer_files(b
         peers = set(blobs) - owned
         return "test-base", {path: blobs[path] for path in owned}, [], peers, sorted(peers)
 
-    def reviewer(prompt):
+    def reviewer(prompt, **_):
         files = _response(mod, prompt)
         calls.append([file["path"] for file in files])
         return json.dumps({"files": files})
@@ -600,7 +601,7 @@ def test_contention_opening_the_review_database_leaves_paths_uncovered(batch, mo
         started = mod.time.monotonic()
         result = mod._complete_blob_reviews(
             Path("/tmp"), template, {"head_sha": "test-head"},
-            lambda _: pytest.fail("database contention must stop the review"),
+            lambda _, **kwargs: pytest.fail("database contention must stop the review"),
             budget_s=0.02, bulk=True)
         assert mod.time.monotonic() - started < 1
         assert result["remaining_paths"] == list(blobs)
@@ -610,7 +611,7 @@ def test_contention_opening_the_review_database_leaves_paths_uncovered(batch, mo
 
     # The ordinary governance entry point can still initialize the database.
     mod._db().close()
-    assert not _judge(batch, lambda prompt: json.dumps({"files": _response(mod, prompt)}))["remaining"]
+    assert not _judge(batch, lambda prompt, **_: json.dumps({"files": _response(mod, prompt)}))["remaining"]
 
 
 def test_contention_after_reviewer_reply_cannot_outlive_the_close_window(batch):
@@ -618,7 +619,7 @@ def test_contention_after_reviewer_reply_cannot_outlive_the_close_window(batch):
     clock = mod.time.monotonic
     peer = sqlite3.connect(mod.LOOP_DB, check_same_thread=False)
 
-    def reviewer(prompt):
+    def reviewer(prompt, **_):
         peer.execute("BEGIN IMMEDIATE")
         return json.dumps({"files": _response(mod, prompt)})
 
@@ -651,14 +652,14 @@ def test_a_replaced_cached_verdict_cannot_authorise_a_receipt(batch, monkeypatch
         finally:
             conn.close()
 
-    def reviewer(prompt):
+    def reviewer(prompt, **_):
         files = _response(mod, prompt)
         assert [file["path"] for file in files] == ["new.py"]
         if not after_pass:
             replace_verdict()
         return json.dumps({"files": files})
 
-    assert not _judge(batch, lambda prompt: json.dumps({"files": _response(mod, prompt)}))["remaining"]
+    assert not _judge(batch, lambda prompt, **_: json.dumps({"files": _response(mod, prompt)}))["remaining"]
     blobs["new.py"] = "a" * 40
     diffs["new.py"] = "diff for new.py\n+new material\n"
     outcome = _judge(batch, reviewer)
@@ -736,7 +737,7 @@ def test_file_and_tree_replacements_receive_exact_verdicts(batch, monkeypatch, t
     git("add", "--all")
     git("commit", "-qm", "replace")
 
-    def reviewer(prompt):
+    def reviewer(prompt, **_):
         payload = json.loads(prompt.rpartition(mod.REVIEW_MARKER)[2])["files"]
         entries = {file["path"]: file for file in payload}
         assert set(entries) == {"entry", "entry/child.py"}
@@ -782,7 +783,7 @@ def test_bulk_patch_preserves_carriage_returns_and_ignores_replacement_objects(b
     git("replace", head, base)
     assert git("diff", base, head) == ""
 
-    def reviewer(prompt):
+    def reviewer(prompt, **_):
         file, = json.loads(prompt.rpartition(mod.REVIEW_MARKER)[2])["files"]
         assert "-one\n-two\n+one\r\n+two\r\n" in file["diff"]
         return json.dumps({"files": _response(mod, prompt)})
@@ -876,9 +877,9 @@ def test_submodule_patch_and_verdict_are_independent_of_local_checkout(batch, tm
 
     assert not mod._complete_blob_reviews(
         repo, template, {"head_sha": head},
-        lambda prompt: json.dumps({"files": _response(mod, prompt)}), bulk=True)["remaining"]
+        lambda prompt, **_: json.dumps({"files": _response(mod, prompt)}), bulk=True)["remaining"]
     git(repo, "clone", "-q", str(module), "vendor")
     assert mod._bulk_file(repo, base, head, "vendor", new, mod.time.monotonic() + 10) == initial
     assert not mod._complete_blob_reviews(
-        repo, template, {"head_sha": head}, lambda _: pytest.fail("reuse the exact gitlink verdict"),
+        repo, template, {"head_sha": head}, lambda _, **kwargs: pytest.fail("reuse the exact gitlink verdict"),
         bulk=True)["remaining"]
