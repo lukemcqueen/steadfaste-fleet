@@ -41,10 +41,6 @@ def batch(monkeypatch, tmp_path, request):
             return "test-base"
         if args[:2] == ("diff", "--name-only"):
             return "\n".join(blobs)
-        if args[:2] == ("rev-parse", "--verify"):
-            head, _, path = args[-1].partition(":")
-            assert head == "test-head"
-            return "" if blobs[path] == mod.BLOB_DELETED else blobs[path]
         assert args[:2] == ("--literal-pathspecs", "diff"), args
         assert "test-base..test-head" in args
         return diffs[args[-1]]
@@ -541,3 +537,53 @@ def test_contention_opening_the_review_database_leaves_paths_uncovered(batch, mo
 
     # A failed initialization must leave the schema retryable in the same process.
     assert not _judge(batch, lambda prompt: json.dumps({"files": _response(mod, prompt)}))["remaining"]
+
+
+@pytest.mark.parametrize("batch", [True], indirect=True)
+@pytest.mark.parametrize("file_becomes_tree", [True, False])
+def test_file_and_tree_replacements_receive_exact_verdicts(batch, monkeypatch, tmp_path, file_becomes_tree):
+    mod, template, _, _ = batch
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-C", str(repo), "-c", "user.name=Test", "-c",
+             "user.email=test@example.com", *args], text=True).strip()
+
+    parent = repo / "entry"
+    child = parent / "child.py"
+    before, after = (parent, child) if file_becomes_tree else (child, parent)
+    git("init", "-q")
+    git("commit", "--allow-empty", "-qm", "root")
+    before.parent.mkdir(exist_ok=True)
+    before.write_text("previous content\n")
+    git("add", "--all")
+    git("commit", "-qm", "base")
+    git("update-ref", "refs/remotes/origin/main", git("rev-parse", "HEAD"))
+    before.unlink()
+    if file_becomes_tree:
+        parent.mkdir()
+    else:
+        parent.rmdir()
+    after.write_text("replacement content\n")
+    git("add", "--all")
+    git("commit", "-qm", "replace")
+
+    def reviewer(prompt):
+        payload = json.loads(prompt.rpartition(mod.REVIEW_MARKER)[2])["files"]
+        entries = {file["path"]: file for file in payload}
+        assert set(entries) == {"entry", "entry/child.py"}
+        removed = entries[before.relative_to(repo).as_posix()]
+        added = entries[after.relative_to(repo).as_posix()]
+        assert removed["blob_sha"] == mod.BLOB_DELETED
+        assert "-previous content" in removed["diff"] and "+replacement content" not in removed["diff"]
+        assert "+replacement content" in added["diff"] and "-previous content" not in added["diff"]
+        return json.dumps({"files": _response(mod, prompt)})
+
+    result = mod._complete_blob_reviews(
+        repo, template, {"head_sha": git("rev-parse", "HEAD")}, reviewer, bulk=True)
+    assert not result["remaining"]
+    monkeypatch.setattr(mod, "_review_template_text", lambda _: template)
+    assert mod._write_review_receipt(state={"repo_path": str(repo), "repo_slug": repo.name},
+                                     bulk_coverage=result["bulk_coverage"]) is None

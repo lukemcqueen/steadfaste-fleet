@@ -2649,19 +2649,17 @@ def _bulk_seconds_left(deadline: float) -> float:
 
 def _bulk_file(repo: Path, base: str, head: str, path: str, sha: str,
                deadline: float) -> tuple[dict, int]:
-    actual = _git_capture(repo, "rev-parse", "--verify", "--quiet", f"{head}:{path}",
-                          timeout=min(15, _bulk_seconds_left(deadline))).strip()
-    if sha != BLOB_DELETED and actual != sha:
-        raise ValueError(f"Cannot pin {path!r} to {sha}.")
-    flags = ("--diff-filter=D",) if sha == BLOB_DELETED else ()
+    # The raw range already pins the file identity. A deleted file can have a tree
+    # at its old path. When a tree becomes a file, its deleted children are separate.
+    status_filter = "--diff-filter=D" if sha == BLOB_DELETED else "--diff-filter=AMT"
     diff = _git_capture(repo, "--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv",
                         "--no-renames", "--no-color", "--ignore-submodules=none",
                         "--diff-algorithm=myers", "--no-indent-heuristic", "--no-function-context",
                         "--full-index", "--patch", "--numstat", "-U3",
-                        *flags, f"{base}..{head}", "--", path,
+                        status_filter, f"{base}..{head}", "--", path,
                         timeout=min(15, _bulk_seconds_left(deadline)))
     _bulk_seconds_left(deadline)
-    if not diff.strip() or (sha == BLOB_DELETED and actual):
+    if not diff.strip():
         raise ValueError(f"No review diff is available for {path!r}.")
     if "\0" in diff or diff.lstrip("\n").startswith("-\t-\t"):
         raise ValueError(f"A binary diff for {path!r} cannot be reviewed as text.")
