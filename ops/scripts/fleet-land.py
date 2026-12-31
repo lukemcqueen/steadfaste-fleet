@@ -431,7 +431,10 @@ class Landing:
             self.save_deployment(deployment)
             if deployment["status"] != "verified":
                 write_json(self.repo.pending_deployment, deployment)
-        write_json(self.repo.last, {**self.result, "failed": self.failed, "main": self.pushed,
+        recorded = dict(self.result)
+        if not deployment and self.previous.get("deployment"):
+            recorded["deployment"] = self.previous["deployment"]
+        write_json(self.repo.last, {**recorded, "failed": self.failed, "main": self.pushed or self.previous.get("main", ""),
                                     "repo": str(self.repo.main), "at": time.time()})
         if deployment and deployment["status"] == "verified":
             self.repo.pending_deployment.unlink(missing_ok=True)
@@ -724,13 +727,26 @@ class Landing:
     def recover_rejected_deployment(self, unresolved):
         base = unresolved.get("base")
         if not base:
+            self.result["notes"].append("deployment recovery pending: the original rollback base is missing")
             return
         restore_base = unresolved.get("restore_base") or base
         try:
+            if not unresolved.get("rejected_tip"):
+                snapshot = self.recovery_snapshot(unresolved)
+                name = Path(snapshot).name if snapshot else ""
+                candidate = name.removeprefix("manifest-before-").split("-", 1)[0]
+                if (not name.startswith("manifest-before-") or len(candidate) not in (40, 64)
+                        or any(char not in "0123456789abcdef" for char in candidate)
+                        or candidate == restore_base or not is_ancestor(self.repo.main, restore_base, candidate)):
+                    raise Stop("historical recovery needs the original push journal or its single checksummed snapshot")
+                digest = self.snapshot_checksum(snapshot)
+                unresolved = {**unresolved, "restore_base": restore_base, "rejected_tip": candidate,
+                              "rollback_manifest": snapshot, "rollback_digest": digest}
+                write_json(self.repo.unresolved_maps, unresolved)
             legacy = self.requires_legacy_recovery(unresolved)
             tip = self.fetch()
         except Stop as exc:
-            self.result["notes"].append(f"deployment recovery pending: could not refresh origin/main ({exc})")
+            self.result["notes"].append(f"deployment recovery pending: {exc}")
             return
         if not is_ancestor(self.repo.main, restore_base, tip):
             self.result["notes"].append(f"deployment recovery pending: {base[:9]} is not in current main")

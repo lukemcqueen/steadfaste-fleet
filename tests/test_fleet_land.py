@@ -825,6 +825,78 @@ def test_interrupted_rejected_push_recovers_deployment_without_a_branch_record(t
     assert not host.on_main(abandoned)
 
 
+@pytest.mark.parametrize("exact_snapshot", [True, False])
+def test_historical_rejection_needs_an_identifiable_single_snapshot(tmp_path, monkeypatch, exact_snapshot):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    _pinned_recovery_scripts(host)
+    repo = host.land.Repo(host.main)
+    repo.dir.mkdir(parents=True)
+    base = git(host.main, "rev-parse", "HEAD")
+    abandoned = host.branch("abandoned", file="abandoned.txt", reviewed=False)
+    tip = git(abandoned, "rev-parse", "HEAD")
+    snapshot = host.land.Landing(repo).snapshot_deploy_manifest(tip)
+    if not exact_snapshot:
+        path = tmp_path / "ambiguous.tsv"
+        path.write_bytes(Path(snapshot).read_bytes())
+        snapshot = str(path)
+    host.land.write_json(repo.unresolved_maps, {"base": base, "previous_manifests": [snapshot]})
+    commands = []
+    monkeypatch.setattr(host.land, "deployment_command", lambda argv, *a, **k: commands.append(argv) or 0)
+    result = host.run()
+    if exact_snapshot:
+        assert result["deployment"]["status"] == "verified" and commands
+        assert result["deployment"]["rejected_tip"] == tip and not repo.unresolved_maps.exists()
+    else:
+        assert "historical recovery needs the original push journal" in " ".join(result["notes"])
+        assert repo.unresolved_maps.is_file() and not commands
+
+
+def test_recovery_fetch_failure_retains_prior_verified_receipt_base(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    prior_base = git(host.main, "rev-parse", "HEAD")
+    _pinned_recovery_scripts(host)
+    repo = host.land.Repo(host.main)
+    repo.dir.mkdir(parents=True)
+    current = git(host.main, "rev-parse", "origin/main")
+    verified = {"base": prior_base, "tip": current, "status": "verified", "test_receipt": "prior-receipt"}
+    host.land.write_json(repo.last, {"main": current, "deployment": verified})
+    abandoned = host.branch("abandoned", file="abandoned.txt", reviewed=False)
+    rejected = git(abandoned, "rev-parse", "HEAD")
+    snapshot = host.land.Landing(repo).snapshot_deploy_manifest(rejected)
+    host.land.Landing(repo).keep_unresolved_deploy_map({"base": current, "tip": rejected, "previous_manifest": snapshot})
+
+    def offline(_landing):
+        raise host.land.Stop("temporary fetch failure")
+
+    with monkeypatch.context() as transient:
+        transient.setattr(host.land.Landing, "fetch", offline)
+        transient.setattr(host.land, "deployment_command", lambda *a, **k: pytest.fail("fetch must succeed"))
+        result = host.run()
+    assert "temporary fetch failure" in " ".join(result["notes"])
+    assert result["deployment"] == verified and repo.unresolved_maps.is_file()
+
+    real_lib = host.land._lib
+    tested_ranges = []
+
+    def library(name):
+        lib = real_lib(name)
+        if name == "test-receipt-check":
+            def scan(_state, _slug, _main, start, tip, _need_full):
+                tested_ranges.append((start, tip))
+                return tmp_path / "receipt", ""
+
+            lib.scan = scan
+        return lib
+
+    monkeypatch.setattr(host.land, "_lib", library)
+    monkeypatch.setattr(host.land, "deployment_command", lambda *a, **k: 0)
+    recovered = host.run()["deployment"]
+    assert recovered["status"] == "verified" and recovered["test_receipt"] == str(tmp_path / "receipt")
+    assert tested_ranges == [(prior_base, current)] and not repo.unresolved_maps.exists()
+
+
 def test_same_rejected_tip_with_new_rollback_base_does_not_resume_the_old_map(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
