@@ -182,7 +182,8 @@ def main() -> int:
     ap.add_argument("--tip", default=None, help="default: HEAD")
     ap.add_argument("--manifest", default=None)
     ap.add_argument("--deploy-base", default=None, help="earlier ancestor for outstanding deployment checks")
-    ap.add_argument("--previous-manifest", default=None, help="deploy map captured before outstanding deployments")
+    ap.add_argument("--previous-manifest", action="append", default=[],
+                    help="deploy map captured before an outstanding deployment (repeatable)")
     ap.add_argument("--receipt-dir", default=None)
     ap.add_argument("--no-remote", action="store_true",
                     help="skip check 3 (for a repo with no remote configured)")
@@ -310,47 +311,43 @@ def main() -> int:
                 print(f"{_CANNOT}: cannot read the deploy map; the deployed tree was NOT checked.")
             else:
                 try:
-                    mapping = read_manifest(manifest)
-                    previous = read_manifest(args.previous_manifest) if args.previous_manifest else {}
+                    mapping = set(read_manifest(manifest, all_entries=True))
+                    previous = [set(read_manifest(path, all_entries=True)) for path in args.previous_manifest]
                 except (OSError, UnicodeError) as exc:
-                    mapping, previous = {}, {}
+                    mapping, previous = set(), []
                     unverified.append(f"deployed tree: cannot read a deploy map ({exc})")
                     print(f"{_CANNOT}: cannot read a deploy map: {exc}")
-                prior_destinations = set(previous.values())
-                active_destinations = set(mapping.values())
-                retired = {destination: name for name, destination in previous.items()
+                active_destinations = {destination for _, destination in mapping}
+                retired = {destination: name for old_map in previous for name, destination in sorted(old_map)
                            if destination not in active_destinations}
                 for destination, name in retired.items():
                     if not _verify_removed_destination(name, destination, unverified):
                         failed = True
-                for name, destination in mapping.items():
-                    if previous.get(name) != destination and (name in previous or destination in prior_destinations):
-                        # Moving or reassigning a destination can leave stale bytes
-                        # even when its current source did not change in Git.
-                        deploy_changes.setdefault(name, "M")
-                registered = [name for name, status in deploy_changes.items()
-                              if name in mapping or (status == "D" and name in previous)]
-                for name, status in deploy_changes.items():
-                    if status == "D":
-                        if name in mapping and not _verify_removed_destination(name, mapping[name], unverified):
-                            failed = True
+                checked = set()
+                for name, destination in sorted(mapping):
+                    # New, moved and reassigned destinations need verification even
+                    # when their current sources did not change in Git.
+                    if name not in deploy_changes and all((name, destination) in old_map for old_map in previous):
                         continue
-                    if name not in mapping:
+                    checked.add(name)
+                    if deploy_changes.get(name) == "D":
+                        if not _verify_removed_destination(name, destination, unverified):
+                            failed = True
                         continue
                     rc, body = _git_bytes(repo, "cat-file", "blob", f"{tip}:{name}")
                     repo_hash = hashlib.sha256(body).hexdigest() if rc == 0 else None
-                    deployed_hash = _deployed_hash(mapping[name])
+                    deployed_hash = _deployed_hash(destination)
                     if repo_hash is None or deployed_hash is None:
                         unverified.append(f"deployed tree: {name} unreadable on one side")
                         print(f"{_CANNOT}: {name} — repo={repo_hash} deployed={deployed_hash} "
-                              f"({mapping[name]})")
+                              f"({destination})")
                     elif repo_hash == deployed_hash:
-                        print(f"{_PASS} deployed: {name} matches {mapping[name]}")
+                        print(f"{_PASS} deployed: {name} matches {destination}")
                     else:
                         failed = True
                         print(f"{_FAIL} deployed: {name} repo={repo_hash[:12]} "
                               f"deployed={deployed_hash[:12]} — deploy the tip, then re-run")
-                print(f"# {len(registered)} of {len(deploy_changes)} changed files are deployed sources; "
+                print(f"# {len(checked)} current sources checked; "
                       f"{len(mapping)} entries in the map")
 
     # ── 3. is the tip actually on the remote? ────────────────────────────────

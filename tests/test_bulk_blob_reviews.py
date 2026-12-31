@@ -57,8 +57,6 @@ def batch(monkeypatch, tmp_path, request):
         monkeypatch.setattr(mod, "_git_capture", git)
         monkeypatch.setattr(mod, "_bulk_patch", patch)
         monkeypatch.setattr(mod, "_range_objects", objects)
-        monkeypatch.setattr(mod, "_bulk_render_inputs",
-                            lambda _repo, paths, _deadline: dict.fromkeys(paths, ("config", "attr")))
         monkeypatch.setattr(mod, "_bulk_repo_key", lambda repo, deadline=None: str(repo / ".git"))
         monkeypatch.setattr(mod, "_range_blobs", lambda *_: dict(blobs))
         monkeypatch.setattr(mod, "_session_push_blobs",
@@ -201,9 +199,8 @@ def test_a_concurrent_blocking_write_is_not_replaced_by_a_stale_clean_reply(batc
 
     def responder(prompt):
         files = _response(mod, prompt)
-        objects = mod._range_objects(None, None, None)
         context = json.dumps({f["path"]: (f["blob_sha"], mod._bulk_diff_identity(
-            objects[f["path"]], ("config", "attr")))
+            diffs[f["path"]]))
                               for f in files}) if refresh_context else None
         peer = mod._db()
         try:
@@ -235,8 +232,9 @@ def test_the_deadline_bounds_the_snapshot_of_a_range_larger_than_one_batch(batch
     def slow_file(repo, base, head, path, sha, deadline):
         nonlocal elapsed
         result = read_file(repo, base, head, path, sha, deadline)
-        visited.append(path)
-        elapsed += 1
+        if path not in visited:
+            visited.append(path)
+            elapsed += 1
         return result
 
     monkeypatch.setattr(mod, "_bulk_file", slow_file)
@@ -573,7 +571,7 @@ def test_real_rename_requires_both_paths_at_close_and_push(batch, tmp_path, monk
 
     # The exact path and Git objects stay fixed while Git's effective diff policy changes.
     (repo / ".git" / "info" / "attributes").write_text("after.py -diff\n")
-    assert "Git diff inputs changed" in mod._write_review_receipt(
+    assert "binary diff" in mod._write_review_receipt(
         state=lock, bulk_coverage=result["bulk_coverage"])
 
     def review_remaining(prompt, **_):
@@ -922,6 +920,57 @@ def test_bulk_patch_preserves_carriage_returns_and_ignores_replacement_objects(b
     assert subprocess.check_output(
         [sys.executable, str(checker), str(receipt), head, base, "--repo", str(repo)],
         text=True).strip() == "1"
+
+
+@pytest.mark.parametrize("batch", [True], indirect=True)
+def test_a_transient_git_rendering_change_earns_coverage_only_for_the_bytes_sent(batch, monkeypatch, tmp_path):
+    mod, template, _, _ = batch
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-C", str(repo), "-c", "user.name=Test", "-c",
+             "user.email=test@example.com", *args], text=True).strip()
+
+    git("init", "-q")
+    git("config", "diff.noprefix", "false")
+    git("commit", "--allow-empty", "-qm", "base")
+    git("update-ref", "refs/remotes/origin/main", git("rev-parse", "HEAD"))
+    (repo / "one.txt").write_text("one\n")
+    (repo / "two.txt").write_text("two\n")
+    git("add", "--all")
+    git("commit", "-qm", "two paths")
+    head = git("rev-parse", "HEAD")
+    capture = mod._bulk_patch
+
+    def transient_config(*args):
+        git("config", "diff.noprefix", "true")
+        try:
+            return capture(*args)
+        finally:
+            git("config", "diff.noprefix", "false")
+
+    requests = []
+
+    def reviewer(prompt, **_):
+        files = json.loads(prompt.rpartition(mod.REVIEW_MARKER)[2])["files"]
+        requests.append([file["diff"] for file in files])
+        return json.dumps({"files": _response(mod, prompt)})
+
+    args = (repo, template, {"head_sha": head}, reviewer)
+    with monkeypatch.context() as patch:
+        patch.setattr(mod, "_bulk_patch", transient_config)
+        first = mod._complete_blob_reviews(*args, bulk=True)
+
+    monkeypatch.setattr(mod, "_review_template_text", lambda _: template)
+    lock = {"repo_path": str(repo), "repo_slug": repo.name}
+    assert "Git diff inputs changed" in mod._write_review_receipt(state=lock, bulk_coverage=first["bulk_coverage"])
+    assert not mod._complete_blob_reviews(*args, bulk=True)["remaining"]
+    assert len(requests) == 2 and all(len(wave) == 2 for wave in requests)
+    assert "+++ one.txt" in requests[0][0] and "+++ b/one.txt" in requests[1][0]
+    assert not mod._complete_blob_reviews(*args, bulk=True)["remaining"]
+    assert len(requests) == 2
 
 
 @pytest.mark.parametrize("batch", [True], indirect=True)

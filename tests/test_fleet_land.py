@@ -159,7 +159,7 @@ def test_later_push_resolves_the_earlier_pending_deployment(tmp_path, monkeypatc
     first_tip = git(first, "rev-parse", "HEAD")
     first_path = repo.dir / f"deployment-{first_tip}.json"
     assert json.loads(first_path.read_text())["status"] == "pending"
-    snapshot = Path(first_landing.result["deployment"]["previous_manifest"])
+    [snapshot] = map(Path, first_landing.result["deployment"]["previous_manifests"])
     assert snapshot.read_text() == old_map
     assert live_map.read_text() == new_map
 
@@ -179,7 +179,9 @@ def test_later_push_resolves_the_earlier_pending_deployment(tmp_path, monkeypatc
         assert first_result["superseded_by"] == second_tip
     second_result = json.loads((repo.dir / f"deployment-{second_tip}.json").read_text())
     assert second_result["status"] == "pending" and second_result["verify_base"] == first_result["base"]
-    assert second_result["previous_manifest"] == str(snapshot)
+    earliest, intermediate = map(Path, second_result["previous_manifests"])
+    assert earliest == snapshot and earliest.read_text() == old_map
+    assert intermediate != earliest and intermediate.read_text() == new_map
 
 
 @pytest.mark.parametrize("operation", ["push", "deploy"])
@@ -313,7 +315,7 @@ def test_landing_records_exact_deployment_evidence_and_sweep_retries_pending(tmp
     assert result["landed"] == ["one"]
     assert result["deployment"] == {"base": base, "tip": expected_tip, "status": "pending",
                                     "test_receipt": str(test_receipt), "verification_exit": 2,
-                                    "previous_manifest": str(snapshot)}
+                                    "previous_manifests": [str(snapshot)]}
     argv = json.loads((tmp_path / "verified-args").read_text())
     assert argv == ["--repo", str(host.main), "--base", base, "--tip", expected_tip,
                     "--receipt-dir", str(host.state), "--previous-manifest", str(snapshot)]

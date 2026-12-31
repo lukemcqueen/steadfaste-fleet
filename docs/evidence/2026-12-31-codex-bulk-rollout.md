@@ -113,7 +113,7 @@ receipt `20261231T082942-3231.json`. The commit hook result is recorded in
 
 The landing worker saves the deployed map in its push journal before the
 pre-push hook can update it. Interrupted pushes resume from that journal. A
-new push carries forward unresolved verification from an earlier landing.
-Verification uses both maps to check removed destinations and destinations
-reassigned to another source, including when the source is unchanged in Git.
+new push carries forward the snapshots from earlier unresolved landings.
+Verification compares those snapshots with the current map to check removed,
+added, and reassigned destinations, including when the source is unchanged in Git.
 The push-hook fixture overwrites the live map to exercise this ordering.

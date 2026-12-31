@@ -294,6 +294,12 @@ class Landing:
         write_json(self.repo.dir / f"deployment-{deployment['tip']}.json",
                    {**deployment, "log": str(self.repo.log), "at": time.time()})
 
+    @staticmethod
+    def deployment_manifests(deployment):
+        snapshots = deployment.get("previous_manifests")
+        return snapshots if snapshots is not None else (
+            [deployment["previous_manifest"]] if deployment.get("previous_manifest") else [])
+
     def begin_deployment(self, base, tip, remote_tip, previous_manifest=None):
         earlier = self.result.get("deployment") or self.previous.get("deployment") or {}
         if earlier.get("status") == "pending" and earlier.get("tip") not in (None, tip):
@@ -305,16 +311,16 @@ class Landing:
                                          "base": base, "tip": tip}
             if remote_tip != tip:
                 self.result["deployment"]["superseded_by"] = remote_tip
+            snapshots = []
             if earlier.get("status") in {"pending", "superseded"} and earlier.get("base"):
                 self.result["deployment"]["verify_base"] = earlier.get("verify_base") or earlier["base"]
-                previous_manifest = earlier.get("previous_manifest") or previous_manifest
+                snapshots.extend(self.deployment_manifests(earlier))
             if previous_manifest:
-                self.result["deployment"]["previous_manifest"] = previous_manifest
+                snapshots.append(previous_manifest)
+            if snapshots:
+                self.result["deployment"]["previous_manifests"] = list(dict.fromkeys(snapshots))
 
     def snapshot_deploy_manifest(self, tip):
-        earlier = self.result.get("deployment") or self.previous.get("deployment") or {}
-        if earlier.get("status") in {"pending", "superseded"} and earlier.get("previous_manifest"):
-            return earlier["previous_manifest"]
         default = Path.home() / ".steadfaste-fleet"
         deploy_home = Path(os.environ.get("FLEET_DEPLOY_HOME") or default)
         current = next((path for root in (deploy_home, default)
@@ -495,8 +501,8 @@ class Landing:
                 return
             try:
                 verify_range = ["--deploy-base", deployment["verify_base"]] if deployment.get("verify_base") else []
-                previous_map = (["--previous-manifest", deployment["previous_manifest"]]
-                                if deployment.get("previous_manifest") else [])
+                previous_map = [arg for path in self.deployment_manifests(deployment)
+                                for arg in ("--previous-manifest", path)]
                 rc = deployment_command([sys.executable, str(main / "ops/scripts/manage/verify-landed.py"),
                                          "--repo", str(main), "--base", base, "--tip", tip,
                                          "--receipt-dir", str(state_dir()), *verify_range, *previous_map],

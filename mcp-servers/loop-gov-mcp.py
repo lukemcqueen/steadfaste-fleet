@@ -2836,29 +2836,8 @@ def _bulk_context_matches(path, encoded_context, keys) -> bool:
             and all(p in keys and identity == list(keys[p][2:4]) for p, identity in context.items()))
 
 
-def _bulk_render_inputs(repo, paths, deadline):
-    """Pin Git's effective diff configuration and per-path diff attributes."""
-    git = ["git", "-C", str(repo), "--no-replace-objects"]
-    config = subprocess.run(
-        [*git, "config", "--null", "--get-regexp", r"^(diff\.|core\.(quotepath|bigfilethreshold)$)"],
-        capture_output=True, timeout=min(15, _bulk_seconds_left(deadline)))
-    if config.returncode not in (0, 1):
-        raise ValueError("Cannot verify Git diff configuration.")
-    version = subprocess.run([*git, "--version"], capture_output=True, check=True,
-                             timeout=min(15, _bulk_seconds_left(deadline))).stdout
-    attrs = subprocess.run(
-        [*git, "check-attr", "-z", "--stdin", "diff"],
-        input=b"".join(path.encode() + b"\0" for path in paths), capture_output=True, check=True,
-        timeout=min(15, _bulk_seconds_left(deadline))).stdout.split(b"\0")[:-1]
-    values = dict(zip(attrs[::3], attrs[2::3]))
-    if set(values) != {path.encode() for path in paths}:
-        raise ValueError("Cannot verify Git diff attributes for the exact review paths.")
-    config_hash = hashlib.sha256(version + b"\0" + config.stdout).hexdigest()
-    return {path: (config_hash, values[path.encode()].hex()) for path in paths}
-
-
-def _bulk_diff_identity(objects, render_inputs) -> str:
-    return hashlib.sha256(("git-objects-v5 " + " ".join((*objects, *render_inputs))).encode()).hexdigest()
+def _bulk_diff_identity(diff: str) -> str:
+    return hashlib.sha256(b"rendered-git-patch-v1\0" + diff.encode("utf-8")).hexdigest()
 
 
 def _bulk_recorded_rows(conn, keys, deadline):
@@ -2880,7 +2859,7 @@ def _bulk_matching_rows(rows, keys):
 
 def _bulk_snapshot(repo, base, head, blobs, rules_rev, conn, *, deadline, max_candidates=0,
                    peer_paths=(), recheck_blockers=False):
-    """Look up exact changed objects in one Git call, then render only uncovered candidates."""
+    """Hash the actual patches and keep bounded payloads for paths needing a verdict."""
     repo_key = _bulk_repo_key(repo, deadline)
     if not repo_key or not rules_rev:
         raise ValueError("Cannot verify the repository or review rules for this batch.")
@@ -2888,26 +2867,20 @@ def _bulk_snapshot(repo, base, head, blobs, rules_rev, conn, *, deadline, max_ca
     if objects is None or any(path not in objects or objects[path][3] != sha
                               for path, sha in blobs.items()):
         raise ValueError("Cannot pin the bulk review paths and blob identities to the Git range.")
-    render_inputs = _bulk_render_inputs(repo, blobs, deadline)
-    keys, refused = {}, []
-    for path, sha in sorted(blobs.items()):
-        _bulk_seconds_left(deadline)
-        # The old and new Git objects and modes pin both sides of the patch.
-        # The explicit prefix separates this identity from old rendered-patch hashes.
-        keys[path] = (repo_key, path, sha, _bulk_diff_identity(objects[path], render_inputs[path]), rules_rev)
-    # A legacy SHA-only row cannot identify what path the reviewer saw.
-    prior = _bulk_recorded_rows(conn, keys, deadline)
-    rows = _bulk_matching_rows(prior, keys)
-    candidates = []
-    reusable = _bulk_covered_paths(rows) if recheck_blockers else set(rows)
+    keys, prior, staged, refused = {}, {}, {}, []
     # Keep half of the remaining window for a response and the durable write.
-    prepare_until = time.monotonic() + _bulk_seconds_left(deadline) / 2
-    for path in (p for p in keys if p not in reusable and p not in peer_paths):
-        if len(candidates) >= max_candidates:
-            break
+    prepare_until = (time.monotonic() + _bulk_seconds_left(deadline) / 2
+                     if max_candidates else deadline)
+    for path, sha in sorted(blobs.items()):
         try:
-            entry, size = _bulk_file(repo, base, head, path, blobs[path], prepare_until)
-            candidates.append((entry, size))
+            _bulk_seconds_left(prepare_until)
+            entry, size = _bulk_file(repo, base, head, path, sha, prepare_until)
+            key = (repo_key, path, sha, _bulk_diff_identity(entry["diff"]), rules_rev)
+            keys[path] = key
+            prior.update(_bulk_recorded_rows(conn, {path: key}, deadline))
+            if path not in peer_paths and len(staged) < max_candidates:
+                if path not in prior or (recheck_blockers and not _bulk_covered_paths({path: prior[path]})):
+                    staged[path] = (entry, size)
         except TimeoutError as exc:
             refused.append(str(exc))
             break
@@ -2916,6 +2889,25 @@ def _bulk_snapshot(repo, base, head, blobs, rules_rev, conn, *, deadline, max_ca
         except (OSError, subprocess.CalledProcessError):
             refused.append(f"Git could not prepare an exact patch for {path!r}.")
         except ValueError as exc:
+            refused.append(str(exc))
+    rows = _bulk_matching_rows(prior, keys)
+    # A stored path can lose coverage when a sibling it was reviewed alongside changes.
+    # Re-render only those candidates whose exact bytes were not retained in the first pass.
+    candidates = []
+    for path in keys:
+        if len(candidates) >= max_candidates:
+            break
+        if path in peer_paths or (path in rows and path not in staged):
+            continue
+        if path in staged:
+            candidates.append(staged[path])
+            continue
+        try:
+            _bulk_seconds_left(prepare_until)
+            entry, size = _bulk_file(repo, base, head, path, blobs[path], prepare_until)
+            if _bulk_diff_identity(entry["diff"]) == keys[path][3]:
+                candidates.append((entry, size))
+        except (OSError, ValueError, TimeoutError, subprocess.SubprocessError) as exc:
             refused.append(str(exc))
     return keys, rows, candidates, refused, prior
 
@@ -2952,12 +2944,9 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
                     lambda prompt: run_reviewer(prompt, timeout=_bulk_seconds_left(deadline)), cap)
                 refused.extend(oversized)
                 objects = _range_objects(repo, base, head, timeout=min(15, _bulk_seconds_left(deadline)))
-                render_inputs = _bulk_render_inputs(repo, keys, deadline)
-                if objects is None or any(
-                    _bulk_diff_identity(objects[path], render_inputs[path]) != key[3]
-                    for path, key in keys.items()
-                ):
-                    raise ValueError("Git diff inputs changed during the bulk review.")
+                if objects is None or any(path not in objects or objects[path][3] != blobs[path]
+                                          for path in keys):
+                    raise ValueError("Git objects changed during the bulk review.")
                 context = json.dumps({path: keys[path][2:4] for path in sorted(replies)})
                 # The read connection already initialized the schema. Only the write-lock
                 # acquisition may wait on other sessions. Recheck the same deadline before commit.
@@ -3509,9 +3498,9 @@ def _write_review_receipt(cycle_id=None, args: dict | None = None,
                 return _receipt_bail("reviewed paths do not match the exact bulk review range")
             if any(objects[path][3] != sha for path, sha in reviewed_blobs.items()):
                 return _receipt_bail("reviewed blob identities do not match the exact bulk review range")
-            render_inputs = _bulk_render_inputs(repo_path, files, time.monotonic() + timeout
-                                                if deadline is None else deadline)
-            if any(_bulk_diff_identity(objects[path], render_inputs[path]) != reviewed_diffs.get(path)
+            patch_deadline = time.monotonic() + timeout if deadline is None else deadline
+            if any(_bulk_diff_identity(_bulk_file(repo_path, base, head, path, reviewed_blobs[path],
+                                                  patch_deadline)[0]["diff"]) != reviewed_diffs.get(path)
                    for path in files):
                 return _receipt_bail("Git diff inputs changed after bulk review")
             if deadline is not None:
@@ -7993,7 +7982,8 @@ def _invalidate_range_blob_verdicts(repo: Optional[Path], base: str, *,
         log.warning("rereview: no repo/base to invalidate per-blob verdicts against — cleared 0")
         return 0
     try:
-        blobs = _range_blobs(repo, base, "HEAD")
+        head = _git_capture(repo, "rev-parse", "HEAD").strip() if bulk_rules_rev else ""
+        blobs = _range_blobs(repo, base, head or "HEAD")
     except Exception as exc:  # noqa: BLE001 — an invalidation must never break the rereview
         log.warning("rereview: could not resolve the re-reviewed range (%s) — cleared 0", exc)
         return 0
@@ -8010,8 +8000,10 @@ def _invalidate_range_blob_verdicts(repo: Optional[Path], base: str, *,
     cleared = 0
     try:
         try:
-            keys, rows, _, _, _ = _bulk_snapshot(repo, base, "HEAD", blobs, bulk_rules_rev, conn,
-                                                  deadline=time.monotonic() + 15)
+            keys, rows = {}, {}
+            if head:
+                keys, rows, _, _, _ = _bulk_snapshot(repo, base, head, blobs, bulk_rules_rev, conn,
+                                                      deadline=time.monotonic() + 15)
         except (ValueError, TimeoutError, OSError, subprocess.SubprocessError):
             keys, rows = {}, {}
         for path in set(rows) - _bulk_covered_paths(rows):

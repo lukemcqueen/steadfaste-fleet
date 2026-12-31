@@ -396,6 +396,47 @@ def test_an_unchanged_source_can_retire_or_move_its_deployed_destination():
             assert result.returncode == 0 and "PASS  deployed deletion:" in result.stdout
 
 
+def test_intermediate_destination_and_new_registration_are_verified():
+    with tempfile.TemporaryDirectory() as td:
+        repo, source, base, deployed, manifest, receipt_dir = _fixture(td)
+        (repo / "later.txt").write_text("unrelated change\n")
+        _git(repo, "add", "later.txt")
+        _git(repo, "commit", "-q", "-m", "unrelated change")
+        _git(repo, "push", "-q", "origin", "main")
+        earliest = manifest.with_name("earliest.tsv")
+        earliest.write_text("")
+        intermediate = manifest.with_name("intermediate.tsv")
+        intermediate.write_text(manifest.read_text())
+        current = deployed.with_name("current.py")
+        manifest.write_text(f"{source.relative_to(repo)}\t{current}\n")
+        args = _args(repo, base, manifest, receipt_dir,
+                     ("--previous-manifest", str(earliest), "--previous-manifest", str(intermediate)))
+
+        result = _run(*args)
+        assert result.returncode == 1 and f"still exists at {deployed}" in result.stdout
+        deployed.unlink()
+        result = _run(*_args(repo, base, manifest, receipt_dir, ("--previous-manifest", str(earliest))))
+        assert result.returncode == 2 and "unreadable on one side" in result.stdout
+        current.write_bytes(source.read_bytes())
+        assert _run(*args).returncode == 0
+
+
+def test_all_destinations_of_one_source_are_verified():
+    with tempfile.TemporaryDirectory() as td:
+        repo, source, base, deployed, manifest, receipt_dir = _fixture(td)
+        source.write_text("v2\n")
+        _git(repo, "commit", "-qam", "update both deployed copies")
+        _git(repo, "push", "-q", "origin", "main")
+        second = deployed.with_name("second.py")
+        second.write_text("v2\n")
+        manifest.write_text(manifest.read_text() + f"{source.relative_to(repo)}\t{second}\n")
+        _receipt(receipt_dir, repo, _tip(repo), base)
+        result = _run(*_args(repo, base, manifest, receipt_dir))
+        assert result.returncode == 1 and f"matches {second}" in result.stdout
+        deployed.write_text("v2\n")
+        assert _run(*_args(repo, base, manifest, receipt_dir)).returncode == 0
+
+
 def test_a_short_base_resolves_to_the_receipts_range():
     """`--base` may be given short; the comparison must be on CANONICAL revisions.
 
