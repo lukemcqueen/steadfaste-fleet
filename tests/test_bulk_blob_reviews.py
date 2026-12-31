@@ -627,6 +627,75 @@ def test_contention_after_reviewer_reply_cannot_outlive_the_close_window(batch):
         assert conn.execute("SELECT count(*) FROM bulk_path_reviews").fetchone()[0] == 0
 
 
+@pytest.mark.parametrize("after_pass", [False, True])
+def test_a_replaced_cached_verdict_cannot_authorise_a_receipt(batch, monkeypatch, tmp_path, after_pass):
+    mod, template, blobs, diffs = batch
+    target = "f00.py"
+
+    def replace_verdict():
+        conn = mod._db()
+        try:
+            with conn:
+                conn.execute("UPDATE bulk_path_reviews SET verdict='FINDINGS', findings_json=?, write_id=?"
+                             " WHERE path=?", (json.dumps([{"severity": "high", "finding_id": "peer"}]),
+                                                "peer-version", target))
+        finally:
+            conn.close()
+
+    def reviewer(prompt):
+        files = _response(mod, prompt)
+        assert [file["path"] for file in files] == ["new.py"]
+        if not after_pass:
+            replace_verdict()
+        return json.dumps({"files": files})
+
+    assert not _judge(batch, lambda prompt: json.dumps({"files": _response(mod, prompt)}))["remaining"]
+    blobs["new.py"] = "a" * 40
+    diffs["new.py"] = "diff for new.py\n+new material\n"
+    outcome = _judge(batch, reviewer)
+    if after_pass:
+        assert not outcome["remaining"]
+        replace_verdict()
+    else:
+        assert outcome["remaining_paths"] == [target]
+        assert outcome["blocking"][0]["finding_id"] == "peer"
+    monkeypatch.setattr(mod, "_review_template_text", lambda _: template)
+    refusal = mod._write_review_receipt(state={"repo_path": "/tmp", "repo_slug": "tmp"},
+                                        bulk_coverage=outcome["bulk_coverage"])
+    assert "exact" in refusal
+    assert not list(tmp_path.glob(".reviewed-*.json"))
+
+
+def test_invalidation_cannot_delete_a_newer_verdict(batch, monkeypatch):
+    mod, template, _, _ = batch
+    target = "f00.py"
+
+    def blocker(prompt):
+        files = _response(mod, prompt)
+        files[0].update(verdict="FINDINGS", findings=[{"severity": "high", "finding_id": "old"}])
+        return json.dumps({"files": files})
+
+    assert _judge(batch, blocker)["remaining_paths"] == [target]
+    snapshot = mod._bulk_snapshot
+
+    def concurrent_update(*args, **kwargs):
+        result = snapshot(*args, **kwargs)
+        with sqlite3.connect(mod.LOOP_DB) as peer:
+            peer.execute("UPDATE bulk_path_reviews SET write_id=?, findings_json=? WHERE path=?",
+                         ("peer-version", json.dumps([{"severity": "high", "finding_id": "new"}]), target))
+        return result
+
+    monkeypatch.setattr(mod, "_bulk_snapshot", concurrent_update)
+    assert mod._invalidate_range_blob_verdicts(
+        Path("/tmp"), "test-base", rules_rev=mod._rules_rev(template),
+        bulk_rules_rev=mod._bulk_rules_rev(template)) == 0
+    with sqlite3.connect(mod.LOOP_DB) as conn:
+        row = conn.execute("SELECT write_id, findings_json FROM bulk_path_reviews WHERE path=?",
+                           (target,)).fetchone()
+        assert row[0] == "peer-version"
+        assert json.loads(row[1])[0]["finding_id"] == "new"
+
+
 @pytest.mark.parametrize("batch", [True], indirect=True)
 @pytest.mark.parametrize("file_becomes_tree", [True, False])
 def test_file_and_tree_replacements_receive_exact_verdicts(batch, monkeypatch, tmp_path, file_becomes_tree):

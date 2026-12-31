@@ -37,6 +37,7 @@ import traceback
 import urllib.error
 import urllib.request
 import uuid
+from contextlib import ExitStack, closing
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -2786,6 +2787,23 @@ def _bulk_diff_identity(objects, render_inputs) -> str:
     return hashlib.sha256(("git-objects-v2 " + " ".join((*objects, *render_inputs))).encode()).hexdigest()
 
 
+def _bulk_recorded_rows(conn, keys, deadline):
+    rows = {}
+    for path, key in keys.items():
+        _bulk_seconds_left(deadline)
+        recorded = conn.execute(
+            "SELECT verdict, findings_json, batch_context, write_id FROM bulk_path_reviews"
+            " WHERE repo_key=? AND path=? AND blob_sha=? AND diff_hash=? AND rules_rev=?", key).fetchone()
+        if recorded:
+            rows[path] = dict(recorded)
+    return rows
+
+
+def _bulk_matching_rows(rows, keys):
+    return {path: row for path, row in rows.items()
+            if _bulk_context_matches(path, row["batch_context"], keys)}
+
+
 def _bulk_snapshot(repo, base, head, blobs, rules_rev, conn, *, deadline, max_candidates=0,
                    peer_paths=()):
     """Look up exact changed objects in one Git call, then render only uncovered candidates."""
@@ -2797,20 +2815,15 @@ def _bulk_snapshot(repo, base, head, blobs, rules_rev, conn, *, deadline, max_ca
                               for path, sha in blobs.items()):
         raise ValueError("Cannot pin the bulk review paths and blob identities to the Git range.")
     render_inputs = _bulk_render_inputs(repo, blobs, deadline)
-    keys, prior, refused = {}, {}, []
+    keys, refused = {}, []
     for path, sha in sorted(blobs.items()):
         _bulk_seconds_left(deadline)
         # The old and new Git objects and modes pin both sides of the patch.
         # The explicit prefix separates this identity from old rendered-patch hashes.
-        key = (repo_key, path, sha, _bulk_diff_identity(objects[path], render_inputs[path]), rules_rev)
-        keys[path] = key
-        recorded = conn.execute(
-            "SELECT verdict, findings_json, batch_context, write_id FROM bulk_path_reviews"
-            " WHERE repo_key=? AND path=? AND blob_sha=? AND diff_hash=? AND rules_rev=?", key).fetchone()
-        if recorded:
-            prior[path] = dict(recorded)
+        keys[path] = (repo_key, path, sha, _bulk_diff_identity(objects[path], render_inputs[path]), rules_rev)
     # A legacy SHA-only row cannot identify what path the reviewer saw.
-    rows = {path: row for path, row in prior.items() if _bulk_context_matches(path, row["batch_context"], keys)}
+    prior = _bulk_recorded_rows(conn, keys, deadline)
+    rows = _bulk_matching_rows(prior, keys)
     candidates = []
     # Keep half of the remaining window for a response and the durable write.
     prepare_until = time.monotonic() + _bulk_seconds_left(deadline) / 2
@@ -2844,7 +2857,6 @@ def _bulk_covered_paths(rows):
 def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, budget_s, reviewer_label):
     """Persist all validated per-path replies atomically and only after a batch answers."""
     from concurrent.futures import ThreadPoolExecutor
-    from contextlib import closing
 
     deadline = time.monotonic() + budget_s
     rows, replies, failed, refused, keys = {}, {}, [], [], {}
@@ -2894,19 +2906,14 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, budg
                           context, str(uuid.uuid4()), prior.get(path, {}).get("write_id"))
                          for path, row in replies.items()])
                     _bulk_seconds_left(deadline)
-                for path in replies:
-                    stored = conn.execute(
-                        "SELECT verdict, findings_json, batch_context FROM bulk_path_reviews"
-                        " WHERE repo_key=? AND path=? AND blob_sha=? AND diff_hash=? AND rules_rev=?",
-                        keys[path]).fetchone()
-                    if stored and _bulk_context_matches(path, stored["batch_context"], keys):
-                        rows[path] = dict(stored)
             except Exception as exc:
                 replies = {}
                 failed = [blobs[entry["path"]] for entry, _ in candidates]
                 log.warning("bulk review failed: %s", exc)
             finally:
                 pool.shutdown(wait=False, cancel_futures=True)
+            rows = {}
+            rows = _bulk_matching_rows(_bulk_recorded_rows(conn, keys, deadline), keys)
     except (ValueError, TimeoutError, OSError, subprocess.SubprocessError, sqlite3.Error) as exc:
         refused.append(str(exc))
     finally:
@@ -3446,8 +3453,28 @@ def _write_review_receipt(cycle_id=None, args: dict | None = None,
         GOVERNANCE_STATE_DIR.mkdir(parents=True, exist_ok=True)
         path = GOVERNANCE_STATE_DIR / (REVIEW_RECEIPT_PREFIX + slug + "-" + head + ".json")
         tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(receipt, indent=2))
-        tmp.replace(path)
+        payload = json.dumps(receipt, indent=2)
+        with ExitStack() as stack:
+            if bulk_coverage is not None:
+                # Serialize final verdict validation and publication with writers and invalidators.
+                receipt_deadline = deadline if deadline is not None else time.monotonic() + 15
+                current = stack.enter_context(closing(sqlite3.connect(str(LOOP_DB), timeout=0)))
+                current.row_factory = sqlite3.Row
+                stack.enter_context(current)
+                current.execute("BEGIN IMMEDIATE")
+                current.set_progress_handler(lambda: int(time.monotonic() >= receipt_deadline), 1000)
+                repo_key = _bulk_repo_key(repo_path)
+                keys = {name: (repo_key, name, reviewed_blobs[name], reviewed_diffs[name], reviewed_rules)
+                        for name in files}
+                rows = _bulk_matching_rows(_bulk_recorded_rows(current, keys, receipt_deadline), keys)
+                if _bulk_covered_paths(rows) != set(files):
+                    return _receipt_bail("current stored verdicts do not cover every exact bulk path")
+                _bulk_seconds_left(receipt_deadline)
+            tmp.write_text(payload)
+            if bulk_coverage is not None and time.monotonic() >= receipt_deadline:
+                tmp.unlink(missing_ok=True)
+                return _receipt_bail("the bulk review receipt expired before publication")
+            tmp.replace(path)
         log.info("review receipt written: %s (tip %s, base %s, %d files)",
                  path.name, head[:12], (base or "?")[:12], len(files))
         return None
@@ -7899,7 +7926,8 @@ def _invalidate_range_blob_verdicts(repo: Optional[Path], base: str, *,
             keys, rows = {}, {}
         for path in set(rows) - _bulk_covered_paths(rows):
             cur = conn.execute("DELETE FROM bulk_path_reviews WHERE repo_key=? AND path=?"
-                               " AND blob_sha=? AND diff_hash=? AND rules_rev=?", keys[path])
+                               " AND blob_sha=? AND diff_hash=? AND rules_rev=? AND write_id IS ?",
+                               (*keys[path], rows[path]["write_id"]))
             cleared += cur.rowcount or 0
         for sha in stale:
             cur = conn.execute("DELETE FROM blob_reviews WHERE blob_sha=?", (sha,))
