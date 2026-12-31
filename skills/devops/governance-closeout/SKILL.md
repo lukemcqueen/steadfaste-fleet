@@ -21,6 +21,12 @@ batches. Reuse covered verdicts and review only changed or uncovered files. If b
 record the blocker instead of starting a series of one-file requests. This is the current workflow.
 The single-file windows discussed below describe earlier failures and their safeguards.
 
+Fleet allows up to 16 paths and 256 KiB of encoded review material per batch, with a 160 KiB
+limit per encoded file entry. Verdicts bind to the repository, exact path, blob SHA, diff,
+and reviewer rules. Paths that share a blob can span batches and each needs its own verdict.
+Binary diffs and entries that exceed the limits stay uncovered. A bulk receipt requires
+complete coverage of its exact range.
+
 ## A window cannot demand another window's content
 
 A per-blob window shows ONE file, so "commit the sibling's test bodies here" and "commit the
@@ -260,7 +266,7 @@ it actually needs. `unscored_reason` is for a cycle where NOTHING could be measu
 timed out, no change made — never a substitute for scores you can defend. Decisions are
 compared by CLASS, so a `LOOP` result still closes.
 
-## A close judges a WAVE of blobs per pass — count the passes before you start
+## Historical per-blob review windows
 
 The per-blob pass judges up to `CLOSE_BLOBS_PER_WINDOW` blobs per close, CONCURRENTLY, inside one
 bounded window (the window stays below the MCP client ceiling and is never raised). Verdicts are keyed

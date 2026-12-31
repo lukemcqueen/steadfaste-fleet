@@ -149,14 +149,10 @@ def test_a_bogus_declaration_is_rejected():
 
 
 def test_the_clean_branch_passes_the_lock_it_holds():
-    """Source guard for the second silent-bail site: _clear_close_refused must forward
-    the lock it was given, or the writer falls back to _read_lock(None)."""
+    """The whole-range result clears the current lock's refusal before bulk review."""
     src = _SRC.read_text()
     assert '_clear_close_refused(cycle.get("id"), lock)' in src, \
-        "the CLEAN branch must pass its resolved lock to the receipt writer"
-    assert "_write_review_receipt(cycle_id, None, state=state)" in src, \
-        "_clear_close_refused must forward state into the receipt writer"
-    print("  the CLEAN branch forwards its lock instead of re-reading it with None ✓")
+        "the CLEAN branch must clear the refusal on its resolved lock"
 
 
 def _call_arguments(src: str, fn: str) -> list[str]:
@@ -223,20 +219,17 @@ def test_the_refusal_marker_lands_in_the_callers_lock(tmp_path):
     print("  the refusal marker lands in the caller's lock, and never in the repo ✓")
 
 
-def test_the_clean_branch_reports_a_bail_instead_of_swallowing_it():
-    """`_clear_close_refused` discarding the writer's return value is the same silence
-    the report-and-remedy work removed everywhere else: a CLEAN close whose receipt
-    could not be written must say so."""
+def test_the_clean_branch_cannot_issue_a_receipt_before_bulk_review():
+    """A whole-range CLEAN alone is no longer enough to mint an exact-tip receipt."""
     m = _load()
-    got = m._clear_close_refused(999, state={"session_id": "test-session-id"})
-    assert got, "the CLEAN branch must not discard the receipt writer's bail reason"
-    assert "no repo identity" in got, got
-    print("  the CLEAN branch returns the bail reason instead of discarding it ✓")
+    calls = []
+    m._write_review_receipt = lambda *args, **kwargs: calls.append((args, kwargs))
+    m._clear_close_refused(999, state={"session_id": "test-session-id"})
+    assert not calls
 
 
 def test_the_receipt_shape_is_unchanged_by_a_second_write(tmp_path):
-    """Idempotence: the CLEAN branch and the close path both write a receipt for the
-    same range, so the second write must not corrupt or double the first."""
+    """Two writes for the same range must not corrupt or duplicate the receipt."""
     m = _load()
     real = m.GOVERNANCE_STATE_DIR
     try:

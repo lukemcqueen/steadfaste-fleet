@@ -19,6 +19,7 @@ def batch(monkeypatch, tmp_path):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     monkeypatch.setattr(mod, "LOOP_DB", tmp_path / "loop.db")
+    monkeypatch.setattr(mod, "GOVERNANCE_STATE_DIR", tmp_path)
     mod._SCHEMA_DONE.clear()
     mod._db().close()
 
@@ -30,6 +31,12 @@ def batch(monkeypatch, tmp_path):
             return "test"
         if args == ("rev-parse", "--short", "HEAD"):
             return "test-head"
+        if args == ("rev-parse", "HEAD"):
+            return "test-head"
+        if args[:1] == ("merge-base",):
+            return "test-base"
+        if args[:2] == ("diff", "--name-only"):
+            return "\n".join(blobs)
         if args[:2] == ("rev-parse", "--verify"):
             head, _, path = args[-1].partition(":")
             assert head == "test-head"
@@ -39,6 +46,8 @@ def batch(monkeypatch, tmp_path):
         return diffs[args[-1]]
 
     monkeypatch.setattr(mod, "_git_capture", git)
+    monkeypatch.setattr(mod, "_bulk_repo_key", lambda repo: str(repo / ".git"))
+    monkeypatch.setattr(mod, "_range_blobs", lambda *_: dict(blobs))
     monkeypatch.setattr(mod, "_session_push_blobs",
                         lambda *_: ("test-base", blobs, [], set(), []))
     monkeypatch.setattr(mod, "_blob_material",
@@ -56,12 +65,90 @@ def _response(mod, prompt):
             for file in json.loads(material)["files"]]
 
 
-def _judge(batch, responder):
+def _judge(batch, responder, repo=Path("/tmp")):
     mod, template, _, _ = batch
-    return mod._complete_blob_reviews(Path("/tmp"), template, {"head_sha": "test-head"},
+    return mod._complete_blob_reviews(repo, template, {"head_sha": "test-head"},
                                       responder, cap=mod.CLOSE_BLOBS_PER_WINDOW,
                                       reviewer_label="test:reviewer", bulk=True)
 
+
+def test_an_accepted_path_does_not_cover_a_later_path_with_the_same_blob(batch):
+    mod, _, blobs, diffs = batch
+    requests = []
+
+    def responder(prompt):
+        files = _response(mod, prompt)
+        requests.append([file["path"] for file in files])
+        return json.dumps({"files": files})
+
+    assert not _judge(batch, responder)["remaining"]
+    blobs["later.py"] = blobs["f00.py"]
+    diffs["later.py"] = "diff for later.py\n+new line\n"
+    assert not _judge(batch, responder)["remaining"]
+    assert requests == [[f"f{i:02}.py" for i in range(14)], ["later.py"]]
+
+
+def test_more_aliases_than_one_batch_get_independent_verdicts(batch, monkeypatch, tmp_path):
+    mod, _, blobs, diffs = batch
+    paths = [f"alias-{i:02}.py" for i in range(18)]
+    sha = blobs["f00.py"]
+    blobs.clear()
+    blobs.update(dict.fromkeys(paths, sha))
+    diffs.update({path: f"diff for {path}\n+new line\n" for path in paths})
+    requests = []
+
+    def responder(prompt):
+        files = _response(mod, prompt)
+        requests.append([file["path"] for file in files])
+        return json.dumps({"files": files})
+
+    cap = mod.CLOSE_BLOBS_PER_WINDOW
+    assert _judge(batch, responder)["remaining"] == [sha] * (len(paths) - cap)
+    monkeypatch.setattr(mod, "_review_template_text", lambda _: batch[1])
+    lock = {"repo_path": "/tmp", "repo_slug": "tmp"}
+    assert "uncovered exact path verdicts" in mod._write_review_receipt(state=lock, require_bulk=True)
+    assert not list(tmp_path.glob(".reviewed-*.json"))
+    assert not _judge(batch, responder)["remaining"]
+    assert requests == [paths[:cap], paths[cap:]]
+    assert mod._write_review_receipt(state=lock, require_bulk=True) is None
+    receipt, = tmp_path.glob(".reviewed-*.json")
+    assert json.loads(receipt.read_text())["reviewed_blobs"] == dict.fromkeys(paths, sha)
+
+
+def test_reuse_requires_the_same_repo_and_diff(batch):
+    mod, _, blobs, diffs = batch
+    requests = []
+
+    def responder(prompt):
+        files = _response(mod, prompt)
+        requests.append([file["path"] for file in files])
+        return json.dumps({"files": files})
+
+    _judge(batch, responder)
+    _judge(batch, responder, repo=Path("/other"))
+    diffs["f01.py"] += "-different base\n"
+    _judge(batch, responder)
+    assert requests == [list(blobs), list(blobs), ["f01.py"]]
+
+
+def test_legacy_receipt_reuses_only_the_exact_accepted_path(batch, tmp_path):
+    mod, template, blobs, _ = batch
+    sha = blobs["f00.py"]
+    blobs["f01.py"] = sha
+    mod._record_blob_review(sha, "CLEAN", rules_rev=mod._rules_rev(template))
+    receipt = {
+        "verdict": "CLEAN", "repo_path": "/tmp", "base_sha": "test-base", "tip_sha": "test-head",
+        "reviewed_files": ["f00.py"], "reviewed_blobs": {"f00.py": sha},
+    }
+    (tmp_path / ".reviewed-tmp-legacy.json").write_text(json.dumps(receipt))
+
+    def responder(prompt):
+        files = _response(mod, prompt)
+        assert [file["path"] for file in files] == list(blobs)[1:]
+        return json.dumps({"files": files})
+
+    result = _judge(batch, responder)
+    assert result["calls"] == len(blobs) - 1 and not result["remaining"]
 
 def test_close_reviews_fourteen_files_in_one_request_and_keeps_receipt_coverage(batch, monkeypatch):
     mod, template, blobs, _ = batch
@@ -82,7 +169,8 @@ def test_close_reviews_fourteen_files_in_one_request_and_keeps_receipt_coverage(
                                               cap=mod.CLOSE_BLOBS_PER_WINDOW) is None
     assert len(requests) == 1
     assert {file["path"]: file["blob_sha"] for file in requests[0]} == blobs
-    assert mod._blobs_with_covered_verdict(blobs, rules_rev=mod._rules_rev(template)) == set(blobs.values())
+    result = _judge(batch, lambda _: pytest.fail("accepted verdicts are reusable"))
+    assert mod._bulk_covered_paths(result["bulk_rows"]) == set(blobs)
 
 
 @pytest.mark.parametrize("invalid", ["missing", "mismatched", "duplicate", "abstain"])
@@ -104,7 +192,7 @@ def test_an_incomplete_batch_credits_no_files(batch, invalid):
     result = _judge(batch, responder)
     assert result["calls"] == 0
     assert set(result["remaining"]) == set(blobs.values())
-    assert not mod._blob_verdict_rows(blobs)
+    assert not result["bulk_rows"]
 
 
 def test_findings_severity_controls_coverage_even_if_the_batch_mislabels_their_verdict(batch):
@@ -119,8 +207,7 @@ def test_findings_severity_controls_coverage_even_if_the_batch_mislabels_their_v
 
     result = _judge(batch, responder)
     assert [finding["severity"] for finding in result["blocking"]] == ["high"]
-    assert mod._blobs_with_covered_verdict(blobs, rules_rev=mod._rules_rev(template)) == (
-        set(blobs.values()) - {blobs["f01.py"]})
+    assert mod._bulk_covered_paths(result["bulk_rows"]) == set(blobs) - {"f01.py"}
 
 
 def test_a_clean_alias_cannot_erase_a_cross_file_high_finding(batch):
@@ -135,24 +222,27 @@ def test_a_clean_alias_cannot_erase_a_cross_file_high_finding(batch):
 
     result = _judge(batch, responder)
     assert [finding["finding_id"] for finding in result["blocking"]] == ["ADV-0-1"]
-    assert blobs["f00.py"] not in mod._blobs_with_covered_verdict(blobs, rules_rev=mod._rules_rev(template))
+    assert "f00.py" not in mod._bulk_covered_paths(result["bulk_rows"])
+    assert "f01.py" in mod._bulk_covered_paths(result["bulk_rows"])
+    retry = _judge(batch, lambda _: pytest.fail("a recorded blocking verdict cannot be re-rolled"))
+    assert retry["remaining_paths"] == ["f00.py"]
+    assert [f["finding_id"] for f in retry["blocking"]] == ["ADV-0-1"]
 
-def test_never_splits_paths_that_share_one_receipt_sha(batch, monkeypatch):
+def test_byte_limit_defers_an_alias_without_crediting_it(batch, monkeypatch):
     mod, template, blobs, diffs = batch
-    blobs["f13.py"] = blobs["f00.py"]
+    blobs["f01.py"] = blobs["f00.py"]
     monkeypatch.setattr(mod, "BULK_REVIEW_INPUT_BYTES", 900)
     for path in diffs:
         diffs[path] += "x" * 425
 
     def responder(prompt):
         files = _response(mod, prompt)
-        assert [file["path"] for file in files] == ["f01.py"]
         return json.dumps({"files": files})
 
     result = _judge(batch, responder)
     assert result["calls"] == 1
-    assert "f00.py" in result["oversized"] and "f13.py" in result["oversized"]
-    assert blobs["f00.py"] not in mod._blobs_with_covered_verdict(blobs, rules_rev=mod._rules_rev(template))
+    assert mod._bulk_covered_paths(result["bulk_rows"]) == {"f00.py"}
+    assert "f01.py" in result["remaining_paths"]
 
 
 def test_a_full_batch_defers_intact_files_and_single_oversize_item_is_refused(batch, monkeypatch):
@@ -184,8 +274,7 @@ def test_requires_one_standalone_template_marker(batch, duplicates):
     mod, _, blobs, _ = batch
     template = f"Inline mention `{mod.REVIEW_MARKER}`\n" + (f"{mod.REVIEW_MARKER}\n" * duplicates)
     with pytest.raises(ValueError, match="one standalone material marker"):
-        mod._bulk_blob_reviews(Path("/tmp"), "test-base", "test-head", template, {}, list(blobs.items()),
-                               lambda _: pytest.fail("fail before calling the reviewer"))
+        mod._bulk_blob_reviews(template, {}, [], lambda _: pytest.fail("fail before calling the reviewer"), 16)
 
 
 def test_default_batch_can_exceed_the_individual_file_limit(batch):

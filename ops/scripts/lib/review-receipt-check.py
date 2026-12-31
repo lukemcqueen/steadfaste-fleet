@@ -112,7 +112,12 @@ def authorises(receipt, tip, base, queried_blobs=None):
     # range: got True, want False).
     if tip == base:
         return False
-    if str(receipt.get("tip_sha") or "") == tip and str(receipt.get("base_sha") or "") == base:
+    exact = str(receipt.get("tip_sha") or "") == tip and str(receipt.get("base_sha") or "") == base
+    if receipt.get("review_scope") == "path-and-diff":
+        # A different base or tip can change the reviewed diff even for an identical blob.
+        # A fresh close can reuse the stored verdict when that diff still matches.
+        return exact and _covered(receipt.get("reviewed_blobs"), queried_blobs)
+    if exact:
         return True
     # Content coverage — only when the caller could resolve the range's blobs.
     if queried_blobs is None:
