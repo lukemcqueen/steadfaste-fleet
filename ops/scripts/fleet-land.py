@@ -42,11 +42,13 @@ import hashlib
 import importlib.util
 import json
 import os
+import queue
 import shutil
 import selectors
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -80,6 +82,18 @@ def _lib(name: str):
     return mod
 
 
+def _forward_output(fd, pending):
+    for chunk in iter(pending.get, None):
+        if fd is None:
+            continue
+        try:
+            remaining = memoryview(chunk)
+            while remaining:
+                remaining = remaining[os.write(fd, remaining):]
+        except BrokenPipeError:
+            fd = None  # The caller died. Drain output until the job stops.
+
+
 def _guard_command(command, limit, _capture):
     """Keep the inherited landing lock until the job exits or its process tree stops."""
     process_tools = _lib("heavy-slot")
@@ -90,8 +104,13 @@ def _guard_command(command, limit, _capture):
     group = proc.pid
     try:
         with selectors.DefaultSelector() as streams, proc.stdout, proc.stderr:
-            streams.register(proc.stdout, selectors.EVENT_READ, sys.stdout.buffer)
-            streams.register(proc.stderr, selectors.EVENT_READ, sys.stderr.buffer)
+            writers = []
+            for stream, fd in ((proc.stdout, sys.stdout.fileno()), (proc.stderr, sys.stderr.fileno())):
+                pending = queue.Queue(maxsize=16)
+                writer = threading.Thread(target=_forward_output, args=(fd, pending), daemon=True)
+                writer.start()
+                writers.append(writer)
+                streams.register(stream, selectors.EVENT_READ, pending)
             while True:
                 rows = process_tools._proc_table()
                 if rows is None:
@@ -103,30 +122,29 @@ def _guard_command(command, limit, _capture):
                     active = bool(known)
                     if proc.poll() is not None and not any(pgid == group and not zombie for _, _, pgid, zombie in rows):
                         group = None
-                if proc.poll() is not None and not active and not streams.get_map():
+                if (proc.poll() is not None and not active and not streams.get_map()
+                        and not any(writer.is_alive() for writer in writers)):
                     break
                 left = deadline - time.monotonic()
                 if left <= 0:
                     raise subprocess.TimeoutExpired(command, limit)
+                backpressured = False
                 for key, _ in streams.select(min(0.1, left)):
+                    if key.data.full():
+                        backpressured = True
+                        continue
                     data = os.read(key.fd, 65536)
                     if not data:
                         streams.unregister(key.fileobj)
-                        continue
-                    try:
-                        key.data.write(data)
-                        key.data.flush()
-                    except BrokenPipeError:
-                        pass  # The caller may have died; drain logs while enforcing the deadline.
+                    key.data.put_nowait(data or None)
+                if backpressured:
+                    time.sleep(min(0.05, left))
     except subprocess.TimeoutExpired:
         # TERM gives the deploy a chance to relock. Use the same process tree
         # cleanup as heavy-slot so separately grouped hooks are stopped too.
         while not process_tools._stop_tree(proc.pid, 15, include_root=proc.poll() is None,
                                            group=group, reap=proc.poll, initial_known=known):
-            try:
-                print(f"fleet-land: still stopping job {proc.pid}; landing lock retained", file=sys.stderr, flush=True)
-            except BrokenPipeError:
-                pass  # The worker died and closed its log pipe; keep enforcing the deadline.
+            pass
         return 124
     return proc.returncode if proc.returncode >= 0 else 128 - proc.returncode
 
@@ -749,8 +767,6 @@ class Landing:
             why = "it has uncommitted changes"
         elif any(os.path.realpath(str(o.get("repo_path"))) == str(main) for o in self.repo.other_locks()):
             why = "a session is working in it"
-        elif not restoring and not is_ancestor(main, "main", MAIN):
-            why = "it has commits that are not on origin"
         if why:
             self.result["notes"].append(f"{main} was not updated: {why}")
         elif main == Path.home().resolve() / "steadfaste-fleet":
@@ -762,6 +778,9 @@ class Landing:
                 remote_tip = self.fetch()
             except Stop as exc:
                 self.result["notes"].append(f"deployment verification pending: could not refresh origin/main ({exc})")
+                return
+            if not restoring and not is_ancestor(main, "main", remote_tip):
+                self.result["notes"].append(f"{main} was not updated: it has commits that are not on origin")
                 return
             if remote_tip != tip:
                 if not is_ancestor(main, tip, remote_tip):
@@ -928,6 +947,9 @@ class Landing:
             else:
                 self.result["notes"].append(f"deployment verification failed for {tip[:9]} (exit {rc}; log: {self.repo.log})")
         else:
+            if not is_ancestor(main, "main", MAIN):
+                self.result["notes"].append(f"{main} was not updated: it has commits that are not on origin")
+                return
             r = git(main, "merge", "--ff-only", MAIN, lock_fd=self.lock_fd)
             self.result["notes"].append(f"{main} updated" if r.returncode == 0 else
                                         f"{main} was not updated: {r.stderr.strip()}")

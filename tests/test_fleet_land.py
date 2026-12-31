@@ -463,6 +463,39 @@ def test_pending_deployment_does_not_use_a_stale_remote_ref(tmp_path, monkeypatc
     assert git(host.main, "rev-parse", "origin/main") == tip
 
 
+@pytest.mark.parametrize("remote_has_local_commit", [False, True])
+def test_pending_deployment_refreshes_remote_before_judging_local_main(tmp_path, monkeypatch, remote_has_local_commit):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    _pinned_recovery_scripts(host)
+    repo = host.land.Repo(host.main)
+    repo.dir.mkdir(parents=True)
+    tracked = git(host.main, "rev-parse", "origin/main")
+    candidate = host.commit(host.main, "candidate.txt", "locally present candidate\n")
+    if remote_has_local_commit:
+        git(host.main, "push", "-q", "origin", "main")
+        git(host.main, "update-ref", "refs/remotes/origin/main", tracked)
+    host.land.write_json(repo.pending_deployment, {"base": tracked, "tip": candidate, "status": "pending"})
+    real_lib = host.land._lib
+
+    def library(name):
+        tool = real_lib(name)
+        if name == "test-receipt-check":
+            tool.scan = lambda *_: (tmp_path / "receipt", "")
+        return tool
+
+    calls = []
+    monkeypatch.setattr(host.land, "_lib", library)
+    monkeypatch.setattr(host.land, "deployment_command", lambda argv, *a, **k: calls.append(argv) or 0)
+    result = host.run()
+    if remote_has_local_commit:
+        assert git(host.main, "rev-parse", "origin/main") == candidate
+        assert result["deployment"]["status"] == "verified" and calls
+    else:
+        assert result["deployment"]["status"] == "pending" and not calls
+        assert "it has commits that are not on origin" in " ".join(result["notes"])
+
+
 def test_pending_deploy_waits_for_interrupted_push_journal_reconciliation(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
@@ -1378,6 +1411,28 @@ def test_ordinary_deploy_requires_the_map_from_its_pinned_updater(tmp_path, monk
     else:
         assert result["deployment"]["status"] == "pending" and not maps
         assert "could not establish its deployment map" in " ".join(result["notes"])
+
+
+def test_noisy_deployment_stops_even_when_the_output_consumer_never_reads(host):
+    pid_file = host.tmp / "noisy-worker.pid"
+    code = ("import os, sys\nfrom pathlib import Path\nPath(sys.argv[1]).write_text(str(os.getpid()))\n"
+            "while True:\n    os.write(1, b'x' * 65536)\n")
+    guard = [sys.executable, str(host.scripts / "fleet-land.py"), "_guard", "1", "stream",
+             sys.executable, "-c", code, str(pid_file)]
+    with subprocess.Popen(guard, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=host.main) as process:
+        try:
+            assert process.wait(timeout=5) == 124
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+            child = int(pid_file.read_text())
+            rows = host.land._lib("heavy-slot")._proc_table()
+            assert rows is not None
+            alive = any(pid == child and not zombie for pid, _, _, zombie in rows)
+            if alive:
+                os.kill(child, signal.SIGKILL)
+    assert not alive
 
 
 @pytest.mark.parametrize("before_push", [True, False])
