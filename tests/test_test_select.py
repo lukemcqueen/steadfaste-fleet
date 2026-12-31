@@ -273,6 +273,14 @@ def test_fleet_test_runs_only_the_selected_files(repo):
     assert "verdict: targeted, 1 of" in out.stdout and "1 passed" in out.stdout
 
 
+@pytest.mark.parametrize("args", [("--review", "--combine", "main"), ("--combine", "main", "--review")])
+def test_fleet_test_rejects_review_and_combine_together(repo, args):
+    out = _fleet_test(repo, *args)
+    assert out.returncode == 2
+    assert "--review does not go with --combine" in out.stderr
+    assert not out.stdout
+
+
 def test_fleet_test_dry_run_runs_nothing(repo):
     _git(repo, "checkout", "-q", "-b", "work")
     _write(repo, {"scripts/tool.sh": "#!/bin/sh\necho changed\n"})

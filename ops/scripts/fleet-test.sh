@@ -62,6 +62,10 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
+if [[ "$review" == 1 && ${#combine[@]} -gt 0 ]]; then
+  echo "fleet-test: --review does not go with --combine" >&2
+  exit 2
+fi
 if [[ ${#combine[@]} -gt 0 && ( "$in_place" == 1 || "$dry" == 1 ) ]]; then
   echo "fleet-test: --combine does not go with --in-place or --dry-run" >&2; exit 2
 fi

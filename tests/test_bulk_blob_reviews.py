@@ -265,12 +265,31 @@ def test_the_deadline_bounds_the_snapshot_of_a_range_larger_than_one_batch(batch
     started = elapsed
     assert mod._complete_push_range_blobs({}, cycle, cx={"lines": 1}, require_full=True,
                                           cap=16, budget_s=20) is None
-    assert cycle["_bulk_cached_snapshot"] and 10 < elapsed - started < 20
+    assert elapsed - started == len(blobs)
     lock = {"repo_path": "/tmp", "repo_slug": "tmp"}
     assert mod._write_review_receipt(state=lock, bulk_coverage=cycle["_bulk_coverage"],
-                                     cached_snapshot=True, deadline=started + 20) is None
-    assert elapsed - started == len(blobs)
+                                     deadline=started + 32) is None
+    assert elapsed - started == 2 * len(blobs)
     assert len(list(tmp_path.glob(".reviewed-*.json"))) == 1
+
+
+def test_cached_review_refuses_receipt_after_exact_patch_rendering_changes(batch, monkeypatch, tmp_path):
+    mod, template, blobs, diffs = batch
+    assert not _judge(batch, lambda prompt: json.dumps({"files": _response(mod, prompt)}))["remaining"]
+    monkeypatch.setattr(mod, "_lock_repo", lambda _: Path("/tmp"))
+    monkeypatch.setattr(mod, "_review_template_text", lambda _: template)
+    monkeypatch.setattr(mod, "_agent_author", lambda _: "worker")
+    monkeypatch.setattr(mod, "_reviewer_label", lambda _: "test")
+    monkeypatch.setattr(mod, "_range_objects", lambda *a, **k: {
+        path: ("100644", "100644", "old", sha) for path, sha in blobs.items()})
+    monkeypatch.setattr(mod, "_call_reviewer", lambda *a, **k: pytest.fail("reuse already accepted verdicts"))
+    cycle = {"id": 1}
+    assert mod._complete_push_range_blobs({}, cycle, cx={"lines": 1}, require_full=True) is None
+    diffs["f00.py"] += "+different rendering of the same Git object\n"
+    lock = {"repo_path": "/tmp", "repo_slug": "tmp"}
+    reason = mod._write_review_receipt(state=lock, bulk_coverage=cycle["_bulk_coverage"])
+    assert reason and "Git diff inputs changed" in reason
+    assert not list(tmp_path.glob(".reviewed-*.json"))
 
 
 def test_later_git_timeout_preserves_prepared_candidates(batch, monkeypatch):

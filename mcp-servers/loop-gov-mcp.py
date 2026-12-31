@@ -3242,9 +3242,6 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
     if "bulk_rows" in pb:
         cycle["_bulk_rows"] = pb["bulk_rows"]
         cycle["_bulk_coverage"] = pb["bulk_coverage"]
-        # The same close can publish its freshly captured cached verdicts.
-        # A model call can span configuration changes, so its result is rechecked.
-        cycle["_bulk_cached_snapshot"] = not (pb.get("calls") or pb.get("remaining"))
     remaining = pb.get("remaining") or []
     if pb.get("calls"):
         log.info("bulk close review: reviewed %d blob(s) of the push range in one request "
@@ -3506,7 +3503,7 @@ def _receipt_bail(reason: str, no_op: bool = False) -> str:
 
 def _write_review_receipt(cycle_id=None, args: dict | None = None,
                           state: dict | None = None, *, bulk_coverage: tuple | None = None,
-                          deadline: float | None = None, cached_snapshot: bool = False,
+                          deadline: float | None = None,
                           focused_range: tuple[str, str] | None = None) -> Optional[str]:
     """Write a SHA-bound CLEAN review receipt for the range about to be pushed.
 
@@ -3600,7 +3597,7 @@ def _write_review_receipt(cycle_id=None, args: dict | None = None,
             if any(objects[path][3] != sha for path, sha in reviewed_blobs.items()):
                 return _receipt_bail("reviewed blob identities do not match the exact bulk review range")
             patch_deadline = time.monotonic() + timeout if deadline is None else deadline
-            if not cached_snapshot and any(
+            if any(
                 _bulk_diff_identity(_bulk_file(repo_path, base, head, path, reviewed_blobs[path],
                                                patch_deadline)[0]["diff"]) != reviewed_diffs.get(path)
                 for path in files
@@ -9761,8 +9758,7 @@ def _end_change(args: dict) -> CallToolResult:
     focused_range = cycle_data.get("_focused_review_range")
     receipt_options = {}
     if bulk_coverage is not None:
-        receipt_options.update(bulk_coverage=bulk_coverage, deadline=close_started + CLOSE_TOTAL_BUDGET_S,
-                               cached_snapshot=cycle_data.get("_bulk_cached_snapshot", False))
+        receipt_options.update(bulk_coverage=bulk_coverage, deadline=close_started + CLOSE_TOTAL_BUDGET_S)
     if focused_range is not None:
         receipt_options["focused_range"] = focused_range
     receipt_fail = _write_review_receipt(task_id, args, state=lock, **receipt_options)
