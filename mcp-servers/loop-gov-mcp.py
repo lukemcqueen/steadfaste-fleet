@@ -2678,8 +2678,8 @@ def _session_push_blobs(repo: Path, sid: str, *, active_peers_only=False, head="
     return base, blobs, deleted, peers, dropped
 
 
-def _bulk_repo_key(repo: Path) -> str:
-    common = _git_common_dir(repo)
+def _bulk_repo_key(repo: Path, deadline=None) -> str:
+    common = _git_common_dir(repo, timeout=_bulk_git_timeout(deadline, 5))
     return str(common) if common is not None else ""
 
 
@@ -2870,7 +2870,7 @@ def _bulk_matching_rows(rows, keys):
 def _bulk_snapshot(repo, base, head, blobs, rules_rev, conn, *, deadline, max_candidates=0,
                    peer_paths=(), recheck_blockers=False):
     """Look up exact changed objects in one Git call, then render only uncovered candidates."""
-    repo_key = _bulk_repo_key(repo)
+    repo_key = _bulk_repo_key(repo, deadline)
     if not repo_key or not rules_rev:
         raise ValueError("Cannot verify the repository or review rules for this batch.")
     objects = _range_objects(repo, base, head, timeout=min(15, _bulk_seconds_left(deadline)))
@@ -3096,8 +3096,6 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
     ctx = {
         "sid": lock.get("session_id", ""),
         "author": author,
-        "branch": _git_capture(repo, "rev-parse", "--abbrev-ref", "HEAD", timeout=5).strip(),
-        "head_sha": _git_capture(repo, "rev-parse", "HEAD", timeout=5).strip(),
         "cycle_id": cycle.get("id", 0),
         "task_id": lock.get("task_id", ""),
         "description": lock.get("description", ""),
@@ -3115,7 +3113,7 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
     # is an ENGINE condition, and it is named as one instead of borrowing the vocabulary of a
     # finding: nothing here is fixed by editing a file.
     if budget_s is not None and budget_s < BLOB_REVIEW_MIN_CALL_S:
-        pending = _unreviewed_paths(repo)
+        pending = _unreviewed_paths(repo) if deadline - time.monotonic() >= 15 else []
         log.warning("per-blob close pass: %.1fs left of the close window, below the %.0fs floor "
                     "for one reviewer call — starting NO wave (%d blob(s) awaiting a verdict)",
                     budget_s, BLOB_REVIEW_MIN_CALL_S, len(pending))
@@ -3140,6 +3138,8 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
     # sweep/CLI caller passes neither and keeps the module defaults exactly (no behaviour
     # change off the close path). See the ONE CLOCK note at the close's call site.
     try:
+        ctx["head_sha"] = _git_capture(repo, "rev-parse", "HEAD",
+                                       timeout=_bulk_git_timeout(deadline, 5)).strip()
         pb = _complete_blob_reviews(
             repo, template, ctx,
             lambda p, timeout: _call_reviewer(p, author=author, cx=cx, timeout=timeout),
@@ -3537,7 +3537,7 @@ def _write_review_receipt(cycle_id=None, args: dict | None = None,
                 stack.enter_context(current)
                 current.execute("BEGIN IMMEDIATE")
                 current.set_progress_handler(lambda: int(time.monotonic() >= receipt_deadline), 1000)
-                repo_key = _bulk_repo_key(repo_path)
+                repo_key = _bulk_repo_key(repo_path, receipt_deadline)
                 keys = {name: (repo_key, name, reviewed_blobs[name], reviewed_diffs[name], reviewed_rules)
                         for name in files}
                 rows = _bulk_matching_rows(_bulk_recorded_rows(current, keys, receipt_deadline), keys)

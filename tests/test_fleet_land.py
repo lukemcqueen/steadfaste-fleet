@@ -115,12 +115,27 @@ def host(tmp_path, monkeypatch):
     return Host(tmp_path, monkeypatch)
 
 
-def test_landing_records_exact_deployment_evidence_and_sweep_retries_pending(tmp_path, monkeypatch):
+def test_unpushed_attempt_without_a_ready_branch_does_not_schedule_forever(host):
+    topic = host.branch("unrecorded", 1)
+    landing = host.land.Repo(host.main)
+    landing.dir.mkdir(parents=True)
+    host.land.write_json(landing.in_flight, {"repo": str(host.main), "base": git(host.main, "rev-parse", "HEAD"),
+                                            "tip": git(topic, "rev-parse", "HEAD"), "branches": ["unrecorded"]})
+    result = host.run()
+    assert not landing.in_flight.exists()
+    assert "did not reach main" in " ".join(result["notes"])
+    assert host.land.sweep() == 0 and not host.started
+
+
+@pytest.mark.parametrize("before_push", [True, False])
+def test_landing_records_exact_deployment_evidence_and_sweep_retries_pending(tmp_path, monkeypatch, before_push):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
     scripts = host.main / "ops" / "scripts"
     (scripts / "manage").mkdir(parents=True)
-    (scripts / "fleet-dogfood.sh").write_text("#!/bin/bash\ngit merge --ff-only origin/main\n")
+    stalled = tmp_path / "deployment-stalls"
+    (scripts / "fleet-dogfood.sh").write_text(
+        f'#!/bin/bash\nif [[ -e "{stalled}" ]]; then sleep 10; fi\ngit merge --ff-only origin/main\n')
     (scripts / "manage" / "verify-landed.py").write_text(
         "import json, sys\nfrom pathlib import Path\n"
         f"Path({str(tmp_path / 'verified-args')!r}).write_text(json.dumps(sys.argv[1:]))\n"
@@ -153,6 +168,8 @@ def test_landing_records_exact_deployment_evidence_and_sweep_retries_pending(tmp
     real_git = host.land.git
 
     def interrupt_after_push(repo, *args):
+        if before_push and args[:3] == ("push", "origin", "HEAD:refs/heads/main"):
+            raise SystemExit("interrupted before the push")
         result = real_git(repo, *args)
         if args[:3] == ("push", "origin", "HEAD:refs/heads/main"):
             assert result.returncode == 0
@@ -161,13 +178,21 @@ def test_landing_records_exact_deployment_evidence_and_sweep_retries_pending(tmp
 
     with monkeypatch.context() as patcher:
         patcher.setattr(host.land, "git", interrupt_after_push)
-        with pytest.raises(SystemExit, match="remote accepted"):
+        with pytest.raises(SystemExit, match="interrupted"):
             host.run()
     landing_repo = host.land.Repo(host.main)
-    assert host.on_main(topic)
+    assert host.on_main(topic) is not before_push
     assert json.loads(landing_repo.in_flight.read_text())["tip"] == expected_tip
     assert host.land.sweep() == 0
     assert host.started[-1] == ("--if-idle",)
+    stalled.touch()
+    with monkeypatch.context() as patcher:
+        patcher.setattr(host.land, "DEPLOY_LIMIT_S", 0.2)
+        result = host.run()
+    assert result["deployment"]["status"] == "pending"
+    assert "deployment could not complete" in " ".join(result["notes"])
+    stalled.unlink()
+    assert host.land.sweep() == 0
     result = host.run()
     assert not landing_repo.in_flight.exists()
     assert result["landed"] == ["one"]

@@ -59,7 +59,7 @@ def batch(monkeypatch, tmp_path, request):
         monkeypatch.setattr(mod, "_range_objects", objects)
         monkeypatch.setattr(mod, "_bulk_render_inputs",
                             lambda _repo, paths, _deadline: dict.fromkeys(paths, ("config", "attr")))
-        monkeypatch.setattr(mod, "_bulk_repo_key", lambda repo: str(repo / ".git"))
+        monkeypatch.setattr(mod, "_bulk_repo_key", lambda repo, deadline=None: str(repo / ".git"))
         monkeypatch.setattr(mod, "_range_blobs", lambda *_: dict(blobs))
         monkeypatch.setattr(mod, "_session_push_blobs",
                             lambda *_, **__: ("test-base", blobs, [], set(), []))
@@ -659,6 +659,31 @@ def test_range_resolution_consumes_the_same_deadline_as_transport(batch, monkeyp
     result = mod._complete_blob_reviews(
         Path("/tmp"), template, {"head_sha": "test-head"}, reviewer, budget_s=25, bulk=True)
     assert not result["remaining"]
+
+
+@pytest.mark.parametrize("batch", [True], indirect=True)
+def test_repository_lookup_has_only_the_remaining_close_window(batch, monkeypatch):
+    mod, _, _, _ = batch
+    monkeypatch.setattr(mod, "time", SimpleNamespace(monotonic=lambda: 20.0))
+
+    def common_dir(repo, *, timeout):
+        assert timeout == 0.25
+        return repo / ".git"
+
+    monkeypatch.setattr(mod, "_git_common_dir", common_dir)
+    assert mod._bulk_repo_key(Path("/tmp"), 20.25) == "/tmp/.git"
+
+
+def test_starved_close_does_not_start_head_lookup(batch, monkeypatch):
+    mod, template, _, _ = batch
+    monkeypatch.setattr(mod, "_lock_repo", lambda _: Path("/tmp"))
+    monkeypatch.setattr(mod, "_review_template_text", lambda _: template)
+    monkeypatch.setattr(mod, "_agent_author", lambda _: "worker")
+    monkeypatch.setattr(mod, "_mark_close_refused", lambda *_: None)
+    monkeypatch.setattr(mod, "_git_capture", lambda *a, **k: pytest.fail("no time remains for Git"))
+    outcome = mod._complete_push_range_blobs({}, {"id": 1}, cx={"lines": 1},
+                                             require_full=True, budget_s=0.25)
+    assert "NO usable window" in outcome.content[0].text
 
 
 def test_contention_after_reviewer_reply_cannot_outlive_the_close_window(batch):

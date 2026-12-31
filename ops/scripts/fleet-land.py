@@ -59,6 +59,8 @@ DEFAULT_TTL_S = 3600
 # Seconds. A push runs the repo's push hook, which may queue for the deploy slot and then deploy; merge and worktree
 # run hooks too. The other git commands touch neither the network nor a hook.
 GIT_LIMIT_S = {"fetch": 300, "push": 7200, "merge": 1800, "worktree": 600}
+DEPLOY_LIMIT_S = 3600
+VERIFY_DEPLOY_LIMIT_S = 120
 GONE = "the commit that was closed is no longer on this branch (rebased, amended or deleted); close it again"
 TESTS_FAILED = (1, 11)          # ci-offload: failed, or stopped at the suite's own limit. Anything else says nothing.
 
@@ -108,6 +110,19 @@ def out(repo, *args) -> str:
     if r.returncode != 0:
         raise Stop(f"git {' '.join(args[:3])}: {(r.stderr or r.stdout).strip()[-400:]}")
     return r.stdout.strip()
+
+
+def deployment_command(command, cwd, limit):
+    """Run with live logs and stop the job's children before a later sweep retries it."""
+    with subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL, start_new_session=True) as proc:
+        try:
+            return proc.wait(timeout=limit)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            raise
 
 
 def is_ancestor(repo, old, new) -> bool:
@@ -372,8 +387,17 @@ class Landing:
     def reconcile_push(self, remote_tip: str) -> None:
         push = read_json(self.repo.in_flight)
         tip, base = push.get("tip"), push.get("base")
-        if not tip or not base or not is_ancestor(self.repo.main, tip, MAIN):
+        if not tip or not base:
             return
+        ancestor = git(self.repo.main, "merge-base", "--is-ancestor", tip, remote_tip)
+        if ancestor.returncode == 1:
+            # Fetch succeeded and the attempt never arrived. The normal queue
+            # below can retry any branch that still has a valid landing record.
+            self.repo.in_flight.unlink(missing_ok=True)
+            self.result["notes"].append(f"interrupted push of {tip[:9]} did not reach main; checking the queue")
+            return
+        if ancestor.returncode != 0:
+            raise Stop(f"could not reconcile interrupted push of {tip[:9]} ({ancestor.stderr.strip()})")
         self.pushed = tip
         self.result["landed"] = list(push.get("branches") or [])
         recorded = self.previous.get("deployment") or {}
@@ -414,16 +438,19 @@ class Landing:
                 self.result["notes"].append(f"deployment verification pending: no test receipt for {tip[:9]} ({reason})")
                 return
             deployment["test_receipt"] = str(receipt)
-            rc = subprocess.run(["bash", str(main / "ops/scripts/fleet-dogfood.sh"), "--quiet"], cwd=main,
-                                stdin=subprocess.DEVNULL).returncode
+            try:
+                rc = deployment_command(["bash", str(main / "ops/scripts/fleet-dogfood.sh"), "--quiet"],
+                                        main, DEPLOY_LIMIT_S)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                self.result["notes"].append(f"deployment could not complete ({exc}; log: {self.repo.log})")
+                return
             if rc != 0:
                 self.result["notes"].append(f"the deploy failed (exit {rc}; log: {self.repo.log})")
                 return
             try:
-                rc = subprocess.run([sys.executable, str(main / "ops/scripts/manage/verify-landed.py"),
-                                     "--repo", str(main), "--base", base, "--tip", tip,
-                                     "--receipt-dir", str(state_dir())], cwd=main,
-                                    stdin=subprocess.DEVNULL, timeout=120).returncode
+                rc = deployment_command([sys.executable, str(main / "ops/scripts/manage/verify-landed.py"),
+                                         "--repo", str(main), "--base", base, "--tip", tip,
+                                         "--receipt-dir", str(state_dir())], main, VERIFY_DEPLOY_LIMIT_S)
             except (OSError, subprocess.TimeoutExpired) as exc:
                 self.result["notes"].append(f"deployment verification could not run ({exc}; log: {self.repo.log})")
                 return
