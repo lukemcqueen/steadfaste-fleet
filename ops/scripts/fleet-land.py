@@ -491,11 +491,18 @@ class Landing:
                                                     "repo": str(self.repo.main),
                                                     "previous_manifest": previous_manifest})
                 push = git(tree, "push", "origin", "HEAD:refs/heads/main", lock_fd=self.lock_fd)
-                now = self.fetch() if push.returncode != 0 else ""
-                if push.returncode == 0 or is_ancestor(self.repo.main, tip, MAIN):     # stopped, but it had arrived
+                now = self.fetch() if push.returncode != 0 else tip
+                arrived = push.returncode == 0
+                if not arrived:
+                    reachability = git(self.repo.main, "merge-base", "--is-ancestor", tip, now,
+                                       lock_fd=self.lock_fd)
+                    if reachability.returncode not in (0, 1):
+                        raise Stop(f"could not reconcile push of {tip[:9]} ({reachability.stderr.strip()})")
+                    arrived = reachability.returncode == 0
+                if arrived:
                     self.pushed = tip
                     if self.repo.main == Path.home().resolve() / "steadfaste-fleet":
-                        self.begin_deployment(base, tip, now or tip, previous_manifest)
+                        self.begin_deployment(base, tip, now, previous_manifest)
                     self.result["landed"] += [r["branch"] for r in merged]
                     if self.repo.in_flight.is_file():
                         self.save()
@@ -800,7 +807,8 @@ class Landing:
             self.say(str(stop))
             self.result["notes"].append(str(stop))
         unresolved = read_json(self.repo.unresolved_maps)
-        restoring_same_rejection = (prior.get("restore_base") and
+        restoring_same_rejection = (prior.get("status") in {"pending", "superseded"} and
+                                    prior.get("restore_base") and
                                     prior.get("rejected_tip") == unresolved.get("rejected_tip"))
         if not self.pushed and not self.repo.in_flight.is_file() and unresolved and not restoring_same_rejection:
             self.recover_rejected_deployment(unresolved)

@@ -621,6 +621,7 @@ def test_rejected_hook_mutation_restores_the_previous_range(tmp_path, monkeypatc
     assert not repo.records()
 
     real_lib = host.land._lib
+    checked_deploy_bases = []
 
     def library(name):
         lib = real_lib(name)
@@ -636,8 +637,7 @@ def test_rejected_hook_mutation_restores_the_previous_range(tmp_path, monkeypatc
             live_map.write_text(old_map)
         else:
             assert args[args.index("--base") + 1] == previous_base and before in args
-            if prior_status == "pending":
-                assert args[args.index("--deploy-base") + 1] == previous_base
+            checked_deploy_bases.append(args[args.index("--deploy-base") + 1] if "--deploy-base" in args else None)
         return 0
 
     monkeypatch.setattr(host.land, "_lib", library)
@@ -646,6 +646,12 @@ def test_rejected_hook_mutation_restores_the_previous_range(tmp_path, monkeypatc
     assert restored["status"] == "verified" and restored["test_receipt"] == str(evidence)
     assert restored["restore_base"] == governed and restored["rejected_tip"] == attempted
     assert live_map.read_text() == old_map and not host.on_main(topic)
+    host.land.write_json(repo.in_flight, {"tip": attempted, "base": governed, "previous_manifest": before})
+    assert host.land.git(topic, "push", "origin", "HEAD:refs/heads/main").returncode != 0
+    assert live_map.read_text() == unlanded_map
+    assert host.run()["deployment"]["status"] == "verified"
+    assert live_map.read_text() == old_map and not repo.unresolved_maps.exists()
+    assert checked_deploy_bases == [previous_base if prior_status == "pending" else None, None]
 
 
 @pytest.mark.parametrize("advance_origin", [False, True])
@@ -1156,3 +1162,28 @@ def test_a_push_that_arrived_before_it_was_stopped_counts_as_landed(host, monkey
     monkeypatch.setattr(host.land, "git", stopped)
     host.land.run(host.land.Repo(tree), False)
     assert "one on main" in host.land.status(host.land.Repo(tree))
+
+
+def test_an_indeterminate_push_ancestry_keeps_the_journal(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    tree = host.branch("one", 2)
+    host.close(tree)
+    repo = host.land.Repo(host.main)
+    real = host.land.git
+    push_attempted = False
+
+    def uncertain(path, *args, **kwargs):
+        nonlocal push_attempted
+        if args[0] == "push":
+            push_attempted = True
+            return subprocess.CompletedProcess(args, 1, "", "unknown push result")
+        if push_attempted and args[:2] == ("merge-base", "--is-ancestor"):
+            return subprocess.CompletedProcess(args, 128, "", "Git is unavailable")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(host.land, "git", uncertain)
+    result = host.run()
+    assert push_attempted and repo.in_flight.is_file()
+    assert not result["landed"] and not repo.unresolved_maps.exists()
+    assert "could not reconcile" in " ".join(result["notes"])

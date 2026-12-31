@@ -74,13 +74,15 @@ def _repo_roots():
             if (p / "ops" / "scripts").is_dir()]
 
 
-def read_manifest(path, *, all_entries=False):
-    """Read the deploy map. Verification can retain every registered destination."""
+def read_manifest(path, *, all_entries=False, strict=False):
+    """Read the deploy map. Verification can require every ordered row to be valid."""
     entries = []
-    for line in Path(path).read_text().splitlines():
+    for line_number, line in enumerate(Path(path).read_text().splitlines(), 1):
         if not line.strip() or line.startswith("#"):
             continue
         parts = line.split("\t")
+        if strict and (len(parts) != 2 or not all(part.strip() for part in parts)):
+            raise ValueError(f"malformed deploy map row {line_number} in {path}")
         if len(parts) == 2:
             entries.append((parts[0], parts[1]))
     return entries if all_entries else dict(entries)

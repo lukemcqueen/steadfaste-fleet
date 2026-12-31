@@ -21,6 +21,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parent.parent
 TOOL = REPO / "ops" / "scripts" / "manage" / "verify-landed.py"
 
@@ -448,6 +450,41 @@ def test_all_destinations_of_one_source_are_verified():
         assert result.returncode == 1 and f"matches {second}" in result.stdout
         deployed.write_text("v2\n")
         assert _run(*_args(repo, base, manifest, receipt_dir)).returncode == 0
+
+
+@pytest.mark.parametrize("which", ["current", "previous"])
+def test_deployment_verification_rejects_malformed_manifest(tmp_path, which):
+    repo, source, base, deployed, manifest, receipt_dir = _fixture(tmp_path)
+    changed = manifest
+    extra = ()
+    if which == "previous":
+        changed = manifest.with_name("previous.tsv")
+        changed.write_text(manifest.read_text())
+        extra = ("--previous-manifest", str(changed))
+    changed.write_text(changed.read_text() + "malformed\n")
+    result = _run(*_args(repo, base, manifest, receipt_dir, extra))
+    assert result.returncode == 2 and "malformed deploy map" in result.stdout
+
+
+def test_deployment_verification_rejects_a_symlink_with_matching_bytes(tmp_path):
+    repo, source, base, deployed, manifest, receipt_dir = _fixture(tmp_path)
+    deployed.unlink()
+    deployed.symlink_to(source)
+    result = _run(*_args(repo, base, manifest, receipt_dir, ("--verify-all-deployed",)))
+    assert result.returncode == 1 and "not a regular file" in result.stdout
+
+
+def test_restoration_requires_the_same_manifest_row_order(tmp_path):
+    repo, source, base, deployed, manifest, receipt_dir = _fixture(tmp_path)
+    second = deployed.with_name("second.py")
+    second.write_bytes(deployed.read_bytes())
+    first_row = manifest.read_text()
+    second_row = f"{source.relative_to(repo)}\t{second}\n"
+    snapshot = manifest.with_name("snapshot.tsv")
+    snapshot.write_text(first_row + second_row)
+    manifest.write_text(second_row + first_row)
+    result = _run(*_args(repo, base, manifest, receipt_dir, ("--expected-manifest", str(snapshot))))
+    assert result.returncode == 1 and "does not match the pre-push snapshot" in result.stdout
 
 
 def test_an_intermediate_change_with_reverted_git_bytes_must_be_redeployed():

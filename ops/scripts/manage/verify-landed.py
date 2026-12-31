@@ -330,18 +330,19 @@ def main() -> int:
                 print(f"{_CANNOT}: cannot read the deploy map; the deployed tree was NOT checked.")
             else:
                 try:
-                    mapping = set(read_manifest(manifest, all_entries=True))
-                    previous = [set(read_manifest(path, all_entries=True)) for path in args.previous_manifest]
+                    mapping = read_manifest(manifest, all_entries=True, strict=True)
+                    previous = [set(read_manifest(path, all_entries=True, strict=True))
+                                for path in args.previous_manifest]
                     if args.expected_manifest:
-                        expected = set(read_manifest(args.expected_manifest, all_entries=True))
+                        expected = read_manifest(args.expected_manifest, all_entries=True, strict=True)
                         if not expected or expected != mapping:
                             failed = True
                             print(f"{_FAIL} deployed: the restored map does not match the pre-push snapshot")
                     elif args.verify_all_deployed and not mapping:
                         failed = True
                         print(f"{_FAIL} deployed: there are no mapped files to verify")
-                except (OSError, UnicodeError) as exc:
-                    mapping, previous = set(), []
+                except (OSError, ValueError) as exc:
+                    mapping, previous = [], []
                     unverified.append(f"deployed tree: cannot read a deploy map ({exc})")
                     print(f"{_CANNOT}: cannot read a deploy map: {exc}")
                 active_destinations = {destination for _, destination in mapping}
@@ -364,7 +365,7 @@ def main() -> int:
                         continue
                     path = Path(destination)
                     try:
-                        installed_mode = path.stat().st_mode
+                        installed_mode = path.lstat().st_mode
                     except OSError:
                         installed_mode = None
                     if installed_mode is not None and not stat.S_ISREG(installed_mode):
