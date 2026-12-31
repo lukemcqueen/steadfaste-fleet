@@ -377,14 +377,15 @@ def test_range_review_respects_the_admitted_refs_and_deadline(tmp_path, monkeypa
     def git(*args):
         return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
 
-    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    opening = git("rev-parse", "HEAD")
+    git("update-ref", "refs/remotes/origin/main", opening)
     git("add", "-A")
     git("commit", "-qm", "candidate")
     (repo / "second.py").write_text("VALUE = 2\n")
     git("add", "second.py")
     git("commit", "-qm", "tested tip")
     lock = {"repo_path": str(repo), "repo_slug": SLUG, "session_id": "fixture", "task_id": "fixture",
-            "started_at": "2000-01-01T00:00:00Z"}
+            "started_at": "2000-01-01T00:00:00Z", "head_at_start": opening}
     cycle = {"id": 977}
     budget_test = case.startswith("budget")
     git_waits = []
@@ -467,7 +468,10 @@ def test_focused_only_receipt_expires_during_temporary_write(tmp_path, monkeypat
     assert not list(mcp.GOVERNANCE_STATE_DIR.iterdir())
 
 
-def test_prior_unpushed_commits_require_exact_push_range_coverage(tmp_path, monkeypatch):
+@pytest.mark.parametrize("rewrite_opening", [False, True], ids=["narrow-window", "rewritten-opening"])
+def test_prior_unpushed_commits_require_exact_push_range_coverage(tmp_path, monkeypatch, rewrite_opening):
+    if rewrite_opening:
+        monkeypatch.setenv("GIT_COMMITTER_DATE", "2024-01-01T00:00:00Z")
     repo = _make_repo(tmp_path)
     monkeypatch.setattr(mcp, "LOOP_DB", tmp_path / "loop-governance.db")
     monkeypatch.setattr(mcp, "_SCHEMA_DONE", set())
@@ -483,9 +487,15 @@ def test_prior_unpushed_commits_require_exact_push_range_coverage(tmp_path, monk
     (repo / "mcp-servers/big.py").unlink()
     push_base = git("rev-parse", "HEAD")
     git("update-ref", "refs/remotes/origin/main", push_base)
+    abandoned_opening = None
+    if rewrite_opening:
+        git("commit", "--allow-empty", "-qm", "opening commit before history rewrite")
+        abandoned_opening = git("rev-parse", "HEAD")
+        git("reset", "--hard", push_base)
     (repo / "old.txt").write_text("an earlier unpushed change\n")
     git("add", "-A")
-    monkeypatch.setenv("GIT_COMMITTER_DATE", "2020-01-01T00:00:00Z")
+    if not rewrite_opening:
+        monkeypatch.setenv("GIT_COMMITTER_DATE", "2020-01-01T00:00:00Z")
     git("commit", "-qm", "earlier work")
     window_base = git("rev-parse", "HEAD")
     (repo / "new.txt").write_text("the current cycle change\n")
@@ -494,9 +504,11 @@ def test_prior_unpushed_commits_require_exact_push_range_coverage(tmp_path, monk
     git("commit", "-qm", "current work")
     head = git("rev-parse", "HEAD")
     lock = {"repo_path": str(repo), "repo_slug": SLUG, "session_id": "fixture",
-            "task_id": "fixture", "started_at": "2022-01-01T00:00:00Z"}
+            "task_id": "fixture", "started_at": "2022-01-01T00:00:00Z",
+            "head_at_start": abandoned_opening}
     cycle = {"id": 978}
-    assert mcp._review_window_base(repo, lock) == window_base != push_base
+    assert mcp._review_window_base(repo, lock) == ("HEAD" if rewrite_opening else window_base)
+    assert window_base != push_base
     assert mcp._focused_review_gate(lock, cycle) is None
     received = []
     marker = {}
@@ -513,6 +525,8 @@ def test_prior_unpushed_commits_require_exact_push_range_coverage(tmp_path, monk
     monkeypatch.setattr(mcp, "_call_reviewer", reviewer)
     monkeypatch.setattr(mcp, "_mark_close_refused", refuse)
     assert mcp._adversarial_review_gate(lock, cycle, session_repo=repo) is None
+    assert marker.get("verdict") == "REVIEW_INCOMPLETE"
+    assert not list(mcp.GOVERNANCE_STATE_DIR.glob(".reviewed-*.json"))
     assert mcp._review_bulk_gate(lock, cycle, require_full=mcp._requires_bulk_review(978, None, marker),
                                 budget_s=240) is None
     assert len(received) == 1 and {"old.txt", "new.txt"} <= received[0].keys()

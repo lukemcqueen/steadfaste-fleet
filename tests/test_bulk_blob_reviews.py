@@ -260,7 +260,12 @@ def test_a_blocking_reply_survives_a_concurrent_clean_insert(batch, monkeypatch,
 
 
 def test_the_deadline_bounds_the_snapshot_of_a_range_larger_than_one_batch(batch, monkeypatch, tmp_path):
-    mod, template, blobs, _ = batch
+    mod, template, blobs, diffs = batch
+    cap = mod.CLOSE_BLOBS_PER_WINDOW
+    for i in range(len(blobs), cap + 2):
+        path = f"f{i:02}.py"
+        blobs[path] = f"{i + 1:040x}"
+        diffs[path] = f"diff for {path}\n+new line\n"
     elapsed = 0
     requests = []
     read_file = mod._bulk_file
@@ -279,9 +284,10 @@ def test_the_deadline_bounds_the_snapshot_of_a_range_larger_than_one_batch(batch
     monkeypatch.setattr(mod, "_bulk_file", slow_file)
     monkeypatch.setattr(mod, "time", SimpleNamespace(monotonic=lambda: elapsed))
     args = (Path("/tmp"), template, {"head_sha": "test-head"}, reviewer)
-    for _ in range(0, len(blobs), 2):
-        mod._complete_blob_reviews(*args, cap=16, budget_s=3, bulk=True)
-    assert requests == [list(blobs)[i:i + 2] for i in range(0, len(blobs), 2)]
+    for _ in range(0, len(blobs), cap):
+        mod._complete_blob_reviews(*args, cap=cap, budget_s=100, bulk=True)
+    assert requests == [list(blobs)[:cap], list(blobs)[cap:]]
+    assert len(requests[0]) == cap and requests[1]
     monkeypatch.setattr(mod, "_lock_repo", lambda _: Path("/tmp"))
     monkeypatch.setattr(mod, "_review_template_text", lambda _: template)
     monkeypatch.setattr(mod, "_agent_author", lambda _: "worker")
@@ -290,22 +296,22 @@ def test_the_deadline_bounds_the_snapshot_of_a_range_larger_than_one_batch(batch
     monkeypatch.setattr(mod, "_call_reviewer", lambda *a, **k: pytest.fail("the exact verdicts are already stored"))
     cycle = {"id": 1}
     limited = mod._complete_push_range_blobs({}, cycle, cx={"lines": 1}, require_full=True,
-                                            cap=16, budget_s=8)
+                                            cap=cap, budget_s=8)
     assert "smaller, independently governed batches" in limited.content[0].text
     assert not list(tmp_path.glob(".reviewed-*.json"))
     lock = {"repo_path": "/tmp", "repo_slug": "tmp"}
     started = elapsed
-    tight = started + 20
+    tight = started + len(blobs) + 2
     assert mod._complete_push_range_blobs({}, cycle, cx={"lines": 1}, require_full=True,
-                                          cap=16, budget_s=tight - elapsed) is None
+                                          cap=cap, budget_s=tight - elapsed) is None
     reason = mod._write_review_receipt(state=lock, bulk_coverage=cycle["_bulk_coverage"], deadline=tight)
     assert reason and "revalidation exceeded the close window" in reason
     assert not list(tmp_path.glob(".reviewed-*.json"))
 
     started = elapsed
-    deadline = started + 32
+    deadline = started + 2 * len(blobs) + 4
     assert mod._complete_push_range_blobs({}, cycle, cx={"lines": 1}, require_full=True,
-                                          cap=16, budget_s=deadline - elapsed) is None
+                                          cap=cap, budget_s=deadline - elapsed) is None
     assert mod._write_review_receipt(state=lock, bulk_coverage=cycle["_bulk_coverage"],
                                      deadline=deadline) is None
     assert elapsed - started == 2 * len(blobs)

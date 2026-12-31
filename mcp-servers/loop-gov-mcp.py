@@ -9141,8 +9141,8 @@ def _review_committed_range(lock: dict, cycle: dict, force: bool,
         "is_complex": bool(cx.get("is_complex", False)),
     })
     focused_range = cycle.get("_focused_review_range")
-    if focused_range and focused_range[0] != focused_range[1] and window_base not in ("HEAD", focused_range[0]):
-        # A narrow cycle cannot authorize older commits in the push range.
+    if focused_range and focused_range[0] != focused_range[1] and window_base != focused_range[0]:
+        # An unresolved or narrower cycle window cannot authorize the push range.
         # Let the exact batch pass cover the outstanding paths in one request.
         _mark_close_refused(cycle.get("id", 0), "REVIEW_INCOMPLETE", "[]", lock)
         return None
