@@ -37,6 +37,8 @@ def batch(monkeypatch, tmp_path, request):
             return "test-head"
         if args == ("rev-parse", "HEAD"):
             return "test-head"
+        if args == ("rev-parse", "--verify", "--quiet", "refs/remotes/origin/main"):
+            return "test-base"
         if args[:1] == ("merge-base",):
             return "test-base"
         if args[:2] == ("diff", "--name-only"):

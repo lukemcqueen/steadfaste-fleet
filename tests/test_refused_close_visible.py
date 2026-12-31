@@ -358,6 +358,7 @@ def test_bulk_review_does_not_dispatch_when_tested_tip_or_base_moves(tmp_path, m
 
 @pytest.mark.parametrize("case", [
     "HEAD", "refs/remotes/origin/main", "budget-remains", "budget-exhausted", "budget-preparation",
+    "base-timeout", "base-error", "missing-ref", "unrelated-ref",
 ])
 def test_range_review_respects_the_admitted_refs_and_deadline(tmp_path, monkeypatch, case):
     repo = _make_repo(tmp_path)
@@ -389,6 +390,30 @@ def test_range_review_respects_the_admitted_refs_and_deadline(tmp_path, monkeypa
     cycle = {"id": 977}
     budget_test = case.startswith("budget")
     git_waits = []
+    if case in {"missing-ref", "unrelated-ref"}:
+        if case == "missing-ref":
+            git("update-ref", "-d", "refs/remotes/origin/main")
+        else:
+            unrelated = git("commit-tree", "HEAD^{tree}", "-m", "unrelated history")
+            git("update-ref", "refs/remotes/origin/main", unrelated)
+        assert mcp._push_base(repo, prefer_main=True) == opening
+        return
+    if case.startswith("base-"):
+        real_run = mcp.subprocess.run
+
+        def fail_merge_base(command, *args, **kwargs):
+            if "merge-base" in command and any(arg.endswith("origin/main") for arg in command):
+                if case == "base-timeout":
+                    raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+                return subprocess.CompletedProcess(command, 128, "", "cannot read commit object")
+            return real_run(command, *args, **kwargs)
+
+        monkeypatch.setattr(mcp.subprocess, "run", fail_merge_base)
+        monkeypatch.setattr(mcp, "_call_reviewer", lambda *a, **k: pytest.fail("unverified base"))
+        block = mcp._focused_review_gate(lock, cycle)
+        assert "cannot start code review" in _block_text(block).lower()
+        assert "_focused_review_range" not in cycle and not recorded
+        return
     if budget_test:
         clock = [100.0]
         monkeypatch.setattr(mcp.time, "monotonic", lambda: clock[0])

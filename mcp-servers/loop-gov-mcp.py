@@ -2096,11 +2096,15 @@ def _push_base(repo: Path, *, head="HEAD", deadline=None, prefer_main=False) -> 
     """
     if prefer_main:
         # The pre-push and landing gates query origin/main, with a root fallback.
-        base = _git_capture(repo, "merge-base", "origin/main", head, timeout=_bulk_git_timeout(deadline)).strip()
-        if base:
-            return base
+        ref = "refs/remotes/origin/main"
+        if _git_capture(repo, "rev-parse", "--verify", "--quiet", ref,
+                        timeout=_bulk_git_timeout(deadline), allow_status=(1,)).strip():
+            base = _git_capture(repo, "merge-base", ref, head, timeout=_bulk_git_timeout(deadline),
+                                allow_status=(1,)).strip()
+            if base:
+                return base
         roots = _git_capture(repo, "rev-list", "--max-parents=0", head,
-                             timeout=_bulk_git_timeout(deadline)).splitlines()
+                             timeout=_bulk_git_timeout(deadline), allow_status=()).splitlines()
         return roots[-1].strip() if roots else ""
     for ref in _push_base_candidates(repo, deadline=deadline):
         base = _git_capture(repo, "merge-base", ref, head, timeout=_bulk_git_timeout(deadline)).strip()
@@ -5960,14 +5964,16 @@ def _range_review_deadline(deadline: float | None):
         _RANGE_REVIEW_DEADLINE.reset(token)
 
 
-def _git_capture(repo: Path, *args: str, timeout: float = 15, preserve_newlines: bool = False) -> str:
+def _git_capture(repo: Path, *args: str, timeout: float = 15, preserve_newlines: bool = False,
+                 allow_status: tuple[int, ...] | None = None) -> str:
     """Run a read-only git command in `repo`, return stdout ("" on any error).
 
     Failures are LOGGED, never silently dropped (2026-10-07). "" is a legitimate
     answer — a repo with no commits, a path with no match — so without a log a
     corrupt repo, a missing git binary and a valid empty result were
     indistinguishable. Return values are deliberately UNCHANGED so existing
-    callers keep their behaviour; only the diagnostics improved.
+    callers keep their behaviour. For strict queries, set allow_status to the
+    benign nonzero exits that can be interpreted as an empty result.
     """
     if not str(repo):
         log.warning("_git_capture called with an empty repo — refusing to guess")
@@ -5981,13 +5987,19 @@ def _git_capture(repo: Path, *args: str, timeout: float = 15, preserve_newlines:
         )
         stdout = p.stdout.decode("utf-8") if preserve_newlines else p.stdout
     except Exception as e:
-        if deadline is not None and isinstance(e, subprocess.TimeoutExpired):
+        if (deadline is not None or allow_status is not None) and isinstance(e, subprocess.TimeoutExpired):
             raise TimeoutError(f"Git timed out preparing the review range in {repo}") from e
+        if allow_status is not None:
+            raise ValueError(f"Git {args[0]} could not prepare the review range in {repo}: {e}") from e
         log.warning("_git_capture(%s) failed in %s: %s", args, repo, e)
         return ""
     if p.returncode != 0:
         log.warning("_git_capture(%s) exited %s in %s: %s",
                     args, p.returncode, repo, (p.stderr or "").strip()[:300])
+        if allow_status is not None:
+            if p.returncode not in allow_status:
+                raise ValueError(f"Git {args[0]} could not prepare the review range (exit {p.returncode})")
+            return ""
     return stdout
 
 
@@ -9930,6 +9942,9 @@ def _focused_review_gate(lock: dict, cycle: dict) -> CallToolResult | None:
         return CallToolResult(content=[TextContent(
             type="text", text="Cannot start code review: the review window was spent before focused verification.")],
             isError=True)
+    except ValueError as exc:
+        return CallToolResult(content=[TextContent(type="text", text=f"Cannot start code review: {exc}.")],
+                              isError=True)
     if head and head == base:
         cycle["_focused_review_range"] = (base, head)
         return None  # There is no committed push range to test.

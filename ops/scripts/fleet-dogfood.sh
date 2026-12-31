@@ -51,6 +51,7 @@ QUIET=""
 FORCE=""
 DOCTOR_ONLY=""
 DEPLOY_TIP=""
+DEPLOY_SOURCE=""
 
 # Orchestrator scope (Luke correction 2026-08-05): dogfood verifies the
 # deployed steadfaste-fleet state end-to-end — that is an orchestrator's
@@ -214,6 +215,9 @@ if [[ -z "$DOCTOR_ONLY" ]]; then
   # idempotent, so a run that never unlocked is a harmless no-op.
   _dogfood_relock() {
     local _rc=$?
+    if [[ -n "$DEPLOY_SOURCE" ]]; then
+      git -C "$REPO" worktree remove --force "$DEPLOY_SOURCE" 2>/dev/null || rmdir "$DEPLOY_SOURCE" 2>/dev/null || true
+    fi
     _dogfood_finish "$_rc"
     bash -c 'hermes-plugin-lock lock 2>/dev/null || sudo -n hermes-plugin-lock lock' >/dev/null 2>&1 || true
     if [[ $_rc -ne 0 ]]; then
@@ -243,6 +247,18 @@ if [[ -z "$DOCTOR_ONLY" ]]; then
       echo "fleet-dogfood: could not prepare the exact landing tip $DEPLOY_TIP" >&2
       exit 1
     fi
+    DEPLOY_SOURCE=$(mktemp -d "${TMPDIR:-/tmp}/fleet-dogfood-source.XXXXXX") || exit 1
+    if ! git -C "$REPO" worktree add --quiet --detach "$DEPLOY_SOURCE" "$DEPLOY_TIP"; then
+      echo "fleet-dogfood: could not isolate deployment source at $DEPLOY_TIP" >&2
+      exit 1
+    fi
+    UPDATE="$DEPLOY_SOURCE/ops/scripts/fleet-update.sh"
+    DOCTOR="$DEPLOY_SOURCE/ops/scripts/manage/fleet-doctor.py"
+    if [[ ! -f "$DOCTOR" ]] || ! grep -Fqx '# fleet-pinned-deploy-v1' "$UPDATE"; then
+      echo "fleet-dogfood: $DEPLOY_TIP does not support pinned deployment"
+      exit 1
+    fi
+    export FLEET_REPO="$REPO"
   else
     (cd "$REPO" && {
       if [[ -n "$(git log --oneline "origin/${_DEFAULT_BRANCH}..HEAD" 2>/dev/null)" ]]; then
@@ -268,8 +284,11 @@ if [[ -z "$DOCTOR_ONLY" ]]; then
     _P0=$SECONDS
     # The deploy writes the start of each of its steps into this run's record (see _step
     # in fleet-update.sh), so the record says where inside the deploy the time went.
+    _deploy_args=()
+    if [[ -n "$FORCE" ]]; then _deploy_args+=("$FORCE"); fi
+    if [[ -n "$DEPLOY_TIP" ]]; then _deploy_args+=("--pinned-tip=$DEPLOY_TIP"); fi
     if ! FLEET_DOGFOOD_RUNS="$_RUNS" FLEET_DOGFOOD_RUN_ID="$_RUN_ID" \
-      bash "$UPDATE" ${FORCE:-} 2>&1 | awk '{ print "   " $0; fflush() }'; then
+      bash "$UPDATE" ${_deploy_args[@]+"${_deploy_args[@]}"} 2>&1 | awk '{ print "   " $0; fflush() }'; then
       exit 1
     fi
     echo "   ✓ deploy: $((SECONDS - _P0))s"

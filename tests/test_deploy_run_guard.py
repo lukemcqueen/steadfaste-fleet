@@ -155,42 +155,120 @@ def read_runs(home: Path) -> list[dict]:
     return [json.loads(line) for line in log.read_text().splitlines()]
 
 
-@pytest.mark.parametrize("dirty", [False, True])
-def test_dogfood_deploys_only_the_pinned_commit_when_the_remote_has_advanced(tmp_path, dirty):
+@pytest.mark.parametrize("case", ["clean", "dirty", "main-moves", "unsupported-tip", "updater-fails"])
+def test_dogfood_deploys_only_the_pinned_commit_when_the_remote_has_advanced(tmp_path, case):
     home, env = dogfood_home(tmp_path, "print('all good')\n")
     repo = home / "steadfaste-fleet"
     updater = repo / "ops/scripts/fleet-update.sh"
     observed = tmp_path / "deployed-sha"
+    real_git = shutil.which("git")
 
     def git(*args):
         return subprocess.check_output(
-            ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+            [real_git, "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
             env=env, cwd=repo, text=True, stderr=subprocess.PIPE).strip()
 
     initial = git("rev-parse", "HEAD")
-    updater.write_text(f'git -C "{repo}" rev-parse HEAD > "{observed}"\n')
+    contract = "# fleet-pinned-deploy-v1\n" if case != "unsupported-tip" else ""
+    updater_exit = 7 if case == "updater-fails" else 0
+    updater.write_text(contract + f'''
+printf '%s\\n' "$0" "$@" "$FLEET_REPO" > "{observed}"
+git -C "$(dirname "$0")" rev-parse HEAD >> "{observed}"
+exit {updater_exit}
+''')
     git("add", "-A")
     git("commit", "-qm", "tested revision")
     target = git("rev-parse", "HEAD")
-    git("commit", "--allow-empty", "-qm", "later, untested revision")
+    updater.write_text(f'echo wrong > "{observed}"\nexit 97\n')
+    git("commit", "-qam", "later, untested revision")
     later = git("rev-parse", "HEAD")
     git("branch", "-M", "main")
     git("clone", "-q", "--bare", ".", str(tmp_path / "origin.git"))
     git("remote", "add", "origin", str(tmp_path / "origin.git"))
     git("fetch", "-q", "origin", "main")
     git("reset", "--hard", initial)
-    if dirty:
+    if case == "dirty":
         (repo / "uncommitted").write_text("do not deploy this tree\n")
+    if case == "main-moves":
+        shim_dir = tmp_path / "bin"
+        shim_dir.mkdir()
+        shim = shim_dir / "git"
+        calls = tmp_path / "status-calls"
+        shim.write_text(f'''#!/usr/bin/env python3
+import subprocess, sys
+from pathlib import Path
+git = {real_git!r}
+args = sys.argv[1:]
+done = subprocess.run([git, *args], capture_output=True)
+if args == ["-C", {str(repo)!r}, "status", "--porcelain"]:
+    calls = Path({str(calls)!r})
+    if calls.exists():
+        subprocess.run([git, "-C", {str(repo)!r}, "reset", "--hard", {later!r}],
+                       check=True, stdout=subprocess.DEVNULL)
+    calls.touch()
+sys.stdout.buffer.write(done.stdout)
+sys.stderr.buffer.write(done.stderr)
+sys.exit(done.returncode)
+''')
+        shim.chmod(0o700)
+        env["PATH"] = f"{shim_dir}{os.pathsep}{env['PATH']}"
     done = subprocess.run(["bash", str(DOGFOOD), f"--deploy-tip={target}"],
                           capture_output=True, text=True, env=env, timeout=60)
     assert git("rev-parse", "origin/main") == later
-    if dirty:
+    if case == "dirty":
         assert done.returncode != 0 and "clean main checkout" in done.stdout + done.stderr
         assert not observed.exists() and git("rev-parse", "HEAD") == initial
+    elif case == "unsupported-tip":
+        assert done.returncode != 0 and "does not support pinned deployment" in done.stdout
+        assert not observed.exists()
     else:
-        assert done.returncode == 0, done.stdout + done.stderr
-        assert git("rev-parse", "HEAD") == target
-        assert observed.read_text().strip() == target
+        assert (done.returncode == 0) is (case != "updater-fails"), done.stdout + done.stderr
+        assert git("rev-parse", "HEAD") == (later if case == "main-moves" else target)
+        source, pin, permanent, deployed_sha = observed.read_text().splitlines()
+        assert pin == f"--pinned-tip={target}" and Path(permanent) == repo and deployed_sha == target
+        assert not Path(source).exists()
+        assert ("all good" in done.stdout) is (case != "updater-fails")
+    assert git("worktree", "list", "--porcelain").count("worktree ") == 1
+
+
+@pytest.mark.parametrize("case", ["valid", "dirty", "wrong-tip", "linked-branch", "same-checkout"])
+def test_updater_validates_the_pinned_source_before_writing(tmp_path, case):
+    home, env = dogfood_home(tmp_path, "print('all good')\n")
+    repo = home / "steadfaste-fleet"
+    scripts = repo / "ops/scripts"
+    shutil.copy(UPDATE, scripts)
+    shutil.copytree(SCRIPTS / "install", scripts / "install")
+    (repo / "AGENTS.md").write_text("Test checkout\n")
+
+    def git(*args):
+        return subprocess.check_output(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                                       cwd=repo, env=env, text=True, stderr=subprocess.PIPE).strip()
+
+    initial = git("rev-parse", "HEAD")
+    git("add", "-A")
+    git("commit", "-qm", "updater")
+    tip = git("rev-parse", "HEAD")
+    git("update-ref", "refs/remotes/origin/main", tip)
+    snapshot = repo if case == "same-checkout" else tmp_path / "snapshot"
+    if case == "linked-branch":
+        git("worktree", "add", "-qb", "linked", str(snapshot), tip)
+    elif case != "same-checkout":
+        git("worktree", "add", "-q", "--detach", str(snapshot), tip)
+    if case == "dirty":
+        (snapshot / "untracked").write_text("local change\n")
+    requested = initial if case == "wrong-tip" else tip
+    deploy = tmp_path / "deploy"
+    done = subprocess.run(["bash", str(snapshot / "ops/scripts/fleet-update.sh"), f"--pinned-tip={requested}"],
+                          capture_output=True, text=True, timeout=60,
+                          env={**env, "FLEET_REPO": str(repo), "FLEET_DEPLOY_HOME": str(deploy),
+                               "FLEET_TEST": "1", "FLEET_TEST_FAIL_AT": "fleet-update-early"})
+    assert done.returncode != 0, done.stdout + done.stderr
+    if case == "valid":
+        assert "FLEET_TEST_FAIL_AT=fleet-update-early" in done.stderr
+        assert (deploy / "state/source-dir").read_text().strip() == str(repo.resolve())
+    else:
+        assert "Pinned deploy requires a clean detached source" in done.stdout
+        assert not deploy.exists()
 
 
 def test_dogfood_records_the_run_and_says_when_it_passes_its_limit(tmp_path):
