@@ -392,7 +392,7 @@ class Landing:
                 self.result["deployment"]["superseded_by"] = remote_tip
                 self.result["deployment"]["external_successor"] = True
             unresolved = read_json(self.repo.unresolved_maps)
-            snapshots = self.deployment_manifests(unresolved)
+            snapshots = []
             if earlier.get("status") in {"pending", "superseded"} and earlier.get("base"):
                 self.result["deployment"]["verify_base"] = earlier.get("verify_base") or earlier["base"]
                 snapshots.extend(self.deployment_manifests(earlier))
@@ -418,6 +418,7 @@ class Landing:
                 verify_base = deployment.get("verify_base")
                 if verify_base and is_ancestor(self.repo.main, unresolved_base, verify_base):
                     del deployment["verify_base"]
+            snapshots.extend(self.deployment_manifests(unresolved))
             if previous_manifest:
                 snapshots.append(previous_manifest)
             if snapshots:
