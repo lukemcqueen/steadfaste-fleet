@@ -412,6 +412,25 @@ def test_interrupted_rejected_push_recovers_deployment_without_a_branch_record(t
     assert not host.on_main(abandoned)
 
 
+def test_deployment_only_sweep_runs_with_recurring_locks_on_other_worktrees(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    repo = host.land.Repo(host.main)
+    repo.dir.mkdir(parents=True)
+    tip = git(host.main, "rev-parse", "HEAD")
+    host.land.write_json(repo.last, {"repo": str(host.main)})
+    host.land.write_json(repo.pending_deployment, {"tip": tip, "base": tip, "status": "pending"})
+    other = host.branch("unrelated", file="unrelated.txt")
+    assert not repo.records()
+    for _ in range(2):
+        host.lock(other)
+        host.land.sweep()
+    main_lock = host.lock(host.main)
+    host.land.sweep()
+    assert main_lock.is_file()
+    assert host.started == [("--if-idle",), ("--if-idle",)]
+
+
 @pytest.mark.parametrize("push_status", [0, 1])
 def test_push_with_external_advances_checks_the_entire_unverified_range(tmp_path, monkeypatch, push_status):
     monkeypatch.setenv("HOME", str(tmp_path))

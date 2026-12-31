@@ -684,8 +684,11 @@ def sweep() -> int:
             waiting = [r for r in repo.records() if r["tip"] not in (last.get("failed") or {})]
             deployment = read_json(repo.pending_deployment) or last.get("deployment") or {}
             pending_deploy = bool(in_flight or unresolved.get("base")) or deployment.get("status") in {"pending", "superseded"}
-            if (waiting or pending_deploy) and (not repo.other_locks() or
-                                                (waiting and time.time() - waiting[0].get("at", 0) > MAX_WAIT_S)):
+            locks = repo.other_locks()
+            stale_branch = waiting and time.time() - waiting[0].get("at", 0) > MAX_WAIT_S
+            deployment_only = pending_deploy and not waiting and not any(
+                os.path.realpath(str(lock.get("repo_path"))) == str(repo.main) for lock in locks)
+            if (waiting or pending_deploy) and (not locks or stale_branch or deployment_only):
                 print(f"fleet-land: processing {names(waiting) or 'deployment verification'} in {repo.main}")
                 start_run(repo, "--if-idle")
     return 0

@@ -524,6 +524,32 @@ def test_codex_batch_routes_exact_blobs_and_reuses_verdicts(batch, monkeypatch, 
         assert conn.execute("SELECT count(*) FROM review_calls").fetchone()[0] == len(models)
 
 
+def test_a_routine_cached_batch_cannot_satisfy_a_later_deep_requirement(batch, monkeypatch):
+    from fleet_lib import codex_reviewer
+
+    mod, template, blobs, diffs = batch
+    blobs["tests/test_simple.py"] = blobs.pop("f00.py")
+    diffs["tests/test_simple.py"] = diffs.pop("f00.py")
+    monkeypatch.setattr(mod, "_lock_repo", lambda _: Path("/tmp"))
+    monkeypatch.setattr(mod, "_review_template_text", lambda _: template)
+    monkeypatch.setattr(mod, "_agent_author", lambda _: "worker")
+    monkeypatch.setattr(mod, "_reviewer_backend", lambda: "codex")
+    monkeypatch.setattr(codex_reviewer, "_setting", lambda name, env, default="": default)
+    requests = []
+
+    def transport(_cmd, prompt, *, model, **_kwargs):
+        reply = _response(mod, prompt)
+        requests.append((model, {row["path"]: row["blob_sha"] for row in reply}))
+        return json.dumps({"files": reply}), {}
+
+    monkeypatch.setattr(codex_reviewer, "run_isolated_review", transport)
+    routine = {"paths": ["src/simple.py", "tests/test_simple.py"], "files": 2, "lines": 25}
+    deep = {"paths": ["ops/scripts/pre-push-pull"], "files": 1, "lines": 25}
+    for scope in (routine, deep, routine):
+        assert mod._complete_push_range_blobs({}, {"id": 1}, cx=scope, require_full=True, budget_s=200) is None
+    assert requests == [(codex_reviewer.SOL_MODEL, blobs), (codex_reviewer.ASTRA_MODEL, blobs)]
+
+
 @pytest.mark.parametrize("invalid", [
     "missing", "mismatched", "duplicate", "abstain", "duplicate-files", "duplicate-findings",
     "unsupported-label", "advisory-only-findings", "incomplete-finding", "duplicate-finding-id",

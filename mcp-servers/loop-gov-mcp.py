@@ -2881,9 +2881,17 @@ def _bulk_recorded_rows(conn, keys, deadline):
     return rows
 
 
-def _bulk_matching_rows(rows, keys):
+def _bulk_model_matches(row, required_models):
+    # A stronger route can be required for acceptance. A blocking verdict still
+    # holds the gate irrespective of the model that recorded it.
+    return (not required_models or row["reviewer_model"] in required_models
+            or (row["verdict"] == "FINDINGS" and bool(_blocking_findings(row["findings_json"])[0])))
+
+
+def _bulk_matching_rows(rows, keys, required_models=()):
     return {path: row for path, row in rows.items()
-            if _bulk_context_matches(path, row["batch_context"], keys)}
+            if _bulk_model_matches(row, required_models)
+            and _bulk_context_matches(path, row["batch_context"], keys)}
 
 
 _BULK_SCAN_LIMIT = (
@@ -2894,7 +2902,7 @@ _BULK_SCAN_LIMIT = (
 
 
 def _bulk_snapshot(repo, base, head, blobs, rules_rev, conn, *, deadline, max_candidates=0,
-                   peer_paths=(), recheck_blockers=False):
+                   peer_paths=(), recheck_blockers=False, required_models=()):
     """Hash the actual patches and keep bounded payloads for paths needing a verdict."""
     repo_key = _bulk_repo_key(repo, deadline)
     if not repo_key or not rules_rev:
@@ -2908,11 +2916,14 @@ def _bulk_snapshot(repo, base, head, blobs, rules_rev, conn, *, deadline, max_ca
     # order of work. Every row still needs a freshly rendered exact patch key.
     hinted = set()
     if max_candidates:
+        requested_model, standard_model = required_models or ("", "")
         for path, sha in blobs.items():
             _bulk_seconds_left(deadline)
             if conn.execute("SELECT 1 FROM bulk_path_reviews WHERE repo_key=? AND path=?"
-                            " AND blob_sha=? AND rules_rev=? LIMIT 1",
-                            (repo_key, path, sha, rules_rev)).fetchone():
+                            " AND blob_sha=? AND rules_rev=?"
+                            " AND (?='' OR reviewer_model IN (?,?)) LIMIT 1",
+                            (repo_key, path, sha, rules_rev, requested_model,
+                             requested_model, standard_model)).fetchone():
                 hinted.add(path)
     peers = set(peer_paths)
     paths = sorted(blobs, key=lambda path: (path in peers, path in hinted, path))
@@ -2933,7 +2944,8 @@ def _bulk_snapshot(repo, base, head, blobs, rules_rev, conn, *, deadline, max_ca
             keys[path] = key
             prior.update(_bulk_recorded_rows(conn, {path: key}, deadline))
             if path not in peers and len(staged) < max_candidates:
-                if path not in prior or (recheck_blockers and not _bulk_covered_paths({path: prior[path]})):
+                if (path not in prior or not _bulk_model_matches(prior[path], required_models)
+                        or (recheck_blockers and not _bulk_covered_paths({path: prior[path]}))):
                     staged[path] = (entry, size)
         except TimeoutError as exc:
             refused.append(_BULK_SCAN_LIMIT if len(hinted) == len(blobs) else str(exc))
@@ -2944,7 +2956,7 @@ def _bulk_snapshot(repo, base, head, blobs, rules_rev, conn, *, deadline, max_ca
             refused.append(f"Git could not prepare an exact patch for {path!r}.")
         except ValueError as exc:
             refused.append(str(exc))
-    rows = _bulk_matching_rows(prior, keys)
+    rows = _bulk_matching_rows(prior, keys, required_models)
     # A stored path can lose coverage when a sibling it was reviewed alongside changes.
     # Re-render only those candidates whose exact bytes were not retained in the first pass.
     candidates = []
@@ -2986,12 +2998,15 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
     rows, replies, failed, refused, keys = {}, {}, [], [], {}
     codex_error = ""
     conn = None
+    required_depth = ctx.get("review_depth", "routine")
+    required_models = ((codex_reviewer_label(depth="deep"), f"codex:requested:{CODEX_DEEP_MODEL}")
+                       if required_depth == "deep" else ())
 
     def dispatch(prompt, paths):
         _check_focused_review_range(repo, ctx.get("focused_range"), deadline)
         timeout = _bulk_seconds_left(deadline)
         if review_batch is not None:
-            return review_batch(prompt, paths=paths, timeout=timeout)
+            return review_batch(prompt, paths=paths, timeout=timeout, required_depth=required_depth)
         return run_reviewer(prompt, timeout=timeout)
 
     try:
@@ -3003,7 +3018,8 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
         conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
         keys, rows, candidates, refused, prior = _bulk_snapshot(
             repo, base, head, blobs, ctx["rules_rev"], conn, deadline=deadline, max_candidates=cap,
-            peer_paths=ctx.get("peer_paths", ()), recheck_blockers=ctx.get("recheck_blockers", False))
+            peer_paths=ctx.get("peer_paths", ()), recheck_blockers=ctx.get("recheck_blockers", False),
+            required_models=required_models)
         if candidates and cap > 0:
             try:
                 # The transport owns timeout and cleanup. Wait for it here instead of
@@ -3048,7 +3064,7 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
                     codex_error = str(exc)
                 log.warning("bulk review failed: %s", exc)
             rows = {}
-            rows = _bulk_matching_rows(_bulk_recorded_rows(conn, keys, deadline), keys)
+            rows = _bulk_matching_rows(_bulk_recorded_rows(conn, keys, deadline), keys, required_models)
         _check_focused_review_range(repo, ctx.get("focused_range"), deadline)
     except _FocusedReviewRangeChanged:
         raise
@@ -3120,6 +3136,8 @@ def _complete_blob_reviews(repo: Path, template: str, ctx: dict, run_reviewer,
     _rev = _bulk_rules_rev(template) if bulk else _rules_rev(template)
     ctx = dict(ctx, base=base, rules_rev=_rev, peer_paths=peers)
     if bulk:
+        if review_batch is not None:
+            ctx["review_depth"] = _codex_review_depth(ctx.get("complexity"), paths=list(blobs))
         result = _review_bulk(repo, base, ctx["head_sha"], blobs, template, ctx, run_reviewer,
                               cap, deadline, reviewer_label, review_batch=review_batch)
     else:
@@ -3220,10 +3238,12 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
     # The CLOSE hands this pass the REMAINDER of its one window and a per-window cap; a
     # sweep/CLI caller passes neither and keeps the module defaults exactly (no behaviour
     # change off the close path). See the ONE CLOCK note at the close's call site.
-    def review_batch(prompt, *, paths, timeout):
-        return _call_codex_close(prompt, _codex_review_depth(cx, paths=paths),
+    def review_batch(prompt, *, paths, timeout, required_depth):
+        depth = required_depth if required_depth == "deep" else _codex_review_depth(cx, paths=paths)
+        return _call_codex_close(prompt, depth,
                                  min(timeout, _reviewer_timeout(cx, "agent")))
 
+    ctx["complexity"] = cx
     review_options = ({"review_batch": review_batch} if _reviewer_backend() == "codex"
                       else dict(reviewer_label=_reviewer_label(cx)))
     try:
@@ -3238,7 +3258,7 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
             bulk=True, deadline=deadline, **review_options,
             **({"cap": int(cap)} if cap is not None else {}),
             **({"budget_s": budget_s} if budget_s is not None else {}))
-    except (TimeoutError, ValueError) as exc:
+    except (TimeoutError, ValueError, CodexReviewError) as exc:
         _mark_close_refused(cycle.get("id", 0), "REVIEW_INCOMPLETE", "[]", lock)
         return CallToolResult(content=[TextContent(type="text", text=(
             f"Cannot close: exact bulk review scope could not be prepared. {exc}"
@@ -5689,6 +5709,7 @@ from fleet_lib.claude_reviewer import (  # noqa: E402
     reviewer_label as _claude_reviewer_label,
 )
 from fleet_lib.codex_reviewer import (  # noqa: E402
+    ASTRA_MODEL as CODEX_DEEP_MODEL,
     CodexReviewError, CodexReviewText, CodexReviewTimeout, call_codex_reviewer, codex_reviewer_label, load_review_json,
 )
 from fleet_lib.models import (  # noqa: E402
@@ -8109,8 +8130,11 @@ def _review_window_base(repo: Path, lock: dict) -> str:
     start = lock.get("head_at_start")
     if start and _git_capture(repo, "merge-base", start, "HEAD").strip() == start:
         return start
+    started_at = lock.get("started_at")
+    if not started_at:
+        return "HEAD"
     return (
-        _git_capture(repo, "rev-list", "-1", "--before=" + lock.get("started_at", ""), "HEAD").strip()
+        _git_capture(repo, "rev-list", "-1", "--before=" + started_at, "HEAD").strip()
         or "HEAD"
     )
 
