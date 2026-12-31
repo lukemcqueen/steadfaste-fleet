@@ -2886,13 +2886,16 @@ def _bulk_blob_reply(text: str, wave: list[tuple[str, str]]) -> dict[str, dict]:
     return rows
 
 
-def _bulk_context_matches(path, encoded_context, keys) -> bool:
+def _bulk_context_matches(path, encoded_context, keys, unresolved_blobs=None) -> bool:
     try:
         context = json.loads(encoded_context)
     except (ValueError, TypeError):
         return False
     return (isinstance(context, dict) and path in context
-            and all(p in keys and identity == list(keys[p][2:4]) for p, identity in context.items()))
+            and all(identity == list(keys[p][2:4]) if p in keys else
+                    (unresolved_blobs is not None and p in unresolved_blobs
+                     and isinstance(identity, list) and len(identity) == 2 and identity[0] == unresolved_blobs[p])
+                    for p, identity in context.items()))
 
 
 def _bulk_diff_identity(diff: str) -> str:
@@ -2918,10 +2921,11 @@ def _bulk_model_matches(row, required_models):
             or (row["verdict"] == "FINDINGS" and bool(_blocking_findings(row["findings_json"])[0])))
 
 
-def _bulk_matching_rows(rows, keys, required_models=()):
+def _bulk_matching_rows(rows, keys, required_models=(), *, unresolved_blobs=None):
     return {path: row for path, row in rows.items()
             if _bulk_model_matches(row, required_models)
-            and _bulk_context_matches(path, row["batch_context"], keys)}
+            and _bulk_context_matches(path, row["batch_context"], keys,
+                                      unresolved_blobs if _blocking_findings(row["findings_json"])[0] else None)}
 
 
 def _bulk_blocker_siblings(rows, paths):
@@ -2995,7 +2999,7 @@ def _bulk_snapshot(repo, base, head, blobs, rules_rev, conn, *, deadline, max_ca
             refused.append(f"Git could not prepare an exact patch for {path!r}.")
         except ValueError as exc:
             refused.append(str(exc))
-    rows = _bulk_matching_rows(prior, keys, required_models)
+    rows = _bulk_matching_rows(prior, keys, required_models, unresolved_blobs=blobs)
     # A stored path can lose coverage when a sibling it was reviewed alongside changes.
     # Re-render only those candidates whose exact bytes were not retained in the first pass.
     siblings = set()
@@ -3079,7 +3083,7 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
                                           for path in keys):
                     raise ValueError("Git objects changed during the bulk review.")
                 context = json.dumps({path: keys[path][2:4] for path in sorted(replies)})
-                if _bulk_blocker_siblings(rows, replies) & (set(keys) - set(replies)):
+                if _bulk_blocker_siblings(rows, replies) & (set(blobs) - set(replies)):
                     raise ValueError("A narrower batch cannot replace a finding from a wider sibling context.")
                 # The read connection already initialized the schema. Only the write-lock
                 # acquisition may wait on other sessions. Recheck the same deadline before commit.
@@ -3116,7 +3120,8 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
                     codex_error = str(exc)
                 log.warning("bulk review failed: %s", exc)
             rows = {}
-            rows = _bulk_matching_rows(_bulk_recorded_rows(conn, keys, deadline), keys, required_models)
+            rows = _bulk_matching_rows(_bulk_recorded_rows(conn, keys, deadline), keys, required_models,
+                                       unresolved_blobs=blobs)
         _check_focused_review_range(repo, ctx.get("focused_range"), deadline)
     except _FocusedReviewRangeChanged:
         if not unpersisted_blockers:

@@ -342,13 +342,19 @@ class Landing:
         return snapshots if snapshots is not None else (
             [deployment["previous_manifest"]] if deployment.get("previous_manifest") else [])
 
-    def keep_unresolved_deploy_map(self, push):
+    def push_snapshot(self, push):
         snapshot = push.get("previous_manifest")
-        if not isinstance(snapshot, str) or not snapshot:
-            if self.repo.main != Path.home().resolve() / "steadfaste-fleet":
-                return  # Other repos do not install Fleet during their pre-push hook.
-            raise Stop("cannot reconcile a rejected push without its deployment map snapshot")
-        self.snapshot_checksum(snapshot)
+        if isinstance(snapshot, str) and snapshot:
+            self.snapshot_checksum(snapshot)
+            return snapshot
+        if self.repo.main == Path.home().resolve() / "steadfaste-fleet":
+            raise Stop("cannot reconcile a Fleet push without its deployment map snapshot")
+        return None
+
+    def keep_unresolved_deploy_map(self, push):
+        snapshot = self.push_snapshot(push)
+        if not snapshot:
+            return
         unresolved = read_json(self.repo.unresolved_maps)
         snapshots = self.deployment_manifests(unresolved)
         restore_base = push.get("base")
@@ -407,6 +413,8 @@ class Landing:
                     self.result["deployment"]["base"] = earlier["tip"]
                     self.result["deployment"]["external_successor"] = True
             deployment = self.result["deployment"]
+            if unresolved or (earlier.get("status") in {"pending", "superseded"} and earlier.get("carried_rejection")):
+                deployment["carried_rejection"] = True
             unresolved_base = unresolved.get("base")
             if unresolved_base and not (
                 is_ancestor(self.repo.main, deployment["base"], unresolved_base)
@@ -588,9 +596,10 @@ class Landing:
             return
         if ancestor.returncode != 0:
             raise Stop(f"could not reconcile interrupted push of {tip[:9]} ({ancestor.stderr.strip()})")
+        snapshot = self.push_snapshot(push)
         self.pushed = tip
         self.result["landed"] = list(push.get("branches") or [])
-        self.begin_deployment(base, tip, remote_tip, push.get("previous_manifest"))
+        self.begin_deployment(base, tip, remote_tip, snapshot)
         self.save()
         self.repo.unresolved_maps.unlink(missing_ok=True)
         self.repo.in_flight.unlink(missing_ok=True)
@@ -850,6 +859,8 @@ class Landing:
                                         if deployment.get("verify_base") else [])
                         previous_map = [arg for path in self.deployment_manifests(deployment)
                                         for arg in ("--previous-manifest", path)]
+                        if deployment.get("carried_rejection") and not recovery_args:
+                            recovery_args = ["--verify-all-deployed"]
                         rc = deployment_command([sys.executable, str(verify_source / "ops/scripts/manage/verify-landed.py"),
                                                  "--repo", str(main), "--base", base, "--tip", tip,
                                                  "--receipt-dir", str(state_dir()), *verify_range, *previous_map,

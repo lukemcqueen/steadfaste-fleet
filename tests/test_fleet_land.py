@@ -270,7 +270,7 @@ def test_successful_push_keeps_the_receipt_gap_after_a_rejected_push(tmp_path, m
     monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")
     rejected = host.branch("rejected", file="rejected.txt")
     host.close(rejected)
-    _, old_map, _ = _rewriting_push_hook(host, monkeypatch)
+    _, old_map, post_hook_map = _rewriting_push_hook(host, monkeypatch)
     hook = host.hooks / "pre-push"
     with hook.open("a") as stream:
         stream.write("exit 1\n")
@@ -313,6 +313,7 @@ def test_successful_push_keeps_the_receipt_gap_after_a_rejected_push(tmp_path, m
     monkeypatch.setattr(host.land, "deployment_command", deploy_command)
     waiting = host.run()["deployment"]
     assert host.on_main(queued) and waiting["status"] == "pending"
+    assert waiting["carried_rejection"]
     assert waiting["base"] == base and test_ranges == [(base, tip)] and not commands
     assert Path(waiting["previous_manifests"][0]).read_text() == old_map
 
@@ -327,6 +328,10 @@ def test_successful_push_keeps_the_receipt_gap_after_a_rejected_push(tmp_path, m
     assert host.run()["deployment"]["status"] == "verified"
     assert commands[0][-1] == f"--deploy-tip={tip}"
     assert commands[-1][commands[-1].index("--base") + 1] == base
+    assert "--verify-all-deployed" in commands[-1]
+    delivered_maps = [Path(commands[-1][index + 1]).read_text()
+                      for index, arg in enumerate(commands[-1]) if arg == "--previous-manifest"]
+    assert delivered_maps == [old_map, post_hook_map]
 
 
 def test_same_tip_retries_keep_each_changed_pre_push_map(tmp_path, monkeypatch):
@@ -477,6 +482,32 @@ def test_pending_deploy_waits_for_interrupted_push_journal_reconciliation(tmp_pa
     assert recovered["deployment"]["tip"] == tip
     assert str(snapshot) in recovered["deployment"]["previous_manifests"]
     assert str(snapshot) in verification[-1]
+
+
+@pytest.mark.parametrize("damage", ["missing field", "unreadable snapshot", "bad checksum"])
+def test_accepted_interrupted_fleet_push_keeps_a_journal_with_invalid_snapshot(tmp_path, monkeypatch, damage):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    repo = host.land.Repo(host.main)
+    repo.dir.mkdir(parents=True)
+    base = git(host.main, "rev-parse", "origin/main")
+    tip = host.commit(host.main, "accepted.txt", "accepted before interruption\n")
+    git(host.main, "push", "-q", "origin", "main")
+    journal = {"tip": tip, "base": base}
+    if damage != "missing field":
+        snapshot = Path(host.land.Landing(repo).snapshot_deploy_manifest(tip))
+        journal["previous_manifest"] = str(snapshot)
+        if damage == "bad checksum":
+            snapshot.write_text("changed since the push\n")
+        else:
+            snapshot.unlink()
+            snapshot.mkdir()
+    host.land.write_json(repo.in_flight, journal)
+    monkeypatch.setattr(host.land.Landing, "deploy", lambda *_: pytest.fail("unverified rollback map"))
+    result = host.run()
+    assert "snapshot" in " ".join(result["notes"])
+    assert json.loads(repo.in_flight.read_text()) == journal
+    assert not repo.pending_deployment.exists()
 
 
 def test_reconciled_superseded_push_preserves_receipt_scope_through_the_next_landing(tmp_path, monkeypatch):

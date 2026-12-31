@@ -351,6 +351,30 @@ def test_explicit_re_review_reserves_the_original_sibling_context_before_unrelat
     assert result["verdicts"]["f00.py"] == "CLEAN"
 
 
+def test_unavailable_sibling_patch_cannot_clear_an_exact_blocker(batch, monkeypatch):
+    mod = batch[0]
+
+    def original(prompt):
+        files = _response(mod, prompt)
+        files[0].update(verdict="FINDINGS", findings=[_finding("high")])
+        return json.dumps({"files": files})
+
+    assert _judge(batch, original)["blocking"]
+    real_file = mod._bulk_file
+
+    def unavailable(repo, base, head, path, sha, deadline):
+        if path == "f01.py":
+            raise subprocess.TimeoutExpired("git", 1)
+        return real_file(repo, base, head, path, sha, deadline)
+
+    monkeypatch.setattr(mod, "_bulk_file", unavailable)
+    result = mod._complete_blob_reviews(
+        Path("/tmp"), batch[1], {"head_sha": "test-head", "recheck_blockers": True},
+        lambda prompt, timeout: json.dumps({"files": _response(mod, prompt)}), bulk=True)
+    assert [finding["finding_id"] for finding in result["blocking"]] == ["ADV-test-1"]
+    assert {"f00.py", "f01.py"} <= set(result["remaining_paths"])
+
+
 def test_the_deadline_bounds_the_snapshot_of_a_range_larger_than_one_batch(batch, monkeypatch, tmp_path):
     mod, template, blobs, diffs = batch
     cap = mod.CLOSE_BLOBS_PER_WINDOW
@@ -568,7 +592,7 @@ def test_explicit_bulk_rereview_reuses_accepted_paths_and_records_the_actual_mod
                             ).fetchone()[0] == "codex:requested:gpt-6.3-astra"
 
 
-@pytest.mark.parametrize("obstacle", ["different checkout", "uncommitted changes", "newly staged", "reset to base",
+@pytest.mark.parametrize("obstacle", ["different checkout", "uncommitted changes", "preexisting changes", "newly staged", "reset to base",
                                       "missing checkout"])
 @pytest.mark.parametrize("rereview", [False, True])
 def test_pending_bulk_review_validates_the_checkout_again(batch, monkeypatch, tmp_path, obstacle, rereview):
@@ -582,11 +606,12 @@ def test_pending_bulk_review_validates_the_checkout_again(batch, monkeypatch, tm
     if obstacle in {"uncommitted changes", "reset to base"}:
         (repo / "pending.py").write_text("value = 1\n")
     snapshot = {}
-    if obstacle == "newly staged":
+    if obstacle in {"preexisting changes", "newly staged"}:
         pending = repo / "pending.py"
         pending.write_text("value = 1\n")
         snapshot[pending.name] = mod._file_hash(pending)
-        subprocess.run(["git", "-C", str(repo), "add", pending.name], check=True)
+        if obstacle == "newly staged":
+            subprocess.run(["git", "-C", str(repo), "add", pending.name], check=True)
     locked_path = tmp_path / "unavailable" if obstacle == "missing checkout" else repo
     lock = {"repo_path": str(locked_path), "dirty_at_start": snapshot}
     focused = None if obstacle == "missing checkout" else ("base", "base" if obstacle == "reset to base" else "tip")
