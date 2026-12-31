@@ -11,6 +11,15 @@ To repeat the focused comparison, run these node IDs with the Fleet Python at
 `821488db9`, first with the restricted search path and then with the regular
 host toolchain on the search path.
 
+- Restricted run used `PATH=/usr/bin:/bin:/usr/sbin:/sbin`. Its log is
+  `/private/tmp/fleet-codex-base-evidence-restricted.log`.
+- Normal run prepended the Fleet virtual environment, Hermes and local CLI
+  directories, Homebrew PostgreSQL and Homebrew tool directories, and
+  `/usr/local/bin` to the restricted path. Its log is
+  `/private/tmp/fleet-codex-base-evidence-normal.log`.
+- The original candidate output is
+  `/private/tmp/fleet-codex-cf74d4b73-tests.log`.
+
 ```sh
 "$FLEET_PYTHON" -m pytest -q \
   tests/test_briefing_verification_1012.py::test_pdf_urls_are_not_hyphen_corrupted \
@@ -37,6 +46,8 @@ The failing tests are
 `5f120379d` and `ce8b1ea88` fixed them. A full Fleet selector run at
 `ce8b1ea88` recorded 9,265 passed, 41 skipped, and 17 subtests passed. Its
 receipt applies to that tested revision.
+The selector output is `/private/tmp/fleet-codex-ce8b1ea88-final-tests.log`.
+The mirrored Fleet test receipt is `20261231T065931-68652.json`.
 
 Cycle 18717 governs the subsequent exact verdict and receipt fixes.
 Fleet's landing workflow requires the current revision's review and test

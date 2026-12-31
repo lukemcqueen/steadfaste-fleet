@@ -217,19 +217,34 @@ def test_rereview_does_not_report_clean_while_required_bulk_coverage_is_pending(
     _check_rereview_with_pending_paths("t/judge", "REVIEW_INCOMPLETE")
 
 
-def _check_rereview_with_pending_paths(reviewer_id, refusal):
+def test_only_a_fresh_clean_range_verdict_reopens_bulk_blockers():
+    _check_rereview_with_pending_paths("per-blob", "FINDINGS", fresh_range_clean=True)
+
+
+def _check_rereview_with_pending_paths(reviewer_id, refusal, *, fresh_range_clean=False):
     mod = _mod()
     _seed_cycle(mod, reviewer_id=reviewer_id)
     lock = {"task_id": "t", "close_refused": {"cycle_id": 4242, "verdict": refusal}}
     mod._verify_lock_for_task = lambda *_: (lock, None)
     mod._read_lock = lambda _: lock
 
-    def clean_range(*args, **kwargs):
+    def clean_range(_lock, cycle, **kwargs):
         lock.pop("close_refused")
+        if fresh_range_clean:
+            cycle["_fresh_range_clean"] = True
 
     mod._adversarial_review_gate = clean_range
     calls = []
     pending = mod.CallToolResult(content=[mod.TextContent(type="text", text="One exact path remains.")])
+    mod._lock_repo = lambda _: Path("/tmp/repo")
+    mod._review_template_text = lambda repo: mod.REVIEW_MARKER + "\n"
+    mod._review_window_base = lambda *_: "base-sha"
+
+    def clear_stale(*args, **kwargs):
+        calls.append("clear stale")
+        return 1
+
+    mod._invalidate_range_blob_verdicts = clear_stale
 
     def bulk(lock, cycle, **kwargs):
         assert kwargs["require_full"] is True
@@ -238,7 +253,7 @@ def _check_rereview_with_pending_paths(reviewer_id, refusal):
 
     mod._complete_push_range_blobs = bulk
     assert mod._rereview_change({"task_id": "t", "note": "Findings fixed in the new commit."}) is pending
-    assert calls == [4242]
+    assert calls == (["clear stale", 4242] if fresh_range_clean else [4242])
     assert mod._stored_review(4242)["verdict"] == "FINDINGS"
 
 

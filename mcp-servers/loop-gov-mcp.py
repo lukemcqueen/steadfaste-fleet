@@ -5712,7 +5712,7 @@ def _git_capture(repo: Path, *args: str, timeout: int = 15, strict: bool = False
     try:
         p = subprocess.run(  # noqa: S603,S404 — fixed argv, git -C
             ["git", "-C", str(repo)] + list(args),
-            capture_output=True, text=True, timeout=timeout,
+            capture_output=True, text=not strict, timeout=timeout,
         )
     except Exception as e:
         if strict:
@@ -5724,7 +5724,7 @@ def _git_capture(repo: Path, *args: str, timeout: int = 15, strict: bool = False
             p.check_returncode()
         log.warning("_git_capture(%s) exited %s in %s: %s",
                     args, p.returncode, repo, (p.stderr or "").strip()[:300])
-    return p.stdout
+    return p.stdout.decode("utf-8") if strict else p.stdout
 
 
 def _parse_numstat(text: str):
@@ -8011,7 +8011,19 @@ def _rereview_change(args: dict) -> CallToolResult:
             + "\n".join(c.text for c in block.content if getattr(c, "text", None))))])
 
     marker = (_read_lock(args) or {}).get("close_refused") or {}
-    if _requires_bulk_review(cycle_id, dict(rev), previous_marker, marker):
+    needs_bulk = _requires_bulk_review(cycle_id, dict(rev), previous_marker, marker)
+    cleared = 0
+    if not needs_bulk or cycle.get("_fresh_range_clean"):
+        try:
+            repo = _lock_repo(lock)
+            if repo is not None:
+                template = _review_template_text(repo)
+                cleared = _invalidate_range_blob_verdicts(
+                    repo, _review_window_base(repo, lock), rules_rev=_rules_rev(template),
+                    bulk_rules_rev=_bulk_rules_rev(template))
+        except Exception as e:  # noqa: BLE001 — a cache clear must never break the rereview itself
+            log.warning("rereview: could not clear stale per-blob verdicts: %s", e)
+    if needs_bulk:
         bulk_block = _complete_push_range_blobs(
             lock, cycle, require_full=True, cap=CLOSE_BLOBS_PER_WINDOW,
             budget_s=_close_budget_left(review_started))
@@ -8029,17 +8041,6 @@ def _rereview_change(args: dict) -> CallToolResult:
     # stores describing one range and disagreeing about whether a problem exists. The rows are
     # DELETED, so those blobs are judged again from scratch on the next close — never marked
     # covered, because that would be this verdict authorising content nobody read.
-    cleared = 0
-    try:
-        _repo = _lock_repo(lock)
-        if _repo is not None:
-            template = _review_template_text(_repo)
-            cleared = _invalidate_range_blob_verdicts(
-                _repo, _review_window_base(_repo, lock), rules_rev=_rules_rev(template),
-                bulk_rules_rev=_bulk_rules_rev(template))
-    except Exception as e:  # noqa: BLE001 — a cache clear must never break the rereview itself
-        log.warning("rereview: could not clear stale per-blob verdicts: %s", e)
-
     cleared_note = (
         f"\nPer-blob verdicts cleared for the range just re-reviewed: {cleared} blob(s). "
         "They are\nre-judged live on the next close (a cleared verdict is NOT coverage), so if "
@@ -9064,6 +9065,7 @@ def _adversarial_review_gate(lock: dict, cycle: dict,
                    replace=True, fingerprint=fingerprint)
 
     if verdict == "CLEAN":
+        cycle["_fresh_range_clean"] = True
         log.info("self-adversarial review: cycle %s CLEAN", cycle.get("id"))
         _clear_close_refused(cycle.get("id"), lock)
         return None

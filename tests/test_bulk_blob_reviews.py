@@ -284,6 +284,30 @@ def test_changing_only_bulk_instructions_invalidates_reviews(batch, monkeypatch)
     assert requests == [list(blobs), list(blobs)]
 
 
+def test_fresh_range_review_reopens_a_blocker_without_discarding_clean_siblings(batch):
+    mod, template, blobs, diffs = batch
+    target = "f00.py"
+
+    def blocker(prompt):
+        files = _response(mod, prompt)
+        files[0].update(verdict="FINDINGS", findings=[{"severity": "high", "finding_id": "ADV-test-1"}])
+        return json.dumps({"files": files})
+
+    assert _judge(batch, blocker)["remaining_paths"] == [target]
+    blobs["fix.py"] = "f" * 40
+    diffs["fix.py"] = "diff for fix.py\n+corrective material\n"
+    assert mod._invalidate_range_blob_verdicts(
+        Path("/tmp"), "test-base", rules_rev=mod._rules_rev(template),
+        bulk_rules_rev=mod._bulk_rules_rev(template)) == 1
+
+    def reviewer(prompt):
+        files = _response(mod, prompt)
+        assert [file["path"] for file in files] == [target, "fix.py"]
+        return json.dumps({"files": files})
+
+    assert not _judge(batch, reviewer)["remaining"]
+
+
 def test_close_reviews_fourteen_files_in_one_request_and_keeps_receipt_coverage(batch, monkeypatch):
     mod, template, blobs, _ = batch
     monkeypatch.setattr(mod, "_lock_repo", lambda _: Path("/tmp"))
@@ -625,3 +649,36 @@ def test_file_and_tree_replacements_receive_exact_verdicts(batch, monkeypatch, t
     monkeypatch.setattr(mod, "_review_template_text", lambda _: template)
     assert mod._write_review_receipt(state={"repo_path": str(repo), "repo_slug": repo.name},
                                      bulk_coverage=result["bulk_coverage"]) is None
+
+
+@pytest.mark.parametrize("batch", [True], indirect=True)
+def test_bulk_patch_preserves_carriage_returns(batch, tmp_path):
+    mod, template, _, _ = batch
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-C", str(repo), "-c", "user.name=Test", "-c",
+             "user.email=test@example.com", *args], text=True).strip()
+
+    git("init", "-q")
+    git("config", "core.autocrlf", "false")
+    git("commit", "--allow-empty", "-qm", "root")
+    path = repo / "text.txt"
+    path.write_bytes(b"one\ntwo\n")
+    git("add", "text.txt")
+    git("commit", "-qm", "base")
+    git("update-ref", "refs/remotes/origin/main", git("rev-parse", "HEAD"))
+    path.write_bytes(b"one\r\ntwo\r\n")
+    git("add", "text.txt")
+    git("commit", "-qm", "change line endings")
+
+    def reviewer(prompt):
+        file, = json.loads(prompt.rpartition(mod.REVIEW_MARKER)[2])["files"]
+        assert "-one\n-two\n+one\r\n+two\r\n" in file["diff"]
+        return json.dumps({"files": _response(mod, prompt)})
+
+    result = mod._complete_blob_reviews(
+        repo, template, {"head_sha": git("rev-parse", "HEAD")}, reviewer, bulk=True)
+    assert not result["remaining"]
