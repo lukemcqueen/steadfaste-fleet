@@ -6400,12 +6400,11 @@ def _file_hash(path: Path) -> str:
         return "MISSING"
 
 
-def _dirty_paths(repo: Path, *, strict: bool = False) -> list:
+def _dirty_paths(repo: Path) -> list:
     """Every path git reports as staged, unstaged or untracked right now."""
     out = []
-    options = {"allow_status": ()} if strict else {}
-    for line in _git_capture(repo, "status", "--porcelain", "--untracked-files=all",
-                             **options).splitlines():
+    for line in _git_capture(repo, "status", "--porcelain",
+                             "--untracked-files=all").splitlines():
         line = line.rstrip()
         if len(line) < 4:
             continue
@@ -8279,7 +8278,7 @@ def _requires_bulk_review(cycle_id, review, *markers) -> bool:
 
 
 def _bulk_review_checkout_gate(lock, cycle):
-    """Recheck the caller and its working changes on every exact bulk attempt."""
+    """Recheck the caller and require a clean index and worktree for exact coverage."""
     focused = cycle.get("_focused_review_range")
     if not focused or focused[0] == focused[1]:
         return None
@@ -8290,19 +8289,15 @@ def _bulk_review_checkout_gate(lock, cycle):
     elif not _session_repo_agrees(repo, caller):
         reason = f"the caller is in a different checkout ({caller}); use {repo}"
     else:
-        snapshot = lock.get("dirty_at_start")
-        if not isinstance(snapshot, dict):
-            snapshot = {}
         try:
             with _range_review_deadline(cycle.get("_review_deadline")):
-                dirty = _dirty_paths(repo, strict=True)
-            own = [path for path in dirty if snapshot.get(path) != _file_hash(repo / path)]
+                dirty = _git_capture(repo, "status", "--porcelain", "--untracked-files=all", allow_status=())
         except (ValueError, TimeoutError) as exc:
             reason = f"the worktree status could not be verified ({exc})"
         else:
-            if not own:
+            if not dirty:
                 return None
-            reason = f"there are uncommitted changes from this cycle ({', '.join(own[:8])})"
+            reason = "the checkout has uncommitted changes; finish them or use a clean worktree"
     return CallToolResult(content=[TextContent(type="text", text=f"Cannot complete bulk review: {reason}.")],
                           isError=True)
 

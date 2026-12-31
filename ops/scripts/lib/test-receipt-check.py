@@ -252,7 +252,7 @@ def _covers(receipt, repo, base, tip, need_full, *, review=False):
             return False, "no selected test actually passed"
         if receipt.get("kind") == "full" and not dirty and receipt.get("tree") == rng["tree"]:
             return True, "passing full receipt of the exact tree"
-        applicable = set(verdict["test_files"] or verdict.get("review_test_files") or [])
+        applicable = set(verdict.get("review_test_files") or [])
         if not applicable and verdict["verdict"] == "full-required":
             return False, "an exact-tree full receipt is required because no focused tests are mapped"
         if applicable & set(receipt.get("files_passed") or []):

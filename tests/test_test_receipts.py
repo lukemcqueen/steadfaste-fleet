@@ -331,6 +331,8 @@ def test_review_gate_requires_applicable_focused_evidence_and_retains_full_landi
 
 
 def test_review_rejects_a_passing_run_when_only_unrelated_tests_passed(repo, tmp_path):
+    _write(repo, {"ops/test-map.txt": "always: tests/test_b.py\n"})
+    _commit(repo, "configure an always-selected test")
     base = _git(repo, "rev-parse", "HEAD")
     _write(repo, {"tests/test_a.py": "import pytest\nA = 'src/a.py'\n"
                                     "def test_a(): pytest.skip('applicable test did not exercise code')\n"})
