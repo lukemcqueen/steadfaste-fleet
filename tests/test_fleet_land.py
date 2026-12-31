@@ -340,6 +340,48 @@ def test_pending_deployment_does_not_use_a_stale_remote_ref(tmp_path, monkeypatc
     assert git(host.main, "rev-parse", "origin/main") == tip
 
 
+def test_pending_deploy_waits_for_interrupted_push_journal_reconciliation(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    repo = host.land.Repo(host.main)
+    repo.dir.mkdir(parents=True)
+    base = git(host.main, "rev-parse", "origin/main")
+    host.land.write_json(repo.pending_deployment, {"tip": base, "base": base, "status": "pending"})
+    snapshot = tmp_path / "pre-push-map.tsv"
+    snapshot.write_text("pre-push map\n")
+    tip = host.commit(host.main, "pushed.txt", "push accepted before interruption\n")
+    git(host.main, "push", "-q", "origin", "main")
+    host.land.write_json(repo.in_flight, {"tip": tip, "base": base, "previous_manifest": str(snapshot)})
+    original_fetch = host.land.Landing.fetch
+    attempts = []
+
+    def first_fetch_fails(landing):
+        attempts.append(landing)
+        if len(attempts) == 1:
+            raise host.land.Stop("transient fetch failure")
+        return original_fetch(landing)
+
+    monkeypatch.setattr(host.land.Landing, "fetch", first_fetch_fails)
+    verification = []
+
+    def deploy_command(command, *args):
+        assert not repo.in_flight.exists(), "deployment started before the push journal was resolved"
+        verification.append(command)
+        return 0
+
+    monkeypatch.setattr(host.land, "deployment_command", deploy_command)
+    result = host.run()
+    assert len(attempts) == 1 and repo.in_flight.is_file()
+    assert result["deployment"]["tip"] == base
+    assert "push journal" in " ".join(result["notes"])
+
+    recovered = host.run()
+    assert not repo.in_flight.exists()
+    assert recovered["deployment"]["tip"] == tip
+    assert str(snapshot) in recovered["deployment"]["previous_manifests"]
+    assert str(snapshot) in verification[-1]
+
+
 @pytest.mark.parametrize("push_status", [0, 1])
 def test_push_with_external_advances_checks_the_entire_unverified_range(tmp_path, monkeypatch, push_status):
     monkeypatch.setenv("HOME", str(tmp_path))

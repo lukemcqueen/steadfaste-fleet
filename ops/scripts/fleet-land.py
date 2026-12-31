@@ -605,7 +605,10 @@ class Landing:
             self.pushed = prior["tip"]
         if self.pushed:
             self.save()                             # a deploy takes minutes; the landing itself is known now
-            self.deploy()
+            if self.repo.in_flight.is_file():
+                self.result["notes"].append("deployment verification pending: the push journal has not been reconciled")
+            else:
+                self.deploy()
         for note in self.result["notes"]:
             self.say(note)
         if self.result["landed"] or self.result["left_out"] or self.result["notes"]:
