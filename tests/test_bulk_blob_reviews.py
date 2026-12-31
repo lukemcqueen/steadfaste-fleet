@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -56,6 +57,8 @@ def batch(monkeypatch, tmp_path, request):
     if not getattr(request, "param", False):
         monkeypatch.setattr(mod, "_git_capture", git)
         monkeypatch.setattr(mod, "_range_objects", objects)
+        monkeypatch.setattr(mod, "_bulk_render_inputs",
+                            lambda _repo, paths, _deadline: dict.fromkeys(paths, ("config", "attr")))
         monkeypatch.setattr(mod, "_bulk_repo_key", lambda repo: str(repo / ".git"))
         monkeypatch.setattr(mod, "_range_blobs", lambda *_: dict(blobs))
         monkeypatch.setattr(mod, "_session_push_blobs",
@@ -175,7 +178,7 @@ def test_deletion_only_requires_an_exact_diff_verdict(batch, monkeypatch, tmp_pa
     monkeypatch.setattr(mod, "_review_template_text", lambda _: template)
     lock = {"repo_path": "/tmp", "repo_slug": "tmp"}
     assert "uncovered exact path verdicts" in mod._write_review_receipt(
-        state=lock, bulk_coverage=("test-base", "test-head", mod._rules_rev(template), {}))
+        state=lock, bulk_coverage=("test-base", "test-head", mod._rules_rev(template), {}, {}))
 
     def responder(prompt):
         files = _response(mod, prompt)
@@ -199,7 +202,8 @@ def test_a_concurrent_blocking_write_is_not_replaced_by_a_stale_clean_reply(batc
     def responder(prompt):
         files = _response(mod, prompt)
         objects = mod._range_objects(None, None, None)
-        context = json.dumps({f["path"]: (f["blob_sha"], mod._bulk_diff_identity(objects[f["path"]]))
+        context = json.dumps({f["path"]: (f["blob_sha"], mod._bulk_diff_identity(
+            objects[f["path"]], ("config", "attr")))
                               for f in files}) if refresh_context else None
         peer = mod._db()
         try:
@@ -472,3 +476,68 @@ def test_real_rename_requires_both_paths_at_close_and_push(batch, tmp_path, monk
     del data["reviewed_blobs"]["before.py"]
     receipt.write_text(json.dumps(data))
     assert check() == "0"
+
+    # The exact path and Git objects stay fixed while Git's effective diff policy changes.
+    (repo / ".git" / "info" / "attributes").write_text("after.py -diff\n")
+    assert "Git diff inputs changed" in mod._write_review_receipt(
+        state=lock, bulk_coverage=result["bulk_coverage"])
+
+    def review_remaining(prompt):
+        files = _response(mod, prompt)
+        assert [file["path"] for file in files] == ["before.py"]
+        return json.dumps({"files": files})
+
+    after_attributes_change = mod._complete_blob_reviews(
+        repo, template, {"head_sha": head}, review_remaining, bulk=True)
+    assert after_attributes_change["remaining_paths"] == ["after.py"]
+    assert "binary diff" in after_attributes_change["oversized"]
+
+
+def test_bulk_receipt_incorporates_peer_verdicts_without_requesting_peer_files(batch, monkeypatch,
+                                                                           tmp_path):
+    mod, template, blobs, _ = batch
+    paths = list(blobs)
+    calls = []
+
+    def scope(_repo, sid):
+        owned = set(paths[:7] if sid == "first" else paths[7:])
+        peers = set(blobs) - owned
+        return "test-base", {path: blobs[path] for path in owned}, [], peers, sorted(peers)
+
+    def reviewer(prompt):
+        files = _response(mod, prompt)
+        calls.append([file["path"] for file in files])
+        return json.dumps({"files": files})
+
+    monkeypatch.setattr(mod, "_session_push_blobs", scope)
+    first, second = (mod._complete_blob_reviews(
+        Path("/tmp"), template, {"head_sha": "test-head", "sid": sid}, reviewer, bulk=True)
+        for sid in ("first", "second"))
+    assert first["remaining_paths"] == paths[7:]
+    assert not second["remaining_paths"]
+    assert calls == [paths[:7], paths[7:]]
+    monkeypatch.setattr(mod, "_review_template_text", lambda _: template)
+    assert mod._write_review_receipt(state={"repo_path": "/tmp", "repo_slug": "tmp"},
+                                     bulk_coverage=second["bulk_coverage"]) is None
+    receipt, = tmp_path.glob(".reviewed-*.json")
+    assert json.loads(receipt.read_text())["reviewed_blobs"] == blobs
+
+
+def test_contention_opening_the_review_database_leaves_paths_uncovered(batch, monkeypatch, tmp_path):
+    mod, template, blobs, _ = batch
+    locked_db = tmp_path / "locked.db"
+    monkeypatch.setattr(mod, "LOOP_DB", locked_db)
+    peer = sqlite3.connect(locked_db)
+    try:
+        peer.execute("BEGIN EXCLUSIVE")
+        result = mod._complete_blob_reviews(
+            Path("/tmp"), template, {"head_sha": "test-head"},
+            lambda _: pytest.fail("database contention must stop the review"),
+            budget_s=0.02, bulk=True)
+        assert result["remaining_paths"] == list(blobs)
+        assert "locked" in result["oversized"] or "exhausted" in result["oversized"]
+    finally:
+        peer.close()
+
+    # A failed initialization must leave the schema retryable in the same process.
+    assert not _judge(batch, lambda prompt: json.dumps({"files": _response(mod, prompt)}))["remaining"]

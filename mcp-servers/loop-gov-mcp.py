@@ -2758,11 +2758,33 @@ def _bulk_context_matches(path, encoded_context, keys) -> bool:
             and all(p in keys and identity == list(keys[p][2:4]) for p, identity in context.items()))
 
 
-def _bulk_diff_identity(objects) -> str:
-    return hashlib.sha256(("git-objects-v1 " + " ".join(objects)).encode()).hexdigest()
+def _bulk_render_inputs(repo, paths, deadline):
+    """Pin Git's effective diff configuration and per-path diff attributes."""
+    git = ["git", "-C", str(repo)]
+    config = subprocess.run(
+        [*git, "config", "--null", "--get-regexp", r"^(diff\.|core\.(quotepath|bigfilethreshold)$)"],
+        capture_output=True, timeout=min(15, _bulk_seconds_left(deadline)))
+    if config.returncode not in (0, 1):
+        raise ValueError("Cannot verify Git diff configuration.")
+    version = subprocess.run([*git, "--version"], capture_output=True, check=True,
+                             timeout=min(15, _bulk_seconds_left(deadline))).stdout
+    attrs = subprocess.run(
+        [*git, "check-attr", "-z", "--stdin", "diff"],
+        input=b"".join(path.encode() + b"\0" for path in paths), capture_output=True, check=True,
+        timeout=min(15, _bulk_seconds_left(deadline))).stdout.split(b"\0")[:-1]
+    values = dict(zip(attrs[::3], attrs[2::3]))
+    if set(values) != {path.encode() for path in paths}:
+        raise ValueError("Cannot verify Git diff attributes for the exact review paths.")
+    config_hash = hashlib.sha256(version + b"\0" + config.stdout).hexdigest()
+    return {path: (config_hash, values[path.encode()].hex()) for path in paths}
 
 
-def _bulk_snapshot(repo, base, head, blobs, rules_rev, conn, *, deadline, max_candidates=0):
+def _bulk_diff_identity(objects, render_inputs) -> str:
+    return hashlib.sha256(("git-objects-v2 " + " ".join((*objects, *render_inputs))).encode()).hexdigest()
+
+
+def _bulk_snapshot(repo, base, head, blobs, rules_rev, conn, *, deadline, max_candidates=0,
+                   peer_paths=()):
     """Look up exact changed objects in one Git call, then render only uncovered candidates."""
     repo_key = _bulk_repo_key(repo)
     if not repo_key or not rules_rev:
@@ -2771,12 +2793,13 @@ def _bulk_snapshot(repo, base, head, blobs, rules_rev, conn, *, deadline, max_ca
     if objects is None or any(path not in objects or objects[path][3] != sha
                               for path, sha in blobs.items()):
         raise ValueError("Cannot pin the bulk review paths and blob identities to the Git range.")
+    render_inputs = _bulk_render_inputs(repo, blobs, deadline)
     keys, prior, refused = {}, {}, []
     for path, sha in sorted(blobs.items()):
         _bulk_seconds_left(deadline)
         # The old and new Git objects and modes pin both sides of the patch.
         # The explicit prefix separates this identity from old rendered-patch hashes.
-        key = (repo_key, path, sha, _bulk_diff_identity(objects[path]), rules_rev)
+        key = (repo_key, path, sha, _bulk_diff_identity(objects[path], render_inputs[path]), rules_rev)
         keys[path] = key
         recorded = conn.execute(
             "SELECT verdict, findings_json, batch_context, write_id FROM bulk_path_reviews"
@@ -2788,7 +2811,7 @@ def _bulk_snapshot(repo, base, head, blobs, rules_rev, conn, *, deadline, max_ca
     candidates = []
     # Keep half of the remaining window for a response and the durable write.
     prepare_until = time.monotonic() + _bulk_seconds_left(deadline) / 2
-    for path in (p for p in keys if p not in rows):
+    for path in (p for p in keys if p not in rows and p not in peer_paths):
         if len(candidates) >= max_candidates:
             break
         try:
@@ -2817,11 +2840,13 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, budg
     from contextlib import closing
 
     deadline = time.monotonic() + budget_s
-    rows, replies, failed, refused = {}, {}, [], []
-    conn = _db()
+    rows, replies, failed, refused, keys = {}, {}, [], [], {}
+    conn = None
     try:
+        conn = _db(timeout=min(30, _bulk_seconds_left(deadline)))
         keys, rows, candidates, refused, prior = _bulk_snapshot(
-            repo, base, head, blobs, ctx["rules_rev"], conn, deadline=deadline, max_candidates=cap)
+            repo, base, head, blobs, ctx["rules_rev"], conn, deadline=deadline, max_candidates=cap,
+            peer_paths=ctx.get("peer_paths", ()))
         if candidates and cap > 0:
             pool = ThreadPoolExecutor(max_workers=1)
             try:
@@ -2829,6 +2854,13 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, budg
                 future = pool.submit(_bulk_blob_reviews, template, ctx, candidates, run_reviewer, cap)
                 replies, oversized = future.result(timeout=left)
                 refused.extend(oversized)
+                objects = _range_objects(repo, base, head, timeout=min(15, _bulk_seconds_left(deadline)))
+                render_inputs = _bulk_render_inputs(repo, keys, deadline)
+                if objects is None or any(
+                    _bulk_diff_identity(objects[path], render_inputs[path]) != key[3]
+                    for path, key in keys.items()
+                ):
+                    raise ValueError("Git diff inputs changed during the bulk review.")
                 context = json.dumps({path: keys[path][2:4] for path in sorted(replies)})
                 with closing(_db(timeout=min(30, _bulk_seconds_left(deadline)))) as writer, writer:
                     writer.executemany(
@@ -2856,10 +2888,11 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, budg
                 log.warning("bulk review failed: %s", exc)
             finally:
                 pool.shutdown(wait=False, cancel_futures=True)
-    except (ValueError, TimeoutError, sqlite3.Error) as exc:
+    except (ValueError, TimeoutError, OSError, subprocess.SubprocessError, sqlite3.Error) as exc:
         refused.append(str(exc))
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
     covered = _bulk_covered_paths(rows)
     remaining = sorted(set(blobs) - covered)
     return {
@@ -2870,7 +2903,8 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, budg
         "blocking": [finding for row in rows.values()
                      for finding in _blocking_findings(row["findings_json"])[0]],
         "bulk_rows": rows,
-        "bulk_coverage": (base, head, ctx["rules_rev"], {path: blobs[path] for path in covered}),
+        "bulk_coverage": (base, head, ctx["rules_rev"], {path: blobs[path] for path in covered},
+                          {path: keys[path][3] for path in covered}),
     }
 
 
@@ -2893,7 +2927,10 @@ def _complete_blob_reviews(repo: Path, template: str, ctx: dict, run_reviewer,
     """
     base, blobs, deleted, peers, dropped = _session_push_blobs(repo, str(ctx.get("sid") or ""))
     if bulk:
-        blobs.update(dict.fromkeys((path for path in deleted if path not in peers), BLOB_DELETED))
+        blobs.update(dict.fromkeys(deleted, BLOB_DELETED))
+        if dropped:
+            exact = _range_blobs(repo, base, ctx["head_sha"]) or {}
+            blobs.update({path: exact.get(path, "") for path in dropped})
     elif deleted:
         log.info("per-blob pass: %d path(s) do not exist at this tip — not demanded (a deletion has "
                  "no diff to judge): %s", len(deleted), ", ".join(deleted[:8]))
@@ -2904,14 +2941,14 @@ def _complete_blob_reviews(repo: Path, template: str, ctx: dict, run_reviewer,
         return {"verdicts": {}, "remaining": [], "calls": 0, "blocking": [],
                 "peer_session_paths": sorted(peers), "deleted_paths": deleted,
                 **({"bulk_rows": {}, "bulk_coverage": (
-                    base, ctx["head_sha"], _rules_rev(template), {})} if bulk else {})}
+                    base, ctx["head_sha"], _rules_rev(template), {}, {})} if bulk else {})}
     # The RULES the reviewer is given ARE the template text, so that text is fingerprinted
     # and stored with every verdict: a rule change then invalidates the verdicts it
     # supersedes, instead of leaving them to refuse a close the new rules call clean.
     # `rules_rev` also rides in the ctx so the material builder asks the coverage question under
     # the SAME revision (it would otherwise re-read the template once per blob).
     _rev = _rules_rev(template)
-    ctx = dict(ctx, base=base, rules_rev=_rev)
+    ctx = dict(ctx, base=base, rules_rev=_rev, peer_paths=peers)
     if bulk:
         result = _review_bulk(repo, base, ctx["head_sha"], blobs, template, ctx, run_reviewer,
                               cap, budget_s, reviewer_label)
@@ -3082,9 +3119,10 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
         # is a statement about the CONTENT, and the agent has to be told which one it is looking
         # at — the same sentence for both is what made this a one-way gate.
         no_work_line = ""
+        peer_pending = set(pb.get("remaining_paths", ())) & set(pb.get("peer_session_paths", ()))
         if pb.get("oversized"):
             no_work_line = f"  {pb['oversized']} No verbatim review was possible for those files.\n"
-        elif not pb.get("calls"):
+        elif not pb.get("calls") and not peer_pending:
             if pb.get("failed"):
                 # A timeout is NOT "nothing left to try": the blob was attempted and
                 # the reviewer did not answer in time. Retrying the close is the fix;
@@ -3127,6 +3165,8 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
                 _push_range_blobs(repo) or {}, rules_rev=_rules_rev(template)))
         paths_line = ("  never judged — still need a verdict:\n" + _path_list(remaining_paths)
                       ) if remaining_paths else ""
+        peer_line = ("  waiting for exact verdicts from the owning session(s):\n"
+                     + _path_list(sorted(peer_pending))) if peer_pending else ""
         judged_paths_line = (
             "  judged and NOT clean — resolve the findings for these paths:\n" + _path_list(judged_paths)
         ) if judged_paths else ""
@@ -3139,6 +3179,7 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
             f"{failed_line}"
             f"{judged_line}"
             f"{paths_line}"
+            f"{peer_line}"
             f"{judged_paths_line}\n"
             "Verdicts are keyed by path and exact blob content, so closing again continues from here "
             "instead of redoing what is already judged "
@@ -3343,7 +3384,7 @@ def _write_review_receipt(cycle_id=None, args: dict | None = None,
                     no_op=True)
             return _receipt_bail(f"range {base[:12]}..{head[:12]} lists no files")
         if bulk_coverage is not None:
-            reviewed_base, reviewed_head, reviewed_rules, reviewed_blobs = bulk_coverage
+            reviewed_base, reviewed_head, reviewed_rules, reviewed_blobs, reviewed_diffs = bulk_coverage
             if (base, head) != (reviewed_base, reviewed_head):
                 return _receipt_bail("the tip or base changed after bulk review")
             if reviewed_rules != _rules_rev(_review_template_text(repo_path)):
@@ -3355,6 +3396,11 @@ def _write_review_receipt(cycle_id=None, args: dict | None = None,
                 return _receipt_bail("reviewed paths do not match the exact bulk review range")
             if any(objects[path][3] != sha for path, sha in reviewed_blobs.items()):
                 return _receipt_bail("reviewed blob identities do not match the exact bulk review range")
+            render_inputs = _bulk_render_inputs(repo_path, files, time.monotonic() + timeout
+                                                if deadline is None else deadline)
+            if any(_bulk_diff_identity(objects[path], render_inputs[path]) != reviewed_diffs.get(path)
+                   for path in files):
+                return _receipt_bail("Git diff inputs changed after bulk review")
             if deadline is not None:
                 _bulk_seconds_left(deadline)
         else:
@@ -4112,7 +4158,7 @@ def _decision_class(decision) -> str:
     return text
 
 
-def _ensure_schema(conn: sqlite3.Connection) -> None:
+def _ensure_schema(conn: sqlite3.Connection, timeout: float) -> None:
     """Run schema DDL once per DATABASE (guard: _SCHEMA_DONE), not once per process.
 
     2026-09-29 friction fix: the DDL block was previously inlined in _db()
@@ -4131,12 +4177,19 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     passing in isolation — the signature of order-dependent global state). The
     guard is now keyed by the database FILE the connection is attached to.
     """
-    global _SCHEMA_DONE
     key = _db_file(conn)
-    with _SCHEMA_LOCK:
+    if not _SCHEMA_LOCK.acquire(timeout=timeout):
+        raise TimeoutError("timed out waiting for the governance database schema")
+    try:
         if key in _SCHEMA_DONE:
             return
+        _init_schema(conn)
         _SCHEMA_DONE.add(key)
+    finally:
+        _SCHEMA_LOCK.release()
+
+
+def _init_schema(conn: sqlite3.Connection) -> None:
     conn.execute(
         """CREATE TABLE IF NOT EXISTS loop_cycles (
             id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -4307,6 +4360,7 @@ def _db(*, timeout: float = 30.0) -> sqlite3.Connection:
     their verification is unchanged — concurrency safety is not relaxed.
     """
     LOOP_DB.parent.mkdir(parents=True, exist_ok=True)
+    started = time.monotonic()
     # timeout=busy_timeout: wait up to 30s for a concurrent writer to release
     # (default 5s is too short under real interleaved begin_change contention).
     conn = sqlite3.connect(str(LOOP_DB), timeout=timeout)
@@ -4333,7 +4387,11 @@ def _db(*, timeout: float = 30.0) -> sqlite3.Connection:
         except sqlite3.OperationalError as e:
             log.warning("loop-gov: could not verify pragmas on %s: %s", LOOP_DB, e)
 
-    _ensure_schema(conn)
+    try:
+        _ensure_schema(conn, max(0, timeout - (time.monotonic() - started)))
+    except Exception:
+        conn.close()
+        raise
     return conn
 
 
@@ -7819,7 +7877,7 @@ def _invalidate_range_blob_verdicts(repo: Optional[Path], base: str, *,
         try:
             keys, rows, _, _, _ = _bulk_snapshot(repo, base, "HEAD", blobs, rules_rev, conn,
                                                   deadline=time.monotonic() + 15)
-        except (ValueError, TimeoutError):
+        except (ValueError, TimeoutError, OSError, subprocess.SubprocessError):
             keys, rows = {}, {}
         for path in set(rows) - _bulk_covered_paths(rows):
             cur = conn.execute("DELETE FROM bulk_path_reviews WHERE repo_key=? AND path=?"

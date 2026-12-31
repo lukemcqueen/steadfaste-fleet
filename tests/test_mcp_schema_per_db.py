@@ -66,4 +66,4 @@ def test_the_guard_is_the_process_global_it_replaced(tmp_path, monkeypatch):
     """
     assert hasattr(mcp, "_ensure_schema"), "loop-gov-mcp no longer has _ensure_schema"
     source = _MCP_PATH.read_text()
-    assert "_ensure_schema(conn)" in source, "the DDL entry point moved — re-derive this test"
+    assert "_ensure_schema(conn," in source, "the DDL entry point moved — re-derive this test"
