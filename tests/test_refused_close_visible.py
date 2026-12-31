@@ -467,6 +467,61 @@ def test_focused_only_receipt_expires_during_temporary_write(tmp_path, monkeypat
     assert not list(mcp.GOVERNANCE_STATE_DIR.iterdir())
 
 
+def test_prior_unpushed_commits_require_exact_push_range_coverage(tmp_path, monkeypatch):
+    repo = _make_repo(tmp_path)
+    monkeypatch.setattr(mcp, "LOOP_DB", tmp_path / "loop-governance.db")
+    monkeypatch.setattr(mcp, "_SCHEMA_DONE", set())
+    monkeypatch.setattr(mcp, "GOVERNANCE_STATE_DIR", tmp_path / "receipts")
+    monkeypatch.setattr(mcp, "_reviewer_backend", lambda: "llm")
+    monkeypatch.setattr(mcp, "_reviewer_label", lambda _: "fixture")
+    monkeypatch.setattr(mcp, "_review_skip_needed", lambda _: (True, "A0"))
+    mcp._db().close()
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+
+    (repo / "mcp-servers/big.py").unlink()
+    push_base = git("rev-parse", "HEAD")
+    git("update-ref", "refs/remotes/origin/main", push_base)
+    (repo / "old.txt").write_text("an earlier unpushed change\n")
+    git("add", "-A")
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "2020-01-01T00:00:00Z")
+    git("commit", "-qm", "earlier work")
+    window_base = git("rev-parse", "HEAD")
+    (repo / "new.txt").write_text("the current cycle change\n")
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "2024-01-01T00:00:00Z")
+    git("add", "new.txt")
+    git("commit", "-qm", "current work")
+    head = git("rev-parse", "HEAD")
+    lock = {"repo_path": str(repo), "repo_slug": SLUG, "session_id": "fixture",
+            "task_id": "fixture", "started_at": "2022-01-01T00:00:00Z"}
+    cycle = {"id": 978}
+    assert mcp._review_window_base(repo, lock) == window_base != push_base
+    assert mcp._focused_review_gate(lock, cycle) is None
+    received = []
+    marker = {}
+
+    def refuse(cycle_id, verdict, _findings, _lock):
+        marker.update(cycle_id=cycle_id, verdict=verdict)
+
+    def reviewer(prompt, **_kwargs):
+        files = json.loads(prompt.partition(f"\n{mcp.REVIEW_MARKER}\n")[2])["files"]
+        received.append({f["path"]: f["blob_sha"] for f in files})
+        return json.dumps({"files": [{"path": f["path"], "blob_sha": f["blob_sha"],
+                                     "verdict": "CLEAN", "findings": []} for f in files]})
+
+    monkeypatch.setattr(mcp, "_call_reviewer", reviewer)
+    monkeypatch.setattr(mcp, "_mark_close_refused", refuse)
+    assert mcp._adversarial_review_gate(lock, cycle, session_repo=repo) is None
+    assert mcp._review_bulk_gate(lock, cycle, require_full=mcp._requires_bulk_review(978, None, marker),
+                                budget_s=240) is None
+    assert len(received) == 1 and {"old.txt", "new.txt"} <= received[0].keys()
+    assert mcp._write_review_receipt(state=lock, bulk_coverage=cycle["_bulk_coverage"],
+                                     focused_range=(push_base, head)) is None
+    receipt, = mcp.GOVERNANCE_STATE_DIR.glob(".reviewed-*.json")
+    assert json.loads(receipt.read_text())["reviewed_blobs"] == received[0]
+
+
 def test_tests_do_not_pollute_the_production_log() -> None:
     """Running the gate under test must not append to the governance audit log.
 

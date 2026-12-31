@@ -228,27 +228,33 @@ def test_a_concurrent_blocking_write_is_not_replaced_by_a_stale_clean_reply(batc
         conn.close()
 
 
-def test_a_blocking_reply_survives_a_concurrent_clean_insert(batch):
+def test_a_blocking_reply_survives_a_concurrent_clean_insert(batch, monkeypatch, tmp_path):
     mod, _, blobs, diffs = batch
     target = "f00.py"
+    template = batch[1]
+    lock = {"repo_path": "/tmp", "repo_slug": "tmp"}
+    monkeypatch.setattr(mod, "_review_template_text", lambda _: template)
+    checker_spec = importlib.util.spec_from_file_location(
+        "live_bulk_receipt_check", SERVER.parent.parent / mod._REVIEW_RECEIPT_CHECK_REL)
+    checker = importlib.util.module_from_spec(checker_spec)
+    checker_spec.loader.exec_module(checker)
 
     def reviewer(prompt):
         files = _response(mod, prompt)
         finding = next(file for file in files if file["path"] == target)
-        context = json.dumps({target: (blobs[target], mod._bulk_diff_identity(diffs[target]))})
-        with mod.closing(mod._db()) as conn, conn:
-            conn.execute(
-                "INSERT INTO bulk_path_reviews (repo_key, path, blob_sha, diff_hash, rules_rev,"
-                " verdict, findings_json, reviewer_model, ts, batch_context, write_id)"
-                " VALUES (?, ?, ?, ?, ?, 'CLEAN', '[]', 'peer', '', ?, 'peer-insert')",
-                (mod._bulk_repo_key(Path("/tmp")), target, blobs[target],
-                 mod._bulk_diff_identity(diffs[target]), mod._bulk_rules_rev(batch[1]), context))
+        peer = _judge(batch, lambda prompt: json.dumps({"files": _response(mod, prompt)}))
+        assert not peer["remaining_paths"]
+        assert mod._write_review_receipt(state=lock, bulk_coverage=peer["bulk_coverage"]) is None
+        receipt, = tmp_path.glob(".reviewed-*.json")
+        assert checker.authorises(json.loads(receipt.read_text()), "test-head", "test-base", blobs)
         finding.update(verdict="FINDINGS", findings=[_finding("high")])
         return json.dumps({"files": files})
 
     result = _judge(batch, reviewer)
     assert result["remaining_paths"] == [target]
     assert [finding["finding_id"] for finding in result["blocking"]] == ["ADV-test-1"]
+    receipt, = tmp_path.glob(".reviewed-*.json")
+    assert not checker.authorises(json.loads(receipt.read_text()), "test-head", "test-base", blobs)
     reused = _judge(batch, lambda _: pytest.fail("an unchanged known blocker needs no new review"))
     assert reused["blocking"] == result["blocking"]
 

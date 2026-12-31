@@ -49,8 +49,10 @@ missing value, unresolvable revision, or uncovered blob prints 0. Anything that 
 not an explicit, matching CLEAN is a no.
 """
 import json
+import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from pathlib import Path
 
 # Both sides of the comparison use this convention for a path that no longer
@@ -96,6 +98,31 @@ def _covered(reviewed, queried):
     return True
 
 
+def _bulk_versions_current(evidence, blobs):
+    """Recheck exact verdict versions in a single read snapshot of the local store."""
+    if not isinstance(evidence, dict):
+        return False
+    database, repo_key, rules_rev = (evidence.get(k) for k in ("database", "repo_key", "rules_rev"))
+    diffs, versions = evidence.get("diffs"), evidence.get("versions")
+    if (not all(isinstance(value, str) and value for value in (database, repo_key, rules_rev))
+            or not isinstance(diffs, dict) or not isinstance(versions, dict)
+            or set(diffs) != set(blobs) or set(versions) != set(blobs)):
+        return False
+    try:
+        uri = Path(database).as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=0)) as conn:
+            conn.execute("BEGIN")
+            for path, sha in blobs.items():
+                row = conn.execute(
+                    "SELECT write_id FROM bulk_path_reviews WHERE repo_key=? AND path=? AND blob_sha=?"
+                    " AND diff_hash=? AND rules_rev=?", (repo_key, path, sha, diffs[path], rules_rev)).fetchone()
+                if row is None or not versions[path] or row[0] != versions[path]:
+                    return False
+            return True
+    except (OSError, ValueError, sqlite3.Error):
+        return False
+
+
 def authorises(receipt, tip, base, queried_blobs=None):
     if not isinstance(receipt, dict):
         return False
@@ -122,7 +149,9 @@ def authorises(receipt, tip, base, queried_blobs=None):
         # A different base or tip can change the reviewed diff even for an identical blob.
         # A fresh close can reuse the stored verdict when that diff still matches.
         return (exact and _covered(receipt.get("reviewed_blobs"), queried_blobs)
-                and set(receipt["reviewed_blobs"]) == set(queried_blobs))
+                and set(receipt["reviewed_blobs"]) == set(queried_blobs)
+                and ("bulk_verdicts" not in receipt
+                     or _bulk_versions_current(receipt["bulk_verdicts"], queried_blobs)))
     if exact:
         return True
     # Content coverage — only when the caller could resolve the range's blobs.

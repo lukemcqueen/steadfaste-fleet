@@ -270,7 +270,7 @@ if [[ -z "$DOCTOR_ONLY" ]]; then
     # in fleet-update.sh), so the record says where inside the deploy the time went.
     if ! FLEET_DOGFOOD_RUNS="$_RUNS" FLEET_DOGFOOD_RUN_ID="$_RUN_ID" \
       bash "$UPDATE" ${FORCE:-} 2>&1 | awk '{ print "   " $0; fflush() }'; then
-      [[ -z "$DEPLOY_TIP" ]] || exit 1
+      exit 1
     fi
     echo "   ✓ deploy: $((SECONDS - _P0))s"
   else

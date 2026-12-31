@@ -221,6 +221,14 @@ def test_dogfood_within_its_limit_is_quiet_and_records_a_failed_run_too(tmp_path
     assert end["ev"] == "end" and end["rc"] == 1
 
 
+def test_ordinary_dogfood_propagates_update_failure_even_with_a_clean_doctor(tmp_path):
+    home, env = dogfood_home(tmp_path, "print('all good')\n")
+    (home / "steadfaste-fleet" / "ops/scripts/fleet-update.sh").write_text("exit 17\n")
+    done = subprocess.run(["bash", str(DOGFOOD)], capture_output=True, text=True, env=env, timeout=60)
+    assert done.returncode != 0
+    assert "✓ deploy:" not in done.stdout and "DOGFOOD PASSED" not in done.stdout
+
+
 def test_a_limit_written_with_a_leading_zero_is_still_a_number(tmp_path):
     """Known-bad: 0900 written as-is is bad JSON (the doctor would skip the whole run) and a bad octal number."""
     home, env = dogfood_home(tmp_path, "print('all good')\n")

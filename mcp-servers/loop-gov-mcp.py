@@ -3630,7 +3630,12 @@ def _write_review_receipt(cycle_id=None, args: dict | None = None,
             "reviewed_at": _now_iso(),
         }
         if bulk_coverage is not None:
+            repo_key = _bulk_repo_key(repo_path, deadline)
             receipt["review_scope"] = "path-and-diff"
+            receipt["bulk_verdicts"] = {
+                "database": str(LOOP_DB.resolve()), "repo_key": repo_key,
+                "rules_rev": reviewed_rules, "diffs": reviewed_diffs, "versions": versions,
+            }
         GOVERNANCE_STATE_DIR.mkdir(parents=True, exist_ok=True)
         path = GOVERNANCE_STATE_DIR / (REVIEW_RECEIPT_PREFIX + slug + "-" + head + ".json")
         tmp = path.with_suffix(".tmp")
@@ -3645,7 +3650,6 @@ def _write_review_receipt(cycle_id=None, args: dict | None = None,
                 stack.enter_context(current)
                 current.execute("BEGIN IMMEDIATE")
                 current.set_progress_handler(lambda: int(time.monotonic() >= receipt_deadline), 1000)
-                repo_key = _bulk_repo_key(repo_path, receipt_deadline)
                 keys = {name: (repo_key, name, reviewed_blobs[name], reviewed_diffs[name], reviewed_rules)
                         for name in files}
                 rows = _bulk_matching_rows(_bulk_recorded_rows(current, keys, receipt_deadline), keys)
@@ -9102,6 +9106,13 @@ def _review_committed_range(lock: dict, cycle: dict, force: bool,
         "has_uncommitted_code": bool(cx.get("has_uncommitted_code", False)),
         "is_complex": bool(cx.get("is_complex", False)),
     })
+    focused_range = cycle.get("_focused_review_range")
+    window_base = _review_window_base(repo, lock) if focused_range else None
+    if focused_range and focused_range[0] != focused_range[1] and window_base not in ("HEAD", focused_range[0]):
+        # A narrow cycle cannot authorize older commits in the push range.
+        # Let the exact batch pass cover the outstanding paths in one request.
+        _mark_close_refused(cycle.get("id", 0), "REVIEW_INCOMPLETE", "[]", lock)
+        return None
     if _skip:
         log.info("self-adversarial review: cycle %s %s (%s lines, %s files, "
                  "class %s) — no model judge", cycle.get("id"),
@@ -9120,10 +9131,9 @@ def _review_committed_range(lock: dict, cycle: dict, force: bool,
     task_id = lock.get("task_id", "")
     description = lock.get("description", "")
     outcome_note = cycle.get("outcome_note") or "(no note)"
-    focused_range = cycle.get("_focused_review_range")
     review_head = focused_range[1] if focused_range else "HEAD"
     review_refs = {"head": review_head} if focused_range else {}
-    _base = _review_window_base(repo, lock)
+    _base = window_base if window_base is not None else _review_window_base(repo, lock)
     if focused_range and _base == "HEAD":
         _base = review_head
     _author = _agent_author(repo)
