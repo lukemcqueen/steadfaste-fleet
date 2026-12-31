@@ -664,6 +664,7 @@ class Landing:
             if legacy:
                 self.result["deployment"]["legacy_restore_incomplete"] = True
         if remote_advanced:
+            self.result["deployment"]["base"] = base
             self.result["deployment"]["external_successor"] = True
         self.pushed = tip
         self.result["notes"].append(f"restoring governed deployment at {tip[:9]} after a rejected push")
