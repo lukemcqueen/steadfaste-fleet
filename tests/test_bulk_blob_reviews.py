@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -26,7 +27,7 @@ def batch(monkeypatch, tmp_path):
     blobs = {f"f{i:02}.py": f"{i + 1:040x}" for i in range(14)}
     diffs = {path: f"diff for {path}\n+new line\n" for path in blobs}
 
-    def git(_repo, *args):
+    def git(_repo, *args, **_kwargs):
         if args == ("rev-parse", "--abbrev-ref", "HEAD"):
             return "test"
         if args == ("rev-parse", "--short", "HEAD"):
@@ -103,14 +104,18 @@ def test_more_aliases_than_one_batch_get_independent_verdicts(batch, monkeypatch
         return json.dumps({"files": files})
 
     cap = mod.CLOSE_BLOBS_PER_WINDOW
-    assert _judge(batch, responder)["remaining"] == [sha] * (len(paths) - cap)
+    partial = _judge(batch, responder)
+    assert partial["remaining"] == [sha] * (len(paths) - cap)
     monkeypatch.setattr(mod, "_review_template_text", lambda _: batch[1])
     lock = {"repo_path": "/tmp", "repo_slug": "tmp"}
-    assert "uncovered exact path verdicts" in mod._write_review_receipt(state=lock, require_bulk=True)
+    assert "uncovered exact path verdicts" in mod._write_review_receipt(
+        state=lock, bulk_coverage=partial["bulk_coverage"])
     assert not list(tmp_path.glob(".reviewed-*.json"))
-    assert not _judge(batch, responder)["remaining"]
+    complete = _judge(batch, responder)
+    assert not complete["remaining"]
     assert requests == [paths[:cap], paths[cap:]]
-    assert mod._write_review_receipt(state=lock, require_bulk=True) is None
+    monkeypatch.setattr(mod, "_bulk_snapshot", lambda *a, **k: pytest.fail("do not rescan receipt diffs"))
+    assert mod._write_review_receipt(state=lock, bulk_coverage=complete["bulk_coverage"]) is None
     receipt, = tmp_path.glob(".reviewed-*.json")
     assert json.loads(receipt.read_text())["reviewed_blobs"] == dict.fromkeys(paths, sha)
 
@@ -160,18 +165,74 @@ def test_deletion_only_requires_an_exact_diff_verdict(batch, monkeypatch, tmp_pa
     monkeypatch.setattr(mod, "_session_push_blobs", lambda *_: ("test-base", {}, [path], set(), []))
     monkeypatch.setattr(mod, "_review_template_text", lambda _: template)
     lock = {"repo_path": "/tmp", "repo_slug": "tmp"}
-    assert "uncovered exact path verdicts" in mod._write_review_receipt(state=lock, require_bulk=True)
+    assert "uncovered exact path verdicts" in mod._write_review_receipt(
+        state=lock, bulk_coverage=("test-base", "test-head", mod._rules_rev(template), {}))
 
     def responder(prompt):
         files = _response(mod, prompt)
         assert [(f["path"], f["blob_sha"]) for f in files] == [(path, mod.BLOB_DELETED)]
         return json.dumps({"files": files})
 
-    assert not _judge(batch, responder)["remaining"]
-    assert mod._write_review_receipt(state=lock, require_bulk=True) is None
+    result = _judge(batch, responder)
+    assert not result["remaining"]
+    assert mod._write_review_receipt(state=lock, bulk_coverage=result["bulk_coverage"]) is None
     receipt, = tmp_path.glob(".reviewed-*.json")
     assert json.loads(receipt.read_text())["reviewed_blobs"] == {path: mod.BLOB_DELETED}
 
+
+@pytest.mark.parametrize("refresh_context", [False, True])
+def test_a_concurrent_blocking_write_is_not_replaced_by_a_stale_clean_reply(batch, refresh_context):
+    mod, _, blobs, diffs = batch
+    target = "f00.py"
+    _judge(batch, lambda prompt: json.dumps({"files": _response(mod, prompt)}))
+    diffs["f01.py"] += "+different sibling context\n"
+
+    def responder(prompt):
+        files = _response(mod, prompt)
+        context = json.dumps({f["path"]: (f["blob_sha"], mod._bulk_diff_hash({"diff": diffs[f["path"]]}))
+                              for f in files}) if refresh_context else None
+        peer = mod._db()
+        try:
+            with peer:
+                peer.execute("UPDATE bulk_path_reviews SET verdict='FINDINGS', findings_json=?, write_id=?,"
+                             " batch_context=COALESCE(?,batch_context) WHERE path=? AND blob_sha=?",
+                             ('[{"severity":"high","finding_id":"peer-finding"}]', "peer-write", context,
+                              target, blobs[target]))
+        finally:
+            peer.close()
+        return json.dumps({"files": files})
+
+    result = _judge(batch, responder)
+    assert target in result["remaining_paths"]
+    assert bool(result["blocking"]) is refresh_context
+    conn = mod._db()
+    try:
+        assert conn.execute("SELECT verdict FROM bulk_path_reviews WHERE path=?", (target,)).fetchone()[0] == "FINDINGS"
+    finally:
+        conn.close()
+
+
+def test_the_deadline_bounds_the_snapshot_of_a_range_larger_than_one_batch(batch, monkeypatch):
+    mod, template, blobs, _ = batch
+    elapsed = 0
+    visited = []
+    read_file = mod._bulk_file
+
+    def slow_file(repo, base, head, path, sha, deadline):
+        nonlocal elapsed
+        result = read_file(repo, base, head, path, sha, deadline)
+        visited.append(path)
+        elapsed += 1
+        return result
+
+    monkeypatch.setattr(mod, "_bulk_file", slow_file)
+    monkeypatch.setattr(mod, "time", SimpleNamespace(monotonic=lambda: elapsed))
+    result = mod._complete_blob_reviews(Path("/tmp"), template, {"head_sha": "test-head"},
+                                        lambda _: pytest.fail("no time remains for a batch"),
+                                        cap=2, budget_s=3, bulk=True)
+    assert visited == list(blobs)[:3]
+    assert result["remaining_paths"] == list(blobs)
+    assert "close window was exhausted" in result["oversized"]
 def test_close_reviews_fourteen_files_in_one_request_and_keeps_receipt_coverage(batch, monkeypatch):
     mod, template, blobs, _ = batch
     monkeypatch.setattr(mod, "_lock_repo", lambda _: Path("/tmp"))
