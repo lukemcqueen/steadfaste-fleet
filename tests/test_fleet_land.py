@@ -319,7 +319,9 @@ def test_push_with_external_advances_checks_the_entire_unverified_range(tmp_path
     repo.dir.mkdir(parents=True)
     initial = git(host.main, "rev-parse", "origin/main")
     host.land.write_json(repo.pending_deployment, {"tip": initial, "base": initial, "status": "pending"})
-    host.commit(host.main, "before-push.txt", "first external advance\n")
+    script_name = "ops/scripts/fleet-dogfood.sh"
+    (host.main / script_name).parent.mkdir(parents=True)
+    host.commit(host.main, script_name, "exit 2 # old script rejects the new option\n")
     git(host.main, "push", "-q", "origin", "main")
     topic = host.branch("topic", file="topic.txt")
     host.close(topic)
@@ -331,7 +333,8 @@ def test_push_with_external_advances_checks_the_entire_unverified_range(tmp_path
         result = real_git(tree, *args, **kwargs)
         if args == ("push", "origin", "HEAD:refs/heads/main"):
             assert result.returncode == 0
-            after_push.append(host.commit(tree, "after-push.txt", "second external advance\n"))
+            after_push.append(host.commit(tree, script_name,
+                '[[ "$2" == "--deploy-tip=$(git rev-parse HEAD)" ]]\n'))
             git(tree, "push", "-q", "origin", "HEAD:main")
             result.returncode = push_status
         return result
@@ -361,7 +364,13 @@ def test_push_with_external_advances_checks_the_entire_unverified_range(tmp_path
     monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")
     monkeypatch.setattr(host.land, "git", push_with_successor)
     monkeypatch.setattr(host.land, "_lib", library)
-    monkeypatch.setattr(host.land, "deployment_command", lambda cmd, *_: commands.append(cmd) or 0)
+    def deploy_command(cmd, worktree, *_):
+        commands.append(cmd)
+        if cmd[0] == "bash":
+            return subprocess.run(cmd, cwd=worktree, check=False).returncode
+        return 0
+
+    monkeypatch.setattr(host.land, "deployment_command", deploy_command)
     deployment = host.run()["deployment"]
     [tip] = after_push
     assert checks == [("test", initial, tip), ("review", initial, tip)]

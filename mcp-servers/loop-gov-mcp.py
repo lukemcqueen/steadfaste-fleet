@@ -8255,6 +8255,8 @@ def _rereview_change(args: dict) -> CallToolResult:
 
         cycle = dict(row)
         cycle["outcome_note"] = new_note
+        review_started = time.monotonic()
+        cycle["_review_deadline"] = review_started + CLOSE_TOTAL_BUDGET_S
         focused_block = _focused_review_gate(lock, cycle)
         if focused_block is not None:
             return focused_block
@@ -8270,7 +8272,6 @@ def _rereview_change(args: dict) -> CallToolResult:
              cycle_id, task_id, old_verdict)
 
     previous_marker = dict((_read_lock(args) or {}).get("close_refused") or {})
-    review_started = time.monotonic()
     block = _adversarial_review_gate(lock, cycle, force=True, medium_gate=False)
     if block is not None:
         # The gate already recorded the fresh verdict; report it plainly.
@@ -9257,13 +9258,20 @@ def _adversarial_review_gate(lock: dict, cycle: dict,
         _mark_close_refused(cycle.get("id", 0), "REVIEW_INCOMPLETE", "[]", lock)
         return None
 
+    review_deadline = cycle.get("_review_deadline")
     try:
-        _check_focused_review_range(repo, focused_range)
+        _check_focused_review_range(repo, focused_range, review_deadline)
+        review_options = ({"timeout": _bulk_seconds_left(review_deadline)}
+                          if review_deadline is not None else {})
     except _FocusedReviewRangeChanged as exc:
         return CallToolResult(content=[TextContent(type="text", text=f"Cannot start code review: {exc}")],
                               isError=True)
+    except TimeoutError:
+        return CallToolResult(content=[TextContent(
+            type="text", text="Cannot start code review: the review window was spent during preparation.")],
+            isError=True)
     try:
-        reviewer_text = _call_reviewer(prompt, author=_author, cx=cx)
+        reviewer_text = _call_reviewer(prompt, author=_author, cx=cx, **review_options)
     except CodexReviewTimeout:
         _mark_close_refused(cycle.get("id", 0), "RANGE_REVIEW_TIMEOUT", "[]", lock)
         return None
@@ -9685,6 +9693,7 @@ def _end_change(args: dict) -> CallToolResult:
     if plan_block is not None:
         return plan_block
     cycle_data = cycle_data or {}
+    cycle_data["_review_deadline"] = close_started + CLOSE_TOTAL_BUDGET_S
     previous_marker = dict(lock.get("close_refused") or {})
     previous_review = None if _eval_off else _stored_review(cycle_data.get("id"))
     focused_block = None if _eval_off else _focused_review_gate(lock, cycle_data)
@@ -9816,8 +9825,14 @@ def _focused_review_gate(lock: dict, cycle: dict) -> CallToolResult | None:
     check = _TEST_RECEIPT_CHECK
     if not check.is_file():
         check = HOME / ".steadfaste-fleet" / "scripts" / "lib" / "test-receipt-check.py"
-    head = _git_capture(repo, "rev-parse", "HEAD").strip()
-    base = _push_base(repo, head=head, prefer_main=True) if head else ""
+    deadline = cycle.get("_review_deadline")
+    try:
+        head = _git_capture(repo, "rev-parse", "HEAD", timeout=_bulk_git_timeout(deadline, 5)).strip()
+        base = _push_base(repo, head=head, prefer_main=True, deadline=deadline) if head else ""
+    except TimeoutError:
+        return CallToolResult(content=[TextContent(
+            type="text", text="Cannot start code review: the review window was spent before focused verification.")],
+            isError=True)
     if head and head == base:
         cycle["_focused_review_range"] = (base, head)
         return None  # There is no committed push range to test.
@@ -9828,12 +9843,12 @@ def _focused_review_gate(lock: dict, cycle: dict) -> CallToolResult | None:
                        or str(HOME / ".steadfaste-fleet" / "state"))
             result = subprocess.run(
                 [sys.executable, str(check), "review-gate", "--repo", str(repo), "--base", base, "--tip", head],
-                capture_output=True, text=True, timeout=30, env=env)
+                capture_output=True, text=True, timeout=_bulk_git_timeout(deadline, 30), env=env)
             if result.returncode == 0:
                 cycle["_focused_review_range"] = (base, head)
                 return None
             detail = (result.stdout or result.stderr).strip()[-400:] or "the checker did not verify a receipt"
-        except (OSError, subprocess.TimeoutExpired) as exc:
+        except (OSError, TimeoutError, subprocess.TimeoutExpired) as exc:
             detail = f"the checker could not complete ({exc})"
     return CallToolResult(content=[TextContent(type="text", text=(
         f"Cannot start code review: passing focused tests are required for this range ({detail}).\n"

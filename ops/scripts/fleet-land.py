@@ -536,6 +536,13 @@ class Landing:
                     self.result["notes"].append(f"deployment verification pending: no review receipt for {tip[:9]}")
                     return
             deployment["test_receipt"] = str(receipt)
+            if git(main, "rev-parse", "HEAD").stdout.strip() != tip:
+                update = git(main, "merge", "--ff-only", tip, lock_fd=self.lock_fd)
+                if update.returncode != 0 or git(main, "rev-parse", "HEAD").stdout.strip() != tip:
+                    self.result["notes"].append(
+                        f"deployment verification pending: could not fast-forward to {tip[:9]} "
+                        f"({(update.stderr or update.stdout).strip()[-600:]})")
+                    return
             try:
                 rc = deployment_command(["bash", str(main / "ops/scripts/fleet-dogfood.sh"),
                                          "--quiet", f"--deploy-tip={tip}"], main, DEPLOY_LIMIT_S, self.lock_fd)

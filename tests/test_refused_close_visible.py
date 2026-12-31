@@ -356,8 +356,8 @@ def test_bulk_review_does_not_dispatch_when_tested_tip_or_base_moves(tmp_path, m
     assert "tested review" in _block_text(block), _block_text(block)
 
 
-@pytest.mark.parametrize("changed_ref", ["HEAD", "refs/remotes/origin/main"])
-def test_range_review_cannot_publish_a_receipt_after_refs_move(tmp_path, monkeypatch, changed_ref):
+@pytest.mark.parametrize("case", ["HEAD", "refs/remotes/origin/main", "budget-remains", "budget-exhausted"])
+def test_range_review_respects_the_admitted_refs_and_deadline(tmp_path, monkeypatch, case):
     repo = _make_repo(tmp_path)
     monkeypatch.setattr(mcp, "GOVERNANCE_STATE_DIR", tmp_path / "state")
     monkeypatch.setattr(mcp, "LOOP_DB", tmp_path / "loop-governance.db")
@@ -384,20 +384,42 @@ def test_range_review_cannot_publish_a_receipt_after_refs_move(tmp_path, monkeyp
     lock = {"repo_path": str(repo), "repo_slug": SLUG, "session_id": "fixture", "task_id": "fixture",
             "started_at": "2000-01-01T00:00:00Z"}
     cycle = {"id": 977}
+    budget_test = case.startswith("budget")
+    if budget_test:
+        clock = [100.0]
+        monkeypatch.setattr(mcp.time, "monotonic", lambda: clock[0])
+        real_run = mcp.subprocess.run
+        cycle["_review_deadline"] = 110.0
+
+        def preflight(*args, **kwargs):
+            if "review-gate" not in args[0]:
+                return real_run(*args, **kwargs)
+            clock[0] += 8 if case == "budget-remains" else 10
+            return subprocess.CompletedProcess(args[0], 0)
+
+        monkeypatch.setattr(mcp.subprocess, "run", preflight)
     assert mcp._focused_review_gate(lock, cycle) is None
     calls = []
 
     def reviewer(*args, **kwargs):
-        calls.append(True)
-        if changed_ref == "HEAD":
+        calls.append(kwargs.get("timeout"))
+        if case == "HEAD":
             git("commit", "--allow-empty", "-qm", "new untested tip")
-        else:
-            git("update-ref", changed_ref, "HEAD^")
+        elif case == "refs/remotes/origin/main":
+            git("update-ref", case, "HEAD^")
         return CLEAN_JSON
 
     monkeypatch.setattr(mcp, "_call_reviewer", reviewer)
     block = mcp._adversarial_review_gate(lock, cycle, force=True)
-    assert calls == [True]
+    if case == "budget-remains":
+        assert calls == [2.0]
+        assert block is None and recorded
+        return
+    if case == "budget-exhausted":
+        assert not calls and not recorded
+        assert "review window" in _block_text(block)
+        return
+    assert len(calls) == 1
     assert "tested review range changed" in _block_text(block).lower()
     assert not recorded
     reason = mcp._write_review_receipt(state=lock, focused_range=cycle["_focused_review_range"])
