@@ -2708,14 +2708,18 @@ def _bulk_git_timeout(deadline, limit=15):
 
 
 class _FocusedReviewRangeChanged(ValueError):
-    """A live ref no longer matches the range admitted by the focused receipt."""
+    """The live range admitted by the focused receipt could not be confirmed."""
 
 
 def _check_focused_review_range(repo, admitted, deadline=None):
     if admitted is None:
         return
-    head = _git_capture(repo, "rev-parse", "HEAD", timeout=_bulk_git_timeout(deadline, 5)).strip()
-    base = _push_base(repo, head=head, deadline=deadline, prefer_main=True) if head == admitted[1] else ""
+    try:
+        head = _git_capture(repo, "rev-parse", "HEAD", timeout=_bulk_git_timeout(deadline, 5),
+                            allow_status=()).strip()
+        base = _push_base(repo, head=head, deadline=deadline, prefer_main=True) if head == admitted[1] else ""
+    except (TimeoutError, ValueError) as exc:
+        raise _FocusedReviewRangeChanged(f"Cannot verify the tested review range: {exc}") from exc
     if (base, head) != admitted:
         raise _FocusedReviewRangeChanged("The tested review range changed. Run focused tests for the new range.")
 

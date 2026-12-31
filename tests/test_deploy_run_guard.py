@@ -54,21 +54,22 @@ def test_known_bad_writing_into_a_running_script_breaks_it(tmp_path):
     assert out != "done-v1\n", "an in-place overwrite no longer breaks a running script: revisit this test"
 
 
+def copy_functions() -> str:
+    return "\n".join(bash_function(UPDATE, name) for name in
+                     ("_install_over", "_deploy_executable", "copy_file"))
+
+
 def run_copy_file(tmp_path: Path, src: Path, dest: Path) -> subprocess.CompletedProcess:
     """Run the real copy_file (and the helper it uses) cut from the committed script."""
     state = tmp_path / "state"
     state.mkdir(exist_ok=True)
-    text = UPDATE.read_text()
-    helper = bash_function(UPDATE, "_install_over") if "\n_install_over() {" in text else ""
     harness = "\n".join([
         "set -euo pipefail",
         f"REPO_DIR={str(src.parent)!r}; STATE_DIR={str(state)!r}; FLEET_DEPLOY_HOME={str(tmp_path / 'deploy')!r}",
         "DRY_RUN=false; COPIED=0",
         'warn() { echo "WARN: $*" >&2; }',
         '_fleet_label() { echo "com.fleet.$1"; }',
-        helper,
-        bash_function(UPDATE, "_deploy_executable"),
-        bash_function(UPDATE, "copy_file"),
+        copy_functions(),
         'copy_file "$1" "$2"',
     ])
     return subprocess.run(["bash", "-c", harness, "copy_file", str(src), str(dest)],
@@ -161,6 +162,8 @@ def test_dogfood_deploys_only_the_pinned_commit_when_the_remote_has_advanced(tmp
     repo = home / "steadfaste-fleet"
     updater = repo / "ops/scripts/fleet-update.sh"
     observed = tmp_path / "deployed-sha"
+    installed = tmp_path / "deployed-payload"
+    payload = repo / "payload.txt"
     real_git = shutil.which("git")
 
     def git(*args):
@@ -171,15 +174,30 @@ def test_dogfood_deploys_only_the_pinned_commit_when_the_remote_has_advanced(tmp
     initial = git("rev-parse", "HEAD")
     contract = "# fleet-pinned-deploy-v1\n" if case != "unsupported-tip" else ""
     updater_exit = 7 if case == "updater-fails" else 0
-    updater.write_text(contract + f'''
+    observe = f'''
 printf '%s\\n' "$0" "$@" "$FLEET_REPO" > "{observed}"
 git -C "$(dirname "$0")" rev-parse HEAD >> "{observed}"
-exit {updater_exit}
+'''
+    if case == "main-moves":
+        # Use the real option parsing and source validation, then copy one
+        # file with the real updater helper. Omit host service operations.
+        shutil.copytree(SCRIPTS / "install", updater.parent / "install")
+        (repo / "AGENTS.md").write_text("Test checkout\n")
+        env["FLEET_DEPLOY_HOME"] = str(tmp_path / "deploy")
+        updater_prefix = UPDATE.read_text().split("# ── Deploy-in-progress marker", 1)[0]
+        updater.write_text(updater_prefix + copy_functions() + observe + f'''
+STATE_DIR="$FLEET_DEPLOY_HOME/state"
+COPIED=0
+copy_file "$REPO_DIR/payload.txt" "{installed}"
 ''')
+    else:
+        updater.write_text(contract + observe + f"exit {updater_exit}\n")
+    payload.write_text("tested payload\n")
     git("add", "-A")
     git("commit", "-qm", "tested revision")
     target = git("rev-parse", "HEAD")
     updater.write_text(f'echo wrong > "{observed}"\nexit 97\n')
+    payload.write_text("newer untested payload\n")
     git("commit", "-qam", "later, untested revision")
     later = git("rev-parse", "HEAD")
     git("branch", "-M", "main")
@@ -228,6 +246,9 @@ sys.exit(done.returncode)
         assert pin == f"--pinned-tip={target}" and Path(permanent) == repo and deployed_sha == target
         assert not Path(source).exists()
         assert ("all good" in done.stdout) is (case != "updater-fails")
+        if case == "main-moves":
+            assert payload.read_text() == "newer untested payload\n"
+            assert installed.read_text() == "tested payload\n"
     assert git("worktree", "list", "--porcelain").count("worktree ") == 1
 
 

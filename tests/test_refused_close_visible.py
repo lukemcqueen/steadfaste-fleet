@@ -278,8 +278,10 @@ def test_codex_range_timeout_moves_the_next_close_to_exact_bulk_review(tmp_path,
     assert requests == ["range", "bulk", "range"]
 
 
-@pytest.mark.parametrize("changed_ref", ["HEAD", "refs/remotes/origin/main"])
-@pytest.mark.parametrize("when", ["before-preparation", "after-preparation", "peer-completes-cache"])
+@pytest.mark.parametrize("changed_ref,when", [
+    (ref, when) for ref in ("HEAD", "refs/remotes/origin/main")
+    for when in ("before-preparation", "after-preparation", "peer-completes-cache")
+] + [("git-failure", "after-preparation"), ("git-failure", "peer-completes-cache")])
 @pytest.mark.parametrize("backend", ["codex", "llm"])
 def test_bulk_review_does_not_dispatch_when_tested_tip_or_base_moves(tmp_path, monkeypatch,
                                                                    changed_ref, when, backend):
@@ -319,7 +321,16 @@ def test_bulk_review_does_not_dispatch_when_tested_tip_or_base_moves(tmp_path, m
     assert admission is None
 
     def move_ref():
-        if changed_ref == "HEAD":
+        if changed_ref == "git-failure":
+            real_run = mcp.subprocess.run
+
+            def fail_merge_base(command, *args, **kwargs):
+                if "merge-base" in command and "refs/remotes/origin/main" in command:
+                    return subprocess.CompletedProcess(command, 128, "", "cannot read commit object")
+                return real_run(command, *args, **kwargs)
+
+            monkeypatch.setattr(mcp.subprocess, "run", fail_merge_base)
+        elif changed_ref == "HEAD":
             (repo / "revision.py").write_text("VALUE = 2\n")
             git("add", "revision.py")
             git("commit", "-qm", "new untested tip")
@@ -335,17 +346,21 @@ def test_bulk_review_does_not_dispatch_when_tested_tip_or_base_moves(tmp_path, m
             snapshot = real_snapshot(*args, **kwargs)
             if when == "peer-completes-cache":
                 keys = snapshot[0]
+                model = mcp.codex_reviewer_label(depth="deep") if backend == "codex" else "peer"
                 conn = mcp._db()
                 try:
                     conn.executemany(
                         "INSERT INTO bulk_path_reviews (repo_key, path, blob_sha, diff_hash,"
                         " rules_rev, verdict, findings_json, reviewer_model, ts, batch_context, write_id)"
-                        " VALUES (?, ?, ?, ?, ?, 'CLEAN', '[]', 'peer', '', ?, ?)",
-                        [(*key, json.dumps({path: key[2:4]}), f"peer-{path}")
+                        " VALUES (?, ?, ?, ?, ?, 'CLEAN', '[]', ?, '', ?, ?)",
+                        [(*key, model, json.dumps({path: key[2:4]}), f"peer-{path}")
                          for path, key in keys.items()])
                     conn.commit()
                 finally:
                     conn.close()
+                if changed_ref == "git-failure":
+                    snapshot = real_snapshot(*args, **kwargs)
+                    assert set(snapshot[1]) == set(keys) and not snapshot[2]
             move_ref()
             return snapshot
 
@@ -354,6 +369,7 @@ def test_bulk_review_does_not_dispatch_when_tested_tip_or_base_moves(tmp_path, m
                                   rereview=when == "peer-completes-cache")
     assert not requests, "the review sent material for a range that had changed"
     assert "tested review" in _block_text(block), _block_text(block)
+    assert "_bulk_coverage" not in cycle
 
 
 @pytest.mark.parametrize("case", [
