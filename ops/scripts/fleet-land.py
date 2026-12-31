@@ -498,7 +498,11 @@ class Landing:
             base, tip = deployment["base"], deployment["tip"]
             if deployment["status"] == "verified":
                 return
-            remote_tip = out(main, "rev-parse", MAIN)
+            try:
+                remote_tip = self.fetch()
+            except Stop as exc:
+                self.result["notes"].append(f"deployment verification pending: could not refresh origin/main ({exc})")
+                return
             if remote_tip != tip:
                 if not is_ancestor(main, tip, remote_tip):
                     self.result["notes"].append(f"deployment verification pending: {tip[:9]} is not in current main")

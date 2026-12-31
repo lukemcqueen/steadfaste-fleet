@@ -236,6 +236,26 @@ def test_a_rejected_push_keeps_its_snapshot_for_a_different_tip(tmp_path, monkey
     assert [Path(path).read_text() for path in result["previous_manifests"]] == [old_map, new_map]
 
 
+def test_pending_deployment_does_not_use_a_stale_remote_ref(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    repo = host.land.Repo(host.main)
+    repo.dir.mkdir(parents=True)
+    tip = git(host.main, "rev-parse", "origin/main")
+    host.land.write_json(repo.pending_deployment, {"tip": tip, "base": tip, "status": "pending"})
+
+    def fail_fetch(_landing):
+        raise host.land.Stop("connection refused")
+
+    monkeypatch.setattr(host.land.Landing, "fetch", fail_fetch)
+    monkeypatch.setattr(host.land, "deployment_command",
+                        lambda *a, **k: pytest.fail("never deploy or verify from a stale remote ref"))
+    result = host.run()
+    assert result["deployment"]["status"] == "pending"
+    assert "could not refresh origin/main" in " ".join(result["notes"])
+    assert git(host.main, "rev-parse", "origin/main") == tip
+
+
 @pytest.mark.parametrize("operation", ["push", "deploy"])
 def test_active_job_keeps_exclusive_landing_lock_after_worker_dies(host, operation):
     landing = host.land.Repo(host.main)
