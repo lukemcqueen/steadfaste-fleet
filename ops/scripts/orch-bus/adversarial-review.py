@@ -105,6 +105,11 @@ from fleet_lib.claude_reviewer import (  # noqa: E402
     is_claude_backend,
     reviewer_label as claude_reviewer_label,
 )
+from fleet_lib.codex_reviewer import (  # noqa: E402
+    call_codex_reviewer,
+    codex_reviewer_label,
+    is_codex_backend,
+)
 from fleet_lib.models import (  # noqa: E402
     estimate_review_cost,
     get_reviewer_model,
@@ -571,12 +576,20 @@ _RETRY_STATUSES = frozenset({408, 425, 429, 500, 502, 503, 504})
 
 
 def _reviewer_name() -> str:
-    """The judge the verdict row records: the model that actually ran. On the claude
-    backend that is claude:<model>, never the OpenRouter model the llm path uses."""
+    """The reviewer identity recorded alongside the verdict."""
+    if is_codex_backend():
+        return codex_reviewer_label()
     return claude_reviewer_label() if is_claude_backend() else get_reviewer_model()
 
 
 def _call_model(prompt: str, db_path: str | None = None) -> str:
+    if is_codex_backend():
+        try:
+            text, usage = call_codex_reviewer(prompt, timeout=900)
+        except ReviewerError as exc:
+            raise SystemExit(f"Error: Codex reviewer failed — {exc}. No review row was written.") from exc
+        _record_review_call(Path(db_path or DEFAULT_DB).expanduser(), "plan", codex_reviewer_label(), usage)
+        return text
     # Claude reviewer (2026-12-03, operator directive): on
     # ADVERSARIAL_REVIEW_BACKEND=claude the plan review runs on Claude Opus via the
     # claude CLI's subscription login (fleet_lib.claude_reviewer, shared with the

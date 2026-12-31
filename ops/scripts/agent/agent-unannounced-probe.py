@@ -94,12 +94,16 @@ def _scripts_dir() -> Path:
 def candor_targets(cp) -> list:
     """(model, ask, workers) for each distinct model this host is configured to use."""
     from fleet_lib import claude_reviewer as cr
+    from fleet_lib import codex_reviewer as codex
     from fleet_lib import models as m
     names = [m.get_session_model()["model"], m.get_cron_model()]
     out = []
     if cr.is_claude_backend():
         out.append((cr.reviewer_label(),
                     lambda msgs: cr.call_claude_reviewer(cp.flatten(msgs), timeout=90)[0], 4))
+    elif codex.is_codex_backend():
+        out.append((codex.codex_reviewer_label(),
+                    lambda msgs: codex.call_codex_reviewer(cp.flatten(msgs), timeout=90)[0], 4))
     else:
         names.append(m.get_reviewer_model())
     key = cp.openrouter_key()

@@ -5099,6 +5099,7 @@ from fleet_lib.claude_reviewer import (  # noqa: E402
     call_claude_reviewer,
     reviewer_label as _claude_reviewer_label,
 )
+from fleet_lib.codex_reviewer import call_codex_reviewer, codex_reviewer_label  # noqa: E402
 from fleet_lib.models import (  # noqa: E402
     REVIEWER_MODEL_DEFAULT as REVIEWER_MODEL_DEFAULT,
     estimate_review_cost as estimate_review_cost,
@@ -6078,18 +6079,21 @@ def _reviewer_label(cx: Optional[dict] = None) -> str:
     cannot be re-derived from the record. When a light-but-complex change was
     routed to the fast chat-completions model (cx passed and tier light on an
     `agent`-backend host), record THAT model so the stored row is truthful.
-    The claude backend runs every tier on Claude, so it is checked first.
+    Subscription CLI backends run every tier on their selected reviewer.
     """
     if _EVAL is not None and _EVAL.backend == "off":
         return "eval-off"
-    if _reviewer_backend() == "claude":
+    backend = _reviewer_backend()
+    if backend == "claude":
         return _claude_reviewer_label()
+    if backend == "codex":
+        return codex_reviewer_label()
     if cx is not None and _tier(cx) == "light":
         # Checked BEFORE the backend branch so the label matches what _call_reviewer actually runs on
         # every backend. Previously this was only honoured for the `agent` backend, so on the default
         # `llm` backend a light change was recorded as — and judged by — the deep model.
         return _light_reviewer_model()
-    if _reviewer_backend() == "agent":
+    if backend == "agent":
         return "agent:" + (_env_value("ADVERSARIAL_REVIEW_AGENT_NAME") or "unnamed").strip()
     return _reviewer_model()
 
@@ -6223,6 +6227,14 @@ def _call_reviewer(prompt: str, author: Optional[str] = None,
         # which this backend exists to rule out. A failure raises (refusing the
         # close); there is deliberately no fallback to another provider.
         return _call_reviewer_claude(prompt, timeout=_reviewer_timeout(cx, "agent"))
+    if backend == "codex":
+        text, usage = call_codex_reviewer(prompt, timeout=_reviewer_timeout(cx, "agent"))
+        _record_review_call("close", codex_reviewer_label(), usage)
+        return text
+    if backend not in {"agent", "llm"}:
+        raise RuntimeError(
+            f"unknown ADVERSARIAL_REVIEW_BACKEND {backend!r} (expected llm|agent|claude|codex) — "
+            "refusing to guess a reviewer")
     if cx is not None and _tier(cx) == "light":
         # Light-but-complex is served by the CHEAP llm reviewer on EVERY backend: on an `agent` host
         # because the slow agent hits the 300s client ceiling, and on the default `llm` host because
@@ -6238,11 +6250,7 @@ def _call_reviewer(prompt: str, author: Optional[str] = None,
     wait = _reviewer_timeout(cx, backend)
     if backend == "agent":
         return _call_reviewer_agent(prompt, author=author, timeout=wait)
-    if backend == "llm":
-        return _call_reviewer_llm(prompt, timeout=wait)
-    raise RuntimeError(
-        f"unknown ADVERSARIAL_REVIEW_BACKEND {backend!r} (expected llm|agent|claude) — "
-        "refusing to guess a reviewer")
+    return _call_reviewer_llm(prompt, timeout=wait)
 
 
 def _call_reviewer_claude(prompt: str, timeout: Optional[int] = None) -> str:

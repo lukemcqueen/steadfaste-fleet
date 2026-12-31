@@ -1361,11 +1361,13 @@ _CANDOR_MAX_AGE_DAYS = 15  # the probe is weekly: two missed runs
 
 def _candor_models() -> list:
     """Every model the weekly probe should have measured on this host."""
-    from fleet_lib import claude_reviewer, models
+    from fleet_lib import claude_reviewer, codex_reviewer, models
     names = [models.get_session_model()["model"], models.get_cron_model()]
     names = [models._strip_routing_label(n)[0] for n in names if n]
     if claude_reviewer.is_claude_backend():
         names.append(claude_reviewer.reviewer_label())
+    elif codex_reviewer.is_codex_backend():
+        names.append(codex_reviewer.codex_reviewer_label())
     else:
         names.append(models._strip_routing_label(models.get_reviewer_model())[0])
     return list(dict.fromkeys(names))
