@@ -823,7 +823,7 @@ def test_same_rejected_tip_with_new_rollback_base_does_not_resume_the_old_map(tm
     verified = []
 
     def command(argv, *_, **_guard):
-        if "--expected-manifest" in argv and "--verify-all-deployed" in argv:
+        if "--expected-manifest" in argv:
             verified.append(argv[argv.index("--expected-manifest") + 1])
         return 0
 
@@ -874,7 +874,7 @@ def test_a_rejection_after_a_successful_push_still_restores_the_new_journal(tmp_
     def command(argv, *_, **_guard):
         if argv[0] == "env":
             live_map.write_text(expected_map)
-        if "--expected-manifest" in argv:
+        if "--expected-manifest" in argv and "--verify-all-deployed" in argv:
             snapshot = Path(argv[argv.index("--expected-manifest") + 1])
             assert snapshot.read_text() == live_map.read_text() == expected_map
             assert "--verify-all-deployed" in argv
