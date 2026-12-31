@@ -41,6 +41,8 @@ def batch(monkeypatch, tmp_path, request):
             return "test-base"
         if args[:1] == ("merge-base",):
             return "test-base"
+        if args[:1] == ("status",):
+            return ""
         if args[:2] == ("diff", "--name-only"):
             return "\n".join(blobs)
         pytest.fail(f"unexpected Git command: {args}")
@@ -398,6 +400,31 @@ def test_unavailable_sibling_patch_cannot_clear_an_exact_blocker(batch, monkeypa
         lambda prompt, timeout: json.dumps({"files": _response(mod, prompt)}), bulk=True)
     assert [finding["finding_id"] for finding in result["blocking"]] == ["ADV-test-1"]
     assert {"f00.py", "f01.py"} <= set(result["remaining_paths"])
+
+
+@pytest.mark.parametrize("rereview", [False, True])
+def test_changes_during_bulk_preparation_prevent_dispatch(batch, monkeypatch, tmp_path, rereview):
+    mod = batch[0]
+    repo = tmp_path / "worktree"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    real_git, real_file = mod._git_capture, mod._bulk_file
+
+    def git(repo, *args, **kwargs):
+        if args and args[0] == "status":
+            return subprocess.check_output(["git", "-C", str(repo), *args], text=True)
+        return real_git(repo, *args, **kwargs)
+
+    def prepare(repo, base, head, path, sha, deadline):
+        (repo / "pending.py").write_text("added while preparing the review\n")
+        return real_file(repo, base, head, path, sha, deadline)
+
+    monkeypatch.setattr(mod, "_check_focused_review_range", lambda *_: None)
+    monkeypatch.setattr(mod, "_git_capture", git)
+    monkeypatch.setattr(mod, "_bulk_file", prepare)
+    with pytest.raises(mod._FocusedReviewRangeChanged, match="uncommitted changes before bulk review dispatch"):
+        mod._complete_blob_reviews(repo, batch[1], {"head_sha": "test-head", "recheck_blockers": rereview,
+                                                    "focused_range": ("test-base", "test-head")},
+                                   lambda *_: pytest.fail("reviewer dispatched after an edit"), bulk=True)
 
 
 def test_the_deadline_bounds_the_snapshot_of_a_range_larger_than_one_batch(batch, monkeypatch, tmp_path):

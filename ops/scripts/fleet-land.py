@@ -566,7 +566,10 @@ class Landing:
                     arrived = reachability.returncode == 0
                 if arrived:
                     if self.repo.main == Path.home().resolve() / "steadfaste-fleet":
-                        previous_manifest = self.push_snapshot(read_json(self.repo.in_flight))
+                        journal = read_json(self.repo.in_flight)
+                        if (journal.get("base"), journal.get("tip")) != (base, tip):
+                            raise Stop("the deployment map snapshot journal no longer matches the accepted push range")
+                        previous_manifest = self.push_snapshot(journal)
                         self.begin_deployment(base, tip, now, previous_manifest)
                     self.pushed = tip
                     self.result["landed"] += [r["branch"] for r in merged]
@@ -857,7 +860,9 @@ class Landing:
                                 # Its boolean gate refuses this value; the new worker retries recovery only.
                                 out(main, "config", "--local", "fleet.autoland", RECOVERY_PAUSE)
                             # The previous release may replace the deployed worker on disk.
-                            guard_options = {"guard_script": supervisor}
+                            if not self.recovery_guard:
+                                self.pin_recovery_supervisor(rejected)
+                            guard_options = self.recovery_guard
                             command = ["env", f"FLEET_REPO={deploy_source if legacy else main}", "bash",
                                        str(deploy_source / "ops/scripts/fleet-update.sh")]
                             if not legacy:
@@ -873,20 +878,21 @@ class Landing:
                         for path in self.deployment_manifests(deployment):
                             self.snapshot_checksum(path)
                             previous_map.extend(("--previous-manifest", path))
-                        if deployment.get("carried_rejection") and not recovery_args:
-                            recovery_args = ["--verify-all-deployed"]
+                        verification_args = recovery_args
+                        if deployment.get("carried_rejection") and not verification_args:
+                            verification_args = ["--verify-all-deployed"]
                         rc = deployment_command([sys.executable, str(verify_source / "ops/scripts/manage/verify-landed.py"),
                                                  "--repo", str(main), "--base", base, "--tip", tip,
                                                  "--receipt-dir", str(state_dir()), *verify_range, *previous_map,
-                                                 *recovery_args, *map_check],
+                                                 *verification_args, *map_check],
                                                 main, VERIFY_DEPLOY_LIMIT_S, self.lock_fd, **guard_options)
-                        if rc == 0 and self.fetch(**guard_options) != tip:
-                            raise Stop("origin/main changed before the deployment could be certified")
                     finally:
                         for checkout in (source, verifier):
                             if checkout.exists():
                                 git(main, "worktree", "remove", "--force", str(checkout),
                                     lock_fd=self.lock_fd, **guard_options)
+                if rc == 0 and self.fetch(**guard_options) != tip:
+                    raise Stop("origin/main changed before the deployment could be certified")
             except (OSError, subprocess.TimeoutExpired, Stop) as exc:
                 self.result["notes"].append(f"{phase} could not complete ({exc}; log: {self.repo.log})")
                 return

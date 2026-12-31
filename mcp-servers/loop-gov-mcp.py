@@ -3054,7 +3054,11 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
                        if required_depth == "deep" else ())
 
     def dispatch(prompt, paths):
-        _check_focused_review_range(repo, ctx.get("focused_range"), deadline)
+        focused = ctx.get("focused_range")
+        _check_focused_review_range(repo, focused, deadline)
+        if focused and _git_capture(repo, "status", "--porcelain", "--untracked-files=all",
+                                    timeout=_bulk_git_timeout(deadline, 5), allow_status=()):
+            raise _FocusedReviewRangeChanged("The checkout gained uncommitted changes before bulk review dispatch.")
         timeout = _bulk_seconds_left(deadline)
         if review_batch is not None:
             return review_batch(prompt, paths=paths, timeout=timeout, required_depth=required_depth)
