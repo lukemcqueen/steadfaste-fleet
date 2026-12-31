@@ -471,6 +471,7 @@ def test_codex_batch_routes_exact_blobs_and_reuses_verdicts(batch, monkeypatch, 
 
 @pytest.mark.parametrize("invalid", [
     "missing", "mismatched", "duplicate", "abstain", "duplicate-files", "duplicate-findings",
+    "unsupported-label", "advisory-only-findings",
 ])
 def test_an_incomplete_batch_credits_no_files(batch, invalid):
     mod, template, blobs, _ = batch
@@ -483,6 +484,10 @@ def test_an_incomplete_batch_credits_no_files(batch, invalid):
             files[-1]["blob_sha"] = "f" * 40
         elif invalid == "abstain":
             files[-1]["verdict"] = "ABSTAIN"
+        elif invalid == "unsupported-label":
+            files[-1]["verdict"] = "APPROVE"
+        elif invalid == "advisory-only-findings":
+            files[-1].update(verdict="FINDINGS", findings=[{"severity": "medium"}])
         elif invalid == "duplicate-files":
             return '{"files":[],"files":' + json.dumps(files) + '}'
         elif invalid == "duplicate-findings":
@@ -503,9 +508,8 @@ def test_findings_severity_controls_coverage_even_if_the_batch_mislabels_their_v
 
     def responder(prompt):
         files = _response(mod, prompt)
-        for file, verdict, severity in zip(files[:2], ("FINDINGS", "CLEAN"), ("low", "high"), strict=True):
-            file.update(verdict=verdict, findings=[{"severity": severity, "target": file["path"]}])
-        files[2]["verdict"] = "APPROVE"
+        for file, severity in zip(files[:2], ("low", "high"), strict=True):
+            file["findings"] = [{"severity": severity, "target": file["path"]}]
         return json.dumps({"files": files})
 
     result = _judge(batch, responder)

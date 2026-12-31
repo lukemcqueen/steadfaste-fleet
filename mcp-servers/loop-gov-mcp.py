@@ -2817,7 +2817,8 @@ def _bulk_blob_reply(text: str, wave: list[tuple[str, str]]) -> dict[str, dict]:
         findings = item["findings"]
         if not _valid_review_findings(findings):
             raise ValueError("review batch contains a malformed finding")
-        if item["verdict"] not in ("CLEAN", "APPROVE", "FINDINGS") or (item["verdict"] == "FINDINGS" and not findings):
+        blocking = any(f["severity"].lower() in BLOCKING_SEVERITIES for f in findings)
+        if item["verdict"] not in ("CLEAN", "FINDINGS") or (item["verdict"] == "FINDINGS" and not blocking):
             raise ValueError("review batch contains an unusable verdict")
         # The explicit findings carry their own severity. A high finding still
         # blocks a mislabeled CLEAN, and an advisory finding can be retained
@@ -2825,8 +2826,7 @@ def _bulk_blob_reply(text: str, wave: list[tuple[str, str]]) -> dict[str, dict]:
         # Sibling context is available in this mode. Do not downgrade a real
         # cross-file blocker merely because its target is another visible file.
         marked = [dict(finding, _batch_review=True) for finding in findings]
-        rows[path] = {"verdict": "FINDINGS" if any(
-            f["severity"].lower() in BLOCKING_SEVERITIES for f in marked) else "CLEAN",
+        rows[path] = {"verdict": "FINDINGS" if blocking else "CLEAN",
                       "findings_json": json.dumps(marked)}
     if pending:
         raise ValueError(f"review batch omitted {len(pending)} requested file verdict(s)")

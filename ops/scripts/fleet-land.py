@@ -346,17 +346,16 @@ class Landing:
         deploy_home = Path(os.environ.get("FLEET_DEPLOY_HOME") or default)
         current = next((path for root in (deploy_home, default)
                         if (path := root / "deploy-manifest.tsv").is_file()), None)
-        snapshot = self.repo.dir / f"manifest-before-{tip}.tsv"
-        if not snapshot.is_file():
-            temp = snapshot.with_suffix(".tmp")
-            try:
-                if current is None:
-                    temp.write_text("# No deployed map before this push.\n")
-                else:
-                    shutil.copyfile(current, temp)
+        try:
+            content = (current.read_bytes() if current else b"# No deployed map before this push.\n")
+            checksum = hashlib.sha256(content).hexdigest()
+            snapshot = self.repo.dir / f"manifest-before-{tip}-{checksum}.tsv"
+            if not snapshot.is_file():
+                temp = snapshot.with_suffix(".tmp")
+                temp.write_bytes(content)
                 temp.replace(snapshot)
-            except OSError as exc:
-                raise Stop(f"could not record the deployed map before pushing: {exc}") from exc
+        except OSError as exc:
+            raise Stop(f"could not record the deployed map before pushing: {exc}") from exc
         return str(snapshot)
 
     def fetch(self) -> str:

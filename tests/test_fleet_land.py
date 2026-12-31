@@ -238,6 +238,24 @@ def test_a_rejected_push_keeps_its_snapshot_for_a_different_tip(tmp_path, monkey
     assert [Path(path).read_text() for path in result["previous_manifests"]] == [old_map, new_map]
 
 
+def test_same_tip_retries_keep_each_changed_pre_push_map(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")
+    topic = host.branch("topic", 1)
+    host.close(topic)
+    _, old_map, new_map = _rewriting_push_hook(host, monkeypatch)
+    hook = host.hooks / "pre-push"
+    with hook.open("a") as f:
+        f.write("exit 1\n")
+    for _ in range(2):
+        assert "push was refused" in " ".join(host.run()["notes"])
+    hook.unlink()
+    result = host.run()
+    assert host.on_main(topic)
+    assert [Path(path).read_text() for path in result["deployment"]["previous_manifests"]] == [old_map, new_map]
+
+
 def test_external_successors_keep_the_unverified_receipt_range(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
