@@ -155,31 +155,7 @@ def test_the_cleared_blob_is_re_judged_not_covered():
         f"the still-covered blob must not be re-bought: {seen}")
 
 
-def test_rereview_calls_the_invalidator_and_reports_the_count():
-    """D. Wiring: a CLEAN re-review clears the stale verdicts and says so."""
-    mod = _mod()
-    conn = _seed(mod)
-    conn.close()
-
-    calls = []
-    mod._verify_lock_for_task = lambda task_id, args: (
-        {"session_id": "s", "task_id": task_id, "repo_path": "/tmp/repo"}, None)
-    mod._adversarial_review_gate = lambda lock, cycle, force=False, **kw: None    # CLEAN
-    mod._lock_repo = lambda lock: Path("/tmp/repo")
-    mod._review_template_text = lambda repo: mod.REVIEW_MARKER + "\n"
-    mod._rules_rev = lambda text: REV      # the fixture's rows are stamped with THIS revision
-    mod._review_window_base = lambda repo, lock: "base-sha"
-
-    real = _inv(mod)
-
-    def _spy(repo, base, *, rules_rev=""):
-        got = real(repo, base, rules_rev=rules_rev)
-        calls.append({"repo": repo, "base": base, "rules_rev": rules_rev, "cleared": got})
-        return got
-
-    mod._invalidate_range_blob_verdicts = _spy
-    mod._range_blobs = lambda repo, base, head: dict(RANGE)
-
+def _seed_cycle(mod):
     # The cycle row and its FINDINGS review are what rereview reads before re-judging. The columns
     # are NOT NULL in the real schema, so the row is built from the module's own CREATE TABLE rather
     # than a guess (a fixture that omits one fails on the constraint, not on the behaviour).
@@ -197,6 +173,30 @@ def test_rereview_calls_the_invalidator_and_reports_the_count():
     mod._record_review(4242, "t/judge", "t/judge", "FINDINGS",
                        '[{"finding_id": "F0", "severity": "high"}]', "older findings")
 
+
+def test_rereview_calls_the_invalidator_and_reports_the_count():
+    """D. Wiring: a CLEAN range re-review clears the stale verdicts and says so."""
+    mod = _mod()
+    _seed(mod).close()
+    _seed_cycle(mod)
+    calls = []
+    mod._verify_lock_for_task = lambda task_id, args: (
+        {"session_id": "s", "task_id": task_id, "repo_path": "/tmp/repo"}, None)
+    mod._read_lock = lambda args: {}
+    mod._adversarial_review_gate = lambda lock, cycle, force=False, **kw: None
+    mod._lock_repo = lambda lock: Path("/tmp/repo")
+    mod._review_template_text = lambda repo: mod.REVIEW_MARKER + "\n"
+    mod._rules_rev = lambda text: REV
+    mod._review_window_base = lambda repo, lock: "base-sha"
+    real = _inv(mod)
+
+    def _spy(repo, base, *, rules_rev=""):
+        got = real(repo, base, rules_rev=rules_rev)
+        calls.append({"repo": repo, "base": base, "rules_rev": rules_rev, "cleared": got})
+        return got
+
+    mod._invalidate_range_blob_verdicts = _spy
+    mod._range_blobs = lambda repo, base, head: dict(RANGE)
     res = mod._rereview_change({"task_id": "t", "note": "NEW note: the finding was fixed; "
                                                        "see the committed test output"})
     text = "\n".join(c.text for c in res.content if getattr(c, "text", None))
@@ -210,6 +210,27 @@ def test_rereview_calls_the_invalidator_and_reports_the_count():
 
     left = _rows(mod._db())
     assert STALE_SHA not in left, f"the stale verdict must be gone from the store: {left}"
+
+
+def test_rereview_does_not_report_clean_while_required_bulk_coverage_is_pending():
+    mod = _mod()
+    _seed_cycle(mod)
+    lock = {"task_id": "t", "close_refused": {"cycle_id": 4242, "verdict": "REVIEW_INCOMPLETE"}}
+    mod._verify_lock_for_task = lambda *_: (lock, None)
+    mod._read_lock = lambda _: lock
+    mod._adversarial_review_gate = lambda *args, **kwargs: None
+    calls = []
+    pending = mod.CallToolResult(content=[mod.TextContent(type="text", text="One exact path remains.")])
+
+    def bulk(lock, cycle, **kwargs):
+        assert kwargs["require_full"] is True
+        calls.append(cycle["id"])
+        return pending
+
+    mod._complete_push_range_blobs = bulk
+    assert mod._rereview_change({"task_id": "t", "note": "Findings fixed in the new commit."}) is pending
+    assert calls == [4242]
+    assert mod._stored_review(4242)["verdict"] == "FINDINGS"
 
 
 mod_global = _mod()

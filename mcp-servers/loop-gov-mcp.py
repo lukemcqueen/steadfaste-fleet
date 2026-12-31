@@ -7879,6 +7879,7 @@ def _rereview_change(args: dict) -> CallToolResult:
     log.info("rereview: cycle %s task %s — verdict was %s, material changed",
              cycle_id, task_id, old_verdict)
 
+    review_started = time.monotonic()
     block = _adversarial_review_gate(lock, cycle, force=True, medium_gate=False)
     if block is not None:
         # The gate already recorded the fresh verdict; report it plainly.
@@ -7887,6 +7888,21 @@ def _rereview_change(args: dict) -> CallToolResult:
             "findings below. Governance is unchanged: fix them, then re-review "
             "again with the new evidence.\n\n"
             + "\n".join(c.text for c in block.content if getattr(c, "text", None))))])
+
+    marker = (_read_lock(args) or {}).get("close_refused") or {}
+    if marker.get("cycle_id") == cycle_id and marker.get("verdict") in {
+            "REVIEW_INCOMPLETE", "REVIEWER_UNAVAILABLE"}:
+        bulk_block = _complete_push_range_blobs(
+            lock, cycle, require_full=True, cap=CLOSE_BLOBS_PER_WINDOW,
+            budget_s=_close_budget_left(review_started))
+        if bulk_block is not None:
+            return bulk_block
+        _record_review(cycle_id, "bulk", _reviewer_label(), "CLEAN", "[]",
+                       "All required exact paths passed bulk re-review.", replace=True)
+        return CallToolResult(content=[TextContent(type="text", text=(
+            f"✅ Cycle #{cycle_id} passed bulk re-review. "
+            f"Call end_change('{task_id}') to check the receipt and release the lock."
+        ))])
 
     # A CLEAN re-review SUPERSEDES the per-blob verdicts it just judged (2026-10-27). Without this
     # the close stayed refused on a per-blob row the range-level review had already overruled: two
