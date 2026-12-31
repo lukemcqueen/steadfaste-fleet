@@ -5518,6 +5518,7 @@ def _begin_change_inner(args: dict) -> CallToolResult:
         # for a checkout nested deeper than a HOME child (dev hosts holding many
         # project repos) and re-created the wrong-repo review.
         "repo_path": str(_snap_repo or ""),
+        "head_at_start": _git_capture(_snap_repo, "rev-parse", "HEAD").strip() if _snap_repo else "",
         "dirty_at_start": (_dirty_snapshot(_snap_repo) if _snap_repo else {}),
         "started_at": now_iso,
         "agent": os.environ.get("AGENT_NAME", "unknown"),
@@ -6391,7 +6392,7 @@ def _filter_numstat(numstat: str, own: Optional[set]) -> str:
 
 
 def _complexity(repo: Path, started_at: str, dirty_at_start=None,
-                session_id: str = "") -> dict:
+                session_id: str = "", review_base: str = "") -> dict:
     """Measured complexity of the change under the current cycle.
 
     Considers committed work since `started_at` PLUS the cycle's OWN staged and unstaged
@@ -6401,8 +6402,8 @@ def _complexity(repo: Path, started_at: str, dirty_at_start=None,
     """
     # Base commit: last commit before the cycle started, else the empty tree.
     empty_tree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
-    base = ""
-    if started_at:
+    base = review_base if review_base != "HEAD" else ""
+    if not base and started_at:
         base = _git_capture(repo, "rev-list", "-1", "--before=" + started_at, "HEAD").strip()
     base = base or empty_tree
 
@@ -8105,6 +8106,9 @@ def _review_window_base(repo: Path, lock: dict) -> str:
     cover a different range from the one the reviewer actually read — the two would drift silently,
     and the drift would look like a store problem.
     """
+    start = lock.get("head_at_start")
+    if start and _git_capture(repo, "merge-base", start, "HEAD").strip() == start:
+        return start
     return (
         _git_capture(repo, "rev-list", "-1", "--before=" + lock.get("started_at", ""), "HEAD").strip()
         or "HEAD"
@@ -8980,8 +8984,9 @@ def _review_committed_range(lock: dict, cycle: dict, force: bool,
             "  reviewed against."
         ))])
 
+    window_base = _review_window_base(repo, lock)
     cx = _complexity(repo, lock.get("started_at", ""), lock.get("dirty_at_start"),
-                     lock.get("session_id", ""))
+                     lock.get("session_id", ""), window_base)
 
     # The session's OWN repo identity, used by the wrong-repo guard below to decide whether
     # the lock's tag is actually wrong. Resolved here when the caller did not pass it, so
@@ -9026,9 +9031,7 @@ def _review_committed_range(lock: dict, cycle: dict, force: bool,
     # work; an unresolved identity keeps the whole-window review, with the
     # provenance labels below (fail open toward review).
     _lock_author = _agent_author(repo)
-    _lock_base = (
-        _git_capture(repo, "rev-list", "-1", "--before=" + _started, "HEAD").strip() or "HEAD"
-    )
+    _lock_base = window_base
     # The trailer counts as well as the author (2026-12-23, cycle 17070: the commit hook's own
     # `git -c user.name=<agent>-agent` form was refused here as "NONE authored by this
     # session"). It only lifts this refusal: the author still does not resolve, so the
@@ -9108,7 +9111,6 @@ def _review_committed_range(lock: dict, cycle: dict, force: bool,
         "is_complex": bool(cx.get("is_complex", False)),
     })
     focused_range = cycle.get("_focused_review_range")
-    window_base = _review_window_base(repo, lock) if focused_range else None
     if focused_range and focused_range[0] != focused_range[1] and window_base not in ("HEAD", focused_range[0]):
         # A narrow cycle cannot authorize older commits in the push range.
         # Let the exact batch pass cover the outstanding paths in one request.
@@ -9134,7 +9136,7 @@ def _review_committed_range(lock: dict, cycle: dict, force: bool,
     outcome_note = cycle.get("outcome_note") or "(no note)"
     review_head = focused_range[1] if focused_range else "HEAD"
     review_refs = {"head": review_head} if focused_range else {}
-    _base = window_base if window_base is not None else _review_window_base(repo, lock)
+    _base = window_base
     if focused_range and _base == "HEAD":
         _base = review_head
     _author = _agent_author(repo)

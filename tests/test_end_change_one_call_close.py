@@ -64,9 +64,11 @@ def gov(monkeypatch):
     monkeypatch.chdir(proj)
 
     mod._begin_change({"task_id": "oc-1", "description": "one-call close"})
+    started_at = mod._read_lock(None)["started_at"]
     (proj / "work.txt").write_text("x\ny\n")
     subprocess.run(["git", "-C", str(proj), "add", "work.txt"], capture_output=True)
-    subprocess.run(["git", "-C", str(proj), "commit", "-q", "-m", "work"], capture_output=True)
+    subprocess.run(["git", "-C", str(proj), "commit", "-q", "-m", "work"], capture_output=True,
+                   env={**os.environ, "GIT_COMMITTER_DATE": started_at}, check=True)
     return mod, state
 
 
@@ -92,6 +94,22 @@ def test_scores_on_end_change_close_and_release(gov):
     row = _latest_cycle(mod)
     assert row is not None and row["decision"] != "PENDING"
     assert float(row["composite"]) > 0
+
+
+def test_opening_head_is_used_only_while_it_is_an_ancestor(gov):
+    mod, _ = gov
+    repo = Path.cwd()
+    lock = mod._read_lock(None)
+
+    def git(*args, env=None):
+        return subprocess.check_output(["git", *args], cwd=repo, env=env,
+                                       text=True, stderr=subprocess.PIPE).strip()
+
+    assert mod._review_window_base(repo, lock) == git("rev-parse", "HEAD^") == lock["head_at_start"]
+    git("checkout", "--orphan", "rewritten")
+    git("commit", "-qm", "replacement history",
+        env={**os.environ, "GIT_COMMITTER_DATE": lock["started_at"]})
+    assert mod._review_window_base(repo, lock) == git("rev-parse", "HEAD")
 
 
 def test_unscored_reason_on_end_change_close_and_release(gov):
