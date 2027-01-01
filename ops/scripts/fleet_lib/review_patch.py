@@ -343,3 +343,10 @@ def bulk_reverted_siblings(base, head, paths, tree_entry):
             raise ValueError(f"Original blocking review sibling {path!r} has a change outside the prepared range.")
         reverted[path] = before.partition("\t")[0] or "absent at both revisions"
     return reverted
+
+
+def bulk_matching_rows(rows, keys, required_models, review_range, blocking):
+    return {path: row for path, row in rows.items()
+            if blocking(row)
+            or ((not required_models or row["reviewer_model"] in required_models)
+                and bulk_context_matches(path, row["batch_context"], keys, review_range))}

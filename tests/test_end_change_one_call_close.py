@@ -662,8 +662,8 @@ def test_rejected_local_replacement_does_not_allow_identical_evidence_again(gov,
     assert "note is unchanged" in second.content[0].text and len(calls) == 1
 
 
-@pytest.mark.parametrize("oversized", [False, True])
-def test_rebased_range_blocker_needs_fresh_evidence_and_replacement_review(gov, monkeypatch, oversized):
+@pytest.mark.parametrize("size", ["ordinary", "oversized", "codex-complete", "codex-cap"])
+def test_rebased_range_blocker_needs_fresh_evidence_and_replacement_review(gov, monkeypatch, size):
     mod, state = gov
     repo = Path.cwd()
 
@@ -682,9 +682,12 @@ def test_rebased_range_blocker_needs_fresh_evidence_and_replacement_review(gov, 
     git("switch", "-q", work_branch)
     git("rebase", new_base)
     peer = "peer work within the publication range\n"
-    if oversized:
-        peer = "before\n" * 200 + peer + "after\n" * 200
+    monkeypatch.setattr(mod, "_reviewer_backend", lambda: "codex" if size.startswith("codex") else "llm")
+    if size != "ordinary":
+        peer = "before\n" * 1600 + peer + "after\n" * 1600
         monkeypatch.setattr(mod, "DIFF_CHAR_BUDGET", 1024)
+    if size == "codex-cap":
+        monkeypatch.setattr(mod, "BULK_REVIEW_FILE_BYTES", 2048)
     (repo / "peer.txt").write_text(peer)
     git("add", "peer.txt")
     git("-c", "user.name=Peer", "commit", "-qm", "peer commit")
@@ -704,6 +707,8 @@ def test_rebased_range_blocker_needs_fresh_evidence_and_replacement_review(gov, 
         calls.append(prompt)
         assert "+y" in prompt and "+published baseline changes" not in prompt
         assert "+peer work within the publication range" in prompt
+        if size == "codex-complete":
+            assert prompt.count("+before\n") == prompt.count("+after\n") == 1600
         return json.dumps({"verdict": "CLEAN", "findings": []})
 
     monkeypatch.setattr(mod, "_call_reviewer", reviewer)
@@ -717,7 +722,7 @@ def test_rebased_range_blocker_needs_fresh_evidence_and_replacement_review(gov, 
     assert "blocking range verdict is still active" in ordinary.content[0].text and not calls
     assert mod._stored_review(cycle_id)["verdict"] == "FINDINGS" and _locks(state)
     result = mod._rereview_change({**args, "note": args["note"] + " and reviewed the peer commit"})
-    if oversized:
+    if size in {"oversized", "codex-cap"}:
         assert "complete tested range" in result.content[0].text and not calls
         assert mod._stored_review(cycle_id)["verdict"] == "FINDINGS" and _locks(state)
     else:

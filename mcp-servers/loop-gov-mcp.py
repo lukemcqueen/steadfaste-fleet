@@ -2802,7 +2802,7 @@ def _bulk_blob_reviews(template: str, ctx: dict, candidates, run_reviewer,
 
 from fleet_lib.review_patch import valid_review_findings as _valid_review_findings  # noqa: E402
 from fleet_lib.review_patch import (  # noqa: E402
-    build_review_entry, bulk_blocker_siblings, bulk_reverted_siblings, extract_range_reply,
+    build_review_entry, bulk_blocker_siblings, bulk_matching_rows, bulk_reverted_siblings, extract_range_reply,
     bulk_context_matches as _bulk_context_matches,
     bulk_diff_identity as _bulk_diff_identity,
     bulk_git_timeout as _bulk_git_timeout,
@@ -2827,10 +2827,8 @@ def _bulk_model_matches(row, required_models):
 
 
 def _bulk_matching_rows(rows, keys, required_models=(), *, review_range=()):
-    return {path: row for path, row in rows.items()
-            if _blocking_findings(row["findings_json"])[0]
-            or (_bulk_model_matches(row, required_models)
-                and _bulk_context_matches(path, row["batch_context"], keys, review_range))}
+    return bulk_matching_rows(rows, keys, required_models, review_range,
+                              lambda row: _blocking_findings(row["findings_json"])[0])
 
 
 def _bulk_blocker_siblings(rows, paths):
@@ -9486,9 +9484,12 @@ def _review_committed_range(lock: dict, cycle: dict, force: bool,
         if "\0" in diff_text or re.search(r"^-\t-\t", diff_text, re.M):
             raise ValueError("the complete review range contains a non-text Git diff")
         limit = DIFF_CHAR_BUDGET_DOCS if _range_is_docs_only(diff_text) else DIFF_CHAR_BUDGET
-        if len(diff_text) > limit:
-            raise ValueError(f"the complete tested range exceeds the {limit:,}-character review budget")
-    diff_text = _bound_diff(diff_text)
+        if replacement and tested and _reviewer_backend() == "codex":
+            limit = max(limit, BULK_REVIEW_FILE_BYTES)
+        if len(diff_text.encode()) > limit:
+            raise ValueError(f"the complete tested range exceeds the {limit:,}-byte review budget")
+    else:
+        diff_text = _bound_diff(diff_text)
 
     template = _review_template_text(repo)
     if not template or REVIEW_MARKER not in template:
