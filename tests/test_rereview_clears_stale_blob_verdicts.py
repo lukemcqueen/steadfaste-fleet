@@ -282,12 +282,14 @@ def test_rereview_invalidation_has_only_the_original_remaining_budget(monkeypatc
     def reviewer(_lock, cycle, **_kwargs):
         clock[0] = cycle["_review_deadline"] - remaining
 
-    def snapshot(*args, deadline, **kwargs):
-        deadlines.append(deadline)
-        return {}, {}, [], [], {}
+    covered_paths = mod._blobs_with_covered_verdict
+
+    def coverage(*args, **kwargs):
+        deadlines.append(mod._RANGE_REVIEW_DEADLINE.get())
+        return covered_paths(*args, **kwargs)
 
     mod._adversarial_review_gate = reviewer
-    mod._bulk_snapshot = snapshot
+    mod._blobs_with_covered_verdict = coverage
     mod._rereview_change({"task_id": "t", "note": "changed material"})
     assert deadlines == ([clock[0] + remaining] if remaining else [])
 
@@ -318,7 +320,7 @@ def test_deadline_bound_invalidation_opens_one_zero_wait_connection_under_conten
         writer.close()
 
 
-def test_only_a_fresh_clean_range_verdict_reopens_bulk_blockers():
+def test_fresh_clean_range_verdict_clears_legacy_cache_before_exact_bulk_check():
     _check_rereview_with_pending_paths("t/judge", "REVIEW_INCOMPLETE", fresh_range_clean=True)
 
 
@@ -336,6 +338,7 @@ def _check_rereview_with_pending_paths(reviewer_id, refusal, *, fresh_range_clea
 
     mod._adversarial_review_gate = clean_range
     mod._focused_review_gate = lambda lock, cycle: None
+    mod._bulk_review_checkout_gate = lambda *args, **kwargs: None
     calls = []
     pending = mod.CallToolResult(content=[mod.TextContent(type="text", text="One exact path remains.")])
     mod._lock_repo = lambda _: Path("/tmp/repo")

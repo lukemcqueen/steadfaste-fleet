@@ -1013,7 +1013,7 @@ def test_blocker_recovers_via_public_rereview_with_a_stale_clean_aggregate(batch
             "INSERT INTO loop_cycles (id, task_id, cycle_num, completeness, quality, progress, composite, "
             "decision, outcome_note) VALUES (1, 'recovery', 1, 0, 0, 0, 0, 'LOOP', 'old evidence')"
         )
-    mod._record_review(1, "bulk", "fixture", "CLEAN", "[]", "old clean verdict")
+    mod._record_review(1, "range-fixture", "fixture", "CLEAN", "[]", "old clean verdict")
     connect = sqlite3.connect
     clean_aggregate = mod._stored_review(1)
 
