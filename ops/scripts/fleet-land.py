@@ -573,15 +573,15 @@ class Repo:
     def record_path(self, branch: str) -> Path:
         return self.dir / f"branch-{hashlib.sha256(branch.encode()).hexdigest()[:16]}.json"
 
-    def records(self) -> list:
-        """Recorded work that is still to land, oldest first. A record whose commit has landed is removed."""
-        return self._read()[0]
+    def records(self, *, prune=False) -> list:
+        """Recorded work still to land. Prune only after the worker observes the remote."""
+        return self._read(prune=prune)[0]
 
     def gone(self) -> list:
         """Records whose commit left its branch (rebased, amended, branch deleted): never landed, always named."""
         return self._read()[1]
 
-    def _read(self) -> tuple:
+    def _read(self, *, prune=False) -> tuple:
         found, gone = [], []
         for path in self.dir.glob("branch-*.json"):
             rec = read_json(path)
@@ -589,7 +589,7 @@ class Repo:
             if not tip:
                 continue
             if is_ancestor(self.main, tip, MAIN):
-                if read_json(path).get("tip") == tip:
+                if prune and read_json(path).get("tip") == tip:
                     path.unlink(missing_ok=True)
             elif is_ancestor(self.main, tip, f"refs/heads/{rec['branch']}"):
                 found.append(rec)
@@ -722,6 +722,7 @@ class Landing:
         if saved:
             self.previous["deployment"] = saved
         self.main_floor = self.previous.get("main_floor") or self.previous.get("ordinary_floor")
+        self.fetched = False
         self.failed = self.previous.get("failed") or {}
         self.failed_since = self.previous.get("failed_since") or {}
         self.failed_fallback = self.previous.get("at", 0)
@@ -751,7 +752,7 @@ class Landing:
 
     def save(self, *, prune=True) -> None:
         if prune:
-            self.failed = {r["tip"]: why for r in self.repo.records() if (why := self.failure_for(r))}
+            self.failed = {r["tip"]: why for r in self.repo.records(prune=self.fetched) if (why := self.failure_for(r))}
             self.failed_since = {t: self.failed_since.get(t, self.failed_fallback) for t in self.failed}
         deployment = self.result.get("deployment")
         if deployment:
@@ -978,6 +979,7 @@ class Landing:
             lock_fd=self.lock_fd, **(guard_options or self.recovery_guard))
         tip = out(self.repo.main, "rev-parse", tracking)
         self.observe_main(tip)
+        self.fetched = True
         return tip
 
     def reviewed_candidates(self, records, base):
@@ -1231,6 +1233,13 @@ class Landing:
                 fleet = self.is_fleet()
                 if start != tip:
                     self.retain_combined_review(base, tip, reviewed)
+                if fleet:
+                    policy = _pinned_receipt_lib("test-receipt-check", tree)
+                    if policy.touches_always_review(tree, base, tip):
+                        checker = _pinned_receipt_lib("review-receipt-check", tree)
+                        if not checker.scan_covering(state_dir(), self.repo.slug, tip, base, repo=tree)[0]:
+                            raise Stop(f"no review receipt for staged landing range {base}..{tip}; "
+                                       f"review the retained commit at {COMBINED_REVIEW_REF}")
                 self.publish_candidate(tree, tip)
                 if publish_only:
                     return True
@@ -1239,7 +1248,6 @@ class Landing:
                     self.verify_previous_deployment_before_push(base, tip, merged)
                     plan = self.plan_deployment(base, tip, tip)
                     review_base = self.deployment_review_base(plan)
-                    policy = _pinned_receipt_lib("test-receipt-check", tree)
                     needs_exact_review = policy.touches_always_review(tree, review_base, tip)
                     require_full = self.deployment_needs_full_tests(plan, needs_exact_review)
                     if needs_exact_review and not self.exact_deployment_review(tree, tree, review_base, tip):
@@ -1941,6 +1949,7 @@ class Landing:
                     recovery_started = True
                     self.recover_rejected_deployment(unresolved)
             if recovery_first or self.deployment_pending() or self.repo.recovery_paused():
+                self.fetch()
                 ready = self.candidates()
                 if ready:
                     self.attempt(ready, publish_only=True)

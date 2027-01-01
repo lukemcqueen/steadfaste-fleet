@@ -12,6 +12,7 @@ import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -264,6 +265,51 @@ def test_pending_deployment_refreshes_remote_before_judging_local_main(tmp_path,
     else:
         assert result["deployment"]["status"] == "pending" and not calls
         assert "it has commits that are not on origin" in " ".join(result["notes"])
+
+
+def test_pending_deployment_does_not_prune_ready_work_using_stale_tracking(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet", publish=True)
+    repo = host.land.Repo(host.main)
+    base = git(host.origin, "rev-parse", "main")
+    topic = host.branch("topic", file="change.py")
+    tip = git(topic, "rev-parse", "HEAD")
+    host.close(topic)
+    git(host.main, "update-ref", "refs/remotes/origin/main", tip)
+    host.land.write_json(repo.pending_deployment, {"status": "pending", "base": base, "tip": base})
+    result = host.run()
+    assert result["candidate"]["tip"] == tip
+    assert git(host.origin, "rev-parse", "refs/heads/" + host.land.CANDIDATE_BRANCH + tip) == tip
+    assert git(host.origin, "rev-parse", "main") == base
+    assert repo.record_path("topic").is_file()
+
+
+@pytest.mark.parametrize("publish_only", [False, True])
+def test_fleet_retains_combined_protected_candidate_when_staging_review_is_missing(tmp_path, monkeypatch, publish_only):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet", publish=True)
+    repo = host.land.Repo(host.main)
+    first = host.branch("one", file="protected.py")
+    second = host.branch("two", file="shared.py")
+    host.close(first)
+    host.close(second)
+    real_pinned = host.land._pinned_receipt_lib
+
+    def pinned(name, tree):
+        if name == "test-receipt-check":
+            return SimpleNamespace(touches_always_review=lambda *args: True)
+        if name == "review-receipt-check":
+            return SimpleNamespace(scan_covering=lambda *args, **kwargs: (False, None))
+        return real_pinned(name, tree)
+
+    monkeypatch.setattr(host.land, "_pinned_receipt_lib", pinned)
+    landing = host.land.Landing(repo)
+    with pytest.raises(host.land.Stop, match="no review receipt for staged landing range"):
+        landing.attempt(landing.candidates(), publish_only=publish_only)
+    assert git(host.main, "rev-parse", host.land.COMBINED_REVIEW_REF)
+    assert not host.runs()
+    assert not git(host.origin, "for-each-ref", "refs/heads/ci/")
+    assert not host.on_main(first) and not host.on_main(second)
 
 
 def test_pending_deploy_waits_for_interrupted_push_journal_reconciliation(tmp_path, monkeypatch):
