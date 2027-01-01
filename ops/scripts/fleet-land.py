@@ -1122,6 +1122,7 @@ class Landing:
         tip = out(tree, "rev-parse", "HEAD")
         full = self.needs_full_tests(tree, base, require_full or trc.touches_always_review(tree, base, tip),
                                      policy=trc if fleet else None)
+        self.tested_full_required = full
         if trc.scan(state_dir(), self.repo.slug, tree, base, tip, full)[0]:
             self.say("tests: a receipt covers this result already")
             return ""
@@ -1379,6 +1380,7 @@ class Landing:
                                    f"create a named landing branch at {COMBINED_REVIEW_REF} and close it "
                                    "to review the retained commit")
                 self.say(f"trying {names(merged)} on main {base[:9]}")
+                self.tested_full_required = require_full
                 why = self.tests(tree, review_base, True) if require_full else self.tests(tree, review_base)
                 if why:
                     if len(merged) == 1:
@@ -1407,8 +1409,11 @@ class Landing:
                     if needs_exact_review and not self.exact_deployment_review(tree, tree, review_base, tip):
                         self.retain_combined_review(base, tip, merged)
                         raise Stop(f"review coverage changed while testing exact landing range {review_base}..{tip}")
-                    if fleet and not policy.scan(state_dir(), self.repo.slug, tree, review_base, tip, require_full)[0]:
-                        raise Stop(f"test receipt coverage changed before promoting {review_base}..{tip}")
+                    if fleet:
+                        required = self.needs_full_tests(tree, review_base, require_full or self.tested_full_required,
+                                                         policy=policy)
+                        if not policy.scan(state_dir(), self.repo.slug, tree, review_base, tip, required)[0]:
+                            raise Stop(f"test receipt coverage changed before promoting {review_base}..{tip}")
                     journal["candidates"] = [{"branch": r["branch"], "tip": r["tip"]} for r in reserved]
                     # A detached combined merge may have no branch of its own.
                     out(self.repo.main, "update-ref", RECOVERY_REFS + tip, tip)

@@ -260,7 +260,10 @@ def test_fleet_receipt_withdrawn_after_tests_prevents_promotion(tmp_path, monkey
     assert git(host.origin, "rev-parse", "main") == base
 
 
-def test_fleet_full_receipt_replaced_during_reservation_lock_blocks_promotion(tmp_path, monkeypatch):
+@pytest.mark.parametrize("selection_changes", [False, True])
+def test_fleet_full_receipt_replaced_during_reservation_lock_blocks_promotion(
+    tmp_path, monkeypatch, selection_changes,
+):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet", publish=True)
     topic = host.branch("topic", file="conftest.py")
@@ -302,12 +305,23 @@ def test_fleet_full_receipt_replaced_during_reservation_lock_blocks_promotion(tm
         with lock(repo) as fd:
             yield fd
 
+    select = host.land.Landing.needs_full_tests
+    selections = []
+
+    def change_first_selection(landing, tree, start, require_full=False, **kwargs):
+        selections.append(require_full)
+        if selection_changes and len(selections) == 1:
+            return False
+        return select(landing, tree, start, require_full, **kwargs)
+
     monkeypatch.setattr(host.land, "_pinned_receipt_lib", policy)
+    monkeypatch.setattr(host.land.Landing, "needs_full_tests", change_first_selection)
     monkeypatch.setattr(host.land.Landing, "tests", test_then_wait)
     monkeypatch.setattr(host.land.Repo, "queue_lock", replace_while_waiting)
     result = host.run()
     assert "test receipt coverage changed before promoting" in " ".join(result["notes"])
     assert checks == [True, True] and not host.runs()
+    assert selections == [False, not selection_changes, True]
     assert result["candidate"]["tip"] == tip
     assert git(host.origin, "rev-parse", "main") == base
 
