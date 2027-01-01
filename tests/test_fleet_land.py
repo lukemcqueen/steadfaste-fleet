@@ -1989,6 +1989,50 @@ def test_save_prunes_against_fetched_sha_and_not_a_moved_tracking_ref(host):
     assert repo.record_path("one").is_file()
 
 
+def test_fetch_uses_its_own_result_if_tracking_moves_before_rev_parse(host, monkeypatch):
+    topic = host.branch("one", 1)
+    base, tip = git(host.origin, "rev-parse", "main"), git(topic, "rev-parse", "HEAD")
+    repo = host.land.Repo(topic)
+    actual_git = host.land.git
+
+    def move(repo, *args, **kwargs):
+        response = actual_git(repo, *args, **kwargs)
+        if args[:3] == ("fetch", "-q", "origin") and response.returncode == 0:
+            git(host.main, "update-ref", "refs/remotes/origin/main", tip)
+        return response
+
+    monkeypatch.setattr(host.land, "git", move)
+    landing = host.land.Landing(repo)
+    assert landing.fetch() == base and landing.fetched_tip == base
+    assert git(host.main, "rev-parse", "origin/main") == tip
+
+
+def test_same_worker_rewind_holds_landed_tracking_record_despite_ancestry_error(host, monkeypatch):
+    topic = host.branch("one", 1)
+    repo = host.land.Repo(topic)
+    base, tip = git(host.origin, "rev-parse", "main"), git(topic, "rev-parse", "HEAD")
+    host.close(topic)
+    git(topic, "push", "-q", "origin", f"{tip}:refs/heads/main")
+    landing = host.land.Landing(repo)
+    assert landing.fetch() == tip
+    git(host.origin, "update-ref", "refs/heads/main", base)
+    actual_git = host.land.git
+
+    def faults(repo, *args, **kwargs):
+        if args == ("merge-base", "--is-ancestor", tip, "refs/heads/one"):
+            return subprocess.CompletedProcess(args, 128, "", "fixture ancestry error")
+        return actual_git(repo, *args, **kwargs)
+
+    with monkeypatch.context() as external_failure:
+        external_failure.setattr(host.land, "git", faults)
+        with pytest.raises(host.land.Stop, match="rewound"):
+            landing.fetch()
+    assert landing.fetched_tip is None
+    assert repo.record_path("one").is_file()
+    assert "rewound" in host.land.read_json(repo.last)["failed"][tip]
+    assert not host.run()["landed"]
+
+
 def test_hold_reports_an_already_reserved_promotion(host, monkeypatch):
     topic = host.branch("one", 1)
     host.close(topic)

@@ -1005,9 +1005,14 @@ class Landing:
 
     def fetch(self, **guard_options) -> str:
         tracking = "refs/remotes/origin/main"
-        out(self.repo.main, "fetch", "-q", "origin", f"+refs/heads/main:{tracking}",
-            lock_fd=self.lock_fd, **(guard_options or self.recovery_guard))
-        tip = out(self.repo.main, "rev-parse", tracking)
+        observed = f"refs/fleet/observed-main/{os.urandom(12).hex()}"
+        self.fetched_tip = None
+        try:
+            out(self.repo.main, "fetch", "-q", "origin", f"+refs/heads/main:{tracking}",
+                f"+refs/heads/main:{observed}", lock_fd=self.lock_fd, **(guard_options or self.recovery_guard))
+            tip = out(self.repo.main, "rev-parse", observed)
+        finally:
+            git(self.repo.main, "update-ref", "-d", observed, lock_fd=self.lock_fd)
         self.observe_main(tip)
         self.fetched_tip = tip
         return tip
@@ -1033,12 +1038,12 @@ class Landing:
     def candidates(self) -> list:
         """Recorded work that is reviewed and has not failed alone already."""
         records = []
-        for rec in self.repo.records():
+        for rec in self.repo.records(include_landed=True):
             if why := self.failure_for(rec):
                 self.left_out(rec, why)
             else:
                 records.append(rec)
-        return self.reviewed_candidates(records, MAIN)
+        return self.reviewed_candidates(records, self.fetched_tip or MAIN)
 
     def merge(self, tree: Path, records: list) -> list:
         merged = []
@@ -1174,7 +1179,7 @@ class Landing:
     def hold_rewound_candidates(self, records, why=None, *, attempted_tip=None):
         if why is None:
             why = "origin/main rewound or diverged during landing; reconcile with current main and close again"
-        ready = self.repo.records()
+        ready = self.repo.raw_records()
         if attempted_tip:
             roots = {attempted_tip, *(r["tip"] for r in records)}
             ready = [r for r in ready if any(is_ancestor(self.repo.main, root, r["tip"], strict=True)
@@ -1189,6 +1194,7 @@ class Landing:
         if floor == tip:
             return
         if floor and not is_ancestor(self.repo.main, floor, tip, strict=True):
+            self.fetched_tip = None
             in_flight = read_json(self.repo.in_flight)
             if not in_flight:
                 pending = self.result.get("deployment") or self.previous.get("deployment") or {}
