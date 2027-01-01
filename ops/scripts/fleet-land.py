@@ -434,9 +434,17 @@ def _timed_command(command, limit, lock_fd, *, capture=False, guard_script=None,
             raise Stop("landing recovery held until Fleet can establish the previous job has stopped")
         _arm_process_hold(lock_fd)
         guard.append(f"--lock-fd={lock_fd}")
-    result = subprocess.run([*guard, *command], stdin=subprocess.DEVNULL, start_new_session=True,
-                            pass_fds=() if lock_fd is None else (lock_fd,),
-                            capture_output=capture, text=True, **kwargs)
+    streams = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE} if capture else {}
+    try:
+        worker = _spawn_job([*guard, *command], stdin=subprocess.DEVNULL, start_new_session=True,
+                            pass_fds=() if lock_fd is None else (lock_fd,), text=True, **streams, **kwargs)
+    except JobNotStarted as exc:
+        if lock_fd is not None:
+            _clear_process_hold(lock_fd)
+        raise Stop(f"could not start the landing guard: {exc}") from exc
+    with worker:
+        stdout, stderr = worker.communicate()
+    result = subprocess.CompletedProcess(worker.args, worker.returncode, stdout, stderr)
     if _process_hold_armed(lock_fd):
         diagnostic = (result.stderr or "").strip().splitlines()[-1:] if capture else []
         context = f", {diagnostic[0][-240:]}" if diagnostic else ""
@@ -1009,9 +1017,14 @@ class Landing:
             return
         earlier = self.result.get("deployment") or self.previous.get("deployment") or {}
         remote_advanced = tip != restore_base
-        if earlier.get("status") in {"pending", "superseded"} or (not remote_advanced and earlier.get("tip") == tip):
+        earlier_pending = earlier.get("status") in {"pending", "superseded"}
+        if earlier_pending:
+            base = earlier.get("verify_base") or earlier.get("base") or base
+        elif not remote_advanced and earlier.get("tip") == tip:
             base = earlier.get("base") or base
         self.begin_deployment(base, tip, tip)
+        if earlier_pending or remote_advanced:
+            self.result["deployment"]["base"] = base
         if unresolved.get("rejected_tip"):
             self.result["deployment"]["restore_base"] = restore_base
             self.result["deployment"]["rejected_tip"] = unresolved["rejected_tip"]
@@ -1020,7 +1033,6 @@ class Landing:
             if legacy:
                 self.result["deployment"]["legacy_restore_incomplete"] = True
         if remote_advanced:
-            self.result["deployment"]["base"] = base
             self.result["deployment"]["external_successor"] = True
         self.pushed = tip
         self.result["notes"].append(f"restoring governed deployment at {tip[:9]} after a rejected push")

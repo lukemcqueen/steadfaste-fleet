@@ -379,6 +379,44 @@ def test_same_tip_waits_for_recovery_with_its_original_pre_push_map(tmp_path, mo
     assert host.on_main(topic)
 
 
+def test_rollback_to_current_main_checks_the_earliest_pending_receipt_range(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    _pinned_recovery_scripts(host)
+    repo = host.land.Repo(host.main)
+    repo.dir.mkdir(parents=True)
+    initial = git(host.main, "rev-parse", "HEAD")
+    previous = host.commit(host.main, "unverified.txt", "earlier pending changes\n")
+    rollback = host.commit(host.main, "rollback.txt", "current origin main\n")
+    git(host.main, "push", "origin", "main")
+    rejected = host.branch("rejected", file="candidate.txt", reviewed=False)
+    tip = git(rejected, "rev-parse", "HEAD")
+    host.land.write_json(repo.pending_deployment, {"status": "pending", "base": initial, "tip": previous})
+    snapshot = host.land.Landing(repo).snapshot_deploy_manifest(tip)
+    host.land.write_json(repo.in_flight, {"tip": tip, "base": rollback, "previous_manifest": snapshot})
+    checks = []
+    load = host.land._lib
+
+    def library(name):
+        module = load(name)
+        if name == "test-receipt-check":
+            def scan(_state, _slug, _repo, base, end, _need_full):
+                checks.append((base, end))
+                if base == previous:
+                    return host.tmp / "too-narrow", ""
+                return None, "earliest changes have no receipt"
+            module.scan = scan
+        return module
+
+    monkeypatch.setattr(host.land, "_lib", library)
+    monkeypatch.setattr(host.land, "deployment_command",
+                        lambda *args, **kwargs: pytest.fail("the earlier pending range is untested"))
+    result = host.run()
+    assert checks == [(initial, rollback)]
+    assert result["deployment"]["base"] == initial
+    assert result["deployment"]["status"] == "pending" and repo.unresolved_maps.exists()
+
+
 def test_external_successors_keep_the_unverified_receipt_range(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
@@ -1881,6 +1919,16 @@ def test_landing_can_retry_after_a_missing_guarded_executable(host):
                                          capture=True)
         assert retry.returncode == 0 and retry.stdout.strip() == "retry passed"
         assert not host.land._process_hold_pending(lock)
+
+
+def test_landing_can_retry_after_outer_guard_launch_fails(host):
+    with (host.tmp / "run.lock").open("a+") as lock:
+        command = [sys.executable, "-c", "print('retry passed')"]
+        with pytest.raises(host.land.Stop, match="could not start the landing guard"):
+            host.land._timed_command(command, 5, lock.fileno(), capture=True, cwd=host.tmp / "missing")
+        assert not host.land._process_hold_pending(lock)
+        retry = host.land._timed_command(command, 5, lock.fileno(), capture=True)
+        assert retry.returncode == 0 and retry.stdout.strip() == "retry passed"
 
 
 def test_landing_guard_crash_retains_the_hold_armed_by_the_caller(host):
