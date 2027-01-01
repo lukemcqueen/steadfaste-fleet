@@ -688,7 +688,8 @@ def test_repeated_tip_after_remote_rewind_requires_new_deployment_verification(t
     assert Path(verify[verify.index("--previous-manifest") + 1]).read_text() == previous_map
 
 
-def test_remote_advance_during_worktree_cleanup_prevents_certification(tmp_path, monkeypatch):
+@pytest.mark.parametrize("failure", ["remote-advanced", "worktree-remove"])
+def test_worktree_cleanup_must_complete_before_certification(tmp_path, monkeypatch, failure):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
     _pinned_recovery_scripts(host)
@@ -705,20 +706,27 @@ def test_remote_advance_during_worktree_cleanup_prevents_certification(tmp_path,
         return 0
 
     def git_during_cleanup(tree, *args, **kwargs):
-        result = real_git(tree, *args, **kwargs)
         if verification_completed and not advanced and args[:2] == ("worktree", "remove"):
+            if failure == "worktree-remove":
+                return subprocess.CompletedProcess(args, 128, "", "fixture worktree cleanup failure")
             successor = host.commit(host.main, "later.txt", "advanced during cleanup\n")
             git(host.main, "push", "-q", "origin", "main")
             advanced.append(successor)
-        return result
+        return real_git(tree, *args, **kwargs)
 
     monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")
     monkeypatch.setattr(host.land, "deployment_command", command)
     monkeypatch.setattr(host.land, "git", git_during_cleanup)
     result = host.run()
-    assert advanced and host.on_main(topic)
+    assert host.on_main(topic)
     assert result["deployment"]["status"] == "pending"
-    assert "origin/main changed before the deployment could be certified" in " ".join(result["notes"])
+    notes = " ".join(result["notes"])
+    if failure == "worktree-remove":
+        assert "could not remove deployment worktrees" in notes
+        assert "fixture worktree cleanup failure" in notes
+    else:
+        assert advanced
+        assert "origin/main changed before the deployment could be certified" in notes
 
 
 @pytest.mark.parametrize("interrupted", [False, True])
@@ -1631,6 +1639,23 @@ def test_darwin_guard_accounts_for_an_orphan_whose_parent_already_exited(host, o
                     os.kill(pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
+
+
+def test_darwin_guard_distinguishes_launchd_services_from_reparented_orphans(host, monkeypatch):
+    # Both processes appear to have launchd as their original parent after exec.
+    identities = {123: (105, 1), 124: (106, 1)}
+    rows = [(123, 1, 123, False), (124, 1, 124, False)]
+
+    def listed_jobs(command, **kwargs):
+        assert command == ["/bin/launchctl", "list"]
+        return "PID\tStatus\tLabel\n-\t0\tfleet.inactive\n123\t0\tfleet.external\n"
+
+    monkeypatch.setattr(host.land.subprocess, "check_output", listed_jobs)
+    known = set()
+    unrelated = host.land._darwin_ambiguous_orphans(
+        rows, (identities.get, lambda _: True), lambda _: False, known, {100}, set(), lambda _: True)
+    assert unrelated == {124}
+    assert not known
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Darwin marker isolation is distinct from Linux subreaping")

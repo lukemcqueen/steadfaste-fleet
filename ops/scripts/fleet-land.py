@@ -152,6 +152,21 @@ def _darwin_job_marker(job_id):
     return belongs_to_job
 
 
+def _darwin_launchd_jobs():
+    """Return PIDs of positively identified services in our launchd domain."""
+    try:
+        rows = subprocess.check_output(["/bin/launchctl", "list"], stderr=subprocess.DEVNULL,
+                                       text=True, timeout=3).splitlines()
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return set()
+    pids = set()
+    for row in rows:
+        fields = row.split(maxsplit=2)
+        if len(fields) == 3 and fields[0].isdigit():
+            pids.add(int(fields[0]))
+    return pids
+
+
 def _darwin_ambiguous_orphans(rows, lookup, marker, known, related, baseline, live):
     identity, same_user = lookup
     first = min(related)
@@ -172,13 +187,19 @@ def _darwin_ambiguous_orphans(rows, lookup, marker, known, related, baseline, li
             # Darwin can replace the recorded parent with launchd when an
             # already reparented orphan execs. Its own identity is unchanged.
             orphans[pid] = original
+    launchd_jobs = None
     for pid, (uid, parent_uid) in orphans.items():
         inherited = True if parent_uid in related else marker(pid)
         if inherited:
             known.add(pid)
             related.add(uid)
-        else:
-            ambiguous.add(pid)
+            continue
+        if parent_uid == 1:
+            if launchd_jobs is None:
+                launchd_jobs = _darwin_launchd_jobs()
+            if pid in launchd_jobs and identity(pid) == (uid, parent_uid):
+                continue
+        ambiguous.add(pid)
     return ambiguous
 
 
@@ -1143,10 +1164,15 @@ class Landing:
                                                  *verification_args, *map_check],
                                                 main, VERIFY_DEPLOY_LIMIT_S, self.lock_fd, **guard_options)
                     finally:
+                        cleanup_failed = []
                         for checkout in (source, verifier):
                             if checkout.exists():
-                                git(main, "worktree", "remove", "--force", str(checkout),
-                                    lock_fd=self.lock_fd, **guard_options)
+                                result = git(main, "worktree", "remove", "--force", str(checkout),
+                                             lock_fd=self.lock_fd, **guard_options)
+                                if result.returncode != 0:
+                                    cleanup_failed.append(f"{checkout}: {(result.stderr or result.stdout).strip()[-300:]}")
+                        if cleanup_failed:
+                            raise Stop(f"could not remove deployment worktrees: {', '.join(cleanup_failed)}")
                 if rc == 0 and self.fetch(**guard_options) != tip:
                     raise Stop("origin/main changed before the deployment could be certified")
             except (OSError, subprocess.TimeoutExpired, Stop) as exc:
