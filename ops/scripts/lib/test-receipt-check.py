@@ -295,12 +295,13 @@ def _covers(receipt, repo, base, tip, need_full, *, review=False):
 NONE_NEEDED = "none-needed"
 
 
-def needs_no_test(repo, base, tip) -> bool:
+def needs_no_test(repo, base, tip, *, review=False) -> bool:
     """The selector requires no test file for this range and no full run (a docs change no test reads), or the
     repo has no test file at all (nothing could have been run)."""
     try:
         v = _range(Path(repo), base, tip)["verdict"]
-        return v is None or v.get("suite_files") == 0 or (v["verdict"] == "targeted" and not v["test_files"])
+        selected = "review_test_files" if review else "test_files"
+        return v is None or v.get("suite_files") == 0 or (v["verdict"] == "targeted" and not v[selected])
     except Exception:
         return False
 
@@ -313,7 +314,7 @@ def touches_always_review(repo, base, tip) -> bool:
 def scan(state: Path, slug: str, repo, base, tip, need_full=False, *, review=False) -> tuple[Path | str | None, str]:
     """(covering receipt, NONE_NEEDED or None; reason). Newest first; the newest candidate's reason explains a no."""
     custom_review_runner = review and (Path(repo) / "ops/scripts/test-command.sh").is_file()
-    if not need_full and not custom_review_runner and needs_no_test(repo, base, tip):
+    if not need_full and not custom_review_runner and needs_no_test(repo, base, tip, review=review):
         return NONE_NEEDED, "the range changes nothing a test reads"
     files = sorted(receipts_dir(slug, state).glob("*.json"), key=lambda p: p.name, reverse=True)[:SCAN]
     first_reason = ""

@@ -398,8 +398,7 @@ def select(repo: Path, changed: list[str], files: list[str] | None = None,
     chosen = sorted(selected)
     review_tests = sorted(set(chosen) & set(changed))
     if not review_tests and chosen:
-        mapped = [test for test in chosen if any(reason != f"{MAP_FILE}: always" for reason in selected[test])]
-        review_tests = (mapped or chosen)[:1]
+        review_tests = [test for test in chosen if any(reason != f"{MAP_FILE}: always" for reason in selected[test])][:1]
     est, suite = estimate(chosen, durations), estimate(tests, durations)
     if est is not None and suite:
         share, basis = est / suite, "recorded durations"

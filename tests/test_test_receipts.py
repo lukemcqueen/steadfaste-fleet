@@ -819,6 +819,27 @@ def test_initial_publication_requires_a_tracked_review_base(repo, gov, tmp_path,
     assert cycle["_focused_review_range"] == (head, head)
 
 
+def test_always_only_targeted_receipt_cannot_authorise_a_full_required_review(repo, tmp_path):
+    _write(repo, {"ops/test-map.txt": "src/new.py ->\nalways: tests/test_a.py\n",
+                  ".pytest_durations.json": json.dumps({"tests/test_a.py::test_a": 15.0,
+                                                       "tests/test_b.py::test_b": 1.0,
+                                                       "tests/test_gates.py::test_g": 1.0})})
+    base = _commit(repo, "map untested source and generic smoke check")
+    _write(repo, {"src/new.py": "value = 1\n"})
+    tip = _commit(repo, "change production source")
+    snapshot = rc.snapshot(repo)
+    state = tmp_path / "receipts"
+    rc.write_receipt(repo, snapshot, snapshot, {
+        "kind": "targeted", "exit_status": 0, "counts": {"pass": 1, "fail": 0},
+        "files_passed": ["tests/test_a.py"], "files_run_fully": ["tests/test_a.py"],
+    }, state)
+    selection = rc._range(repo, base, tip)["verdict"]
+    assert selection["verdict"] == "full-required"
+    assert selection["test_files"] == ["tests/test_a.py"] and not selection["review_test_files"]
+    found, reason = rc.scan(state, rc.repo_slug(repo), repo, base, tip, review=True)
+    assert found is None and "an exact-tree full receipt is required" in reason
+
+
 def test_only_a_reviewed_source_branch_in_an_enabled_queue_defers_release_tests(repo, gov, monkeypatch):
     monkeypatch.setattr(gov, "_cleanup_script", lambda _: REPO / "ops/scripts/fleet-land.py")
     monkeypatch.delenv("FLEET_NO_HARNESS_CLEANUP", raising=False)
