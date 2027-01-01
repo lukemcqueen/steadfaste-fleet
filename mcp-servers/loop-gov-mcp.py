@@ -2151,18 +2151,16 @@ def _push_base(repo: Path, *, head="HEAD", deadline=None, prefer_main=False) -> 
     if prefer_main:
         # The pre-push and landing gates query origin/main, with a root fallback.
         ref = "refs/remotes/origin/main"
-        if _git_capture(repo, "rev-parse", "--verify", "--quiet", ref,
-                        timeout=_bulk_git_timeout(deadline), allow_status=(1,)).strip():
+        published = _git_capture(repo, "rev-parse", "--verify", "--quiet", ref,
+                                 timeout=_bulk_git_timeout(deadline), allow_status=(1,)).strip()
+        if published:
             base = _git_capture(repo, "merge-base", ref, head, timeout=_bulk_git_timeout(deadline),
                                 allow_status=(1,)).strip()
             if base:
                 return base
-        remotes = _git_capture(repo, "remote", timeout=_bulk_git_timeout(deadline), allow_status=())
-        if "origin" in remotes.splitlines():
-            raise ValueError("origin/main has no usable review base; fetch the published baseline before closing")
-        roots = _git_capture(repo, "rev-list", "--max-parents=0", head,
-                             timeout=_bulk_git_timeout(deadline), allow_status=()).splitlines()
-        return roots[-1].strip() if roots else ""
+        elif not _git_capture(repo, "remote", timeout=_bulk_git_timeout(deadline), allow_status=()).strip():
+            return ""  # Local work has no range to authorize for publication.
+        raise ValueError("origin/main has no usable review base; fetch the published baseline before closing")
     for ref in _push_base_candidates(repo, deadline=deadline):
         base = _git_capture(repo, "merge-base", ref, head, timeout=_bulk_git_timeout(deadline)).strip()
         if base:
@@ -10457,7 +10455,7 @@ def _focused_review_gate(lock: dict, cycle: dict) -> CallToolResult | None:
     except ValueError as exc:
         return CallToolResult(content=[TextContent(type="text", text=f"Cannot start code review: {exc}.")],
                               isError=True)
-    if head and not published and not _git_capture(repo, "remote", timeout=_bulk_git_timeout(deadline)).strip():
+    if head and not base and not published:
         # Permit local bookkeeping without granting any publication evidence.
         cycle["_local_only_review"] = True
         return None
