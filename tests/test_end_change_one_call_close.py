@@ -451,7 +451,8 @@ def test_durable_path_findings_survive_removal_of_origin(gov, monkeypatch, revie
     assert mod._stored_review(cycle_id)["verdict"] == "FINDINGS"
 
 
-def test_durable_bulk_blocker_is_retained_if_aggregate_recording_was_interrupted(gov, monkeypatch):
+@pytest.mark.parametrize("prior_local", [False, True])
+def test_durable_bulk_blocker_is_retained_if_aggregate_recording_was_interrupted(gov, monkeypatch, prior_local):
     mod, state = gov
 
     def git(*args):
@@ -462,6 +463,8 @@ def test_durable_bulk_blocker_is_retained_if_aggregate_recording_was_interrupted
     git("update-ref", "refs/remotes/origin/main", base)
     lock = mod._read_lock(None)
     cycle_id = _latest_cycle(mod)["id"]
+    if prior_local:
+        mod._record_review(cycle_id, "adv-local-fixture", "fixture", "CLEAN", "[]", "prior local review")
     monkeypatch.setattr(mod, "_review_template_text", lambda _: mod.REVIEW_MARKER)
     monkeypatch.setattr(mod, "_reviewer_backend", lambda: "llm")
     finding = {"finding_id": "durable-blocker", "severity": "high", "technique": "fixture",
@@ -483,12 +486,21 @@ def test_durable_bulk_blocker_is_retained_if_aggregate_recording_was_interrupted
         with pytest.raises(sqlite3.OperationalError, match="aggregate write interrupted"):
             mod._complete_push_range_blobs(lock, {"id": cycle_id, "_focused_review_range": (base, tip)},
                                            require_full=True, cx={"lines": 1})
-    assert mod._stored_review(cycle_id) is None
-    assert mod._read_lock(None)["close_refused"]["blocking"] == 1
+    assert (mod._stored_review(cycle_id) is None) == (not prior_local)
+    assert mod._read_lock(None)["close_refused"]["publication_blocker"]
     with mod._db() as reader:
         assert reader.execute("SELECT verdict FROM bulk_path_reviews").fetchone()[0] == "FINDINGS"
-    git("config", "--remove-section", "remote.origin")
     args = {"task_id": "oc-1", "note": "Fixed: durable-blocker — recovery evidence"}
+    with monkeypatch.context() as retry:
+        retry.setattr(mod, "_focused_review_gate",
+                      lambda _, cycle: cycle.update(_focused_review_range=(base, tip)))
+        retry.setattr(mod, "_adversarial_review_gate",
+                      lambda *_, **__: pytest.fail("a whole-range retry would mishandle the durable exact blocker"))
+        retry.setattr(mod, "_record_review", interrupted)
+        with pytest.raises(sqlite3.OperationalError, match="aggregate write interrupted"):
+            mod._end_change({**args, "completeness": 8, "quality": 8, "progress": 8})
+        assert _locks(state) and mod._read_lock(None)["close_refused"]["publication_blocker"]
+    git("config", "--remove-section", "remote.origin")
     checked = [mod._rereview_change(args), mod._end_change({**args, "completeness": 8, "quality": 8, "progress": 8})]
     assert all("without its verified publication base" in result.content[0].text for result in checked)
     assert git("rev-parse", "HEAD") == tip and _locks(state)

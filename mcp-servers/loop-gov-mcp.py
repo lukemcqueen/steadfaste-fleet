@@ -1305,7 +1305,7 @@ def _retire_unrecorded_group(group, live, lock, *, obsolete=()):
 
 def _mark_close_refused(cycle_id: int, verdict: str, findings_json: str,
                         state: dict | None = None, *, unrecorded_blobs=None, unrecorded_context=None,
-                        bulk_continuation=None) -> None:
+                        bulk_continuation=None, publication_blocker=False) -> None:
     """Record ON THE LOCK that the adversarial review refused this close.
 
     Why this exists (2026-10-02, Luke: "will your lock issue be a continual
@@ -1346,6 +1346,8 @@ def _mark_close_refused(cycle_id: int, verdict: str, findings_json: str,
             "low": len(_annot),
             "finding_ids": [str((f or {}).get("finding_id", "?")) for f in (found or [])][:12],
         }
+        if publication_blocker or previous.get("publication_blocker"):
+            lock_state["close_refused"]["publication_blocker"] = True
         if bulk_continuation:
             lock_state["close_refused"]["bulk_continuation"] = bulk_continuation
         prior_blobs = previous.get("unrecorded_blobs") or {}
@@ -3496,9 +3498,10 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
         unrecorded = pb.get("unrecorded_blobs")
         if unrecorded:
             _mark_close_refused(cycle.get("id", 0), "BULK_BLOCKER_WRITE_FAILED", _fj, lock,
-                                unrecorded_blobs=unrecorded, unrecorded_context=pb.get("unrecorded_context"))
+                                unrecorded_blobs=unrecorded, unrecorded_context=pb.get("unrecorded_context"),
+                                publication_blocker=True)
         elif not preserve_admission():
-            _mark_close_refused(cycle.get("id", 0), "FINDINGS", _fj, lock, **continuation_options)
+            _mark_close_refused(cycle.get("id", 0), "FINDINGS", _fj, lock, publication_blocker=True, **continuation_options)
         recorded = json.dumps([*pb["blocking"], *_stored_range_mediums(_stored_review(cycle.get("id")))])
         _record_review(cycle.get("id", 0), "per-blob", model, "FINDINGS", recorded,
                        f"per-blob pass: {len(pb['blocking'])} blocking finding(s) over the push "
@@ -3926,11 +3929,13 @@ def _write_review_receipt(cycle_id=None, args: dict | None = None,
         return _receipt_bail(f"could not write review receipt: {e}")
 
 
-def _clear_close_refused(cycle_id=None, state: dict | None = None) -> None:
+def _clear_close_refused(cycle_id=None, state: dict | None = None, *, publication_resolved=False) -> None:
     try:
         lock_state = state if state is not None else _read_lock(None)
         marker = (lock_state or {}).get("close_refused") or {}
-        if lock_state and not marker.get("unrecorded_blobs") and lock_state.pop("close_refused", None) is not None:
+        if marker.get("unrecorded_blobs") or (marker.get("publication_blocker") and not publication_resolved):
+            return
+        if lock_state and lock_state.pop("close_refused", None) is not None:
             _write_lock(lock_state, None)
             log.info("close no longer refused — marker cleared from the lock")
     except Exception as e:
@@ -8484,7 +8489,8 @@ def _requires_bulk_review(cycle_id, review, *markers) -> bool:
     if _blocking_range_verdict(review):
         return False
     return (review or {}).get("reviewer_id") in {"bulk", "per-blob"} or any(
-        marker.get("cycle_id") == cycle_id and (marker.get("unrecorded_blobs") or marker.get("verdict") in {
+        marker.get("cycle_id") == cycle_id and (marker.get("publication_blocker")
+            or marker.get("unrecorded_blobs") or (not review and marker.get("blocking")) or marker.get("verdict") in {
             "REVIEW_INCOMPLETE", "REVIEWER_UNAVAILABLE", "REVIEW_PENDING", "REVIEW_WINDOW_SPENT",
             "BULK_BLOCKER_WRITE_FAILED",
             "RANGE_REVIEW_TIMEOUT"})
@@ -8587,8 +8593,8 @@ def _review_bulk_gate(lock, cycle, *, require_full, budget_s, rereview=False):
         ))], isError=True)
     _record_review(cycle["id"], "bulk", model, "CLEAN", stored_mediums,
                    "All required exact paths passed bulk re-review.", replace=True)
-    if unrecorded or marker.get("bulk_continuation"):
-        _clear_close_refused(cycle["id"], lock)
+    if unrecorded or marker.get("bulk_continuation") or marker.get("publication_blocker"):
+        _clear_close_refused(cycle["id"], lock, publication_resolved=True)
     return None
 
 
@@ -10418,7 +10424,8 @@ def _focused_review_gate(lock: dict, cycle: dict) -> CallToolResult | None:
         prior = _stored_review(cycle["id"]) if cycle.get("id") else None
         marker = lock.get("close_refused") or {}
         local_verdict = ((prior or {}).get("reviewer_id") or "").startswith("adv-local-")
-        if not local_verdict and (_blocking_review_verdict(prior) or marker.get("blocking")):
+        if marker.get("publication_blocker") or (not local_verdict
+                and (_blocking_review_verdict(prior) or marker.get("blocking"))):
             return CallToolResult(content=[TextContent(type="text", text=(
                 "Cannot replace a blocking publication review without its verified publication base."
             ))], isError=True)
