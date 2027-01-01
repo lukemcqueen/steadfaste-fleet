@@ -28,6 +28,7 @@ import importlib.util
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -113,6 +114,18 @@ def rule_checks(rrc, tmp):
     scoped = {**covering, "review_scope": "path-and-diff"}
     check("bulk receipt without verdict versions cannot authorise even its exact range",
           rrc.authorises(scoped, tip, base, blobs), False)
+    database = Path(tmp) / "bulk-verdicts.sqlite3"
+    versions = {path: f"version-{index}" for index, path in enumerate(blobs)}
+    diffs = {path: f"diff-{index}" for index, path in enumerate(blobs)}
+    with sqlite3.connect(database) as conn:
+        conn.execute("CREATE TABLE bulk_path_reviews (repo_key TEXT, path TEXT, blob_sha TEXT,"
+                     " diff_hash TEXT, rules_rev TEXT, write_id TEXT, verdict TEXT)")
+        conn.executemany("INSERT INTO bulk_path_reviews VALUES (?, ?, ?, ?, ?, ?, ?)",
+                         [("test-repo", path, sha, diffs[path], "test-rules", versions[path], "CLEAN")
+                          for path, sha in blobs.items()])
+    scoped["bulk_verdicts"] = {"database": str(database), "repo_key": "test-repo",
+                               "rules_rev": "test-rules", "diffs": diffs, "versions": versions}
+    check("a versioned bulk receipt authorises its exact range", rrc.authorises(scoped, tip, base, blobs), True)
     check("bulk receipt requires resolvable path coverage", rrc.authorises(scoped, tip, base), False)
     check("bulk receipt cannot authorise an extra path even at the exact tip",
           rrc.authorises(scoped, tip, base, {**blobs, "extra.py": next(iter(blobs.values()))}), False)

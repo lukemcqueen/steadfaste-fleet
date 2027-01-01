@@ -76,7 +76,20 @@ def test_hermes_aborts_if_the_per_host_context_override_cannot_be_read(tmp_path)
 ])
 def test_uninstall_leaves_native_settings_alone(installer, tmp_path):
     install = ROOT / "ops/scripts" / installer
+    codex_home = tmp_path / ".codex"
+    hermes_home = tmp_path / ".hermes"
+    settings = {
+        codex_home / "config.toml": b"model_auto_compact_token_limit = 150000\n",
+        hermes_home / "config.yaml": b"compression:\n  threshold_tokens: 170000\n",
+    }
+    for path, contents in settings.items():
+        path.parent.mkdir()
+        path.write_bytes(contents)
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path),
+           "CODEX_HOME": str(codex_home), "HERMES_HOME": str(hermes_home),
+           "XDG_CONFIG_HOME": str(tmp_path / ".config")}
     result = subprocess.run(["bash", str(install), "--remove"], cwd=tmp_path,
-                            text=True, capture_output=True, timeout=10)
+                            env=env, text=True, capture_output=True, timeout=10)
     assert result.returncode == 0
     assert "retained native compaction settings" in result.stdout
+    assert {path: path.read_bytes() for path in settings} == settings
