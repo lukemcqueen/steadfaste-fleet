@@ -202,7 +202,7 @@ if [[ -n "$DOGFOOD_OWN_TASK" ]]; then
 fi
 
 if [[ -z "$DOCTOR_ONLY" ]]; then
-  # 1. Pull latest (rebase) — never diagnose without the newest source.
+  # 1. Refresh source without rewriting the permanent checkout.
   #    Resolve the remote's DEFAULT branch (not hardcoded 'main'): after the
   #    2026-08-24 PII history rewrite the default is pii-clean-history, and
   #    hardcoding 'main' pulls the stale pre-rewrite history, re-triggering a
@@ -231,13 +231,8 @@ if [[ -z "$DOCTOR_ONLY" ]]; then
   }
   trap _dogfood_relock EXIT
 
-  # ── Pull must never damage local work (Luke 2026-10-02) ──
-  # `git pull --rebase` with unpushed commits, or a conflicted rebase, leaves
-  # the repo mid-rebase and MOVES HEAD TO ORIGIN — dropping the local commits.
-  # That happened: two unpushed commits were orphaned and were recoverable only
-  # from the reflog. The local work IS what this gate is about to verify, so do
-  # not rebase over it: refuse when anything local exists, and abort a failed
-  # rebase rather than walking away from it.
+  # The push can run while worktrees hold reviewed versions of this history.
+  # A background refresh must never rewrite the permanent checkout.
   _pull_log="${TMPDIR:-/tmp}/fleet-dogfood-pull.log"
   if [[ -n "$DEPLOY_TIP" ]]; then
     if [[ "$(git -C "$REPO" symbolic-ref --quiet --short HEAD)" != main ]] ||
@@ -270,14 +265,14 @@ if [[ -z "$DOCTOR_ONLY" ]]; then
         echo "   (unpushed local commits present — skipping pull; local work is what we verify)"
       elif [[ -n "$(git status --porcelain 2>/dev/null)" ]]; then
         echo "   (working tree has changes — skipping pull)"
-      elif git pull --rebase --autostash origin "$_DEFAULT_BRANCH" >"$_pull_log" 2>&1; then
+      elif git pull --ff-only origin "$_DEFAULT_BRANCH" >"$_pull_log" 2>&1; then
         sed 's/^/   /' "$_pull_log"
       else
-        sed 's/^/   /' "$_pull_log"
-        echo "   (pull failed — aborting the rebase so local commits are not left dangling)"
-        git rebase --abort 2>/dev/null || true
+        sed 's/^/   /' "$_pull_log" >&2
+        echo "fleet-dogfood: cannot fast-forward the deployment checkout. Check the Git error above." >&2
+        exit 1
       fi
-    })
+    }) || exit 1
   fi
 
   echo "   ✓ pull: $((SECONDS - _P0))s"

@@ -9,6 +9,7 @@ record + sentinel writes and before any deploy step.
 from __future__ import annotations
 
 import re
+import shlex
 
 import pytest
 
@@ -72,6 +73,61 @@ def _upgrade_fixture(env):
     (env.deploy / "scripts").mkdir()
     (env.deploy / "scripts" / "fleet-update.sh").write_text("#!/bin/bash\necho old\n")
     return clone
+
+
+@needs_bash4
+@pytest.mark.parametrize("entry_point", ["update", "dogfood"])
+def test_automated_sync_never_rebases_the_permanent_checkout(fleet_env, entry_point):
+    clone = _upgrade_fixture(fleet_env)
+    origin = fleet_env.tmp / "origin.git"
+
+    def source_git(*args):
+        result = fleet_env.git("-C", str(clone), *args)
+        assert result.returncode == 0, result.stderr
+        return result.stdout.strip()
+
+    assert fleet_env.git("init", "--bare", str(origin)).returncode == 0
+    source_git("remote", "set-url", "origin", str(origin))
+    local_branch = source_git("symbolic-ref", "--short", "HEAD")
+    source_git("switch", "-c", "fixture-upstream")
+    (clone / "upstream.txt").write_text("remote commit\n")
+    source_git("add", "upstream.txt")
+    source_git("commit", "-m", "remote commit")
+    source_git("push", "origin", "HEAD:refs/heads/main")
+    source_git("switch", local_branch)
+    (clone / "local.txt").write_text("local commit\n")
+    source_git("add", "local.txt")
+    deployed = fleet_env.tmp / "dogfood-deploy-attempted"
+    if entry_point == "dogfood":
+        (clone / "docs/fleet-committers.txt").write_text(f"{fleet_env.home} full\n")
+        (clone / "ops/scripts/fleet-update.sh").write_text(
+            f"#!/bin/bash\ntouch {shlex.quote(str(deployed))}\nexit 3\n")
+        source_git("add", "docs/fleet-committers.txt", "ops/scripts/fleet-update.sh")
+        # A missing tracking ref used to make the local-work check look empty.
+        source_git("update-ref", "-d", "refs/remotes/origin/main")
+    source_git("commit", "-m", "local commit")
+    local = source_git("rev-parse", "HEAD")
+
+    # Stop the old fallback before it can enter a deploy from this fixture.
+    marker = fleet_env.tmp / "rebase-attempted"
+    hooks = fleet_env.tmp / "fixture-hooks"
+    hooks.mkdir()
+    pre_rebase = hooks / "pre-rebase"
+    pre_rebase.write_text(f"#!/bin/sh\ntouch {shlex.quote(str(marker))}\nexit 1\n")
+    pre_rebase.chmod(0o755)
+    source_git("config", "core.hooksPath", str(hooks))
+
+    if entry_point == "update":
+        command = [BASH4, clone / "ops/scripts/fleet-update.sh", "--delta"]
+    else:
+        command = [BASH4, clone / "ops/scripts/fleet-dogfood.sh"]
+    result = fleet_env.run(command, extra_env={"FLEET_REPO": str(clone)}, timeout=120)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert not marker.exists(), result.stdout + result.stderr
+    assert not deployed.exists(), result.stdout + result.stderr
+    assert "cannot fast-forward" in result.stdout + result.stderr
+    assert source_git("rev-parse", "HEAD") == local
+    assert (fleet_env.deploy / "templates/adversarial-reviewer-prompt.md").read_text() == "DRIFTED reviewer template\n"
 
 
 @needs_bash4
