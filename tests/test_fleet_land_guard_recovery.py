@@ -78,13 +78,25 @@ def test_same_boot_recovery_requires_versioned_evidence(land, tmp_path, monkeypa
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="uses Darwin process generation IDs")
-def test_real_census_cannot_clear_the_live_launcher(land):
+def test_real_census_clears_the_hold_only_after_launcher_exit(land, tmp_path):
+    boot = land._boot_identity()
+    assert boot
+    path = tmp_path / "hold"
     with subprocess.Popen(["/bin/cat"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL) as launcher:
         try:
             root, _ = land._darwin_process_identity()[0](launcher.pid)
-            assert not land._darwin_job_gone(root)
+            with path.open("a+") as held:
+                land._write_process_hold(held.fileno(), {"boot": boot, "darwin_root": root})
+                assert land._process_hold_pending(held)
         finally:
             launcher.stdin.close()
+    with path.open("a+") as held:
+        for _ in range(12):
+            if not land._process_hold_pending(held):
+                assert path.read_bytes() == b""
+                break
+        else:
+            pytest.fail("the real Darwin census never cleared the exited launcher's hold")
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="uses the Darwin launcher pipe")
