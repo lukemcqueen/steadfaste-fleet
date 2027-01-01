@@ -2389,6 +2389,59 @@ def test_rewound_main_holds_even_a_conflicting_topic_after_restart(host, monkeyp
         assert not host.on_main(topic)
 
 
+@pytest.mark.parametrize("phase", ["after-push", "after-fetch"])
+def test_rewind_after_an_accepted_singleton_stops_dependent_topics(host, monkeypatch, phase):
+    base = git(host.origin, "rev-parse", "main")
+    leading = host.branch("first", file="first.txt")
+    first = git(leading, "rev-parse", "HEAD")
+    dependent = host.tmp / "wt-dependent"
+    git(host.main, "worktree", "add", "-q", "-b", "dependent", str(dependent), first)
+    second = host.commit(dependent, "dependent.txt", "depends on the first commit\n")
+    host.receipt(dependent, second)
+    host.close(leading)
+    host.close(dependent)
+    normal_git = host.land.git
+    normal_fetch = host.land.Landing.fetch
+    pushed = False
+    rewound = False
+
+    def land_git(repo, *args, **kwargs):
+        nonlocal pushed, rewound
+        result = normal_git(repo, *args, **kwargs)
+        if args[0] == "push":
+            assert not pushed and args[2] == f"{first}:refs/heads/main" and result.returncode == 0
+            pushed = True
+            if phase == "after-push":
+                git(host.origin, "update-ref", "refs/heads/main", base, first)
+                rewound = True
+        return result
+
+    def fetch(landing, **kwargs):
+        nonlocal rewound
+        actual = normal_fetch(landing, **kwargs)
+        if phase == "after-fetch" and pushed and not rewound:
+            assert actual == first
+            git(host.origin, "update-ref", "refs/heads/main", base, first)
+            rewound = True
+        return actual
+
+    def tests(_landing, checkout, _base):
+        return "fixture combined tests fail" if (checkout / "dependent.txt").exists() else ""
+
+    with monkeypatch.context() as transient:
+        transient.setattr(host.land.Landing, "tests", tests)
+        transient.setattr(host.land, "git", land_git)
+        transient.setattr(host.land.Landing, "fetch", fetch)
+        result = host.run()
+    assert pushed and rewound and not host.on_main(dependent)
+    assert "rewound or diverged" in result["failed"][second]
+    assert git(host.origin, "rev-parse", "main") == base
+    host.started.clear()
+    assert host.land.sweep() == 0 and not host.started
+    host.run()
+    assert git(host.origin, "rev-parse", "main") == base
+
+
 def test_no_answer_from_the_tests_pushes_nothing_and_keeps_the_record(host):
     one = host.branch("one", 1)
     host.runner("exit 2")

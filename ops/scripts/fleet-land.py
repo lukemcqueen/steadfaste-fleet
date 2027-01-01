@@ -936,7 +936,8 @@ class Landing:
         affected = records if cohort is None else cohort
         for _ in range(MAX_ROUNDS):
             base = self.fetch()
-            if cohort_base and not is_ancestor(self.repo.main, cohort_base, base):
+            floor = self.pushed or cohort_base
+            if floor and not is_ancestor(self.repo.main, floor, base):
                 raise Stop(self.hold_rewound_candidates(affected))
             with self.linked_worktree_workspace("fleet-land.") as where:
                 tree = where / self.repo.slug
@@ -986,13 +987,22 @@ class Landing:
                     if fleet:
                         previous_manifest = self.push_snapshot(journal)
                         self.begin_deployment(base, tip, now, previous_manifest)
+                    else:
+                        journal["accepted"] = True
+                        write_json(self.repo.in_flight, journal)
+                        observed = self.fetch()
+                        if not is_ancestor(self.repo.main, tip, observed):
+                            why = self.hold_rewound_candidates(affected)
+                            self.repo.in_flight.unlink(missing_ok=True)
+                            raise Stop(why)
                     self.pushed = tip
                     self.result["landed"] += [r["branch"] for r in merged]
                     self.save()
                     self.repo.unresolved_maps.unlink(missing_ok=True)
                     self.repo.in_flight.unlink(missing_ok=True)
                     self.say(f"pushed {names(merged)}: main is {tip[:9]}")
-                    self.fetch()
+                    if fleet:
+                        self.fetch()
                     return True
                 if fleet:
                     self.keep_unresolved_deploy_map(journal)
@@ -1021,7 +1031,7 @@ class Landing:
             # below can retry any branch that still has a valid landing record.
             if fleet:
                 self.keep_unresolved_deploy_map(push)
-            elif not is_ancestor(self.repo.main, base, remote_tip):
+            elif not is_ancestor(self.repo.main, tip if push.get("accepted") else base, remote_tip):
                 reason = self.hold_rewound_candidates(push.get("candidates") or self.repo.records())
                 self.result["notes"].append(reason)
             self.repo.in_flight.unlink(missing_ok=True)
