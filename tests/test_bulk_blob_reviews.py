@@ -804,7 +804,7 @@ def test_explicit_rereview_can_recover_an_unrecorded_blocker_without_changing_th
 
 @pytest.mark.parametrize(("continuing_blocker", "independent_path", "variant"), [
     (False, False, None), (True, False, None), (False, True, None), (False, True, "obsolete"),
-    (False, True, "mixed"),
+    (False, True, "mixed"), (False, False, "failed rewrite"),
 ])
 def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_byte_limit(
     batch, monkeypatch, continuing_blocker, independent_path, variant
@@ -921,6 +921,25 @@ def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_by
         assert "passed bulk re-review" in mod._rereview_change(args).content[0].text
         assert calls == [*expected_groups, ["f03.py", "f04.py"], ["z-uncovered.py"]]
         return
+    if variant == "failed rewrite":
+        with monkeypatch.context() as unavailable:
+            def block_and_fail_again(prompt, **kwargs):
+                replies = _response(mod, prompt)
+                calls.append([file["path"] for file in replies])
+                replies[0].update(verdict="FINDINGS", findings=[_finding("high", "fresh-blocker")])
+                unavailable.setattr(mod.sqlite3, "connect", fail_writer)
+                return json.dumps({"files": replies})
+
+            unavailable.setattr(mod, "_call_reviewer", block_and_fail_again)
+            assert "fresh-blocker" in mod._rereview_change(args).content[0].text
+        assert "unrecorded_resume_note" not in lock["close_refused"]
+        assert "note is unchanged" in mod._rereview_change(args).content[0].text
+        assert calls == [expected_groups[0]]
+        fresh = {**args, "note": "New test evidence addresses the fresh blocker as well."}
+        assert mod._rereview_change(fresh).is_error
+        assert "passed bulk re-review" in mod._rereview_change(fresh).content[0].text
+        assert calls == [expected_groups[0], *expected_groups]
+        return
     first = mod._rereview_change(args)
     assert lock["close_refused"]["unrecorded_blobs"] == {paths[1]: blobs[paths[1]]}
     original_sibling = blobs[paths[2]]
@@ -1007,7 +1026,8 @@ def test_rereview_preserves_durable_blocker_scope_when_sibling_is_independently_
 
 @pytest.mark.parametrize(("overlap", "uncovered", "retry"), [
     (True, False, None), (False, False, "blocked timeout"),
-    (False, False, "first timeout"), (False, True, None), (False, True, "pending timeout"),
+    (False, False, "first timeout"), (False, False, "exhausted first deadline"),
+    (False, True, None), (False, True, "pending timeout"),
     (False, True, "coverage moved"),
 ])
 def test_rereview_resumes_durable_blocker_contexts_with_the_same_evidence(batch, monkeypatch, overlap, uncovered,
@@ -1073,9 +1093,19 @@ def test_rereview_resumes_durable_blocker_contexts_with_the_same_evidence(batch,
     def timeout(*args, **kwargs):
         raise mod.CodexReviewTimeout("fixture transport timed out before a verdict")
 
-    if retry == "first timeout":
+    if retry in {"first timeout", "exhausted first deadline"}:
         with monkeypatch.context() as transport:
-            transport.setattr(mod, "_call_reviewer", timeout)
+            if retry == "exhausted first deadline":
+                clock = [mod.time.monotonic()]
+                transport.setattr(mod.time, "monotonic", lambda: clock[0])
+
+                def exhaust(*args, **kwargs):
+                    clock[0] += mod.CLOSE_TOTAL_BUDGET_S + 1
+                    return timeout(*args, **kwargs)
+
+                transport.setattr(mod, "_call_reviewer", exhaust)
+            else:
+                transport.setattr(mod, "_call_reviewer", timeout)
             timed_out = mod._rereview_change(args)
         assert "blocking finding" in timed_out.content[0].text
         first_scope = lock["close_refused"]["bulk_continuation"]

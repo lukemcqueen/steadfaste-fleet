@@ -1356,7 +1356,7 @@ def _mark_close_refused(cycle_id: int, verdict: str, findings_json: str,
             contexts[path] = [list(group) for group in sorted(groups)]
         if saved := {**prior_blobs, **(unrecorded_blobs or {})}:
             lock_state["close_refused"].update(unrecorded_blobs=saved, unrecorded_context=contexts)
-            if previous.get("unrecorded_resume_note"):
+            if not unrecorded_blobs and previous.get("unrecorded_resume_note"):
                 lock_state["close_refused"].update(
                     unrecorded_resume_note=previous["unrecorded_resume_note"],
                     unrecorded_resume_range=previous.get("unrecorded_resume_range"),
@@ -3236,9 +3236,13 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
                 if isinstance(exc, CodexReviewError):
                     codex_error = str(exc)
                 log.warning("bulk review failed: %s", exc)
-            rows = {}
-            rows = _bulk_matching_rows(_bulk_recorded_rows(conn, keys, deadline), keys, required_models)
-        _check_focused_review_range(repo, ctx.get("focused_range"), deadline)
+            if not transient_failure:
+                rows = {}
+                rows = _bulk_matching_rows(_bulk_recorded_rows(conn, keys, deadline), keys, required_models)
+        # A timed-out transport produced no verdict. Keep the pre-dispatch
+        # snapshot only for retry admission, even if this window is now spent.
+        if not transient_failure:
+            _check_focused_review_range(repo, ctx.get("focused_range"), deadline)
     except _FocusedReviewRangeChanged:
         if not unpersisted_blockers:
             raise
