@@ -408,3 +408,11 @@ waiting pushes to main collapse, a started run finishes), `tests/test_ci_offload
    Recommended: not yet; see whether agents follow the sentence first.
 4. **moses now or later?** Recommended: after one week on esther alone, with
    the queue lengths from that week.
+
+## Release candidates for shared repositories
+
+When `fleet.autoland` is enabled, closing a branch queues its reviewed commit and starts a repository release worker. The worker owns the repository landing lock even while other sessions keep editing. A second worker waits for that lock and reads the queue after taking over. The periodic sweep restarts work left pending by an interrupted worker.
+
+The worker publishes the consolidated SHA to a create-only `ci/fleet-landing/<sha>` ref on `origin`. A full run on a supported external CI workflow uses the `.full` suffix and follows that same run. Keep this namespace out of deployments, release triggers and automatic merges when enabling landing in another repo. Publication still runs the normal Git hooks.
+
+After publication, Fleet checks the exact range it would promote. It reuses applicable receipts and otherwise selects targeted tests or the full suite based on the changed paths and outstanding deployment evidence. Fleet’s own staging ref skips hosted tests because its deployment needs a locally verifiable receipt. Before promotion the worker rechecks the remote base, exact commit, and any required whole-deployment review coverage. A failed test or missing deployment review leaves the candidate published and `main` untouched.

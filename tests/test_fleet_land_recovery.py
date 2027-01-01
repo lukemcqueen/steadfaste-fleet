@@ -171,6 +171,9 @@ def test_ordinary_external_advance_requires_full_tests_before_any_push_hook(tmp_
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
     _pinned_recovery_scripts(host)
+    (host.main / ".github/workflows").mkdir(parents=True)
+    host.commit(host.main, ".github/workflows/ci-self-hosted.yml", "on: push\n")
+    git(host.main, "push", "-q", "origin", "main")
     repo = host.land.Repo(host.main)
     repo.dir.mkdir(parents=True)
     verified = git(host.origin, "rev-parse", "main")
@@ -185,6 +188,7 @@ def test_ordinary_external_advance_requires_full_tests_before_any_push_hook(tmp_
     hook.write_text(f'#!/bin/bash\ntouch "{hook_marker}"\n')
     hook.chmod(0o755)
     full_available = False
+    runner_status = 2
     scanned = []
     actual_lib, actual_run = host.land._lib, host.land._timed_command
 
@@ -200,7 +204,7 @@ def test_ordinary_external_advance_requires_full_tests_before_any_push_hook(tmp_
     def timed(command, *args, **kwargs):
         if command[0] == "bash" and command[1].endswith("fleet-test.sh"):
             assert command[2:] == ["--full", "--alone", "--base", verified]
-            return subprocess.CompletedProcess(command, 2)
+            return subprocess.CompletedProcess(command, runner_status)
         return actual_run(command, *args, **kwargs)
 
     monkeypatch.setattr(host.land, "_lib", library)
@@ -210,10 +214,14 @@ def test_ordinary_external_advance_requires_full_tests_before_any_push_hook(tmp_
     with pytest.raises(host.land.Stop, match="the tests gave no answer"):
         worker.attempt(records)
     assert not hook_marker.exists() and git(host.origin, "rev-parse", "main") == advanced
+    runner_status = 0
+    with pytest.raises(host.land.Stop, match="without a receipt for the required landing range"):
+        worker.attempt(records)
+    assert not hook_marker.exists() and git(host.origin, "rev-parse", "main") == advanced
     full_available = True
     assert worker.attempt(records)
     assert hook_marker.exists() and git(host.origin, "rev-parse", "main") == tip
-    assert scanned == [(verified, True), (verified, True)]
+    assert scanned == [(verified, True)] * 4
 
 
 @pytest.mark.parametrize("external", [True, False])

@@ -29,7 +29,7 @@ def git(repo, *args):
 class Host:
     """One host: a state dir, an origin, a main checkout and one worktree per session."""
 
-    def __init__(self, tmp, monkeypatch, name="proj", *, fixture_manifest=True):
+    def __init__(self, tmp, monkeypatch, name="proj", *, fixture_manifest=True, publish=False):
         self.tmp, self.state = tmp, tmp / "state"
         self.state.mkdir()
         for key, value in {"STEADFASTE_STATE_DIR": self.state, "GIT_AUTHOR_NAME": "t", "GIT_COMMITTER_NAME": "t",
@@ -44,6 +44,8 @@ class Host:
         spec = importlib.util.spec_from_file_location("fleet_land", self.scripts / "fleet-land.py")
         self.land = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.land)
+        if not publish:
+            monkeypatch.setattr(self.land.Landing, "publish_candidate", lambda *_a: None)
         def expected_manifest(_landing, _updater, path, _tip):
             path.write_text(f"shared.py\t{tmp / 'installed.py'}\n")
             return path
@@ -1629,13 +1631,13 @@ def test_landing_records_exact_deployment_evidence_and_sweep_retries_pending(tmp
     assert json.loads(receipt.read_text())["test_receipt"] == str(test_receipt)
 
 
-def test_the_last_session_lands_the_work_of_both(host):
+def test_the_repository_worker_lands_the_ready_work_of_both(host):
     one, two = host.branch("one", 1), host.branch("two", 10)
     peer = host.lock(two)
     said = host.close(one)
-    assert "task-wt-two" in said and "Do not wait" in said and host.started == []
+    assert "repository release worker" in said and host.started == [()]
     peer.unlink()
-    assert "you are the last session" in host.close(two) and host.started == [()]
+    assert "repository release worker" in host.close(two) and host.started == [(), ()]
     result = host.run()
     assert result["landed"] == ["one", "two"] and result["left_out"] == {}
     assert host.on_main(one) and host.on_main(two)
@@ -1643,6 +1645,64 @@ def test_the_last_session_lands_the_work_of_both(host):
     assert git(host.main, "rev-parse", "HEAD") == git(host.origin, "rev-parse", "main")
     assert len(git(host.main, "worktree", "list").splitlines()) == 3  # its own worktree is gone, theirs are not
     assert host.land.Repo(host.main).records() == []
+
+
+def test_worker_publishes_combined_closed_work_before_tests_with_an_active_peer(tmp_path, monkeypatch):
+    host = Host(tmp_path, monkeypatch, publish=True)
+    base = git(host.origin, "rev-parse", "main")
+    first = host.branch("one", 1)
+    second = host.branch("two", 10)
+    live = host.branch("unclosed", 15)
+    host.lock(live)
+    host.close(first)
+    host.close(second)
+    repo = host.land.Repo(host.main)
+    original_tests = host.land.Landing.tests
+    tested = []
+
+    def tests(landing, tree, test_base, *args):
+        tip = git(tree, "rev-parse", "HEAD")
+        ref = "refs/heads/" + host.land.CANDIDATE_BRANCH + tip
+        assert git(host.origin, "rev-parse", ref) == tip
+        assert git(host.origin, "rev-parse", "main") == base
+        assert test_base == base and args == ()
+        tested.append(tip)
+        if len(tested) == 1:
+            raise host.land.Stop("fixture runner temporarily unavailable")
+        return original_tests(landing, tree, test_base)
+
+    monkeypatch.setattr(host.land.Landing, "tests", tests)
+    paused = host.run()
+    assert paused["candidate"]["tip"] == tested[0] and not paused["landed"]
+    assert git(host.origin, "rev-parse", "main") == base
+    host.started.clear()
+    host.land.sweep()
+    assert host.started == [("--if-idle",)]
+    result = host.run()
+    assert result["landed"] == ["one", "two"] and tested[0] == tested[1]
+    assert git(host.origin, "rev-parse", "main") == tested[0]
+    assert host.runs() == ["fleet-test.sh "] and not host.on_main(live)
+    assert not repo.pending_combined_review.exists()
+
+
+def test_staging_cannot_replace_a_fast_forwardable_ref_created_during_push(tmp_path, monkeypatch):
+    host = Host(tmp_path, monkeypatch, publish=True)
+    topic = host.branch("one", 1)
+    host.close(topic)
+    base, tip = git(host.origin, "rev-parse", "main"), git(topic, "rev-parse", "HEAD")
+    real_git = host.land.git
+    ref = "refs/heads/" + host.land.CANDIDATE_BRANCH + tip
+
+    def race(origin, *args, **kwargs):
+        if args[:3] == ("push", "origin", f"{tip}:{ref}"):
+            git(host.origin, "update-ref", ref, base)
+        return real_git(origin, *args, **kwargs)
+
+    monkeypatch.setattr(host.land, "git", race)
+    result = host.run()
+    assert "could not verify published candidate" in " ".join(result["notes"])
+    assert git(host.origin, "rev-parse", ref) == git(host.origin, "rev-parse", "main") == base
+    assert not host.runs()
 
 
 def test_only_the_closed_commit_lands(host):
@@ -2335,24 +2395,18 @@ def test_a_range_that_needs_a_full_run_gets_one(host):
     one = host.branch("one", file="conftest.py")
     host.close(one)
     assert host.run()["landed"] == ["one"]
-    assert host.runs() == ["ci-offload.sh --full --alone"]
+    assert host.runs() == ["ci-offload.sh --full --landing"]
 
 
-def test_the_hourly_check_lands_what_nobody_landed(host):
+def test_the_hourly_check_can_take_over_ready_work_with_a_live_peer(host):
     one, two = host.branch("one", 1), host.branch("two", 10)
     host.lock(two, minutes_ago=5)
     host.close(one)
+    host.started.clear()  # The worker started at close but exited before doing any work.
     host.land.sweep()
-    assert host.started == []                                       # a session is still working
-    path = host.land.Repo(one).record_path("one")
-    path.write_text(json.dumps({**json.loads(path.read_text()), "at": time.time() - host.land.MAX_WAIT_S - 1}))
-    host.land.sweep()
-    assert host.started == [("--if-idle",)]                         # but not for ever
-    host.close(one)
-    host.lock(two, minutes_ago=90)
-    host.started.clear()
-    host.land.sweep()
-    assert host.started == [("--if-idle",)]                         # that session is dead
+    assert host.started == [("--if-idle",)]
+    assert host.run()["landed"] == ["one"]
+    assert not host.on_main(two)
 
 
 def test_two_landers_at_once_push_once(host):

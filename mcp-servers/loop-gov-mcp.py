@@ -10047,9 +10047,10 @@ _HOLD_LANDING = re.compile(r"^[\s>*_`-]*Hold landing[ \t*_`]*:[ \t*_`]*(.*?)[ \t
 
 
 def _record_landing(lock: dict, cycle_id: int, note: str) -> str:
-    """Hand the closed branch to fleet-land.py: the last session to close lands everyone's finished work, so no
-    session waits for another (operator 2026-12-30). Runs after the lock is released: the locks that are left are
-    the other sessions'. A failure is reported and never fails the close."""
+    """Queue the closed branch for the repository release worker. Peer sessions can keep working.
+
+    Runs after the caller releases its lock. A failure is reported and never fails the close.
+    """
     if os.environ.get("FLEET_NO_HARNESS_CLEANUP") == "1" or _EVAL is not None:
         return ""                           # test isolation / eval mode
     script, repo = _cleanup_script("fleet-land.py"), _lock_repo(lock)

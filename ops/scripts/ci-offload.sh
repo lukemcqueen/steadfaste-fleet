@@ -11,6 +11,7 @@
 #          --keep-branch   do not delete the ci/ branch afterwards
 #          --full          run the full suite (branch ci/<agent>/<name>.full)
 #          --alone         do not add the merged work (next paragraph)
+#          --landing       follow the immutable repository candidate branch and keep it
 #
 # When the full suite is needed or asked for, the commit sent also holds all work
 # already merged into the main branch, here or on the remote, on a land/<time>
@@ -90,6 +91,7 @@ timeout_min=90
 keep_branch=0
 full=0
 alone=0
+landing=0
 
 say()  { printf 'ci-offload: %s\n' "$*"; }
 warn() { printf 'ci-offload: %s\n' "$*" >&2; }
@@ -104,6 +106,7 @@ while [ $# -gt 0 ]; do
     --keep-branch) keep_branch=1 ;;
     --full) full=1 ;;
     --alone) alone=1 ;;
+    --landing) landing=1; alone=1; keep_branch=1 ;;
     --name) [ $# -ge 2 ] || die 2 "--name needs a value"; name="$2"; name_given=1; shift ;;
     --timeout) [ $# -ge 2 ] || die 2 "--timeout needs minutes"; timeout_min="$2"; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -121,6 +124,7 @@ git rev-parse --is-inside-work-tree >/dev/null 2>&1 || die 2 "run it inside a gi
 
 # Agent name: environment first, then the fleet's agent.env (read, not sourced).
 agent="${AGENT_NAME:-}"
+[ "$landing" -eq 0 ] || agent="fleet-landing"
 if [ -z "$agent" ] && [ -f "${HOME}/.steadfaste-fleet/agent.env" ]; then
   agent="$(sed -n 's/^AGENT_NAME=//p' "${HOME}/.steadfaste-fleet/agent.env" | head -n 1 | tr -d "\"'")"
 fi
@@ -135,6 +139,11 @@ valid_part() {
 valid_part "$agent" || die 2 "agent name '$agent' cannot be used in a branch name"
 
 sha="$(git rev-parse HEAD)"
+if [ "$landing" -eq 1 ]; then
+  [ "$name_given" -eq 0 ] || die 2 "--landing reserves the branch name for this exact commit"
+  name="$sha"
+  name_given=1
+fi
 if [ "$name_given" -eq 0 ]; then name="$(printf '%s' "$sha" | cut -c1-12)"; fi
 valid_part "$name" || die 2 "--name must be letters, digits, dot, dash or underscore, starting with a letter or digit"
 # The workflow runs the full suite for a branch named ci/**.full. The name printed
@@ -418,7 +427,13 @@ else
   find_run "$sha" "" ids > "$tmp/before.ids"
   [ ! -e "$tmp/list.failed" ] || die 2 "gh could not list runs, so a new run could not be told from an older one: $(tail -n 1 "$tmp/list.err")"
   say "pushing $(printf '%s' "$sha" | cut -c1-12) to ${branch} on ${REMOTE}"
-  git push "$REMOTE" "HEAD:refs/heads/${branch}" || die 2 "push failed (see above); nothing was sent to the CI box"
+  if [ "$landing" -eq 1 ]; then
+    [ -z "$already" ] || die 2 "the immutable landing branch belongs to a different commit"
+    git push "$REMOTE" "HEAD:refs/heads/${branch}" "--force-with-lease=refs/heads/${branch}:" \
+      || die 2 "could not create the immutable landing branch"
+  else
+    git push "$REMOTE" "HEAD:refs/heads/${branch}" || die 2 "push failed (see above); nothing was sent to the CI box"
+  fi
 fi
 
 # The run appears a few seconds after the push. No run at all is a failure.

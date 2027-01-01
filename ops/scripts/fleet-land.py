@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The last session to finish lands the finished work of every session (operator 2026-12-30).
+"""A repository worker publishes, tests and lands finished work from any session.
 
   fleet-land.py record --repo R --cycle N --task T [--hold REASON]   end_change: "this branch is finished"
   fleet-land.py run --repo R [--if-idle]                             land what is recorded (started by `record`)
@@ -12,10 +12,9 @@ opts in. Everywhere else `record` prints nothing.
 RECORD. One file per branch, <state>/land-ready/<slug>-<id>/<branch id>.json, holding the commit the close reviewed.
 Later commits and uncommitted files are never landed. A later close replaces it; --hold removes it.
 
-WHO LANDS. The record is written first, then the locks are read. Another session holds a live lock on the same repo:
-it lands this work too when it closes, and this session is done. No other lock: `run` starts in the background. Two
-sessions that close at once both start one; the second waits its turn and finds nothing left. Work waits for other
-sessions for MAX_WAIT_S at most, then `sweep` lands it without them.
+WHO LANDS. Closing a branch starts a worker. The repository lock makes one worker the release owner at a time.
+An active coding session on another checkout does not hold the queue. A waiting worker or sweep retries if the
+owner exits. The immutable ci/fleet-landing/<sha> branch is published before promotion and never deploys.
 
 RUN. In a detached worktree of origin/main it merges every recorded commit (git's own merge, never edited), checks
 that the review receipts cover the result (lib/review-receipt-check.py), runs the tests the result needs once, and
@@ -60,17 +59,17 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 MAIN = "origin/main"
 MAX_ROUNDS = 3
-MAX_WAIT_S = 3600
 DEFAULT_TTL_S = 3600
 # Seconds. A push runs the repo's push hook, which may queue for the deploy slot and then deploy; merge and worktree
 # run hooks too. The other git commands touch neither the network nor a hook.
-GIT_LIMIT_S = {"fetch": 300, "push": 7200, "merge": 1800, "worktree": 600, "clone": 600, "checkout": 600, "reset": 1800}
+GIT_LIMIT_S = {"fetch": 300, "push": 7200, "merge": 1800, "worktree": 600, "clone": 600, "checkout": 600, "reset": 1800, "ls-remote": 60}
 DEPLOY_LIMIT_S = 3600
 VERIFY_DEPLOY_LIMIT_S = 120
 LANDING_TEST_LIMIT_S = 7200
 RECOVERY_PAUSE = "legacy-recovery-pending"
 RECOVERY_REFS = "refs/fleet/landing-recovery/"
 COMBINED_REVIEW_REF = "refs/fleet/landing-combined-review"
+CANDIDATE_BRANCH = "ci/fleet-landing/"
 DEPLOY_SNAPSHOT_NAME = re.compile(r"manifest-before-([0-9a-f]{40}|[0-9a-f]{64})-([0-9a-f]{64})\.tsv")
 LANDING_JOB_ID = "FLEET_LANDING_JOB_ID"
 GONE = "the commit that was closed is no longer on this branch (rebased, amended or deleted); close it again"
@@ -562,6 +561,7 @@ class Repo:
         self.unresolved_maps = self.dir / "unresolved-deploy-maps.json"
         self.pending_deployment = self.dir / "pending-deployment.json"
         self.pending_combined_review = self.dir / "combined-review.json"
+        self.published_candidate = self.dir / "published-candidate.json"
         self.log = self.dir / "land.log"
 
     def enabled(self) -> bool:
@@ -652,17 +652,9 @@ def record(repo: Repo, cycle: str, task: str, hold: str) -> str:
     write_json(path, {"branch": branch, "tip": tip, "cycle": cycle, "task": task,
                       "repo": str(repo.main), "observed_main": observed_main, "at": time.time()})
     status = f"python3 {Path(__file__).resolve()} status --repo {repo.main}"
-    if paused:
-        return f"{branch} at {tip[:9]} is recorded. Landing resumes after recovery verifies. Status: {status}"
-    others = repo.other_locks()
-    if others:
-        who = ", ".join(sorted({str(o.get("task_id")) for o in others}))
-        return (f"{branch} at {tip[:9]} is recorded. Another session is still working here ({who}); the last session "
-                f"to close merges, tests and pushes it for you, after {MAX_WAIT_S // 60} minutes at most plus the "
-                f"hourly check. Do not wait for it. Status: {status}")
     start_run(repo)
-    return (f"you are the last session working in this repo: landing {names(repo.records())} on main in the "
-            f"background (merge, tests, push, deploy). Do not wait for it. Status: {status}")
+    return (f"{branch} at {tip[:9]} is queued. The repository release worker publishes and tests ready commits "
+            f"in the background. Status: {status}")
 
 
 
@@ -989,25 +981,65 @@ class Landing:
             self.left_out(rec, f"{why}. Merge {MAIN} into it, then close again")
         return merged
 
-    def tests(self, tree: Path, base: str, require_full=False) -> str:
-        """'' when the result is tested, else why it is not. Raises Stop when the tests gave no answer."""
-        fleet = self.repo.main == Path.home().resolve() / "steadfaste-fleet"
-        trc = _pinned_receipt_lib("test-receipt-check", tree) if fleet else _lib("test-receipt-check")
-        need_full = require_full or trc.touches_always_review(tree, base, "HEAD")
-        if trc.scan(state_dir(), self.repo.slug, tree, base, "HEAD", need_full)[0]:
-            self.say("tests: a receipt covers this result already")
-            return ""
+    def is_fleet(self):
+        return self.repo.main == Path.home().resolve() / "steadfaste-fleet"
+
+    def hosted_ci(self, tree):
+        # Fleet's local deployment checker needs a locally verifiable test receipt.
+        return not self.is_fleet() and (tree / ".github/workflows/ci-self-hosted.yml").is_file()
+
+    def publish_candidate(self, tree, tip):
+        head = out(tree, "rev-parse", "HEAD")
+        if head != tip or out(tree, "status", "--porcelain"):
+            raise Stop(f"could not publish the exact landing candidate {tip[:9]}")
+        suffix = ""
+        if self.hosted_ci(tree) and self.needs_full_tests(tree, out(tree, "rev-parse", MAIN)):
+            suffix = ".full"
+        branch = CANDIDATE_BRANCH + tip + suffix
+        ref = "refs/heads/" + branch
+        observed = out(tree, "ls-remote", "--refs", "origin", ref, lock_fd=self.lock_fd, **self.recovery_guard)
+        if not observed:
+            result = git(tree, "push", "origin", f"{tip}:{ref}", f"--force-with-lease={ref}:",
+                         lock_fd=self.lock_fd, **self.recovery_guard)
+            # A race may have created the same ref. The actual remote commit is the authority.
+            observed = out(tree, "ls-remote", "--refs", "origin", ref, lock_fd=self.lock_fd, **self.recovery_guard)
+            if not observed and result.returncode:
+                raise Stop(f"could not publish {branch}: {(result.stderr or result.stdout).strip()[-800:]}")
+        if observed.split() != [tip, ref]:
+            raise Stop(f"could not verify published candidate {branch} at {tip}")
+        self.result["candidate"] = {"branch": branch, "tip": tip}
+        write_json(self.repo.published_candidate, self.result["candidate"])
+        self.say(f"published {branch} at {tip[:9]}")
+
+    def needs_full_tests(self, tree, base, require_full=False):
+        if require_full:
+            return True
         sel = subprocess.run([sys.executable, str(HERE / "lib/test-select.py"), "--repo", str(tree), "--base", base],
                              capture_output=True, text=True, stdin=subprocess.DEVNULL)
-        full = need_full or sel.returncode != 0
-        on_ci = full and (tree / ".github/workflows/ci-self-hosted.yml").is_file()
-        cmd = ["bash", str(HERE / "ci-offload.sh"), "--full", "--alone"] if on_ci else \
+        if sel.returncode not in (0, 3):
+            raise Stop(f"could not select landing tests (exit {sel.returncode}): {sel.stderr.strip()[-400:]}")
+        return sel.returncode == 3
+
+    def tests(self, tree: Path, base: str, require_full=False) -> str:
+        """Reuse coverage or run only the tests selected for the exact candidate."""
+        fleet = self.is_fleet()
+        trc = _pinned_receipt_lib("test-receipt-check", tree) if fleet else _lib("test-receipt-check")
+        tip = out(tree, "rev-parse", "HEAD")
+        need_full = require_full or trc.touches_always_review(tree, base, tip)
+        if trc.scan(state_dir(), self.repo.slug, tree, base, tip, need_full)[0]:
+            self.say("tests: a receipt covers this result already")
+            return ""
+        full = self.needs_full_tests(tree, base, need_full)
+        on_ci = full and self.hosted_ci(tree)
+        cmd = ["bash", str(HERE / "ci-offload.sh"), "--full", "--landing"] if on_ci else \
               ["bash", str(HERE / "fleet-test.sh"), *(["--full", "--alone"] if full else [])]
-        if fleet and not on_ci and base != out(tree, "rev-parse", MAIN):
+        if fleet and base != out(tree, "rev-parse", MAIN):
             cmd.extend(("--base", base))
         self.say(f"tests: {'full' if full else 'targeted'} run {'on the CI box' if on_ci else 'on this host'}")
         rc = _timed_command(cmd, LANDING_TEST_LIMIT_S, self.lock_fd, cwd=tree, **self.recovery_guard).returncode
         if rc == 0:
+            if fleet and not trc.scan(state_dir(), self.repo.slug, tree, base, tip, full)[0]:
+                raise Stop(f"tests finished without a receipt for the required landing range {base}..{tip}")
             return ""
         if rc in (TESTS_FAILED if on_ci else (1,)):
             return f"the tests fail on it together with main (log: {self.repo.log})"
@@ -1126,7 +1158,7 @@ class Landing:
             "cohort": sorted((r["branch"], r["tip"]) for r in reviewed if r["tip"] != tip),
         })
 
-    def attempt(self, records: list, *, cohort=None, cohort_base=None) -> bool:
+    def attempt(self, records: list, *, cohort=None, cohort_base=None, publish_only=False) -> bool:
         """Land the selected records, keeping the queue snapshot through a fallback."""
         affected = records if cohort is None else cohort
         for _ in range(MAX_ROUNDS):
@@ -1148,7 +1180,12 @@ class Landing:
                 tip = out(tree, "rev-parse", "HEAD")
                 if tip == base:
                     return True
-                fleet = self.repo.main == Path.home().resolve() / "steadfaste-fleet"
+                fleet = self.is_fleet()
+                if start != tip:
+                    self.retain_combined_review(base, tip, reviewed)
+                self.publish_candidate(tree, tip)
+                if publish_only:
+                    return True
                 review_base, needs_exact_review, require_full = base, False, False
                 if fleet:
                     self.verify_previous_deployment_before_push(base, tip, merged)
@@ -1171,6 +1208,12 @@ class Landing:
                     return False
                 if out(tree, "rev-parse", "HEAD") != tip or out(tree, "status", "--porcelain"):
                     raise Stop(f"the landing checkout changed while testing {tip[:9]}")
+                if needs_exact_review:
+                    live = out(tree, "ls-remote", "--refs", "origin", "refs/heads/main",
+                               lock_fd=self.lock_fd, **self.recovery_guard)
+                    if live.split() != [base, "refs/heads/main"]:
+                        self.say("origin/main changed while testing; assembling a fresh candidate")
+                        continue
                 if not is_ancestor(tree, base, tip):
                     raise Stop(f"the landing candidate {tip[:9]} is not a fast-forward from {base[:9]}")
                 journal = {"base": base, "tip": tip, "branches": [r["branch"] for r in merged],
@@ -1217,6 +1260,8 @@ class Landing:
                         previous_manifest = self.push_snapshot(journal)
                         self.begin_deployment(base, tip, observed, previous_manifest)
                         self.result["deployment"]["accepted_push"] = journal
+                    else:
+                        self.result["deployment"] = {"status": "pending", "base": base, "tip": tip}
                     self.pushed = tip
                     self.result["landed"] += [r["branch"] for r in merged]
                     self.save()
@@ -1772,6 +1817,8 @@ class Landing:
                 self.result["notes"].append(f"{main} was not updated: {exc}")
             else:
                 self.result["notes"].append(f"{main} updated")
+                if deployment := self.result.get("deployment"):
+                    deployment.update(status="verified", verified_at=time.time())
 
     def release_recovery_refs(self):
         if self.repo.in_flight.exists() or self.repo.unresolved_maps.exists() or self.repo.pending_deployment.exists():
@@ -1842,7 +1889,11 @@ class Landing:
                 if not reusing:
                     recovery_started = True
                     self.recover_rejected_deployment(unresolved)
-            # Finish and verify the interrupted restoration before another push.
+            if recovery_first or self.deployment_pending() or self.repo.recovery_paused():
+                ready = self.candidates()
+                if ready:
+                    self.attempt(ready, publish_only=True)
+            # The permanent checkout still needs recovery before it can promote another candidate.
             while not recovery_first and not self.deployment_pending() and not self.repo.recovery_paused():
                 cohort_base = self.fetch()
                 ready = self.candidates()
@@ -1886,7 +1937,7 @@ class Landing:
                 self.deploy()
         for note in self.result["notes"]:
             self.say(note)
-        if self.result["landed"] or self.result["left_out"] or self.result["notes"]:
+        if self.result["landed"] or self.result["left_out"] or self.result["notes"] or self.result.get("candidate"):
             self.save()
             deployment = self.result.get("deployment") or {}
             if deployment.get("status") == "verified" and self.repo.unresolved_maps.is_file():
@@ -1951,10 +2002,9 @@ def sweep() -> int:
             pending_deploy = bool(in_flight or unresolved.get("base") or cleanup) or deployment.get("status") in {
                 "pending", "superseded"}
             locks = repo.other_locks()
-            stale_branch = waiting and time.time() - waiting[0].get("at", 0) > MAX_WAIT_S
             deployment_only = pending_deploy and (not waiting or repo.recovery_paused()) and not any(
                 os.path.realpath(str(lock.get("repo_path"))) == str(repo.main) for lock in locks)
-            if (waiting or pending_deploy) and (not locks or stale_branch or deployment_only):
+            if waiting or (pending_deploy and (not locks or deployment_only)):
                 print(f"fleet-land: processing {names(waiting) or 'deployment verification'} in {repo.main}")
                 start_run(repo, "--if-idle")
     return 0
@@ -1968,7 +2018,10 @@ def status(repo: Repo) -> str:
     if paused:
         lines.append("automatic landing is paused until legacy recovery verifies")
     if landing_running(repo):
-        lines.append(f"landing now (log: {repo.log})")
+        lines.append(f"repository release worker is active (log: {repo.log})")
+    published = read_json(repo.published_candidate)
+    if published.get("branch") and published.get("tip"):
+        lines.append(f"published candidate {published['branch']} at {published['tip'][:9]}")
     lock_path = repo.dir / "run.lock"
     try:
         if lock_path.stat().st_size:

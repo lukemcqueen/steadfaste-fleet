@@ -60,6 +60,7 @@ concurrency:
 
 jobs:
   test:
+    if: ${{ !startsWith(github.ref, 'refs/heads/ci/fleet-landing/') || endsWith(github.ref, '.full') }}
     name: pytest — tests the change needs
     runs-on: [self-hosted, linux, fleet-ci]
     timeout-minutes: 90
