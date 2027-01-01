@@ -154,7 +154,7 @@ def test_retry_after_range_preparation_timeout_uses_exact_bulk_coverage(gov, mon
     assert batches == [["work.txt"]]
 
 
-@pytest.mark.parametrize("failure", ["partial-diff", "new-uncommitted-file"])
+@pytest.mark.parametrize("failure", ["partial-diff", "new-uncommitted-file", "late-head"])
 def test_focused_receipt_revalidation_keeps_the_lock(gov, monkeypatch, failure):
     mod, state = gov
     base = subprocess.check_output(["git", "rev-parse", "HEAD^"], text=True).strip()
@@ -185,16 +185,27 @@ def test_focused_receipt_revalidation_keeps_the_lock(gov, monkeypatch, failure):
     monkeypatch.setattr(mod, "_test_receipt_gate", tests_pass)
     if failure == "partial-diff":
         monkeypatch.setattr(mod.subprocess, "run", partial_diff)
+    if failure == "late-head":
+        check = mod._bulk_review_checkout_gate
+
+        def advance_after_checkout(*args, **kwargs):
+            result = check(*args, **kwargs)
+            subprocess.run(["git", "commit", "-qm", "new tested shape", "--allow-empty"], check=True)
+            return result
+
+        monkeypatch.setattr(mod, "_bulk_review_checkout_gate", advance_after_checkout)
     result = mod._end_change({"task_id": "oc-1", "note": "verified tests",
                               "completeness": 8, "quality": 8, "progress": 8})
     assert "The lock is still held" in result.content[0].text
     if failure == "partial-diff":
         assert "Git diff could not prepare the review range (exit 128)" in result.content[0].text
         assert len(attempts) == 1
-    else:
+    elif failure == "new-uncommitted-file":
         assert "uncommitted changes" in result.content[0].text
+    else:
+        assert "tested review range changed" in result.content[0].text.lower()
     assert _locks(state)
-    assert not list(state.glob(".reviewed-*.json"))
+    assert not list(state.glob(".reviewed-*"))
 
 
 @pytest.mark.parametrize("explicit_retry", [False, True])

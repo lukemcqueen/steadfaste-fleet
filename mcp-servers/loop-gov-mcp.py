@@ -3843,7 +3843,6 @@ def _write_review_receipt(cycle_id=None, args: dict | None = None,
                 if {name: row["write_id"] for name, row in rows.items()} != versions:
                     return _receipt_bail("stored bulk verdicts changed after the findings check")
                 _bulk_seconds_left(receipt_deadline)
-            _check_focused_review_range(repo_path, focused_range, deadline)
             tmp.write_text(payload)
             if focused_range is not None:
                 checkout = {"_focused_review_range": focused_range, "_review_caller_repo": _session_repo_path(args),
@@ -3855,7 +3854,11 @@ def _write_review_receipt(cycle_id=None, args: dict | None = None,
             if receipt_deadline is not None and time.monotonic() >= receipt_deadline:
                 tmp.unlink(missing_ok=True)
                 return _receipt_bail("the review receipt expired before publication")
-            tmp.replace(path)
+            try:
+                _check_focused_review_range(repo_path, focused_range, deadline)
+                tmp.replace(path)
+            finally:
+                tmp.unlink(missing_ok=True)
         log.info("review receipt written: %s (tip %s, base %s, %d files)",
                  path.name, head[:12], (base or "?")[:12], len(files))
         return None
