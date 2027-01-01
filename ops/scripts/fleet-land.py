@@ -173,23 +173,28 @@ def _darwin_launchd_jobs():
     return pids
 
 
-def _darwin_ambiguous_orphans(rows, lookup, marker, known, related, baseline, live):
+def _darwin_ambiguous_orphans(rows, lookup, marker, known, related, baseline, live, foreign):
     identity, same_user = lookup
     first = min(related)
     orphans = {}
     ambiguous = set()
     for pid, ppid, _, zombie in rows:
-        if zombie or (pid not in known and ppid != 1):
+        if zombie or (pid not in known and ppid != 1 and pid in baseline):
             continue
         original = identity(pid)
         if original is None:
-            if pid not in known and pid not in baseline and same_user(pid) is not False and live(pid):
+            if ppid == 1 and pid not in known and pid not in baseline and same_user(pid) is not False and live(pid):
                 ambiguous.add(pid)
             continue
         uid, parent_uid = original
         if pid in known:
             related.add(uid)
-        elif uid >= first and (parent_uid == 1 or parent_uid >= first):
+        elif uid in foreign or parent_uid in foreign:
+            foreign.add(uid)
+        elif ppid != 1 and 1 < parent_uid < first:
+            # Remember positively foreign launchers while their pre-existing parent is visible.
+            foreign.add(uid)
+        elif ppid == 1 and uid >= first and (parent_uid == 1 or parent_uid >= first):
             # Darwin can replace the recorded parent with launchd when an
             # already reparented orphan execs. Its own identity is unchanged.
             owner = same_user(pid)
@@ -349,6 +354,7 @@ def _guard_command(command, limit, capture, lock_fd=None):
     group = proc.pid
     output_failed = threading.Event()
     unresolved_lineage = False
+    foreign = set()
     try:
         with selectors.DefaultSelector() as streams, proc.stdout, proc.stderr:
             writers = []
@@ -370,7 +376,7 @@ def _guard_command(command, limit, capture, lock_fd=None):
                         known.update(pid for pid, ppid, _, zombie in rows if not zombie and ppid == os.getpid())
                         ambiguous = set()
                     else:
-                        ambiguous = _darwin_ambiguous_orphans(rows, *darwin, known, related, baseline, process_tools._probe)
+                        ambiguous = _darwin_ambiguous_orphans(rows, *darwin, known, related, baseline, process_tools._probe, foreign)
                     known.intersection_update(pid for pid, _, _, zombie in rows if not zombie)
                     unresolved_lineage |= bool(ambiguous)
                     active = bool(known or ambiguous)
@@ -411,7 +417,7 @@ def _guard_command(command, limit, capture, lock_fd=None):
                 known.update(pid for pid, ppid, _, zombie in rows if not zombie and ppid == os.getpid())
                 ambiguous = set()
             else:
-                ambiguous = _darwin_ambiguous_orphans(rows, *darwin, known, related, baseline, process_tools._probe)
+                ambiguous = _darwin_ambiguous_orphans(rows, *darwin, known, related, baseline, process_tools._probe, foreign)
             unresolved_lineage |= bool(ambiguous)
             if stopped and not known:
                 if not unresolved_lineage:
@@ -1028,6 +1034,8 @@ class Landing:
         self.begin_deployment(base, tip, tip)
         if earlier_pending or remote_advanced:
             self.result["deployment"]["base"] = base
+        if earlier_pending:
+            self.result["deployment"]["earlier_receipt_pending"] = True
         if unresolved.get("rejected_tip"):
             self.result["deployment"]["restore_base"] = restore_base
             self.result["deployment"]["rejected_tip"] = unresolved["rejected_tip"]
@@ -1158,7 +1166,7 @@ class Landing:
                 deployment["external_successor"] = True
                 if restoring:
                     for key in ("restore_base", "rejected_tip", "rollback_manifest", "rollback_digest",
-                                "legacy_restore_incomplete"):
+                                "legacy_restore_incomplete", "earlier_receipt_pending"):
                         if key in pending:
                             deployment[key] = pending[key]
                 self.pushed = tip = remote_tip
@@ -1170,8 +1178,11 @@ class Landing:
                 return
             trc = _lib("test-receipt-check")
             needs_review = trc.touches_always_review(main, base, tip)
-            need_full = needs_review or (restoring and tip != deployment["restore_base"])
-            if restoring and base == tip == deployment["restore_base"]:
+            same_tip_restore = restoring and base == tip == deployment["restore_base"]
+            prior_receipt = bool(deployment.get("earlier_receipt_pending") or deployment.get("verify_base"))
+            need_full = needs_review or (restoring and tip != deployment["restore_base"]) or (
+                same_tip_restore and prior_receipt)
+            if same_tip_restore and not prior_receipt:
                 # A rejected first push never introduced a remote change. The
                 # pre-push map and full pinned byte check below govern restoration.
                 receipt, reason = trc.NONE_NEEDED, ""

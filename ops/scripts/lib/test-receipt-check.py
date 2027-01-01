@@ -218,7 +218,11 @@ def _covers(receipt, repo, base, tip, need_full, *, review=False):
     rng = _range(repo, base, tip)
     paths, sel, verdict = rng["paths"], rng["sel"], rng["verdict"]
     if not paths:
-        return True, "the range changes no path"
+        if not need_full:
+            return True, "the range changes no path"
+        if receipt.get("kind") == "full" and not receipt.get("dirty") and receipt.get("tree") == rng["tree"]:
+            return True, "full run of this exact tree"
+        return False, "the gate asked for a full run of this exact tree"
     head, dirty = receipt.get("head"), receipt.get("dirty") or {}
     _git(repo, "cat-file", "-e", f"{head}^{{commit}}")          # the tested commit must still exist to compare with
     for p in paths:

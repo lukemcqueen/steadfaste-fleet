@@ -379,7 +379,8 @@ def test_same_tip_waits_for_recovery_with_its_original_pre_push_map(tmp_path, mo
     assert host.on_main(topic)
 
 
-def test_rollback_to_current_main_checks_the_earliest_pending_receipt_range(tmp_path, monkeypatch):
+@pytest.mark.parametrize("degenerate", [False, True])
+def test_rollback_to_current_main_checks_the_earliest_pending_receipt_range(tmp_path, monkeypatch, degenerate):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
     _pinned_recovery_scripts(host)
@@ -391,7 +392,9 @@ def test_rollback_to_current_main_checks_the_earliest_pending_receipt_range(tmp_
     git(host.main, "push", "origin", "main")
     rejected = host.branch("rejected", file="candidate.txt", reviewed=False)
     tip = git(rejected, "rev-parse", "HEAD")
-    host.land.write_json(repo.pending_deployment, {"status": "pending", "base": initial, "tip": previous})
+    pending_base = rollback if degenerate else initial
+    pending_tip = rollback if degenerate else previous
+    host.land.write_json(repo.pending_deployment, {"status": "pending", "base": pending_base, "tip": pending_tip})
     snapshot = host.land.Landing(repo).snapshot_deploy_manifest(tip)
     host.land.write_json(repo.in_flight, {"tip": tip, "base": rollback, "previous_manifest": snapshot})
     checks = []
@@ -400,8 +403,10 @@ def test_rollback_to_current_main_checks_the_earliest_pending_receipt_range(tmp_
     def library(name):
         module = load(name)
         if name == "test-receipt-check":
-            def scan(_state, _slug, _repo, base, end, _need_full):
+            def scan(_state, _slug, _repo, base, end, need_full):
                 checks.append((base, end))
+                if degenerate:
+                    assert need_full
                 if base == previous:
                     return host.tmp / "too-narrow", ""
                 return None, "earliest changes have no receipt"
@@ -412,8 +417,8 @@ def test_rollback_to_current_main_checks_the_earliest_pending_receipt_range(tmp_
     monkeypatch.setattr(host.land, "deployment_command",
                         lambda *args, **kwargs: pytest.fail("the earlier pending range is untested"))
     result = host.run()
-    assert checks == [(initial, rollback)]
-    assert result["deployment"]["base"] == initial
+    assert checks == [(pending_base, rollback)]
+    assert result["deployment"]["base"] == pending_base
     assert result["deployment"]["status"] == "pending" and repo.unresolved_maps.exists()
 
 
@@ -1844,31 +1849,44 @@ def test_darwin_guard_distinguishes_launchd_services_from_reparented_orphans(hos
     monkeypatch.setattr(host.land.subprocess, "check_output", listed_jobs)
     known = set()
     unrelated = host.land._darwin_ambiguous_orphans(
-        rows, (identities.get, lambda _: True), lambda _: False, known, {100}, set(), lambda _: True)
+        rows, (identities.get, lambda _: True), lambda _: False, known, {100}, set(), lambda _: True, set())
     assert unrelated == {124}
     assert not known
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Darwin marker isolation is distinct from Linux subreaping")
-def test_darwin_guard_leaves_an_unrelated_persistent_orphan_alone(host):
+@pytest.mark.parametrize("launch_before_guard", [True, False])
+def test_darwin_guard_leaves_an_unrelated_orphan_alone(host, launch_before_guard):
     ready = host.tmp / "guarded-job-started"
     unrelated = host.tmp / "unrelated-orphan-pid"
-    job = ("import sys,time\nfrom pathlib import Path\nPath(sys.argv[1]).touch()\ntime.sleep(0.8)\n")
+    job = ("import sys,time\nfrom pathlib import Path\nPath(sys.argv[1]).touch()\ntime.sleep(1.3)\n")
     foreign = ("import os,sys,time\nfrom pathlib import Path\n"
                "ready=Path(sys.argv[1])\n"
                "for _ in range(100):\n    if ready.exists(): break\n    time.sleep(0.02)\n"
                "if not ready.exists(): sys.exit(1)\n"
+               "time.sleep(0.45)\n"
                "if os.fork(): os._exit(0)\nos.setsid()\n"
-               "Path(sys.argv[2]).write_text(str(os.getpid()))\ntime.sleep(15)\n")
+               "Path(sys.argv[2]).write_text(str(os.getpid()))\ntime.sleep(float(sys.argv[3]))\n")
     argv = [sys.executable, str(host.scripts / "fleet-land.py"), "_guard", "2", "stream",
             sys.executable, "-c", job, str(ready)]
+    launcher_argv = [sys.executable, "-c", foreign, str(ready), str(unrelated), "15" if launch_before_guard else "0.2"]
     try:
-        with subprocess.Popen([sys.executable, "-c", foreign, str(ready), str(unrelated)],
-                              cwd=host.main, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as launcher:
-            result = subprocess.run(argv, cwd=host.main, timeout=5)
-            assert launcher.wait(timeout=3) == 0 and result.returncode == 0
-            pid = int(unrelated.read_text())
-            assert any(p == pid and not zombie for p, _, _, zombie in host.land._lib("heavy-slot")._proc_table())
+        if launch_before_guard:
+            with subprocess.Popen(launcher_argv, cwd=host.main, stdout=subprocess.DEVNULL) as launcher:
+                result = subprocess.run(argv, cwd=host.main, timeout=5)
+                assert launcher.wait(timeout=3) == 0 and result.returncode == 0
+        else:
+            with subprocess.Popen(argv, cwd=host.main) as guard:
+                for _ in range(100):
+                    if ready.exists():
+                        break
+                    time.sleep(0.01)
+                assert ready.exists()
+                subprocess.run(launcher_argv, cwd=host.main, check=True, timeout=3)
+                assert guard.wait(timeout=5) == 0
+        pid = int(unrelated.read_text())
+        rows = host.land._lib("heavy-slot")._proc_table()
+        assert any(p == pid and not zombie for p, _, _, zombie in rows) == launch_before_guard
     finally:
         if unrelated.is_file():
             try:

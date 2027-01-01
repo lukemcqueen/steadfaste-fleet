@@ -94,6 +94,21 @@ def _scan(tmp_path, root, base, tip="HEAD", *flags):
     return r.stdout.strip()
 
 
+def test_explicit_full_verification_of_an_empty_range_needs_the_exact_tree(repo, tmp_path):
+    tip = _git(repo, "rev-parse", "HEAD")
+    state = tmp_path / "state"
+    assert rc.scan(state, "proj", repo, tip, tip)[0] == rc.NONE_NEEDED
+    assert _pytest(repo, tmp_path, "tests/test_a.py").returncode == 0
+    assert rc.scan(state, "proj", repo, tip, tip, need_full=True)[0] is None
+    _write(repo, {"src/a.py": "A = 9\n"})
+    assert _pytest(repo, tmp_path).returncode == 0
+    assert rc.scan(state, "proj", repo, tip, tip, need_full=True)[0] is None
+    _git(repo, "restore", "--", "src/a.py")
+    assert _pytest(repo, tmp_path).returncode == 0
+    result, reason = rc.scan(state, "proj", repo, tip, tip, need_full=True)
+    assert isinstance(result, Path) and reason == "full run of this exact tree"
+
+
 # ── writing ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 def test_a_run_writes_a_receipt_with_what_it_tested(repo, tmp_path):
