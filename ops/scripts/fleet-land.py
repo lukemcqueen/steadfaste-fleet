@@ -213,33 +213,47 @@ def _darwin_ambiguous_orphans(rows, lookup, marker, known, related, baseline, li
     return ambiguous
 
 
+class JobNotStarted(Exception):
+    """The guarded command was never dispatched."""
+
+
+def _spawn_job(command, **options):
+    try:
+        return subprocess.Popen(command, **options)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise JobNotStarted(str(exc)) from exc
+
+
 def _start_guarded_job(command):
     options = {"stdin": subprocess.DEVNULL, "start_new_session": True,
                "stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
     if sys.platform.startswith("linux"):
         # Adopt escaped descendants after their parent exits, even across sessions.
         if ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD_SUBREAPER
-            raise OSError("could not enable Fleet job subreaping")
-        return subprocess.Popen(command, **options), None, set()
+            raise JobNotStarted("could not enable Fleet job subreaping")
+        return _spawn_job(command, **options), None, set()
     if sys.platform != "darwin":
-        raise OSError("Fleet cannot verify detached job ownership on this platform")
+        raise JobNotStarted("Fleet cannot verify detached job ownership on this platform")
 
-    lookup = _darwin_process_identity()
-    job_id = os.urandom(16).hex()
+    try:
+        lookup = _darwin_process_identity()
+        job_id = os.urandom(16).hex()
+        marker = _darwin_job_marker(job_id)
+        reader, writer = os.pipe()
+    except OSError as exc:
+        raise JobNotStarted(str(exc)) from exc
     options["env"] = {**os.environ, LANDING_JOB_ID: job_id}
-    marker = _darwin_job_marker(job_id)
-    reader, writer = os.pipe()
     try:
         # Hold exec until the guard has obtained the child's stable operating-system ID.
         launcher = ("import os,sys\nfd=int(sys.argv[1])\nready=os.read(fd,1)\nos.close(fd)\n"
                     "if not ready: sys.exit(125)\nos.execvp(sys.argv[2], sys.argv[2:])")
-        proc = subprocess.Popen([sys.executable, "-c", launcher, str(reader), *command],
-                                pass_fds=(reader,), **options)
+        proc = _spawn_job([sys.executable, "-c", launcher, str(reader), *command],
+                          pass_fds=(reader,), **options)
         root = lookup[0](proc.pid)
         if root is None:
             proc.terminate()
             proc.wait(timeout=5)
-            raise OSError("could not establish the Fleet job's original process identity")
+            raise JobNotStarted("could not establish the Fleet job's original process identity")
         os.write(writer, b"1")
         return proc, (lookup, marker), {root[0]}
     finally:
@@ -322,6 +336,9 @@ def _guard_command(command, limit, capture, lock_fd=None):
         baseline = {pid for pid, _, _, zombie in rows if not zombie}
     try:
         proc, darwin, related = _start_guarded_job(command)
+    except JobNotStarted as exc:
+        print(f"fleet-land: guarded job was not started: {exc}", file=sys.stderr)
+        return confirmed(125)
     except (OSError, subprocess.SubprocessError) as exc:
         print(f"fleet-land: cannot start guarded job: {exc}", file=sys.stderr)
         return 125
@@ -896,13 +913,15 @@ class Landing:
                         self.failed[merged[0]["tip"]] = why
                         self.left_out(merged[0], why)
                     return False
+                if out(tree, "rev-parse", "HEAD") != tip or out(tree, "status", "--porcelain"):
+                    raise Stop(f"the landing checkout changed while testing {tip[:9]}")
                 journal = None
                 if self.repo.main == Path.home().resolve() / "steadfaste-fleet":
                     journal = {"base": base, "tip": tip, "branches": [r["branch"] for r in merged],
                                "repo": str(self.repo.main), "previous_manifest": self.snapshot_deploy_manifest(tip)}
                     write_json(self.repo.in_flight, journal)
                 try:
-                    push = git(tree, "push", "origin", "HEAD:refs/heads/main", lock_fd=self.lock_fd)
+                    push = git(tree, "push", "origin", f"{tip}:refs/heads/main", lock_fd=self.lock_fd)
                 finally:
                     if journal is not None and read_json(self.repo.in_flight) != journal:
                         write_json(self.repo.in_flight, journal)

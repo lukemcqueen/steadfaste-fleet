@@ -237,7 +237,7 @@ def test_a_rejected_push_keeps_its_snapshot_for_a_different_tip(tmp_path, monkey
 
     def interrupt_rejected_push(repo_path, *args, **kwargs):
         result = real_git(repo_path, *args, **kwargs)
-        if args[:3] == ("push", "origin", "HEAD:refs/heads/main"):
+        if args[:2] == ("push", "origin") and args[2].endswith(":refs/heads/main"):
             assert result.returncode != 0
             raise SystemExit("worker died after the rejected push")
         return result
@@ -587,7 +587,7 @@ def test_push_preserves_original_journal_if_its_snapshot_changes(tmp_path, monke
 
     def mutate_snapshot_after_push(tree, *args, **kwargs):
         result = real_git(tree, *args, **kwargs)
-        if args == ("push", "origin", "HEAD:refs/heads/main"):
+        if args[:2] == ("push", "origin") and args[2].endswith(":refs/heads/main"):
             assert (result.returncode == 0) is accepted
             journal = json.loads(repo.in_flight.read_text())
             observed_journal.append(dict(journal))
@@ -630,7 +630,7 @@ def test_rejected_push_restores_a_missing_journal_before_a_fallible_fetch(tmp_pa
 
     def push_loses_journal(tree, *args, **kwargs):
         result = real_git(tree, *args, **kwargs)
-        if args == ("push", "origin", "HEAD:refs/heads/main"):
+        if args[:2] == ("push", "origin") and args[2].endswith(":refs/heads/main"):
             assert result.returncode
             original.append(json.loads(repo.in_flight.read_text()))
             repo.in_flight.unlink()
@@ -1459,7 +1459,7 @@ def test_push_with_external_advances_checks_the_entire_unverified_range(tmp_path
 
     def push_with_successor(tree, *args, **kwargs):
         result = real_git(tree, *args, **kwargs)
-        if args == ("push", "origin", "HEAD:refs/heads/main"):
+        if args[:2] == ("push", "origin") and args[2].endswith(":refs/heads/main"):
             assert result.returncode == 0
             after_push.append(host.commit(tree, script_name,
                 '[[ "$2" == "--deploy-tip=$(git rev-parse HEAD)" ]]\n'))
@@ -1871,6 +1871,18 @@ def test_landing_holds_after_repeated_job_cleanup_failure(host, monkeypatch):
         assert not host.land._process_hold_pending(lock)
 
 
+def test_landing_can_retry_after_a_missing_guarded_executable(host):
+    lock_path = host.tmp / "run.lock"
+    with lock_path.open("a+") as lock:
+        missing = host.land._timed_command([str(host.tmp / "missing-executable")], 5, lock.fileno(), capture=True)
+        assert missing.returncode != 0
+        assert not host.land._process_hold_pending(lock)
+        retry = host.land._timed_command([sys.executable, "-c", "print('retry passed')"], 5, lock.fileno(),
+                                         capture=True)
+        assert retry.returncode == 0 and retry.stdout.strip() == "retry passed"
+        assert not host.land._process_hold_pending(lock)
+
+
 def test_landing_guard_crash_retains_the_hold_armed_by_the_caller(host):
     ready = host.tmp / "guard-and-child"
     lock_path = host.tmp / "run.lock"
@@ -1957,10 +1969,10 @@ def test_landing_records_exact_deployment_evidence_and_sweep_retries_pending(tmp
     real_git = host.land.git
 
     def interrupt_after_push(repo, *args, **kwargs):
-        if before_push and args[:3] == ("push", "origin", "HEAD:refs/heads/main"):
+        if before_push and args[:2] == ("push", "origin") and args[2].endswith(":refs/heads/main"):
             raise SystemExit("interrupted before the push")
         result = real_git(repo, *args, **kwargs)
-        if args[:3] == ("push", "origin", "HEAD:refs/heads/main"):
+        if args[:2] == ("push", "origin") and args[2].endswith(":refs/heads/main"):
             assert result.returncode == 0
             raise SystemExit("interrupted after the remote accepted the push")
         return result
@@ -2103,6 +2115,18 @@ def test_one_failing_branch_does_not_hold_the_others(host):
     host.receipt(bad, host.commit(bad, "fixed.py", "ok\n"))
     host.close(bad)
     assert host.run()["landed"] == ["bad"]
+
+
+@pytest.mark.parametrize("drift", ["head", "worktree"])
+def test_landing_refuses_drift_after_successful_tests(host, drift):
+    topic = host.branch("one", 1)
+    host.close(topic)
+    original = git(host.origin, "rev-parse", "main")
+    edit = 'printf "changed during the tests\n" > shared.py'
+    host.runner(edit + ('\ngit add -- shared.py && git commit -qm "rewrite test candidate"' if drift == "head" else ""))
+    result = host.run()
+    assert "landing checkout changed while testing" in " ".join(result["notes"])
+    assert not result["landed"] and git(host.origin, "rev-parse", "main") == original
 
 
 def test_no_answer_from_the_tests_pushes_nothing_and_keeps_the_record(host):
