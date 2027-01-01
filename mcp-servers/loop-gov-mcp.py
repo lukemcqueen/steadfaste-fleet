@@ -7391,23 +7391,15 @@ def _extract_verdict(text: str):
     if start != -1 and end > start:
         try:
             obj = load_review_json(text[start:end + 1])
-            findings = obj.get("findings", [])
-            if not isinstance(findings, list):
+            findings = obj.get("findings")
+            default = "FINDINGS" if findings and not codex else ""
+            verdict = str(obj.get("verdict", default)).upper()
+            if (verdict not in ("CLEAN", "APPROVE", "FINDINGS")
+                    or not _valid_review_findings(findings)
+                    or (verdict == "FINDINGS" and not findings)):
                 return "UNJUDGED", "[]"
-            verdict = obj.get("verdict")
-            if codex and (verdict not in ("CLEAN", "APPROVE", "FINDINGS")
-                          or not _valid_review_findings(obj.get("findings"))
-                          or (verdict == "FINDINGS" and not findings)):
-                return "UNJUDGED", "[]"
-            if "verdict" in obj:
-                findings_json = json.dumps(findings)
-                return ("FINDINGS" if _blocking_findings(findings_json)[0] else str(verdict).upper()), findings_json
-            # No verdict key. Findings are an assertion of SOMETHING to look at; their absence means
-            # the reply asserted nothing — which is not CLEAN. (A reply carrying only a summary used
-            # to parse as CLEAN here, i.e. any JSON object without a verdict key credited a blob.)
-            if findings:
-                return "FINDINGS", json.dumps(findings)
-            return "UNJUDGED", "[]"
+            findings_json = json.dumps(findings)
+            return ("FINDINGS" if _blocking_findings(findings_json)[0] else verdict), findings_json
         except (ValueError, RecursionError):
             pass
     return "UNJUDGED", "[]"
