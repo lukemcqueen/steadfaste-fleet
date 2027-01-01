@@ -2341,6 +2341,49 @@ def test_push_does_not_reintroduce_a_concurrently_rewound_main(tmp_path, monkeyp
         assert git(host.origin, "rev-parse", "main") == rewind
 
 
+@pytest.mark.parametrize("reconciliation_offline", [False, True])
+def test_rewound_main_holds_even_a_conflicting_topic_after_restart(host, monkeypatch, reconciliation_offline):
+    rewind = git(host.origin, "rev-parse", "main")
+    base = host.commit(host.main, "new-base.txt", "this change is removed by a rewind\n")
+    git(host.main, "push", "-q", "origin", "main")
+    leading = host.branch("first", 1)
+    conflict = host.branch("conflict", 1)
+    for topic in (leading, conflict):
+        host.close(topic)
+    ordinary = host.land.Repo(host.main)
+    actual_fetch = host.land.Landing.fetch
+    refused = False
+
+    def tests(_landing, _checkout, tested_base):
+        nonlocal refused
+        assert tested_base == base
+        git(host.origin, "update-ref", "refs/heads/main", rewind, base)
+        refused = True
+        return ""
+
+    def fetch(landing, **kwargs):
+        if refused and reconciliation_offline:
+            raise host.land.Stop("fixture fetch failure after lease was refused")
+        return actual_fetch(landing, **kwargs)
+
+    with monkeypatch.context() as transient:
+        transient.setattr(host.land.Landing, "tests", tests)
+        transient.setattr(host.land.Landing, "fetch", fetch)
+        result = host.run()
+    assert not result["landed"] and git(host.origin, "rev-parse", "main") == rewind
+    if reconciliation_offline:
+        assert ordinary.in_flight.exists()
+        assert "fixture fetch failure after lease was refused" in " ".join(result["notes"])
+        host.started.clear()
+        assert host.land.sweep() == 0 and host.started == [("--if-idle",)]
+    result = host.run()
+    assert not ordinary.in_flight.exists() and not host.runs()
+    assert git(host.origin, "rev-parse", "main") == rewind
+    for topic in (leading, conflict):
+        assert "rewound or diverged" in result["failed"][git(topic, "rev-parse", "HEAD")]
+        assert not host.on_main(topic)
+
+
 def test_no_answer_from_the_tests_pushes_nothing_and_keeps_the_record(host):
     one = host.branch("one", 1)
     host.runner("exit 2")

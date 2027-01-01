@@ -923,6 +923,14 @@ class Landing:
             if not _process_hold_armed(self.lock_fd):
                 self.finish_worktree_cleanup(**(self.recovery_guard or guard_options))
 
+    def hold_rewound_candidates(self, records):
+        why = "origin/main rewound or diverged during landing; reconcile with current main and close again"
+        for rec in records:
+            self.failed[rec["tip"]] = why
+            self.left_out(rec, why)
+        self.save()
+        return why
+
     def attempt(self, records: list) -> bool:
         """Land these together. False when their tests fail."""
         for _ in range(MAX_ROUNDS):
@@ -945,20 +953,22 @@ class Landing:
                     raise Stop(f"the landing checkout changed while testing {tip[:9]}")
                 if not is_ancestor(tree, base, tip):
                     raise Stop(f"the landing candidate {tip[:9]} is not a fast-forward from {base[:9]}")
-                journal = None
-                if self.repo.main == Path.home().resolve() / "steadfaste-fleet":
-                    journal = {"base": base, "tip": tip, "branches": [r["branch"] for r in merged],
-                               "repo": str(self.repo.main), "previous_manifest": self.snapshot_deploy_manifest(tip)}
-                    # A detached combined merge may have no branch of its own.
-                    out(self.repo.main, "update-ref", RECOVERY_REFS + tip, tip)
-                    write_json(self.repo.in_flight, journal)
+                fleet = self.repo.main == Path.home().resolve() / "steadfaste-fleet"
+                journal = {"base": base, "tip": tip, "branches": [r["branch"] for r in merged],
+                           "repo": str(self.repo.main),
+                           "candidates": [{"branch": r["branch"], "tip": r["tip"]} for r in records]}
+                if fleet:
+                    journal["previous_manifest"] = self.snapshot_deploy_manifest(tip)
+                # A detached combined merge may have no branch of its own.
+                out(self.repo.main, "update-ref", RECOVERY_REFS + tip, tip)
+                write_json(self.repo.in_flight, journal)
                 try:
                     # Compare the exact remote ref, even when it rewinds to an ancestor.
                     # The ancestry gate above still requires a fast-forward.
                     push = git(tree, "push", "origin", f"{tip}:refs/heads/main",
                                f"--force-with-lease=refs/heads/main:{base}", lock_fd=self.lock_fd)
                 finally:
-                    if journal is not None and read_json(self.repo.in_flight) != journal:
+                    if read_json(self.repo.in_flight) != journal:
                         write_json(self.repo.in_flight, journal)
                         raise Stop("the deployment map snapshot journal changed during the push; original range retained")
                 now = self.fetch() if push.returncode != 0 else tip
@@ -970,32 +980,28 @@ class Landing:
                         raise Stop(f"could not reconcile push of {tip[:9]} ({reachability.stderr.strip()})")
                     arrived = reachability.returncode == 0
                 if arrived:
-                    if journal is not None:
+                    if fleet:
                         previous_manifest = self.push_snapshot(journal)
                         self.begin_deployment(base, tip, now, previous_manifest)
                     self.pushed = tip
                     self.result["landed"] += [r["branch"] for r in merged]
-                    if self.repo.in_flight.is_file():
-                        self.save()
-                        self.repo.unresolved_maps.unlink(missing_ok=True)
-                        self.repo.in_flight.unlink(missing_ok=True)
+                    self.save()
+                    self.repo.unresolved_maps.unlink(missing_ok=True)
+                    self.repo.in_flight.unlink(missing_ok=True)
                     self.say(f"pushed {names(merged)}: main is {tip[:9]}")
                     self.fetch()
                     return True
-                if journal is not None:
+                if fleet:
                     self.keep_unresolved_deploy_map(journal)
+                elif not is_ancestor(self.repo.main, base, now):
+                    why = self.hold_rewound_candidates(records)
                     self.repo.in_flight.unlink(missing_ok=True)
+                    raise Stop(why)
+                self.repo.in_flight.unlink(missing_ok=True)
                 if now == base:
                     raise Stop(f"the push was refused: {(push.stdout + push.stderr).strip()[-1500:]}")
-                if journal is not None:
+                if fleet:
                     raise Stop("the push was refused after origin/main changed; deployment recovery must verify before retry")
-                if not is_ancestor(self.repo.main, base, now):
-                    why = "origin/main rewound or diverged during landing; reconcile with current main and close again"
-                    for rec in merged:
-                        self.failed[rec["tip"]] = why
-                        self.left_out(rec, why)
-                    self.save()
-                    raise Stop(why)
                 self.say("main advanced while this was tested: starting again")
         raise Stop(f"main moved {MAX_ROUNDS} times while this was tested")
 
@@ -1005,20 +1011,26 @@ class Landing:
         if not all(isinstance(sha, str) and len(sha) in (40, 64) and
                    all(char in "0123456789abcdef" for char in sha) for sha in (tip, base)):
             raise Stop("incomplete push journal: cannot reconcile without the exact tip and base")
+        fleet = self.repo.main == Path.home().resolve() / "steadfaste-fleet"
         ancestor = git(self.repo.main, "merge-base", "--is-ancestor", tip, remote_tip)
         if ancestor.returncode == 1:
             # Fetch succeeded and the attempt never arrived. The normal queue
             # below can retry any branch that still has a valid landing record.
-            self.keep_unresolved_deploy_map(push)
+            if fleet:
+                self.keep_unresolved_deploy_map(push)
+            elif not is_ancestor(self.repo.main, base, remote_tip):
+                reason = self.hold_rewound_candidates(push.get("candidates") or self.repo.records())
+                self.result["notes"].append(reason)
             self.repo.in_flight.unlink(missing_ok=True)
             self.result["notes"].append(f"interrupted push of {tip[:9]} did not reach main; checking the queue")
             return
         if ancestor.returncode != 0:
             raise Stop(f"could not reconcile interrupted push of {tip[:9]} ({ancestor.stderr.strip()})")
-        snapshot = self.push_snapshot(push)
+        if fleet:
+            snapshot = self.push_snapshot(push)
+            self.begin_deployment(base, tip, remote_tip, snapshot)
         self.pushed = tip
         self.result["landed"] = list(push.get("branches") or [])
-        self.begin_deployment(base, tip, remote_tip, snapshot)
         self.save()
         self.repo.unresolved_maps.unlink(missing_ok=True)
         self.repo.in_flight.unlink(missing_ok=True)
@@ -1454,7 +1466,7 @@ class Landing:
             self.save()
             if self.result.get("deployment", {}).get("status") == "verified":
                 self.repo.unresolved_maps.unlink(missing_ok=True)
-                self.release_recovery_refs()
+            self.release_recovery_refs()
 
 
 def run(repo: Repo, if_idle: bool) -> int:
