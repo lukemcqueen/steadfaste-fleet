@@ -805,7 +805,7 @@ def test_explicit_rereview_can_recover_an_unrecorded_blocker_without_changing_th
 @pytest.mark.parametrize(("continuing_blocker", "independent_path", "variant"), [
     (False, False, None), (True, False, None), (False, True, None), (False, True, "obsolete"),
     (False, True, "mixed"), (False, False, "failed rewrite"), (False, False, "scope changed"),
-    (True, False, "aggregate failed"), (True, False, "replacement moved"),
+    (True, False, "aggregate failed"), (True, False, "replacement moved"), (True, False, "scope expanded"),
 ])
 def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_byte_limit(
     batch, monkeypatch, continuing_blocker, independent_path, variant
@@ -993,13 +993,14 @@ def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_by
         assert "note is unchanged" in mod._rereview_change(args).content[0].text
         assert calls == [expected_groups[0]]
         args = {**args, "note": "Additional evidence addresses the newly recorded blocker."}
-        if variant == "replacement moved":
+        if variant in {"replacement moved", "scope expanded"}:
             def timeout(*args, **kwargs):
                 raise mod.CodexReviewTimeout("fixture timed out in the admitted replacement batch")
 
-            with monkeypatch.context() as unavailable:
-                unavailable.setattr(mod, "_call_reviewer", timeout)
-                assert "blocking finding" in mod._rereview_change(args).content[0].text
+            if variant == "replacement moved":
+                with monkeypatch.context() as unavailable:
+                    unavailable.setattr(mod, "_call_reviewer", timeout)
+                    assert "blocking finding" in mod._rereview_change(args).content[0].text
             prior_snapshot = mod._bulk_snapshot
             scans = 0
 
@@ -1008,14 +1009,26 @@ def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_by
                 scans += 1
                 if scans == 2:
                     with mod._db() as conn:
-                        conn.execute("UPDATE bulk_path_reviews SET write_id=? WHERE path=?",
-                                     ("concurrent-blocker", paths[1]))
+                        if variant == "replacement moved":
+                            conn.execute("UPDATE bulk_path_reviews SET write_id=? WHERE path=?",
+                                         ("concurrent-blocker", paths[1]))
+                        else:
+                            row = conn.execute("SELECT batch_context FROM bulk_path_reviews WHERE path=?",
+                                               (paths[1],)).fetchone()
+                            context = json.loads(row[0])
+                            sibling = "f03.py"
+                            context[sibling] = [blobs[sibling], mod._bulk_diff_identity(diffs[sibling])]
+                            conn.execute("UPDATE bulk_path_reviews SET batch_context=?, write_id=? WHERE path=?",
+                                         (json.dumps(context), "expanded-scope", paths[1]))
                 return prior_snapshot(*args, **kwargs)
 
             with monkeypatch.context() as changing:
                 changing.setattr(mod, "_bulk_snapshot", changing_snapshot)
                 refused = mod._rereview_change(args)
-            assert "outstanding exact blocker verdicts changed" in refused.content[0].text
+            if variant == "replacement moved":
+                assert "outstanding exact blocker verdicts changed" in refused.content[0].text
+            else:
+                assert "blocking finding" in refused.content[0].text
             assert scans == 2 and calls == [expected_groups[0]]
             return
 
@@ -1323,6 +1336,19 @@ def test_public_rereview_recovers_blocker_with_stale_or_missing_aggregate(batch,
     assert len(calls) == 1 and "close_refused" not in lock
 
 
+def test_public_rereview_rejects_changes_only_in_the_truncated_suffix(batch, monkeypatch):
+    mod = batch[0]
+    prefix = "한" * (mod.BULK_REVIEW_EVIDENCE_BYTES // 3)
+
+    def invalid_dispatch(*args):
+        pytest.fail("oversized evidence reached review admission")
+
+    monkeypatch.setattr(mod, "_verify_lock_for_task", invalid_dispatch)
+    for suffix in ("old evidence", "updated evidence"):
+        result = mod._rereview_change({"task_id": "recovery", "note": f"{prefix}\n{suffix}"})
+        assert result.is_error and "UTF-8 bytes" in result.content[0].text
+
+
 def test_checkout_validation_cannot_extend_the_shared_bulk_review_window(batch, monkeypatch):
     mod = batch[0]
     now = 100.0
@@ -1351,7 +1377,7 @@ def test_close_reviews_fourteen_files_in_one_request_and_keeps_receipt_coverage(
     def reviewer(prompt, **kwargs):
         assert 0 < kwargs["timeout"] <= mod.CLOSE_TOTAL_BUDGET_S
         material = json.loads(prompt.rpartition(mod.REVIEW_MARKER)[2])
-        assert material["close_evidence"] == "Focused tests passed.\nReceipt covers the pinned tip."
+        assert material["close_evidence"] == "Receipt covers the pinned tip.\nFocused tests passed."
         files = _response(mod, prompt)
         requests.append(files)
         return json.dumps({"files": files})

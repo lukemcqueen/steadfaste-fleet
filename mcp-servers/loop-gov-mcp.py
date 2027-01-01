@@ -1407,6 +1407,7 @@ BLOB_REVIEW_BUDGET_S = CLOSE_TOTAL_BUDGET_S   # a pass may use the whole window 
 # closing a 15-file range (cycle 13287) took 15 end_change round trips, one blob judged each.
 BLOB_REVIEW_CONCURRENCY = 4                   # reviewer calls issued together in one window
 CLOSE_BLOBS_PER_WINDOW = 16                  # paths in one batch, not model calls
+BULK_REVIEW_EVIDENCE_BYTES = 8192
 BULK_REVIEW_INPUT_BYTES = 256 * 1024          # encoded review material, before fixed instructions
 BULK_REVIEW_FILE_BYTES = 160 * 1024           # one encoded file entry, including its path and SHA
 BULK_REVIEW_INSTRUCTIONS = (
@@ -3136,7 +3137,8 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
                        if required_depth == "deep" else ())
 
     def dispatch(prompt, paths):
-        if not required_scope.issubset(paths):
+        candidates_sent = set(paths)
+        if not required_scope.issubset(candidates_sent) or _bulk_blocker_siblings(rows, candidates_sent) - candidates_sent:
             raise ValueError("The original blocking review context could not fit in one exact batch.")
         focused = ctx.get("focused_range")
         _check_focused_review_range(repo, focused, deadline)
@@ -3190,8 +3192,6 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
                                           for path in keys):
                     raise ValueError("Git objects changed during the bulk review.")
                 context = json.dumps({path: keys[path][2:4] for path in sorted(replies)})
-                if _bulk_blocker_siblings(rows, replies) - replies.keys():
-                    raise ValueError("A narrower batch cannot replace a finding from a wider sibling context.")
                 # The read connection already initialized the schema. Only the write-lock
                 # acquisition may wait on other sessions. Recheck the same deadline before commit.
                 write_timeout = min(30, _bulk_seconds_left(deadline))
@@ -3403,12 +3403,14 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
         "expected_remaining": cycle.get("_bulk_expected_remaining"),
         "require_existing_blocker": cycle.get("_require_existing_bulk_blocker"),
     }
-    evidence = "\n".join(str(note) for note in (cycle.get("outcome_note"), cycle.get("close_note")) if note)
+    evidence = "\n".join(dict.fromkeys(str(note) for note in (cycle.get("close_note"), cycle.get("outcome_note")) if note))
     if evidence:
         # Include evidence before accounting for batch size. Leave room for a full file entry.
         encoded = evidence.encode()
-        ctx["close_evidence"] = (evidence if len(encoded) <= 8192 else
-                                 encoded[:8192].decode("utf-8", errors="ignore") + "\n[more in the cycle note]")
+        ctx["close_evidence"] = (
+            evidence if len(encoded) <= BULK_REVIEW_EVIDENCE_BYTES else
+            encoded[:BULK_REVIEW_EVIDENCE_BYTES].decode("utf-8", errors="ignore") + "\n[more in the cycle note]"
+        )
     # THE FLOOR: do not start a call this window cannot finish (2026-10-27). A remainder smaller
     # than one measured blob call cannot produce a verdict — the wave would be issued, cut at the
     # deadline, credit nothing, and report every blob as unreviewed work it never attempted. That
@@ -8619,6 +8621,12 @@ def _rereview_change(args: dict) -> CallToolResult:
             "❌ rereview_change requires a NEW note describing what changed and the "
             "evidence for it. A re-review without new material is the same request "
             "twice — fix the findings first."))])
+
+    if len(new_note.encode("utf-8")) > BULK_REVIEW_EVIDENCE_BYTES:
+        return CallToolResult(content=[TextContent(type="text", text=(
+            f"Review evidence exceeds {BULK_REVIEW_EVIDENCE_BYTES} UTF-8 bytes. "
+            "Supply a shorter note that includes the new fixes and test evidence."
+        ))], isError=True)
 
     lock, err = _verify_lock_for_task(task_id, args)
     if lock is None:
