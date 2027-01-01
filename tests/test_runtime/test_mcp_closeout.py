@@ -17,6 +17,7 @@ for one session, only caught later by the doctor at push time.
 """
 
 import importlib.util
+import json
 import os
 import shutil
 import subprocess
@@ -241,7 +242,7 @@ class TestEndChangeRequiresScoredCycle:
         monkeypatch.setattr(mcp, "_focused_review_gate", focused_review)
         monkeypatch.setattr(mcp, "_adversarial_review_gate", lambda *_, **__: None)
         monkeypatch.setattr(mcp, "_review_bulk_gate", lambda *_, **__: None)
-        monkeypatch.setattr(mcp, "_landing_owns_release_tests", lambda *_: False)
+        monkeypatch.setattr(mcp, "_landing_owns_release_tests", lambda *_: "Hold landing:" not in note)
         monkeypatch.setattr(mcp, "_test_receipt_gate", lambda *_: (False, "tests passed"))
         monkeypatch.setattr(mcp, "_write_review_receipt", lambda *_, **__: None)
         monkeypatch.setattr(mcp, "_release_lock", advance_after_release)
@@ -250,7 +251,54 @@ class TestEndChangeRequiresScoredCycle:
         expected = "held back" if "Hold landing:" in note else f"{mismatch} no longer matches"
         assert expected in result.content[0].text
         assert (git("rev-parse", "HEAD") == tip) == advance_branch
-        assert not list((isolated / "state" / "land-ready").glob("*/branch-*.json"))
+        queue = (isolated / "state" / "land-ready").glob("*/branch-*.json")
+        assert [json.loads(record.read_text())["tip"] for record in queue] == ([] if "Hold landing:" in note else [tip])
+
+    @pytest.mark.parametrize("query", ["config", "symbolic-ref"])
+    def test_failed_release_eligibility_never_invokes_worker(self, isolated, monkeypatch, query):
+        repo = isolated / "steadfaste-fleet"
+        args = {"session_id": "sess_eligibility", "task_id": "task-eligibility"}
+
+        def git(*argv):
+            return subprocess.check_output(["git", "-C", str(repo), *argv], text=True).strip()
+
+        base = git("rev-parse", "HEAD")
+        git("config", "fleet.autoland", "true")
+        git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "reviewed")
+        tip, ref = git("rev-parse", "HEAD"), git("symbolic-ref", "HEAD")
+        mcp._begin_change({**args, "description": "verify ordinary close under Git failure"})
+        real_run = subprocess.run
+        failures = []
+        tests_checked = []
+
+        def partial_status(cmd, *args, **kwargs):
+            result = real_run(cmd, *args, **kwargs)
+            if cmd[:1] == ["git"] and query in cmd and result.returncode == 0 and result.stdout:
+                failures.append(cmd)
+                return subprocess.CompletedProcess(cmd, 128, result.stdout, "failed after partial stdout")
+            return result
+
+        def focused_review(_lock, cycle):
+            cycle.update(_focused_review_range=(base, tip), _focused_review_ref=ref)
+
+        def normal_tests_gate(*_):
+            tests_checked.append(tip)
+            return False, "ordinary receipt passed"
+
+        monkeypatch.setattr(mcp.subprocess, "run", partial_status)
+        monkeypatch.delenv("FLEET_NO_HARNESS_CLEANUP", raising=False)
+        monkeypatch.setattr(mcp, "_run_cleanup", lambda _: "")
+        monkeypatch.setattr(mcp, "_focused_review_gate", focused_review)
+        monkeypatch.setattr(mcp, "_adversarial_review_gate", lambda *_, **__: None)
+        monkeypatch.setattr(mcp, "_review_bulk_gate", lambda *_, **__: None)
+        monkeypatch.setattr(mcp, "_test_receipt_gate", normal_tests_gate)
+        monkeypatch.setattr(mcp, "_write_review_receipt", lambda *_, **__: None)
+        monkeypatch.setattr(mcp, "_record_landing", lambda *_, **__: pytest.fail("unverified worker invocation"))
+        result = mcp._end_change({**args, "note": "ordinary tests passed", "completeness": 10,
+                                  "quality": 9, "progress": 9})
+        assert "ordinary receipt passed" in result.content[0].text
+        assert failures and tests_checked == [tip]
+        assert not (isolated / "state" / ".governance-sess_eligibility.json").exists()
 
     def test_empty_range_close_still_applies_an_exact_hold(self, isolated, monkeypatch):
         args = {"session_id": "sess_hold", "task_id": "task-hold"}

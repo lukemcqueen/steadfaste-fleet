@@ -10334,9 +10334,9 @@ def _end_change(args: dict) -> CallToolResult:
     # released, and the agent only learned the receipt was missing when `git push`
     # refused — by which point the lock that could re-mint it was gone.
     receipt_note = _receipt_close_note(receipt_fail)
-    if not hold and receipt_fail is None and focused_ref and focused_range and focused_range[0] != focused_range[1]:
-        recorded = _record_landing(lock, row["id"], close_note, expect_tip=focused_range[1], expect_ref=focused_ref)
-        if delegated_tests and recorded != f"started {tip}":
+    if delegated_tests and receipt_fail is None:
+        recorded = _record_landing(lock, row["id"], close_note, expect_tip=tip, expect_ref=focused_ref)
+        if recorded != f"started {tip}":
             recorded = "Promotion tests have not started. The landing sweep will retry. " + recorded
         landing_note = f"\n\n🛬 Landing: {recorded}" if recorded else ""
     try:

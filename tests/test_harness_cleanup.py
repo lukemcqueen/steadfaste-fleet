@@ -153,5 +153,5 @@ def test_landing_is_queued_before_release_and_starts_after_receipt():
     end = src[src.index("def _end_change("):src.index("def _receipt_close_note(")]
     release = end.index("_release_lock(args)")
     assert end.index("queue_only=True") < release
-    assert release < end.index("if not hold and receipt_fail is None and focused_ref")
+    assert release < end.index("if delegated_tests and receipt_fail is None")
     assert release < end.index("recorded = _record_landing(lock,")
