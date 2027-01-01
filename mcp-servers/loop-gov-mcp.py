@@ -3220,9 +3220,9 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
         expected_blockers = ctx.get("expected_blockers")
         if expected_blockers is not None and blockers_before != expected_blockers:
             raise _FocusedReviewRangeChanged("The outstanding exact blocker verdicts changed. Supply updated evidence.")
-        pending_before = (set(blobs) - _bulk_covered_paths(rows)) | original_force
+        pending_before = set(blobs) - _bulk_covered_paths(rows)
         expected_remaining = ctx.get("expected_remaining")
-        if expected_remaining is not None and pending_before != set(expected_remaining):
+        if expected_remaining is not None and pending_before - original_force != set(expected_remaining) - original_force:
             raise _FocusedReviewRangeChanged("The outstanding exact review paths changed. Supply updated evidence.")
         original_siblings = (set(required_scope) | _bulk_blocker_siblings(rows, required_scope)
                              | set(ctx.get("unwritten_siblings", ())))
@@ -3712,7 +3712,7 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
             "Verdicts are keyed by path and exact blob content, so closing again continues from here "
             "instead of redoing what is already judged "
             f"{_blob_budget_sentence(len(remaining))}"
-        ))])
+        ))], isError=bool((lock.get("close_refused") or {}).get("unrecorded_blobs")))
     return None
 
 

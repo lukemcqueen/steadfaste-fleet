@@ -1692,6 +1692,8 @@ def test_cached_rereview_does_not_spend_evidence_or_finalize_after_the_deadline(
         monkeypatch.setattr(mod, "_focused_review_gate",
                             lambda _, cycle: cycle.update(_focused_review_range=("test-base", "test-head")))
         monkeypatch.setattr(mod, "_bulk_review_checkout_gate", lambda *_, **__: None)
+        monkeypatch.setattr(mod, "_check_focused_review_range", lambda *_: None)
+        monkeypatch.setattr(mod, "_complexity", lambda *_: {"files": 1, "lines": 1})
         response = mod._rereview_change({"task_id": "cached", "note": "new unreviewed evidence"})
         assert "already CLEAN. No new review was sent" in response.content[0].text
         with mod._db() as reader:
