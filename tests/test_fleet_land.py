@@ -703,6 +703,7 @@ def test_repeated_tip_after_remote_rewind_requires_new_deployment_verification(t
     verification = []
     verified_maps = []
     verification_status = 0
+    advance_during_verification = False
 
     def deploy(argv, *args, **kwargs):
         if argv[0] == sys.executable:
@@ -710,6 +711,9 @@ def test_repeated_tip_after_remote_rewind_requires_new_deployment_verification(t
             expected = Path(argv[argv.index("--expected-manifest") + 1]).read_text()
             prior = [Path(argv[i + 1]).read_text() for i, arg in enumerate(argv) if arg == "--previous-manifest"]
             verified_maps.append((expected, prior))
+            if advance_during_verification:
+                host.commit(host.main, "remote-drift.txt", "external advance\n")
+                git(host.main, "push", "-q", "origin", "main")
             return verification_status
         return 0
 
@@ -729,6 +733,12 @@ def test_repeated_tip_after_remote_rewind_requires_new_deployment_verification(t
     expected, prior = verified_maps[-1]
     assert len({expected, previous_map, hook_map}) == 3
     assert prior == [previous_map, hook_map]
+    verification_status = 0
+    advance_during_verification = True
+    retry = host.run()
+    assert len(verification) == 3 and retry["deployment"]["status"] == "pending"
+    assert "verification_exit" not in retry["deployment"]
+    assert "origin/main changed before the deployment could be certified" in " ".join(retry["notes"])
 
 
 @pytest.mark.parametrize("failure", ["remote-advanced", "worktree-remove"])
@@ -1375,7 +1385,7 @@ def test_rejected_first_rollout_restores_the_legacy_tip_without_moving_local_mai
             assert "no test receipt" in " ".join(retried["notes"])
 
 
-@pytest.mark.parametrize("prior_status", ["verified", "pending"])
+@pytest.mark.parametrize("prior_status", ["verified", "pending", "earlier-rejection"])
 def test_rejected_hook_mutation_restores_the_previous_range(tmp_path, monkeypatch, prior_status):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
@@ -1387,11 +1397,17 @@ def test_rejected_hook_mutation_restores_the_previous_range(tmp_path, monkeypatc
     git(host.main, "push", "-q", "origin", "main")
     evidence = tmp_path / "original-test-receipt"
     evidence.write_text("{}")
-    host.land.write_json(repo.last, {"repo": str(host.main), "landed": [],
-        "deployment": {"tip": governed, "base": previous_base, "status": prior_status,
-                       "test_receipt": str(evidence)}})
+    prior = {"tip": governed, "base": previous_base, "status": prior_status, "test_receipt": str(evidence)}
+    path = "ops/scripts/fleet-land.py"
+    worker = (host.main / path).read_text()
+    if prior_status == "earlier-rejection":
+        older = host.branch("older-rejection", file="older-change.txt", reviewed=False)
+        old_rejected = host.commit(older, path, worker + "\n# older rejected supervisor\n")
+        prior.update(status="pending", restore_base=previous_base, rejected_tip=old_rejected,
+                     legacy_restore_incomplete=True)
+    host.land.write_json(repo.last, {"repo": str(host.main), "landed": [], "deployment": prior})
     topic = host.branch("abandoned", file="unlanded.txt", reviewed=False)
-    attempted = git(topic, "rev-parse", "HEAD")
+    attempted = host.commit(topic, path, worker + "\n# current rejected supervisor\n")
     live_map, old_map, unlanded_map = _rewriting_push_hook(host, monkeypatch)
     with (host.hooks / "pre-push").open("a") as hook:
         hook.write("exit 1\n")
@@ -1413,7 +1429,8 @@ def test_rejected_hook_mutation_restores_the_previous_range(tmp_path, monkeypatc
             lib.scan = accepted
         return lib
 
-    def command(args, *_, **_guard):
+    def command(args, *_, **guard):
+        assert guard["guard_script"].read_text().endswith("# current rejected supervisor\n")
         if args[0] == "bash":
             assert args[-1] == "--authorize-only"
         elif args[0] == "env":
@@ -1435,7 +1452,7 @@ def test_rejected_hook_mutation_restores_the_previous_range(tmp_path, monkeypatc
     assert live_map.read_text() == unlanded_map
     assert host.run()["deployment"]["status"] == "verified"
     assert live_map.read_text() == old_map and not repo.unresolved_maps.exists()
-    assert checked_deploy_bases == [previous_base if prior_status == "pending" else None, None]
+    assert checked_deploy_bases == [previous_base if prior_status != "verified" else None, None]
 
 
 @pytest.mark.parametrize("advance_origin", [False, True, "restricted mapping"])
@@ -2065,11 +2082,12 @@ def test_landing_records_exact_deployment_evidence_and_sweep_retries_pending(tmp
     assert result["landed"] == ["one"]
     expected = {"base": base, "tip": expected_tip, "status": "pending",
                 "test_receipt": str(test_receipt), "verification_exit": 2,
-                "previous_manifests": [str(snapshot)]}
+                "previous_manifests": [str(snapshot), host.land.Landing(landing_repo).snapshot_deploy_manifest(expected_tip)]}
     assert result["deployment"] == expected
     argv = json.loads((tmp_path / "verified-args").read_text())
     assert argv[:-1] == ["--repo", str(host.main), "--base", base, "--tip", expected_tip,
                          "--receipt-dir", str(host.state), "--previous-manifest", str(snapshot),
+                         "--previous-manifest", expected["previous_manifests"][1],
                          "--require-deploy-map", "--expected-manifest"]
     assert Path(argv[-1]).name == "expected-map.tsv"
     assert snapshot.read_text() == old_map and live_map.read_text() == new_map

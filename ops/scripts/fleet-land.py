@@ -630,6 +630,7 @@ class Landing:
         self.repo = repo
         self.lock_fd = lock_fd
         self.recovery_guard = {}
+        self.supervisor_tip = None
         self.supervisor_dir = None
         self.previous = read_json(repo.last)
         saved = read_json(repo.pending_deployment)
@@ -1087,15 +1088,25 @@ class Landing:
         if (not isinstance(rejected_tip, str) or len(rejected_tip) not in (40, 64)
                 or any(char not in "0123456789abcdef" for char in rejected_tip)):
             raise Stop("cannot pin a supervisor without an exact rejected commit ID")
-        self.supervisor_dir = tempfile.TemporaryDirectory(prefix="fleet-recovery-guard.")
-        root = Path(self.supervisor_dir.name)
-        (root / "lib").mkdir()
-        for relative in ("fleet-land.py", "lib/heavy-slot.py"):
-            process = subprocess.run(["git", "-C", str(self.repo.main), "--no-replace-objects", "show",
-                                      f"{rejected_tip}:ops/scripts/{relative}"], capture_output=True, timeout=10)
-            if process.returncode or not process.stdout:
-                raise Stop("cannot pin the supervisor from the rejected candidate")
-            (root / relative).write_bytes(process.stdout)
+        if self.supervisor_tip == rejected_tip:
+            return
+        supervisor_dir = tempfile.TemporaryDirectory(prefix="fleet-recovery-guard.")
+        root = Path(supervisor_dir.name)
+        try:
+            (root / "lib").mkdir()
+            for relative in ("fleet-land.py", "lib/heavy-slot.py"):
+                process = subprocess.run(["git", "-C", str(self.repo.main), "--no-replace-objects", "show",
+                                          f"{rejected_tip}:ops/scripts/{relative}"], capture_output=True, timeout=10)
+                if process.returncode or not process.stdout:
+                    raise Stop("cannot pin the supervisor from the rejected candidate")
+                (root / relative).write_bytes(process.stdout)
+        except BaseException:
+            supervisor_dir.cleanup()
+            raise
+        if self.supervisor_dir is not None:
+            self.supervisor_dir.cleanup()
+        self.supervisor_dir = supervisor_dir
+        self.supervisor_tip = rejected_tip
         self.recovery_guard = {"guard_script": root / "fleet-land.py"}
 
     def snapshot_expected_manifest(self, updater, path, tip):
@@ -1126,6 +1137,9 @@ class Landing:
             base, tip = deployment["base"], deployment["tip"]
             if deployment["status"] == "verified":
                 return
+            for field in ("test_receipt", "verification_exit"):
+                deployment.pop(field, None)
+            self.save()
             try:
                 remote_tip = self.fetch()
             except Stop as exc:
@@ -1182,6 +1196,8 @@ class Landing:
                     return
             phase = "deployment"
             try:
+                if restoring:
+                    self.pin_recovery_supervisor(deployment["rejected_tip"])
                 for path in self.deployment_manifests(deployment):
                     self.snapshot_checksum(path)
                 with self.linked_worktree_workspace("fleet-land-deploy.", **self.recovery_guard) as tmp:
@@ -1245,10 +1261,6 @@ class Landing:
                             # The old worker may itself be restored before verification.
                             # Its boolean gate refuses this value; the new worker retries recovery only.
                             out(main, "config", "--local", "fleet.autoland", RECOVERY_PAUSE)
-                        # The previous release may replace the deployed worker on disk.
-                        if not self.recovery_guard:
-                            self.pin_recovery_supervisor(rejected)
-                        guard_options = self.recovery_guard
                         command = ["env", f"FLEET_REPO={deploy_source if legacy else main}", "bash",
                                    str(deploy_source / "ops/scripts/fleet-update.sh")]
                         if not legacy:
