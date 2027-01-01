@@ -28,6 +28,51 @@ def test_recovery_requires_positive_process_ancestry(land, processes, expected):
     assert land._darwin_generation_excluded(100, processes) is expected
 
 
+def test_registered_launchd_generation_is_not_an_orphan_exemption(land):
+    launcher = (100, 20, 300, 200)
+    service = (120, 1, 400, 1)
+    service_child = (130, 120, 500, 400)
+    assert land._darwin_generation_excluded(100, [service, service_child], {120})
+    assert not land._darwin_generation_excluded(100, [service, service_child], {119})
+    assert not land._darwin_generation_excluded(100, [launcher, service], {100, 120})
+    assert not land._darwin_generation_excluded(100, [(120, 100, 400, 300)], {120})
+
+
+@pytest.mark.parametrize('registered_generation', [120, 121])
+def test_recovery_rechecks_launchd_registration_in_a_fresh_census(land, monkeypatch, registered_generation):
+    launches = iter([[(120, 1, 400, 1)], [(120, 1, 400, 1)]])
+    monkeypatch.setattr(land, '_darwin_proc_info', lambda: None)
+    monkeypatch.setattr(land, '_darwin_fenced_census', lambda _: next(launches))
+    monkeypatch.setattr(land, '_darwin_launchd_jobs', lambda: {22})
+    monkeypatch.setattr(land, '_darwin_process_identity', lambda: (lambda _: (registered_generation, 1), None))
+    assert land._darwin_job_gone(100) is (registered_generation == 120)
+    assert next(launches, None) is None
+
+
+@pytest.mark.parametrize('certified', [True, False])
+@pytest.mark.skipif(sys.platform != 'darwin', reason='uses the real Darwin guarded launcher')
+def test_exited_guard_can_recheck_a_stale_orphan_report(land, tmp_path, monkeypatch, certified):
+    path = tmp_path / 'hold'
+    lookups = []
+
+    def stale_report(_rows, _lookup, _marker, _known, _related, _baseline, _live, _foreign, unresolved):
+        unresolved.add((999999, None))
+        return set()
+
+    def fresh_census(root):
+        lookups.append(root)
+        return certified
+
+    monkeypatch.setattr(land, '_darwin_ambiguous_orphans', stale_report)
+    monkeypatch.setattr(land, '_darwin_job_gone', fresh_census)
+    with path.open('a+') as held:
+        land._arm_process_hold(held.fileno())
+        result = land._guard_command(['/bin/sh', '-c', 'exit 7'], 5, True, held.fileno())
+    assert result == (7 if certified else 125)
+    assert lookups and lookups[0] > 1
+    assert bool(path.read_bytes()) is not certified
+
+
 @pytest.mark.parametrize("scenario", ["stable", "forked", "missing", "unreadable"])
 def test_census_requires_stable_birth_fence_and_complete_read(land, monkeypatch, scenario):
     current = os.getpid()

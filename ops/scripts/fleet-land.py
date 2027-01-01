@@ -150,7 +150,7 @@ def _darwin_process_identity():
     return identity, same_user
 
 
-def _darwin_generation_excluded(root_generation, processes):
+def _darwin_generation_excluded(root_generation, processes, launchd_generations=()):
     """Can every process be excluded from the old job by its original parent?"""
     if (not processes or max(row[0] for row in processes) <= root_generation
             or len({row[0] for row in processes}) != len(processes)):
@@ -161,7 +161,7 @@ def _darwin_generation_excluded(root_generation, processes):
             return False
         if generation > root_generation and (
             parent <= 1 or original_parent_version == 0 or outside.get(parent) != original_parent_version
-        ):
+        ) and not (parent == 1 and generation in launchd_generations):
             return False
         outside[generation] = version
     return True
@@ -221,10 +221,21 @@ def _darwin_fenced_census(proc_info):
 def _darwin_job_gone(root_generation):
     try:
         proc_info = _darwin_proc_info()
+        launchd_generations = None
         for _ in range(3):
             processes = _darwin_fenced_census(proc_info)
             if processes is not None:
-                return _darwin_generation_excluded(root_generation, processes)
+                if _darwin_generation_excluded(root_generation, processes, launchd_generations or ()):
+                    return True
+                if launchd_generations is not None or any(row[0] == root_generation for row in processes):
+                    return False
+                # Match the live guard's launchd exception by stable identity,
+                # then verify those same generations and parents in a new census.
+                identity, _ = _darwin_process_identity()
+                launchd_generations = {found[0] for pid in _darwin_launchd_jobs()
+                                       if (found := identity(pid)) is not None and found[1] == 1}
+                if not launchd_generations:
+                    return False
     except (OSError, AttributeError, subprocess.SubprocessError):
         pass
     return False
@@ -503,6 +514,8 @@ def _guard_command(command, limit, capture, lock_fd=None):
     output_failed = threading.Event()
     unresolved_lineage = set()
     foreign = set()
+    root_generation = min(related) if darwin is not None else None
+    next_census = 0.0
     try:
         with selectors.DefaultSelector() as streams, proc.stdout, proc.stderr:
             writers = []
@@ -529,10 +542,16 @@ def _guard_command(command, limit, capture, lock_fd=None):
                         ambiguous = _darwin_ambiguous_orphans(rows, *darwin, known, related, baseline, process_tools._probe, foreign, unresolved_lineage)
                     known.intersection_update(pid for pid, _, _, zombie in rows if not zombie)
                     active = bool(known or ambiguous)
-                    if root_status is not None and unresolved_lineage and not active:
-                        raise OSError("Fleet lost an orphan whose lineage was unresolved")
                     if root_status is not None and not any(pgid == group and not zombie for _, _, pgid, zombie in rows):
                         group = None
+                if (root_status is not None and not known and unresolved_lineage
+                        and not streams.get_map() and not any(writer.is_alive() for writer in writers)):
+                    if time.monotonic() >= next_census:
+                        if root_generation is not None and _darwin_job_gone(root_generation):
+                            break
+                        next_census = time.monotonic() + 1
+                    if not active:
+                        raise OSError("Fleet lost an orphan whose lineage was unresolved")
                 if (root_status is not None and not active and not streams.get_map()
                         and not any(writer.is_alive() for writer in writers)
                         and (darwin is not None or _linux_children_reaped())):
