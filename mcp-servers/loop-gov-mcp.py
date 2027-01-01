@@ -9412,9 +9412,17 @@ def _adversarial_review_gate(lock: dict, cycle: dict,
                             force: bool = False,
                             session_repo: Optional[Path] = None,
                             medium_gate: bool = True) -> Optional[CallToolResult]:
+    previous_marker = lock.get("close_refused")
     try:
         with _range_review_deadline(cycle.get("_review_deadline")):
-            return _review_committed_range(lock, cycle, force, session_repo, medium_gate)
+            block = _review_committed_range(lock, cycle, force, session_repo, medium_gate)
+        marker = lock.get("close_refused") or {}
+        if (block is None and cycle.get("_local_only_review") and marker is not previous_marker
+                and _requires_bulk_review(cycle.get("id"), None, marker)):
+            return CallToolResult(content=[TextContent(
+                type="text", text="Local review did not finish. The lock is still held. Retry the general review."
+            )], isError=True)
+        return block
     except TimeoutError as exc:
         if cycle.get("_focused_review_range"):
             _mark_close_refused(cycle.get("id", 0), "REVIEW_WINDOW_SPENT", "[]", lock)
@@ -9607,9 +9615,8 @@ def _review_committed_range(lock: dict, cycle: dict, force: bool,
         return None
 
     marker = lock.get("close_refused") or {}
-    if not force and marker.get("cycle_id") == cycle.get("id") and marker.get("verdict") in {
-        "RANGE_REVIEW_TIMEOUT", "REVIEW_PENDING", "REVIEW_WINDOW_SPENT"
-    }:
+    if (not force and not cycle.get("_local_only_review") and marker.get("cycle_id") == cycle.get("id")
+            and marker.get("verdict") in {"RANGE_REVIEW_TIMEOUT", "REVIEW_PENDING", "REVIEW_WINDOW_SPENT"}):
         return None
 
     task_id = lock.get("task_id", "")
@@ -9798,7 +9805,7 @@ def _review_committed_range(lock: dict, cycle: dict, force: bool,
     # which is bounded, resumable and REQUIRED by the caller anyway (the marker below makes
     # coverage full). Below the threshold the light reviewer answers in seconds, leaving
     # room for blob work behind it.
-    if cx["lines"] > CLOSE_SPLIT_OWN_LINES:
+    if not cycle.get("_local_only_review") and cx["lines"] > CLOSE_SPLIT_OWN_LINES:
         log.info("self-adversarial review: cycle %s own diff is wide (%s lines > %s) — "
                  "splitting to REQUIRED per-blob coverage instead of one range call",
                  cycle.get("id"), cx["lines"], CLOSE_SPLIT_OWN_LINES)

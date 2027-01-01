@@ -152,23 +152,30 @@ def test_retry_after_range_preparation_timeout_uses_exact_bulk_coverage(gov, mon
     assert batches == [["work.txt"]]
 
 
-def test_local_review_retry_never_invokes_publication_bulk_or_writes_receipt(gov, monkeypatch):
+@pytest.mark.parametrize("explicit_retry", [False, True])
+def test_local_review_retry_never_invokes_publication_bulk_or_writes_receipt(gov, monkeypatch, explicit_retry):
     mod, state = gov
     attempts = []
 
-    def local_review(_lock, cycle, **_):
-        assert cycle["_local_only_review"]
-        attempts.append(cycle["id"])
-        if len(attempts) == 1:
-            return mod.CallToolResult(content=[mod.TextContent(type="text", text="retry local review")])
+    def reviewer(prompt, **kwargs):
+        attempts.append(prompt)
+        if len(attempts) <= 1 + explicit_retry:
+            raise mod.CodexReviewTimeout("local reviewer timed out")
+        return json.dumps({"verdict": "CLEAN", "findings": []})
 
-    monkeypatch.setattr(mod, "_adversarial_review_gate", local_review)
+    monkeypatch.setattr(mod, "_review_skip_needed", lambda _: (False, "B"))
+    monkeypatch.setattr(mod, "_review_template_text", lambda _: mod.REVIEW_MARKER)
+    monkeypatch.setattr(mod, "_call_reviewer", reviewer)
     monkeypatch.setattr(mod, "_review_bulk_gate", lambda *_, **__: pytest.fail("local close reached publication review"))
     monkeypatch.setattr(mod, "_write_review_receipt", lambda *_, **__: pytest.fail("local close wrote a push receipt"))
     args = {"task_id": "oc-1", "note": "test result", "completeness": 8, "quality": 8, "progress": 8}
-    assert "retry local review" in mod._end_change(args).content[0].text and _locks(state)
+    result = mod._end_change(args)
+    assert "Local review did not finish" in result.content[0].text and _locks(state)
+    if explicit_retry:
+        result = mod._rereview_change({"task_id": "oc-1", "note": "retry after reviewer timeout"})
+        assert "Local review did not finish" in result.content[0].text and _locks(state)
     assert "local history has no published baseline" in mod._end_change({"task_id": "oc-1"}).content[0].text
-    assert len(attempts) == 2 and not _locks(state)
+    assert len(attempts) == 2 + explicit_retry and not _locks(state)
     assert not list(state.glob("land-ready/*/branch-*.json"))
 
 
