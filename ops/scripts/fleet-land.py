@@ -767,8 +767,9 @@ class Landing:
                    "rollback_digest": rollback_digest,
                    "rejected_tip": push.get("tip") or unresolved.get("rejected_tip"),
                    "previous_manifests": list(dict.fromkeys([*snapshots, snapshot]))}
-        if move := push.get("checkout_update") or unresolved.get("checkout_update"):
-            updated["checkout_update"] = move
+        for key in ("checkout_update", "previous_checkout_update"):
+            if move := push.get(key) or unresolved.get(key):
+                updated[key] = move
         write_json(self.repo.unresolved_maps, updated)
 
     def recovery_snapshot(self, unresolved):
@@ -1017,12 +1018,12 @@ class Landing:
             if not in_flight:
                 pending = self.result.get("deployment") or self.previous.get("deployment") or {}
                 accepted = pending.get("accepted_push")
-                if (accepted and pending.get("status") in {"pending", "superseded"}
+                if ((accepted or pending.get("restore_base")) and pending.get("status") in {"pending", "superseded"}
                         and not is_ancestor(self.repo.main, pending["tip"], tip, strict=True)):
-                    # Reconcile the accepted candidate from its original map, even
-                    # after the live push journal was retired.
-                    write_json(self.repo.in_flight, accepted)
-                    in_flight = accepted
+                    if accepted:
+                        # Reconcile the original accepted candidate after its live journal was retired.
+                        write_json(self.repo.in_flight, accepted)
+                        in_flight = accepted
                     self.result["deployment"] = {**pending, "status": "rewound"}
                     self.pushed = ""
             self.main_floor = {"tip": tip}
@@ -1229,8 +1230,9 @@ class Landing:
             self.result["deployment"]["rejected_tip"] = unresolved["rejected_tip"]
             self.result["deployment"]["rollback_manifest"] = self.recovery_snapshot(unresolved)
             self.result["deployment"]["rollback_digest"] = unresolved.get("rollback_digest")
-            if move := unresolved.get("checkout_update"):
-                self.result["deployment"]["checkout_update"] = move
+            for key in ("checkout_update", "previous_checkout_update"):
+                if move := unresolved.get(key):
+                    self.result["deployment"][key] = move
             if legacy:
                 self.result["deployment"]["legacy_restore_incomplete"] = True
         if remote_advanced or verified_gap:
@@ -1360,20 +1362,30 @@ class Landing:
         if current == tip:
             return
         accepted = deployment.get("accepted_push")
-        previous = (accepted or {}).get("checkout_update")
-        original = previous["before"] if self.owns_checkout_update(previous, current) else current
+        previous = self.deployment_checkout_move(deployment)
+        original = previous["before"] if previous else current
         action = None
         if accepted is not None:
             action = f"fleet deployment {os.urandom(12).hex()}"
+            if previous:
+                accepted["previous_checkout_update"] = previous
             accepted["checkout_update"] = {"before": original, "tip": tip, "reflog": action}
             self.save()
         update = git(main, "merge", "--ff-only", tip, reflog_action=action, lock_fd=self.lock_fd, **guard_options)
         if update.returncode != 0 or out(main, "rev-parse", "HEAD") != tip:
             raise Stop(f"could not fast-forward to {tip[:9]} ({update.stderr.strip()[-600:]})")
+        if accepted is not None and self.owns_checkout_update(accepted["checkout_update"], tip):
+            accepted.pop("previous_checkout_update", None)
+            self.save()
 
-    @staticmethod
-    def deployment_checkout_move(deployment):
-        return deployment.get("checkout_update") or (deployment.get("accepted_push") or {}).get("checkout_update")
+    def deployment_checkout_move(self, deployment):
+        source = deployment.get("accepted_push") or deployment
+        current = out(self.repo.main, "rev-parse", "HEAD")
+        for key in ("checkout_update", "previous_checkout_update"):
+            move = source.get(key)
+            if self.owns_checkout_update(move, current):
+                return move
+        return None
 
     def restore_deployment_checkout(self, deployment, tip, guard_options):
         move = self.deployment_checkout_move(deployment)
@@ -1421,8 +1433,7 @@ class Landing:
                 return
             if not restoring and not is_ancestor(main, "main", remote_tip):
                 move = self.deployment_checkout_move(deployment)
-                if (not self.owns_checkout_update(move, out(main, "rev-parse", "HEAD"))
-                        or not is_ancestor(main, move["before"], remote_tip, strict=True)):
+                if not move or not is_ancestor(main, move["before"], remote_tip, strict=True):
                     self.result["notes"].append(f"{main} was not updated: it has commits that are not on origin")
                     return
             if remote_tip != tip:
@@ -1444,7 +1455,8 @@ class Landing:
                     deployment["accepted_push"] = pending["accepted_push"]
                 if restoring:
                     for key in ("restore_base", "rejected_tip", "rollback_manifest", "rollback_digest",
-                                "legacy_restore_incomplete", "earlier_receipt_pending", "checkout_update"):
+                                "legacy_restore_incomplete", "earlier_receipt_pending",
+                                "checkout_update", "previous_checkout_update"):
                         if key in pending:
                             deployment[key] = pending[key]
                 self.pushed = tip = remote_tip
@@ -1570,6 +1582,7 @@ class Landing:
                 deployment.pop("legacy_restore_incomplete", None)
                 deployment.pop("accepted_push", None)
                 deployment.pop("checkout_update", None)
+                deployment.pop("previous_checkout_update", None)
                 deployment.update(status="verified", verified_at=time.time())
                 self.result["notes"].append(f"deployed and verified {tip[:9]}")
             else:
@@ -1631,9 +1644,14 @@ class Landing:
                 self.reconcile_push(self.fetch())
             unresolved = read_json(self.repo.unresolved_maps)
             recovery_first = bool(unresolved)
-            if recovery_first and not self.resumes_recovery(prior, unresolved):
-                recovery_started = True
-                self.recover_rejected_deployment(unresolved)
+            if recovery_first:
+                reusing = self.resumes_recovery(prior, unresolved)
+                if reusing and not is_ancestor(self.repo.main, prior["tip"], self.fetch(), strict=True):
+                    self.result["deployment"] = {**prior, "status": "rewound"}
+                    reusing = False
+                if not reusing:
+                    recovery_started = True
+                    self.recover_rejected_deployment(unresolved)
             # Finish and verify the interrupted restoration before another push.
             while not recovery_first and not self.deployment_pending() and not self.repo.recovery_paused():
                 cohort_base = self.fetch()

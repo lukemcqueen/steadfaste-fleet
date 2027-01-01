@@ -947,6 +947,68 @@ def test_rereview_resolves_transitive_durable_blocker_contexts(batch, monkeypatc
     assert calls == [scopes[1], scopes[0]]
 
 
+
+def test_unrecorded_blocker_recovers_via_public_rereview_with_a_stale_clean_aggregate(batch, monkeypatch):
+    mod, template, _, _ = batch
+    repo = Path("/tmp")
+    lock = {"task_id": "recovery"}
+    monkeypatch.setattr(mod, "_verify_lock_for_task", lambda *_: (lock, None))
+    monkeypatch.setattr(mod, "_read_lock", lambda _: lock)
+    monkeypatch.setattr(mod, "_session_repo_path", lambda _: repo)
+    monkeypatch.setattr(mod, "_focused_review_gate",
+                        lambda _, cycle: cycle.update(_focused_review_range=("test-base", "test-head")))
+    monkeypatch.setattr(mod, "_write_lock", lambda *_: None)
+    monkeypatch.setattr(mod, "_lock_repo", lambda _: repo)
+    monkeypatch.setattr(mod, "_bulk_review_checkout_gate", lambda *a, **k: None)
+    monkeypatch.setattr(mod, "_check_focused_review_range", lambda *a: None)
+    monkeypatch.setattr(mod, "_agent_author", lambda _: "worker")
+    monkeypatch.setattr(mod, "_review_template_text", lambda _: template)
+    monkeypatch.setattr(mod, "_complexity", lambda *_: {"paths": ["app.py"], "files": 1, "lines": 5})
+    monkeypatch.setattr(mod, "_reviewer_backend", lambda: "llm")
+    monkeypatch.setattr(mod, "_reviewer_label", lambda *_: "fixture")
+    with mod._db() as writer:
+        writer.execute(
+            "INSERT INTO loop_cycles (id, task_id, cycle_num, completeness, quality, progress, composite, "
+            "decision, outcome_note) VALUES (1, 'recovery', 1, 0, 0, 0, 0, 'LOOP', 'old evidence')"
+        )
+    mod._record_review(1, "bulk", "fixture", "CLEAN", "[]", "old clean verdict")
+    connect = sqlite3.connect
+    clean_aggregate = mod._stored_review(1)
+
+    def fail_batch_writer(database, *args, **kwargs):
+        if kwargs.get("timeout", 0) > 0:
+            raise sqlite3.OperationalError("fixture cannot write path verdicts")
+        return connect(database, *args, **kwargs)
+
+    def fail_aggregate(*args, **kwargs):
+        raise sqlite3.OperationalError("fixture cannot write aggregate verdict")
+
+    with monkeypatch.context() as unavailable:
+        def finding(prompt, **kwargs):
+            replies = _response(mod, prompt)
+            replies[0].update(verdict="FINDINGS", findings=[_finding("high")])
+            unavailable.setattr(mod.sqlite3, "connect", fail_batch_writer)
+            return json.dumps({"files": replies})
+
+        unavailable.setattr(mod, "_call_reviewer", finding)
+        unavailable.setattr(mod, "_record_review", fail_aggregate)
+        unavailable.setattr(mod, "_stored_review", lambda _: clean_aggregate)
+        with pytest.raises(sqlite3.OperationalError, match="cannot write aggregate"):
+            mod._complete_push_range_blobs(lock, {"id": 1}, require_full=True, budget_s=200)
+    assert lock["close_refused"]["unrecorded_blobs"]
+    assert mod._stored_review(1)["verdict"] == "CLEAN"
+    calls = []
+
+    def repaired(prompt, **kwargs):
+        calls.append(prompt)
+        return json.dumps({"files": _response(mod, prompt)})
+
+    monkeypatch.setattr(mod, "_call_reviewer", repaired)
+    result = mod._rereview_change({"task_id": "recovery", "note": "New evidence for the unwritten blocker."})
+    assert "passed bulk re-review" in result.content[0].text
+    assert len(calls) == 1 and "close_refused" not in lock
+
+
 def test_checkout_validation_cannot_extend_the_shared_bulk_review_window(batch, monkeypatch):
     mod = batch[0]
     now = 100.0

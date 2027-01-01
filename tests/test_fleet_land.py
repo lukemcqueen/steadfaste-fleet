@@ -509,6 +509,60 @@ def test_fleet_recovers_owned_checkout_when_a_successor_rewinds_to_the_accepted_
     assert not repo.in_flight.exists() and not repo.pending_deployment.exists()
 
 
+
+def test_fleet_retains_confirmed_checkout_move_until_successor_fast_forward_finishes(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    _pinned_recovery_scripts(host)
+    base = git(host.origin, "rev-parse", "main")
+    topic = host.branch("accepted", file="accepted.txt")
+    tip = git(topic, "rev-parse", "HEAD")
+    host.close(topic)
+    repo = host.land.Repo(host.main)
+    monkeypatch.setattr(host.land.Landing, "tests", lambda *a: "")
+
+    def interrupt_verifier(argv, *args, **kwargs):
+        if argv[0] == sys.executable:
+            raise KeyboardInterrupt()
+        return 0
+
+    with monkeypatch.context() as first:
+        first.setattr(host.land, "deployment_command", interrupt_verifier)
+        with pytest.raises(KeyboardInterrupt):
+            host.run()
+    assert git(host.main, "rev-parse", "HEAD") == tip
+    external = host.branch("external", file="external.txt", reviewed=False)
+    new_tip = git(external, "rev-parse", "HEAD")
+    git(external, "push", "-q", "origin", "HEAD:main")
+    normal_git, real_lib = host.land.git, host.land._lib
+
+    def library(name):
+        lib = real_lib(name)
+        if name == "test-receipt-check":
+            lib.scan = lambda *_: (tmp_path / "successor-test-receipt", "")
+        return lib
+
+    def interrupt_merge(path, *args, **kwargs):
+        if args == ("merge", "--ff-only", new_tip):
+            move = host.land.read_json(repo.pending_deployment)["accepted_push"]
+            assert move["checkout_update"]["tip"] == new_tip
+            assert move["previous_checkout_update"]["tip"] == tip
+            raise KeyboardInterrupt()
+        return normal_git(path, *args, **kwargs)
+
+    monkeypatch.setattr(host.land, "_lib", library)
+    with monkeypatch.context() as second:
+        second.setattr(host.land, "git", interrupt_merge)
+        with pytest.raises(KeyboardInterrupt):
+            host.run()
+    assert git(host.main, "rev-parse", "HEAD") == tip
+    git(host.origin, "update-ref", "refs/heads/main", base, new_tip)
+    monkeypatch.setattr(host.land, "deployment_command", lambda *a, **k: 0)
+    assert host.run()["deployment"]["status"] == "rewound"
+    assert host.run()["deployment"]["status"] == "verified"
+    assert git(host.main, "rev-parse", "HEAD") == base
+
+
 @pytest.mark.parametrize("interrupted", [False, True])
 def test_unconfirmed_combined_fleet_push_holds_a_dependent_of_one_topic(tmp_path, monkeypatch, interrupted):
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -1477,7 +1531,7 @@ def _pinned_recovery_scripts(host, *, missing_updater=False):
     git(host.main, "push", "origin", "main")
 
 
-@pytest.mark.parametrize("failure", ["", "missing updater", "advanced map"])
+@pytest.mark.parametrize("failure", ["", "missing updater", "advanced map", "rewound successor"])
 def test_interrupted_rejected_push_recovers_deployment_without_a_branch_record(tmp_path, monkeypatch, failure):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
@@ -1488,7 +1542,7 @@ def test_interrupted_rejected_push_recovers_deployment_without_a_branch_record(t
     abandoned = host.branch("abandoned", file="abandoned.txt", reviewed=False)
     tip = git(abandoned, "rev-parse", "HEAD")
     snapshot = host.land.Landing(repo).snapshot_deploy_manifest(tip)
-    if failure == "advanced map":
+    if failure in {"advanced map", "rewound successor"}:
         successor = host.commit(host.main, "outside-queue.txt", "successor\n")
         git(host.main, "push", "origin", "main")
         test_library = host.land._lib
@@ -1519,13 +1573,16 @@ def test_interrupted_rejected_push_recovers_deployment_without_a_branch_record(t
         assert "cannot classify the recovery updater" in " ".join(result["notes"])
         return
     pending = result["deployment"]
-    assert pending["status"] == "pending" and pending["tip"] == (successor if failure == "advanced map" else base)
+    expected_tip = successor if failure in {"advanced map", "rewound successor"} else base
+    assert pending["status"] == "pending" and pending["tip"] == expected_tip
     assert all(command[0] != sys.executable for command in commands)
     assert not repo.in_flight.exists()
     assert host.land.sweep() == 0 and host.started == [("--if-idle",)]
+    if failure == "rewound successor":
+        git(host.origin, "update-ref", "refs/heads/main", base, successor)
     verified = host.run()["deployment"]
-    assert verified["status"] == ("pending" if failure else "verified")
-    if not failure:
+    assert verified["status"] == ("pending" if failure == "advanced map" else "verified")
+    if failure != "advanced map":
         assert verified["tip"] == base and commands[-2][-1] == f"--pinned-tip={base}"
         assert str(snapshot) in commands[-1] and not repo.unresolved_maps.exists()
     else:

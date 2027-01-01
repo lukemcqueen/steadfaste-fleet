@@ -8578,20 +8578,22 @@ def _rereview_change(args: dict) -> CallToolResult:
         rev = conn.execute(
             "SELECT verdict, findings_json, reviewer_id FROM adversarial_reviews WHERE cycle_id=?",
             (cycle_id,)).fetchone()
+        marker = lock.get("close_refused") or {}
+        pending_write_recovery = marker.get("cycle_id") == cycle_id and marker.get("unrecorded_blobs")
+        if rev is None and pending_write_recovery:
+            rev = {"verdict": "FINDINGS", "reviewer_id": "bulk"}
         if rev is None:
             return CallToolResult(content=[TextContent(type="text", text=(
                 f"❌ Cycle #{cycle_id} has no recorded review — nothing to re-review. "
                 "Run end_change to get it reviewed."))])
         old_verdict = str(rev["verdict"] or "").upper()
-        if old_verdict == "SKIPPED":
+        if old_verdict == "SKIPPED" and not pending_write_recovery:
             return CallToolResult(content=[TextContent(type="text", text=(
                 f"✅ Cycle #{cycle_id}: the review is skipped in this cell (eval backend off) — "
                 "nothing to re-judge; call end_change to release."))])
-        if old_verdict == "CLEAN":
+        if old_verdict == "CLEAN" and not pending_write_recovery:
             return CallToolResult(content=[TextContent(type="text", text=(
                 f"✅ Cycle #{cycle_id} already CLEAN — call end_change to release."))])
-        marker = lock.get("close_refused") or {}
-        pending_write_recovery = marker.get("cycle_id") == cycle_id and marker.get("unrecorded_blobs")
         note_digest = hashlib.sha256(new_note.encode()).hexdigest()
         continuing_recovery = pending_write_recovery and marker.get("unrecorded_resume_note") == note_digest
         if new_note == (old_note or "").strip() and not continuing_recovery:
@@ -8624,7 +8626,7 @@ def _rereview_change(args: dict) -> CallToolResult:
              cycle_id, task_id, old_verdict)
 
     previous_marker = dict((_read_lock(args) or {}).get("close_refused") or {})
-    existing_bulk = dict(rev).get("reviewer_id") in {"bulk", "per-blob"}
+    existing_bulk = pending_write_recovery or dict(rev).get("reviewer_id") in {"bulk", "per-blob"}
     block = None if existing_bulk else _adversarial_review_gate(lock, cycle, force=True, medium_gate=False)
     if block is not None:
         # The gate already recorded the fresh verdict; report it plainly.
@@ -8635,7 +8637,7 @@ def _rereview_change(args: dict) -> CallToolResult:
             + "\n".join(c.text for c in block.content if getattr(c, "text", None))))])
 
     marker = (_read_lock(args) or {}).get("close_refused") or {}
-    needs_bulk = _requires_bulk_review(cycle_id, dict(rev), previous_marker, marker)
+    needs_bulk = pending_write_recovery or _requires_bulk_review(cycle_id, dict(rev), previous_marker, marker)
     cleared = 0
     if not needs_bulk or cycle.get("_fresh_range_clean"):
         try:
