@@ -3159,6 +3159,13 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
             repo, base, head, blobs, ctx["rules_rev"], conn, deadline=deadline, max_candidates=cap,
             peer_paths=ctx.get("peer_paths", ()), recheck_blockers=ctx.get("recheck_blockers", False),
             required_models=required_models, force_review=force_review)
+        original_force = force_review
+        if _bulk_blocker_siblings(rows, original_force) - original_force:
+            force_review = _next_bulk_blocker_scope(rows, original_force, blobs.keys())
+            keys, rows, candidates, refused, prior, required_scope = _bulk_snapshot(
+                repo, base, head, blobs, ctx["rules_rev"], conn, deadline=deadline, max_candidates=cap,
+                peer_paths=ctx.get("peer_paths", ()), recheck_blockers=True,
+                required_models=required_models, force_review=force_review)
         blockers_before = _bulk_blocker_versions(rows)
         if ctx.get("require_existing_blocker") and not blockers_before:
             raise _FocusedReviewRangeChanged("No exact durable blocking verdict was found. Run end_change to review.")
@@ -3169,13 +3176,6 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
         expected_remaining = ctx.get("expected_remaining")
         if expected_remaining is not None and pending_before != set(expected_remaining):
             raise _FocusedReviewRangeChanged("The outstanding exact review paths changed. Supply updated evidence.")
-        original_force = force_review
-        if _bulk_blocker_siblings(rows, original_force) - original_force:
-            force_review = _next_bulk_blocker_scope(rows, original_force, blobs.keys())
-            keys, rows, candidates, refused, prior, required_scope = _bulk_snapshot(
-                repo, base, head, blobs, ctx["rules_rev"], conn, deadline=deadline, max_candidates=cap,
-                peer_paths=ctx.get("peer_paths", ()), recheck_blockers=True,
-                required_models=required_models, force_review=force_review)
         if candidates and cap > 0:
             try:
                 # The transport owns timeout and cleanup. Wait for it here instead of
@@ -3270,7 +3270,9 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
         "unrecorded_context": unrecorded_context,
         "blocker_versions": blockers_after,
         "durable_progress": durable_progress,
-        "new_blockers": any(_blocking_findings(row["findings_json"])[0] for row in replies.values()),
+        "new_blockers": bool(blockers_after.items() - blockers_before.items()) or any(
+            _blocking_findings(row["findings_json"])[0] for row in replies.values()
+        ),
         "pending_before": pending_before,
         "retry_scope": {"blockers": blockers_before, "remaining": sorted(pending_before)}
         if transient_failure else None,

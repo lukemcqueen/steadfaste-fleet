@@ -805,7 +805,7 @@ def test_explicit_rereview_can_recover_an_unrecorded_blocker_without_changing_th
 @pytest.mark.parametrize(("continuing_blocker", "independent_path", "variant"), [
     (False, False, None), (True, False, None), (False, True, None), (False, True, "obsolete"),
     (False, True, "mixed"), (False, False, "failed rewrite"), (False, False, "scope changed"),
-    (True, False, "aggregate failed"),
+    (True, False, "aggregate failed"), (True, False, "replacement moved"),
 ])
 def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_byte_limit(
     batch, monkeypatch, continuing_blocker, independent_path, variant
@@ -993,6 +993,32 @@ def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_by
         assert "note is unchanged" in mod._rereview_change(args).content[0].text
         assert calls == [expected_groups[0]]
         args = {**args, "note": "Additional evidence addresses the newly recorded blocker."}
+        if variant == "replacement moved":
+            def timeout(*args, **kwargs):
+                raise mod.CodexReviewTimeout("fixture timed out in the admitted replacement batch")
+
+            with monkeypatch.context() as unavailable:
+                unavailable.setattr(mod, "_call_reviewer", timeout)
+                assert "blocking finding" in mod._rereview_change(args).content[0].text
+            prior_snapshot = mod._bulk_snapshot
+            scans = 0
+
+            def changing_snapshot(*args, **kwargs):
+                nonlocal scans
+                scans += 1
+                if scans == 2:
+                    with mod._db() as conn:
+                        conn.execute("UPDATE bulk_path_reviews SET write_id=? WHERE path=?",
+                                     ("concurrent-blocker", paths[1]))
+                return prior_snapshot(*args, **kwargs)
+
+            with monkeypatch.context() as changing:
+                changing.setattr(mod, "_bulk_snapshot", changing_snapshot)
+                refused = mod._rereview_change(args)
+            assert "outstanding exact blocker verdicts changed" in refused.content[0].text
+            assert scans == 2 and calls == [expected_groups[0]]
+            return
+
         assert mod._rereview_change(args).is_error
         assert lock["close_refused"]["unrecorded_blobs"] == {paths[1]: blobs[paths[1]]}
     elif independent_path:
@@ -1064,6 +1090,7 @@ def test_rereview_preserves_durable_blocker_scope_when_sibling_is_independently_
     (False, False, "first timeout"), (False, False, "exhausted first deadline"),
     (False, True, None), (False, True, "pending timeout"),
     (False, True, "coverage moved"), (False, True, "all fixed"),
+    (False, False, "concurrent blocker"),
 ])
 def test_rereview_resumes_durable_blocker_contexts_with_the_same_evidence(batch, monkeypatch, overlap, uncovered,
                                                                          retry):
@@ -1118,6 +1145,10 @@ def test_rereview_resumes_durable_blocker_contexts_with_the_same_evidence(batch,
     def reviewer(prompt, **kwargs):
         replies = _response(mod, prompt)
         calls.append([file["path"] for file in replies])
+        if retry == "concurrent blocker" and len(calls) == 1:
+            with mod._db() as conn:
+                conn.execute("UPDATE bulk_path_reviews SET write_id=? WHERE path=?",
+                             ("concurrent-blocker", scopes[1][0]))
         return json.dumps({"files": replies})
 
     monkeypatch.setattr(mod, "_call_reviewer", reviewer)
@@ -1172,6 +1203,12 @@ def test_rereview_resumes_durable_blocker_contexts_with_the_same_evidence(batch,
     blocked = mod._rereview_change(args)
     assert "blocking finding" in blocked.content[0].text and calls == [order[0]]
     assert f"fixture-{order[1][0]}" in blocked.content[0].text
+    if retry == "concurrent blocker":
+        assert "bulk_continuation" not in lock["close_refused"]
+        assert "note is unchanged" in mod._rereview_change(args).content[0].text
+        assert calls == [order[0]]
+        return
+
     continuation = lock["close_refused"]["bulk_continuation"]
     assert list(continuation["blockers"]) == [order[1][0]]
     with monkeypatch.context() as moved:
