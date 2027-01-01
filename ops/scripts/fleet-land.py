@@ -168,7 +168,9 @@ def _darwin_ambiguous_orphans(rows, lookup, marker, known, related, baseline, li
         uid, parent_uid = original
         if pid in known:
             related.add(uid)
-        elif parent_uid >= first and same_user(pid):
+        elif uid >= first and (parent_uid == 1 or parent_uid >= first) and same_user(pid):
+            # Darwin can replace the recorded parent with launchd when an
+            # already reparented orphan execs. Its own identity is unchanged.
             orphans[pid] = original
     for pid, (uid, parent_uid) in orphans.items():
         inherited = True if parent_uid in related else marker(pid)
@@ -1307,6 +1309,12 @@ def status(repo: Repo) -> str:
         lines.append("automatic landing is paused until legacy recovery verifies")
     if landing_running(repo):
         lines.append(f"landing now (log: {repo.log})")
+    lock_path = repo.dir / "run.lock"
+    try:
+        if lock_path.stat().st_size:
+            lines.append("recovery held while a previous job's process ownership is unresolved")
+    except FileNotFoundError:
+        pass
     waiting = repo.records()
     if waiting:
         lines.append(f"recorded, not on main yet: {names(waiting)}")
