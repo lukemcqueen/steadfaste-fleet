@@ -193,6 +193,20 @@ def test_a_green_run_of_the_pushed_commit_is_a_pass_and_the_branch_is_removed(bo
     assert "ci-self-hosted.yml" in box.calls()
 
 
+@pytest.mark.parametrize("flags,suffix", [((), ""), (("--full",), ".full")])
+def test_ordinary_offload_cannot_change_reserved_landing_refs(box: Box, flags, suffix):
+    branch = f"refs/heads/ci/fleet-landing/{box.sha}{suffix}"
+    env = {"AGENT_NAME": "fleet-landing"}
+    absent = box.helper(*flags, "--name", box.sha, env=env)
+    assert absent.returncode == 2 and "reserved" in absent.stderr
+    assert box.remote_branches() == ["main"]
+    base = git(box.work, "rev-parse", "origin/main")
+    git(box.work, "push", "origin", f"{base}:{branch}")
+    present = box.helper(*flags, "--name", box.sha, env=env)
+    assert present.returncode == 2 and not box.calls()
+    assert git(box.work, "ls-remote", "--refs", "origin", branch).split()[0] == base
+
+
 def test_landing_follows_only_the_worker_published_full_candidate(box: Box):
     branch = f"ci/fleet-landing/{box.sha}.full"
     box.scenario(list=[[box.run_json()]], view=[box.run_json()], log=GREEN_LOG)

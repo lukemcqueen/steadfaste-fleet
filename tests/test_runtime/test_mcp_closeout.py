@@ -109,6 +109,35 @@ class TestEndChangeRequiresScoredCycle:
         assert "closed" in text, text
         assert not (isolated / "state" / ".governance-sess_2.json").exists()
 
+    def test_delegated_release_tests_require_exact_queue_ack(self, isolated, monkeypatch):
+        args = {"session_id": "sess_queue", "task_id": "task-queue"}
+        mcp._begin_change({**args, "description": "test exact landing handoff"})
+        tip = "b" * 40
+        lock = isolated / "state" / ".governance-sess_queue.json"
+
+        def focused_review(_lock, cycle):
+            cycle["_focused_review_range"] = ("a" * 40, tip)
+
+        def record(_lock, _cycle, _note, *, expect_tip):
+            assert expect_tip == tip
+            assert lock.exists()
+            return next(acks)
+
+        acks = iter(("", f"queued {tip}"))
+        monkeypatch.setattr(mcp, "_focused_review_gate", focused_review)
+        monkeypatch.setattr(mcp, "_adversarial_review_gate", lambda *_, **__: None)
+        monkeypatch.setattr(mcp, "_review_bulk_gate", lambda *_, **__: None)
+        monkeypatch.setattr(mcp, "_landing_owns_release_tests", lambda *_: True)
+        monkeypatch.setattr(mcp, "_write_review_receipt", lambda *_, **__: None)
+        monkeypatch.setattr(mcp, "_record_landing", record)
+        args.update(note="Focused tests passed", completeness=10, quality=9, progress=9)
+        result = mcp._end_change(args)
+        assert "did not queue reviewed tip" in result.content[0].text
+        assert lock.exists()
+        result = mcp._end_change(args)
+        assert "queued for publication" in result.content[0].text
+        assert not lock.exists()
+
     def test_override_with_reason_releases(self, isolated):
         """An override also has to leave a closed-out record (2026-09-23):
         a decision correction is not a measurement, so it carries the reason."""

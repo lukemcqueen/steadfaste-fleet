@@ -633,7 +633,9 @@ def start_run(repo: Repo, *flags) -> None:
                          cwd=str(repo.main), stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
 
 
-def record(repo: Repo, cycle: str, task: str, hold: str) -> str:
+def record(repo: Repo, cycle: str, task: str, hold: str, expect_tip: str = "") -> str:
+    if hold and expect_tip:
+        raise Stop("cannot hold an exact ready record")
     paused = repo.recovery_paused()
     if not repo.enabled() and not paused:
         return ""
@@ -645,6 +647,8 @@ def record(repo: Repo, cycle: str, task: str, hold: str) -> str:
         path.unlink(missing_ok=True)
         return f"{branch} is held back ({hold}): it lands after a later close without `Hold landing:`"
     tip = out(repo.path, "rev-parse", "HEAD")
+    if expect_tip and (tip != expect_tip or out(repo.path, "rev-parse", f"refs/heads/{branch}") != tip):
+        raise Stop("reviewed tip no longer matches the source branch")
     if is_ancestor(repo.path, tip, MAIN):
         return ""
     repo.dir.mkdir(parents=True, exist_ok=True)
@@ -652,7 +656,14 @@ def record(repo: Repo, cycle: str, task: str, hold: str) -> str:
     write_json(path, {"branch": branch, "tip": tip, "cycle": cycle, "task": task,
                       "repo": str(repo.main), "observed_main": observed_main, "at": time.time()})
     status = f"python3 {Path(__file__).resolve()} status --repo {repo.main}"
-    start_run(repo)
+    try:
+        start_run(repo)
+    except OSError:
+        if not expect_tip:
+            raise
+        # The ready record remains available for the scheduled sweep.
+    if expect_tip:
+        return f"queued {tip}"
     return (f"{branch} at {tip[:9]} is queued. The repository release worker publishes and tests ready commits "
             f"in the background. Status: {status}")
 
@@ -2095,6 +2106,7 @@ def main(argv=None) -> int:
     p.add_argument("--cycle", default="?")
     p.add_argument("--task", default="")
     p.add_argument("--hold", default="")
+    p.add_argument("--expect-tip", default="")
     p.add_argument("--if-idle", action="store_true")
     a = p.parse_args(argv)
     if a.what == "sweep":
@@ -2103,7 +2115,7 @@ def main(argv=None) -> int:
         repo = Repo(a.repo)
         if a.what == "run":
             return run(repo, a.if_idle)
-        text = status(repo) if a.what == "status" else record(repo, a.cycle, a.task, a.hold)
+        text = status(repo) if a.what == "status" else record(repo, a.cycle, a.task, a.hold, a.expect_tip)
     except Stop as stop:
         print(f"fleet-land: {stop}", file=sys.stderr)
         return 1

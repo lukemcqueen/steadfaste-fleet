@@ -1647,6 +1647,22 @@ def test_the_repository_worker_lands_the_ready_work_of_both(host):
     assert host.land.Repo(host.main).records() == []
 
 
+def test_exact_ready_record_survives_worker_start_failure(host, monkeypatch):
+    tree = host.branch("one", 1)
+    repo = host.land.Repo(tree)
+    tip = git(tree, "rev-parse", "HEAD")
+    with pytest.raises(host.land.Stop, match="reviewed tip"):
+        host.land.record(repo, "7", "task", "", expect_tip=git(tree, "rev-parse", "HEAD^"))
+    assert repo.records() == []
+
+    def failed_start(*args):
+        raise OSError("process unavailable")
+
+    monkeypatch.setattr(host.land, "start_run", failed_start)
+    assert host.land.record(repo, "7", "task", "", expect_tip=tip) == f"queued {tip}"
+    assert [record["tip"] for record in repo.records()] == [tip]
+
+
 def test_worker_publishes_combined_closed_work_before_tests_with_an_active_peer(tmp_path, monkeypatch):
     host = Host(tmp_path, monkeypatch, publish=True)
     base = git(host.origin, "rev-parse", "main")

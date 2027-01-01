@@ -137,6 +137,9 @@ valid_part() {
   return 0
 }
 valid_part "$agent" || die 2 "agent name '$agent' cannot be used in a branch name"
+if [ "$landing" -eq 0 ] && [ "$agent" = fleet-landing ]; then
+  die 2 "fleet-landing is reserved for the repository release worker"
+fi
 
 sha="$(git rev-parse HEAD)"
 if [ "$landing" -eq 1 ]; then
