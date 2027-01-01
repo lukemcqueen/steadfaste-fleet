@@ -633,7 +633,7 @@ def start_run(repo: Repo, *flags) -> None:
                          cwd=str(repo.main), stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
 
 
-def record(repo: Repo, cycle: str, task: str, hold: str, expect_tip: str = "") -> str:
+def record(repo: Repo, cycle: str, task: str, hold: str, expect_tip: str = "", queue_only: bool = False) -> str:
     paused = repo.recovery_paused()
     if not repo.enabled() and not paused:
         return ""
@@ -654,6 +654,8 @@ def record(repo: Repo, cycle: str, task: str, hold: str, expect_tip: str = "") -
     observed_main = git(repo.path, "rev-parse", "--verify", MAIN).stdout.strip()
     write_json(path, {"branch": branch, "tip": tip, "cycle": cycle, "task": task,
                       "repo": str(repo.main), "observed_main": observed_main, "at": time.time()})
+    if queue_only:
+        return f"queued {tip}"
     status = f"python3 {Path(__file__).resolve()} status --repo {repo.main}"
     try:
         start_run(repo)
@@ -2106,6 +2108,7 @@ def main(argv=None) -> int:
     p.add_argument("--task", default="")
     p.add_argument("--hold", default="")
     p.add_argument("--expect-tip", default="")
+    p.add_argument("--queue-only", action="store_true")
     p.add_argument("--if-idle", action="store_true")
     a = p.parse_args(argv)
     if a.what == "sweep":
@@ -2114,7 +2117,7 @@ def main(argv=None) -> int:
         repo = Repo(a.repo)
         if a.what == "run":
             return run(repo, a.if_idle)
-        text = status(repo) if a.what == "status" else record(repo, a.cycle, a.task, a.hold, a.expect_tip)
+        text = status(repo) if a.what == "status" else record(repo, a.cycle, a.task, a.hold, a.expect_tip, a.queue_only)
     except Stop as stop:
         print(f"fleet-land: {stop}", file=sys.stderr)
         return 1

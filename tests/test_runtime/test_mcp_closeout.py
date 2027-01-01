@@ -119,24 +119,30 @@ class TestEndChangeRequiresScoredCycle:
         def focused_review(_lock, cycle):
             cycle["_focused_review_range"] = ("a" * 40, tip)
 
-        def record(_lock, _cycle, _note, *, expect_tip):
+        def record(_lock, _cycle, _note, *, expect_tip, queue_only=False):
             assert expect_tip == tip
-            assert lock.exists()
-            return next(acks)
+            assert lock.exists() == queue_only
+            return next(acks) if queue_only else f"queued {tip}"
+
+        receipts = []
+
+        def write_receipt(*args, **kwargs):
+            receipts.append(kwargs["focused_range"][1])
 
         acks = iter(("", f"queued {tip}"))
         monkeypatch.setattr(mcp, "_focused_review_gate", focused_review)
         monkeypatch.setattr(mcp, "_adversarial_review_gate", lambda *_, **__: None)
         monkeypatch.setattr(mcp, "_review_bulk_gate", lambda *_, **__: None)
         monkeypatch.setattr(mcp, "_landing_owns_release_tests", lambda *_: True)
-        monkeypatch.setattr(mcp, "_write_review_receipt", lambda *_, **__: None)
+        monkeypatch.setattr(mcp, "_write_review_receipt", write_receipt)
         monkeypatch.setattr(mcp, "_record_landing", record)
         args.update(note="Focused tests passed", completeness=10, quality=9, progress=9)
         result = mcp._end_change(args)
         assert "did not queue reviewed tip" in result.content[0].text
-        assert lock.exists()
+        assert lock.exists() and receipts == []
         result = mcp._end_change(args)
-        assert "queued for publication" in result.content[0].text
+        assert f"queued {tip}" in result.content[0].text
+        assert receipts == [tip]
         assert not lock.exists()
 
     @pytest.mark.parametrize("note", ["Tests passed", "Tests passed\nHold landing: wait for the operator"])
@@ -177,6 +183,26 @@ class TestEndChangeRequiresScoredCycle:
         assert "reviewed tip no longer matches the source branch" in result.content[0].text
         assert git("rev-parse", "HEAD") != tip
         assert not list((isolated / "state" / "land-ready").glob("*/branch-*.json"))
+
+    def test_empty_range_close_still_applies_an_exact_hold(self, isolated, monkeypatch):
+        args = {"session_id": "sess_hold", "task_id": "task-hold"}
+        repo = isolated / "steadfaste-fleet"
+        worker = _MCP_PATH.parents[1] / "ops/scripts/fleet-land.py"
+        subprocess.run(["git", "-C", str(repo), "config", "fleet.autoland", "true"], check=True)
+        tip = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+        monkeypatch.delenv("FLEET_NO_HARNESS_CLEANUP", raising=False)
+        monkeypatch.setenv("STEADFASTE_STATE_DIR", str(isolated / "state"))
+        monkeypatch.setattr(mcp, "_run_cleanup", lambda _: "")
+        subprocess.run([mcp.sys.executable, str(worker), "record", "--repo", str(repo),
+                        "--expect-tip", tip, "--queue-only"], check=True, capture_output=True)
+        queue = list((isolated / "state" / "land-ready").glob("*/branch-*.json"))
+        assert len(queue) == 1
+        subprocess.run(["git", "-C", str(repo), "update-ref", "refs/remotes/origin/main", tip], check=True)
+        mcp._begin_change({**args, "description": "hold an empty promotion range"})
+        result = mcp._end_change({**args, "note": "Hold landing: wait for the operator",
+                                  "completeness": 10, "quality": 9, "progress": 9})
+        assert "held back" in result.content[0].text
+        assert not queue[0].exists()
 
     def test_override_with_reason_releases(self, isolated):
         """An override also has to leave a closed-out record (2026-09-23):

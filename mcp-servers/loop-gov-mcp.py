@@ -10049,7 +10049,7 @@ def _run_cleanup(repo: Optional[Path]) -> str:
 _HOLD_LANDING = re.compile(r"^[\s>*_`-]*Hold landing[ \t*_`]*:[ \t*_`]*(.*?)[ \t*_`]*$", re.M | re.I)
 
 
-def _record_landing(lock: dict, cycle_id: int, note: str, *, expect_tip: str = "") -> str:
+def _record_landing(lock: dict, cycle_id: int, note: str, *, expect_tip: str = "", queue_only: bool = False) -> str:
     """Queue the closed branch for the repository release worker. Peer sessions can keep working.
 
     A caller delegating promotion tests requests an exact acknowledgement before releasing its lock.
@@ -10067,6 +10067,7 @@ def _record_landing(lock: dict, cycle_id: int, note: str, *, expect_tip: str = "
         r = subprocess.run([sys.executable, str(script), "record", "--repo", str(repo),
                             "--cycle", str(cycle_id), "--task", str(lock.get("task_id") or ""),
                             *(["--expect-tip", expect_tip] if expect_tip else []),
+                            *(["--queue-only"] if queue_only else []),
                             *([f"--hold={hold[1] or 'no reason given'}"] if hold else [])],
                            capture_output=True, text=True, errors="replace", timeout=CLEANUP_TIMEOUT_S)
         said = (r.stdout if r.returncode == 0 else r.stdout + r.stderr).strip()
@@ -10346,6 +10347,16 @@ def _end_change(args: dict) -> CallToolResult:
         if checkout_block is not None:
             return checkout_block
 
+    if delegated_tests:
+        tip = focused_range[1]
+        ack = _record_landing(lock, row["id"], close_note, expect_tip=tip, queue_only=True)
+        if ack != f"queued {tip}":
+            detail = f" {ack[-800:]}" if ack else ""
+            return CallToolResult(content=[TextContent(type="text", text=(
+                f"Cannot close '{task_id}': the release worker did not queue reviewed tip {tip}. "
+                f"The lock is still held.{detail}"
+            ))], isError=True)
+
     # Step 3c: write the push receipt.
     #
     # WHY IT GOES HERE and not only in _clear_close_refused(): the pre-push gate
@@ -10374,18 +10385,6 @@ def _end_change(args: dict) -> CallToolResult:
             f"Cannot close '{task_id}': {receipt_fail}. The lock is still held."
         ))], isError=True)
 
-    landing_note = ""
-    if delegated_tests:
-        tip = focused_range[1]
-        ack = _record_landing(lock, row["id"], close_note, expect_tip=tip) if receipt_fail is None else ""
-        if ack != f"queued {tip}":
-            detail = f" {ack[-800:]}" if ack else ""
-            return CallToolResult(content=[TextContent(type="text", text=(
-                f"Cannot close '{task_id}': the release worker did not queue reviewed tip {tip}. "
-                f"The lock is still held.{detail}"
-            ))], isError=True)
-        landing_note = f"\n\n🛬 Landing: reviewed tip {tip[:9]} queued for publication and promotion testing."
-
     # Step 4: Release the lock
     _release_lock(args)
 
@@ -10394,8 +10393,10 @@ def _end_change(args: dict) -> CallToolResult:
     # released, and the agent only learned the receipt was missing when `git push`
     # refused — by which point the lock that could re-mint it was gone.
     receipt_note = _receipt_close_note(receipt_fail)
-    if not delegated_tests and receipt_fail is None:
-        if focused_range and (focused_range[0] != focused_range[1] or _HOLD_LANDING.search(close_note)):
+    landing_note = ""
+    hold = _HOLD_LANDING.search(close_note)
+    if focused_range and (receipt_fail is None or (hold and receipt_fail.startswith(_RECEIPT_NO_OP))):
+        if focused_range[0] != focused_range[1] or hold:
             recorded = _record_landing(lock, row["id"], close_note, expect_tip=focused_range[1])
             landing_note = f"\n\n🛬 Landing: {recorded}" if recorded else ""
     try:
