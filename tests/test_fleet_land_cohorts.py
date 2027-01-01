@@ -404,7 +404,8 @@ def test_stalled_landing_selector_is_bounded_without_promotion(tmp_path, monkeyp
 
 
 @pytest.mark.parametrize("publish_only", [False, True])
-def test_incomplete_pending_cohort_is_not_treated_as_single_source(tmp_path, monkeypatch, publish_only):
+@pytest.mark.parametrize("damage", ["missing cohort", "missing tip", "empty tip", "nonancestor"])
+def test_incomplete_pending_cohort_is_not_treated_as_single_source(tmp_path, monkeypatch, publish_only, damage):
     host = Host(tmp_path, monkeypatch, publish=True)
     topic = host.branch("topic", 1)
     base, tip = git(host.origin, "rev-parse", "main"), git(topic, "rev-parse", "HEAD")
@@ -413,9 +414,19 @@ def test_incomplete_pending_cohort_is_not_treated_as_single_source(tmp_path, mon
     ready = landing.candidates()
     landing.retain_combined_review(base, tip, ready)
     pending = host.land.read_json(landing.repo.pending_combined_review)
-    pending.pop("cohort")
+    if damage == "missing cohort":
+        pending.pop("cohort")
+    elif damage == "missing tip":
+        pending.pop("tip")
+    elif damage == "empty tip":
+        pending["tip"] = ""
+    else:
+        other = host.branch("other", file="second.py")
+        host.close(other)
+        pending["cohort"].append(["other", git(other, "rev-parse", "HEAD")])
+        ready = landing.candidates()
     host.land.write_json(landing.repo.pending_combined_review, pending)
-    with pytest.raises(host.land.Stop, match="cohort evidence.*unreadable or malformed"):
+    with pytest.raises(host.land.Stop, match="retained cohort evidence"):
         landing.attempt(ready, publish_only=publish_only)
     assert not git(host.origin, "for-each-ref", "refs/heads/ci/")
     assert git(host.origin, "rev-parse", "main") == base

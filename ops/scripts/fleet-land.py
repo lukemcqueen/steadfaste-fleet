@@ -1243,19 +1243,32 @@ class Landing:
     def retained_cohort(self, path, tip):
         saved = read_json(path)
         cohort = saved.get("cohort")
-        if saved.get("tip") != tip or not isinstance(cohort, list) or not cohort or any(
-            not isinstance(source, list) or len(source) != 2 or not isinstance(source[0], str)
-            or not isinstance(source[1], str) or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", source[1])
-            for source in cohort
-        ):
-            raise Stop(f"retained cohort evidence for {tip[:9]} is unreadable or malformed")
+        valid_sha = r"[0-9a-f]{40}(?:[0-9a-f]{24})?"
+        if (not isinstance(tip, str) or not re.fullmatch(valid_sha, tip) or saved.get("tip") != tip
+                or not isinstance(cohort, list) or not cohort or any(
+                    not isinstance(source, list) or len(source) != 2 or not isinstance(source[0], str)
+                    or not isinstance(source[1], str) or not re.fullmatch(valid_sha, source[1])
+                    for source in cohort
+                )):
+            raise Stop(f"retained cohort evidence in {path.name} is unreadable or malformed")
+        if any(not is_ancestor(self.repo.main, source_tip, tip, strict=True) for _, source_tip in cohort):
+            raise Stop(f"retained cohort evidence for {tip[:9]} names a source outside the candidate")
         return cohort
+
+    def pending_review(self):
+        path = self.repo.pending_combined_review
+        pending = read_json(path)
+        if pending.get("version") == 2:
+            pending["cohort"] = self.retained_cohort(path, pending.get("tip"))
+        elif not pending and path.exists():
+            raise Stop(f"retained cohort evidence in {path.name} is unreadable or malformed")
+        return pending
 
     def check_candidate_queue(self, base, tip, merged, phase):
         queued = {record["branch"]: record for record in self.repo.records(include_landed=True)}
         if any(queued.get(record["branch"]) != record for record in merged):
             raise Stop(f"the landing queue changed {phase} {tip[:9]}")
-        pending = read_json(self.repo.pending_combined_review)
+        pending = self.pending_review()
         sources, visited = set(), set()
         candidates = {record["tip"] for record in merged}
         candidates.update(out(self.repo.main, "rev-list", f"{base}..{tip}").splitlines())
@@ -1268,7 +1281,7 @@ class Landing:
             if path.exists():
                 cohort = self.retained_cohort(path, candidate)
             elif candidate == pending.get("tip") and pending.get("version") == 2:
-                cohort = self.retained_cohort(self.repo.pending_combined_review, candidate)
+                cohort = pending["cohort"]
                 if not self.combined_sources(cohort, candidate):
                     continue
             else:
@@ -1297,12 +1310,12 @@ class Landing:
         return list(reserved.values())
 
     def pending_combined_candidate(self, base, reviewed):
-        pending = read_json(self.repo.pending_combined_review)
+        pending = self.pending_review()
         tip = pending.get("tip")
         current = {(r["branch"], r["tip"]) for r in reviewed}
         if not tip or pending.get("version") != 2:
             return base, None
-        original = {tuple(entry) for entry in self.retained_cohort(self.repo.pending_combined_review, tip)}
+        original = {tuple(entry) for entry in pending["cohort"]}
         if pending.get("base") != base or not original or not original <= current or any(
             sha != tip for _, sha in current - original
         ):
@@ -1320,9 +1333,7 @@ class Landing:
             "tip": tip,
             "cohort": sorted((r["branch"], r["tip"]) for r in merged),
         }
-        previous = read_json(self.repo.pending_combined_review)
-        if previous.get("version") == 2 and (previous_tip := previous.get("tip")):
-            previous["cohort"] = self.retained_cohort(self.repo.pending_combined_review, previous_tip)
+        previous = self.pending_review()
         for candidate in (previous, retained):
             candidate_tip = candidate.get("tip")
             cohort = candidate.get("cohort", ())
