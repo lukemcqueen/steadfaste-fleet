@@ -934,6 +934,11 @@ def test_push_with_external_advances_checks_the_entire_unverified_range(tmp_path
             assert result.returncode == 0
             after_push.append(host.commit(tree, script_name,
                 '[[ "$2" == "--deploy-tip=$(git rev-parse HEAD)" ]]\n'))
+            [successor] = after_push
+            (host.state / f".reviewed-{repo.slug}-{successor}.json").write_text(json.dumps({
+                "verdict": "CLEAN", "base_sha": initial, "tip_sha": successor,
+                "reviewed_blobs": host.rrc.range_blobs(tree, initial, successor),
+            }))
             git(tree, "push", "-q", "origin", "HEAD:main")
             result.returncode = push_status
         return result
@@ -949,15 +954,14 @@ def test_push_with_external_advances_checks_the_entire_unverified_range(tmp_path
             mod.touches_always_review = lambda *_: True
             mod.scan = test_receipt
         elif name == "review-receipt-check":
-            real_scan = mod.scan_covering
+            authorises = mod.authorises
 
-            def review_receipt(_state, _slug, tip, base, repo):
-                if tip not in after_push:
-                    return real_scan(_state, _slug, tip, base, repo)
-                checks.append(("review", base, tip))
-                return tmp_path / "review-receipt", ""
+            def review_receipt(receipt, tip, base, blobs=None):
+                if tip in after_push:
+                    checks.append(("review", base, tip))
+                return authorises(receipt, tip, base, blobs)
 
-            mod.scan_covering = review_receipt
+            mod.authorises = review_receipt
         return mod
 
     monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")

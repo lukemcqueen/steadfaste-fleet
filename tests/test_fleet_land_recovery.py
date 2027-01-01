@@ -11,6 +11,75 @@ import pytest
 from test_fleet_land import Host, SCRIPTS, _pinned_recovery_scripts, _rewriting_push_hook, git
 
 
+def test_guarded_fast_forward_will_not_move_an_operator_branch(tmp_path, monkeypatch):
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    base = git(host.main, "rev-parse", "HEAD")
+    topic = host.branch("candidate", file="candidate.txt")
+    tip = git(topic, "rev-parse", "HEAD")
+    landing = host.land.Landing(host.land.Repo(host.main))
+    timed = host.land._timed_command
+
+    def switch_before_guard(command, *args, **kwargs):
+        if command[2:4] == ["_move-checkout", str(host.main)] and command[4] == "merge":
+            git(host.main, "switch", "-q", "-c", "operator")
+        return timed(command, *args, **kwargs)
+
+    with monkeypatch.context() as concurrent:
+        concurrent.setattr(host.land, "_timed_command", switch_before_guard)
+        with pytest.raises(host.land.Stop, match="guarded checkout changed before fast-forwarding"):
+            landing.fast_forward_deployment_checkout({}, tip, {})
+    assert git(host.main, "rev-parse", "main") == base == git(host.main, "rev-parse", "operator")
+    assert git(host.main, "branch", "--show-current") == "operator"
+    git(host.main, "switch", "-q", "main")
+    landing.fast_forward_deployment_checkout({}, tip, {})
+    assert git(host.main, "rev-parse", "HEAD") == tip
+    assert git(host.main, "rev-parse", "operator") == base
+
+
+def test_always_review_requires_an_exact_combined_receipt_before_push_and_deployment(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    _pinned_recovery_scripts(host)
+    repo = host.land.Repo(host.main)
+    base = git(host.main, "rev-parse", "HEAD")
+    first = host.branch("first", file="requirements.txt")
+    second = host.branch("second", file="other.txt")
+    host.close(first)
+    host.close(second)
+    ran = []
+    real_lib = host.land._lib
+
+    def library(name):
+        module = real_lib(name)
+        if name == "test-receipt-check":
+            module.scan = lambda *_a: (tmp_path / "full-test-receipt", "")
+        return module
+
+    monkeypatch.setattr(host.land, "_lib", library)
+    monkeypatch.setattr(host.land.Landing, "tests", lambda *_a: "")
+    monkeypatch.setattr(host.land, "deployment_command", lambda command, *_a, **_k: ran.append(command) or 0)
+    assert "no review receipt for exact landing range" in " ".join(host.run()["notes"])
+    assert git(host.origin, "rev-parse", "main") == base and ran == []
+
+    combined = host.tmp / "combined"
+    git(host.main, "worktree", "add", "-q", "-b", "combined", str(combined), base)
+    git(combined, "merge", "-q", "--ff-only", "first")
+    git(combined, "merge", "-qm", "Combine reviewed branches", "second")
+    tip = git(combined, "rev-parse", "HEAD")
+    assert host.rrc.scan_covering(host.state, repo.slug, tip, base, combined)[0]
+    # A real externally accepted push can have recursive coverage from its two parents only.
+    git(combined, "push", "-q", "origin", "HEAD:main")
+    host.land.write_json(repo.pending_deployment, {"base": base, "tip": tip, "status": "pending"})
+    pending = host.run()
+    assert pending["deployment"]["status"] == "pending"
+    assert "no review receipt for exact range" in " ".join(pending["notes"]) and ran == []
+    (host.state / f".reviewed-{repo.slug}-{tip}.json").write_text(json.dumps({
+        "verdict": "CLEAN", "tip_sha": tip, "base_sha": base,
+        "reviewed_blobs": host.rrc.range_blobs(combined, base, tip),
+    }))
+    assert host.run()["deployment"]["status"] == "verified" and ran
+
+
 @pytest.mark.parametrize("external_advance", [True, False])
 def test_later_push_resolves_the_earlier_pending_deployment(tmp_path, monkeypatch, external_advance):
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -362,7 +431,7 @@ def test_fleet_rewind_restores_an_owned_checkout_after_interrupted_verification(
         timed = host.land._timed_command
 
         def switch_before_guard(command, *args, **kwargs):
-            if command[2:3] == ["_reset-owned"]:
+            if command[2:4] == ["_move-checkout", str(host.main)] and command[4] == "reset":
                 git(host.main, "switch", "-q", "-c", "operator")
             return timed(command, *args, **kwargs)
 
@@ -991,7 +1060,6 @@ def test_external_successors_keep_the_unverified_receipt_range(tmp_path, monkeyp
         pending.update(base=pending_tip, verify_base=initial)
     host.land.write_json(repo.pending_deployment, pending)
     checks = []
-    reviewed = []
     accepted = False
     real_lib = host.land._lib
 
@@ -1006,11 +1074,6 @@ def test_external_successors_keep_the_unverified_receipt_range(tmp_path, monkeyp
         if name == "test-receipt-check":
             mod.scan = reject_receipt
             mod.touches_always_review = lambda *_: review_required
-        if name == "review-receipt-check":
-            def review_receipt(_state, _slug, tip, base, _repo):
-                reviewed.append((base, tip))
-                return tmp_path / "review-receipt", ""
-            mod.scan_covering = review_receipt
         return mod
 
     monkeypatch.setattr(host.land, "_lib", library)
@@ -1029,12 +1092,16 @@ def test_external_successors_keep_the_unverified_receipt_range(tmp_path, monkeyp
         ]
     assert checks == [(initial, tip) for tip in tips]
     accepted = True
+    if review_required:
+        (host.state / f".reviewed-{repo.slug}-{tips[-1]}.json").write_text(json.dumps({
+            "verdict": "CLEAN", "base_sha": initial, "tip_sha": tips[-1],
+            "reviewed_blobs": host.rrc.range_blobs(host.main, initial, tips[-1]),
+        }))
     commands = []
     monkeypatch.setattr(host.land, "deployment_command", lambda command, *_, **_guard: commands.append(command) or 0)
     deployment = host.run()["deployment"]
     assert deployment["status"] == "verified"
     assert checks[-1] == (initial, tips[-1])
-    assert reviewed == ([(initial, tips[-1])] if review_required else [])
     verify = commands[-1]
     assert [verify[index + 1] for index, arg in enumerate(verify) if arg == "--previous-manifest"] == (
         deployment["previous_manifests"])

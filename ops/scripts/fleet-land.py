@@ -495,7 +495,7 @@ def git(repo, *args, lock_fd=None, reflog_action=None, checkout_move=None, **gua
     guarded = cmd
     if checkout_move is not None:
         guarded = [sys.executable, str(guard_options.get("guard_script") or __file__),
-                   "_reset-owned", str(repo), args[-1], json.dumps(checkout_move)]
+                   "_move-checkout", str(repo), args[0], args[-1], json.dumps(checkout_move)]
     result = _timed_command(guarded, limit, lock_fd, capture=True, env=env, **guard_options)
     if result.returncode == 124:
         return subprocess.CompletedProcess(cmd, 124, "", f"stopped after {limit} s without an end")
@@ -1108,6 +1108,10 @@ class Landing:
                 fleet = self.repo.main == Path.home().resolve() / "steadfaste-fleet"
                 if fleet:
                     self.verify_previous_deployment_before_push(base, tip, merged)
+                    if (_lib("test-receipt-check").touches_always_review(tree, base, tip)
+                            and not self.exact_deployment_review(tree, tree, base, tip)):
+                        raise Stop(f"no review receipt for exact landing range {base[:9]}..{tip[:9]}; "
+                                   "close the combined branch before landing it")
                 self.say(f"trying {names(merged)} on main {base[:9]}")
                 why = self.tests(tree, base)
                 if why:
@@ -1364,7 +1368,7 @@ class Landing:
                 (root / relative).write_bytes(body)
             checkout_script = root / "fleet-land.py"
             if rejected_tip is not None:
-                # Old supervisors still enforce timeouts, but may not implement _reset-owned.
+                # Old supervisors still enforce timeouts, but may not implement the guarded move.
                 checkout_script = root / "fleet-land-checkout.py"
                 checkout_script.write_bytes(self.checkout_worker)
         except BaseException:
@@ -1388,6 +1392,13 @@ class Landing:
         path.write_text(result.stdout, encoding="utf-8")
         return path
 
+    def exact_deployment_review(self, verifier, source, base, tip):
+        receipt = read_json(state_dir() / f".reviewed-{self.repo.slug}-{tip}.json")
+        if receipt.get("tip_sha") != tip or receipt.get("base_sha") != base:
+            return False
+        checker = _pinned_receipt_lib("review-receipt-check", verifier)
+        return checker.authorises(receipt, tip, base, checker.range_blobs(source, base, tip))
+
     def admit_deployment(self, deployment, source, verifier, restoring, *, registry_changed=False):
         base, tip = deployment["base"], deployment["tip"]
         trc = _pinned_receipt_lib("test-receipt-check", verifier)
@@ -1405,12 +1416,10 @@ class Landing:
         if not receipt:
             self.result["notes"].append(f"deployment verification pending: no test receipt for {tip[:9]} ({reason})")
             return False
-        if registry_changed or (deployment.get("external_successor") and needs_review):
-            reviewed, _ = _pinned_receipt_lib("review-receipt-check", verifier).scan_covering(
-                state_dir(), self.repo.slug, tip, base, source)
-            if not reviewed:
-                self.result["notes"].append(f"deployment verification pending: no review receipt for {tip[:9]}")
-                return False
+        if needs_review and not same_tip_restore and not self.exact_deployment_review(verifier, source, base, tip):
+            self.result["notes"].append(f"deployment verification pending: no review receipt for exact range "
+                                        f"{base[:9]}..{tip[:9]}")
+            return False
         deployment["test_receipt"] = str(receipt)
         return True
 
@@ -1456,7 +1465,10 @@ class Landing:
         action = self.stage_checkout_move(accepted, original, tip, previous) if accepted is not None else None
         if self.deployment_checkout_problem() or out(main, "rev-parse", "HEAD") != current:
             raise Stop("the deployment checkout changed before fast-forwarding")
-        update = git(main, "merge", "--ff-only", tip, reflog_action=action, lock_fd=self.lock_fd, **guard_options)
+        if self.checkout_guard_script is not None:
+            guard_options = {**guard_options, "guard_script": self.checkout_guard_script}
+        update = git(main, "merge", "--ff-only", tip, reflog_action=action, checkout_move={"head": current},
+                     lock_fd=self.lock_fd, **guard_options)
         if (update.returncode != 0 or out(main, "rev-parse", "HEAD") != tip
                 or git(main, "symbolic-ref", "--quiet", "--short", "HEAD").stdout.strip() != "main"):
             raise Stop(f"could not fast-forward to {tip[:9]} ({update.stderr.strip()[-600:]})")
@@ -1492,7 +1504,7 @@ class Landing:
             raise Stop("the deployment checkout changed before restoration could reset it")
         if self.checkout_guard_script is not None:
             guard_options = {**guard_options, "guard_script": self.checkout_guard_script}
-        out(main, "reset", "--keep", restored, reflog_action=action, checkout_move=move,
+        out(main, "reset", "--keep", restored, reflog_action=action, checkout_move={"head": move["tip"], "owned": move},
             lock_fd=self.lock_fd, **guard_options)
         if self.deployment_checkout_problem() or out(main, "rev-parse", "HEAD") != restored:
             raise Stop("the deployment checkout did not return to its preserved history")
@@ -1906,20 +1918,25 @@ def status(repo: Repo) -> str:
 
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    if argv[:1] == ["_reset-owned"]:
-        if len(argv) != 4:
+    if argv[:1] == ["_move-checkout"]:
+        if len(argv) != 5 or argv[2] not in ("merge", "reset"):
             return 2
-        _, repo, restored, encoded_move = argv
+        _, repo, operation, tip, encoded_move = argv
         try:
             # The standalone pinned guard carries no receipt libraries.
             landing = Landing(Repo(Path(repo), slug="steadfaste-fleet"))
+            move = json.loads(encoded_move)
+            head = out(repo, "rev-parse", "HEAD")
             if (landing.repo.main != Path(repo) or landing.deployment_checkout_problem()
-                    or not landing.owns_checkout_update(json.loads(encoded_move), out(repo, "rev-parse", "HEAD"))):
-                raise Stop("the guarded checkout changed before restoration could reset it")
-        except (Stop, ValueError, OSError) as exc:
+                    or head != move["head"]
+                    or (operation == "reset" and not landing.owns_checkout_update(move.get("owned"), head))):
+                action = "fast-forwarding" if operation == "merge" else "restoration could reset it"
+                raise Stop(f"the guarded checkout changed before {action}")
+        except (Stop, KeyError, ValueError, OSError) as exc:
             print(f"fleet-land: {exc}", file=sys.stderr)
             return 1
-        os.execvp("git", ["git", "-C", repo, "reset", "--keep", restored])
+        flag = "--ff-only" if operation == "merge" else "--keep"
+        os.execvp("git", ["git", "-C", repo, operation, flag, tip])
     if argv[:1] == ["_guard"]:
         if len(argv) < 4 or argv[2] not in ("capture", "stream"):
             return 2
