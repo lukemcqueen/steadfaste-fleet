@@ -154,6 +154,16 @@ def test_known_bad_a_parallel_run_with_deselected_tests_covers_no_file(repo, tmp
     assert rec["kind"] == "targeted" and rec["files_run_fully"] == [] and "-k" in rec["narrowing"]
 
 
+def test_long_keyword_selector_still_records_targeted_evidence(repo, tmp_path):
+    expression = "test_a or " + " or ".join(f"absent_keyword_{i}" for i in range(30))
+    run = _pytest(repo, tmp_path, "-k", expression)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "[test-receipt] not written" not in run.stdout
+    receipts = list((tmp_path / "state" / "test-receipts" / repo.name).glob("*.json"))
+    assert len(receipts) == 1, run.stdout
+    assert json.loads(receipts[0].read_text())["kind"] == "targeted"
+
+
 def test_known_bad_saying_full_does_not_make_a_narrowed_run_full(repo, tmp_path):
     assert _pytest(repo, tmp_path, "-k", "test_b", FLEET_TEST_KIND="full").returncode == 0
     (rec,) = _receipts(tmp_path)
@@ -732,6 +742,21 @@ def _copy_with_close(tmp_path, enforce):
     (lib / LIB.name).write_text(text)
     (lib / "test-select.py").write_text((LIB.parent / "test-select.py").read_text())
     return lib / LIB.name
+
+
+@pytest.mark.parametrize("size,expected,status", [
+    (150_000, "bytes remain", 0),
+    (170_000, "exceeds the individual file limit", 1),
+])
+def test_review_preflight_uses_the_exact_entry_budget(repo, size, expected, status):
+    base = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "update-ref", "refs/remotes/origin/main", base)
+    _write(repo, {"src/a.py": "A = " + "'" + "x" * size + "'\n"})
+    _commit(repo, "change review entry size")
+    run = subprocess.run([PY, str(REPO / "ops/scripts/loop-gov.py"), "review-preflight", "--repo", str(repo)],
+                         capture_output=True, text=True, timeout=15)
+    assert run.returncode == status, run.stdout + run.stderr
+    assert expected in run.stderr and "src/a.py" in run.stderr
 
 
 def test_local_initial_commit_cannot_admit_a_publication(repo, gov):

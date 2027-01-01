@@ -50,6 +50,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 SERVER_NAME = "loop-gov-mcp.py"
@@ -294,6 +295,37 @@ def is_refusal(payload: dict, text: str) -> bool:
     ))
 
 
+def review_preflight(mod, repo: Path) -> int:
+    """Forecast the exact per-file review budget without dispatching a reviewer."""
+    deadline = time.monotonic() + 4
+    limit = mod.BULK_REVIEW_FILE_BYTES
+    refused = False
+    try:
+        with mod._range_review_deadline(deadline):
+            head = mod._git_capture(repo, "rev-parse", "HEAD", allow_status=()).strip()
+            base = mod._push_base(repo, head=head, deadline=deadline, prefer_main=True)
+            if not base or base == head:
+                return 0
+            objects = mod._range_objects(repo, base, head, timeout=mod._bulk_git_timeout(deadline))
+            if objects is None:
+                raise ValueError("could not enumerate the committed review range")
+            for path, change in objects.items():
+                try:
+                    _, packed_size = mod._bulk_file(repo, base, head, path, change[3], deadline)
+                except ValueError as exc:
+                    print(f"review preflight: {exc}", file=sys.stderr)
+                    refused = True
+                    continue
+                size = packed_size - 2
+                if 100 * size >= 85 * limit:
+                    print(f"review preflight: {path!r} uses {size:,}/{limit:,} bytes, "
+                          f"{limit - size:,} bytes remain. Split the patch before close.", file=sys.stderr)
+    except (OSError, ValueError, TimeoutError, subprocess.SubprocessError) as exc:
+        print(f"review preflight incomplete: {exc}", file=sys.stderr)
+        return 3
+    return int(refused)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(
         prog="loop-gov",
@@ -307,6 +339,8 @@ def main() -> int:
     a = ap.parse_args()
 
     mod = load_governance()
+    if a.tool == "review-preflight":
+        return review_preflight(mod, Path(a.repo) if a.repo else Path.cwd())
     tools = discover_tools(mod)
 
     if a.tools_json:
