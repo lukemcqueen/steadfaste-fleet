@@ -1295,6 +1295,7 @@ def _retire_unrecorded_group(group, live, lock):
         marker.pop("unrecorded_blobs", None)
         marker.pop("unrecorded_context", None)
         marker.pop("unrecorded_resume_note", None)
+        marker.pop("unrecorded_resume_range", None)
     _write_lock(lock, None)
 
 
@@ -3096,7 +3097,7 @@ def _bulk_snapshot(repo, base, head, blobs, rules_rev, conn, *, deadline, max_ca
                 candidates.append((entry, size))
         except (OSError, ValueError, TimeoutError, subprocess.SubprocessError) as exc:
             refused.append(str(exc))
-    return keys, rows, candidates, refused, prior
+    return keys, rows, candidates, refused, prior, frozenset(scope)
 
 
 def _bulk_covered_paths(rows):
@@ -3130,7 +3131,7 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
                        if required_depth == "deep" else ())
 
     def dispatch(prompt, paths):
-        if not force_review.issubset(paths):
+        if not required_scope.issubset(paths):
             raise ValueError("The original blocking review context could not fit in one exact batch.")
         focused = ctx.get("focused_range")
         _check_focused_review_range(repo, focused, deadline)
@@ -3149,7 +3150,7 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
         conn = sqlite3.connect(LOOP_DB.resolve().as_uri() + "?mode=ro", uri=True, timeout=0)
         conn.row_factory = sqlite3.Row
         conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
-        keys, rows, candidates, refused, prior = _bulk_snapshot(
+        keys, rows, candidates, refused, prior, required_scope = _bulk_snapshot(
             repo, base, head, blobs, ctx["rules_rev"], conn, deadline=deadline, max_candidates=cap,
             peer_paths=ctx.get("peer_paths", ()), recheck_blockers=ctx.get("recheck_blockers", False),
             required_models=required_models, force_review=force_review)
@@ -3160,7 +3161,7 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
         original_force = force_review
         if (_bulk_blocker_siblings(rows, original_force) & blobs.keys()) - original_force:
             force_review = _next_bulk_blocker_scope(rows, original_force, blobs.keys())
-            keys, rows, candidates, refused, prior = _bulk_snapshot(
+            keys, rows, candidates, refused, prior, required_scope = _bulk_snapshot(
                 repo, base, head, blobs, ctx["rules_rev"], conn, deadline=deadline, max_candidates=cap,
                 peer_paths=ctx.get("peer_paths", ()), recheck_blockers=True,
                 required_models=required_models, force_review=force_review)
@@ -3171,7 +3172,7 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
                 replies, oversized, actual_model = _bulk_blob_reviews(
                     template, ctx, candidates, dispatch, cap)
                 refused.extend(oversized)
-                if not force_review.issubset(replies):
+                if not required_scope.issubset(replies):
                     raise ValueError("No durable replacement was returned for the original blocking review context.")
                 objects = _range_objects(repo, base, head, timeout=min(15, _bulk_seconds_left(deadline)))
                 if objects is None or any(path not in objects or objects[path][3] != blobs[path]
@@ -3203,7 +3204,7 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
                         written = writer.execute(
                             write_sql, (*keys[path], row["verdict"], row["findings_json"], actual_model or reviewer_label,
                                         _now_iso(), context, str(uuid.uuid4()), prior.get(path, {}).get("write_id")))
-                        if written.rowcount != 1 and (path in force_review or _blocking_findings(row["findings_json"])[0]):
+                        if written.rowcount != 1 and (path in required_scope or _blocking_findings(row["findings_json"])[0]):
                             raise ValueError("A concurrent review prevented recording a required verdict.")
                     _bulk_seconds_left(deadline)
                 force_recorded = True
@@ -3435,9 +3436,11 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
         return CallToolResult(content=[TextContent(type="text", text=(
             f"Cannot close: exact bulk review scope could not be prepared. {exc}"
         ))])
+    retired_unwritten = False
     if pb.get("recorded_forced_context") and "_unrecorded_group" in cycle:
         group, live = cycle["_unrecorded_group"]
         _retire_unrecorded_group(group, live, lock)
+        retired_unwritten = not (lock.get("close_refused") or {}).get("unrecorded_blobs")
     if "bulk_rows" in pb:
         cycle["_bulk_rows"] = pb["bulk_rows"]
         cycle["_bulk_coverage"] = pb["bulk_coverage"]
@@ -3500,7 +3503,19 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
             ))])
         judged_shas = list(pb.get("already_judged") or [])
         never_judged = [sha for sha in remaining if sha not in set(judged_shas)]
-        _mark_close_refused(cycle.get("id", 0), "REVIEW_PENDING", "[]", lock)
+        options = {}
+        pending_paths = set(pb.get("remaining_paths", ()))
+        expected_paths = set(cycle.get("_bulk_expected_remaining", ()))
+        if ctx["recheck_blockers"] and ctx["focused_range"] and pending_paths and (
+            retired_unwritten or (pb.get("calls") and pending_paths < expected_paths)
+        ):
+            options["bulk_continuation"] = {
+                "note": hashlib.sha256(cycle["outcome_note"].encode()).hexdigest(),
+                "range": list(ctx["focused_range"]),
+                "blockers": {},
+                "remaining": sorted(pending_paths),
+            }
+        _mark_close_refused(cycle.get("id", 0), "REVIEW_PENDING", "[]", lock, **options)
         # Name a reviewer FAILURE separately from a blob nobody has got to yet: the
         # first is a call that ran out of wall clock (latency, retryable), the second
         # is work still queued. Collapsing them hides which one is happening.
@@ -8604,7 +8619,9 @@ def _rereview_change(args: dict) -> CallToolResult:
         note_digest = hashlib.sha256(new_note.encode()).hexdigest()
         continuing_recovery = pending_write_recovery and marker.get("unrecorded_resume_note") == note_digest
         continuation = (marker.get("bulk_continuation") or {}) if marker.get("cycle_id") == cycle_id else {}
-        continuing_bulk = continuation.get("note") == note_digest and bool(continuation.get("blockers"))
+        continuing_bulk = continuation.get("note") == note_digest and bool(
+            continuation.get("blockers") or continuation.get("remaining")
+        )
         if new_note == (old_note or "").strip() and not (continuing_recovery or continuing_bulk):
             return CallToolResult(content=[TextContent(type="text", text=(
                 f"❌ Refused: the note is unchanged from what was reviewed on cycle "
@@ -8628,6 +8645,7 @@ def _rereview_change(args: dict) -> CallToolResult:
             ))], isError=True)
         if continuing_bulk:
             cycle["_bulk_expected_blockers"] = continuation["blockers"]
+            cycle["_bulk_expected_remaining"] = continuation.get("remaining", ())
 
         # Recovery of an unwritten batch can need multiple review windows. Its
         # already-admitted evidence may continue only while that write debt remains.

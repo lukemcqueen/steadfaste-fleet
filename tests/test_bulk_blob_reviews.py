@@ -802,9 +802,9 @@ def test_explicit_rereview_can_recover_an_unrecorded_blocker_without_changing_th
 
 
 
-@pytest.mark.parametrize("continuing_blocker", [False, True])
+@pytest.mark.parametrize(("continuing_blocker", "independent_path"), [(False, False), (True, False), (False, True)])
 def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_byte_limit(
-    batch, monkeypatch, continuing_blocker
+    batch, monkeypatch, continuing_blocker, independent_path
 ):
     mod, template, blobs, diffs = batch
     repo = Path("/tmp")
@@ -873,6 +873,9 @@ def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_by
     monkeypatch.setattr(mod, "_session_repo_path", lambda _: repo)
     monkeypatch.setattr(mod, "_focused_review_gate",
                         lambda _, cycle: cycle.update(_focused_review_range=("test-base", "test-head")))
+    if independent_path:
+        blobs["z-uncovered.py"] = "f" * 40
+        diffs["z-uncovered.py"] = "diff for z-uncovered.py\n+independent\n"
     args = {"task_id": "recovery", "note": "New evidence for both original blocking batches."}
     first = mod._rereview_change(args)
     assert lock["close_refused"]["unrecorded_blobs"] == {paths[1]: blobs[paths[1]]}
@@ -890,13 +893,19 @@ def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_by
         assert lock["close_refused"]["unrecorded_blobs"] == {paths[1]: blobs[paths[1]]}
     else:
         assert first.is_error
+    expected = [expected_groups[0], *expected_groups] if continuing_blocker else expected_groups
+    if independent_path:
+        assert "Cannot close yet" in mod._rereview_change(args).content[0].text
+        assert lock["close_refused"]["bulk_continuation"]["remaining"] == ["z-uncovered.py"]
+        expected = [*expected, ["z-uncovered.py"]]
     assert "passed bulk re-review" in mod._rereview_change(args).content[0].text
-    assert calls == ([expected_groups[0], *expected_groups] if continuing_blocker else expected_groups)
+    assert calls == expected
     assert "close_refused" not in lock
 
 
 
-def test_rereview_preserves_durable_blocker_scope_when_sibling_is_independently_clean(batch):
+@pytest.mark.parametrize("oversized", [False, True])
+def test_rereview_preserves_durable_blocker_scope_when_sibling_is_independently_clean(batch, monkeypatch, oversized):
     mod, template, blobs, diffs = batch
     repo = Path("/tmp")
     scope = {"f00.py", "f01.py"}
@@ -929,8 +938,14 @@ def test_rereview_preserves_durable_blocker_scope_when_sibling_is_independently_
         assert {file["path"] for file in files} == scope
         return json.dumps({"files": files})
 
-    resolved = judge(replacement, recheck_blockers=True)
-    assert not scope.intersection(resolved["remaining"])
+    if oversized:
+        diffs["f01.py"] += "+" + "x" * 4096 + "\n"
+        monkeypatch.setattr(mod, "BULK_REVIEW_INPUT_BYTES", 2048)
+        held = judge(lambda *_: pytest.fail("partial context incurred a paid review"), recheck_blockers=True)
+        assert held["remaining_paths"][0] == "f00.py" and held["calls"] == 0
+    else:
+        resolved = judge(replacement, recheck_blockers=True)
+        assert not scope.intersection(resolved["remaining_paths"])
 
 
 @pytest.mark.parametrize("overlap", [True, False])

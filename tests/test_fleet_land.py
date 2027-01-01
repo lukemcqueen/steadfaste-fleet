@@ -180,6 +180,29 @@ def test_unpushed_attempt_without_a_ready_branch_retains_an_incomplete_fleet_jou
     assert host.land.sweep() == 0 and not host.started
 
 
+def test_landing_revalidates_review_after_remote_advances_between_selection_and_attempt(host, monkeypatch):
+    base = git(host.origin, "rev-parse", "main")
+    topic = host.branch("topic", file="part-one.txt", reviewed=False)
+    middle = git(topic, "rev-parse", "HEAD")
+    tip = host.commit(topic, "part-two.txt", "remaining topic changes\n")
+    repo = host.land.Repo(host.main)
+    review = host.state / f".reviewed-{repo.slug}-{tip}.json"
+    review.write_text(json.dumps({"verdict": "CLEAN", "tip_sha": tip, "base_sha": base}))
+    host.close(topic)
+    landing = host.land.Landing(repo)
+    candidates = landing.candidates()
+    assert [record["tip"] for record in candidates] == [tip]
+    git(topic, "push", "-q", "origin", f"{middle}:refs/heads/main")
+    with monkeypatch.context() as guard:
+        guard.setattr(host.land.Landing, "merge", lambda *_: pytest.fail("attempt used stale review coverage"))
+        assert not landing.attempt(candidates, cohort_base=base)
+    assert "no clean review receipt" in landing.result["left_out"]["topic"]
+    assert not host.on_main(topic)
+    git(topic, "fetch", "-q", "origin", "main")
+    host.receipt(topic, tip)
+    assert host.run()["landed"] == ["topic"] and host.on_main(topic)
+
+
 @pytest.mark.parametrize("external_advance", [True, False])
 def test_later_push_resolves_the_earlier_pending_deployment(tmp_path, monkeypatch, external_advance):
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -407,9 +430,11 @@ def test_fleet_does_not_dispatch_after_remote_rewinds_during_normal_deployment_p
     assert host.land.Landing(host.land.Repo(host.main)).owns_checkout_update(move, tip)
 
 
-@pytest.mark.parametrize(("unpublished_local", "advance"), [(False, False), (True, False), (False, True)])
-def test_fleet_rewind_restores_an_owned_checkout_after_interrupted_verification(tmp_path, monkeypatch,
-                                                                                unpublished_local, advance):
+@pytest.mark.parametrize(("unpublished_local", "advance", "interrupt_reset"),
+                         [(False, False, False), (True, False, False), (False, True, False), (False, True, True)])
+def test_fleet_rewind_restores_an_owned_checkout_after_interrupted_verification(
+    tmp_path, monkeypatch, unpublished_local, advance, interrupt_reset
+):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
     _pinned_recovery_scripts(host)
@@ -466,12 +491,35 @@ def test_fleet_rewind_restores_an_owned_checkout_after_interrupted_verification(
             git(external, "push", "-q", "origin", "HEAD:main")
             return normal_deploy(landing)
 
+        def reset_and_interrupt(path, *args, **kwargs):
+            result = real_git(path, *args, **kwargs)
+            if args == ("reset", "--keep", latest) and result.returncode == 0:
+                raise KeyboardInterrupt()
+            return result
+
+        real_git = host.land.git
         with monkeypatch.context() as drift:
             drift.setattr(host.land, "_lib", receipt_library)
             drift.setattr(host.land.Landing, "deploy", deploy_after_advance)
-            restored = host.run()
-        assert restored["deployment"]["status"] == "verified" and live.read_text() == old_map
+            if interrupt_reset:
+                drift.setattr(host.land, "git", reset_and_interrupt)
+                with pytest.raises(KeyboardInterrupt):
+                    host.run()
+            else:
+                restored = host.run()
         assert git(host.main, "rev-parse", "HEAD") == latest
+        if interrupt_reset:
+            persisted = host.land.read_json(repo.pending_deployment)
+            move = persisted["checkout_update"]
+            assert move["before"] == before
+            assert host.land.Landing(repo).owns_checkout_update(move, latest)
+            git(host.origin, "update-ref", "refs/heads/main", base, latest)
+            monkeypatch.setattr(host.land, "_lib", receipt_library)
+            restored = host.run()
+            if restored["deployment"]["status"] != "verified":
+                restored = host.run()
+            assert git(host.main, "rev-parse", "HEAD") == before
+        assert restored["deployment"]["status"] == "verified" and live.read_text() == old_map
         return
     restored = host.run()
     assert restored["deployment"]["status"] == "verified" and live.read_text() == old_map

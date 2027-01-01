@@ -912,19 +912,29 @@ class Landing:
         self.observe_main(tip)
         return tip
 
-    def candidates(self) -> list:
-        """Recorded work that is reviewed and has not failed alone already."""
-        rrc, ready = _lib("review-receipt-check"), []
-        for rec in self.repo.records():
-            if why := self.failure_for(rec):
-                self.left_out(rec, why)
+    def reviewed_candidates(self, records, base):
+        """Check each receipt against the candidate's branch point at this remote tip."""
+        rrc = _lib("review-receipt-check")
+        ready = []
+        for rec in records:
+            branch_base = out(self.repo.main, "merge-base", base, rec["tip"])
+            if branch_base == rec["tip"]:
                 continue
-            base = out(self.repo.main, "merge-base", MAIN, rec["tip"])
-            if rrc.scan_covering(state_dir(), self.repo.slug, rec["tip"], base, repo=self.repo.main)[0]:
+            if rrc.scan_covering(state_dir(), self.repo.slug, rec["tip"], branch_base, repo=self.repo.main)[0]:
                 ready.append(rec)
             else:
                 self.left_out(rec, "no clean review receipt covers it; close the cycle again")
         return ready
+
+    def candidates(self) -> list:
+        """Recorded work that is reviewed and has not failed alone already."""
+        records = []
+        for rec in self.repo.records():
+            if why := self.failure_for(rec):
+                self.left_out(rec, why)
+            else:
+                records.append(rec)
+        return self.reviewed_candidates(records, MAIN)
 
     def merge(self, tree: Path, records: list) -> list:
         merged = []
@@ -1064,11 +1074,14 @@ class Landing:
                    for floor in (self.pushed, cohort_base)):
                 self.main_floor = None
                 raise Stop(self.hold_rewound_candidates(affected))
+            reviewed = self.reviewed_candidates(records, base)
+            if not reviewed:
+                return False
             with self.linked_worktree_workspace("fleet-land.") as where:
                 tree = where / self.repo.slug
                 out(self.repo.main, "worktree", "add", "-q", "--detach", str(tree), base,
                     lock_fd=self.lock_fd, **self.recovery_guard)
-                merged = self.merge(tree, records)
+                merged = self.merge(tree, reviewed)
                 tip = out(tree, "rev-parse", "HEAD")
                 if tip == base:
                     return True
@@ -1252,6 +1265,9 @@ class Landing:
             for key in ("checkout_update", "previous_checkout_update"):
                 if move := unresolved.get(key):
                     self.result["deployment"][key] = move
+            if earlier.get("rejected_tip") == unresolved["rejected_tip"]:
+                if owned_move := self.deployment_checkout_move(earlier):
+                    self.result["deployment"]["checkout_update"] = owned_move
             if legacy:
                 self.result["deployment"]["legacy_restore_incomplete"] = True
         if remote_advanced or verified_gap or (earlier_pending and earlier.get("external_successor") and base != tip):
@@ -1375,6 +1391,19 @@ class Landing:
         last = git(self.repo.main, "reflog", "-1", "--format=%gs", "refs/heads/main")
         return last.returncode == 0 and last.stdout.startswith(move["reflog"] + ": ")
 
+    def stage_checkout_move(self, journal, before, tip, previous):
+        action = f"fleet deployment {os.urandom(12).hex()}"
+        if previous:
+            journal["previous_checkout_update"] = previous
+        journal["checkout_update"] = {"before": before, "tip": tip, "reflog": action}
+        self.save()
+        return action
+
+    def confirm_checkout_move(self, journal, tip):
+        if self.owns_checkout_update(journal["checkout_update"], tip):
+            journal.pop("previous_checkout_update", None)
+            self.save()
+
     def fast_forward_deployment_checkout(self, deployment, tip, guard_options):
         main = self.repo.main
         current = out(main, "rev-parse", "HEAD")
@@ -1383,19 +1412,12 @@ class Landing:
         accepted = deployment.get("accepted_push")
         previous = self.deployment_checkout_move(deployment)
         original = previous["before"] if previous else current
-        action = None
-        if accepted is not None:
-            action = f"fleet deployment {os.urandom(12).hex()}"
-            if previous:
-                accepted["previous_checkout_update"] = previous
-            accepted["checkout_update"] = {"before": original, "tip": tip, "reflog": action}
-            self.save()
+        action = self.stage_checkout_move(accepted, original, tip, previous) if accepted is not None else None
         update = git(main, "merge", "--ff-only", tip, reflog_action=action, lock_fd=self.lock_fd, **guard_options)
         if update.returncode != 0 or out(main, "rev-parse", "HEAD") != tip:
             raise Stop(f"could not fast-forward to {tip[:9]} ({update.stderr.strip()[-600:]})")
-        if accepted is not None and self.owns_checkout_update(accepted["checkout_update"], tip):
-            accepted.pop("previous_checkout_update", None)
-            self.save()
+        if accepted is not None:
+            self.confirm_checkout_move(accepted, tip)
 
     def deployment_checkout_move(self, deployment):
         source = deployment.get("accepted_push") or deployment
@@ -1420,9 +1442,14 @@ class Landing:
         if not is_ancestor(main, before, move["tip"], strict=True):
             raise Stop("cannot verify the pre-deployment checkout history")
         restored = tip if is_ancestor(main, before, tip, strict=True) else before
-        out(main, "reset", "--keep", restored, lock_fd=self.lock_fd, **guard_options)
+        if move["tip"] == restored:
+            return
+        journal = deployment.get("accepted_push") or deployment
+        action = self.stage_checkout_move(journal, before, restored, move)
+        out(main, "reset", "--keep", restored, reflog_action=action, lock_fd=self.lock_fd, **guard_options)
         if out(main, "rev-parse", "HEAD") != restored or out(main, "status", "--porcelain"):
             raise Stop("the deployment checkout did not return to its preserved history")
+        self.confirm_checkout_move(journal, restored)
 
     def deploy(self) -> None:
         main = self.repo.main
