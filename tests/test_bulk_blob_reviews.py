@@ -438,7 +438,13 @@ def test_replacement_waits_for_an_active_peer_that_owns_a_sibling(batch, monkeyp
 
 
 @pytest.mark.parametrize("batch", [True], indirect=True)
-def test_replacement_respects_the_active_peer_that_resolved_a_merge(batch, monkeypatch, tmp_path):
+@pytest.mark.parametrize(("selected", "peer_parent", "held"), [
+    ("resolution", None, True), ("left", "left", True), ("left", "right", False),
+    ("right", "right", True), ("right", "left", False),
+])
+def test_replacement_respects_the_active_peer_that_resolved_a_merge(
+    batch, monkeypatch, tmp_path, selected, peer_parent, held
+):
     mod, template, _, _ = batch
     repo = tmp_path / "merge-ownership"
     repo.mkdir()
@@ -458,16 +464,20 @@ def test_replacement_respects_the_active_peer_that_resolved_a_merge(batch, monke
     git("update-ref", "refs/remotes/origin/main", base)
     git("switch", "-qc", "side")
     sibling.write_text("value = 2\n")
-    git("commit", "-qam", "left change")
+    git("commit", "-qam", "left change", "-m",
+        f"FLEET-Session: {'active-peer' if peer_parent == 'left' else 'owner'}")
     git("switch", "-q", "main")
     sibling.write_text("value = 3\n")
+    git("commit", "-qam", "right change", "-m",
+        f"FLEET-Session: {'active-peer' if peer_parent == 'right' else 'owner'}")
     (repo / "f00.py").write_text("f = 'candidate'\n")
-    git("add", "f00.py", "sibling.py")
-    git("commit", "-qm", "right change")
+    git("add", "f00.py")
+    git("commit", "-qm", "review the candidate", "-m", "FLEET-Session: owner")
     assert git("merge", "side", check=False).returncode == 1
-    sibling.write_text("value = 4\n")
+    sibling.write_text({"left": "value = 2\n", "right": "value = 3\n", "resolution": "value = 4\n"}[selected])
     git("add", "sibling.py")
-    git("commit", "-qm", "resolve the sibling", "-m", "FLEET-Session: active-peer")
+    git("commit", "-qm", "resolve the sibling", "-m",
+        f"FLEET-Session: {'active-peer' if selected == 'resolution' else 'owner'}")
     head = git("rev-parse", "HEAD").stdout.strip()
     ctx = {"head_sha": head, "sid": "owner"}
     peers = []
@@ -480,11 +490,18 @@ def test_replacement_respects_the_active_peer_that_resolved_a_merge(batch, monke
 
     assert mod._complete_blob_reviews(repo, template, ctx, blocker, bulk=True)["blocking"]
     peers.append({"session_id": "active-peer", "repo_path": str(repo)})
-    result = mod._complete_blob_reviews(
-        repo, template, {**ctx, "recheck_blockers": True},
-        lambda *_a, **_k: pytest.fail("replacement included an active peer’s merge resolution"), bulk=True,
-    )
-    assert result["calls"] == 0 and "active peer owners: sibling.py" in result["oversized"]
+    calls = []
+
+    def replacement(prompt, timeout):
+        replies = _response(mod, prompt)
+        calls.append({reply["path"] for reply in replies})
+        return json.dumps({"files": replies})
+
+    result = mod._complete_blob_reviews(repo, template, {**ctx, "recheck_blockers": True}, replacement, bulk=True)
+    if held:
+        assert calls == [] and "active peer owners: sibling.py" in result["oversized"]
+    else:
+        assert calls == [{"f00.py", "sibling.py"}] and not result["remaining"]
 
 
 def test_ordinary_scan_does_not_rebuy_coverage_when_a_sibling_is_unreadable(batch, monkeypatch):

@@ -2655,9 +2655,9 @@ def _peer_session_range_paths(repo: Path, base: str, my_session_id: str, *, acti
     it never did — measured 2026-10-19: a close was refused on files the caller had never touched,
     and the only exits were "modify someone else's files" or an override.
 
-    Attribution is by trailer (see `_commit_session`), walked newest-first so the FIRST commit that
-    names a path owns its current content. Fail-closed, like every other rule here: no own session
-    id, an absent or ambiguous trailer, or a path with no attribution stays DEMANDED.
+    Attribution is by trailer (see `_commit_session`). For a range with a merge, Git’s
+    path history follows the parent whose entry matches the merge result. An absent or
+    ambiguous trailer keeps that path in scope for the caller.
     """
     if not base or not my_session_id:
         return set()
@@ -2675,37 +2675,56 @@ def _peer_session_range_paths(repo: Path, base: str, my_session_id: str, *, acti
         common = _git_common_dir(repo, timeout=_bulk_git_timeout(deadline, 5))
         if common is None:
             raise ValueError("Cannot verify repository identity for bulk review ownership")
-    out = set()
-    seen = set()
-    # Three NULs separate commits. A combined diff can add an extra NUL before its first path.
-    history = _git_capture(repo, "log", "--format=%x00%x00%H", "--topo-order", "--diff-merges=combined",
+    path_commits = {}
+    owners = {}
+    candidates = set()
+    has_merge = False
+    history = _git_capture(repo, "log", "--format=%x00%x00%H %P", "--topo-order", "--diff-merges=combined",
                            "--no-renames", "--name-only", "-z", f"{base}..{head}", preserve_newlines=True,
                            timeout=_bulk_git_timeout(deadline), **strict)
+    # Three NULs separate commits. A combined diff prefixes its first path with a NUL.
     for record in re.split(r"\0{3,}", history.lstrip("\0")):
-        sha, _, names = record.partition("\0")
+        header, _, names = record.partition("\0")
+        if not header:
+            continue
+        sha, *parents = header.split()
+        has_merge |= len(parents) > 1
         if not names:
             continue
         other = _commit_session(repo, sha, timeout=_bulk_git_timeout(deadline), strict=active_only)
-        # Git prefixes the first path with a NUL in combined diffs or a newline otherwise.
-        for path in names[1:].split("\0"):
-            if not path or path in seen:
+        owners[sha] = other
+        paths = names[1:].rstrip("\0").split("\0")
+        for path in paths:
+            path_commits.setdefault(path, {})[sha] = None
+        if other and other != my_session_id and (active is None or other in active):
+            candidates.update(paths)
+    out = set()
+    for path in sorted(candidates):
+        commits = path_commits[path]
+        if has_merge:
+            # The default path simplification follows a TREESAME parent through a merge.
+            # Select an exact-file change, since Git’s literal pathspec also matches descendants.
+            lineage = _git_capture(repo, "--literal-pathspecs", "log", "--format=%H", "--topo-order",
+                                   f"{base}..{head}", "--", path, timeout=_bulk_git_timeout(deadline), **strict)
+            sha = next((commit for commit in lineage.splitlines() if commit in commits), "")
+        else:
+            sha = next(iter(commits))
+        other = owners.get(sha)
+        if not other or other == my_session_id:
+            continue
+        if active is not None:
+            if other not in active:
                 continue
-            seen.add(path)
-            if not other or other == my_session_id:
+            if other not in peer_repos:
+                peer_path = active[other]
+                identity = (_git_common_dir(Path(peer_path), timeout=_bulk_git_timeout(deadline, 5))
+                            if peer_path else None)
+                if identity is None:
+                    raise ValueError(f"cannot verify repository ownership for the active peer {other}")
+                peer_repos[other] = identity
+            if peer_repos[other] != common:
                 continue
-            if active is not None:
-                if other not in active:
-                    continue
-                if other not in peer_repos:
-                    peer_path = active[other]
-                    identity = (_git_common_dir(Path(peer_path), timeout=_bulk_git_timeout(deadline, 5))
-                                if peer_path else None)
-                    if identity is None:
-                        raise ValueError(f"cannot verify repository ownership for the active peer {other}")
-                    peer_repos[other] = identity
-                if peer_repos[other] != common:
-                    continue
-            out.add(path)
+        out.add(path)
     return out
 
 
