@@ -828,10 +828,12 @@ def test_fleet_will_not_push_a_dependent_of_a_verified_tip_missing_from_remote(t
     verified = host.commit(host.main, "verified.txt", "previously deployed commit\n")
     git(host.main, "push", "-q", "origin", "main")
     dependent = host.branch("dependent", file="dependent.txt")
-    host.close(dependent)
     repo = host.land.Repo(host.main)
     host.land.write_json(repo.last, {"deployment": {"base": base, "tip": verified, "status": "verified"}})
     git(host.origin, "update-ref", "refs/heads/main", base, verified)
+    git(host.main, "fetch", "-q", "origin", "main")
+    host.receipt(dependent, git(dependent, "rev-parse", "HEAD"))
+    host.close(dependent)
     hook = host.hooks / "pre-push"
     invoked = tmp_path / "push-started"
     hook.write_text(f'#!/bin/sh\ntouch "{invoked}"\n')
