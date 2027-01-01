@@ -1135,7 +1135,8 @@ class Landing:
                 fleet = self.repo.main == Path.home().resolve() / "steadfaste-fleet"
                 if fleet:
                     self.verify_previous_deployment_before_push(base, tip, merged)
-                    if (_lib("test-receipt-check").touches_always_review(tree, base, tip)
+                    policy = _pinned_receipt_lib("test-receipt-check", tree)
+                    if (policy.touches_always_review(tree, base, tip)
                             and not self.exact_deployment_review(tree, tree, base, tip)):
                         self.retain_combined_review(base, tip, reviewed)
                         raise Stop(f"no review receipt for exact landing range {base}..{tip}; "

@@ -36,6 +36,38 @@ def test_guarded_fast_forward_will_not_move_an_operator_branch(tmp_path, monkeyp
     assert git(host.main, "rev-parse", "operator") == base
 
 
+def test_pre_push_uses_the_pinned_candidate_policy_before_running_any_hook(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    _pinned_recovery_scripts(host)
+    scripts = host.main / "ops/scripts/lib"
+    for name in ("test-receipt-check.py", "test-select.py", "review-receipt-check.py"):
+        shutil.copy(SCRIPTS / "lib" / name, scripts)
+    (scripts / "always-review-paths.txt").write_text("candidate-protected.txt\n")
+    base = host.commit(host.main, ".gitignore", "__pycache__/\n")
+    git(host.main, "push", "-q", "origin", "main")
+    host.close(host.branch("protected", file="candidate-protected.txt"))
+    host.close(host.branch("other", file="other.txt"))
+    real_lib = host.land._lib
+
+    def permissive_worker(name):
+        module = real_lib(name)
+        if name == "test-receipt-check":
+            module.touches_always_review = lambda *_: False
+        return module
+
+    monkeypatch.setattr(host.land, "_lib", permissive_worker)
+    monkeypatch.setattr(host.land, "_pinned_receipt_lib", host.pinned_receipt_lib)
+    hook = host.hooks / "pre-push"
+    pushed = tmp_path / "hook-ran"
+    hook.write_text(f'#!/bin/bash\ntouch "{pushed}"\n')
+    hook.chmod(0o755)
+    monkeypatch.setattr(host.land.Landing, "tests", lambda *_: "")
+    assert "no review receipt for exact landing range" in " ".join(host.run()["notes"])
+    assert git(host.origin, "rev-parse", "main") == base
+    assert not pushed.exists()
+
+
 @pytest.mark.parametrize("external", [True, False])
 def test_always_review_requires_an_exact_combined_receipt_before_push_and_deployment(tmp_path, monkeypatch, external):
     monkeypatch.setenv("HOME", str(tmp_path))
