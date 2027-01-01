@@ -3125,6 +3125,18 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
             repo, base, head, blobs, ctx["rules_rev"], conn, deadline=deadline, max_candidates=cap,
             peer_paths=ctx.get("peer_paths", ()), recheck_blockers=ctx.get("recheck_blockers", False),
             required_models=required_models, force_review=force_review)
+        original_force = force_review
+        for path in sorted(original_force):
+            blockers = _bulk_blocker_siblings(rows, (path,))
+            if blockers - original_force:
+                # Resolve one already-durable finding with its own exact sibling
+                # context before replaying an overlapping unwritten batch.
+                force_review = frozenset(blockers & blobs.keys())
+                keys, rows, candidates, refused, prior = _bulk_snapshot(
+                    repo, base, head, blobs, ctx["rules_rev"], conn, deadline=deadline, max_candidates=cap,
+                    peer_paths=ctx.get("peer_paths", ()), recheck_blockers=True,
+                    required_models=required_models, force_review=force_review)
+                break
         if candidates and cap > 0:
             try:
                 # The transport owns timeout and cleanup. Wait for it here instead of
@@ -3209,7 +3221,7 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
         "bulk_rows": rows, "codex_error": codex_error, "write_failed": write_failed,
         "unrecorded_blobs": {path: blobs[path] for path in unpersisted_blockers},
         "unrecorded_context": unrecorded_context,
-        "recorded_forced_context": bool(force_review and force_recorded),
+        "recorded_forced_context": bool(force_review == ctx.get("force_review") and force_review and force_recorded),
         "bulk_coverage": (base, head, ctx["rules_rev"], {path: blobs[path] for path in covered},
                           {path: keys[path][3] for path in covered},
                           {path: rows[path]["write_id"] for path in covered}),

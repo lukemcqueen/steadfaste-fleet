@@ -790,7 +790,10 @@ def test_explicit_rereview_can_recover_an_unrecorded_blocker_without_changing_th
 
 
 
-def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_byte_limit(batch, monkeypatch):
+@pytest.mark.parametrize("continuing_blocker", [False, True])
+def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_byte_limit(
+    batch, monkeypatch, continuing_blocker
+):
     mod, template, blobs, diffs = batch
     repo = Path("/tmp")
     paths = ["f00.py", "f01.py", "f02.py"]
@@ -840,6 +843,10 @@ def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_by
     def reviewer(prompt, **kwargs):
         replies = _response(mod, prompt)
         calls.append([file["path"] for file in replies])
+        if continuing_blocker and len(calls) == 1:
+            replies[1].update(verdict="FINDINGS", findings=[
+                _finding("high", target=paths[1], evidence=f"diff for {paths[1]}")
+            ])
         return json.dumps({"files": replies})
 
     monkeypatch.setattr(mod, "_call_reviewer", reviewer)
@@ -855,10 +862,16 @@ def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_by
     monkeypatch.setattr(mod, "_focused_review_gate",
                         lambda _, cycle: cycle.update(_focused_review_range=("test-base", "test-head")))
     args = {"task_id": "recovery", "note": "New evidence for both original blocking batches."}
-    assert mod._rereview_change(args).is_error
+    first = mod._rereview_change(args)
     assert lock["close_refused"]["unrecorded_blobs"] == {paths[1]: blobs[paths[1]]}
+    if continuing_blocker:
+        assert "blocking finding" in first.content[0].text
+        assert mod._rereview_change(args).is_error
+        assert lock["close_refused"]["unrecorded_blobs"] == {paths[1]: blobs[paths[1]]}
+    else:
+        assert first.is_error
     assert "passed bulk re-review" in mod._rereview_change(args).content[0].text
-    assert calls == expected_groups
+    assert calls == ([expected_groups[0], *expected_groups] if continuing_blocker else expected_groups)
     assert "close_refused" not in lock
 
 

@@ -811,7 +811,7 @@ class Landing:
         if remote_tip != tip:
             deployment.update(superseded_by=remote_tip, external_successor=True)
         unresolved = read_json(self.repo.unresolved_maps)
-        snapshots = []
+        snapshots = self.deployment_manifests(earlier).copy() if earlier.get("status") == "rewound" else []
         previously_pending = earlier.get("status") in {"pending", "superseded"}
         if not restoring and (verified_gap := self.verified_deployment_gap(earlier, base, tip)):
             deployment.update(base=verified_gap, external_successor=True, earlier_receipt_pending=True)
@@ -1010,6 +1010,17 @@ class Landing:
             return
         if floor and not is_ancestor(self.repo.main, floor, tip, strict=True):
             in_flight = read_json(self.repo.in_flight)
+            if not in_flight:
+                pending = self.result.get("deployment") or self.previous.get("deployment") or {}
+                accepted = pending.get("accepted_push")
+                if (accepted and pending.get("status") in {"pending", "superseded"}
+                        and not is_ancestor(self.repo.main, pending["tip"], tip, strict=True)):
+                    # Reconcile the accepted candidate from its original map, even
+                    # after the live push journal was retired.
+                    write_json(self.repo.in_flight, accepted)
+                    in_flight = accepted
+                    self.result["deployment"] = {**pending, "status": "rewound"}
+                    self.pushed = ""
             self.main_floor = {"tip": tip}
             why = self.hold_rewound_candidates([*affected, *(in_flight.get("candidates") or ())])
             # Fleet still needs the journal and its pre-push map for restoration.
@@ -1091,6 +1102,7 @@ class Landing:
                     if fleet:
                         previous_manifest = self.push_snapshot(journal)
                         self.begin_deployment(base, tip, observed, previous_manifest)
+                        self.result["deployment"]["accepted_push"] = journal
                     self.pushed = tip
                     self.result["landed"] += [r["branch"] for r in merged]
                     self.save()
@@ -1154,6 +1166,7 @@ class Landing:
         if fleet:
             snapshot = self.push_snapshot(push)
             self.begin_deployment(base, tip, remote_tip, snapshot)
+            self.result["deployment"]["accepted_push"] = {**push, "accepted": True}
         self.pushed = tip
         self.result["landed"] = list(push.get("branches") or [])
         self.save()
@@ -1373,6 +1386,8 @@ class Landing:
                 deployment = self.result["deployment"]
                 deployment["base"] = base
                 deployment["external_successor"] = True
+                if pending.get("accepted_push"):
+                    deployment["accepted_push"] = pending["accepted_push"]
                 if restoring:
                     for key in ("restore_base", "rejected_tip", "rollback_manifest", "rollback_digest",
                                 "legacy_restore_incomplete", "earlier_receipt_pending"):
@@ -1498,6 +1513,7 @@ class Landing:
                 if recovery_args and self.repo.recovery_paused():
                     out(main, "config", "--local", "fleet.autoland", "true")
                 deployment.pop("legacy_restore_incomplete", None)
+                deployment.pop("accepted_push", None)
                 deployment.update(status="verified", verified_at=time.time())
                 self.result["notes"].append(f"deployed and verified {tip[:9]}")
             else:
@@ -1586,8 +1602,8 @@ class Landing:
         if (unresolved and not recovery_started and not self.repo.in_flight.is_file()
                 and not self.resumes_recovery(current, unresolved)):
             self.recover_rejected_deployment(unresolved)
-        elif (not recovery_started and not self.pushed and prior.get("status") in {"pending", "superseded"}
-              and prior.get("base") and prior.get("tip")):
+        elif (not recovery_started and not self.pushed and not self.result.get("deployment")
+              and prior.get("status") in {"pending", "superseded"} and prior.get("base") and prior.get("tip")):
             self.result["deployment"] = dict(prior)
             self.result["landed"] = list(self.previous.get("landed") or [])
             self.pushed = prior["tip"]
