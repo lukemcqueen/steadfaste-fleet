@@ -1582,7 +1582,7 @@ def test_captured_output_writer_error_fails_and_stops_the_job(host):
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Darwin orphan ambiguity is distinct from Linux subreaping")
-def test_darwin_guard_waits_for_an_orphan_whose_intermediate_parent_already_exited(host):
+def test_darwin_guard_stops_an_orphan_whose_intermediate_parent_already_exited(host):
     ready = host.tmp / "orphan-ready"
     finished = host.tmp / "orphan-finished"
     child = ("import os,sys,time\nfrom pathlib import Path\n"
@@ -1601,7 +1601,43 @@ def test_darwin_guard_waits_for_an_orphan_whose_intermediate_parent_already_exit
               "module._lib=library\nsys.exit(module._guard_command([sys.executable,'-c',*sys.argv[2:]],0.4,False))\n")
     result = subprocess.run([sys.executable, "-c", driver, str(host.scripts / "fleet-land.py"),
                              child, str(ready), str(finished)], capture_output=True, cwd=host.main, timeout=8)
-    assert result.returncode == 124 and finished.is_file(), result.stdout + result.stderr
+    assert result.returncode == 124 and ready.is_file() and not finished.is_file(), result.stdout + result.stderr
+    pid = int(ready.read_text())
+    rows = host.land._lib("heavy-slot")._proc_table()
+    assert rows is not None
+    assert not any(p == pid and not zombie for p, _, _, zombie in rows)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Darwin marker isolation is distinct from Linux subreaping")
+def test_darwin_guard_leaves_an_unrelated_persistent_orphan_alone(host):
+    ready = host.tmp / "guarded-job-started"
+    unrelated = host.tmp / "unrelated-orphan-pid"
+    job = ("import sys,time\nfrom pathlib import Path\nPath(sys.argv[1]).touch()\ntime.sleep(0.8)\n")
+    foreign = ("import os,sys,time\nfrom pathlib import Path\n"
+               "if os.fork(): os._exit(0)\nif os.fork(): os._exit(0)\nos.setsid()\n"
+               "fd=os.open(os.devnull,os.O_WRONLY)\nos.dup2(fd,1)\nos.dup2(fd,2)\nos.close(fd)\n"
+               "Path(sys.argv[1]).write_text(str(os.getpid()))\ntime.sleep(15)\n")
+    argv = [sys.executable, str(host.scripts / "fleet-land.py"), "_guard", "2", "stream",
+            sys.executable, "-c", job, str(ready)]
+    try:
+        with subprocess.Popen(argv, cwd=host.main) as guard:
+            for _ in range(30):
+                if ready.exists():
+                    break
+                time.sleep(0.02)
+            assert ready.exists()
+            subprocess.run([sys.executable, "-c", foreign, str(unrelated)], check=True, timeout=3,
+                           env={**os.environ, "FLEET_TEST_FOREIGN_JOB": "1"})
+            assert guard.wait(timeout=5) == 0
+            assert unrelated.is_file()
+            pid = int(unrelated.read_text())
+            assert any(p == pid and not zombie for p, _, _, zombie in host.land._lib("heavy-slot")._proc_table())
+    finally:
+        if unrelated.is_file():
+            try:
+                os.kill(int(unrelated.read_text()), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
 
 
 @pytest.mark.parametrize("before_push", [True, False])

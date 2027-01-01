@@ -68,6 +68,7 @@ DEPLOY_LIMIT_S = 3600
 VERIFY_DEPLOY_LIMIT_S = 120
 RECOVERY_PAUSE = "legacy-recovery-pending"
 DEPLOY_SNAPSHOT_NAME = re.compile(r"manifest-before-([0-9a-f]{40}|[0-9a-f]{64})-([0-9a-f]{64})\.tsv")
+LANDING_JOB_ID = "FLEET_LANDING_JOB_ID"
 GONE = "the commit that was closed is no longer on this branch (rebased, amended or deleted); close it again"
 TESTS_FAILED = (1, 11)          # ci-offload: failed, or stopped at the suite's own limit. Anything else says nothing.
 
@@ -122,7 +123,36 @@ def _darwin_process_identity():
     return identity, same_user
 
 
-def _darwin_ambiguous_orphans(rows, lookup, known, related):
+def _darwin_job_marker(job_id):
+    sysctl = ctypes.CDLL(None).sysctl
+    sysctl.argtypes = (ctypes.POINTER(ctypes.c_int), ctypes.c_uint, ctypes.c_void_p,
+                       ctypes.POINTER(ctypes.c_size_t), ctypes.c_void_p, ctypes.c_size_t)
+    sysctl.restype = ctypes.c_int
+    marker = f"{LANDING_JOB_ID}={job_id}".encode()
+    data = ctypes.create_string_buffer(os.sysconf("SC_ARG_MAX"))
+
+    def belongs_to_job(pid):
+        # KERN_PROCARGS2 provides the environment, when macOS permits inspecting it.
+        mib = (ctypes.c_int * 3)(1, 49, pid)
+        length = ctypes.c_size_t(len(data))
+        if sysctl(mib, 3, data, ctypes.byref(length), None, 0) or length.value < 4:
+            return None
+        argc, = struct.unpack_from("=i", data, 0)
+        _, separator, tail = data.raw[4:length.value].partition(b"\0")
+        if not separator or argc < 1:
+            return None
+        env = tail.lstrip(b"\0").split(b"\0")[argc:]
+        values = []
+        for value in env:
+            if b"=" not in value:
+                break
+            values.append(value)
+        return marker in values if values else None
+
+    return belongs_to_job
+
+
+def _darwin_ambiguous_orphans(rows, lookup, marker, known, related):
     identity, same_user = lookup
     first = min(related)
     orphans = {}
@@ -137,13 +167,15 @@ def _darwin_ambiguous_orphans(rows, lookup, known, related):
             related.add(uid)
         elif parent_uid >= first and same_user(pid):
             orphans[pid] = original
+    ambiguous = set()
     for pid, (uid, parent_uid) in orphans.items():
-        if parent_uid in related:
+        inherited = True if parent_uid in related else marker(pid)
+        if inherited:
             known.add(pid)
             related.add(uid)
-    # A new, same-owner orphan with an unknown original parent born during
-    # this job might have passed through a short-lived, unobserved process.
-    return set(orphans) - known
+        elif inherited is None:
+            ambiguous.add(pid)
+    return ambiguous
 
 
 def _start_guarded_job(command):
@@ -158,6 +190,9 @@ def _start_guarded_job(command):
         raise OSError("Fleet cannot verify detached job ownership on this platform")
 
     lookup = _darwin_process_identity()
+    job_id = os.urandom(16).hex()
+    options["env"] = {**os.environ, LANDING_JOB_ID: job_id}
+    marker = _darwin_job_marker(job_id)
     reader, writer = os.pipe()
     try:
         # Hold exec until the guard has obtained the child's stable operating-system ID.
@@ -171,7 +206,7 @@ def _start_guarded_job(command):
             proc.wait(timeout=5)
             raise OSError("could not establish the Fleet job's original process identity")
         os.write(writer, b"1")
-        return proc, lookup, {root[0]}
+        return proc, (lookup, marker), {root[0]}
     finally:
         os.close(reader)
         os.close(writer)
@@ -181,7 +216,7 @@ def _guard_command(command, limit, capture):
     """Keep the inherited landing lock until the job exits or its process tree stops."""
     process_tools = _lib("heavy-slot")
     try:
-        proc, lookup, related = _start_guarded_job(command)
+        proc, darwin, related = _start_guarded_job(command)
     except (OSError, subprocess.SubprocessError):
         return 125
     deadline = time.monotonic() + limit
@@ -205,11 +240,11 @@ def _guard_command(command, limit, capture):
                     active = True  # A failed process census cannot certify quiescence.
                 else:
                     process_tools._remember_descendants(rows, proc.pid, group, known)
-                    if lookup is None:
+                    if darwin is None:
                         known.update(pid for pid, ppid, _, zombie in rows if not zombie and ppid == os.getpid())
                         ambiguous = set()
                     else:
-                        ambiguous = _darwin_ambiguous_orphans(rows, lookup, known, related)
+                        ambiguous = _darwin_ambiguous_orphans(rows, *darwin, known, related)
                     known.intersection_update(pid for pid, _, _, zombie in rows if not zombie)
                     active = bool(known or ambiguous)
                     if proc.poll() is not None and not any(pgid == group and not zombie for _, _, pgid, zombie in rows):
@@ -239,16 +274,19 @@ def _guard_command(command, limit, capture):
         while True:
             stopped = process_tools._stop_tree(proc.pid, 15, include_root=proc.poll() is None,
                                                group=group, reap=proc.poll, initial_known=known)
-            if stopped and lookup is None:
+            if stopped and darwin is None:
                 break
             if stopped:
                 rows = process_tools._proc_table()
-                if rows is not None:
-                    known.intersection_update(pid for pid, _, _, zombie in rows if not zombie)
-                    ambiguous = _darwin_ambiguous_orphans(rows, lookup, known, related)
-                    if not known and not ambiguous:
-                        break
-            time.sleep(0.1)  # Retain the landing lock without signaling unowned processes.
+                if rows is None:
+                    return 125
+                known.intersection_update(pid for pid, _, _, zombie in rows if not zombie)
+                ambiguous = _darwin_ambiguous_orphans(rows, *darwin, known, related)
+                if not known:
+                    if ambiguous:
+                        return 125  # Ownership was unproven. Fail without signaling unrelated processes.
+                    break
+            time.sleep(0.1)
         return 124 if isinstance(exc, subprocess.TimeoutExpired) else 125
     return proc.returncode if proc.returncode >= 0 else 128 - proc.returncode
 
