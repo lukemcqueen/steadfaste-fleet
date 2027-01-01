@@ -3484,7 +3484,11 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
         "require_existing_blocker": cycle.get("_require_existing_bulk_blocker"),
         "persist_review_note": cycle.get("_persist_review_note"),
     }
-    evidence = "\n".join(dict.fromkeys(str(note) for note in (cycle.get("close_note"), cycle.get("outcome_note")) if note))
+    if ctx["recheck_blockers"]:
+        evidence = str(cycle.get("outcome_note") or "")
+    else:
+        notes = (cycle.get("close_note"), cycle.get("outcome_note"))
+        evidence = "\n".join(dict.fromkeys(str(note) for note in notes if note))
     if evidence:
         # Include evidence before accounting for batch size. Leave room for a full file entry.
         encoded = evidence.encode()
@@ -8665,14 +8669,13 @@ def _review_bulk_gate(lock, cycle, *, require_full, budget_s, rereview=False):
             type="text", text="Cannot confirm bulk review: no exact range coverage was produced.")], isError=True)
     if not rereview:
         return None
-    if persist_note := cycle.get("_persist_review_note"):
-        try:
-            persist_note()  # A fully cached re-review may succeed without a transport call.
-        except (_FocusedReviewRangeChanged, sqlite3.Error) as exc:
-            return CallToolResult(content=[TextContent(
-                type="text", text=f"Cannot confirm re-review evidence: {exc}")], isError=True)
+    # A cached verdict never saw the replacement note. Keep it available for a future dispatch.
     model = _bulk_reviewer_label(cycle.get("_bulk_rows", {}).values())
     stored_mediums = json.dumps(_stored_range_mediums(_stored_review(cycle["id"])))
+    if deadline is not None and time.monotonic() >= deadline:
+        return CallToolResult(content=[TextContent(type="text", text=(
+            "Cannot confirm bulk re-review: the shared review window was spent before finalization."
+        ))], isError=True)
     _record_review(cycle["id"], "bulk", model, "CLEAN", stored_mediums,
                    "All required exact paths passed bulk re-review.", replace=True)
     if unrecorded or marker.get("bulk_continuation"):

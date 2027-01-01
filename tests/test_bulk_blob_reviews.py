@@ -756,7 +756,8 @@ def test_explicit_bulk_rereview_reuses_accepted_paths_and_records_the_actual_mod
 
     monkeypatch.setattr(codex_reviewer, "run_isolated_review", transport)
     for _ in range(2):
-        cycle = {"id": 1, "outcome_note": "New measured evidence."}
+        cycle = {"id": 1, "outcome_note": "New measured evidence.",
+                 "close_note": "x" * mod.BULK_REVIEW_EVIDENCE_BYTES}
         assert mod._review_bulk_gate({}, cycle, require_full=True, budget_s=200, rereview=True) is None
         assert mod._bulk_covered_paths(cycle["_bulk_rows"]) == set(blobs)
     assert models == ["gpt-6.2-sol", "gpt-6.3-astra"]
@@ -1609,6 +1610,45 @@ def test_public_rereview_rejects_changes_only_in_the_truncated_suffix(batch, mon
     for suffix in ("old evidence", "updated evidence"):
         result = mod._rereview_change({"task_id": "recovery", "note": f"{prefix}\n{suffix}"})
         assert result.is_error and "UTF-8 bytes" in result.content[0].text
+
+
+@pytest.mark.parametrize("deadline_elapsed", [False, True])
+def test_cached_rereview_does_not_spend_evidence_or_finalize_after_the_deadline(batch, monkeypatch,
+                                                                            deadline_elapsed):
+    mod, template, blobs, _ = batch
+    assert not _judge(batch, lambda prompt: json.dumps({"files": _response(mod, prompt)}))["remaining"]
+    monkeypatch.setattr(mod, "_lock_repo", lambda _: Path("/tmp"))
+    monkeypatch.setattr(mod, "_review_template_text", lambda _: template)
+    monkeypatch.setattr(mod, "_agent_author", lambda _: "worker")
+    monkeypatch.setattr(mod, "_reviewer_backend", lambda: "llm")
+    monkeypatch.setattr(mod, "_reviewer_label", lambda _: "fixture")
+    monkeypatch.setattr(mod, "_call_reviewer", lambda *_a, **_k: pytest.fail("cache hit called reviewer"))
+    now = [mod.time.monotonic()]
+    deadline = now[0] + 100
+    monkeypatch.setattr(mod.time, "monotonic", lambda: now[0])
+    stored_review = mod._stored_review
+
+    def read_review(cycle_id):
+        if deadline_elapsed:
+            now[0] = deadline + 1
+        return stored_review(cycle_id)
+
+    monkeypatch.setattr(mod, "_stored_review", read_review)
+    persisted = []
+
+    def delayed_note_write(**_kwargs):
+        persisted.append(True)
+        now[0] = deadline + 1
+
+    cycle = {"id": 1, "outcome_note": "Evidence reserved for a real review", "_review_deadline": deadline,
+             "_review_complexity": {"files": 1, "lines": 1}, "_persist_review_note": delayed_note_write}
+    result = mod._review_bulk_gate({}, cycle, require_full=True, budget_s=100, rereview=True)
+    assert not persisted and mod._bulk_covered_paths(cycle["_bulk_rows"]) == set(blobs)
+    if deadline_elapsed:
+        assert result.is_error and "shared review window was spent" in result.content[0].text
+        assert stored_review(1) is None
+    else:
+        assert result is None and stored_review(1)["verdict"] == "CLEAN"
 
 
 def test_checkout_validation_cannot_extend_the_shared_bulk_review_window(batch, monkeypatch):
