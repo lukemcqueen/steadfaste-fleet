@@ -1206,13 +1206,19 @@ class Landing:
             return
         earlier = self.result.get("deployment") or self.previous.get("deployment") or {}
         remote_advanced = tip != restore_base
-        earlier_pending = earlier.get("status") in {"pending", "superseded"} or bool(
-            earlier.get("status") == "rewound" and earlier.get("restore_base")
-            and (earlier.get("earlier_receipt_pending") or earlier.get("verify_base"))
-        )
         earlier_base = None
         verified_gap = False
         try:
+            verify_base = earlier.get("verify_base")
+            earlier_pending = earlier.get("status") in {"pending", "superseded"} or (
+                earlier.get("status") == "rewound" and (
+                    earlier.get("earlier_receipt_pending")
+                    or bool(verify_base and (
+                        earlier.get("restore_base") or (verify_base != restore_base
+                        and is_ancestor(self.repo.main, verify_base, restore_base, strict=True))
+                    ))
+                )
+            )
             if earlier_pending:
                 earlier_base = earlier.get("verify_base") or earlier.get("base")
             elif earlier.get("status") == "verified":

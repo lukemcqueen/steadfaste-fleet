@@ -925,14 +925,15 @@ def test_rereview_preserves_durable_blocker_scope_when_sibling_is_independently_
     assert not scope.intersection(resolved["remaining"])
 
 
-def test_rereview_resolves_transitive_durable_blocker_contexts(batch, monkeypatch):
+@pytest.mark.parametrize("overlap", [True, False])
+def test_rereview_resumes_durable_blocker_contexts_with_the_same_evidence(batch, monkeypatch, overlap):
     mod, template, blobs, diffs = batch
     repo = Path("/tmp")
-    paths = ["f00.py", "f01.py", "f02.py"]
+    paths = ["f00.py", "f01.py", "f02.py"] if overlap else ["f00.py", "f01.py", "f02.py", "f03.py"]
     for path in paths:
         diffs[path] += "+" + "x" * 400 + "\n"
     assert not _judge(batch, lambda prompt: json.dumps({"files": _response(mod, prompt)}))["remaining"]
-    scopes = [paths[:2], paths[1:]]
+    scopes = [paths[:2], paths[-2:]]
     for scope in scopes:
         def blocking(prompt, timeout):
             replies = _response(mod, prompt)
@@ -948,7 +949,7 @@ def test_rereview_resolves_transitive_durable_blocker_contexts(batch, monkeypatc
 
     sizes = [mod._bulk_file(repo, "test-base", "test-head", path, blobs[path], time.monotonic() + 10)[1]
              for path in paths]
-    byte_limit = max(sum(sizes[:2]), sum(sizes[1:])) + 150
+    byte_limit = max(sum(sizes[:2]), sum(sizes[-2:])) + 150
     assert byte_limit < sum(sizes)
     monkeypatch.setattr(mod, "BULK_REVIEW_INPUT_BYTES", byte_limit)
     lock = {"task_id": "recovery"}
@@ -980,13 +981,21 @@ def test_rereview_resolves_transitive_durable_blocker_contexts(batch, monkeypatc
         return json.dumps({"files": replies})
 
     monkeypatch.setattr(mod, "_call_reviewer", reviewer)
-    blocked = mod._rereview_change({"task_id": "recovery", "note": "Corrected both original review findings."})
-    assert "blocking finding" in blocked.content[0].text and calls == [scopes[1]]
-    assert "fixture-f00.py" in blocked.content[0].text
-    completed = mod._rereview_change({"task_id": "recovery", "note": "Second scope now has a recorded CLEAN verdict."})
+    args = {"task_id": "recovery", "note": "Corrected both original review findings."}
+    order = scopes[::-1] if overlap else scopes
+    blocked = mod._rereview_change(args)
+    assert "blocking finding" in blocked.content[0].text and calls == [order[0]]
+    assert f"fixture-{order[1][0]}" in blocked.content[0].text
+    continuation = lock["close_refused"]["bulk_continuation"]
+    assert list(continuation["blockers"]) == [order[1][0]]
+    with monkeypatch.context() as moved:
+        moved.setattr(mod, "_focused_review_gate",
+                      lambda _, cycle: cycle.update(_focused_review_range=("test-base", "other-head")))
+        assert "the tested range changed" in mod._rereview_change(args).content[0].text
+        assert calls == [order[0]]
+    completed = mod._rereview_change(args)
     assert "passed bulk re-review" in completed.content[0].text
-    assert calls == [scopes[1], scopes[0]]
-
+    assert calls == order and "close_refused" not in lock
 
 
 @pytest.mark.parametrize("path_write_fails", [True, False])

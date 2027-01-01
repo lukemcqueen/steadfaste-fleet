@@ -1299,7 +1299,8 @@ def _retire_unrecorded_group(group, live, lock):
 
 
 def _mark_close_refused(cycle_id: int, verdict: str, findings_json: str,
-                        state: dict | None = None, *, unrecorded_blobs=None, unrecorded_context=None) -> None:
+                        state: dict | None = None, *, unrecorded_blobs=None, unrecorded_context=None,
+                        bulk_continuation=None) -> None:
     """Record ON THE LOCK that the adversarial review refused this close.
 
     Why this exists (2026-10-02, Luke: "will your lock issue be a continual
@@ -1340,6 +1341,8 @@ def _mark_close_refused(cycle_id: int, verdict: str, findings_json: str,
             "low": len(_annot),
             "finding_ids": [str((f or {}).get("finding_id", "?")) for f in (found or [])][:12],
         }
+        if bulk_continuation:
+            lock_state["close_refused"]["bulk_continuation"] = bulk_continuation
         prior_blobs = previous.get("unrecorded_blobs") or {}
         contexts = dict(previous.get("unrecorded_context") or {})
         for path, scope in (unrecorded_context or {}).items():
@@ -2980,6 +2983,11 @@ def _bulk_blocker_siblings(rows, paths):
 
 
 
+def _bulk_blocker_versions(rows):
+    return {path: row["write_id"] for path, row in rows.items()
+            if _blocking_findings(row["findings_json"])[0]}
+
+
 def _next_bulk_blocker_scope(rows, paths, available):
     """Resolve a durable blocker whose original scope is ready to replace."""
     scopes = set()
@@ -3108,6 +3116,7 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
     rows, replies, failed, refused, keys = {}, {}, [], [], {}
     unpersisted_blockers = {}
     unrecorded_context = {}
+    blockers_before = {}
     write_failed = False
     codex_error = ""
     conn = None
@@ -3141,6 +3150,10 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
             repo, base, head, blobs, ctx["rules_rev"], conn, deadline=deadline, max_candidates=cap,
             peer_paths=ctx.get("peer_paths", ()), recheck_blockers=ctx.get("recheck_blockers", False),
             required_models=required_models, force_review=force_review)
+        blockers_before = _bulk_blocker_versions(rows)
+        expected_blockers = ctx.get("expected_blockers")
+        if expected_blockers is not None and blockers_before != expected_blockers:
+            raise _FocusedReviewRangeChanged("The outstanding exact blocker verdicts changed. Supply updated evidence.")
         original_force = force_review
         if (_bulk_blocker_siblings(rows, original_force) & blobs.keys()) - original_force:
             force_review = _next_bulk_blocker_scope(rows, original_force, blobs.keys())
@@ -3215,6 +3228,9 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
     finally:
         if conn is not None:
             conn.close()
+    blockers_after = _bulk_blocker_versions(rows)
+    progressed_blockers = (blockers_after if replies and not write_failed
+                           and blockers_after.items() < blockers_before.items() else {})
     rows.update(unpersisted_blockers)
     covered = _bulk_covered_paths(rows)
     if not force_recorded:
@@ -3231,6 +3247,7 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
         "bulk_rows": rows, "codex_error": codex_error, "write_failed": write_failed,
         "unrecorded_blobs": {path: blobs[path] for path in unpersisted_blockers},
         "unrecorded_context": unrecorded_context,
+        "progressed_blockers": progressed_blockers,
         "recorded_forced_context": bool(force_review == ctx.get("force_review") and force_review and force_recorded),
         "bulk_coverage": (base, head, ctx["rules_rev"], {path: blobs[path] for path in covered},
                           {path: keys[path][3] for path in covered},
@@ -3352,6 +3369,7 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
         "description": lock.get("description", ""),
         "recheck_blockers": bool(cycle.get("_recheck_bulk_blockers")),
         "force_review": cycle.get("_force_bulk_review", frozenset()),
+        "expected_blockers": cycle.get("_bulk_expected_blockers"),
     }
     evidence = "\n".join(str(note) for note in (cycle.get("outcome_note"), cycle.get("close_note")) if note)
     if evidence:
@@ -3449,7 +3467,15 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
                        f"range; {len(remaining)} blob(s) still unreviewed",
                        replace=True)
         if not unrecorded:
-            _mark_close_refused(cycle.get("id", 0), "FINDINGS", _fj, lock)
+            continuation = None
+            if ctx["recheck_blockers"] and ctx["focused_range"] and pb.get("progressed_blockers"):
+                continuation = {
+                    "note": hashlib.sha256(cycle["outcome_note"].encode()).hexdigest(),
+                    "range": list(ctx["focused_range"]),
+                    "blockers": pb["progressed_blockers"],
+                }
+            options = {"bulk_continuation": continuation} if continuation else {}
+            _mark_close_refused(cycle.get("id", 0), "FINDINGS", _fj, lock, **options)
         return CallToolResult(content=[TextContent(type="text", text=(
             "❌ Self-adversarial review FAILED on a per-blob verdict — this change cannot "
             "close.\n\n"
@@ -8505,7 +8531,7 @@ def _review_bulk_gate(lock, cycle, *, require_full, budget_s, rereview=False):
     stored_mediums = json.dumps(_stored_range_mediums(_stored_review(cycle["id"])))
     _record_review(cycle["id"], "bulk", model, "CLEAN", stored_mediums,
                    "All required exact paths passed bulk re-review.", replace=True)
-    if unrecorded:
+    if unrecorded or marker.get("bulk_continuation"):
         _clear_close_refused(cycle["id"], lock)
     return None
 
@@ -8574,7 +8600,9 @@ def _rereview_change(args: dict) -> CallToolResult:
                 "nothing to re-judge; call end_change to release."))])
         note_digest = hashlib.sha256(new_note.encode()).hexdigest()
         continuing_recovery = pending_write_recovery and marker.get("unrecorded_resume_note") == note_digest
-        if new_note == (old_note or "").strip() and not continuing_recovery:
+        continuation = (marker.get("bulk_continuation") or {}) if marker.get("cycle_id") == cycle_id else {}
+        continuing_bulk = continuation.get("note") == note_digest and bool(continuation.get("blockers"))
+        if new_note == (old_note or "").strip() and not (continuing_recovery or continuing_bulk):
             return CallToolResult(content=[TextContent(type="text", text=(
                 f"❌ Refused: the note is unchanged from what was reviewed on cycle "
                 f"#{cycle_id}. Re-review exists for a FIXED change — describe what "
@@ -8588,6 +8616,13 @@ def _rereview_change(args: dict) -> CallToolResult:
         focused_block = _focused_review_gate(lock, cycle)
         if focused_block is not None:
             return focused_block
+
+        if continuing_bulk:
+            if list(cycle.get("_focused_review_range") or ()) != continuation["range"]:
+                return CallToolResult(content=[TextContent(type="text", text=(
+                    "Cannot continue bulk re-review: the tested range changed. Supply updated evidence."
+                ))], isError=True)
+            cycle["_bulk_expected_blockers"] = continuation["blockers"]
 
         # Recovery of an unwritten batch can need multiple review windows. Its
         # already-admitted evidence may continue only while that write debt remains.

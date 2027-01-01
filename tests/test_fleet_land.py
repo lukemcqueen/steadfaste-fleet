@@ -488,6 +488,61 @@ def test_fleet_rewind_restores_an_owned_checkout_after_interrupted_verification(
 
 
 
+def test_fleet_rewind_of_an_accepted_push_requires_the_earlier_external_receipts(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    _pinned_recovery_scripts(host)
+    repo = host.land.Repo(host.main)
+    repo.dir.mkdir(parents=True)
+    verified = git(host.origin, "rev-parse", "main")
+    rollback = host.commit(host.main, "external.txt", "earlier unverified external change\n")
+    git(host.main, "push", "-q", "origin", "main")
+    host.land.write_json(repo.pending_deployment, {"status": "verified", "base": verified, "tip": verified})
+    candidate = host.branch("accepted", file="candidate.txt")
+    tip = git(candidate, "rev-parse", "HEAD")
+    host.close(candidate)
+    monkeypatch.setattr(host.land.Landing, "tests", lambda *a: "")
+    with monkeypatch.context() as interrupted:
+        def stop_before_deploy(_landing):
+            raise KeyboardInterrupt()
+
+        interrupted.setattr(host.land.Landing, "deploy", stop_before_deploy)
+        with pytest.raises(KeyboardInterrupt):
+            host.run()
+    pending = host.land.read_json(repo.pending_deployment)
+    assert pending["tip"] == tip and pending["base"] == verified
+    assert pending["earlier_receipt_pending"] and "restore_base" not in pending
+    git(host.origin, "update-ref", "refs/heads/main", rollback, tip)
+    assert host.run()["deployment"]["status"] == "rewound"
+    accepted_tests = False
+    library = host.land._lib
+
+    def receipt_library(name):
+        lib = library(name)
+        if name == "test-receipt-check":
+            lib.touches_always_review = lambda *_: True
+
+            def scan(_state, _slug, _source, base, end, need_full):
+                assert (base, end, need_full) == (verified, rollback, True)
+                return (tmp_path / "exact-tests" if accepted_tests else None), "test fixture"
+
+            lib.scan = scan
+        return lib
+
+    monkeypatch.setattr(host.land, "_lib", receipt_library)
+    monkeypatch.setattr(host.land, "deployment_command",
+                        lambda *args, **kwargs: pytest.fail("restoration was dispatched without coverage"))
+    assert "no test receipt" in " ".join(host.run()["notes"])
+    accepted_tests = True
+    assert "no review receipt" in " ".join(host.run()["notes"])
+    (host.state / f".reviewed-{repo.slug}-{rollback}.json").write_text(json.dumps({
+        "verdict": "CLEAN", "tip_sha": rollback, "base_sha": verified,
+        "reviewed_blobs": host.rrc.range_blobs(host.main, verified, rollback),
+    }))
+    monkeypatch.setattr(host.land, "deployment_command", lambda *args, **kwargs: 0)
+    assert host.run()["deployment"]["status"] == "verified"
+
+
 def test_fleet_recovers_owned_checkout_when_a_successor_rewinds_to_the_accepted_tip(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
