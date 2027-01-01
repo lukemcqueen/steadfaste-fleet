@@ -526,7 +526,7 @@ def test_fleet_rechecks_checkout_branch_after_receipt_admission(tmp_path, monkey
     base = git(host.origin, "rev-parse", "main")
     candidate = host.branch("candidate", file="candidate.txt")
     host.close(candidate)
-    monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")
+    _passing_promotion_tests(host, monkeypatch)
     admit = host.land.Landing.admit_deployment
 
     def admit_then_switch(landing, *args, **kwargs):
@@ -551,7 +551,7 @@ def test_fleet_does_not_dispatch_after_remote_rewinds_during_normal_deployment_p
     topic = host.branch("accepted", file="accepted.txt")
     tip = git(topic, "rev-parse", "HEAD")
     host.close(topic)
-    monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")
+    _passing_promotion_tests(host, monkeypatch)
     snapshot = host.land.Landing.snapshot_expected_manifest
 
     def snapshot_and_rewind(landing, updater, path, expected_tip):
@@ -593,7 +593,7 @@ def test_fleet_rewind_restores_an_owned_checkout_after_interrupted_verification(
     repo = host.land.Repo(host.main)
     live, old_map, changed_map = _rewriting_push_hook(host, monkeypatch)
     hook = host.hooks / "pre-push"
-    monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")
+    _passing_promotion_tests(host, monkeypatch)
 
     def interrupted(argv, *args, **kwargs):
         if argv[0] == sys.executable:
