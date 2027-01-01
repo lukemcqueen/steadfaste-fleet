@@ -984,8 +984,12 @@ def test_rereview_preserves_durable_blocker_scope_when_sibling_is_independently_
         assert not scope.intersection(resolved["remaining_paths"])
 
 
-@pytest.mark.parametrize(("overlap", "uncovered"), [(True, False), (False, False), (False, True)])
-def test_rereview_resumes_durable_blocker_contexts_with_the_same_evidence(batch, monkeypatch, overlap, uncovered):
+@pytest.mark.parametrize(("overlap", "uncovered", "retry"), [
+    (True, False, None), (False, False, "blocked timeout"),
+    (False, True, None), (False, True, "pending timeout"), (False, True, "coverage moved"),
+])
+def test_rereview_resumes_durable_blocker_contexts_with_the_same_evidence(batch, monkeypatch, overlap, uncovered,
+                                                                         retry):
     mod, template, blobs, diffs = batch
     repo = Path("/tmp")
     paths = ["f00.py", "f01.py", "f02.py"] if overlap else ["f00.py", "f01.py", "f02.py", "f03.py"]
@@ -1055,10 +1059,35 @@ def test_rereview_resumes_durable_blocker_contexts_with_the_same_evidence(batch,
                       lambda _, cycle: cycle.update(_focused_review_range=("test-base", "other-head")))
         assert "the tested range changed" in mod._rereview_change(args).content[0].text
         assert calls == [order[0]]
+    def timeout(*args, **kwargs):
+        raise mod.CodexReviewTimeout("fixture transport timed out before a verdict")
+
+    if retry == "blocked timeout":
+        with monkeypatch.context() as transport:
+            transport.setattr(mod, "_call_reviewer", timeout)
+            timed_out = mod._rereview_change(args)
+        assert "blocking finding" in timed_out.content[0].text
+        assert lock["close_refused"]["bulk_continuation"] == continuation
+        assert calls == [order[0]]
     completed = mod._rereview_change(args)
     if uncovered:
         assert "Cannot close yet" in completed.content[0].text
-        assert lock["close_refused"]["bulk_continuation"]["remaining"] == ["z-uncovered.py"]
+        remaining = lock["close_refused"]["bulk_continuation"]
+        assert remaining["remaining"] == ["z-uncovered.py"]
+        if retry == "pending timeout":
+            with monkeypatch.context() as transport:
+                transport.setattr(mod, "_call_reviewer", timeout)
+                timed_out = mod._rereview_change(args)
+            assert "Cannot close yet" in timed_out.content[0].text
+            assert lock["close_refused"]["bulk_continuation"] == remaining
+            assert calls == order
+        if retry == "coverage moved":
+            with mod._db() as conn:
+                conn.execute("DELETE FROM bulk_path_reviews WHERE path='f00.py'")
+            refused = mod._rereview_change(args)
+            assert "outstanding exact review paths changed" in refused.content[0].text
+            assert calls == order
+            return
         completed = mod._rereview_change(args)
         order = [*order, ["z-uncovered.py"]]
     assert "passed bulk re-review" in completed.content[0].text

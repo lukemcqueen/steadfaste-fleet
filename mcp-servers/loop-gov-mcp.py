@@ -3128,6 +3128,7 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
     blockers_before = {}
     write_failed = False
     codex_error = ""
+    transient_failure = False
     conn = None
     required_depth = ctx.get("review_depth", "routine")
     force_review = ctx.get("force_review", frozenset())
@@ -3165,6 +3166,9 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
         expected_blockers = ctx.get("expected_blockers")
         if expected_blockers is not None and blockers_before != expected_blockers:
             raise _FocusedReviewRangeChanged("The outstanding exact blocker verdicts changed. Supply updated evidence.")
+        expected_remaining = ctx.get("expected_remaining")
+        if expected_remaining is not None and set(blobs) - _bulk_covered_paths(rows) != set(expected_remaining):
+            raise _FocusedReviewRangeChanged("The outstanding exact review paths changed. Supply updated evidence.")
         original_force = force_review
         if _bulk_blocker_siblings(rows, original_force) - original_force:
             force_review = _next_bulk_blocker_scope(rows, original_force, blobs.keys())
@@ -3219,6 +3223,9 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
                 raise
             except Exception as exc:
                 write_failed = bool(replies)
+                transient_failure = not write_failed and isinstance(
+                    exc, (CodexReviewTimeout, TimeoutError, subprocess.TimeoutExpired)
+                )
                 unpersisted_blockers = {path: row for path, row in replies.items()
                                         if _blocking_findings(row["findings_json"])[0]}
                 unrecorded_context = {path: sorted(replies) for path in unpersisted_blockers}
@@ -3259,6 +3266,7 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
         "unrecorded_context": unrecorded_context,
         "progressed_blockers": blockers_after if durable_progress else {},
         "durable_progress": durable_progress,
+        "transient_failure": transient_failure,
         "recorded_forced_context": bool(force_review == ctx.get("force_review") and force_review and force_recorded),
         "bulk_coverage": (base, head, ctx["rules_rev"], {path: blobs[path] for path in covered},
                           {path: keys[path][3] for path in covered},
@@ -3383,6 +3391,7 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
         "recheck_blockers": bool(cycle.get("_recheck_bulk_blockers")),
         "force_review": cycle.get("_force_bulk_review", frozenset()),
         "expected_blockers": cycle.get("_bulk_expected_blockers"),
+        "expected_remaining": cycle.get("_bulk_expected_remaining"),
         "require_existing_blocker": cycle.get("_require_existing_bulk_blocker"),
     }
     evidence = "\n".join(str(note) for note in (cycle.get("outcome_note"), cycle.get("close_note")) if note)
@@ -3458,6 +3467,20 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
     if pb.get("calls"):
         log.info("bulk close review: reviewed %d blob(s) of the push range in one request "
                  "(%d still unreviewed)", pb["calls"], len(remaining))
+    continuation = cycle.get("_bulk_continuation") if pb.get("transient_failure") else None
+    pending_paths = set(pb.get("remaining_paths", ()))
+    expected_paths = set(cycle.get("_bulk_expected_remaining") or ())
+    progressed = retired_unwritten or pb.get("durable_progress") or (
+        pb.get("calls") and not pb.get("blocking") and pending_paths < expected_paths
+    )
+    if progressed and pending_paths and ctx["recheck_blockers"] and ctx["focused_range"]:
+        continuation = {
+            "note": hashlib.sha256(cycle["outcome_note"].encode()).hexdigest(),
+            "range": list(ctx["focused_range"]),
+            "blockers": pb.get("progressed_blockers") or {},
+            "remaining": sorted(pending_paths),
+        }
+    continuation_options = {"bulk_continuation": continuation} if continuation else {}
     if pb.get("blocking"):
         _fj = json.dumps(pb["blocking"])
         log.error("per-blob close pass: %d blocking finding(s) — refusing the close",
@@ -3483,15 +3506,7 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
                        f"range; {len(remaining)} blob(s) still unreviewed",
                        replace=True)
         if not unrecorded:
-            continuation = None
-            if ctx["recheck_blockers"] and ctx["focused_range"] and pb.get("progressed_blockers"):
-                continuation = {
-                    "note": hashlib.sha256(cycle["outcome_note"].encode()).hexdigest(),
-                    "range": list(ctx["focused_range"]),
-                    "blockers": pb["progressed_blockers"],
-                }
-            options = {"bulk_continuation": continuation} if continuation else {}
-            _mark_close_refused(cycle.get("id", 0), "FINDINGS", _fj, lock, **options)
+            _mark_close_refused(cycle.get("id", 0), "FINDINGS", _fj, lock, **continuation_options)
         return CallToolResult(content=[TextContent(type="text", text=(
             "❌ Self-adversarial review FAILED on a per-blob verdict — this change cannot "
             "close.\n\n"
@@ -3513,19 +3528,7 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
             ))])
         judged_shas = list(pb.get("already_judged") or [])
         never_judged = [sha for sha in remaining if sha not in set(judged_shas)]
-        options = {}
-        pending_paths = set(pb.get("remaining_paths", ()))
-        expected_paths = set(cycle.get("_bulk_expected_remaining", ()))
-        if ctx["recheck_blockers"] and ctx["focused_range"] and pending_paths and (
-            retired_unwritten or pb.get("durable_progress") or (pb.get("calls") and pending_paths < expected_paths)
-        ):
-            options["bulk_continuation"] = {
-                "note": hashlib.sha256(cycle["outcome_note"].encode()).hexdigest(),
-                "range": list(ctx["focused_range"]),
-                "blockers": {},
-                "remaining": sorted(pending_paths),
-            }
-        _mark_close_refused(cycle.get("id", 0), "REVIEW_PENDING", "[]", lock, **options)
+        _mark_close_refused(cycle.get("id", 0), "REVIEW_PENDING", "[]", lock, **continuation_options)
         # Name a reviewer FAILURE separately from a blob nobody has got to yet: the
         # first is a call that ran out of wall clock (latency, retryable), the second
         # is work still queued. Collapsing them hides which one is happening.
@@ -8664,7 +8667,8 @@ def _rereview_change(args: dict) -> CallToolResult:
             ))], isError=True)
         if continuing_bulk:
             cycle["_bulk_expected_blockers"] = continuation["blockers"]
-            cycle["_bulk_expected_remaining"] = continuation.get("remaining", ())
+            cycle["_bulk_expected_remaining"] = continuation.get("remaining")
+            cycle["_bulk_continuation"] = continuation
 
         # Recovery of an unwritten batch can need multiple review windows. Its
         # already-admitted evidence may continue only while that write debt remains.
