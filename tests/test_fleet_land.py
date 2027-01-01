@@ -2488,10 +2488,15 @@ def test_restart_after_accepted_singleton_holds_dependents_if_main_rewinds(host,
     assert git(host.origin, "rev-parse", "main") == base
 
 
-def test_unknown_push_response_and_rewind_hold_already_accepted_commit(host, monkeypatch):
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_unknown_push_response_and_rewind_hold_already_accepted_commit(host, monkeypatch, interrupted):
     base = git(host.origin, "rev-parse", "main")
     topic = host.branch("accepted", file="accepted.txt")
     tip = git(topic, "rev-parse", "HEAD")
+    dependent = host.tmp / "wt-dependent"
+    git(host.main, "worktree", "add", "-q", "-b", "dependent", str(dependent), tip)
+    second = host.commit(dependent, "dependent.txt", "depends on the accepted push\n")
+    host.receipt(dependent, second)
     host.close(topic)
     real = host.land.git
 
@@ -2500,13 +2505,23 @@ def test_unknown_push_response_and_rewind_hold_already_accepted_commit(host, mon
         if args[0] != "push":
             return result
         assert result.returncode == 0 and git(host.origin, "rev-parse", "main") == tip
+        host.close(dependent)
         git(host.origin, "update-ref", "refs/heads/main", base, tip)
+        if interrupted:
+            raise KeyboardInterrupt()
         return subprocess.CompletedProcess(args, 128, "", "fixture lost the push response")
 
     with monkeypatch.context() as transient:
         transient.setattr(host.land, "git", git_without_reply)
+        if interrupted:
+            with pytest.raises(KeyboardInterrupt):
+                host.run()
+        else:
+            result = host.run()
+    if interrupted:
         result = host.run()
-    assert "did not confirm" in result["failed"][tip]
+    assert "unconfirmed" in result["failed"][second] or "did not confirm" in result["failed"][second]
+    assert tip in result["failed"]
     host.started.clear()
     assert host.land.sweep() == 0 and not host.started
     host.run()
@@ -2731,6 +2746,33 @@ def test_ordinary_reconciliation_keeps_the_first_forward_observation(host, monke
     assert "rewound or diverged" in result["failed"][second]
     assert not host.on_main(dependent)
     assert git(host.origin, "rev-parse", "main") == accepted_tip
+
+
+
+def test_ordinary_ancestry_error_preserves_floor_and_push_journal(host, monkeypatch):
+    base = git(host.origin, "rev-parse", "main")
+    topic = host.branch("first", file="first.txt")
+    tip = git(topic, "rev-parse", "HEAD")
+    host.close(topic)
+    repo = host.land.Repo(host.main)
+    floor = {"tip": tip}
+    journal = {"base": base, "tip": tip, "branches": ["first"],
+               "candidates": [{"branch": "first", "tip": tip}], "accepted": True}
+    host.land.write_json(repo.last, {"ordinary_floor": floor})
+    host.land.write_json(repo.in_flight, journal)
+    normal_git = host.land.git
+
+    def ancestry_error(path, *args, **kwargs):
+        if args == ("merge-base", "--is-ancestor", tip, base):
+            return subprocess.CompletedProcess(args, 128, "", "fixture ancestry unavailable")
+        return normal_git(path, *args, **kwargs)
+
+    monkeypatch.setattr(host.land, "git", ancestry_error)
+    result = host.run()
+    assert "fixture ancestry unavailable" in " ".join(result["notes"])
+    assert host.land.read_json(repo.last)["ordinary_floor"] == floor
+    assert host.land.read_json(repo.in_flight) == journal
+    assert git(host.origin, "rev-parse", "main") == base
 
 
 def test_no_answer_from_the_tests_pushes_nothing_and_keeps_the_record(host):

@@ -202,6 +202,22 @@ def test_a_missing_receipt_is_could_not_verify_not_a_pass():
         print("  missing receipt -> exit 2, not a pass ✓")
 
 
+
+def test_pinned_verifier_ignores_replacement_checker_in_canonical_checkout(tmp_path):
+    repo, source, base, deployed, manifest, receipt_dir = _fixture(tmp_path)
+    source.write_text("v2\n")
+    assert _git(repo, "commit", "-qam", "deploy change").returncode == 0
+    assert _git(repo, "push", "-q", "origin", "main").returncode == 0
+    deployed.write_text("v2\n")
+    (repo / "ops/scripts/lib/review-receipt-check.py").write_text("print('1 fabricated')\n")
+    result = _run(*_args(repo, base, manifest, receipt_dir))
+    assert result.returncode == 2, result.stdout
+    _receipt(receipt_dir, repo, _tip(repo), base)
+    (repo / "ops/scripts/lib/review-receipt-check.py").write_text("raise SystemExit(1)\n")
+    result = _run(*_args(repo, base, manifest, receipt_dir))
+    assert result.returncode == 0, result.stdout
+
+
 def test_a_receipt_that_is_not_clean_fails():
     with tempfile.TemporaryDirectory() as td:
         repo, source, base, deployed, manifest, receipt_dir = _fixture(td)

@@ -146,6 +146,7 @@ def _sibling(name):
 
 _ALWAYS_REVIEW_REL = "ops/scripts/lib/always-review-paths.txt"
 _RECEIPT_CHECK_REL = "ops/scripts/lib/review-receipt-check.py"
+_RECEIPT_CHECK = Path(__file__).resolve().parents[3] / _RECEIPT_CHECK_REL
 
 
 def _always_review_patterns(repo):
@@ -165,7 +166,7 @@ def _receipt_authorises(repo, receipt_path, tip, base):
     looser implementation of this rule is how a receipt earned for one range comes to
     authorise another.
     """
-    checker = repo / _RECEIPT_CHECK_REL
+    checker = _RECEIPT_CHECK
     if not checker.is_file():
         return None
     try:
@@ -179,7 +180,7 @@ def _receipt_authorises(repo, receipt_path, tip, base):
 
 def _covering_receipt(repo, receipt_dir, tip, base):
     """Find the canonical push-gate evidence, including an unedited merge of reviewed parents."""
-    checker = repo / _RECEIPT_CHECK_REL
+    checker = _RECEIPT_CHECK
     try:
         result = subprocess.run(
             [sys.executable, str(checker), "--scan-repo", str(receipt_dir), tip, base, "--repo", str(repo)],

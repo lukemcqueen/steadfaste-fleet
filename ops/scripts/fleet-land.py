@@ -496,8 +496,11 @@ def deployment_command(command, cwd, limit, lock_fd=None, **guard_options):
     return rc
 
 
-def is_ancestor(repo, old, new) -> bool:
-    return git(repo, "merge-base", "--is-ancestor", old, new).returncode == 0
+def is_ancestor(repo, old, new, *, strict=False) -> bool:
+    result = git(repo, "merge-base", "--is-ancestor", old, new)
+    if strict and result.returncode not in (0, 1):
+        raise Stop(f"could not check ancestry of {old} and {new}: {result.stderr.strip()}")
+    return result.returncode == 0
 
 
 def state_dir() -> Path:
@@ -931,8 +934,7 @@ class Landing:
     def hold_rewound_candidates(self, records, why=None):
         if why is None:
             why = "origin/main rewound or diverged during landing; reconcile with current main and close again"
-            records = [*records, *self.repo.records()]
-        for rec in {r["tip"]: r for r in records}.values():
+        for rec in {r["tip"]: r for r in [*records, *self.repo.records()]}.values():
             self.failed[rec["tip"]] = why
             self.left_out(rec, why)
         self.save()
@@ -944,7 +946,7 @@ class Landing:
         floor = (self.ordinary_floor or {}).get("tip")
         if floor == tip:
             return
-        if floor and not is_ancestor(self.repo.main, floor, tip):
+        if floor and not is_ancestor(self.repo.main, floor, tip, strict=True):
             in_flight = read_json(self.repo.in_flight)
             self.ordinary_floor = None
             why = self.hold_rewound_candidates([*affected, *(in_flight.get("candidates") or ())])
@@ -958,7 +960,7 @@ class Landing:
         affected = records if cohort is None else cohort
         for _ in range(MAX_ROUNDS):
             base = self.fetch()
-            if any(floor and not is_ancestor(self.repo.main, floor, base)
+            if any(floor and not is_ancestor(self.repo.main, floor, base, strict=True)
                    for floor in (self.pushed, cohort_base)):
                 self.ordinary_floor = None
                 raise Stop(self.hold_rewound_candidates(affected))
@@ -1014,7 +1016,7 @@ class Landing:
                         journal["accepted"] = True
                         write_json(self.repo.in_flight, journal)
                         observed = self.fetch()
-                        if not is_ancestor(self.repo.main, tip, observed):
+                        if not is_ancestor(self.repo.main, tip, observed, strict=True):
                             why = self.hold_rewound_candidates(affected)
                             self.repo.in_flight.unlink(missing_ok=True)
                             raise Stop(why)
@@ -1029,7 +1031,7 @@ class Landing:
                     return True
                 if fleet:
                     self.keep_unresolved_deploy_map(journal)
-                elif not is_ancestor(self.repo.main, base, now):
+                elif not is_ancestor(self.repo.main, base, now, strict=True):
                     why = self.hold_rewound_candidates(affected)
                     self.repo.in_flight.unlink(missing_ok=True)
                     raise Stop(why)
@@ -1064,7 +1066,7 @@ class Landing:
             else:
                 candidates = push.get("candidates") or self.repo.records()
                 floor = tip if push.get("accepted") else base
-                if not is_ancestor(self.repo.main, floor, remote_tip):
+                if not is_ancestor(self.repo.main, floor, remote_tip, strict=True):
                     self.result["notes"].append(self.hold_rewound_candidates(candidates))
                 elif not push.get("accepted"):
                     reason = "an interrupted push has an unconfirmed outcome; reconcile with current main and close again"
