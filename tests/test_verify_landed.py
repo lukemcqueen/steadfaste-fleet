@@ -103,6 +103,25 @@ def test_recovery_checks_unchanged_mappings_against_the_exact_tip(tmp_path):
     assert "1 current sources checked" in restored.stdout
 
 
+def test_checks_new_destination_for_unchanged_source_without_previous_manifest(tmp_path):
+    repo, source, base, deployed, manifest, receipt_dir = _fixture(tmp_path)
+    registry = repo / "install-registry.sh"
+    registry.write_text("register mcp-servers/loop-gov-mcp.py\n")
+    assert _git(repo, "add", "install-registry.sh").returncode == 0
+    assert _git(repo, "commit", "-qm", "register an existing source").returncode == 0
+    assert _git(repo, "push", "-q", "origin", "main").returncode == 0
+    destination = deployed.with_name("new-copy.py")
+    manifest.write_text(f"mcp-servers/loop-gov-mcp.py\t{destination}\n")
+
+    args = _args(repo, base, manifest, receipt_dir, ("--require-deploy-map",))
+    missing = _run(*args)
+    assert missing.returncode == 2 and str(destination) in missing.stdout
+    destination.write_bytes(source.read_bytes())
+    verified = _run(*args)
+    assert verified.returncode == 0, verified.stdout + verified.stderr
+    assert "1 current sources checked" in verified.stdout
+
+
 def test_passes_when_all_three_checks_hold():
     with tempfile.TemporaryDirectory() as td:
         repo, source, base, deployed, manifest, receipt_dir = _fixture(td)

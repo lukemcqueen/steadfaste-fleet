@@ -385,7 +385,7 @@ def main() -> int:
                         continue
                     # New, moved and reassigned destinations need verification even
                     # when their current sources did not change in Git.
-                    if (not args.verify_all_deployed and name not in deploy_changes
+                    if (previous and not args.verify_all_deployed and name not in deploy_changes
                             and all((name, destination) in old_map for old_map in previous)):
                         continue
                     checked.add(name)
