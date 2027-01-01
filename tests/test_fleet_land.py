@@ -313,22 +313,31 @@ def test_fleet_retains_combined_protected_candidate_when_staging_review_is_missi
 
 
 @pytest.mark.parametrize("publish_only", [False, True])
-@pytest.mark.parametrize("replace_retained", [False, True])
-def test_named_retained_candidate_cannot_reintroduce_withdrawn_work(tmp_path, monkeypatch, publish_only, replace_retained):
+@pytest.mark.parametrize(("replace_retained", "single"), [(False, False), (True, False), (True, True)])
+def test_named_retained_candidate_cannot_reintroduce_withdrawn_work(
+    tmp_path, monkeypatch, publish_only, replace_retained, single,
+):
     host = Host(tmp_path, monkeypatch, publish=True)
     one = host.branch("one", file="first.py")
-    two = host.branch("two", file="second.py")
     host.close(one)
-    host.close(two)
+    if single:
+        host.commit(host.main, "advanced-main.txt", "create a divergent single-source merge")
+        git(host.main, "push", "-q", "origin", "main")
+    else:
+        two = host.branch("two", file="second.py")
+        host.close(two)
     repo = host.land.Repo(host.main)
     landing = host.land.Landing(repo)
     base = landing.fetch()
     reviewed = landing.candidates()
     named = host.tmp / "named-candidate"
     git(host.main, "worktree", "add", "-q", "-b", "named-candidate", str(named), base)
-    git(named, "merge", "--no-edit", git(one, "rev-parse", "HEAD"))
-    git(named, "merge", "--no-edit", git(two, "rev-parse", "HEAD"))
+    first_tip = git(one, "rev-parse", "HEAD")
+    git(named, "merge", "--no-edit", first_tip)
+    if not single:
+        git(named, "merge", "--no-edit", git(two, "rev-parse", "HEAD"))
     tip = git(named, "rev-parse", "HEAD")
+    assert tip != first_tip
     landing.retain_combined_review(base, tip, reviewed)
     host.receipt(named, tip)
     host.close(named)
@@ -1964,21 +1973,27 @@ def test_interrupted_accepted_push_retains_dirty_ordinary_checkout_for_sweep(hos
     assert git(host.main, "rev-parse", "HEAD") == tip and not repo.pending_deployment.exists()
 
 
-def test_gone_cleanup_preserves_branch_when_ancestry_query_fails(host, monkeypatch):
+@pytest.mark.parametrize("check", ["ancestry", "show-ref"])
+def test_gone_cleanup_preserves_and_reports_an_indeterminate_branch(host, monkeypatch, capsys, check):
     topic = host.branch("one", 1)
     repo = host.land.Repo(topic)
     tip = git(topic, "rev-parse", "HEAD")
     host.close(topic)
     actual = host.land.git
 
+    command = (("merge-base", "--is-ancestor", tip, "refs/heads/one") if check == "ancestry"
+               else ("show-ref", "--verify", "--quiet", "refs/heads/one"))
+
     def fail(repo, *args, **kwargs):
-        if args == ("merge-base", "--is-ancestor", tip, "refs/heads/one"):
+        if args == command:
             return subprocess.CompletedProcess(args, 128, "", "read failure")
         return actual(repo, *args, **kwargs)
 
     with monkeypatch.context() as broken:
         broken.setattr(host.land, "git", fail)
         assert not host.run()["landed"]
+        diagnostic = capsys.readouterr().err
+        assert "retaining refs/heads/one" in diagnostic and "read failure" in diagnostic
         assert repo.record_path("one").is_file()
     assert host.run()["landed"] == ["one"]
 

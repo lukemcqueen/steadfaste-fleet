@@ -613,8 +613,10 @@ class Repo:
                 elif exists.returncode == 0:
                     target = found if is_ancestor(self.main, tip, branch, strict=True) else gone
                     target.append(rec)
-            except Stop:
-                continue  # Indeterminate ancestry cannot delete a queued record.
+                else:
+                    raise Stop(f"git show-ref returned {exists.returncode}: {exists.stderr.strip()}")
+            except Stop as exc:
+                print(f"fleet-land: retaining {branch} ({tip[:9]}): {exc}", file=sys.stderr)
         return sorted(found, key=lambda r: r.get("at", 0)), gone
 
     def close_record_ready(self, record: dict, locks: list) -> bool:
@@ -1267,8 +1269,8 @@ class Landing:
         }
         previous = read_json(self.repo.pending_combined_review)
         for candidate in (previous, retained):
-            if len(candidate.get("cohort", ())) > 1:
-                candidate_tip = candidate["tip"]
+            candidate_tip = candidate.get("tip")
+            if any(source_tip != candidate_tip for _, source_tip in candidate.get("cohort", ())):
                 path = self.repo.dir / f"combined-cohort-{candidate_tip}.json"
                 if not path.exists():
                     write_json(path, candidate)
