@@ -1933,6 +1933,7 @@ def test_pending_ordinary_update_requires_live_main_to_contain_tip(host, monkeyp
     base, tip = git(host.origin, "rev-parse", "main"), git(topic, "rev-parse", "HEAD")
     git(topic, "push", "-q", "origin", f"{tip}:refs/heads/main")
     git(host.main, "fetch", "-q", "origin", "main")
+    repo.dir.mkdir(parents=True)
     host.land.write_json(repo.pending_deployment, {"status": "pending", "base": base, "tip": tip})
     if failure == "rewind":
         git(host.origin, "update-ref", "refs/heads/main", base)
