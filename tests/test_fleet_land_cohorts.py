@@ -306,3 +306,45 @@ def test_fleet_full_receipt_replaced_during_reservation_lock_blocks_promotion(tm
     assert checks == [True, True] and not host.runs()
     assert result["candidate"]["tip"] == tip
     assert git(host.origin, "rev-parse", "main") == base
+
+
+def test_fleet_uses_candidate_selector_for_tests_and_deployment_receipts(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet", publish=True)
+    topic = host.branch("topic", 1)
+    candidate_selector = topic / "ops/scripts/lib/test-select.py"
+    candidate_selector.parent.mkdir(parents=True)
+    tip = host.commit(topic, str(candidate_selector.relative_to(topic)), "raise SystemExit(3)")
+    base = git(host.origin, "rev-parse", "main")
+    host.receipt(topic, tip)
+    host.close(topic)
+    load = host.land._pinned_receipt_lib
+    checks = []
+
+    def load_policy(name, tree):
+        lib = load(name, tree)
+        if name == "test-receipt-check":
+            lib.__file__ = str(tree / "ops/scripts/lib/test-receipt-check.py")
+            lib.touches_always_review = lambda *_: False
+
+            def scan(_state, _slug, _tree, _base, _tip, need_full=False):
+                checks.append(need_full)
+                if len(checks) == 1 or len(checks) >= 4:
+                    return (None, "fixture only has targeted coverage") if need_full else ("targeted", "")
+                return "passing-full-receipt", ""
+
+            lib.scan = scan
+        return lib
+
+    monkeypatch.setattr(host.land, "_pinned_receipt_lib", load_policy)
+    host.runner("exit 0")
+    landing = host.land.Landing(host.land.Repo(host.main))
+    # Capture deployment admission after the accepted promotion, without installing anything in this fixture.
+    monkeypatch.setattr(landing, "begin_deployment", lambda *_: landing.result.update(
+        deployment={"status": "pending", "base": base, "tip": tip}))
+    assert landing.attempt(landing.candidates())
+    assert host.runs() == [f"fleet-test.sh --full --alone --base {base}"]
+    assert git(host.origin, "rev-parse", "main") == tip
+    pending = landing.result["deployment"]
+    assert not landing.admit_deployment(pending, topic, topic, False)
+    assert pending["status"] == "pending" and checks == [True, True, True, True]

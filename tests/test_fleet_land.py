@@ -2679,7 +2679,8 @@ def test_rewind_after_an_accepted_singleton_stops_dependent_topics(host, monkeyp
     assert "rewound or diverged" in result["failed"][second]
     assert git(host.origin, "rev-parse", "main") == base
     host.started.clear()
-    assert host.land.sweep() == 0 and not host.started
+    assert host.land.sweep() == 0
+    assert host.started == ([("--if-idle",)] if phase == "after-fetch" else [])
     host.run()
     assert git(host.origin, "rev-parse", "main") == base
 

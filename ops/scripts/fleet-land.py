@@ -1105,10 +1105,11 @@ class Landing:
         write_json(self.repo.published_candidate, self.result["candidate"])
         self.say(f"published {branch} at {tip[:9]}")
 
-    def needs_full_tests(self, tree, base, require_full=False):
+    def needs_full_tests(self, tree, base, require_full=False, *, policy=None):
         if require_full:
             return True
-        sel = subprocess.run([sys.executable, str(HERE / "lib/test-select.py"), "--repo", str(tree), "--base", base],
+        selector = Path(policy.__file__).with_name("test-select.py") if policy else HERE / "lib/test-select.py"
+        sel = subprocess.run([sys.executable, str(selector), "--repo", str(tree), "--base", base],
                              capture_output=True, text=True, stdin=subprocess.DEVNULL)
         if sel.returncode not in (0, 3):
             raise Stop(f"could not select landing tests (exit {sel.returncode}): {sel.stderr.strip()[-400:]}")
@@ -1119,7 +1120,8 @@ class Landing:
         fleet = self.is_fleet()
         trc = _pinned_receipt_lib("test-receipt-check", tree) if fleet else _lib("test-receipt-check")
         tip = out(tree, "rev-parse", "HEAD")
-        full = self.needs_full_tests(tree, base, require_full or trc.touches_always_review(tree, base, tip))
+        full = self.needs_full_tests(tree, base, require_full or trc.touches_always_review(tree, base, tip),
+                                     policy=trc if fleet else None)
         if trc.scan(state_dir(), self.repo.slug, tree, base, tip, full)[0]:
             self.say("tests: a receipt covers this result already")
             return ""
@@ -1363,7 +1365,7 @@ class Landing:
                     review_base = self.deployment_review_base(plan)
                     needs_exact_review = policy.touches_always_review(tree, review_base, tip)
                     require_full = self.needs_full_tests(
-                        tree, review_base, self.deployment_needs_full_tests(plan, needs_exact_review))
+                        tree, review_base, self.deployment_needs_full_tests(plan, needs_exact_review), policy=policy)
                     if needs_exact_review and not self.exact_deployment_review(tree, tree, review_base, tip):
                         self.retain_combined_review(base, tip, merged)
                         raise Stop(f"no review receipt for exact landing range {review_base}..{tip}; "
@@ -1698,12 +1700,14 @@ class Landing:
         needs_review = registry_changed or trc.touches_always_review(verifier, review_base, tip)
         same_tip_restore = restoring and base == tip == deployment["restore_base"]
         prior_receipt = bool(deployment.get("earlier_receipt_pending") or deployment.get("verify_base"))
-        need_full = self.deployment_needs_full_tests(deployment, needs_review, restoring=restoring)
         if same_tip_restore and not prior_receipt:
             # A rejected first push never introduced a remote change. The
             # pre-push map and full pinned byte check below govern restoration.
             receipt, reason = trc.NONE_NEEDED, ""
         else:
+            need_full = self.needs_full_tests(
+                source, review_base, self.deployment_needs_full_tests(deployment, needs_review, restoring=restoring),
+                policy=trc)
             receipt, reason = trc.scan(state_dir(), self.repo.slug, source, review_base, tip, need_full)
         if not receipt:
             self.result["notes"].append(f"deployment verification pending: no test receipt for {tip[:9]} ({reason})")
