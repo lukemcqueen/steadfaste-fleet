@@ -133,13 +133,16 @@ def pack_review_entries(metadata, candidates, max_files, max_bytes, required_pat
             return [], [f"The original blocking review requires {len(required_paths)} paths, "
                         f"over the {max_files}-path limit. Reduce the range by reverting unrelated "
                         "changes in the original group to the target branch, then rerun focused tests."]
-        if required_paths <= sizes.keys():
-            required_bytes = envelope_size + sum(sizes[path] for path in required_paths)
-            if required_bytes > max_bytes:
-                return [], [f"The original blocking review requires {required_bytes} bytes together, "
-                            f"over the {max_bytes}-byte batch limit. Reduce the replacement "
-                            "patches or revert unrelated changes in the original group to the target branch, "
-                            "then rerun focused tests and retry the complete group."]
+        missing = sorted(required_paths - sizes.keys())
+        if missing:
+            return [], ["The original blocking review lacks required paths: " + ", ".join(missing)]
+        required_bytes = envelope_size + sum(sizes[path] for path in required_paths)
+        if required_bytes > max_bytes:
+            return [], [f"The original blocking review requires {required_bytes} bytes together, "
+                        f"over the {max_bytes}-byte batch limit. Reduce the replacement "
+                        "patches or revert unrelated changes in the original group to the target branch, "
+                        "then rerun focused tests and retry the complete group."]
+        candidates = sorted(candidates, key=lambda item: item[0]["path"] not in required_paths)
     material_bytes = envelope_size
     for entry, size in candidates:
         if envelope_size + size > max_bytes:

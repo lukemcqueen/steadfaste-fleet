@@ -263,7 +263,8 @@ class ProgressPlugin:
             positional = source == "ARGS" or started_in != self.root.resolve()
             if source is None and not narrowing and not positional:
                 try:
-                    positional = any((d / a).exists() for a in asked if not a.startswith("-")
+                    positional = any((d / a.split("::", 1)[0]).exists()
+                                     for a in asked if not a.startswith("-")
                                      for d in (self.root, started_in))
                 except OSError:
                     positional = True  # Unknown input cannot count as a whole suite.

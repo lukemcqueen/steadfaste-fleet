@@ -1273,6 +1273,9 @@ class Landing:
                 if needs_exact_review and not self.exact_deployment_review(tree, tree, review_base, tip):
                     self.retain_combined_review(base, tip, reviewed)
                     raise Stop(f"review coverage changed while testing exact landing range {review_base}..{tip}")
+                queued = {record["branch"]: record for record in self.repo.records()}
+                if any(queued.get(record["branch"]) != record for record in merged):
+                    raise Stop(f"the landing queue changed while testing {tip[:9]}; the candidate was not promoted")
                 # A detached combined merge may have no branch of its own.
                 out(self.repo.main, "update-ref", RECOVERY_REFS + tip, tip)
                 write_json(self.repo.in_flight, journal)

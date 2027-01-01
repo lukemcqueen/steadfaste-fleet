@@ -693,6 +693,20 @@ def test_changing_only_bulk_instructions_invalidates_reviews(batch, monkeypatch)
     assert requests == [list(blobs), list(blobs)]
 
 
+def test_required_group_is_packed_before_optional_entries(batch):
+    from fleet_lib.review_patch import pack_review_entries
+
+    optional = ({"path": "a-optional.py"}, 100)
+    one = ({"path": "b-required.py"}, 70)
+    two = ({"path": "c-required.py"}, 70)
+    required = {"b-required.py", "c-required.py"}
+    files, refused = pack_review_entries({}, [optional, one, two], 3, 180, required)
+    assert [entry["path"] for entry in files] == sorted(required)
+    assert not refused
+    files, refused = pack_review_entries({}, [optional, one], 3, 180, required)
+    assert not files and "lacks required paths: c-required.py" in refused[0]
+
+
 def test_failed_clean_refresh_cannot_claim_progress_over_another_blocker(batch, monkeypatch):
     mod, template, blobs, _ = batch
     path_a, path_b = tuple(blobs)[:2]

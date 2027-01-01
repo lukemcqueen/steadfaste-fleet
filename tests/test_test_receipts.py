@@ -94,6 +94,17 @@ def _scan(tmp_path, root, base, tip="HEAD", *flags):
     return r.stdout.strip()
 
 
+def test_explicit_node_cannot_issue_full_receipt_without_args_source(repo, tmp_path):
+    _write(repo, {"conftest.py": "def pytest_configure(config):
+    config.args_source = None
+"})
+    result = _pytest(repo, tmp_path, "tests/test_a.py::test_a")
+    assert result.returncode == 0, result.out
+    receipt, = _receipts(tmp_path)
+    assert receipt["kind"] == "targeted"
+    assert receipt["files_partial"] == ["tests/test_a.py"]
+
+
 def test_explicit_full_verification_of_an_empty_range_needs_the_exact_tree(repo, tmp_path):
     tip = _git(repo, "rev-parse", "HEAD")
     state = tmp_path / "state"

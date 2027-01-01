@@ -1750,6 +1750,51 @@ def test_worker_publishes_combined_closed_work_before_tests_with_an_active_peer(
     assert not repo.pending_combined_review.exists()
 
 
+@pytest.mark.parametrize("queue_change", ["hold", "supersede"])
+def test_queue_change_during_tests_prevents_stale_promotion(tmp_path, monkeypatch, queue_change):
+    host = Host(tmp_path, monkeypatch, publish=True)
+    topic = host.branch("one", 1)
+    host.close(topic)
+    base, tip = git(host.origin, "rev-parse", "main"), git(topic, "rev-parse", "HEAD")
+
+    def tests(landing, tree, test_base, *args):
+        if queue_change == "hold":
+            host.close(topic, hold="new operator hold")
+        else:
+            next_tip = host.commit(topic, "later.py", "new candidate
+")
+            host.receipt(topic, next_tip)
+            host.close(topic)
+        return ""
+
+    monkeypatch.setattr(host.land.Landing, "tests", tests)
+    result = host.run()
+    assert not result["landed"]
+    assert "landing queue changed" in " ".join(result["notes"])
+    assert git(host.origin, "rev-parse", "main") == base
+    assert git(host.origin, "rev-parse", "refs/heads/" + host.land.CANDIDATE_BRANCH + tip) == tip
+
+
+def test_landing_cannot_reuse_targeted_receipt_for_selector_required_full_suite(host):
+    topic = host.branch("one", 1)
+    tip = host.commit(topic, "conftest.py", "# changed test infrastructure
+")
+    base = git(host.origin, "rev-parse", "main")
+    host.receipt(topic, tip)
+    checker = host.land._lib("test-receipt-check")
+    snapshot = checker.snapshot(topic)
+    checker.write_receipt(topic, snapshot, snapshot, {
+        "kind": "targeted", "exit_status": 0, "counts": {"pass": 4, "fail": 0},
+        "files_run_fully": sorted(p.relative_to(topic).as_posix() for p in (topic / "tests").glob("test_*.py")),
+    }, host.state)
+    assert not checker.touches_always_review(topic, base, tip)
+    found, reason = checker.scan(host.state, host.main.name, topic, base, tip, need_full=False)
+    assert found is None and "a full run is needed" in reason
+    host.close(topic)
+    assert host.run()["landed"] == ["one"]
+    assert host.runs() == ["fleet-test.sh --full --alone"]
+
+
 def test_staging_cannot_replace_a_fast_forwardable_ref_created_during_push(tmp_path, monkeypatch):
     host = Host(tmp_path, monkeypatch, publish=True)
     topic = host.branch("one", 1)
