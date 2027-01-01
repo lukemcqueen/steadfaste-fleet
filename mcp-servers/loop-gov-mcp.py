@@ -2157,8 +2157,8 @@ def _push_base(repo: Path, *, head="HEAD", deadline=None, prefer_main=False) -> 
                                 allow_status=(1,)).strip()
             if base:
                 return base
-        if _git_capture(repo, "remote", "get-url", "origin",
-                        timeout=_bulk_git_timeout(deadline), allow_status=(2,)).strip():
+        remotes = _git_capture(repo, "remote", timeout=_bulk_git_timeout(deadline), allow_status=())
+        if "origin" in remotes.splitlines():
             raise ValueError("origin/main has no usable review base; fetch the published baseline before closing")
         roots = _git_capture(repo, "rev-list", "--max-parents=0", head,
                              timeout=_bulk_git_timeout(deadline), allow_status=()).splitlines()
@@ -10395,7 +10395,11 @@ def _end_change(args: dict) -> CallToolResult:
     # refused — by which point the lock that could re-mint it was gone.
     receipt_note = _receipt_close_note(receipt_fail)
     if not delegated_tests and receipt_fail is None:
-        landing_note = _record_landing(lock, row["id"], close_note)
+        if _HOLD_LANDING.search(close_note):
+            landing_note = _record_landing(lock, row["id"], close_note)
+        elif focused_range and focused_range[0] != focused_range[1]:
+            queued = _record_landing(lock, row["id"], close_note, expect_tip=focused_range[1])
+            landing_note = f"\n\n🛬 Landing: {queued}" if queued else ""
     try:
         cleanup_note = _run_cleanup(_lock_repo(lock))
     except Exception as e:  # noqa: BLE001 — the lock is already released; cleanup never fails a close

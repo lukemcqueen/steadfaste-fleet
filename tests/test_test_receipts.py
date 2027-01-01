@@ -734,10 +734,11 @@ def _copy_with_close(tmp_path, enforce):
     return lib / LIB.name
 
 
-def test_initial_publication_requires_a_tracked_review_base(repo, gov, tmp_path):
+@pytest.mark.parametrize("empty_url", [False, True])
+def test_initial_publication_requires_a_tracked_review_base(repo, gov, tmp_path, empty_url):
     remote = tmp_path / "origin.git"
     _git(repo, "init", "--bare", str(remote))
-    _git(repo, "remote", "add", "origin", str(remote))
+    _git(repo, "remote", "add", "origin", "" if empty_url else str(remote))
     cycle = {}
     lock = {"repo_path": str(repo), "repo_slug": repo.name}
     refused = gov._focused_review_gate(lock, cycle)
@@ -747,6 +748,7 @@ def test_initial_publication_requires_a_tracked_review_base(repo, gov, tmp_path)
     # Once the remote has a baseline, a checkout at that exact commit has
     # nothing to publish. A local root and a fetched remote root are distinct.
     head = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "remote", "set-url", "origin", str(remote))
     _git(repo, "push", "-q", "origin", "HEAD:refs/heads/main")
     _git(repo, "fetch", "-q", "origin")
     assert gov._focused_review_gate(lock, cycle) is None

@@ -18,6 +18,7 @@ for one session, only caught later by the doctor at push time.
 
 import importlib.util
 import os
+import subprocess
 import tempfile
 from pathlib import Path
 
@@ -137,6 +138,44 @@ class TestEndChangeRequiresScoredCycle:
         result = mcp._end_change(args)
         assert "queued for publication" in result.content[0].text
         assert not lock.exists()
+
+    def test_ordinary_close_cannot_queue_a_commit_made_after_release(self, isolated, monkeypatch):
+        args = {"session_id": "sess_ordinary", "task_id": "task-ordinary"}
+        repo = isolated / "steadfaste-fleet"
+
+        def git(*argv):
+            return subprocess.check_output(["git", "-C", str(repo), *argv], text=True).strip()
+
+        git("config", "fleet.autoland", "true")
+        base = git("rev-parse", "HEAD")
+        git("update-ref", "refs/remotes/origin/main", base)
+        git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "reviewed")
+        tip = git("rev-parse", "HEAD")
+        mcp._begin_change({**args, "description": "test exact ordinary handoff"})
+        release = mcp._release_lock
+
+        def advance_after_release(close_args):
+            release(close_args)
+            git("-c", "user.name=t", "-c", "user.email=t@example.com",
+                "commit", "-q", "--allow-empty", "-m", "next session's change")
+
+        def focused_review(_lock, cycle):
+            cycle["_focused_review_range"] = (base, tip)
+
+        monkeypatch.delenv("FLEET_NO_HARNESS_CLEANUP", raising=False)
+        monkeypatch.setenv("STEADFASTE_STATE_DIR", str(isolated / "state"))
+        monkeypatch.setattr(mcp, "_run_cleanup", lambda _: "")
+        monkeypatch.setattr(mcp, "_focused_review_gate", focused_review)
+        monkeypatch.setattr(mcp, "_adversarial_review_gate", lambda *_, **__: None)
+        monkeypatch.setattr(mcp, "_review_bulk_gate", lambda *_, **__: None)
+        monkeypatch.setattr(mcp, "_landing_owns_release_tests", lambda *_: False)
+        monkeypatch.setattr(mcp, "_test_receipt_gate", lambda *_: (False, "tests passed"))
+        monkeypatch.setattr(mcp, "_write_review_receipt", lambda *_, **__: None)
+        monkeypatch.setattr(mcp, "_release_lock", advance_after_release)
+        result = mcp._end_change({**args, "note": "Tests passed", "completeness": 10, "quality": 9, "progress": 9})
+        assert "reviewed tip no longer matches the source branch" in result.content[0].text
+        assert git("rev-parse", "HEAD") != tip
+        assert not list((isolated / "state" / "land-ready").glob("*/branch-*.json"))
 
     def test_override_with_reason_releases(self, isolated):
         """An override also has to leave a closed-out record (2026-09-23):
