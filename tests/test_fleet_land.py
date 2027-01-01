@@ -1993,6 +1993,7 @@ def test_fetch_uses_its_own_result_if_tracking_moves_before_rev_parse(host, monk
     topic = host.branch("one", 1)
     base, tip = git(host.origin, "rev-parse", "main"), git(topic, "rev-parse", "HEAD")
     repo = host.land.Repo(topic)
+    repo.dir.mkdir(parents=True)
     actual_git = host.land.git
 
     def move(repo, *args, **kwargs):
