@@ -926,6 +926,7 @@ def test_explicit_rereview_can_recover_an_unrecorded_blocker_without_changing_th
     (False, False, None), (True, False, None), (False, True, None), (False, True, "obsolete"),
     (False, True, "mixed"), (False, False, "failed rewrite"), (False, False, "scope changed"),
     (True, False, "aggregate failed"), (True, False, "replacement moved"), (True, False, "scope expanded"),
+    (True, False, "marker interrupted"),
     (False, False, "reverted sibling"), (False, False, "peer hold"), (False, False, "prior-version"),
 ])
 def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_byte_limit(
@@ -1131,6 +1132,23 @@ def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_by
         assert mod._rereview_change(fresh).is_error
         assert "passed bulk re-review" in mod._rereview_change(fresh).content[0].text
         assert calls == [expected_groups[0], *expected_groups]
+        return
+    if variant == "marker interrupted":
+        persisted = json.loads(json.dumps(lock))
+
+        def write_marker(state, _):
+            persisted.update(json.loads(json.dumps(state)))
+
+        def interrupt_marker(*_args, **_kwargs):
+            raise OSError("replacement marker write interrupted")
+
+        with monkeypatch.context() as outage:
+            outage.setattr(mod, "_write_lock", write_marker)
+            outage.setattr(mod, "_mark_close_refused", interrupt_marker)
+            with pytest.raises(OSError, match="replacement marker write interrupted"):
+                mod._rereview_change(args)
+        assert persisted["close_refused"]["unrecorded_blobs"] == {path: blobs[path] for path in paths[:2]}
+        assert calls == [expected_groups[0]]
         return
     if variant == "aggregate failed":
         def fail_aggregate(*args, **kwargs):

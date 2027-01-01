@@ -3416,7 +3416,8 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
     retired_unwritten = pb.get("recorded_forced_context") and "_unrecorded_group" in cycle
     if retired_unwritten:
         retire_unwritten_group(lock["close_refused"], *cycle["_unrecorded_group"])
-        _write_lock(lock, None)
+        if not pb.get("blocking"):
+            _write_lock(lock, None)
     if "bulk_rows" in pb:
         cycle["_bulk_rows"] = pb["bulk_rows"]
         cycle["_bulk_coverage"] = pb["bulk_coverage"]
