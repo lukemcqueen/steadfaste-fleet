@@ -1460,7 +1460,7 @@ def test_rejected_first_rollout_restores_the_legacy_tip_without_moving_local_mai
             assert "no test receipt" in " ".join(retried["notes"])
 
 
-@pytest.mark.parametrize("prior_status", ["verified", "pending", "earlier-rejection"])
+@pytest.mark.parametrize("prior_status", ["verified", "pending", "earlier-rejection", "missing-earlier-supervisor"])
 def test_rejected_hook_mutation_restores_the_previous_range(tmp_path, monkeypatch, prior_status):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
@@ -1475,9 +1475,13 @@ def test_rejected_hook_mutation_restores_the_previous_range(tmp_path, monkeypatc
     prior = {"tip": governed, "base": previous_base, "status": prior_status, "test_receipt": str(evidence)}
     path = "ops/scripts/fleet-land.py"
     worker = (host.main / path).read_text()
-    if prior_status == "earlier-rejection":
+    if prior_status in {"earlier-rejection", "missing-earlier-supervisor"}:
         older = host.branch("older-rejection", file="older-change.txt", reviewed=False)
-        old_rejected = host.commit(older, path, worker + "\n# older rejected supervisor\n")
+        if prior_status == "missing-earlier-supervisor":
+            (older / path).unlink()
+            old_rejected = host.commit(older, "older-change.txt", "previous recovery source became unavailable\n")
+        else:
+            old_rejected = host.commit(older, path, worker + "\n# older rejected supervisor\n")
         prior.update(status="pending", restore_base=previous_base, rejected_tip=old_rejected,
                      legacy_restore_incomplete=True)
     host.land.write_json(repo.last, {"repo": str(host.main), "landed": [], "deployment": prior})
@@ -2296,9 +2300,10 @@ def test_landing_refuses_drift_after_successful_tests(host, drift):
     assert not result["landed"] and git(host.origin, "rev-parse", "main") == original
 
 
-def test_fleet_push_does_not_reintroduce_a_concurrently_rewound_main(tmp_path, monkeypatch):
+@pytest.mark.parametrize("fleet_repo", [False, True])
+def test_push_does_not_reintroduce_a_concurrently_rewound_main(tmp_path, monkeypatch, fleet_repo):
     monkeypatch.setenv("HOME", str(tmp_path))
-    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet" if fleet_repo else "ordinary")
     _pinned_recovery_scripts(host)
     rewind = git(host.origin, "rev-parse", "main")
     tested_base = host.commit(host.main, "new-base.txt", "upstream work before the rewind\n")
@@ -2314,12 +2319,16 @@ def test_fleet_push_does_not_reintroduce_a_concurrently_rewound_main(tmp_path, m
 
     monkeypatch.setattr(host.land.Landing, "tests", tests)
     repo = host.land.Repo(host.main)
-    with pytest.raises(host.land.Stop, match="recovery must verify before retry"):
+    message = "recovery must verify before retry" if fleet_repo else "rewound or diverged"
+    with pytest.raises(host.land.Stop, match=message):
         host.land.Landing(repo).attempt(repo.records())
     assert calls == [tested_base]
     assert git(host.origin, "rev-parse", "main") == rewind
     assert not host.on_main(topic) and not repo.pending_deployment.exists()
-    assert host.land.read_json(repo.unresolved_maps)["restore_base"] == tested_base
+    if fleet_repo:
+        assert host.land.read_json(repo.unresolved_maps)["restore_base"] == tested_base
+    else:
+        assert not repo.unresolved_maps.exists()
 
 
 def test_no_answer_from_the_tests_pushes_nothing_and_keeps_the_record(host):

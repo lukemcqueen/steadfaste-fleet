@@ -988,8 +988,10 @@ class Landing:
                 if now == base:
                     raise Stop(f"the push was refused: {(push.stdout + push.stderr).strip()[-1500:]}")
                 if journal is not None:
-                    raise Stop("the push was refused after origin/main advanced; deployment recovery must verify before retry")
-                self.say("main moved while this was tested: starting again")
+                    raise Stop("the push was refused after origin/main changed; deployment recovery must verify before retry")
+                if not is_ancestor(self.repo.main, base, now):
+                    raise Stop("origin/main rewound or diverged during landing; the tested range must be reconciled")
+                self.say("main advanced while this was tested: starting again")
         raise Stop(f"main moved {MAX_ROUNDS} times while this was tested")
 
     def reconcile_push(self, remote_tip: str) -> None:
@@ -1362,8 +1364,11 @@ class Landing:
     def main(self) -> None:
         prior = self.previous.get("deployment") or {}
         if prior.get("legacy_restore_incomplete") and prior.get("rejected_tip"):
+            in_flight = read_json(self.repo.in_flight)
+            unresolved = read_json(self.repo.unresolved_maps)
+            recovery_tip = in_flight.get("tip") or unresolved.get("rejected_tip") or prior["rejected_tip"]
             try:
-                self.pin_recovery_supervisor(prior["rejected_tip"])
+                self.pin_recovery_supervisor(recovery_tip)
             except (OSError, subprocess.TimeoutExpired, Stop) as exc:
                 self.result["deployment"] = dict(prior)
                 self.result["notes"].append(f"deployment recovery pending: {exc}")
