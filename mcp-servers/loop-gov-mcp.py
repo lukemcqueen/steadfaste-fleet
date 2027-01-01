@@ -9564,13 +9564,13 @@ def _review_committed_range(lock: dict, cycle: dict, force: bool,
         _peer_shas = [sha for sha in _peer_shas if sha in eligible]
     if _authored:
         # AUDIT this session's own commits; the rest of the window stays disclosed below.
-        diff_text = _git_capture(repo, "show", "-p", "--no-ext-diff", "-U3", *_authored, allow_status=())
+        diff_text = _git_capture(repo, "show", "-p", "--no-ext-diff", "--no-textconv", "--numstat", "-U3", *_authored, allow_status=())
         _mine = set(_authored)
         _peer = set(_peer_shas)
         _theirs = [s for s in range_shas if s not in _mine and s not in _peer]
         if _theirs:
             diff_text += _provenance_block(repo, _base, _author, **review_refs)
-            diff_text += _git_capture(repo, "show", "-p", "--no-ext-diff", "-U3", *_theirs, allow_status=())
+            diff_text += _git_capture(repo, "show", "-p", "--no-ext-diff", "--no-textconv", "--numstat", "-U3", *_theirs, allow_status=())
         if _peer_shas:
             # Another SESSION's work: named, and deliberately not presented as reviewable content.
             diff_text += _peer_session_block(repo, _peer_shas)
@@ -9585,12 +9585,14 @@ def _review_committed_range(lock: dict, cycle: dict, force: bool,
         # always-review fail-safe in _complexity() still forces this review.
         # Only the authorship is disclosed — and it comes from git, not from the
         # worker's claim, so it cannot be forged from the note.
-        diff_text = _git_capture(repo, "diff", "--no-ext-diff", "-U3", f"{_base}..{review_head}", allow_status=())
+        diff_text = _git_capture(repo, "diff", "--no-ext-diff", "--no-textconv", "--numstat", "-U3", f"{_base}..{review_head}", allow_status=())
         diff_text += _provenance_block(repo, _base, "", **review_refs)
     # Bound the diff so a huge change still fits the reviewer (head+tail, with the
     # cut DISCLOSED — see _bound_diff; a silent mid-line cut made a reviewer report
     # committed evidence as missing).
     if replacement or cycle.get("_local_only_review"):
+        if "\0" in diff_text or re.search(r"^-\t-\t", diff_text, re.M):
+            raise ValueError("the complete review range contains a non-text Git diff")
         limit = DIFF_CHAR_BUDGET_DOCS if _range_is_docs_only(diff_text) else DIFF_CHAR_BUDGET
         if len(diff_text) > limit:
             raise ValueError(f"the complete tested range exceeds the {limit:,}-character review budget")
@@ -10392,8 +10394,8 @@ def _focused_review_gate(lock: dict, cycle: dict) -> CallToolResult | None:
                               isError=True)
     prior = _stored_review(cycle["id"]) if cycle.get("id") else None
     local_verdict = ((prior or {}).get("reviewer_id") or "").startswith("adv-local-")
+    marker = lock.get("close_refused") or {}
     if not base or (local_verdict and _blocking_review_verdict(prior)):
-        marker = lock.get("close_refused") or {}
         if marker.get("publication_blocker") or (not local_verdict
                 and (_blocking_review_verdict(prior) or marker.get("blocking"))):
             return CallToolResult(content=[TextContent(type="text", text=(
@@ -10408,6 +10410,11 @@ def _focused_review_gate(lock: dict, cycle: dict) -> CallToolResult | None:
         cycle["_local_review_tip"] = head
         return None
     if head == base:
+        if (marker.get("publication_blocker") or marker.get("unrecorded_blobs")
+                or (not prior and marker.get("blocking")) or _blocking_review_verdict(prior)):
+            return CallToolResult(content=[TextContent(
+                type="text", text="An empty publication range cannot resolve an outstanding review blocker."
+            )], isError=True)
         cycle["_focused_review_ref"] = ref
         cycle["_focused_review_range"] = (base, head)
         return None  # There is no committed push range to test.
