@@ -1302,7 +1302,7 @@ class Landing:
         current = {(r["branch"], r["tip"]) for r in reviewed}
         if not tip or pending.get("version") != 2:
             return base, None
-        original = {tuple(entry) for entry in pending.get("cohort", [])}
+        original = {tuple(entry) for entry in self.retained_cohort(self.repo.pending_combined_review, tip)}
         if pending.get("base") != base or not original or not original <= current or any(
             sha != tip for _, sha in current - original
         ):
@@ -1321,6 +1321,8 @@ class Landing:
             "cohort": sorted((r["branch"], r["tip"]) for r in merged),
         }
         previous = read_json(self.repo.pending_combined_review)
+        if previous.get("version") == 2 and (previous_tip := previous.get("tip")):
+            previous["cohort"] = self.retained_cohort(self.repo.pending_combined_review, previous_tip)
         for candidate in (previous, retained):
             candidate_tip = candidate.get("tip")
             cohort = candidate.get("cohort", ())
