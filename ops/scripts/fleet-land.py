@@ -995,7 +995,8 @@ class Landing:
                     # Compare the exact remote ref, even when it rewinds to an ancestor.
                     # The ancestry gate above still requires a fast-forward.
                     push = git(tree, "push", "origin", f"{tip}:refs/heads/main",
-                               f"--force-with-lease=refs/heads/main:{base}", "--porcelain", lock_fd=self.lock_fd)
+                               f"--force-with-lease=refs/heads/main:{base}", "--porcelain", lock_fd=self.lock_fd,
+                               **self.recovery_guard)
                 finally:
                     if read_json(self.repo.in_flight) != journal:
                         write_json(self.repo.in_flight, journal)
@@ -1115,20 +1116,26 @@ class Landing:
         remote_advanced = tip != restore_base
         earlier_pending = earlier.get("status") in {"pending", "superseded"}
         earlier_base = None
-        if earlier_pending:
-            earlier_base = earlier.get("verify_base") or earlier.get("base")
-        elif earlier.get("status") == "verified" and earlier.get("tip") in (restore_base, tip):
-            earlier_base = earlier.get("base")
-        if earlier_base and earlier_base != base:
-            try:
+        verified_gap = False
+        try:
+            if earlier_pending:
+                earlier_base = earlier.get("verify_base") or earlier.get("base")
+            elif earlier.get("status") == "verified" and earlier.get("tip"):
+                verified_tip = earlier["tip"]
+                if verified_tip in (restore_base, tip):
+                    earlier_base = earlier.get("base")
+                elif is_ancestor(self.repo.main, verified_tip, restore_base, strict=True):
+                    earlier_base = verified_tip
+                    verified_gap = True
+            if earlier_base and earlier_base != base:
                 base = out(self.repo.main, "merge-base", base, earlier_base)
-            except Stop as exc:
-                self.result["notes"].append(f"deployment recovery pending: could not establish its earliest receipt base ({exc})")
-                return
+        except Stop as exc:
+            self.result["notes"].append(f"deployment recovery pending: could not establish its earliest receipt base ({exc})")
+            return
         self.begin_deployment(base, tip, tip)
-        if earlier_pending or remote_advanced:
+        if earlier_pending or remote_advanced or verified_gap:
             self.result["deployment"]["base"] = base
-        if earlier_pending:
+        if earlier_pending or verified_gap:
             self.result["deployment"]["earlier_receipt_pending"] = True
         if unresolved.get("rejected_tip"):
             self.result["deployment"]["restore_base"] = restore_base
@@ -1137,7 +1144,7 @@ class Landing:
             self.result["deployment"]["rollback_digest"] = unresolved.get("rollback_digest")
             if legacy:
                 self.result["deployment"]["legacy_restore_incomplete"] = True
-        if remote_advanced:
+        if remote_advanced or verified_gap:
             self.result["deployment"]["external_successor"] = True
         self.pushed = tip
         self.result["notes"].append(f"restoring governed deployment at {tip[:9]} after a rejected push")
@@ -1185,23 +1192,27 @@ class Landing:
                 raise Stop("legacy recovery cannot safely use the canonical .env")
         return source
 
-    def pin_recovery_supervisor(self, rejected_tip):
-        """Restore the small worker from Git before timed recovery operations."""
-        if (not isinstance(rejected_tip, str) or len(rejected_tip) not in (40, 64)
+    def pin_supervisor(self, rejected_tip=None):
+        """Keep a guard and its helper stable even when deployment replaces the live copies."""
+        if rejected_tip is not None and (not isinstance(rejected_tip, str) or len(rejected_tip) not in (40, 64)
                 or any(char not in "0123456789abcdef" for char in rejected_tip)):
             raise Stop("cannot pin a supervisor without an exact rejected commit ID")
-        if self.supervisor_tip == rejected_tip:
+        if self.supervisor_dir is not None and self.supervisor_tip == rejected_tip:
             return
-        supervisor_dir = tempfile.TemporaryDirectory(prefix="fleet-recovery-guard.")
+        supervisor_dir = tempfile.TemporaryDirectory(prefix="fleet-deploy-guard.")
         root = Path(supervisor_dir.name)
         try:
             (root / "lib").mkdir()
             for relative in ("fleet-land.py", "lib/heavy-slot.py"):
-                process = subprocess.run(["git", "-C", str(self.repo.main), "--no-replace-objects", "show",
-                                          f"{rejected_tip}:ops/scripts/{relative}"], capture_output=True, timeout=10)
-                if process.returncode or not process.stdout:
-                    raise Stop("cannot pin the supervisor from the rejected candidate")
-                (root / relative).write_bytes(process.stdout)
+                if rejected_tip is None:
+                    body = (HERE / relative).read_bytes()
+                else:
+                    process = subprocess.run(["git", "-C", str(self.repo.main), "--no-replace-objects", "show",
+                                              f"{rejected_tip}:ops/scripts/{relative}"], capture_output=True, timeout=10)
+                    if process.returncode or not process.stdout:
+                        raise Stop("cannot pin the supervisor from the rejected candidate")
+                    body = process.stdout
+                (root / relative).write_bytes(body)
         except BaseException:
             supervisor_dir.cleanup()
             raise
@@ -1215,7 +1226,8 @@ class Landing:
         """Derive the expected map from the pinned registry before updating files."""
         env = {**os.environ, "FLEET_REPO": str(self.repo.main)}
         result = _timed_command(["bash", str(updater), f"--pinned-tip={tip}", "--print-deploy-map"],
-                                VERIFY_DEPLOY_LIMIT_S, self.lock_fd, cwd=self.repo.main, capture=True, env=env)
+                                VERIFY_DEPLOY_LIMIT_S, self.lock_fd, cwd=self.repo.main, capture=True, env=env,
+                                **self.recovery_guard)
         if result.returncode != 0 or not result.stdout.strip():
             raise Stop(f"the pinned updater could not establish its deployment map (exit {result.returncode})")
         path.write_text(result.stdout, encoding="utf-8")
@@ -1300,7 +1312,7 @@ class Landing:
                     return
             deployment["test_receipt"] = str(receipt)
             if not restoring and git(main, "rev-parse", "HEAD").stdout.strip() != tip:
-                update = git(main, "merge", "--ff-only", tip, lock_fd=self.lock_fd)
+                update = git(main, "merge", "--ff-only", tip, lock_fd=self.lock_fd, **self.recovery_guard)
                 if update.returncode != 0 or git(main, "rev-parse", "HEAD").stdout.strip() != tip:
                     self.result["notes"].append(
                         f"deployment verification pending: could not fast-forward to {tip[:9]} "
@@ -1309,7 +1321,7 @@ class Landing:
             phase = "deployment"
             try:
                 if restoring:
-                    self.pin_recovery_supervisor(deployment["rejected_tip"])
+                    self.pin_supervisor(deployment["rejected_tip"])
                 for path in self.deployment_manifests(deployment):
                     self.snapshot_checksum(path)
                 with self.linked_worktree_workspace("fleet-land-deploy.", **self.recovery_guard) as tmp:
@@ -1442,10 +1454,17 @@ class Landing:
             unresolved = read_json(self.repo.unresolved_maps)
             recovery_tip = in_flight.get("tip") or unresolved.get("rejected_tip") or prior["rejected_tip"]
             try:
-                self.pin_recovery_supervisor(recovery_tip)
+                self.pin_supervisor(recovery_tip)
             except (OSError, subprocess.TimeoutExpired, Stop) as exc:
                 self.result["deployment"] = dict(prior)
                 self.result["notes"].append(f"deployment recovery pending: {exc}")
+                self.save()
+                return
+        elif self.repo.main == Path.home().resolve() / "steadfaste-fleet":
+            try:
+                self.pin_supervisor()
+            except (OSError, Stop) as exc:
+                self.result["notes"].append(f"could not isolate the deployment supervisor: {exc}")
                 self.save()
                 return
         try:

@@ -504,7 +504,7 @@ def test_external_successors_keep_the_unverified_receipt_range(tmp_path, monkeyp
     assert checks == [(initial, tip) for tip in tips]
     accepted = True
     commands = []
-    monkeypatch.setattr(host.land, "deployment_command", lambda command, *_: commands.append(command) or 0)
+    monkeypatch.setattr(host.land, "deployment_command", lambda command, *_, **_guard: commands.append(command) or 0)
     deployment = host.run()["deployment"]
     assert deployment["status"] == "verified"
     assert checks[-1] == (initial, tips[-1]) and reviewed == [(initial, tips[-1])]
@@ -589,7 +589,7 @@ def test_pending_deploy_waits_for_interrupted_push_journal_reconciliation(tmp_pa
     monkeypatch.setattr(host.land.Landing, "fetch", first_fetch_fails)
     verification = []
 
-    def deploy_command(command, *args):
+    def deploy_command(command, *args, **_guard):
         assert not repo.in_flight.exists(), "deployment started before the push journal was resolved"
         verification.append(command)
         return 0
@@ -1537,6 +1537,48 @@ def test_rejected_hook_mutation_restores_the_previous_range(tmp_path, monkeypatc
     assert checked_deploy_bases == [previous_base if prior_status != "verified" else None, None]
 
 
+
+def test_rejected_push_after_an_external_advance_requires_the_intervening_receipt(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    _pinned_recovery_scripts(host)
+    repo = host.land.Repo(host.main)
+    repo.dir.mkdir(parents=True)
+    verified = git(host.main, "rev-parse", "HEAD")
+    advanced = host.commit(host.main, "external.txt", "advanced without a deployment receipt\n")
+    git(host.main, "push", "-q", "origin", "main")
+    topic = host.branch("rejected", file="unlanded.txt", reviewed=False)
+    attempted = git(topic, "rev-parse", "HEAD")
+    snapshot = host.land.Landing(repo).snapshot_deploy_manifest(attempted)
+    host.land.write_json(repo.last, {"deployment": {"tip": verified, "base": verified, "status": "verified"}})
+    host.land.write_json(repo.in_flight, {"tip": attempted, "base": advanced, "previous_manifest": snapshot})
+    receipt = tmp_path / "external-test-receipt"
+    real_lib = host.land._lib
+    checked = []
+
+    def library(name):
+        lib = real_lib(name)
+        if name == "test-receipt-check":
+            def scan(_state, _slug, _repo, base, tip, need_full):
+                checked.append((base, tip, need_full))
+                return (receipt, "") if receipt.exists() else (None, "missing coverage")
+            lib.scan = scan
+        return lib
+
+    monkeypatch.setattr(host.land, "_lib", library)
+    with monkeypatch.context() as before_receipt:
+        before_receipt.setattr(host.land, "deployment_command", lambda *a, **k: pytest.fail("deployment needs a receipt"))
+        result = host.run()
+    assert result["deployment"]["status"] == "pending"
+    assert "no test receipt" in " ".join(result["notes"])
+    receipt.touch()
+    monkeypatch.setattr(host.land, "deployment_command", lambda *a, **k: 0)
+    result = host.run()
+    assert result["deployment"]["status"] == "verified"
+    assert checked == [(verified, advanced, True), (verified, advanced, True)]
+    assert not host.on_main(topic)
+
+
 @pytest.mark.parametrize("advance_origin", [False, True, "restricted mapping"])
 def test_deployment_verifier_code_is_pinned_when_main_moves_during_dogfood(tmp_path, monkeypatch, advance_origin):
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -1561,11 +1603,15 @@ def test_deployment_verifier_code_is_pinned_when_main_moves_during_dogfood(tmp_p
             lib.scan = lambda *_: (tmp_path / "receipt", "")
         return lib
 
-    def deploy_command(args, worktree, *_):
+    real_command = host.land.deployment_command
+
+    def deploy_command(args, worktree, *extra, **guard):
         if args[0] == "bash":
+            assert guard["guard_script"] != host.scripts / "fleet-land.py"
+            (host.scripts / "fleet-land.py").write_text("raise SystemExit(91)\n")
             host.commit(host.main, verifier, f"from pathlib import Path\nPath({str(observed)!r}).write_text('newer')\n")
             return 0
-        rc = subprocess.run(args, cwd=worktree, check=False).returncode
+        rc = real_command(args, worktree, *extra, **guard)
         if advance_origin:
             git(host.main, "push", "origin", "main")
         return rc
@@ -1634,7 +1680,7 @@ def test_push_with_external_advances_checks_the_entire_unverified_range(tmp_path
     monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")
     monkeypatch.setattr(host.land, "git", push_with_successor)
     monkeypatch.setattr(host.land, "_lib", library)
-    def deploy_command(cmd, worktree, *_):
+    def deploy_command(cmd, worktree, *_, **_guard):
         commands.append(cmd)
         if cmd[0] == "bash":
             return subprocess.run(cmd, cwd=worktree, check=False).returncode

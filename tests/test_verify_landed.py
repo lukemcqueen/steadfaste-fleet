@@ -356,11 +356,20 @@ def test_verifies_removal_of_a_deleted_mapped_path():
         _git(repo, "commit", "-qam", "delete mapped source")
         _git(repo, "push", "-q", "origin", "main")
         _receipt(receipt_dir, repo, _tip(repo), base)
-        result = _run(*_args(repo, base, manifest, receipt_dir))
-        assert result.returncode == 1 and "still exists" in result.stdout
-
+        previous = manifest.with_name("previous.tsv")
+        previous.write_bytes(manifest.read_bytes())
         deployed.unlink()
-        result = _run(*_args(repo, base, manifest, receipt_dir))
+        result = _run(*_args(repo, base, manifest, receipt_dir,
+                             ("--verify-all-deployed", "--expected-manifest", str(previous))))
+        assert result.returncode == 1 and "references a deleted source" in result.stdout
+
+        deployed.write_text("obsolete installed bytes\n")
+        manifest.write_text("# retired the deleted source\n")
+        args = _args(repo, base, manifest, receipt_dir, ("--previous-manifest", str(previous)))
+        result = _run(*args)
+        assert result.returncode == 1 and "still exists" in result.stdout
+        deployed.unlink()
+        result = _run(*args)
         assert result.returncode == 0 and "PASS  deployed deletion:" in result.stdout
 
 
@@ -381,7 +390,7 @@ def test_outstanding_second_parent_deletion_is_verified(tmp_path):
         rows.write(f"second-parent.py\t{leftover}\n")
     result = _run(*_args(repo, _tip(repo), manifest, receipt_dir, ("--deploy-base", deployment_base)))
     assert result.returncode == 1
-    assert "deployed deletion: second-parent.py still exists" in result.stdout
+    assert "the active mapping for second-parent.py references a deleted source" in result.stdout
 
 
 def test_outstanding_deployed_deletion_is_checked_after_unrelated_new_landing():

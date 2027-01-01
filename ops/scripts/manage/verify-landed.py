@@ -366,8 +366,8 @@ def main() -> int:
                         continue
                     checked.add(name)
                     if deploy_changes.get(name) == "D":
-                        if not _verify_removed_destination(name, destination, unverified):
-                            failed = True
+                        print(f"{_FAIL} deployed: the active mapping for {name} references a deleted source")
+                        failed = True
                         continue
                     path = Path(destination)
                     try:
