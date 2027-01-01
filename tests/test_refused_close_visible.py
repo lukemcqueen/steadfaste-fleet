@@ -482,7 +482,8 @@ def test_range_review_respects_the_admitted_refs_and_deadline(tmp_path, monkeypa
     assert not list(mcp.GOVERNANCE_STATE_DIR.glob(".reviewed-*.json"))
 
 
-def test_focused_only_receipt_expires_during_temporary_write(tmp_path, monkeypatch):
+@pytest.mark.parametrize("late_change", ["deadline", "dirty", "caller"])
+def test_focused_only_receipt_rechecks_checkout_before_publication(tmp_path, monkeypatch, late_change):
     repo = _make_repo(tmp_path)
     monkeypatch.setattr(mcp, "GOVERNANCE_STATE_DIR", tmp_path / "receipts")
     monkeypatch.setattr(mcp, "_receipt_blobs", lambda *a, **k: {})
@@ -496,19 +497,28 @@ def test_focused_only_receipt_expires_during_temporary_write(tmp_path, monkeypat
     git("commit", "-qm", "tested change")
     head = git("rev-parse", "HEAD")
     clock = [100.0]
+    caller = [repo]
+    monkeypatch.setattr(mcp, "_session_repo_path", lambda *_: caller[0])
     monkeypatch.setattr(mcp.time, "monotonic", lambda: clock[0])
     write_text = Path.write_text
 
     def slow_write(path, payload, *args, **kwargs):
         written = write_text(path, payload, *args, **kwargs)
         if path.parent == mcp.GOVERNANCE_STATE_DIR:
-            clock[0] = 102.0
+            if late_change == "deadline":
+                clock[0] = 102.0
+            elif late_change == "dirty":
+                write_text(repo / "unreviewed.txt", "uncommitted edit")
+            else:
+                caller[0] = tmp_path
         return written
 
     monkeypatch.setattr(Path, "write_text", slow_write)
     lock = {"repo_path": str(repo), "repo_slug": SLUG}
     reason = mcp._write_review_receipt(state=lock, focused_range=(base, head), deadline=101.0)
-    assert reason and "expired before publication" in reason
+    expected = {"deadline": "window was exhausted", "dirty": "uncommitted changes",
+                "caller": "different checkout"}
+    assert reason and expected[late_change] in reason
     assert not list(mcp.GOVERNANCE_STATE_DIR.iterdir())
 
 

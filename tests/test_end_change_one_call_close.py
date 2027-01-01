@@ -154,7 +154,8 @@ def test_retry_after_range_preparation_timeout_uses_exact_bulk_coverage(gov, mon
     assert batches == [["work.txt"]]
 
 
-def test_partial_git_receipt_diff_keeps_the_lock(gov, monkeypatch):
+@pytest.mark.parametrize("failure", ["partial-diff", "new-uncommitted-file"])
+def test_focused_receipt_revalidation_keeps_the_lock(gov, monkeypatch, failure):
     mod, state = gov
     base = subprocess.check_output(["git", "rev-parse", "HEAD^"], text=True).strip()
     tip = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
@@ -176,13 +177,23 @@ def test_partial_git_receipt_diff_keeps_the_lock(gov, monkeypatch):
     monkeypatch.setattr(mod, "_focused_review_gate", focused)
     monkeypatch.setattr(mod, "_adversarial_review_gate", lambda *_, **__: None)
     monkeypatch.setattr(mod, "_review_bulk_gate", lambda *_, **__: None)
-    monkeypatch.setattr(mod, "_test_receipt_gate", lambda *_, **__: (False, "verified tests"))
-    monkeypatch.setattr(mod.subprocess, "run", partial_diff)
+    def tests_pass(*args):
+        if failure == "new-uncommitted-file":
+            Path("new-unreviewed.txt").write_text("created after the focused checkout check")
+        return False, "verified tests"
+
+    monkeypatch.setattr(mod, "_test_receipt_gate", tests_pass)
+    if failure == "partial-diff":
+        monkeypatch.setattr(mod.subprocess, "run", partial_diff)
     result = mod._end_change({"task_id": "oc-1", "note": "verified tests",
                               "completeness": 8, "quality": 8, "progress": 8})
     assert "could not write review receipt" in result.content[0].text
-    assert "Git diff could not prepare the review range (exit 128)" in result.content[0].text
-    assert len(attempts) == 1 and _locks(state)
+    if failure == "partial-diff":
+        assert "Git diff could not prepare the review range (exit 128)" in result.content[0].text
+        assert len(attempts) == 1
+    else:
+        assert "uncommitted changes" in result.content[0].text
+    assert _locks(state)
     assert not list(state.glob(".reviewed-*.json"))
 
 
