@@ -1256,10 +1256,13 @@ class Landing:
             candidates.update(sha for _, sha in cohort if sha not in visited)
         if not sources:
             return merged
+        source_branches = {branch for branch, _ in sources}
         eligible = self.reviewed_candidates(
-            [record for branch, sha in sources if (record := queued.get(branch)) is not None
-             and record["tip"] == sha and not self.failure_for(record)], base)
-        missing = sources - {(record["branch"], record["tip"]) for record in eligible}
+            [record for branch in source_branches if (record := queued.get(branch)) is not None
+             and not self.failure_for(record)], base)
+        eligible_tips = {record["branch"]: record["tip"] for record in eligible}
+        missing = {(branch, sha) for branch, sha in sources if branch not in eligible_tips
+                   or not is_ancestor(self.repo.main, sha, eligible_tips[branch], strict=True)}
         if any(not is_ancestor(self.repo.main, sha, base, strict=True) for _, sha in missing):
             raise Stop("the retained combined candidate includes withdrawn source work; "
                        "hold its named review branch so the remaining work can be assembled")
@@ -1293,7 +1296,8 @@ class Landing:
         previous = read_json(self.repo.pending_combined_review)
         for candidate in (previous, retained):
             candidate_tip = candidate.get("tip")
-            if any(source_tip != candidate_tip for _, source_tip in candidate.get("cohort", ())):
+            cohort = candidate.get("cohort", ())
+            if len(cohort) > 1 or any(source_tip != candidate_tip for _, source_tip in cohort):
                 path = self.repo.dir / f"combined-cohort-{candidate_tip}.json"
                 if not path.exists():
                     write_json(path, candidate)
