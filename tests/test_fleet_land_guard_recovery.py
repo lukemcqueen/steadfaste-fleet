@@ -1,0 +1,116 @@
+import os
+import struct
+import subprocess
+import sys
+from contextlib import contextmanager
+
+import pytest
+
+from test_fleet_land import Host, git
+
+
+@pytest.fixture
+def land(tmp_path, monkeypatch):
+    return Host(tmp_path, monkeypatch).land
+
+
+@pytest.mark.parametrize("processes, expected", [
+    ([(20, 0, 200, 0), (110, 20, 300, 200), (120, 110, 400, 300)], True),
+    ([(100, 20, 1000, 200)], False),  # the actual launcher is alive
+    ([(120, 100, 400, 1000)], False),  # the launcher exited but a child escaped
+    ([(20, 0, 200, 0), (120, 20, 400, 999)], False),  # original parent differs
+    ([(1, 0, 1, 0), (120, 1, 400, 1)], False),  # launchd reparent
+    ([(120, 110, 400, 300)], False),  # missing intermediate ancestor
+    ([(20, 0, 200, 0)], False),  # recorded root is newer than the census
+    ([], False),
+])
+def test_recovery_requires_positive_process_ancestry(land, processes, expected):
+    assert land._darwin_generation_excluded(100, processes) is expected
+
+
+@pytest.mark.parametrize("scenario", ["stable", "forked", "missing", "unreadable"])
+def test_census_requires_stable_birth_fence_and_complete_read(land, monkeypatch, scenario):
+    current = os.getpid()
+    witness_pid = current + 1
+    known = [(20, 2, 200, 100), (30, 20, 300, 200)]
+    generations = iter([30, 32 if scenario == "forked" else 31])
+
+    @contextmanager
+    def witness(_proc_info):
+        yield witness_pid, next(generations)
+
+    def proc_info(pid, _flavor, _flags, data, length):
+        if scenario == "unreadable" and pid == current:
+            return 0
+        struct.pack_into("=QQii", data, 16, *known[pid == witness_pid])
+        return length
+
+    monkeypatch.setattr(land, "_darwin_birth_witness", witness)
+    pids = [witness_pid] if scenario == "missing" else [current, witness_pid]
+    monkeypatch.setattr(land, "_darwin_pid_snapshot", lambda: pids)
+    assert land._darwin_fenced_census(proc_info) == (known if scenario == "stable" else None)
+
+
+@pytest.mark.parametrize("fresh_census", [True, False])
+def test_same_boot_recovery_requires_versioned_evidence(land, tmp_path, monkeypatch, fresh_census):
+    path = tmp_path / "hold"
+    monkeypatch.setattr(land, "_boot_identity", lambda: "same-boot")
+    monkeypatch.setattr(land.sys, "platform", "darwin")
+    calls = []
+
+    def census(root_generation):
+        calls.append(root_generation)
+        return fresh_census
+
+    monkeypatch.setattr(land, "_darwin_job_gone", census)
+    for payload in ('{"boot":"same-boot"}', '{"boot":"same-boot","darwin_root":true}',
+                    '{"boot":"same-boot","boot":"another-boot"}', '{'):
+        path.write_text(payload)
+        with path.open("a+") as lock:
+            assert land._process_hold_pending(lock)
+        assert path.read_text() == payload
+    assert calls == []
+    path.write_text('{"boot":"same-boot","darwin_root":100}')
+    with path.open("a+") as lock:
+        assert land._process_hold_pending(lock) is not fresh_census
+    assert calls == [100]
+    assert bool(path.read_text()) is not fresh_census
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="uses Darwin process generation IDs")
+def test_real_census_cannot_clear_the_live_launcher(land):
+    with subprocess.Popen(["/bin/cat"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL) as launcher:
+        try:
+            root, _ = land._darwin_process_identity()[0](launcher.pid)
+            assert not land._darwin_job_gone(root)
+        finally:
+            launcher.stdin.close()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="uses the Darwin launcher pipe")
+def test_launcher_cannot_execute_when_the_hold_fsync_fails(land, tmp_path, monkeypatch):
+    ready = tmp_path / "executed"
+    lock = tmp_path / "hold"
+    command = [sys.executable, "-c", 'import sys; open(sys.argv[1], "w").close()', str(ready)]
+    with lock.open("a+") as held:
+        land._arm_process_hold(held.fileno())
+
+        def fail_sync(_fd):
+            raise OSError("fixture fsync failure")
+
+        monkeypatch.setattr(os, "fsync", fail_sync)
+        with pytest.raises(land.JobNotStarted):
+            land._start_guarded_job(command, held.fileno())
+    assert not ready.exists()
+
+
+def test_recovery_does_not_reuse_full_evidence_for_changed_candidate(tmp_path, monkeypatch):
+    host = Host(tmp_path, monkeypatch)
+    base = git(host.main, "rev-parse", "HEAD")
+    candidate = host.branch("candidate", line=1)
+    tested_tip = git(candidate, "rev-parse", "HEAD")
+    receipt = host.test_receipt(candidate)
+    checker = host.land._lib("test-receipt-check")
+    assert checker.scan(host.state, host.main.name, candidate, base, tested_tip, True)[0] == receipt
+    changed_tip = host.commit(candidate, "shared.py", "different production behavior\n")
+    assert not checker.scan(host.state, host.main.name, candidate, base, changed_tip, True)[0]

@@ -1152,7 +1152,7 @@ def test_process_census_after_reaping_root_preserves_hold_for_adopted_child(host
         process_tools = SimpleNamespace(_proc_table=census, _remember_descendants=lambda *_: None)
         monkeypatch.setattr(host.land.sys, "platform", "linux")
         monkeypatch.setattr(host.land.os, "waitpid", waitpid)
-        monkeypatch.setattr(host.land, "_start_guarded_job", lambda _: (proc, None, set()))
+        monkeypatch.setattr(host.land, "_start_guarded_job", lambda *_: (proc, None, set()))
         monkeypatch.setattr(host.land, "_lib", lambda _: process_tools)
         monkeypatch.setattr(host.land.selectors, "DefaultSelector", Streams)
         monkeypatch.setattr(host.land.threading, "Thread", lambda **_: SimpleNamespace(

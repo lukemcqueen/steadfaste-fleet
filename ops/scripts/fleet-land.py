@@ -123,10 +123,15 @@ def _forward_output(fd, pending, failed, capture):
             fd = None  # Continue draining if the consumer disconnected.
 
 
-def _darwin_process_identity():
+def _darwin_proc_info():
     proc_info = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidinfo
     proc_info.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int)
     proc_info.restype = ctypes.c_int
+    return proc_info
+
+
+def _darwin_process_identity():
+    proc_info = _darwin_proc_info()
 
     def identity(pid):
         # PROC_PIDUNIQIDENTIFIERINFO stores the original parent ID across reparenting.
@@ -143,6 +148,86 @@ def _darwin_process_identity():
         return None
 
     return identity, same_user
+
+
+def _darwin_generation_excluded(root_generation, processes):
+    """Can every process be excluded from the old job by its original parent?"""
+    if (not processes or max(row[0] for row in processes) <= root_generation
+            or len({row[0] for row in processes}) != len(processes)):
+        return False
+    outside = {}
+    for generation, parent, version, original_parent_version in sorted(processes):
+        if generation == root_generation:
+            return False
+        if generation > root_generation and (
+            parent <= 1 or original_parent_version == 0 or outside.get(parent) != original_parent_version
+        ):
+            return False
+        outside[generation] = version
+    return True
+
+
+def _darwin_pid_snapshot():
+    list_pids = ctypes.CDLL("/usr/lib/libproc.dylib").proc_listpids
+    list_pids.argtypes = (ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p, ctypes.c_int)
+    list_pids.restype = ctypes.c_int
+    hinted = list_pids(1, 0, None, 0)  # PROC_ALL_PIDS, length in bytes
+    if hinted <= 0:
+        return None
+    size = ctypes.sizeof(ctypes.c_int)
+    buf = (ctypes.c_int * (hinted // size + 64))()
+    received = list_pids(1, 0, buf, ctypes.sizeof(buf))
+    if received <= 0 or received >= ctypes.sizeof(buf) or received % size:
+        return None
+    return [pid for pid in buf[:received // size] if pid > 0]
+
+
+@contextmanager
+def _darwin_birth_witness(proc_info):
+    # cat remains alive until its input is closed, including during the identity lookup.
+    with subprocess.Popen(["/bin/cat"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL) as witness:
+        try:
+            data = ctypes.create_string_buffer(56)
+            if proc_info(witness.pid, 17, 0, data, len(data)) != len(data):
+                yield None
+            else:
+                yield witness.pid, struct.unpack_from("=Q", data, 16)[0]
+        finally:
+            witness.stdin.close()
+
+
+def _darwin_fenced_census(proc_info):
+    # XNU assigns consecutive generations at fork and retains them at exec.
+    # If anything else forked during enumeration, refuse this snapshot.
+    with _darwin_birth_witness(proc_info) as first:
+        pids = _darwin_pid_snapshot()
+        if first is None or not pids or first[0] not in pids or os.getpid() not in pids:
+            return None
+        data = ctypes.create_string_buffer(56)
+        processes = []
+        for pid in pids:
+            if proc_info(pid, 17, 1, data, len(data)) != len(data):
+                return None
+            processes.append(struct.unpack_from("=QQii", data, 16))
+        with _darwin_birth_witness(proc_info) as last:
+            if last is None or last[1] != first[1] + 1:
+                return None
+            if max(row[0] for row in processes) != first[1]:
+                return None
+        return processes
+
+
+def _darwin_job_gone(root_generation):
+    try:
+        proc_info = _darwin_proc_info()
+        for _ in range(3):
+            processes = _darwin_fenced_census(proc_info)
+            if processes is not None:
+                return _darwin_generation_excluded(root_generation, processes)
+    except (OSError, AttributeError, subprocess.SubprocessError):
+        pass
+    return False
 
 
 def _darwin_job_marker(job_id):
@@ -255,7 +340,7 @@ def _spawn_job(command, **options):
         raise JobNotStarted(str(exc)) from exc
 
 
-def _start_guarded_job(command):
+def _start_guarded_job(command, lock_fd=None):
     options = {"stdin": subprocess.DEVNULL, "start_new_session": True,
                "stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
     if sys.platform.startswith("linux"):
@@ -283,10 +368,19 @@ def _start_guarded_job(command):
         proc = _spawn_job([sys.executable, "-c", launcher, str(reader), *command],
                           pass_fds=(reader,), **options)
         root = lookup[0](proc.pid)
-        if root is None:
+        if root is None or root[0] <= 1:
             proc.terminate()
             proc.wait(timeout=5)
             raise JobNotStarted("could not establish the Fleet job's original process identity")
+        if lock_fd is not None:
+            try:
+                previous = json.loads(os.pread(lock_fd, 1024, 0))
+                _write_process_hold(lock_fd, {"boot": previous["boot"], "darwin_root": root[0]})
+            except (OSError, KeyError, TypeError, ValueError) as exc:
+                # No bytes have gone to the gate pipe. Reap the inert launcher first.
+                proc.terminate()
+                proc.wait(timeout=5)
+                raise JobNotStarted("could not persist the Fleet job's process identity") from exc
         os.write(writer, b"1")
         return proc, (lookup, marker), {root[0]}
     finally:
@@ -323,7 +417,14 @@ def _guarded_workspace(lock_fd, *, prefix, directory=None):
 def _arm_process_hold(lock_fd):
     # Persist before dispatch. A killed guard or descendant with unproven
     # lineage can leave work running, even after every observed PID disappears.
-    data = memoryview((json.dumps({"boot": _boot_identity()}) + "\n").encode())
+    _write_process_hold(lock_fd, {"boot": _boot_identity()})
+
+
+def _write_process_hold(lock_fd, evidence):
+    # Keep the flock inode. This rewrite is only used before the job can execute.
+    os.ftruncate(lock_fd, 0)
+    os.lseek(lock_fd, 0, os.SEEK_SET)
+    data = memoryview((json.dumps(evidence) + "\n").encode())
     while data:
         data = data[os.write(lock_fd, data):]
     os.fsync(lock_fd)
@@ -340,15 +441,26 @@ def _process_hold_pending(lock):
         data = lock.read()
         if not data:
             return False
-        recorded_boot = json.loads(data)["boot"]
+        fields = json.loads(data, object_pairs_hook=list)
+        if not isinstance(fields, list) or not all(isinstance(field, tuple) for field in fields):
+            return True
+        evidence = dict(fields)
+        if len(evidence) != len(fields):
+            return True
+        recorded_boot = evidence["boot"]
     except (KeyError, TypeError, ValueError):
         return True
     if not isinstance(recorded_boot, str) or not recorded_boot:
         return True
     current_boot = _boot_identity()
-    if not current_boot or current_boot == recorded_boot:
+    if not current_boot:
         return True
-    # The exclusive lock is held and the recorded boot's processes are gone.
+    if current_boot == recorded_boot:
+        generation = evidence.get("darwin_root")
+        if (sys.platform != "darwin" or type(generation) is not int or generation <= 1
+                or not _darwin_job_gone(generation)):
+            return True
+    # The exclusive lock is held and neither proof can leave an old job running.
     _clear_process_hold(lock.fileno())
     return False
 
@@ -378,7 +490,7 @@ def _guard_command(command, limit, capture, lock_fd=None):
             return confirmed(125)
         baseline = {pid for pid, _, _, zombie in rows if not zombie}
     try:
-        proc, darwin, related = _start_guarded_job(command)
+        proc, darwin, related = _start_guarded_job(command, lock_fd)
     except JobNotStarted as exc:
         print(f"fleet-land: guarded job was not started: {exc}", file=sys.stderr)
         return confirmed(125)
