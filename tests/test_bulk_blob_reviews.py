@@ -1201,7 +1201,8 @@ def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_by
         persisted = json.loads(json.dumps(lock))
 
         def write_marker(state, _):
-            persisted.update(json.loads(json.dumps(state)))
+            nonlocal persisted
+            persisted = json.loads(json.dumps(state))
 
         def interrupt_marker(*_args, **_kwargs):
             raise OSError("replacement marker write interrupted")
