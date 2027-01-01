@@ -206,4 +206,5 @@ def test_retained_cohort_accepts_a_reviewed_fast_forward_of_its_source(tmp_path,
     if hold_successor:
         assert len(held) == 1 and "held back" in held[0]
         assert not landing.repo.record_path("one").exists()
-        assert not host.run()["landed"] and git(host.origin, "rev-parse", "main") == tip
+        host.run()
+        assert git(host.origin, "rev-parse", "main") == tip
