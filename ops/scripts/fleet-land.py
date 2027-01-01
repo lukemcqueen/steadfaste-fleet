@@ -844,10 +844,8 @@ class Landing:
             return verify_base
         return None
 
-    def begin_deployment(self, base, tip, remote_tip, previous_manifest=None, *, restoring=False):
+    def plan_deployment(self, base, tip, remote_tip, previous_manifest=None, *, restoring=False):
         earlier = self.result.get("deployment") or self.previous.get("deployment") or {}
-        if earlier.get("status") == "pending" and earlier.get("tip") not in (None, tip):
-            self.save_deployment({**earlier, "status": "superseded", "superseded_by": tip})
         # A newly accepted push may have run deployment hooks again, even at the same commit.
         deployment = {"status": "pending" if remote_tip == tip else "superseded", "base": base, "tip": tip}
         if remote_tip != tip:
@@ -889,7 +887,20 @@ class Landing:
             snapshots.append(previous_manifest)
         if snapshots:
             deployment["previous_manifests"] = list(dict.fromkeys(snapshots))
+        return deployment
+
+    def begin_deployment(self, base, tip, remote_tip, previous_manifest=None, *, restoring=False):
+        deployment = self.plan_deployment(base, tip, remote_tip, previous_manifest, restoring=restoring)
+        earlier = self.result.get("deployment") or self.previous.get("deployment") or {}
+        if earlier.get("status") == "pending" and earlier.get("tip") not in (None, tip):
+            self.save_deployment({**earlier, "status": "superseded", "superseded_by": tip})
         self.result["deployment"] = deployment
+
+    def deployment_review_base(self, deployment):
+        base = deployment["base"]
+        if (earlier := deployment.get("verify_base")) and earlier != base:
+            return out(self.repo.main, "merge-base", earlier, base)
+        return base
 
     def snapshot_deploy_manifest(self, tip):
         default = Path.home() / ".steadfaste-fleet"
@@ -980,7 +991,8 @@ class Landing:
 
     def tests(self, tree: Path, base: str) -> str:
         """'' when the result is tested, else why it is not. Raises Stop when the tests gave no answer."""
-        trc = _lib("test-receipt-check")
+        fleet = self.repo.main == Path.home().resolve() / "steadfaste-fleet"
+        trc = _pinned_receipt_lib("test-receipt-check", tree) if fleet else _lib("test-receipt-check")
         need_full = trc.touches_always_review(tree, base, "HEAD")
         if trc.scan(state_dir(), self.repo.slug, tree, base, "HEAD", need_full)[0]:
             self.say("tests: a receipt covers this result already")
@@ -991,6 +1003,8 @@ class Landing:
         on_ci = full and (tree / ".github/workflows/ci-self-hosted.yml").is_file()
         cmd = ["bash", str(HERE / "ci-offload.sh"), "--full", "--alone"] if on_ci else \
               ["bash", str(HERE / "fleet-test.sh"), *(["--full", "--alone"] if full else [])]
+        if fleet and not on_ci and base != out(tree, "rev-parse", MAIN):
+            cmd.extend(("--base", base))
         self.say(f"tests: {'full' if full else 'targeted'} run {'on the CI box' if on_ci else 'on this host'}")
         rc = _timed_command(cmd, LANDING_TEST_LIMIT_S, self.lock_fd, cwd=tree, **self.recovery_guard).returncode
         if rc == 0:
@@ -1135,17 +1149,20 @@ class Landing:
                 if tip == base:
                     return True
                 fleet = self.repo.main == Path.home().resolve() / "steadfaste-fleet"
+                review_base, needs_exact_review = base, False
                 if fleet:
                     self.verify_previous_deployment_before_push(base, tip, merged)
+                    plan = self.plan_deployment(base, tip, tip)
+                    review_base = self.deployment_review_base(plan)
                     policy = _pinned_receipt_lib("test-receipt-check", tree)
-                    if (policy.touches_always_review(tree, base, tip)
-                            and not self.exact_deployment_review(tree, tree, base, tip)):
+                    needs_exact_review = policy.touches_always_review(tree, review_base, tip)
+                    if needs_exact_review and not self.exact_deployment_review(tree, tree, review_base, tip):
                         self.retain_combined_review(base, tip, reviewed)
-                        raise Stop(f"no review receipt for exact landing range {base}..{tip}; "
+                        raise Stop(f"no review receipt for exact landing range {review_base}..{tip}; "
                                    f"create a named landing branch at {COMBINED_REVIEW_REF} and close it "
                                    "to review the retained commit")
                 self.say(f"trying {names(merged)} on main {base[:9]}")
-                why = self.tests(tree, base)
+                why = self.tests(tree, review_base)
                 if why:
                     if len(merged) == 1:
                         self.fail(merged[0], why)
@@ -1161,6 +1178,9 @@ class Landing:
                 if fleet:
                     journal["attempt_id"] = os.urandom(16).hex()
                     journal["previous_manifest"] = self.snapshot_deploy_manifest(tip)
+                if needs_exact_review and not self.exact_deployment_review(tree, tree, review_base, tip):
+                    self.retain_combined_review(base, tip, reviewed)
+                    raise Stop(f"review coverage changed while testing exact landing range {review_base}..{tip}")
                 # A detached combined merge may have no branch of its own.
                 out(self.repo.main, "update-ref", RECOVERY_REFS + tip, tip)
                 write_json(self.repo.in_flight, journal)
@@ -1444,7 +1464,8 @@ class Landing:
     def admit_deployment(self, deployment, source, verifier, restoring, *, registry_changed=False):
         base, tip = deployment["base"], deployment["tip"]
         trc = _pinned_receipt_lib("test-receipt-check", verifier)
-        needs_review = registry_changed or trc.touches_always_review(verifier, base, tip)
+        review_base = self.deployment_review_base(deployment)
+        needs_review = registry_changed or trc.touches_always_review(verifier, review_base, tip)
         same_tip_restore = restoring and base == tip == deployment["restore_base"]
         prior_receipt = bool(deployment.get("earlier_receipt_pending") or deployment.get("verify_base"))
         need_full = (needs_review or bool(deployment.get("external_successor") or deployment.get("earlier_receipt_pending"))
@@ -1458,9 +1479,9 @@ class Landing:
         if not receipt:
             self.result["notes"].append(f"deployment verification pending: no test receipt for {tip[:9]} ({reason})")
             return False
-        if needs_review and not same_tip_restore and not self.exact_deployment_review(verifier, source, base, tip):
+        if needs_review and review_base != tip and not self.exact_deployment_review(verifier, source, review_base, tip):
             self.result["notes"].append(f"deployment verification pending: no review receipt for exact range "
-                                        f"{base[:9]}..{tip[:9]}")
+                                        f"{review_base[:9]}..{tip[:9]}")
             return False
         deployment["test_receipt"] = str(receipt)
         return True

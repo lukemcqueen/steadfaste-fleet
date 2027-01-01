@@ -372,7 +372,10 @@ def test_push_preserves_original_journal_if_its_snapshot_changes(tmp_path, monke
     assert host.on_main(topic) is accepted
     assert "snapshot" in " ".join(result["notes"])
     assert repo.in_flight.is_file() and not repo.pending_deployment.exists()
-    assert json.loads(repo.in_flight.read_text()) == observed_journal[0]
+    expected = observed_journal[0]
+    if accepted and damage in {"changed snapshot", "removed snapshot"}:
+        expected["accepted"] = True
+    assert json.loads(repo.in_flight.read_text()) == expected
 
 
 def test_rejected_push_restores_a_missing_journal_before_a_fallible_fetch(tmp_path, monkeypatch):
@@ -1168,6 +1171,10 @@ def test_ordinary_deploy_requires_the_map_from_its_pinned_updater(tmp_path, monk
     repo = host.land.Repo(host.main)
     repo.dir.mkdir(parents=True)
     host.land.write_json(repo.pending_deployment, {"base": base, "tip": tip, "status": "pending"})
+    (host.state / f".reviewed-{repo.slug}-{tip}.json").write_text(json.dumps({
+        "verdict": "CLEAN", "base_sha": base, "tip_sha": tip,
+        "reviewed_blobs": host.rrc.range_blobs(host.main, base, tip),
+    }))
     real_lib = host.land._lib
 
     def library(name):

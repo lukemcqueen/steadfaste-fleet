@@ -92,6 +92,51 @@ def test_pre_push_uses_the_pinned_candidate_policy_before_running_any_hook(tmp_p
     assert not pushed.exists()
 
 
+def test_candidate_push_cannot_skip_protected_changes_since_last_verified_deployment(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    _pinned_recovery_scripts(host, include_policy=True)
+    repo = host.land.Repo(host.main)
+    repo.dir.mkdir(parents=True)
+    verified = git(host.origin, "rev-parse", "main")
+    host.land.write_json(repo.last, {"deployment": {"base": verified, "tip": verified, "status": "verified"}})
+    advanced = host.commit(host.main, "requirements.txt", "protected change already on origin\n")
+    git(host.main, "push", "-q", "origin", "main")
+    candidate = host.branch("candidate", file="ordinary.txt")
+    tip = git(candidate, "rev-parse", "HEAD")
+    host.close(candidate)
+    hook = host.hooks / "pre-push"
+    hook_marker = tmp_path / "deployment-hook"
+    hook.write_text(f'#!/bin/bash\ntouch "{hook_marker}"\n')
+    hook.chmod(0o755)
+    tested = []
+    monkeypatch.setattr(host.land.Landing, "tests", lambda _, __, base: tested.append(base) or "")
+    worker = host.land.Landing(repo)
+    records = repo.records()
+    with pytest.raises(host.land.Stop, match=f"{verified}\\.\\.{tip}"):
+        worker.attempt(records)
+    assert git(host.origin, "rev-parse", "main") == advanced and not hook_marker.exists()
+    receipt = host.state / f".reviewed-{repo.slug}-{tip}.json"
+    evidence = json.dumps({
+        "verdict": "CLEAN", "tip_sha": tip, "base_sha": verified,
+        "reviewed_blobs": host.rrc.range_blobs(candidate, verified, tip),
+    })
+    receipt.write_text(evidence)
+    with monkeypatch.context() as removed:
+        def lose_review(_landing, _tree, base):
+            assert base == verified
+            receipt.unlink()
+            return ""
+
+        removed.setattr(host.land.Landing, "tests", lose_review)
+        with pytest.raises(host.land.Stop, match="review coverage changed while testing"):
+            worker.attempt(records)
+    assert not hook_marker.exists()
+    receipt.write_text(evidence)
+    assert worker.attempt(records) and tested == [verified]
+    assert hook_marker.exists() and git(host.origin, "rev-parse", "main") == tip
+
+
 @pytest.mark.parametrize("external", [True, False])
 def test_always_review_requires_an_exact_combined_receipt_before_push_and_deployment(tmp_path, monkeypatch, external):
     monkeypatch.setenv("HOME", str(tmp_path))
