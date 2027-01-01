@@ -46,6 +46,8 @@ def batch(monkeypatch, tmp_path, request):
             return ""
         if args[:2] == ("diff", "--name-only"):
             return "\n".join(blobs)
+        if args[:2] == ("--literal-pathspecs", "ls-tree"):
+            return ""
         pytest.fail(f"unexpected Git command: {args}")
 
     def patch(_repo, path, args, _deadline):
@@ -397,11 +399,13 @@ def test_unavailable_sibling_patch_cannot_clear_an_exact_blocker(batch, monkeypa
         return real_file(repo, base, head, path, sha, deadline)
 
     monkeypatch.setattr(mod, "_bulk_file", unavailable)
-    result = mod._complete_blob_reviews(
-        Path("/tmp"), batch[1], {"head_sha": "test-head", "recheck_blockers": True},
-        lambda prompt, timeout: json.dumps({"files": _response(mod, prompt)}), bulk=True)
-    assert [finding["finding_id"] for finding in result["blocking"]] == ["ADV-test-1"]
-    assert {"f00.py", "f01.py"} <= set(result["remaining_paths"])
+    with pytest.raises(mod._FocusedReviewRangeChanged, match="scan did not cover every path"):
+        mod._complete_blob_reviews(
+            Path("/tmp"), batch[1], {"head_sha": "test-head", "recheck_blockers": True},
+            lambda *args: pytest.fail("reviewed an incomplete sibling scope"), bulk=True)
+    with mod._db() as conn:
+        assert conn.execute(
+            "SELECT verdict FROM bulk_path_reviews WHERE path='f00.py'").fetchone()["verdict"] == "FINDINGS"
 
 
 @pytest.mark.parametrize("rereview", [False, True])
@@ -806,6 +810,7 @@ def test_explicit_rereview_can_recover_an_unrecorded_blocker_without_changing_th
     (False, False, None), (True, False, None), (False, True, None), (False, True, "obsolete"),
     (False, True, "mixed"), (False, False, "failed rewrite"), (False, False, "scope changed"),
     (True, False, "aggregate failed"), (True, False, "replacement moved"), (True, False, "scope expanded"),
+    (False, False, "reverted sibling"),
 ])
 def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_byte_limit(
     batch, monkeypatch, continuing_blocker, independent_path, variant
@@ -815,6 +820,9 @@ def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_by
     paths = ["f00.py", "f01.py", "f02.py"]
     for path in paths:
         diffs[path] += "+" + "x" * 400 + "\n"
+    if variant == "reverted sibling":
+        for path in set(blobs) - set(paths):
+            blobs.pop(path)
     assert not _judge(batch, lambda prompt: json.dumps({"files": _response(mod, prompt)}))["remaining"]
     connect = sqlite3.connect
     lock = {"task_id": "recovery"}
@@ -869,6 +877,9 @@ def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_by
 
     def reviewer(prompt, **kwargs):
         replies = _response(mod, prompt)
+        if variant == "reverted sibling" and len(calls) == 1:
+            material = json.loads(prompt.rpartition(f"\n{mod.REVIEW_MARKER}\n")[2])
+            assert material["unchanged_original_siblings"] == {paths[2]: "absent at both revisions"}
         calls.append([file["path"] for file in replies])
         if continuing_blocker and len(calls) == 1:
             replies[1].update(verdict="FINDINGS", findings=[
@@ -961,6 +972,14 @@ def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_by
         assert calls == [expected_groups[0]]
         return
 
+    if variant == "reverted sibling":
+        assert mod._rereview_change(args).is_error
+        blobs.pop(paths[2])
+        fixed = {**args, "note": "The original sibling was reverted to the base."}
+        assert "passed bulk re-review" in mod._rereview_change(fixed).content[0].text
+        assert calls == [expected_groups[0], [paths[1]]]
+        return
+
     first = mod._rereview_change(args)
     if variant == "scope changed":
         assert lock["close_refused"]["bulk_continuation"]["unwritten"]["blobs"] == {paths[1]: blobs[paths[1]]}
@@ -984,8 +1003,16 @@ def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_by
         assert blobs[paths[2]] == original_sibling
         with monkeypatch.context() as removed:
             removed.delitem(blobs, paths[2])
-            refused = mod._rereview_change({**args, "note": "A sibling was reverted to the range base."})
-            assert "siblings are outside the tested range" in refused.content[0].text
+            actual_capture = mod._git_capture
+
+            def omitted_changed_path(repo, *git_args, **kwargs):
+                if git_args[:2] == ("--literal-pathspecs", "ls-tree"):
+                    return git_args[3]  # distinct objects at base and tip
+                return actual_capture(repo, *git_args, **kwargs)
+
+            removed.setattr(mod, "_git_capture", omitted_changed_path)
+            refused = mod._rereview_change({**args, "note": "A sibling was removed from the prepared range."})
+            assert "Cannot close yet" in refused.content[0].text
             assert calls == [expected_groups[0]]
     if continuing_blocker:
         assert "blocking finding" in first.content[0].text
@@ -1085,9 +1112,16 @@ def test_rereview_preserves_durable_blocker_scope_when_sibling_is_independently_
 
     if change == "reverted":
         blobs.pop("f01.py")
-        held = judge(lambda *_: pytest.fail("partial context incurred a paid review"), recheck_blockers=True)
-        assert "outside the tested range" in held["oversized"]
-        assert "f00.py" in held["remaining_paths"] and held["calls"] == 0
+
+        def with_reverted_sibling(prompt, timeout):
+            material = json.loads(prompt.rpartition(f"\n{mod.REVIEW_MARKER}\n")[2])
+            assert material["unchanged_original_siblings"] == {"f01.py": "absent at both revisions"}
+            files = _response(mod, prompt)
+            assert [file["path"] for file in files] == ["f00.py"]
+            return json.dumps({"files": files})
+
+        resolved = judge(with_reverted_sibling, recheck_blockers=True)
+        assert "f00.py" not in resolved["remaining_paths"] and resolved["calls"] == 1
     elif change == "oversized":
         diffs["f01.py"] += "+" + "x" * 4096 + "\n"
         monkeypatch.setattr(mod, "BULK_REVIEW_INPUT_BYTES", 2048)
@@ -1103,7 +1137,7 @@ def test_rereview_preserves_durable_blocker_scope_when_sibling_is_independently_
     (False, False, "first timeout"), (False, False, "exhausted first deadline"),
     (False, True, None), (False, True, "pending timeout"),
     (False, True, "coverage moved"), (False, True, "all fixed"),
-    (False, False, "concurrent blocker"),
+    (False, False, "concurrent blocker"), (False, True, "scan limited"),
 ])
 def test_rereview_resumes_durable_blocker_contexts_with_the_same_evidence(batch, monkeypatch, overlap, uncovered,
                                                                          retry):
@@ -1248,6 +1282,30 @@ def test_rereview_resumes_durable_blocker_contexts_with_the_same_evidence(batch,
             assert "Cannot close yet" in timed_out.content[0].text
             assert lock["close_refused"]["bulk_continuation"] == remaining
             assert calls == order
+        if retry == "scan limited":
+            def blocking_uncovered(prompt, timeout):
+                files = _response(mod, prompt)
+                files[0].update(verdict="FINDINGS", findings=[_finding("high", target="z-uncovered.py")])
+                return json.dumps({"files": files})
+
+            committed = mod._complete_blob_reviews(
+                repo, template, {"head_sha": "test-head", "force_review": {"z-uncovered.py"}},
+                blocking_uncovered, cap=1, reviewer_label="fixture", bulk=True)
+            assert committed["verdicts"]["z-uncovered.py"] == "FINDINGS"
+            prepared = mod._bulk_file
+
+            def interrupted(repo, base, head, path, sha, deadline):
+                if path == "z-uncovered.py":
+                    raise TimeoutError("fixture stops before scanning the last pending blocker")
+                return prepared(repo, base, head, path, sha, deadline)
+
+            with monkeypatch.context() as stopped:
+                stopped.setattr(mod, "_bulk_file", interrupted)
+                refused = mod._rereview_change(args)
+            assert "scan did not cover every path" in refused.content[0].text
+            assert calls == order
+            return
+
         if retry == "coverage moved":
             with mod._db() as conn:
                 conn.execute("DELETE FROM bulk_path_reviews WHERE path='f00.py'")
@@ -1630,6 +1688,38 @@ def test_default_batch_can_exceed_the_individual_file_limit(batch):
     assert batches == [["f00.py", "f01.py"], list(blobs)[3:]]
     assert result["remaining"] == [blobs["f02.py"]]
     assert "f02.py" in result["oversized"]
+
+
+@pytest.mark.parametrize("batch", [True], indirect=True)
+def test_unchanged_sibling_disposition_uses_exact_git_objects(batch, tmp_path):
+    mod = batch[0]
+    repo = tmp_path / "real-sibling"
+    repo.mkdir()
+
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-C", str(repo), "-c", "user.name=Test", "-c", "user.email=t@example.com", *args],
+            text=True).strip()
+
+    git("init", "-q")
+    sibling = repo / "sibling.py"
+    sibling.write_text("value = 1\n")
+    git("add", "sibling.py")
+    git("commit", "-qm", "base")
+    base = git("rev-parse", "HEAD")
+    sibling.write_text("value = 2\n")
+    git("commit", "-qam", "change")
+    changed = git("rev-parse", "HEAD")
+    sibling.write_text("value = 1\n")
+    git("commit", "-qam", "restore")
+    head = git("rev-parse", "HEAD")
+    deadline = time.monotonic() + 10
+    assert mod._bulk_reverted_siblings(repo, base, head, {"sibling.py", "absent.py"}, deadline) == {
+        "sibling.py": f"100644 blob {git('rev-parse', 'HEAD:sibling.py')}",
+        "absent.py": "absent at both revisions",
+    }
+    with pytest.raises(ValueError, match="change outside the prepared range"):
+        mod._bulk_reverted_siblings(repo, base, changed, {"sibling.py"}, deadline)
 
 
 def test_real_git_binary_diff_cannot_earn_a_text_receipt(batch, tmp_path):

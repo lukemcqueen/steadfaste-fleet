@@ -1746,7 +1746,8 @@ class Landing:
                     for rec in ready:
                         if self.deployment_pending():
                             break
-                        self.attempt([rec], cohort=ready, cohort_base=cohort_base)
+                        if not self.failure_for(rec):
+                            self.attempt([rec], cohort=ready, cohort_base=cohort_base)
         except Stop as stop:
             self.say(str(stop))
             self.result["notes"].append(str(stop))

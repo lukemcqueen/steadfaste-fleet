@@ -2848,6 +2848,19 @@ def _bulk_file(repo: Path, base: str, head: str, path: str, sha: str,
     return entry, entry_bytes + 2
 
 
+def _bulk_reverted_siblings(repo, base, head, paths, deadline):
+    """Verify and disclose an original sibling that has no change at this exact range."""
+    reverted = {}
+    for path in sorted(paths):
+        entries = [_git_capture(repo, "--literal-pathspecs", "ls-tree", "-z", ref, "--", path,
+                                timeout=_bulk_git_timeout(deadline, 5), allow_status=())
+                   for ref in (base, head)]
+        if entries[0] != entries[1]:
+            raise ValueError(f"Original blocking review sibling {path!r} has a change outside the prepared range.")
+        reverted[path] = entries[0].partition("\t")[0] or "absent at both revisions"
+    return reverted
+
+
 def _bulk_rules_rev(template: str) -> str:
     return _rules_rev(template + "\n" + BULK_REVIEW_INSTRUCTIONS)
 
@@ -2866,6 +2879,8 @@ def _bulk_blob_reviews(template: str, ctx: dict, candidates, run_reviewer,
     evidence = ctx.get("close_evidence")
     if evidence:
         metadata["close_evidence"] = evidence
+    if reverted := ctx.get("reverted_siblings"):
+        metadata["unchanged_original_siblings"] = reverted
     envelope_size = len(json.dumps({**metadata, "files": []}, ensure_ascii=False).encode())
     material_bytes = envelope_size
     for entry, size in candidates:
@@ -2938,13 +2953,14 @@ def _bulk_blob_reply(text: str, wave: list[tuple[str, str]]) -> dict[str, dict]:
     return rows
 
 
-def _bulk_context_matches(path, encoded_context, keys) -> bool:
+def _bulk_context_matches(path, encoded_context, keys, review_range) -> bool:
     try:
         context = json.loads(encoded_context)
     except (ValueError, TypeError):
         return False
     return (isinstance(context, dict) and path in context
-            and all(p in keys and identity == list(keys[p][2:4]) for p, identity in context.items()))
+            and all(identity == (list(keys[p][2:4]) if p in keys else ["unchanged", *review_range])
+                    for p, identity in context.items()))
 
 
 def _bulk_diff_identity(diff: str) -> str:
@@ -2970,13 +2986,13 @@ def _bulk_model_matches(row, required_models):
             or (row["verdict"] == "FINDINGS" and bool(_blocking_findings(row["findings_json"])[0])))
 
 
-def _bulk_matching_rows(rows, keys, required_models=()):
+def _bulk_matching_rows(rows, keys, required_models=(), *, review_range=()):
     # A changed sibling invalidates positive coverage. An exact blocker still
     # requires a new review of its original scope with the current sibling patches.
     return {path: row for path, row in rows.items()
             if _blocking_findings(row["findings_json"])[0]
             or (_bulk_model_matches(row, required_models)
-                and _bulk_context_matches(path, row["batch_context"], keys))}
+                and _bulk_context_matches(path, row["batch_context"], keys, review_range))}
 
 
 def _bulk_blocker_siblings(rows, paths):
@@ -3002,13 +3018,11 @@ def _next_bulk_blocker_scope(rows, paths, available):
     while pending:
         path = pending.pop()
         visited.add(path)
-        scope = frozenset(_bulk_blocker_siblings(rows, (path,)))
-        if missing := scope - available:
-            raise ValueError(f"Original blocking review siblings are outside the tested range: {', '.join(sorted(missing))}.")
+        scope = frozenset(_bulk_blocker_siblings(rows, (path,)) & available)
         if scope:
             scopes.add(scope)
             pending.update(scope - visited)
-    terminal = [scope for scope in scopes if not _bulk_blocker_siblings(rows, scope) - scope]
+    terminal = [scope for scope in scopes if not (_bulk_blocker_siblings(rows, scope) & available) - scope]
     if scopes and not terminal:
         raise ValueError("The durable blocking review scopes form a cycle and cannot be replaced independently.")
     return min(terminal, key=lambda scope: tuple(sorted(scope)), default=frozenset())
@@ -3076,7 +3090,7 @@ def _bulk_snapshot(repo, base, head, blobs, rules_rev, conn, *, deadline, max_ca
             refused.append(f"Git could not prepare an exact patch for {path!r}.")
         except ValueError as exc:
             refused.append(str(exc))
-    rows = _bulk_matching_rows(prior, keys, required_models)
+    rows = _bulk_matching_rows(prior, keys, required_models, review_range=(base, head))
     # A stored path can lose coverage when a sibling it was reviewed alongside changes.
     # Re-render only those candidates whose exact bytes were not retained in the first pass.
     siblings = set()
@@ -3138,7 +3152,8 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
 
     def dispatch(prompt, paths):
         candidates_sent = set(paths)
-        if not required_scope.issubset(candidates_sent) or _bulk_blocker_siblings(rows, candidates_sent) - candidates_sent:
+        if (not required_scope.issubset(candidates_sent)
+                or _bulk_blocker_siblings(rows, candidates_sent) - candidates_sent - reverted.keys()):
             raise ValueError("The original blocking review context could not fit in one exact batch.")
         focused = ctx.get("focused_range")
         _check_focused_review_range(repo, focused, deadline)
@@ -3162,12 +3177,14 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
             peer_paths=ctx.get("peer_paths", ()), recheck_blockers=ctx.get("recheck_blockers", False),
             required_models=required_models, force_review=force_review)
         original_force = force_review
-        if _bulk_blocker_siblings(rows, original_force) - original_force:
+        if (_bulk_blocker_siblings(rows, original_force) & blobs.keys()) - original_force:
             force_review = _next_bulk_blocker_scope(rows, original_force, blobs.keys())
             keys, rows, candidates, refused, prior, required_scope = _bulk_snapshot(
                 repo, base, head, blobs, ctx["rules_rev"], conn, deadline=deadline, max_candidates=cap,
                 peer_paths=ctx.get("peer_paths", ()), recheck_blockers=True,
                 required_models=required_models, force_review=force_review)
+        if ctx.get("recheck_blockers") and keys.keys() != blobs.keys():
+            raise _FocusedReviewRangeChanged("The exact blocker scan did not cover every path. No review was sent.")
         blockers_before = _bulk_blocker_versions(rows)
         if ctx.get("require_existing_blocker") and not blockers_before:
             raise _FocusedReviewRangeChanged("No exact durable blocking verdict was found. Run end_change to review.")
@@ -3180,10 +3197,12 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
             raise _FocusedReviewRangeChanged("The outstanding exact review paths changed. Supply updated evidence.")
         if candidates and cap > 0:
             try:
+                original_siblings = _bulk_blocker_siblings(rows, required_scope) | set(ctx.get("unwritten_siblings", ()))
+                reverted = _bulk_reverted_siblings(repo, base, head, original_siblings - blobs.keys(), deadline)
                 # The transport owns timeout and cleanup. Wait for it here instead of
                 # abandoning an in-flight process when a separate future times out.
                 replies, oversized, actual_model = _bulk_blob_reviews(
-                    template, ctx, candidates, dispatch, cap)
+                    template, {**ctx, "reverted_siblings": reverted}, candidates, dispatch, cap)
                 refused.extend(oversized)
                 if not required_scope.issubset(replies):
                     raise ValueError("No durable replacement was returned for the original blocking review context.")
@@ -3191,7 +3210,10 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
                 if objects is None or any(path not in objects or objects[path][3] != blobs[path]
                                           for path in keys):
                     raise ValueError("Git objects changed during the bulk review.")
-                context = json.dumps({path: keys[path][2:4] for path in sorted(replies)})
+                context = json.dumps({
+                    **{path: keys[path][2:4] for path in sorted(replies)},
+                    **{path: ["unchanged", base, head] for path in reverted},
+                })
                 # The read connection already initialized the schema. Only the write-lock
                 # acquisition may wait on other sessions. Recheck the same deadline before commit.
                 write_timeout = min(30, _bulk_seconds_left(deadline))
@@ -3236,7 +3258,8 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
                 log.warning("bulk review failed: %s", exc)
             if not transient_failure:
                 rows = {}
-                rows = _bulk_matching_rows(_bulk_recorded_rows(conn, keys, deadline), keys, required_models)
+                rows = _bulk_matching_rows(_bulk_recorded_rows(conn, keys, deadline), keys, required_models,
+                                           review_range=(base, head))
         # A timed-out transport produced no verdict. Keep the pre-dispatch
         # snapshot only for retry admission, even if this window is now spent.
         if not transient_failure:
@@ -3399,6 +3422,7 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
         "description": lock.get("description", ""),
         "recheck_blockers": bool(cycle.get("_recheck_bulk_blockers")),
         "force_review": cycle.get("_force_bulk_review", frozenset()),
+        "unwritten_siblings": cycle.get("_unrecorded_group", ((), {}))[0],
         "expected_blockers": cycle.get("_bulk_expected_blockers"),
         "expected_remaining": cycle.get("_bulk_expected_remaining"),
         "require_existing_blocker": cycle.get("_require_existing_bulk_blocker"),
@@ -3914,7 +3938,8 @@ def _write_review_receipt(cycle_id=None, args: dict | None = None,
                 current.set_progress_handler(lambda: int(time.monotonic() >= receipt_deadline), 1000)
                 keys = {name: (repo_key, name, reviewed_blobs[name], reviewed_diffs[name], reviewed_rules)
                         for name in files}
-                rows = _bulk_matching_rows(_bulk_recorded_rows(current, keys, receipt_deadline), keys)
+                rows = _bulk_matching_rows(_bulk_recorded_rows(current, keys, receipt_deadline), keys,
+                                           review_range=(base, head))
                 if _bulk_covered_paths(rows) != set(files):
                     return _receipt_bail("current stored verdicts do not cover every exact bulk path")
                 if {name: row["write_id"] for name, row in rows.items()} != versions:
@@ -8544,13 +8569,8 @@ def _review_bulk_gate(lock, cycle, *, require_full, budget_s, rereview=False):
             context = marker.get("unrecorded_context") or {}
             groups = {path: _unrecorded_groups(context.get(path), objects) for path in live}
             chosen = min(group for scopes in groups.values() for group in scopes)
-            if missing := set(chosen) - objects.keys():
-                return CallToolResult(content=[TextContent(type="text", text=(
-                    "Cannot replace the original unwritten blocker while siblings are outside the tested range: "
-                    + ", ".join(sorted(missing)) + "."
-                ))], isError=True)
             blockers = {path for path, scopes in groups.items() if chosen in scopes}
-            cycle["_force_bulk_review"] = blockers | set(chosen)
+            cycle["_force_bulk_review"] = blockers | (set(chosen) & objects.keys())
             cycle["_unrecorded_group"] = (chosen, groups)
     deadline = cycle.get("_review_deadline")
     if deadline is not None and time.monotonic() >= deadline:

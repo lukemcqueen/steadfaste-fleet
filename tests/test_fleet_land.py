@@ -3231,6 +3231,34 @@ def test_a_conflict_leaves_out_that_branch_only(host):
     assert not host.on_main(clash)
 
 
+def test_conflict_fallback_does_not_retry_a_candidate_held_for_standalone_failure(host, monkeypatch):
+    first = host.branch("first", line=2)
+    conflicting = host.branch("conflicting", line=2)
+    first_tip = git(first, "rev-parse", "HEAD")
+    other_tip = git(conflicting, "rev-parse", "HEAD")
+    host.close(first)
+    host.close(conflicting)
+    repo = host.land.Repo(host.main)
+    checks = []
+
+    def test_attempt(_landing, checkout, _base):
+        tip = git(checkout, "rev-parse", "HEAD")
+        checks.append(tip)
+        if checks == [first_tip]:
+            (host.state / f".reviewed-{repo.slug}-{other_tip}.json").unlink()
+            return "standalone candidate failed tests"
+        return ""
+
+    monkeypatch.setattr(host.land.Landing, "tests", test_attempt)
+    result = host.run()
+    assert checks == [first_tip]
+    assert result["failed"][first_tip] == "standalone candidate failed tests"
+    assert not host.on_main(first)
+    host.close(first)
+    assert host.run()["landed"] == ["first"]
+    assert checks == [first_tip, first_tip] and host.on_main(first)
+
+
 def test_a_failed_conflict_abort_stops_landing_before_the_next_candidate(host, monkeypatch):
     first = host.branch("first", 1)
     clash = host.branch("clash", 1)
