@@ -2,6 +2,7 @@
 
 import json
 from contextlib import contextmanager
+from pathlib import Path
 
 import pytest
 
@@ -219,6 +220,9 @@ def test_unreadable_cohort_cannot_be_replaced_by_current_sources(tmp_path, monke
     topic = host.branch("topic", file="protected.py")
     base, tip = git(host.origin, "rev-parse", "main"), git(topic, "rev-parse", "HEAD")
     host.close(topic)
+    alias = host.tmp / "alias"
+    git(host.main, "worktree", "add", "-qb", "alias", str(alias), tip)
+    host.close(alias)
     landing = host.land.Landing(host.land.Repo(host.main))
     ready = landing.candidates()
     landing.retain_combined_review(base, tip, ready)
@@ -348,3 +352,38 @@ def test_fleet_uses_candidate_selector_for_tests_and_deployment_receipts(tmp_pat
     pending = landing.result["deployment"]
     assert not landing.admit_deployment(pending, topic, topic, False)
     assert pending["status"] == "pending" and checks == [True, True, True, True]
+
+
+def test_single_source_fast_forward_can_move_to_a_replacement_branch(tmp_path, monkeypatch):
+    host = Host(tmp_path, monkeypatch, publish=True)
+    topic = host.branch("topic", 1)
+    tip = git(topic, "rev-parse", "HEAD")
+    host.close(topic)
+    landing = host.land.Landing(host.land.Repo(host.main))
+    assert landing.attempt(landing.candidates(), publish_only=True)
+    git(topic, "branch", "-m", "replacement")
+    host.close(topic)
+    assert host.run()["landed"] == ["replacement"]
+    assert git(host.origin, "rev-parse", "main") == tip
+
+
+def test_stalled_landing_selector_is_bounded_without_promotion(tmp_path, monkeypatch):
+    host = Host(tmp_path, monkeypatch, publish=True)
+    topic = host.branch("topic", 1)
+    host.close(topic)
+    base = git(host.origin, "rev-parse", "main")
+    timed = host.land._timed_command
+    selector = tmp_path / "stalled-selector.py"
+    selector.write_text("import time\ntime.sleep(120)\n")
+
+    def shorten(command, limit, *args, **kwargs):
+        if Path(command[1]).name == "test-select.py":
+            assert limit == 30
+            return timed([command[0], str(selector)], 0.5, *args, **kwargs)
+        return timed(command, limit, *args, **kwargs)
+
+    monkeypatch.setattr(host.land, "_timed_command", shorten)
+    result = host.run()
+    assert "could not select landing tests (exit 124)" in " ".join(result["notes"])
+    assert not result["landed"] and not host.runs()
+    assert git(host.origin, "rev-parse", "main") == base

@@ -1109,8 +1109,8 @@ class Landing:
         if require_full:
             return True
         selector = Path(policy.__file__).with_name("test-select.py") if policy else HERE / "lib/test-select.py"
-        sel = subprocess.run([sys.executable, str(selector), "--repo", str(tree), "--base", base],
-                             capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        sel = _timed_command([sys.executable, str(selector), "--repo", str(tree), "--base", base],
+                             30, self.lock_fd, capture=True, **self.recovery_guard)
         if sel.returncode not in (0, 3):
             raise Stop(f"could not select landing tests (exit {sel.returncode}): {sel.stderr.strip()[-400:]}")
         return sel.returncode == 3
@@ -1232,6 +1232,10 @@ class Landing:
         # should not consume the ready records before the follow-up fetch reconciles it.
         self.save(prune=False)
 
+    @staticmethod
+    def combined_sources(cohort, tip):
+        return len(cohort) > 1 or any(source_tip != tip for _, source_tip in cohort)
+
     def retained_cohort(self, path, tip):
         saved = read_json(path)
         cohort = saved.get("cohort")
@@ -1261,6 +1265,8 @@ class Landing:
                 cohort = self.retained_cohort(path, candidate)
             elif candidate == pending.get("tip") and pending.get("version") == 2:
                 cohort = pending.get("cohort", ())
+                if not self.combined_sources(cohort, candidate):
+                    continue
             else:
                 continue
             if not cohort:
@@ -1314,12 +1320,13 @@ class Landing:
         for candidate in (previous, retained):
             candidate_tip = candidate.get("tip")
             cohort = candidate.get("cohort", ())
-            if cohort:
+            if candidate_tip:
                 path = self.repo.dir / f"combined-cohort-{candidate_tip}.json"
-                saved = self.retained_cohort(path, candidate_tip) if path.exists() else ()
-                combined = sorted({tuple(source) for source in (*saved, *cohort)})
-                if combined != [tuple(source) for source in saved]:
-                    write_json(path, {**candidate, "cohort": combined})
+                if path.exists() or self.combined_sources(cohort, candidate_tip):
+                    saved = self.retained_cohort(path, candidate_tip) if path.exists() else ()
+                    combined = sorted({tuple(source) for source in (*saved, *cohort)})
+                    if combined != [tuple(source) for source in saved]:
+                        write_json(path, {**candidate, "cohort": combined})
         out(self.repo.main, "update-ref", COMBINED_REVIEW_REF, tip)
         write_json(self.repo.pending_combined_review, retained)
 

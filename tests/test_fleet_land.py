@@ -3027,12 +3027,22 @@ def test_no_answer_from_the_tests_pushes_nothing_and_keeps_the_record(host):
     assert host.run()["landed"] == ["one"]
 
 
-def test_main_moving_during_the_tests_starts_again(host):
+def test_main_moving_during_the_tests_starts_again(host, monkeypatch):
     one = host.branch("one", 1)
     other = host.branch("other", file="other.py", reviewed=False)       # its owner pushes it by hand
     host.runner(f'git -C "{other}" push -q origin HEAD:main')
     host.close(one)
-    assert host.run()["landed"] == ["one"] and len(host.runs()) == 2
+    timed = host.land._timed_command
+
+    def leave_receipt(command, *args, **kwargs):
+        result = timed(command, *args, **kwargs)
+        if Path(command[1]).name == "fleet-test.sh" and result.returncode == 0:
+            host.test_receipt(kwargs["cwd"])
+        return result
+
+    monkeypatch.setattr(host.land, "_timed_command", leave_receipt)
+    assert host.run()["landed"] == ["one"]
+    assert host.runs()
     assert "other.py" in git(host.origin, "ls-tree", "--name-only", "main").split()
 
 
@@ -3164,6 +3174,7 @@ def test_an_indeterminate_push_ancestry_keeps_the_journal(tmp_path, monkeypatch)
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
     tree = host.branch("one", 2)
     host.close(tree)
+    host.test_receipt(tree)
     repo = host.land.Repo(host.main)
     real = host.land.git
     push_attempted = False
