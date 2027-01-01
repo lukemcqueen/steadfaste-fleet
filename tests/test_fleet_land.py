@@ -1822,13 +1822,13 @@ def test_pruning_does_not_remove_a_replaced_queue_record(host, monkeypatch):
 
     def interleave(cwd, tip, ref, **kwargs):
         nonlocal newer
-        if tip == old and ref == host.land.MAIN and newer is None:
+        if tip == old and ref == old and newer is None:
             newer = host.commit(topic, "new.py", "new queue entry\n")
             host.close(topic)
         return is_ancestor(cwd, tip, ref, **kwargs)
 
     monkeypatch.setattr(host.land, "is_ancestor", interleave)
-    repo.records(prune=True)
+    repo.records(prune_base=old)
     assert host.land.read_json(repo.record_path("one"))["tip"] == newer
 
 
@@ -1893,7 +1893,8 @@ def test_gone_cleanup_preserves_branch_when_ancestry_query_fails(host, monkeypat
     assert host.run()["landed"] == ["one"]
 
 
-def test_successor_is_queued_without_replacing_the_promotion_reservation(host, monkeypatch):
+@pytest.mark.parametrize("hold_successor", [False, True])
+def test_successor_is_queued_without_replacing_the_promotion_reservation(host, monkeypatch, hold_successor):
     topic = host.branch("one", 1)
     host.close(topic)
     repo = host.land.Repo(topic)
@@ -1909,6 +1910,8 @@ def test_successor_is_queued_without_replacing_the_promotion_reservation(host, m
             next_tip = host.commit(topic, "next.py", "next reviewed candidate\n")
             host.receipt(topic, next_tip)
             assert host.close(topic) == f"queued {next_tip}; the release worker will pick it up after the reserved push"
+            if hold_successor:
+                assert "held back" in host.close(topic, hold="only hold the successor")
             assert host.land.read_json(repo.in_flight) == reservation
         return actual_git(tree, *args, **kwargs)
 
@@ -1922,8 +1925,12 @@ def test_successor_is_queued_without_replacing_the_promotion_reservation(host, m
         paused.setattr(host.land.Landing, "tests", test_candidate)
         assert host.run()["landed"] == ["one"]
     assert git(host.origin, "rev-parse", "main") == first
-    assert host.land.read_json(repo.record_path("one"))["tip"] == next_tip
-    assert host.run()["landed"] == ["one"] and host.on_main(topic)
+    if hold_successor:
+        assert not repo.record_path("one").exists()
+        assert not host.on_main(topic)
+    else:
+        assert host.land.read_json(repo.record_path("one"))["tip"] == next_tip
+        assert host.run()["landed"] == ["one"] and host.on_main(topic)
 
 
 @pytest.mark.parametrize("failure", ["fetch", "rewind"])
@@ -1945,6 +1952,41 @@ def test_pending_ordinary_update_requires_live_main_to_contain_tip(host, monkeyp
     assert repo.pending_deployment.is_file()
     assert git(host.main, "rev-parse", "HEAD") == base
     assert "was not updated" in " ".join(result["notes"])
+
+
+def test_save_preserves_a_failure_hold_when_git_cannot_classify_the_record(host, monkeypatch):
+    topic = host.branch("one", 1)
+    repo = host.land.Repo(topic)
+    tip = git(topic, "rev-parse", "HEAD")
+    host.close(topic)
+    landing = host.land.Landing(repo)
+    landing.fail(repo.raw_records()[0], "requires a new close")
+    landing.fetch()
+    actual = host.land.git
+
+    def fault(repo, *args, **kwargs):
+        if args == ("merge-base", "--is-ancestor", tip, "refs/heads/one"):
+            return subprocess.CompletedProcess(args, 128, "", "read failure")
+        return actual(repo, *args, **kwargs)
+
+    with monkeypatch.context() as broken:
+        broken.setattr(host.land, "git", fault)
+        landing.save()
+    assert host.land.read_json(repo.last)["failed"][tip] == "requires a new close"
+    assert not host.run()["landed"]
+
+
+def test_save_prunes_against_fetched_sha_and_not_a_moved_tracking_ref(host):
+    topic = host.branch("one", 1)
+    repo = host.land.Repo(topic)
+    tip = git(topic, "rev-parse", "HEAD")
+    host.close(topic)
+    base = git(host.origin, "rev-parse", "main")
+    landing = host.land.Landing(repo)
+    assert landing.fetch() == base
+    git(host.main, "update-ref", "refs/remotes/origin/main", tip)
+    landing.save()
+    assert repo.record_path("one").is_file()
 
 
 def test_hold_reports_an_already_reserved_promotion(host, monkeypatch):
