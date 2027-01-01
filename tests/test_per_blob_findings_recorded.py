@@ -111,8 +111,8 @@ def test_the_per_blob_refusal_RECORDS_the_cycle_verdict():
     assert "_record_review(" in branch, \
         "the per-blob blocking branch must record a CYCLE-level verdict, or rereview_change " \
         "cannot reach a close refused on per-blob findings"
-    assert branch.index("_record_review(") < branch.index("_mark_close_refused("), \
-        "record the verdict before marking the lock, so a crash cannot leave one without the other"
+    assert branch.index("_mark_close_refused(") < branch.index("_record_review("), \
+        "preserve the exact blocker on the lock before the aggregate verdict write can fail"
     print("  per-blob refusal records the cycle verdict before refusing ✓")
 
 
