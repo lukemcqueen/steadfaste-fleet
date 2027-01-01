@@ -60,19 +60,6 @@ def _fixture(tmp):
     manifest.write_text(f"mcp-servers/loop-gov-mcp.py\t{deployed}\n")
     receipt_dir = tmp / "state"
     receipt_dir.mkdir()
-    # The always-review list the GATE reads. A receipt is required only for a range that
-    # touches one of these, so the fixture must carry the same list the gate would read.
-    lib = repo / "ops" / "scripts" / "lib"
-    lib.mkdir(parents=True)
-    (lib / "always-review-paths.txt").write_text(
-        "# always-review\nmcp-servers/loop-gov-mcp.py\n")
-    # The shared validator the gate and this tool must BOTH use (one implementation).
-    (lib / "review-receipt-check.py").write_text(
-        (REPO / "ops" / "scripts" / "lib" / "review-receipt-check.py").read_text())
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-q", "-m", "gate inputs")
-    _git(repo, "push", "-q", "origin", "main")
-    base = _git(repo, "rev-parse", "HEAD").stdout.strip()   # the range starts AFTER these
     return repo, source, base, deployed, manifest, receipt_dir
 
 
@@ -209,7 +196,10 @@ def test_pinned_verifier_ignores_replacement_checker_in_canonical_checkout(tmp_p
     assert _git(repo, "commit", "-qam", "deploy change").returncode == 0
     assert _git(repo, "push", "-q", "origin", "main").returncode == 0
     deployed.write_text("v2\n")
-    (repo / "ops/scripts/lib/review-receipt-check.py").write_text("print('1 fabricated')\n")
+    lib = repo / "ops/scripts/lib"
+    lib.mkdir(parents=True)
+    (lib / "always-review-paths.txt").write_text("# Removal of the policy must not waive the receipt.\n")
+    (lib / "review-receipt-check.py").write_text("print('1 fabricated')\n")
     result = _run(*_args(repo, base, manifest, receipt_dir))
     assert result.returncode == 2, result.stdout
     _receipt(receipt_dir, repo, _tip(repo), base)

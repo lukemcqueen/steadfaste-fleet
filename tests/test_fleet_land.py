@@ -2521,7 +2521,7 @@ def test_unknown_push_response_and_rewind_hold_already_accepted_commit(host, mon
     if interrupted:
         result = host.run()
     assert "unconfirmed" in result["failed"][second] or "did not confirm" in result["failed"][second]
-    assert tip in result["failed"]
+    assert "accepted" in result["left_out"]
     host.started.clear()
     assert host.land.sweep() == 0 and not host.started
     host.run()

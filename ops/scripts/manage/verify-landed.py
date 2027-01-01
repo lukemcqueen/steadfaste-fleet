@@ -146,13 +146,14 @@ def _sibling(name):
 
 _ALWAYS_REVIEW_REL = "ops/scripts/lib/always-review-paths.txt"
 _RECEIPT_CHECK_REL = "ops/scripts/lib/review-receipt-check.py"
-_RECEIPT_CHECK = Path(__file__).resolve().parents[3] / _RECEIPT_CHECK_REL
+_VERIFIER_ROOT = Path(__file__).resolve().parents[3]
+_RECEIPT_CHECK = _VERIFIER_ROOT / _RECEIPT_CHECK_REL
 
 
-def _always_review_patterns(repo):
+def _always_review_patterns():
     """The gate's OWN list of always-review prefixes. None = unreadable (fail closed)."""
     try:
-        text = (repo / _ALWAYS_REVIEW_REL).read_text(encoding="utf-8")
+        text = (_VERIFIER_ROOT / _ALWAYS_REVIEW_REL).read_text(encoding="utf-8")
     except OSError:
         return None
     return [line.strip() for line in text.splitlines()
@@ -263,7 +264,7 @@ def main() -> int:
         changed = {}
     receipt_dir = Path(args.receipt_dir) if args.receipt_dir else Path.home() / ".steadfaste-fleet" / "state"
     slug = repo.name
-    patterns = _always_review_patterns(repo)
+    patterns = _always_review_patterns()
     if patterns is None:
         unverified.append(f"receipt: cannot read {_ALWAYS_REVIEW_REL}, so whether this "
                           f"range needs one is unknown")
