@@ -1568,6 +1568,7 @@ def test_landing_records_exact_deployment_evidence_and_sweep_retries_pending(tmp
     if before_push:
         waiting = host.run()["deployment"]
         assert waiting["tip"] == base and waiting["status"] == "pending"
+        assert waiting["attempt_id"] == in_flight["attempt_id"]
         assert not host.on_main(topic)
         verification_passes = tmp_path / "verification-passes"
         verification_passes.touch()
@@ -1580,11 +1581,15 @@ def test_landing_records_exact_deployment_evidence_and_sweep_retries_pending(tmp
     result = host.run()
     assert not landing_repo.in_flight.exists()
     assert result["landed"] == ["one"]
-    move = result["deployment"]["accepted_push"]["checkout_update"]
+    accepted = result["deployment"]["accepted_push"]
+    assert accepted["attempt_id"]
+    assert (accepted["attempt_id"] != in_flight["attempt_id"]) == before_push
+    move = accepted["checkout_update"]
     assert move["before"] == base and move["tip"] == expected_tip
     assert host.land.Landing(landing_repo).owns_checkout_update(move, expected_tip)
     expected = {"base": base, "tip": expected_tip, "status": "pending",
-                "accepted_push": {**in_flight, "accepted": True, "checkout_update": move},
+                "accepted_push": {**in_flight, "accepted": True, "checkout_update": move,
+                                  "attempt_id": accepted["attempt_id"]},
                 "test_receipt": str(test_receipt), "verification_exit": 2,
                 "previous_manifests": [str(snapshot), host.land.Landing(landing_repo).snapshot_deploy_manifest(expected_tip)]}
     assert result["deployment"] == expected
