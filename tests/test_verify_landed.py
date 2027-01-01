@@ -358,6 +358,26 @@ def test_verifies_removal_of_a_deleted_mapped_path():
         assert result.returncode == 0 and "PASS  deployed deletion:" in result.stdout
 
 
+def test_outstanding_second_parent_deletion_is_verified(tmp_path):
+    repo, _, _, deployed, manifest, receipt_dir = _fixture(tmp_path)
+    assert _git(repo, "checkout", "-qb", "formerly-deployed").returncode == 0
+    (repo / "second-parent.py").write_text("only on the formerly deployed parent\n")
+    assert _git(repo, "add", "second-parent.py").returncode == 0
+    assert _git(repo, "commit", "-qm", "formerly deployed path").returncode == 0
+    deployment_base = _tip(repo)
+    assert _git(repo, "checkout", "-q", "main").returncode == 0
+    assert _git(repo, "merge", "--no-ff", "-s", "ours", "-m", "merge drops formerly deployed path",
+                "formerly-deployed").returncode == 0
+    assert _git(repo, "push", "-q", "origin", "main").returncode == 0
+    leftover = deployed.parent / "second-parent.py"
+    leftover.write_text("only on the formerly deployed parent\n")
+    with manifest.open("a") as rows:
+        rows.write(f"second-parent.py\t{leftover}\n")
+    result = _run(*_args(repo, _tip(repo), manifest, receipt_dir, ("--deploy-base", deployment_base)))
+    assert result.returncode == 1
+    assert "deployed deletion: second-parent.py still exists" in result.stdout
+
+
 def test_outstanding_deployed_deletion_is_checked_after_unrelated_new_landing():
     with tempfile.TemporaryDirectory() as td:
         repo, source, original_base, deployed, manifest, receipt_dir = _fixture(td)

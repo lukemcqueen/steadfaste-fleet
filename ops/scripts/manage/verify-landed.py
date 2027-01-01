@@ -309,13 +309,14 @@ def main() -> int:
     # ── 2. is the DEPLOYED tree current with the range? ──────────────────────
     deploy_changes = changed
     if args.deploy_base:
-        earlier = (_outstanding_deploy_paths(repo, args.deploy_base, tip)
-                   if _git(repo, "merge-base", "--is-ancestor", args.deploy_base, base)[0] == 0 else None)
-        if earlier is None:
+        ancestor = _git(repo, "merge-base", "--is-ancestor", args.deploy_base, base)[0] == 0
+        earlier = _outstanding_deploy_paths(repo, args.deploy_base, tip) if ancestor else None
+        endpoint = _changed_paths(repo, args.deploy_base, tip) if ancestor else None
+        if earlier is None or endpoint is None:
             unverified.append("deployed tree: cannot resolve the outstanding deployment range")
             print(f"{_CANNOT}: cannot resolve the outstanding deployment range.")
         else:
-            deploy_changes = earlier
+            deploy_changes = {**changed, **earlier, **endpoint}
     dp = _sibling("deployed-path.py")
     if dp is None:
         unverified.append("deployed tree: deployed-path.py not found beside this script")

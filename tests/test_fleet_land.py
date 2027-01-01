@@ -2675,6 +2675,64 @@ def test_observed_base_is_durable_before_landing_more_topics(host, monkeypatch, 
     assert not host.runs() and git(host.origin, "rev-parse", "main") == base
 
 
+@pytest.mark.parametrize("outcome", ["lost-accepted-response", "accepted-journal", "unconfirmed-rejection"])
+def test_ordinary_reconciliation_keeps_the_first_forward_observation(host, monkeypatch, outcome):
+    base = git(host.origin, "rev-parse", "main")
+    leading = host.branch("first", file="first.txt")
+    first = git(leading, "rev-parse", "HEAD")
+    host.close(leading)
+    external = host.tmp / "wt-external"
+    accepted_tip = base if outcome == "unconfirmed-rejection" else first
+    git(host.main, "worktree", "add", "-q", "-b", "external", str(external), accepted_tip)
+    advance = host.commit(external, "advance.txt", "external forward change\n")
+    dependent = host.tmp / "wt-dependent"
+    git(host.main, "worktree", "add", "-q", "-b", "dependent", str(dependent), advance)
+    second = host.commit(dependent, "dependent.txt", "depends on the external change\n")
+    host.receipt(dependent, second)
+    repo = host.land.Repo(host.main)
+
+    if outcome == "accepted-journal":
+        git(external, "push", "-q", "origin", "HEAD:refs/heads/main")
+        host.close(dependent)
+        host.land.write_json(repo.last, {"main": first, "ordinary_floor": {"tip": advance}})
+        host.land.write_json(repo.in_flight, {"base": base, "tip": first, "branches": ["first"],
+            "candidates": [{"branch": "first", "tip": first}], "accepted": True})
+        git(host.origin, "update-ref", "refs/heads/main", first, advance)
+        result = host.run()
+    else:
+        normal_git = host.land.git
+        normal_fetch = host.land.Landing.fetch
+        observed = False
+
+        def ambiguous_push(path, *args, **kwargs):
+            if args[0] != "push":
+                return normal_git(path, *args, **kwargs)
+            if outcome == "lost-accepted-response":
+                assert normal_git(path, *args, **kwargs).returncode == 0
+            git(external, "push", "-q", "origin", "HEAD:refs/heads/main")
+            host.close(dependent)
+            return subprocess.CompletedProcess(args, 128, "", "no confirmed response")
+
+        def fetch_before_rewind(landing, **kwargs):
+            nonlocal observed
+            actual = normal_fetch(landing, **kwargs)
+            if actual == advance and not observed:
+                observed = True
+                git(host.origin, "update-ref", "refs/heads/main", accepted_tip, advance)
+            return actual
+
+        with monkeypatch.context() as transient:
+            transient.setattr(host.land, "git", ambiguous_push)
+            transient.setattr(host.land.Landing, "fetch", fetch_before_rewind)
+            host.run()
+        assert observed
+        result = host.run()
+
+    assert "rewound or diverged" in result["failed"][second]
+    assert not host.on_main(dependent)
+    assert git(host.origin, "rev-parse", "main") == accepted_tip
+
+
 def test_no_answer_from_the_tests_pushes_nothing_and_keeps_the_record(host):
     one = host.branch("one", 1)
     host.runner("exit 2")
