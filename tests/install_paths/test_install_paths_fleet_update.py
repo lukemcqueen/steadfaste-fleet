@@ -98,16 +98,33 @@ def test_read_only_modes_write_nothing(fleet_env, mode):
 @needs_bash4
 def test_plan_reads_the_exact_detached_registry_without_writing(fleet_env):
     clone = _upgrade_fixture(fleet_env)
+    updater = clone / "ops/scripts/fleet-update.sh"
+    original = updater.read_text()
+    anchor = 'register "ops/scripts/fleet-update.sh"'
+
+    def registry_with(name):
+        source = f"ops/scripts/{name}.sh"
+        (clone / source).write_text("#!/bin/bash\n")
+        registration = f'register "{source}" "${{FLEET_DEPLOY_HOME}}/scripts/{name}.sh"\n'
+        updater.write_text(original.replace(anchor, registration + anchor, 1))
+        fleet_env.git("-C", str(clone), "add", source, str(updater))
+        result = fleet_env.git("-C", str(clone), "commit", "-m", f"fixture: register {name}")
+        assert result.returncode == 0, result.stderr
+
+    registry_with("candidate-only")
     tip = fleet_env.git("-C", str(clone), "rev-parse", "HEAD").stdout.strip()
     fleet_env.git("-C", str(clone), "update-ref", "refs/remotes/origin/main", tip)
     detached = fleet_env.tmp / "detached"
     result = fleet_env.git("-C", str(clone), "worktree", "add", "--detach", str(detached), tip)
     assert result.returncode == 0, result.stderr
+    registry_with("canonical-only")
     before = fleet_env.snapshot()
     planned = fleet_env.run([BASH4, detached / "ops/scripts/fleet-update.sh", f"--pinned-tip={tip}",
                              "--print-deploy-map"], extra_env={"FLEET_REPO": str(clone)})
     assert planned.returncode == 0, planned.stderr
-    assert "ops/scripts/fleet-update.sh\t" in planned.stdout
+    sources = {line.split("\t", 1)[0] for line in planned.stdout.splitlines() if "\t" in line}
+    assert "ops/scripts/candidate-only.sh" in sources
+    assert "ops/scripts/canonical-only.sh" not in sources
     assert fleet_env.snapshot() == before
 
 
