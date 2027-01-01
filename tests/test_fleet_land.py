@@ -434,6 +434,30 @@ def test_fleet_recovers_when_an_acknowledged_push_rewinds_after_journal_removal(
 
 
 
+def test_fleet_rechecks_checkout_branch_after_receipt_admission(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    _pinned_recovery_scripts(host)
+    base = git(host.origin, "rev-parse", "main")
+    candidate = host.branch("candidate", file="candidate.txt")
+    host.close(candidate)
+    monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")
+    admit = host.land.Landing.admit_deployment
+
+    def admit_then_switch(landing, *args, **kwargs):
+        accepted = admit(landing, *args, **kwargs)
+        assert accepted
+        git(host.main, "switch", "-q", "-c", "operator")
+        return accepted
+
+    monkeypatch.setattr(host.land.Landing, "admit_deployment", admit_then_switch)
+    monkeypatch.setattr(host.land, "deployment_command", lambda *_a, **_kw: pytest.fail("wrong checkout deployed"))
+    result = host.run()
+    assert result["deployment"]["status"] == "pending"
+    assert "it is not on main" in " ".join(result["notes"])
+    assert git(host.main, "rev-parse", "main") == base == git(host.main, "rev-parse", "operator")
+
+
 def test_fleet_does_not_dispatch_after_remote_rewinds_during_normal_deployment_preparation(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
@@ -2136,6 +2160,61 @@ def test_deployment_only_sweep_runs_with_recurring_locks_on_other_worktrees(tmp_
     assert host.started == [("--if-idle",), ("--if-idle",)]
 
 
+@pytest.mark.parametrize("interruption", ["before enable", "before cleanup"])
+def test_verified_legacy_recovery_finishes_after_restart_without_redeploying(tmp_path, monkeypatch, interruption):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    _pinned_recovery_scripts(host)
+    source_record = tmp_path / ".steadfaste-fleet" / "state" / "source-dir"
+    source_record.parent.mkdir(parents=True)
+    source_record.write_text(str(host.main) + "\n")
+    legacy = host.commit(host.main, "ops/scripts/fleet-update.sh", "exit 0\n")
+    git(host.main, "push", "origin", "main")
+    repo = host.land.Repo(host.main)
+    repo.dir.mkdir(parents=True)
+    rejected = host.branch("rejected", file="rejected.txt", reviewed=False)
+    rejected_tip = git(rejected, "rev-parse", "HEAD")
+    snapshot = host.land.Landing(repo).snapshot_deploy_manifest(rejected_tip)
+    host.land.write_json(repo.in_flight, {"tip": rejected_tip, "base": legacy, "previous_manifest": snapshot})
+    invocations = []
+
+    def deploy(argv, *args, **kwargs):
+        invocations.append(argv)
+        return 0
+
+    normal_git = host.land.git
+    normal_unlink = Path.unlink
+
+    def interrupt_enable(path, *args, **kwargs):
+        if args == ("config", "--local", "fleet.autoland", "true"):
+            assert host.land.read_json(repo.last)["deployment"]["status"] == "verified"
+            assert repo.recovery_paused()
+            raise KeyboardInterrupt()
+        return normal_git(path, *args, **kwargs)
+
+    def interrupt_cleanup(path, *args, **kwargs):
+        if path == repo.unresolved_maps:
+            assert host.land.read_json(repo.last)["deployment"]["status"] == "verified"
+            assert repo.enabled()
+            raise KeyboardInterrupt()
+        return normal_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(host.land, "deployment_command", deploy)
+    with monkeypatch.context() as stop:
+        if interruption == "before enable":
+            stop.setattr(host.land, "git", interrupt_enable)
+        else:
+            stop.setattr(Path, "unlink", interrupt_cleanup)
+        with pytest.raises(KeyboardInterrupt):
+            host.run()
+    assert len(invocations) == 3 and repo.unresolved_maps.exists()
+    verified = host.land.read_json(repo.last)["deployment"]
+    assert verified["status"] == "verified" and verified["tip"] == legacy
+    restarted = host.run()
+    assert restarted["deployment"]["verified_at"] == verified["verified_at"]
+    assert len(invocations) == 3 and repo.enabled() and not repo.unresolved_maps.exists()
+
+
 @pytest.mark.parametrize("failure", [
     "", "no-receipt", "authorization", "authority-unsupported", "partial-update", "verification", "wrong-map", "remote-advance",
     "worker-replaced", "damaged-snapshot",
@@ -2182,6 +2261,8 @@ def test_rejected_first_rollout_restores_the_legacy_tip_without_moving_local_mai
     shutil.copy(SCRIPTS / "fleet-land.py", updater.parent)
     (updater.parent / "lib").mkdir()
     shutil.copy(SCRIPTS / "lib/heavy-slot.py", updater.parent / "lib")
+    for name in ("test-receipt-check.py", "test-select.py", "always-review-paths.txt"):
+        shutil.copy(SCRIPTS / "lib" / name, updater.parent / "lib")
     verifier.write_text(
         "import sys\nfrom pathlib import Path\n"
         f"assert sys.argv[sys.argv.index('--tip') + 1] == {base!r}\n"

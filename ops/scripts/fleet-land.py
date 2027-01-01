@@ -714,9 +714,8 @@ class Landing:
             self.failed_since = {t: self.failed_since.get(t, self.failed_fallback) for t in self.failed}
         deployment = self.result.get("deployment")
         if deployment:
+            write_json(self.repo.pending_deployment, deployment)
             self.save_deployment(deployment)
-            if deployment["status"] != "verified":
-                write_json(self.repo.pending_deployment, deployment)
         recorded = dict(self.result)
         if self.main_floor:
             recorded["main_floor"] = self.main_floor
@@ -780,12 +779,27 @@ class Landing:
         snapshots = self.deployment_manifests(unresolved)
         return snapshots[0] if len(snapshots) == 1 else None
 
-    def resumes_recovery(self, prior, unresolved):
-        return (prior.get("status") in {"pending", "superseded"} and prior.get("restore_base") and
+    def matches_recovery(self, prior, unresolved):
+        return (prior.get("restore_base") and
                 prior.get("restore_base") == (unresolved.get("restore_base") or unresolved.get("base")) and
                 prior.get("rejected_tip") == unresolved.get("rejected_tip") and
                 prior.get("rollback_manifest") == self.recovery_snapshot(unresolved) and
                 prior.get("rollback_digest") == unresolved.get("rollback_digest"))
+
+    def resumes_recovery(self, prior, unresolved):
+        return prior.get("status") in {"pending", "superseded"} and self.matches_recovery(prior, unresolved)
+
+    def finish_verified_recovery(self, deployment, unresolved):
+        if deployment.get("status") != "verified" or not self.matches_recovery(deployment, unresolved):
+            raise Stop("the verified recovery does not match the unresolved deployment journal")
+        if self.fetch() != deployment["tip"]:
+            return False
+        self.snapshot_checksum(deployment["rollback_manifest"], deployment["rollback_digest"], require_recorded=True)
+        if self.repo.recovery_paused():
+            out(self.repo.main, "config", "--local", "fleet.autoland", "true")
+        self.repo.unresolved_maps.unlink(missing_ok=True)
+        deployment.pop("legacy_restore_incomplete", None)
+        return True
 
     def verified_deployment_gap(self, previous, base, tip=None):
         verified = previous.get("tip") if previous.get("status") == "verified" else None
@@ -1403,8 +1417,20 @@ class Landing:
             journal.pop("previous_checkout_update", None)
             self.save()
 
+    def deployment_checkout_problem(self):
+        main = self.repo.main
+        if git(main, "symbolic-ref", "--quiet", "--short", "HEAD").stdout.strip() != "main":
+            return "it is not on main"
+        if out(main, "status", "--porcelain"):
+            return "it has uncommitted changes"
+        if any(os.path.realpath(str(lock.get("repo_path"))) == str(main) for lock in self.repo.other_locks()):
+            return "a session is working in it"
+        return ""
+
     def fast_forward_deployment_checkout(self, deployment, tip, guard_options):
         main = self.repo.main
+        if why := self.deployment_checkout_problem():
+            raise Stop(f"cannot advance the deployment checkout: {why}")
         current = out(main, "rev-parse", "HEAD")
         if current == tip:
             return
@@ -1412,8 +1438,11 @@ class Landing:
         previous = self.deployment_checkout_move(deployment)
         original = previous["before"] if previous else current
         action = self.stage_checkout_move(accepted, original, tip, previous) if accepted is not None else None
+        if self.deployment_checkout_problem() or out(main, "rev-parse", "HEAD") != current:
+            raise Stop("the deployment checkout changed before fast-forwarding")
         update = git(main, "merge", "--ff-only", tip, reflog_action=action, lock_fd=self.lock_fd, **guard_options)
-        if update.returncode != 0 or out(main, "rev-parse", "HEAD") != tip:
+        if (update.returncode != 0 or out(main, "rev-parse", "HEAD") != tip
+                or git(main, "symbolic-ref", "--quiet", "--short", "HEAD").stdout.strip() != "main"):
             raise Stop(f"could not fast-forward to {tip[:9]} ({update.stderr.strip()[-600:]})")
         if accepted is not None:
             self.confirm_checkout_move(accepted, tip)
@@ -1438,10 +1467,8 @@ class Landing:
         restored = tip if is_ancestor(main, before, tip, strict=True) else before
         if move["tip"] == restored:
             return
-        if (not self.owns_checkout_update(move, out(main, "rev-parse", "HEAD"))
-                or git(main, "symbolic-ref", "--quiet", "--short", "HEAD").stdout.strip() != "main"
-                or out(main, "status", "--porcelain")
-                or any(os.path.realpath(str(lock.get("repo_path"))) == str(main) for lock in self.repo.other_locks())):
+        if (self.deployment_checkout_problem()
+                or not self.owns_checkout_update(move, out(main, "rev-parse", "HEAD"))):
             raise Stop("the owned checkout movement cannot be safely reconciled")
         journal = deployment.get("accepted_push") or deployment
         action = self.stage_checkout_move(journal, before, restored, move)
@@ -1454,13 +1481,7 @@ class Landing:
         main = self.repo.main
         pending = self.result.get("deployment") or {}
         restoring = bool(pending.get("restore_base") and pending.get("rejected_tip"))
-        why = ""
-        if git(main, "symbolic-ref", "--quiet", "--short", "HEAD").stdout.strip() != "main":
-            why = "it is not on main"
-        elif git(main, "status", "--porcelain").stdout.strip():
-            why = "it has uncommitted changes"
-        elif any(os.path.realpath(str(o.get("repo_path"))) == str(main) for o in self.repo.other_locks()):
-            why = "a session is working in it"
+        why = self.deployment_checkout_problem()
         if why:
             self.result["notes"].append(f"{main} was not updated: {why}")
         elif main == Path.home().resolve() / "steadfaste-fleet":
@@ -1633,9 +1654,6 @@ class Landing:
                 return
             deployment["verification_exit"] = rc
             if rc == 0:
-                if recovery_args and self.repo.recovery_paused():
-                    out(main, "config", "--local", "fleet.autoland", "true")
-                deployment.pop("legacy_restore_incomplete", None)
                 deployment.pop("accepted_push", None)
                 deployment.pop("checkout_update", None)
                 deployment.pop("previous_checkout_update", None)
@@ -1700,7 +1718,15 @@ class Landing:
                 self.reconcile_push(self.fetch())
             unresolved = read_json(self.repo.unresolved_maps)
             recovery_first = bool(unresolved)
-            if recovery_first:
+            if recovery_first and prior.get("status") == "verified" and self.matches_recovery(prior, unresolved):
+                recovery_started = True
+                self.result["deployment"] = dict(prior)
+                if self.finish_verified_recovery(self.result["deployment"], unresolved):
+                    self.result["notes"].append("finished cleanup of the verified deployment recovery")
+                else:
+                    self.result["deployment"]["status"] = "superseded"
+                    self.recover_rejected_deployment(unresolved)
+            elif recovery_first:
                 reusing = self.resumes_recovery(prior, unresolved)
                 if reusing and not is_ancestor(self.repo.main, prior["tip"], self.fetch(), strict=True):
                     self.result["deployment"] = {**prior, "status": "rewound"}
@@ -1753,8 +1779,13 @@ class Landing:
             self.say(note)
         if self.result["landed"] or self.result["left_out"] or self.result["notes"]:
             self.save()
-            if self.result.get("deployment", {}).get("status") == "verified":
-                self.repo.unresolved_maps.unlink(missing_ok=True)
+            deployment = self.result.get("deployment") or {}
+            if deployment.get("status") == "verified" and self.repo.unresolved_maps.is_file():
+                try:
+                    if self.finish_verified_recovery(deployment, read_json(self.repo.unresolved_maps)):
+                        self.save()
+                except (OSError, Stop) as exc:
+                    self.say(f"verified recovery cleanup pending: {exc}")
             self.release_recovery_refs()
 
 

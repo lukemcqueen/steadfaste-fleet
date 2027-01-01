@@ -1276,10 +1276,13 @@ def _unrecorded_groups(context, fallback=()):
     return {tuple(sorted(group)) for group in context}
 
 
-def _retire_unrecorded_group(group, live, lock):
+def _retire_unrecorded_group(group, live, lock, *, obsolete=()):
     marker = lock.get("close_refused") or {}
     blobs = dict(marker.get("unrecorded_blobs") or {})
     contexts = dict(marker.get("unrecorded_context") or {})
+    for path in obsolete:
+        blobs.pop(path, None)
+        contexts.pop(path, None)
     for path, groups in live.items():
         if group not in groups:
             continue
@@ -3443,7 +3446,7 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
         return CallToolResult(content=[TextContent(type="text", text=(
             f"Cannot close: exact bulk review scope could not be prepared. {exc}"
         ))])
-    retired_unwritten = False
+    retired_unwritten = cycle.get("_retired_obsolete_blockers", False)
     if pb.get("recorded_forced_context") and "_unrecorded_group" in cycle:
         group, live = cycle["_unrecorded_group"]
         _retire_unrecorded_group(group, live, lock)
@@ -8515,6 +8518,9 @@ def _review_bulk_gate(lock, cycle, *, require_full, budget_s, rereview=False):
             return CallToolResult(content=[TextContent(type="text", text=(
                 "Cannot confirm bulk review: a blocking reply could not be written and its content is still present."
             ))], isError=True)
+        if obsolete := unrecorded.keys() - live:
+            _retire_unrecorded_group(None, {}, lock, obsolete=obsolete)
+            cycle["_retired_obsolete_blockers"] = not live
         if live:
             context = marker.get("unrecorded_context") or {}
             groups = {path: _unrecorded_groups(context.get(path), objects) for path in live}

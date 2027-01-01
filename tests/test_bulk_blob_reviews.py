@@ -802,9 +802,11 @@ def test_explicit_rereview_can_recover_an_unrecorded_blocker_without_changing_th
 
 
 
-@pytest.mark.parametrize(("continuing_blocker", "independent_path"), [(False, False), (True, False), (False, True)])
+@pytest.mark.parametrize(("continuing_blocker", "independent_path", "obsolete"), [
+    (False, False, False), (True, False, False), (False, True, False), (False, True, True),
+])
 def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_byte_limit(
-    batch, monkeypatch, continuing_blocker, independent_path
+    batch, monkeypatch, continuing_blocker, independent_path, obsolete
 ):
     mod, template, blobs, diffs = batch
     repo = Path("/tmp")
@@ -877,6 +879,27 @@ def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_by
         blobs["z-uncovered.py"] = "f" * 40
         diffs["z-uncovered.py"] = "diff for z-uncovered.py\n+independent\n"
     args = {"task_id": "recovery", "note": "New evidence for both original blocking batches."}
+    if obsolete:
+        blobs[paths[0]] = "a" * 40
+        diffs[paths[0]] += "+fix the first original blocker\n"
+        assert "Cannot close yet" in mod._rereview_change(args).content[0].text
+        marker = lock["close_refused"]
+        assert not marker.get("unrecorded_blobs")
+        pending = set(marker["bulk_continuation"]["remaining"])
+        assert {paths[0], "z-uncovered.py"} <= pending
+        assert calls == [expected_groups[1]]
+        remaining = pending
+        for _ in range(len(pending)):
+            result = mod._rereview_change(args)
+            if "passed bulk re-review" in result.content[0].text:
+                break
+            following = set(lock["close_refused"]["bulk_continuation"]["remaining"])
+            assert following < remaining
+            remaining = following
+        else:
+            pytest.fail("persisted review batches did not converge")
+        assert {path for group in calls[1:] for path in group} == pending
+        return
     first = mod._rereview_change(args)
     assert lock["close_refused"]["unrecorded_blobs"] == {paths[1]: blobs[paths[1]]}
     original_sibling = blobs[paths[2]]
