@@ -2442,6 +2442,52 @@ def test_rewind_after_an_accepted_singleton_stops_dependent_topics(host, monkeyp
     assert git(host.origin, "rev-parse", "main") == base
 
 
+@pytest.mark.parametrize("phase", ["before-acceptance-record", "after-singleton"])
+def test_restart_after_accepted_singleton_holds_dependents_if_main_rewinds(host, phase):
+    base = git(host.origin, "rev-parse", "main")
+    leading = host.branch("first", file="first.txt")
+    first = git(leading, "rev-parse", "HEAD")
+    dependent = host.tmp / "wt-dependent"
+    git(host.main, "worktree", "add", "-q", "-b", "dependent", str(dependent), first)
+    second = host.commit(dependent, "dependent.txt", "depends on the first commit\n")
+    host.receipt(dependent, second)
+    host.close(leading)
+    host.close(dependent)
+    driver = ("import importlib.util,os,signal,sys\n"
+              "spec=importlib.util.spec_from_file_location('land',sys.argv[1])\n"
+              "land=importlib.util.module_from_spec(spec)\nspec.loader.exec_module(land)\n"
+              "phase=sys.argv[3]\n"
+              "real_git=land.git\nreal_attempt=land.Landing.attempt\n"
+              "def interrupted_git(path,*args,**options):\n"
+              "    result=real_git(path,*args,**options)\n"
+              "    if phase=='before-acceptance-record' and args[0]=='push' and not result.returncode:\n"
+              "        os.kill(os.getpid(),signal.SIGKILL)\n"
+              "    return result\n"
+              "def interrupted_attempt(self,records,**kwargs):\n"
+              "    result=real_attempt(self,records,**kwargs)\n"
+              "    if phase=='after-singleton' and result and len(records)==1:\n"
+              "        os.kill(os.getpid(),signal.SIGKILL)\n"
+              "    return result\n"
+              "land.git=interrupted_git\nland.Landing.attempt=interrupted_attempt\n"
+              "land.Landing.tests=lambda self, tree, base: 'fixture combined test failure' if (tree/'dependent.txt').exists() else ''\n"
+              "sys.exit(land.run(land.Repo(sys.argv[2]),False))\n")
+    worker = subprocess.run([sys.executable, "-c", driver, str(host.scripts / "fleet-land.py"), str(host.main), phase],
+                            capture_output=True, timeout=30)
+    assert worker.returncode == -signal.SIGKILL, worker.stderr
+    assert git(host.origin, "rev-parse", "main") == first
+    repo = host.land.Repo(host.main)
+    if phase == "before-acceptance-record":
+        assert "accepted" not in host.land.read_json(repo.in_flight)
+    else:
+        assert not repo.in_flight.exists()
+        assert host.land.read_json(repo.last)["ordinary_floor"]["tip"] == first
+    git(host.origin, "update-ref", "refs/heads/main", base, first)
+    result = host.run()
+    assert second in result["failed"] and not host.on_main(dependent)
+    assert not repo.in_flight.exists() and not host.runs()
+    assert git(host.origin, "rev-parse", "main") == base
+
+
 def test_no_answer_from_the_tests_pushes_nothing_and_keeps_the_record(host):
     one = host.branch("one", 1)
     host.runner("exit 2")
