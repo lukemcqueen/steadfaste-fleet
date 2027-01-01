@@ -820,6 +820,7 @@ def test_fleet_recovers_owned_checkout_when_a_successor_rewinds_to_the_accepted_
         return path
 
     if earlier_gap:
+        accepted_review = review_receipt(accepted, accepted_tip)
         successor_review = review_receipt(external, successor)
 
     def deploy_after_advance(landing):
@@ -846,6 +847,7 @@ def test_fleet_recovers_owned_checkout_when_a_successor_rewinds_to_the_accepted_
     git(host.origin, "update-ref", "refs/heads/main", accepted_tip, successor)
     assert host.run()["deployment"]["status"] == "rewound"
     if earlier_gap:
+        accepted_review.unlink()
         successor_review.unlink()
         receipts_allowed = False
         with monkeypatch.context() as held:
@@ -990,7 +992,10 @@ def test_candidate_commands_keep_the_pinned_supervisor_after_live_replacement(tm
             guard = options["guard_script"]
             assert guard != live and "def _guard_command(" in guard.read_text()
             checked.append((command[0], *command[3:5]) if command[0] == "git" else tuple(command[:2]))
-        return timed(command, limit, lock_fd, **options)
+        result = timed(command, limit, lock_fd, **options)
+        if command[:2] == ["bash", str(host.scripts / "fleet-test.sh")] and result.returncode == 0:
+            host.test_receipt(options["cwd"])
+        return result
 
     monkeypatch.setattr(host.land.Landing, "fetch", fetch)
     monkeypatch.setattr(host.land, "_timed_command", timed_command)
