@@ -1034,11 +1034,19 @@ def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_by
         assert calls == expected_groups
         return
     if variant == "obsolete":
+        original_blob, original_diff = blobs[paths[0]], diffs[paths[0]]
         blobs[paths[0]] = "a" * 40
         diffs[paths[0]] += "+fix the first original blocker\n"
         assert "Cannot close yet" in mod._rereview_change(args).content[0].text
         marker = lock["close_refused"]
-        assert not marker.get("unrecorded_blobs")
+        assert marker["unrecorded_blobs"] == {paths[0]: original_blob}
+        changed_blob, changed_diff = blobs[paths[0]], diffs[paths[0]]
+        blobs[paths[0]], diffs[paths[0]] = original_blob, original_diff
+        replay = {"id": 1, "_focused_review_range": ("test-base", "test-head")}
+        held = mod._review_bulk_gate(lock, replay, require_full=True, budget_s=10)
+        assert "blocking reply could not be written" in held.content[0].text
+        assert lock["close_refused"]["unrecorded_blobs"] == {paths[0]: original_blob}
+        blobs[paths[0]], diffs[paths[0]] = changed_blob, changed_diff
         pending = set(marker["bulk_continuation"]["remaining"])
         assert {paths[0], "z-uncovered.py"} <= pending
         assert calls == [expected_groups[1]]

@@ -272,6 +272,21 @@ def test_local_review_keeps_exact_commit_window(gov, monkeypatch, failure):
     assert _locks(state) and mod._stored_review(_latest_cycle(mod)["id"]) is None
 
 
+def test_oversized_local_review_holds_before_omitting_material(gov, monkeypatch):
+    mod, state = gov
+    (Path.cwd() / "work.py").write_text("# before\n" * 200 + "VALUE = 42\n" + "# after\n" * 200)
+    subprocess.run(["git", "add", "work.py"], check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-qm", "oversized local material"], check=True, capture_output=True)
+    monkeypatch.setattr(mod, "DIFF_CHAR_BUDGET", 1024)
+    monkeypatch.setattr(mod, "_review_skip_needed", lambda _: (False, "B"))
+    monkeypatch.setattr(mod, "_review_template_text", lambda _: mod.REVIEW_MARKER)
+    monkeypatch.setattr(mod, "_call_reviewer", lambda *_, **__: pytest.fail("local review received truncated material"))
+    result = mod._end_change({"task_id": "oc-1", "note": "test result",
+                              "completeness": 8, "quality": 8, "progress": 8})
+    assert "complete tested range exceeds" in result.content[0].text
+    assert _locks(state) and mod._stored_review(_latest_cycle(mod)["id"]) is None
+
+
 def test_local_close_cannot_discard_an_unwritten_publication_blocker(gov, monkeypatch):
     mod, state = gov
     def git(*args):

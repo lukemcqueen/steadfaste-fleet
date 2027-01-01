@@ -1279,13 +1279,10 @@ def _unwritten_blocker_state(marker):
             "groups": dict(marker.get("unrecorded_context") or {})}
 
 
-def _retire_unrecorded_group(group, live, lock, *, obsolete=()):
+def _retire_unrecorded_group(group, live, lock):
     marker = lock.get("close_refused") or {}
     blobs = dict(marker.get("unrecorded_blobs") or {})
     contexts = dict(marker.get("unrecorded_context") or {})
-    for path in obsolete:
-        blobs.pop(path, None)
-        contexts.pop(path, None)
     for path, groups in live.items():
         if group not in groups:
             continue
@@ -3447,7 +3444,7 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
         return CallToolResult(content=[TextContent(type="text", text=(
             f"Cannot close: exact bulk review scope could not be prepared. {exc}"
         ))])
-    retired_unwritten = cycle.get("_retired_obsolete_blockers", False)
+    retired_unwritten = cycle.get("_unwritten_paths_absent", False)
     if pb.get("recorded_forced_context") and "_unrecorded_group" in cycle:
         group, live = cycle["_unrecorded_group"]
         _retire_unrecorded_group(group, live, lock)
@@ -8543,9 +8540,7 @@ def _review_bulk_gate(lock, cycle, *, require_full, budget_s, rereview=False):
             return CallToolResult(content=[TextContent(type="text", text=(
                 "Cannot confirm bulk review: a blocking reply could not be written and its content is still present."
             ))], isError=True)
-        if obsolete := unrecorded.keys() - live:
-            _retire_unrecorded_group(None, {}, lock, obsolete=obsolete)
-            cycle["_retired_obsolete_blockers"] = not live
+        cycle["_unwritten_paths_absent"] = not live
         if live:
             context = marker.get("unrecorded_context") or {}
             groups = {path: _unrecorded_groups(context.get(path), objects) for path in live}
@@ -9629,8 +9624,10 @@ def _review_committed_range(lock: dict, cycle: dict, force: bool,
     # Bound the diff so a huge change still fits the reviewer (head+tail, with the
     # cut DISCLOSED — see _bound_diff; a silent mid-line cut made a reviewer report
     # committed evidence as missing).
-    if replacement and len(diff_text) > (DIFF_CHAR_BUDGET_DOCS if _range_is_docs_only(diff_text) else DIFF_CHAR_BUDGET):
-        raise ValueError("the replacement review needs the complete tested range, which exceeds the review budget")
+    if replacement or cycle.get("_local_only_review"):
+        limit = DIFF_CHAR_BUDGET_DOCS if _range_is_docs_only(diff_text) else DIFF_CHAR_BUDGET
+        if len(diff_text) > limit:
+            raise ValueError(f"the complete tested range exceeds the {limit:,}-character review budget")
     diff_text = _bound_diff(diff_text)
 
     template = _review_template_text(repo)
@@ -9994,7 +9991,10 @@ def _record_landing(lock: dict, cycle_id: int, note: str, *, expect_tip: str = "
     if os.environ.get("FLEET_NO_HARNESS_CLEANUP") == "1" or _EVAL is not None:
         return ""                           # test isolation / eval mode
     script, repo = _cleanup_script("fleet-land.py"), _lock_repo(lock)
-    if repo and expect_tip and _git_common_dir(repo) == (HOME / "steadfaste-fleet" / ".git").resolve():
+    common = _git_common_dir(repo) if repo and expect_tip else None
+    if expect_tip and common is None:
+        return "could not establish the repository identity"
+    if common and common == (HOME / "steadfaste-fleet/.git").resolve():
         path = "ops/scripts/fleet-land.py"
         script = repo / path
         expected = _git_capture(repo, "rev-parse", "--verify", f"{expect_tip}:{path}").strip()

@@ -151,7 +151,7 @@ class TestEndChangeRequiresScoredCycle:
         assert receipts == [tip]
         assert not lock.exists()
 
-    @pytest.mark.parametrize("worker_damage", ["missing", "modified"])
+    @pytest.mark.parametrize("worker_damage", ["missing", "modified", "unknown-repo"])
     def test_invalid_source_worker_cannot_acknowledge_delegated_tests(self, isolated, monkeypatch, worker_damage):
         repo = isolated / "steadfaste-fleet"
         args = {"session_id": "sess_worker", "task_id": "task-worker"}
@@ -161,8 +161,10 @@ class TestEndChangeRequiresScoredCycle:
         worker = repo / "ops/scripts/fleet-land.py"
         if worker_damage == "missing":
             worker.unlink()
-        else:
+        elif worker_damage == "modified":
             worker.write_text(f"print('queued {tip}')\n")
+        else:
+            monkeypatch.setattr(mcp, "_git_common_dir", lambda *_: None)
 
         deployed = isolated / "deploy/scripts/fleet-land.py"
         deployed.parent.mkdir(parents=True)
@@ -180,7 +182,9 @@ class TestEndChangeRequiresScoredCycle:
         monkeypatch.setattr(mcp, "_write_review_receipt", lambda *_, **__: pytest.fail("worker cannot authorize a receipt"))
         result = mcp._end_change({**args, "note": "Focused tests passed", "completeness": 9,
                                   "quality": 9, "progress": 9})
-        assert "exact source release worker is missing or differs" in result.content[0].text
+        reason = ("could not establish the repository identity" if worker_damage == "unknown-repo"
+                  else "exact source release worker is missing or differs")
+        assert reason in result.content[0].text
         assert (isolated / "state" / ".governance-sess_worker.json").exists()
 
     @pytest.mark.parametrize("note", ["Tests passed", "Tests passed\nHold landing: wait for the operator"])
