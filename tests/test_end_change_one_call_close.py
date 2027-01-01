@@ -184,6 +184,31 @@ def test_local_review_retry_never_invokes_publication_bulk_or_writes_receipt(gov
     assert not list(state.glob("land-ready/*/branch-*.json"))
 
 
+def test_published_tip_cannot_erase_a_blocking_local_review(gov, monkeypatch):
+    mod, state = gov
+    cycle = _latest_cycle(mod)["id"]
+    finding = {"finding_id": "ADV-local", "severity": "high", "target": "work.txt"}
+    mod._record_review(cycle, "adv-local-fixture", "fixture", "FINDINGS", json.dumps([finding]), "local blocker")
+    subprocess.run(["git", "remote", "add", "origin", "."], check=True)
+    subprocess.run(["git", "update-ref", "refs/remotes/origin/main", "HEAD"], check=True)
+    monkeypatch.setattr(mod, "_review_template_text", lambda _: mod.REVIEW_MARKER)
+    calls = []
+
+    def reviewer(prompt, **kwargs):
+        calls.append(prompt)
+        assert "diff --git a/work.txt b/work.txt" in prompt and "+y" in prompt
+        return json.dumps({"verdict": "CLEAN", "findings": []})
+
+    monkeypatch.setattr(mod, "_call_reviewer", reviewer)
+    args = {"task_id": "oc-1", "note": "Fixed: ADV-local — verified original committed change"}
+    closed = mod._end_change({**args, "completeness": 8, "quality": 8, "progress": 8})
+    assert "blocking range verdict is still active" in closed.content[0].text
+    assert not calls and mod._stored_review(cycle)["verdict"] == "FINDINGS"
+    result = mod._rereview_change({**args, "note": "Fixed: ADV-local — confirmed the opening range"})
+    assert "re-reviewed and CLEAN" in result.content[0].text and len(calls) == 1
+    assert mod._stored_review(cycle)["reviewer_id"].startswith("adv-local-") and _locks(state)
+
+
 def test_general_review_includes_initial_commit_created_under_unborn_lock(gov, monkeypatch, tmp_path):
     mod, state = gov
     old = mod._end_change({"task_id": "oc-1", "note": "test result",

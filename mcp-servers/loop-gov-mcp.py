@@ -10390,10 +10390,10 @@ def _focused_review_gate(lock: dict, cycle: dict) -> CallToolResult | None:
     except ValueError as exc:
         return CallToolResult(content=[TextContent(type="text", text=f"Cannot start code review: {exc}.")],
                               isError=True)
-    if not base:
-        prior = _stored_review(cycle["id"]) if cycle.get("id") else None
+    prior = _stored_review(cycle["id"]) if cycle.get("id") else None
+    local_verdict = ((prior or {}).get("reviewer_id") or "").startswith("adv-local-")
+    if not base or (local_verdict and _blocking_review_verdict(prior)):
         marker = lock.get("close_refused") or {}
-        local_verdict = ((prior or {}).get("reviewer_id") or "").startswith("adv-local-")
         if marker.get("publication_blocker") or (not local_verdict
                 and (_blocking_review_verdict(prior) or marker.get("blocking"))):
             return CallToolResult(content=[TextContent(type="text", text=(
