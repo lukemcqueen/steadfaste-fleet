@@ -633,7 +633,7 @@ def test_blocking_range_reply_survives_a_moved_and_restored_tip(gov, monkeypatch
     assert "local review tip changed" in report.content[0].text.lower()
     assert mod._stored_review(_latest_cycle(mod)["id"])["verdict"] == "FINDINGS"
     subprocess.run(["git", "reset", "--hard", tip], check=True)
-    resumed = mod._end_change(args)
+    resumed = mod._end_change({**args, "note": "Fixed: ADV-original-tip — claimed without re-review"})
     assert "blocking range verdict is still active" in resumed.content[0].text
     assert calls == [1] and _locks(state) and not list(state.glob(".reviewed-*.json"))
 
