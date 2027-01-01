@@ -939,8 +939,7 @@ class Landing:
         affected = records if cohort is None else cohort
         for _ in range(MAX_ROUNDS):
             base = self.fetch()
-            floor = self.pushed or cohort_base
-            if floor and not is_ancestor(self.repo.main, floor, base):
+            if any(floor and not is_ancestor(self.repo.main, floor, base) for floor in (self.pushed, cohort_base)):
                 raise Stop(self.hold_rewound_candidates(affected))
             with self.linked_worktree_workspace("fleet-land.") as where:
                 tree = where / self.repo.slug
@@ -973,7 +972,7 @@ class Landing:
                     # Compare the exact remote ref, even when it rewinds to an ancestor.
                     # The ancestry gate above still requires a fast-forward.
                     push = git(tree, "push", "origin", f"{tip}:refs/heads/main",
-                               f"--force-with-lease=refs/heads/main:{base}", lock_fd=self.lock_fd)
+                               f"--force-with-lease=refs/heads/main:{base}", "--porcelain", lock_fd=self.lock_fd)
                 finally:
                     if read_json(self.repo.in_flight) != journal:
                         write_json(self.repo.in_flight, journal)
@@ -1015,6 +1014,12 @@ class Landing:
                     why = self.hold_rewound_candidates(affected)
                     self.repo.in_flight.unlink(missing_ok=True)
                     raise Stop(why)
+                elif not any(line.split("\t") == ["!", f"{tip}:refs/heads/main", "[rejected] (stale info)"]
+                             for line in push.stdout.splitlines()):
+                    why = self.hold_rewound_candidates(
+                        affected, "the remote did not confirm whether the push landed; reconcile with current main and close again")
+                    self.repo.in_flight.unlink(missing_ok=True)
+                    raise Stop(f"{why}: {(push.stdout + push.stderr).strip()[-1000:]}")
                 self.repo.in_flight.unlink(missing_ok=True)
                 if now == base:
                     raise Stop(f"the push was refused: {(push.stdout + push.stderr).strip()[-1500:]}")

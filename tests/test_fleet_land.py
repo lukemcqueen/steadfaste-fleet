@@ -2488,6 +2488,76 @@ def test_restart_after_accepted_singleton_holds_dependents_if_main_rewinds(host,
     assert git(host.origin, "rev-parse", "main") == base
 
 
+def test_unknown_push_response_and_rewind_hold_already_accepted_commit(host, monkeypatch):
+    base = git(host.origin, "rev-parse", "main")
+    topic = host.branch("accepted", file="accepted.txt")
+    tip = git(topic, "rev-parse", "HEAD")
+    host.close(topic)
+    real = host.land.git
+
+    def git_without_reply(repo, *args, **kwargs):
+        result = real(repo, *args, **kwargs)
+        if args[0] != "push":
+            return result
+        assert result.returncode == 0 and git(host.origin, "rev-parse", "main") == tip
+        git(host.origin, "update-ref", "refs/heads/main", base, tip)
+        return subprocess.CompletedProcess(args, 128, "", "fixture lost the push response")
+
+    with monkeypatch.context() as transient:
+        transient.setattr(host.land, "git", git_without_reply)
+        result = host.run()
+    assert "did not confirm" in result["failed"][tip]
+    host.started.clear()
+    assert host.land.sweep() == 0 and not host.started
+    host.run()
+    assert git(host.origin, "rev-parse", "main") == base and not host.on_main(topic)
+
+
+def test_newer_cohort_ancestry_survives_a_rewind_to_the_previous_push(host, monkeypatch):
+    leading = host.branch("first", file="first.txt")
+    first = git(leading, "rev-parse", "HEAD")
+    host.close(leading)
+    external = host.tmp / "wt-external"
+    git(host.main, "worktree", "add", "-q", "-b", "external", str(external), first)
+    advance = host.commit(external, "external.txt", "new external advance\n")
+    dependent = host.tmp / "wt-dependent"
+    git(host.main, "worktree", "add", "-q", "-b", "dependent", str(dependent), advance)
+    second = host.commit(dependent, "dependent.txt", "depends on the external advance\n")
+    host.receipt(dependent, second)
+    actual_git = host.land.git
+    actual_fetch = host.land.Landing.fetch
+    accepted = False
+    observed = 0
+
+    def land_git(path, *args, **kwargs):
+        nonlocal accepted
+        result = actual_git(path, *args, **kwargs)
+        if args[0] == "push":
+            assert not accepted and args[2] == f"{first}:refs/heads/main" and result.returncode == 0
+            accepted = True
+            git(external, "push", "-q", "origin", "HEAD:refs/heads/main")
+            host.close(dependent)
+        return result
+
+    def fetch(landing, **kwargs):
+        nonlocal observed
+        actual = actual_fetch(landing, **kwargs)
+        if actual == advance and accepted:
+            observed += 1
+            if observed == 2:
+                git(host.origin, "update-ref", "refs/heads/main", first, advance)
+        return actual
+
+    with monkeypatch.context() as transient:
+        transient.setattr(host.land, "git", land_git)
+        transient.setattr(host.land.Landing, "fetch", fetch)
+        result = host.run()
+    assert observed == 2 and result["landed"] == ["first"]
+    assert "rewound or diverged" in result["failed"][second]
+    assert git(host.origin, "rev-parse", "main") == first
+    assert not host.on_main(dependent)
+
+
 def test_no_answer_from_the_tests_pushes_nothing_and_keeps_the_record(host):
     one = host.branch("one", 1)
     host.runner("exit 2")
