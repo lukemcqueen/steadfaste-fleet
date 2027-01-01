@@ -887,6 +887,12 @@ def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_by
         assert "the tested range changed" in mod._rereview_change(args).content[0].text
         assert calls == [expected_groups[0]]
     assert blobs[paths[2]] == original_sibling
+    if not continuing_blocker:
+        with monkeypatch.context() as removed:
+            removed.delitem(blobs, paths[2])
+            refused = mod._rereview_change({**args, "note": "A sibling was reverted to the range base."})
+            assert "siblings are outside the tested range" in refused.content[0].text
+            assert calls == [expected_groups[0]]
     if continuing_blocker:
         assert "blocking finding" in first.content[0].text
         assert mod._rereview_change(args).is_error
@@ -906,8 +912,8 @@ def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_by
 
 
 
-@pytest.mark.parametrize("oversized", [False, True])
-def test_rereview_preserves_durable_blocker_scope_when_sibling_is_independently_clean(batch, monkeypatch, oversized):
+@pytest.mark.parametrize("change", ["within budget", "oversized", "reverted"])
+def test_rereview_preserves_durable_blocker_scope_when_sibling_is_independently_clean(batch, monkeypatch, change):
     mod, template, blobs, diffs = batch
     repo = Path("/tmp")
     scope = {"f00.py", "f01.py"}
@@ -940,7 +946,12 @@ def test_rereview_preserves_durable_blocker_scope_when_sibling_is_independently_
         assert {file["path"] for file in files} == scope
         return json.dumps({"files": files})
 
-    if oversized:
+    if change == "reverted":
+        blobs.pop("f01.py")
+        held = judge(lambda *_: pytest.fail("partial context incurred a paid review"), recheck_blockers=True)
+        assert "outside the tested range" in held["oversized"]
+        assert "f00.py" in held["remaining_paths"] and held["calls"] == 0
+    elif change == "oversized":
         diffs["f01.py"] += "+" + "x" * 4096 + "\n"
         monkeypatch.setattr(mod, "BULK_REVIEW_INPUT_BYTES", 2048)
         held = judge(lambda *_: pytest.fail("partial context incurred a paid review"), recheck_blockers=True)
@@ -950,8 +961,8 @@ def test_rereview_preserves_durable_blocker_scope_when_sibling_is_independently_
         assert not scope.intersection(resolved["remaining_paths"])
 
 
-@pytest.mark.parametrize("overlap", [True, False])
-def test_rereview_resumes_durable_blocker_contexts_with_the_same_evidence(batch, monkeypatch, overlap):
+@pytest.mark.parametrize(("overlap", "uncovered"), [(True, False), (False, False), (False, True)])
+def test_rereview_resumes_durable_blocker_contexts_with_the_same_evidence(batch, monkeypatch, overlap, uncovered):
     mod, template, blobs, diffs = batch
     repo = Path("/tmp")
     paths = ["f00.py", "f01.py", "f02.py"] if overlap else ["f00.py", "f01.py", "f02.py", "f03.py"]
@@ -1006,6 +1017,9 @@ def test_rereview_resumes_durable_blocker_contexts_with_the_same_evidence(batch,
         return json.dumps({"files": replies})
 
     monkeypatch.setattr(mod, "_call_reviewer", reviewer)
+    if uncovered:
+        blobs["z-uncovered.py"] = "f" * 40
+        diffs["z-uncovered.py"] = "diff for z-uncovered.py\n+independent\n"
     args = {"task_id": "recovery", "note": "Corrected both original review findings."}
     order = scopes[::-1] if overlap else scopes
     blocked = mod._rereview_change(args)
@@ -1019,6 +1033,11 @@ def test_rereview_resumes_durable_blocker_contexts_with_the_same_evidence(batch,
         assert "the tested range changed" in mod._rereview_change(args).content[0].text
         assert calls == [order[0]]
     completed = mod._rereview_change(args)
+    if uncovered:
+        assert "Cannot close yet" in completed.content[0].text
+        assert lock["close_refused"]["bulk_continuation"]["remaining"] == ["z-uncovered.py"]
+        completed = mod._rereview_change(args)
+        order = [*order, ["z-uncovered.py"]]
     assert "passed bulk re-review" in completed.content[0].text
     assert calls == order and "close_refused" not in lock
 

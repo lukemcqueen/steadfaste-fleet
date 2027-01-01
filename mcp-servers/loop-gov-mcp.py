@@ -3000,11 +3000,13 @@ def _next_bulk_blocker_scope(rows, paths, available):
     while pending:
         path = pending.pop()
         visited.add(path)
-        scope = frozenset(_bulk_blocker_siblings(rows, (path,)) & available)
+        scope = frozenset(_bulk_blocker_siblings(rows, (path,)))
+        if missing := scope - available:
+            raise ValueError(f"Original blocking review siblings are outside the tested range: {', '.join(sorted(missing))}.")
         if scope:
             scopes.add(scope)
             pending.update(scope - visited)
-    terminal = [scope for scope in scopes if not (_bulk_blocker_siblings(rows, scope) & available) - scope]
+    terminal = [scope for scope in scopes if not _bulk_blocker_siblings(rows, scope) - scope]
     if scopes and not terminal:
         raise ValueError("The durable blocking review scopes form a cycle and cannot be replaced independently.")
     return min(terminal, key=lambda scope: tuple(sorted(scope)), default=frozenset())
@@ -3159,7 +3161,7 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
         if expected_blockers is not None and blockers_before != expected_blockers:
             raise _FocusedReviewRangeChanged("The outstanding exact blocker verdicts changed. Supply updated evidence.")
         original_force = force_review
-        if (_bulk_blocker_siblings(rows, original_force) & blobs.keys()) - original_force:
+        if _bulk_blocker_siblings(rows, original_force) - original_force:
             force_review = _next_bulk_blocker_scope(rows, original_force, blobs.keys())
             keys, rows, candidates, refused, prior, required_scope = _bulk_snapshot(
                 repo, base, head, blobs, ctx["rules_rev"], conn, deadline=deadline, max_candidates=cap,
@@ -3179,7 +3181,7 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
                                           for path in keys):
                     raise ValueError("Git objects changed during the bulk review.")
                 context = json.dumps({path: keys[path][2:4] for path in sorted(replies)})
-                if _bulk_blocker_siblings(rows, replies) & (set(blobs) - set(replies)):
+                if _bulk_blocker_siblings(rows, replies) - replies.keys():
                     raise ValueError("A narrower batch cannot replace a finding from a wider sibling context.")
                 # The read connection already initialized the schema. Only the write-lock
                 # acquisition may wait on other sessions. Recheck the same deadline before commit.
@@ -3233,8 +3235,7 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
         if conn is not None:
             conn.close()
     blockers_after = _bulk_blocker_versions(rows)
-    progressed_blockers = (blockers_after if replies and not write_failed
-                           and blockers_after.items() < blockers_before.items() else {})
+    durable_progress = bool(replies and not write_failed and blockers_after.items() < blockers_before.items())
     rows.update(unpersisted_blockers)
     covered = _bulk_covered_paths(rows)
     if not force_recorded:
@@ -3251,7 +3252,8 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
         "bulk_rows": rows, "codex_error": codex_error, "write_failed": write_failed,
         "unrecorded_blobs": {path: blobs[path] for path in unpersisted_blockers},
         "unrecorded_context": unrecorded_context,
-        "progressed_blockers": progressed_blockers,
+        "progressed_blockers": blockers_after if durable_progress else {},
+        "durable_progress": durable_progress,
         "recorded_forced_context": bool(force_review == ctx.get("force_review") and force_review and force_recorded),
         "bulk_coverage": (base, head, ctx["rules_rev"], {path: blobs[path] for path in covered},
                           {path: keys[path][3] for path in covered},
@@ -3507,7 +3509,7 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
         pending_paths = set(pb.get("remaining_paths", ()))
         expected_paths = set(cycle.get("_bulk_expected_remaining", ()))
         if ctx["recheck_blockers"] and ctx["focused_range"] and pending_paths and (
-            retired_unwritten or (pb.get("calls") and pending_paths < expected_paths)
+            retired_unwritten or pb.get("durable_progress") or (pb.get("calls") and pending_paths < expected_paths)
         ):
             options["bulk_continuation"] = {
                 "note": hashlib.sha256(cycle["outcome_note"].encode()).hexdigest(),
@@ -8512,8 +8514,13 @@ def _review_bulk_gate(lock, cycle, *, require_full, budget_s, rereview=False):
             context = marker.get("unrecorded_context") or {}
             groups = {path: _unrecorded_groups(context.get(path), objects) for path in live}
             chosen = min(group for scopes in groups.values() for group in scopes)
+            if missing := set(chosen) - objects.keys():
+                return CallToolResult(content=[TextContent(type="text", text=(
+                    "Cannot replace the original unwritten blocker while siblings are outside the tested range: "
+                    + ", ".join(sorted(missing)) + "."
+                ))], isError=True)
             blockers = {path for path, scopes in groups.items() if chosen in scopes}
-            cycle["_force_bulk_review"] = blockers | (set(chosen) & set(objects))
+            cycle["_force_bulk_review"] = blockers | set(chosen)
             cycle["_unrecorded_group"] = (chosen, groups)
     deadline = cycle.get("_review_deadline")
     if deadline is not None and time.monotonic() >= deadline:

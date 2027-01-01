@@ -1359,10 +1359,10 @@ class Landing:
         path.write_text(result.stdout, encoding="utf-8")
         return path
 
-    def admit_deployment(self, deployment, source, verifier, restoring):
+    def admit_deployment(self, deployment, source, verifier, restoring, *, registry_changed=False):
         base, tip = deployment["base"], deployment["tip"]
         trc = _pinned_receipt_lib("test-receipt-check", verifier)
-        needs_review = trc.touches_always_review(verifier, base, tip)
+        needs_review = registry_changed or trc.touches_always_review(verifier, base, tip)
         same_tip_restore = restoring and base == tip == deployment["restore_base"]
         prior_receipt = bool(deployment.get("earlier_receipt_pending") or deployment.get("verify_base"))
         need_full = (needs_review or bool(deployment.get("external_successor") or deployment.get("earlier_receipt_pending"))
@@ -1376,7 +1376,7 @@ class Landing:
         if not receipt:
             self.result["notes"].append(f"deployment verification pending: no test receipt for {tip[:9]} ({reason})")
             return False
-        if deployment.get("external_successor") and needs_review:
+        if registry_changed or (deployment.get("external_successor") and needs_review):
             reviewed, _ = _pinned_receipt_lib("review-receipt-check", verifier).scan_covering(
                 state_dir(), self.repo.slug, tip, base, source)
             if not reviewed:
@@ -1537,6 +1537,7 @@ class Landing:
                     recovery_args = []
                     map_check = []
                     verify_source = source
+                    registry_changed = False
                     deploy_cwd = main
                     command = ["bash", str(dogfood), "--quiet", f"--deploy-tip={tip}"]
                     if restoring:
@@ -1556,7 +1557,13 @@ class Landing:
                                 or not (verifier / "ops/scripts/manage/verify-landed.py").is_file()):
                             raise Stop("legacy recovery cannot pin its verification entrypoint")
                         verify_source = verifier
-                    if not self.admit_deployment(deployment, source, verify_source, restoring):
+                        registry_diff = git(main, "diff", "--quiet", journal_base, tip, "--",
+                                            "ops/scripts/fleet-update.sh")
+                        if registry_diff.returncode not in (0, 1):
+                            raise Stop("could not verify the recovery deployment registry")
+                        registry_changed = registry_diff.returncode == 1
+                    if not self.admit_deployment(deployment, source, verify_source, restoring,
+                                                 registry_changed=registry_changed):
                         return
                     if not restoring:
                         if not is_ancestor(main, "main", tip, strict=True):
@@ -1570,13 +1577,15 @@ class Landing:
                             raise Stop("recovery needs the exact rollback deployment map")
                         digest = deployment.get("rollback_digest")
                         self.snapshot_checksum(rollback_map, digest, require_recorded=True)
-                        if tip != journal_base and git(main, "diff", "--quiet", journal_base, tip,
-                                                        "--", "ops/scripts/fleet-update.sh").returncode != 0:
-                            raise Stop("origin/main changed the deployment registry; no verified map exists for recovery")
-                        recovery_args = ["--verify-all-deployed", "--require-deploy-map", "--expected-manifest", rollback_map]
                         if deployment_command(["bash", str(authority), "--authorize-only"],
                                               main, VERIFY_DEPLOY_LIMIT_S, self.lock_fd, **guard_options) != 0:
                             raise Stop("legacy recovery is not authorized by Fleet dogfood")
+                        expected = rollback_map
+                        if registry_changed:
+                            if legacy:
+                                raise Stop("the changed recovery registry cannot print its pinned deployment map")
+                            expected = str(self.snapshot_expected_manifest(updater, Path(tmp) / "expected-map.tsv", tip))
+                        recovery_args = ["--verify-all-deployed", "--require-deploy-map", "--expected-manifest", expected]
                         deploy_source = self.legacy_recovery_checkout(tip) if legacy else source
                         deploy_cwd = deploy_source
                         command = ["env", f"FLEET_REPO={deploy_source if legacy else main}", "bash",
@@ -1618,6 +1627,8 @@ class Landing:
                     raise Stop("origin/main changed before the deployment could be certified")
                 if rc == 0 and restoring:
                     self.restore_deployment_checkout(deployment, tip, self.recovery_guard)
+                    if self.fetch() != tip:
+                        raise Stop("origin/main changed during restoration checkout reconciliation")
             except (OSError, subprocess.TimeoutExpired, Stop) as exc:
                 self.result["notes"].append(f"{phase} could not complete ({exc}; log: {self.repo.log})")
                 return

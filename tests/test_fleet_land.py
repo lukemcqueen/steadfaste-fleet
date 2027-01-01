@@ -430,10 +430,12 @@ def test_fleet_does_not_dispatch_after_remote_rewinds_during_normal_deployment_p
     assert host.land.Landing(host.land.Repo(host.main)).owns_checkout_update(move, tip)
 
 
-@pytest.mark.parametrize(("unpublished_local", "advance", "interrupt_reset"),
-                         [(False, False, False), (True, False, False), (False, True, False), (False, True, True)])
+@pytest.mark.parametrize(("unpublished_local", "advance", "reset_failure"), [
+    (False, False, None), (True, False, None), (False, True, None), (False, True, "interrupt"),
+    (False, True, "rewind"),
+])
 def test_fleet_rewind_restores_an_owned_checkout_after_interrupted_verification(
-    tmp_path, monkeypatch, unpublished_local, advance, interrupt_reset
+    tmp_path, monkeypatch, unpublished_local, advance, reset_failure
 ):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
@@ -491,29 +493,35 @@ def test_fleet_rewind_restores_an_owned_checkout_after_interrupted_verification(
             git(external, "push", "-q", "origin", "HEAD:main")
             return normal_deploy(landing)
 
-        def reset_and_interrupt(path, *args, **kwargs):
+        def reset_with_failure(path, *args, **kwargs):
             result = real_git(path, *args, **kwargs)
             if args == ("reset", "--keep", latest) and result.returncode == 0:
-                raise KeyboardInterrupt()
+                if reset_failure == "interrupt":
+                    raise KeyboardInterrupt()
+                git(host.origin, "update-ref", "refs/heads/main", base, latest)
             return result
 
         real_git = host.land.git
         with monkeypatch.context() as drift:
             drift.setattr(host.land, "_lib", receipt_library)
             drift.setattr(host.land.Landing, "deploy", deploy_after_advance)
-            if interrupt_reset:
-                drift.setattr(host.land, "git", reset_and_interrupt)
+            if reset_failure:
+                drift.setattr(host.land, "git", reset_with_failure)
+            if reset_failure == "interrupt":
                 with pytest.raises(KeyboardInterrupt):
                     host.run()
             else:
                 restored = host.run()
         assert git(host.main, "rev-parse", "HEAD") == latest
-        if interrupt_reset:
+        if reset_failure:
             persisted = host.land.read_json(repo.pending_deployment)
             move = persisted["checkout_update"]
             assert move["before"] == before
             assert host.land.Landing(repo).owns_checkout_update(move, latest)
-            git(host.origin, "update-ref", "refs/heads/main", base, latest)
+            if reset_failure == "interrupt":
+                git(host.origin, "update-ref", "refs/heads/main", base, latest)
+            else:
+                assert restored["deployment"]["status"] != "verified" and repo.unresolved_maps.is_file()
             monkeypatch.setattr(host.land, "_lib", receipt_library)
             restored = host.run()
             if restored["deployment"]["status"] != "verified":
@@ -1724,6 +1732,63 @@ def _pinned_recovery_scripts(host, *, missing_updater=False):
     shutil.copy(SCRIPTS / "lib/heavy-slot.py", scripts / "lib")
     host.commit(host.main, "recovery-scripts.txt", "fixture\n")
     git(host.main, "push", "origin", "main")
+
+
+def test_recovery_of_a_successor_with_a_new_registry_requires_its_verified_map(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet", fixture_manifest=False)
+    _pinned_recovery_scripts(host)
+    repo = host.land.Repo(host.main)
+    repo.dir.mkdir(parents=True)
+    base = git(host.main, "rev-parse", "origin/main")
+    rejected = host.branch("rejected", file="removed.txt", reviewed=False)
+    rejected_tip = git(rejected, "rev-parse", "HEAD")
+    snapshot = host.land.Landing(repo).snapshot_deploy_manifest(rejected_tip)
+    original_map = Path(snapshot).read_bytes()
+    source = host.branch("successor", file="successor.txt", reviewed=False)
+    expected = f"successor.txt\t{tmp_path / 'successor.txt'}\n"
+    successor = host.commit(
+        source, "ops/scripts/fleet-update.sh",
+        f"# fleet-pinned-deploy-v1\nif [[ \"$*\" == *--print-deploy-map* ]]; then printf '%s' '{expected}'; fi\n",
+    )
+    git(source, "push", "-q", "origin", "HEAD:main")
+    host.land.write_json(repo.in_flight, {"tip": rejected_tip, "base": base, "previous_manifest": snapshot})
+    tests_pass = False
+    library = host.land._lib
+
+    def receipt_library(name):
+        lib = library(name)
+        if name == "test-receipt-check":
+            lib.touches_always_review = lambda *_: False  # exercise the explicit registry requirement
+
+            def scan(_state, _slug, _source, start, end, full):
+                assert (start, end, full) == (base, successor, True)
+                return (tmp_path / "exact-tests" if tests_pass else None), "test fixture"
+
+            lib.scan = scan
+        return lib
+
+    monkeypatch.setattr(host.land, "_lib", receipt_library)
+    monkeypatch.setattr(host.land, "deployment_command",
+                        lambda *a, **k: pytest.fail("unreviewed registry dispatched deployment"))
+    assert "no test receipt" in " ".join(host.run()["notes"])
+    tests_pass = True
+    assert "no review receipt" in " ".join(host.run()["notes"])
+    (host.state / f".reviewed-{repo.slug}-{successor}.json").write_text(json.dumps({
+        "verdict": "CLEAN", "tip_sha": successor, "base_sha": base,
+        "reviewed_blobs": host.rrc.range_blobs(source, base, successor),
+    }))
+
+    def verify_commands(argv, *args, **kwargs):
+        if argv[0] == sys.executable:
+            expected_map = Path(argv[argv.index("--expected-manifest") + 1])
+            assert expected_map.read_text() == expected
+            assert snapshot in argv and Path(snapshot).read_bytes() == original_map
+        return 0
+
+    monkeypatch.setattr(host.land, "deployment_command", verify_commands)
+    assert host.run()["deployment"]["status"] == "verified"
+    assert not repo.unresolved_maps.exists()
 
 
 @pytest.mark.parametrize("failure", ["", "missing updater", "advanced map", "rewound successor"])
