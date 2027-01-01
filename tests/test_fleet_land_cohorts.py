@@ -490,3 +490,28 @@ def test_deployment_range_planning_does_not_narrow_on_git_error(tmp_path, monkey
     with pytest.raises(host.land.Stop, match="ancestry unavailable"):
         landing.plan_deployment(second, tip, tip)
     assert landing.result["deployment"] == pending
+
+
+def test_replaying_an_already_persisted_push_preserves_targeted_coverage(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    topic = host.branch("topic", 1)
+    base, tip = git(host.origin, "rev-parse", "main"), git(topic, "rev-parse", "HEAD")
+    host.close(topic)
+    receipt = host.test_receipt(topic)
+    data = json.loads(receipt.read_text())
+    data["kind"] = "targeted"
+    receipt.write_text(json.dumps(data))
+    landing = host.land.Landing(host.land.Repo(host.main))
+    assert landing.attempt(landing.candidates())
+    repo = landing.repo
+    before = host.land.read_json(repo.pending_deployment)
+    assert before["accepted_push"]["require_full_tests"] is False
+    assert "verify_base" not in before
+    host.land.write_json(repo.in_flight, before["accepted_push"])
+    restarted = host.land.Landing(repo)
+    restarted.reconcile_push(tip)
+    after = restarted.result["deployment"]
+    assert after == before and not repo.in_flight.exists()
+    assert restarted.admit_deployment(after, topic, topic, False)
+    assert after["base"] == base and after["test_receipt"] == str(receipt)

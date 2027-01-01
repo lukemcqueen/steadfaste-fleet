@@ -1095,7 +1095,8 @@ def test_push_with_external_advances_checks_the_entire_unverified_range(tmp_path
     assert commands[-1][commands[-1].index("--tip") + 1] == tip
 
 
-def test_process_census_after_reaping_root_preserves_hold_for_adopted_child(host, monkeypatch, capfd):
+@pytest.mark.parametrize("handoff", [False, True])
+def test_process_census_after_reaping_root_preserves_hold_for_adopted_child(host, monkeypatch, capfd, handoff):
     from io import BytesIO
 
     events = []
@@ -1134,16 +1135,28 @@ def test_process_census_after_reaping_root_preserves_hold_for_adopted_child(host
             events.append("child gone")
             return []
 
+        def waitpid(pid, flags):
+            assert (pid, flags) == (-1, os.WNOHANG)
+            assert host.land._process_hold_armed(fd)
+            if handoff and "replacement still alive" not in events:
+                events.append("replacement still alive")
+                return 0, 0
+            raise ChildProcessError
+
         proc = SimpleNamespace(pid=8001, poll=poll, returncode=0, stdout=BytesIO(), stderr=BytesIO())
         process_tools = SimpleNamespace(_proc_table=census, _remember_descendants=lambda *_: None)
         monkeypatch.setattr(host.land.sys, "platform", "linux")
+        monkeypatch.setattr(host.land.os, "waitpid", waitpid)
         monkeypatch.setattr(host.land, "_start_guarded_job", lambda _: (proc, None, set()))
         monkeypatch.setattr(host.land, "_lib", lambda _: process_tools)
         monkeypatch.setattr(host.land.selectors, "DefaultSelector", Streams)
         monkeypatch.setattr(host.land.threading, "Thread", lambda **_: SimpleNamespace(
             start=lambda: None, is_alive=lambda: False))
         assert host.land._guard_command(["fixture"], 1, True, fd) == 0
-        assert events == ["root reaped", "child observed", "root reaped", "child gone"]
+        expected = ["root reaped", "child observed", "root reaped", "child gone"]
+        if handoff:
+            expected += ["replacement still alive", "root reaped", "child gone"]
+        assert events == expected
         assert not host.land._process_hold_armed(fd)
 
 

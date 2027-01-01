@@ -800,12 +800,13 @@ def test_stale_origin_tracking_ref_cannot_admit_local_publication(repo, gov):
 @pytest.mark.parametrize("empty_url", [False, True])
 def test_initial_publication_requires_a_tracked_review_base(repo, gov, tmp_path, empty_url):
     remote = tmp_path / "origin.git"
-    _git(repo, "init", "--bare", str(remote))
+    _git(repo, "init", "--bare", "-b", "main", str(remote))
     _git(repo, "remote", "add", "origin", "" if empty_url else str(remote))
     cycle = {}
     lock = {"repo_path": str(repo), "repo_slug": repo.name}
     refused = gov._focused_review_gate(lock, cycle)
-    assert "origin/main has no usable review base" in refused.content[0].text
+    expected = "Git ls-remote could not prepare the review range" if empty_url else "fetch the published baseline"
+    assert expected in refused.content[0].text
     assert "_focused_review_range" not in cycle
 
     # Once the remote has a baseline, a checkout at that exact commit has

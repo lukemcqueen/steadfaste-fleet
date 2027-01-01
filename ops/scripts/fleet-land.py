@@ -353,6 +353,16 @@ def _process_hold_pending(lock):
     return False
 
 
+def _linux_children_reaped():
+    while True:
+        try:
+            child, _ = os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            return True
+        if child == 0:
+            return False
+
+
 def _guard_command(command, limit, capture, lock_fd=None):
     """Keep the inherited landing lock until the job exits or its process tree stops."""
     def confirmed(status):
@@ -412,7 +422,8 @@ def _guard_command(command, limit, capture, lock_fd=None):
                     if root_status is not None and not any(pgid == group and not zombie for _, _, pgid, zombie in rows):
                         group = None
                 if (root_status is not None and not active and not streams.get_map()
-                        and not any(writer.is_alive() for writer in writers)):
+                        and not any(writer.is_alive() for writer in writers)
+                        and (darwin is not None or _linux_children_reaped())):
                     break
                 left = deadline - time.monotonic()
                 if left <= 0:
@@ -445,7 +456,7 @@ def _guard_command(command, limit, capture, lock_fd=None):
                 ambiguous = set()
             else:
                 ambiguous = _darwin_ambiguous_orphans(rows, *darwin, known, related, baseline, process_tools._probe, foreign, unresolved_lineage)
-            if stopped and not known:
+            if stopped and not known and (darwin is not None or _linux_children_reaped()):
                 if not unresolved_lineage:
                     return confirmed(124 if isinstance(exc, subprocess.TimeoutExpired) else 125)
                 break
@@ -1535,8 +1546,14 @@ class Landing:
             raise Stop(f"could not reconcile interrupted push of {tip[:9]} ({ancestor.stderr.strip()})")
         if fleet:
             snapshot = self.push_snapshot(push)
-            self.begin_deployment(base, tip, remote_tip, snapshot)
-            self.result["deployment"]["accepted_push"] = {**push, "accepted": True}
+            existing = self.result.get("deployment") or self.previous.get("deployment") or {}
+            accepted = existing.get("accepted_push") or {}
+            if (accepted.get("attempt_id") == push["attempt_id"]
+                    and accepted.get("base") == base and accepted.get("tip") == tip):
+                self.result["deployment"] = dict(existing)
+            else:
+                self.begin_deployment(base, tip, remote_tip, snapshot)
+                self.result["deployment"]["accepted_push"] = {**push, "accepted": True}
         else:
             self.result["deployment"] = {"status": "pending", "base": push.get("ordinary_base", base), "tip": tip}
         self.pushed = tip
