@@ -297,6 +297,44 @@ def test_local_review_keeps_exact_commit_window(gov, monkeypatch, failure):
     assert _locks(state) and mod._stored_review(_latest_cycle(mod)["id"]) is None
 
 
+def test_mixed_author_local_review_omits_pre_window_history(gov, monkeypatch):
+    mod, state = gov
+    repo = Path.cwd()
+    mod._end_change({"task_id": "oc-1", "note": "completed first change",
+                     "completeness": 8, "quality": 8, "progress": 8})
+
+    def commit(message, *, author=None):
+        author_args = [f"--author={author}"] if author else []
+        subprocess.run(["git", "add", "-A"], check=True, capture_output=True)
+        subprocess.run(["git", "commit", "--allow-empty", "-qm", message, *author_args],
+                       check=True, capture_output=True)
+
+    for number in range(4):
+        commit(f"Pre-window {number} " + "old unrelated description " * 40)
+    author = subprocess.check_output(["git", "config", "user.name"], text=True).strip()
+    mod._begin_change({"task_id": "mixed-author", "description": "review short mixed-author range once"})
+    (repo / "own.py").write_text("OWN = 1\n")
+    commit("current session commit")
+    (repo / "peer.py").write_text("PEER = 2\n")
+    commit("peer authored change", author="Peer <peer@example.com>")
+
+    monkeypatch.setattr(mod, "DIFF_CHAR_BUDGET", 1800)
+    monkeypatch.setattr(mod, "_agent_author", lambda _: author)
+    monkeypatch.setattr(mod, "_review_skip_needed", lambda _: (False, "B"))
+    monkeypatch.setattr(mod, "_review_template_text", lambda _: mod.REVIEW_MARKER)
+
+    def reviewer(prompt, **kwargs):
+        assert "+OWN = 1" in prompt and "+PEER = 2" in prompt
+        assert "Peer <peer@example.com>" in prompt and "Pre-window" not in prompt
+        return json.dumps({"verdict": "CLEAN", "findings": []})
+
+    monkeypatch.setattr(mod, "_call_reviewer", reviewer)
+    result = mod._end_change({"task_id": "mixed-author", "note": "verified the short local range",
+                              "completeness": 8, "quality": 8, "progress": 8})
+    assert "local history has no published baseline" in result.content[0].text
+    assert not _locks(state)
+
+
 def test_oversized_local_review_holds_before_omitting_material(gov, monkeypatch):
     mod, state = gov
     (Path.cwd() / "work.py").write_text("# before\n" * 200 + "VALUE = 42\n" + "# after\n" * 200)

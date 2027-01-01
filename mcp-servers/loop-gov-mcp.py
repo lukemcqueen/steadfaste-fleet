@@ -6390,7 +6390,7 @@ def _provenance_block(repo: Path, base: str, own_author: str, *, head: str = "HE
         _mine = set(_authored_commits(repo, base, own_author))
         shas = [s for s in _git_capture(repo, "log", "--format=%H", f"{base}..{head}").split()
                 if s and s not in _mine]
-        log = _git_capture(repo, "log", "--format=%h %an <%ae> %s", *shas).strip() if shas else ""
+        log = _git_capture(repo, "log", "--no-walk=unsorted", "--format=%h %an <%ae> %s", *shas).strip() if shas else ""
         if not log:
             return ""
         return ("\n\n[provenance — commits in this window NOT authored by this session; "
