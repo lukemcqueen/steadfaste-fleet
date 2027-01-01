@@ -926,7 +926,7 @@ def test_explicit_rereview_can_recover_an_unrecorded_blocker_without_changing_th
     (False, False, None), (True, False, None), (False, True, None), (False, True, "obsolete"),
     (False, True, "mixed"), (False, False, "failed rewrite"), (False, False, "scope changed"),
     (True, False, "aggregate failed"), (True, False, "replacement moved"), (True, False, "scope expanded"),
-    (False, False, "reverted sibling"), (False, False, "peer hold"),
+    (False, False, "reverted sibling"), (False, False, "peer hold"), (False, False, "prior-version"),
 ])
 def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_byte_limit(
     batch, monkeypatch, continuing_blocker, independent_path, variant
@@ -1033,6 +1033,42 @@ def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_by
         assert "passed bulk re-review" in mod._rereview_change(args).content[0].text
         assert calls == expected_groups
         return
+    if variant == "prior-version":
+        path = paths[0]
+        original_blob, original_diff = blobs[path], diffs[path]
+        blobs[path], diffs[path] = "a" * 40, original_diff + "+second blocked version\n"
+        with monkeypatch.context() as outage:
+            def block_new_version(prompt, timeout):
+                replies = _response(mod, prompt)
+                replies[0].update(verdict="FINDINGS", findings=[_finding("high", "second-version")])
+                outage.setattr(mod.sqlite3, "connect", fail_writer)
+                return json.dumps({"files": replies})
+
+            failed = mod._complete_blob_reviews(
+                repo, template, {"head_sha": "test-head", "force_review": {path, paths[2]}},
+                block_new_version, cap=2, reviewer_label="fixture", bulk=True)
+        assert failed["unrecorded_blobs"] == {path: "a" * 40}
+        mod._mark_close_refused(1, "BULK_BLOCKER_WRITE_FAILED", json.dumps(failed["blocking"]), lock,
+                                unrecorded_blobs=failed["unrecorded_blobs"],
+                                unrecorded_context=failed["unrecorded_context"])
+        marker = lock["close_refused"]
+        assert marker["unrecorded_history"][path] == {original_blob: [paths[:2]]}
+        assert marker["unrecorded_context"][path] == [[path, paths[2]]]
+
+        blobs[path], diffs[path] = original_blob, original_diff
+        replay = {"id": 1, "_focused_review_range": ("test-base", "test-head")}
+        held = mod._review_bulk_gate(lock, replay, require_full=True, budget_s=10)
+        assert "blocking reply could not be written" in held.content[0].text and not calls
+        assert "original blocking batches remain" in mod._rereview_change(args).content[0].text
+        assert calls == [paths[:2]]
+        assert path not in lock["close_refused"].get("unrecorded_history", {})
+        assert lock["close_refused"]["unrecorded_blobs"][path] == "a" * 40
+        assert "passed bulk re-review" in mod._rereview_change(args).content[0].text
+        blobs[path], diffs[path] = "a" * 40, original_diff + "+second blocked version\n"
+        held = mod._review_bulk_gate(lock, replay, require_full=True, budget_s=10)
+        assert "blocking reply could not be written" in held.content[0].text
+        return
+
     if variant == "obsolete":
         original_blob, original_diff = blobs[paths[0]], diffs[paths[0]]
         blobs[paths[0]] = "a" * 40

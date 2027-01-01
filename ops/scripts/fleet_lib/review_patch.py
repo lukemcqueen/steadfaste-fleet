@@ -56,6 +56,72 @@ def read_git_patch(repo, args, deadline: float, max_bytes: int) -> str:
 
 
 
+def unwritten_groups(context, fallback=()):
+    if not context:
+        return {tuple(sorted(fallback))}
+    if isinstance(context[0], str):
+        return {tuple(sorted(context))}
+    return {tuple(sorted(group)) for group in context}
+
+
+def unwritten_versions(marker):
+    """Recover every exact blocked version, including lock records from older Fleet releases."""
+    versions = {path: dict(entries) for path, entries in marker.get("unrecorded_history", {}).items()}
+    contexts = marker.get("unrecorded_context") or {}
+    for path, blob in (marker.get("unrecorded_blobs") or {}).items():
+        versions.setdefault(path, {})[blob] = contexts.get(path, [])
+    return versions
+
+
+def _write_unwritten_versions(marker, versions):
+    blobs, contexts, history = {}, {}, {}
+    for path, entries in versions.items():
+        if not entries:
+            continue
+        latest = next(reversed(entries))
+        blobs[path], contexts[path] = latest, entries[latest]
+        if len(entries) > 1:
+            history[path] = {blob: scope for blob, scope in entries.items() if blob != latest}
+    if blobs:
+        marker.update(unrecorded_blobs=blobs, unrecorded_context=contexts)
+    else:
+        marker.pop("unrecorded_blobs", None)
+        marker.pop("unrecorded_context", None)
+    if history:
+        marker["unrecorded_history"] = history
+    else:
+        marker.pop("unrecorded_history", None)
+
+
+def remember_unwritten_blockers(marker, previous, blobs, contexts):
+    versions = unwritten_versions(previous)
+    for path, blob in (blobs or {}).items():
+        entries = versions.setdefault(path, {})
+        saved = entries.pop(blob, None)
+        scope = (contexts or {}).get(path)
+        if not scope or saved == []:
+            entries[blob] = []
+            continue
+        groups = unwritten_groups(scope)
+        if saved:
+            groups.update(unwritten_groups(saved))
+        entries[blob] = [list(group) for group in sorted(groups)]
+    _write_unwritten_versions(marker, versions)
+
+
+def retire_unwritten_group(marker, group, live):
+    versions = unwritten_versions(marker)
+    for path, (blob, groups) in live.items():
+        if group not in groups or blob not in versions.get(path, {}):
+            continue
+        remaining = groups - {group}
+        if remaining:
+            versions[path][blob] = [list(scope) for scope in sorted(remaining)]
+        else:
+            versions[path].pop(blob)
+    _write_unwritten_versions(marker, versions)
+
+
 def pack_review_entries(metadata, candidates, max_files, max_bytes, required_paths):
     """Keep exact entries whole and reject original groups that exceed a request."""
     files, oversized = [], []

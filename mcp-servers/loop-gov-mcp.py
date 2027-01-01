@@ -1266,38 +1266,12 @@ def _release_lock_after_metadata_refusal(cycle_id: int, verdict: str, reason: st
     return resolved
 
 
-def _unrecorded_groups(context, fallback=()):
-    if not context:
-        return {tuple(sorted(fallback))}
-    if isinstance(context[0], str):
-        return {tuple(sorted(context))}
-    return {tuple(sorted(group)) for group in context}
-
-
 def _unwritten_blocker_state(marker):
-    return {"blobs": dict(marker.get("unrecorded_blobs") or {}),
-            "groups": dict(marker.get("unrecorded_context") or {})}
-
-
-def _retire_unrecorded_group(group, live, lock):
-    marker = lock.get("close_refused") or {}
-    blobs = dict(marker.get("unrecorded_blobs") or {})
-    contexts = dict(marker.get("unrecorded_context") or {})
-    for path, groups in live.items():
-        if group not in groups:
-            continue
-        remaining = groups - {group}
-        if remaining:
-            contexts[path] = [list(scope) for scope in sorted(remaining)]
-        else:
-            blobs.pop(path, None)
-            contexts.pop(path, None)
-    if blobs:
-        marker.update(unrecorded_blobs=blobs, unrecorded_context=contexts)
-    else:
-        marker.pop("unrecorded_blobs", None)
-        marker.pop("unrecorded_context", None)
-    _write_lock(lock, None)
+    state = {"blobs": dict(marker.get("unrecorded_blobs") or {}),
+             "groups": dict(marker.get("unrecorded_context") or {})}
+    if history := marker.get("unrecorded_history"):
+        state["history"] = history
+    return state
 
 
 def _mark_close_refused(cycle_id: int, verdict: str, findings_json: str,
@@ -1347,15 +1321,7 @@ def _mark_close_refused(cycle_id: int, verdict: str, findings_json: str,
             lock_state["close_refused"]["publication_blocker"] = True
         if bulk_continuation:
             lock_state["close_refused"]["bulk_continuation"] = bulk_continuation
-        prior_blobs = previous.get("unrecorded_blobs") or {}
-        contexts = dict(previous.get("unrecorded_context") or {})
-        for path, scope in (unrecorded_context or {}).items():
-            groups = _unrecorded_groups(scope)
-            if path in contexts and prior_blobs.get(path) == (unrecorded_blobs or {}).get(path):
-                groups.update(_unrecorded_groups(contexts[path]))
-            contexts[path] = [list(group) for group in sorted(groups)]
-        if saved := {**prior_blobs, **(unrecorded_blobs or {})}:
-            lock_state["close_refused"].update(unrecorded_blobs=saved, unrecorded_context=contexts)
+        remember_unwritten_blockers(lock_state["close_refused"], previous, unrecorded_blobs, unrecorded_context)
         _write_lock(lock_state, None)
         _eval_log({"event": "close_refusal", "reason": str(verdict or "FINDINGS").upper()})
         log.warning("close refused for cycle %s (%s) — marker written to the lock; "
@@ -2885,6 +2851,9 @@ def _bulk_blob_reviews(template: str, ctx: dict, candidates, run_reviewer,
 
 
 from fleet_lib.review_patch import valid_review_findings as _valid_review_findings  # noqa: E402
+from fleet_lib.review_patch import (  # noqa: E402
+    remember_unwritten_blockers, retire_unwritten_group, unwritten_groups, unwritten_versions,
+)
 
 
 def _bulk_blob_reply(text: str, wave: list[tuple[str, str]]) -> dict[str, dict]:
@@ -3444,11 +3413,10 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
         return CallToolResult(content=[TextContent(type="text", text=(
             f"Cannot close: exact bulk review scope could not be prepared. {exc}"
         ))])
-    retired_unwritten = cycle.get("_unwritten_paths_absent", False)
-    if pb.get("recorded_forced_context") and "_unrecorded_group" in cycle:
-        group, live = cycle["_unrecorded_group"]
-        _retire_unrecorded_group(group, live, lock)
-        retired_unwritten = True
+    retired_unwritten = pb.get("recorded_forced_context") and "_unrecorded_group" in cycle
+    if retired_unwritten:
+        retire_unwritten_group(lock["close_refused"], *cycle["_unrecorded_group"])
+        _write_lock(lock, None)
     if "bulk_rows" in pb:
         cycle["_bulk_rows"] = pb["bulk_rows"]
         cycle["_bulk_coverage"] = pb["bulk_coverage"]
@@ -8528,26 +8496,24 @@ def _review_bulk_gate(lock, cycle, *, require_full, budget_s, rereview=False):
     if checkout_block is not None:
         return checkout_block
     marker = lock.get("close_refused") or {}
-    unrecorded = marker.get("unrecorded_blobs") if marker.get("cycle_id") == cycle.get("id") else None
+    unrecorded = unwritten_versions(marker) if marker.get("cycle_id") == cycle.get("id") else None
     if unrecorded:
         focused = cycle.get("_focused_review_range")
         repo = _lock_repo(lock)
         objects = (_range_objects(repo, *focused, timeout=_bulk_git_timeout(cycle.get("_review_deadline"), 15))
                    if repo and focused else None)
-        live = {path for path, blob in unrecorded.items() if objects is not None
-                and path in objects and objects[path][3] == blob}
+        live = {path: objects[path][3] for path, versions in unrecorded.items()
+                if objects is not None and path in objects and objects[path][3] in versions}
         if objects is None or (live and not rereview):
             return CallToolResult(content=[TextContent(type="text", text=(
                 "Cannot confirm bulk review: a blocking reply could not be written and its content is still present."
             ))], isError=True)
-        cycle["_unwritten_paths_absent"] = not live
         if live:
-            context = marker.get("unrecorded_context") or {}
-            groups = {path: _unrecorded_groups(context.get(path), objects) for path in live}
-            chosen = min(group for scopes in groups.values() for group in scopes)
-            blockers = {path for path, scopes in groups.items() if chosen in scopes}
+            evidence = {path: (blob, unwritten_groups(unrecorded[path][blob], objects)) for path, blob in live.items()}
+            chosen = min(group for _, scopes in evidence.values() for group in scopes)
+            blockers = {path for path, (_, scopes) in evidence.items() if chosen in scopes}
             cycle["_force_bulk_review"] = blockers | (set(chosen) & objects.keys())
-            cycle["_unrecorded_group"] = (chosen, groups)
+            cycle["_unrecorded_group"] = (chosen, evidence)
     deadline = cycle.get("_review_deadline")
     if deadline is not None and time.monotonic() >= deadline:
         return CallToolResult(content=[TextContent(type="text", text=(
@@ -8566,9 +8532,9 @@ def _review_bulk_gate(lock, cycle, *, require_full, budget_s, rereview=False):
     if block is not None:
         return block
     if cycle.get("_unrecorded_group"):
-        _, groups = cycle["_unrecorded_group"]
-        pending = (lock.get("close_refused") or {}).get("unrecorded_blobs") or {}
-        if pending.keys() & groups.keys():
+        _, evidence = cycle["_unrecorded_group"]
+        pending = unwritten_versions(lock.get("close_refused") or {})
+        if any(blob in pending.get(path, {}) for path, (blob, _) in evidence.items()):
             return CallToolResult(content=[TextContent(type="text", text=(
                 "Cannot confirm bulk review: original blocking batches remain. Continue rereview_change "
                 "for the next original batch."
