@@ -756,14 +756,14 @@ class Landing:
         self.failed_fallback = self.previous.get("at", 0)
         self.result = {"landed": [], "left_out": {}, "notes": []}
         self.pushed = ""
+        self.ordinary_promotion = False
 
     def say(self, text: str) -> None:
         print(f"[{kst(time.time())}] {text}", flush=True)
 
     def deployment_pending(self) -> bool:
         deployment = self.result.get("deployment") or self.previous.get("deployment") or {}
-        return (self.repo.main == Path.home().resolve() / "steadfaste-fleet"
-                and deployment.get("status") in {"pending", "superseded"})
+        return not self.ordinary_promotion and deployment.get("status") in {"pending", "superseded"}
 
     def left_out(self, rec: dict, why: str) -> None:
         self.say(f"left out {rec['branch']}: {why}")
@@ -1115,12 +1115,13 @@ class Landing:
         on_ci = full and self.hosted_ci(tree)
         cmd = ["bash", str(HERE / "ci-offload.sh"), "--full", "--landing"] if on_ci else \
               ["bash", str(HERE / "fleet-test.sh"), *(["--full", "--alone"] if full else [])]
-        if fleet and base != out(tree, "rev-parse", MAIN):
+        if not on_ci:
             cmd.extend(("--base", base))
         self.say(f"tests: {'full' if full else 'targeted'} run {'on the CI box' if on_ci else 'on this host'}")
         rc = _timed_command(cmd, LANDING_TEST_LIMIT_S, self.lock_fd, cwd=tree, **self.recovery_guard).returncode
         if rc == 0:
-            if fleet and not trc.scan(state_dir(), self.repo.slug, tree, base, tip, full)[0]:
+            tracking_moved = not on_ci and base != out(tree, "rev-parse", MAIN)
+            if (fleet or tracking_moved) and not trc.scan(state_dir(), self.repo.slug, tree, base, tip, full)[0]:
                 raise Stop(f"tests finished without a receipt for the required landing range {base}..{tip}")
             return ""
         if rc in (TESTS_FAILED if on_ci else (1,)):
@@ -1357,7 +1358,9 @@ class Landing:
                         self.begin_deployment(base, tip, observed, previous_manifest)
                         self.result["deployment"]["accepted_push"] = journal
                     else:
-                        self.result["deployment"] = {"status": "pending", "base": base, "tip": tip}
+                        previous = self.result.get("deployment") or {}
+                        self.result["deployment"] = {"status": "pending", "base": previous.get("base", base), "tip": tip}
+                        self.ordinary_promotion = True
                     self.pushed = tip
                     self.result["landed"] += [r["branch"] for r in merged]
                     self.save()

@@ -1700,7 +1700,7 @@ def test_the_repository_worker_lands_the_ready_work_of_both(host):
     result = host.run()
     assert result["landed"] == ["one", "two"] and result["left_out"] == {}
     assert host.on_main(one) and host.on_main(two)
-    assert host.runs() == ["fleet-test.sh "]                        # one test run for both
+    assert host.runs() == [f"fleet-test.sh --base {git(host.origin, 'rev-parse', 'main~2')}"]
     assert git(host.main, "rev-parse", "HEAD") == git(host.origin, "rev-parse", "main")
     assert len(git(host.main, "worktree", "list").splitlines()) == 3  # its own worktree is gone, theirs are not
     assert host.land.Repo(host.main).records() == []
@@ -1792,7 +1792,7 @@ def test_worker_publishes_combined_closed_work_before_tests_with_an_active_peer(
     result = host.run()
     assert result["landed"] == ["one", "two"] and tested[0] == tested[1]
     assert git(host.origin, "rev-parse", "main") == tested[0]
-    assert host.runs() == ["fleet-test.sh "] and not host.on_main(live)
+    assert host.runs() == [f"fleet-test.sh --base {base}"] and not host.on_main(live)
     assert not repo.pending_combined_review.exists()
 
 
@@ -2120,7 +2120,49 @@ def test_landing_cannot_reuse_targeted_receipt_for_selector_required_full_suite(
     assert found is None and "a full run is needed" in reason
     host.close(topic)
     assert host.run()["landed"] == ["one"]
-    assert host.runs() == ["fleet-test.sh --full --alone"]
+    assert host.runs() == [f"fleet-test.sh --full --alone --base {base}"]
+
+
+def test_pending_ordinary_checkout_prevents_promotion_after_remote_rewind(host):
+    topic = host.branch("old", 1)
+    repo = host.land.Repo(host.main)
+    base, tip = git(host.origin, "rev-parse", "main"), git(topic, "rev-parse", "HEAD")
+    host.close(topic)
+    dirty = host.main / "in-progress.txt"
+    dirty.write_text("dirty")
+    pushed = host.run()
+    assert pushed["deployment"]["tip"] == tip
+    assert pushed["deployment"]["status"] == "pending"
+    git(host.origin, "update-ref", "refs/heads/main", base)
+    host.run()
+    git(host.main, "fetch", "-q", "origin", "main")
+    unrelated = host.branch("unrelated", file="unrelated.py")
+    host.close(unrelated)
+    remains = host.run()
+    assert not host.on_main(unrelated)
+    assert remains["deployment"]["tip"] == tip and remains["deployment"]["status"] == "pending"
+    assert host.land.read_json(repo.pending_deployment)["tip"] == tip
+
+
+def test_ordinary_runner_binds_base_and_requires_receipt_when_tracking_moves(host, monkeypatch):
+    topic = host.branch("one", 1)
+    base, tip = git(host.origin, "rev-parse", "main"), git(topic, "rev-parse", "HEAD")
+    host.close(topic)
+    timed = host.land._timed_command
+
+    def run(cmd, limit, fd, *, cwd, **kwargs):
+        if Path(cmd[1]).name == "fleet-test.sh":
+            assert cmd[-2:] == ["--base", base]
+            git(host.main, "update-ref", "refs/remotes/origin/main", tip)
+            return subprocess.CompletedProcess(cmd, 0)
+        return timed(cmd, limit, fd, cwd=cwd, **kwargs)
+
+    monkeypatch.setattr(host.land, "_timed_command", run)
+    result = host.run()
+    assert "without a receipt for the required landing range" in " ".join(result["notes"])
+    assert git(host.origin, "rev-parse", "main") == base
+    host.test_receipt(topic)
+    assert host.run()["landed"] == ["one"] and host.on_main(topic)
 
 
 def test_staging_cannot_replace_a_fast_forwardable_ref_created_during_push(tmp_path, monkeypatch):
