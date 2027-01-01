@@ -313,7 +313,7 @@ def test_fleet_retains_combined_protected_candidate_when_staging_review_is_missi
 
 
 @pytest.mark.parametrize("publish_only", [False, True])
-@pytest.mark.parametrize("assembly", ["combined", "replaced", "divergent", "nested"])
+@pytest.mark.parametrize("assembly", ["combined", "replaced", "divergent", "nested", "descendant"])
 def test_named_retained_candidate_cannot_reintroduce_withdrawn_work(
     tmp_path, monkeypatch, publish_only, assembly,
 ):
@@ -359,10 +359,15 @@ def test_named_retained_candidate_cannot_reintroduce_withdrawn_work(
         landing.retain_combined_review(base, outer_tip, parts)
         host.receipt(outer, outer_tip)
         host.close(outer)
+    if assembly == "descendant":
+        descendant = host.commit(named, "descendant.py", "one more commit after retained assembly")
+        host.receipt(named, descendant)
+        host.close(named)
     host.close(one, hold="withdraw first change")
     ready = landing.candidates()
-    if assembly == "nested":
-        ready = [record for record in ready if record["branch"] == "outer-candidate"]
+    if assembly in {"nested", "descendant"}:
+        selected = "outer-candidate" if assembly == "nested" else "named-candidate"
+        ready = [record for record in ready if record["branch"] == selected]
     with pytest.raises(host.land.Stop, match="includes withdrawn source work"):
         landing.attempt(ready, publish_only=publish_only)
     assert not git(host.origin, "for-each-ref", "refs/heads/ci/")
@@ -2483,6 +2488,18 @@ def test_only_the_closed_commit_lands(host):
     host.run()
     assert "later.py" not in git(host.origin, "ls-tree", "--name-only", "main").split()
     assert (one / "shared.py").read_text() == "half-written\n"
+
+
+def test_an_assembly_with_only_conflicts_does_not_report_success(host):
+    one, two = host.branch("one", 1), host.branch("two", 1)
+    for branch in (one, two):
+        host.close(branch)
+    base = host.commit(host.main, "shared.py", "".join([LINES[0], "main\n", *LINES[2:]]))
+    git(host.main, "push", "-q", "origin", "main")
+    landing = host.land.Landing(host.land.Repo(host.main))
+    assert not landing.attempt(landing.candidates())
+    assert all("conflicts" in landing.result["left_out"][name] for name in ("one", "two"))
+    assert git(host.origin, "rev-parse", "main") == base and not host.runs()
 
 
 def test_a_conflict_leaves_out_that_branch_only(host):
