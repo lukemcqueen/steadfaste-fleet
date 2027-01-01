@@ -927,8 +927,10 @@ class Landing:
                 self.finish_worktree_cleanup(**(self.recovery_guard or guard_options))
 
     def hold_rewound_candidates(self, records, why=None):
-        why = why or "origin/main rewound or diverged during landing; reconcile with current main and close again"
-        for rec in records:
+        if why is None:
+            why = "origin/main rewound or diverged during landing; reconcile with current main and close again"
+            records = [*records, *self.repo.records()]
+        for rec in {r["tip"]: r for r in records}.values():
             self.failed[rec["tip"]] = why
             self.left_out(rec, why)
         self.save()
@@ -939,7 +941,10 @@ class Landing:
         affected = records if cohort is None else cohort
         for _ in range(MAX_ROUNDS):
             base = self.fetch()
-            if any(floor and not is_ancestor(self.repo.main, floor, base) for floor in (self.pushed, cohort_base)):
+            observed_floor = (self.ordinary_floor or {}).get("tip")
+            if any(floor and not is_ancestor(self.repo.main, floor, base)
+                   for floor in (self.pushed, cohort_base, observed_floor)):
+                self.ordinary_floor = None
                 raise Stop(self.hold_rewound_candidates(affected))
             with self.linked_worktree_workspace("fleet-land.") as where:
                 tree = where / self.repo.slug
@@ -998,7 +1003,7 @@ class Landing:
                             self.repo.in_flight.unlink(missing_ok=True)
                             raise Stop(why)
                     if not fleet:
-                        self.ordinary_floor = {"tip": tip, "candidates": journal["candidates"]}
+                        self.ordinary_floor = {"tip": observed}
                     self.pushed = tip
                     self.result["landed"] += [r["branch"] for r in merged]
                     self.save()
@@ -1020,6 +1025,9 @@ class Landing:
                         affected, "the remote did not confirm whether the push landed; reconcile with current main and close again")
                     self.repo.in_flight.unlink(missing_ok=True)
                     raise Stop(f"{why}: {(push.stdout + push.stderr).strip()[-1000:]}")
+                if not fleet and now != base:
+                    self.ordinary_floor = {"tip": now}
+                    self.save()
                 self.repo.in_flight.unlink(missing_ok=True)
                 if now == base:
                     raise Stop(f"the push was refused: {(push.stdout + push.stderr).strip()[-1500:]}")
@@ -1058,7 +1066,7 @@ class Landing:
             snapshot = self.push_snapshot(push)
             self.begin_deployment(base, tip, remote_tip, snapshot)
         else:
-            self.ordinary_floor = {"tip": tip, "candidates": push.get("candidates") or self.repo.records()}
+            self.ordinary_floor = {"tip": remote_tip}
         self.pushed = tip
         self.result["landed"] = list(push.get("branches") or [])
         self.save()
@@ -1453,9 +1461,8 @@ class Landing:
             while not recovery_first and not self.deployment_pending() and not self.repo.recovery_paused():
                 cohort_base = self.fetch()
                 if self.ordinary_floor and not is_ancestor(self.repo.main, self.ordinary_floor["tip"], cohort_base):
-                    prior_candidates = self.ordinary_floor["candidates"]
                     self.ordinary_floor = None
-                    raise Stop(self.hold_rewound_candidates(prior_candidates))
+                    raise Stop(self.hold_rewound_candidates([]))
                 ready = self.candidates()
                 tips = {r["tip"] for r in ready}
                 if not ready or tips == tried:      # what is left was left out for a reason

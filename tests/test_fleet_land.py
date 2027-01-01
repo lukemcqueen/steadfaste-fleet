@@ -2558,6 +2558,58 @@ def test_newer_cohort_ancestry_survives_a_rewind_to_the_previous_push(host, monk
     assert not host.on_main(dependent)
 
 
+def test_stale_lease_successor_becomes_a_floor_for_the_retry(host, monkeypatch):
+    base = git(host.origin, "rev-parse", "main")
+    external = host.branch("external", file="advance.txt", reviewed=False)
+    advance = git(external, "rev-parse", "HEAD")
+    dependent = host.tmp / "wt-dependent"
+    git(host.main, "worktree", "add", "-q", "-b", "dependent", str(dependent), advance)
+    tip = host.commit(dependent, "dependent.txt", "depends on the transient advance\n")
+    host.receipt(dependent, tip)
+    host.close(dependent)
+    actual_fetch = host.land.Landing.fetch
+    tested = []
+
+    def tests(_landing, _checkout, source_base):
+        tested.append(source_base)
+        git(external, "push", "-q", "origin", "HEAD:refs/heads/main")
+        return ""
+
+    def fetch(landing, **kwargs):
+        actual = actual_fetch(landing, **kwargs)
+        if actual == advance:
+            git(host.origin, "update-ref", "refs/heads/main", base, advance)
+        return actual
+
+    with monkeypatch.context() as transient:
+        transient.setattr(host.land.Landing, "tests", tests)
+        transient.setattr(host.land.Landing, "fetch", fetch)
+        result = host.run()
+    assert tested == [base] and "rewound or diverged" in result["failed"][tip]
+    host.started.clear()
+    assert host.land.sweep() == 0 and not host.started
+    assert git(host.origin, "rev-parse", "main") == base and not host.on_main(dependent)
+
+
+def test_rewind_holds_topics_from_all_previous_accepted_groups(host):
+    base = git(host.origin, "rev-parse", "main")
+    first = host.branch("first", file="first.txt")
+    host.close(first)
+    assert host.run()["landed"] == ["first"]
+    second = host.branch("second", file="second.txt")
+    host.close(second)
+    assert host.run()["landed"] == ["second"]
+    tip = git(second, "rev-parse", "HEAD")
+    git(host.origin, "update-ref", "refs/heads/main", base, tip)
+    result = host.run()
+    assert all("rewound or diverged" in result["failed"][git(topic, "rev-parse", "HEAD")]
+               for topic in (first, second))
+    host.started.clear()
+    assert host.land.sweep() == 0 and not host.started
+    host.run()
+    assert git(host.origin, "rev-parse", "main") == base
+
+
 def test_no_answer_from_the_tests_pushes_nothing_and_keeps_the_record(host):
     one = host.branch("one", 1)
     host.runner("exit 2")
