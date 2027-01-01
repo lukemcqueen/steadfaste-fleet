@@ -263,6 +263,24 @@ def test_published_tip_cannot_erase_a_blocking_local_review(gov, monkeypatch):
     assert mod._stored_review(cycle)["reviewer_id"].startswith("adv-local-") and _locks(state)
 
 
+@pytest.mark.parametrize("restore", ["reset", "revert"])
+def test_empty_local_range_cannot_clear_a_blocked_range_verdict(gov, monkeypatch, restore):
+    mod, state = gov
+    cycle = _latest_cycle(mod)["id"]
+    finding = {"finding_id": "ADV-local", "severity": "high", "target": "work.txt"}
+    mod._record_review(cycle, "adv-local-fixture", "fixture", "FINDINGS", json.dumps([finding]), "local blocker")
+    command = ["reset", "--hard", "HEAD^"] if restore == "reset" else ["revert", "--no-edit", "HEAD"]
+    subprocess.run(["git", *command], check=True)
+    monkeypatch.setattr(mod, "_call_reviewer", lambda *_, **__: pytest.fail("empty range reached review"))
+    args = {"task_id": "oc-1", "note": "Fixed: ADV-local — replacement evidence"}
+    review = mod._rereview_change(args)
+    close = mod._end_change({**args, "completeness": 8, "quality": 8, "progress": 8})
+    for result in (review, close):
+        assert "An empty local range" in result.content[0].text
+    assert mod._stored_review(cycle)["verdict"] == "FINDINGS"
+    assert _locks(state) and not list(state.glob(".reviewed-*.json"))
+
+
 @pytest.mark.parametrize("distinct_commits", [False, True])
 def test_empty_publication_range_cannot_clear_a_blocked_bulk_verdict(gov, monkeypatch, distinct_commits):
     mod, state = gov

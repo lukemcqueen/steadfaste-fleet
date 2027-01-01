@@ -242,3 +242,22 @@ def bulk_recorded_rows(conn, keys, deadline):
 
 def bulk_git_timeout(deadline, limit=15):
     return limit if deadline is None else min(limit, bulk_seconds_left(deadline))
+
+
+def build_review_entry(repo, base, head, path, sha, deadline, limit, *, deleted, read_patch):
+    status_filter = "--diff-filter=D" if deleted else "--diff-filter=AMT"
+    flags = ("--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-renames",
+             "--no-color", "--ignore-submodules=dirty", "--submodule=short", "--diff-algorithm=myers",
+             "--no-indent-heuristic", "--no-function-context", "--full-index", "--patch",
+             "--numstat", "-U3", status_filter, f"{base}..{head}", "--", path)
+    diff = read_patch(repo, path, flags, deadline)
+    bulk_seconds_left(deadline)
+    if not diff.strip():
+        raise ValueError(f"No review diff is available for {path!r}.")
+    if "\0" in diff or diff.lstrip("\n").startswith("-\t-\t"):
+        raise ValueError(f"A binary diff for {path!r} cannot be reviewed as text.")
+    entry = {"path": path, "blob_sha": sha, "diff": diff}
+    entry_bytes = len(json.dumps(entry, ensure_ascii=False).encode())
+    if entry_bytes > limit:
+        raise review_entry_size_error(path, limit, entry_bytes=entry_bytes)
+    return entry, entry_bytes + 2

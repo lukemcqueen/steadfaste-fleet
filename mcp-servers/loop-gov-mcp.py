@@ -2768,24 +2768,8 @@ def _bulk_patch(repo, path, args, deadline):
 
 def _bulk_file(repo: Path, base: str, head: str, path: str, sha: str,
                deadline: float) -> tuple[dict, int]:
-    status_filter = "--diff-filter=D" if sha == BLOB_DELETED else "--diff-filter=AMT"
-    flags = ("--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-renames",
-             "--no-color", "--ignore-submodules=dirty", "--submodule=short", "--diff-algorithm=myers",
-             "--no-indent-heuristic", "--no-function-context", "--full-index", "--patch",
-             "--numstat", "-U3", status_filter, f"{base}..{head}", "--", path)
-    diff = _bulk_patch(repo, path, flags, deadline)
-    _bulk_seconds_left(deadline)
-    if not diff.strip():
-        raise ValueError(f"No review diff is available for {path!r}.")
-    if "\0" in diff or diff.lstrip("\n").startswith("-\t-\t"):
-        raise ValueError(f"A binary diff for {path!r} cannot be reviewed as text.")
-    entry = {"path": path, "blob_sha": sha, "diff": diff}
-    entry_bytes = len(json.dumps(entry, ensure_ascii=False).encode())
-    if entry_bytes > BULK_REVIEW_FILE_BYTES:
-        from fleet_lib.review_patch import review_entry_size_error
-
-        raise review_entry_size_error(path, BULK_REVIEW_FILE_BYTES, entry_bytes=entry_bytes)
-    return entry, entry_bytes + 2
+    return build_review_entry(repo, base, head, path, sha, deadline, BULK_REVIEW_FILE_BYTES,
+                              deleted=sha == BLOB_DELETED, read_patch=_bulk_patch)
 
 
 def _bulk_reverted_siblings(repo, base, head, paths, deadline):
@@ -2833,6 +2817,7 @@ def _bulk_blob_reviews(template: str, ctx: dict, candidates, run_reviewer,
 
 from fleet_lib.review_patch import valid_review_findings as _valid_review_findings  # noqa: E402
 from fleet_lib.review_patch import (  # noqa: E402
+    build_review_entry,
     bulk_context_matches as _bulk_context_matches,
     bulk_diff_identity as _bulk_diff_identity,
     bulk_git_timeout as _bulk_git_timeout,
@@ -10367,7 +10352,9 @@ def _focused_review_gate(lock: dict, cycle: dict) -> CallToolResult | None:
     prior = _stored_review(cycle["id"]) if cycle.get("id") else None
     local_verdict = ((prior or {}).get("reviewer_id") or "").startswith("adv-local-")
     marker = lock.get("close_refused") or {}
-    if not base or (local_verdict and _blocking_review_verdict(prior)):
+    range_blocked = _blocking_review_verdict(prior)
+    local_only = not base or (local_verdict and range_blocked)
+    if local_only:
         if marker.get("publication_blocker") or (not local_verdict
                 and (_blocking_review_verdict(prior) or marker.get("blocking"))):
             return CallToolResult(content=[TextContent(type="text", text=(
@@ -10378,21 +10365,24 @@ def _focused_review_gate(lock: dict, cycle: dict) -> CallToolResult | None:
                 "Cannot close local work while an unwritten blocking review is unresolved. "
                 "Restore the publication base and finish the blocking review first."
             ))], isError=True)
-        cycle["_local_only_review"] = True
-        cycle["_local_review_tip"] = head
-        return None
     if (marker.get("publication_blocker") or marker.get("unrecorded_blobs")
-            or (not prior and marker.get("blocking")) or _blocking_review_verdict(prior)):
+            or (not prior and marker.get("blocking")) or range_blocked):
         try:
-            trees = _git_capture(repo, "rev-parse", f"{base}^{{tree}}", f"{head}^{{tree}}",
+            with _range_review_deadline(deadline):
+                opening = _review_window_base(repo, lock, require_verified=True) if local_only else base
+            trees = _git_capture(repo, "rev-parse", f"{opening}^{{tree}}", f"{head}^{{tree}}",
                                  timeout=_bulk_git_timeout(deadline), allow_status=()).split()
         except (TimeoutError, ValueError) as exc:
             return CallToolResult(content=[TextContent(type="text", text=f"Cannot verify the review trees: {exc}")],
                                   isError=True)
         if len(set(trees)) != 2:
             return CallToolResult(content=[TextContent(
-                type="text", text="An empty publication range cannot resolve an outstanding review blocker."
+                type="text", text=f"An empty {'local' if local_only else 'publication'} range cannot resolve an outstanding review blocker."
             )], isError=True)
+    if local_only:
+        cycle["_local_only_review"] = True
+        cycle["_local_review_tip"] = head
+        return None
     if head == base:
         cycle["_focused_review_ref"] = ref
         cycle["_focused_review_range"] = (base, head)
