@@ -880,6 +880,7 @@ def test_reconciled_superseded_push_preserves_receipt_scope_through_the_next_lan
 
     topic = host.branch("next", file="next.txt")
     host.close(topic)
+    host.test_receipt(topic)
     landing = host.land.Landing(repo)
     monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")
     assert landing.attempt(repo.records())
@@ -934,6 +935,7 @@ def test_restore_or_deploy_after_external_advance_requires_the_intervening_recei
         host.land.write_json(repo.in_flight, {"tip": attempted, "base": advanced, "previous_manifest": snapshot})
     monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")
     receipt = tmp_path / "external-test-receipt"
+    promotion_receipt = host.test_receipt(topic) if outcome == "accepted" else None
     real_lib = host.land._lib
     checked = []
 
@@ -942,6 +944,9 @@ def test_restore_or_deploy_after_external_advance_requires_the_intervening_recei
         if name == "test-receipt-check":
             def scan(_state, _slug, _repo, base, tip, need_full):
                 checked.append((base, tip, need_full))
+                # Model coverage disappearing after a valid push reservation.
+                if promotion_receipt and not host.on_main(topic):
+                    return promotion_receipt, ""
                 return (receipt, "") if receipt.exists() else (None, "missing coverage")
             lib.scan = scan
         return lib
@@ -962,7 +967,7 @@ def test_restore_or_deploy_after_external_advance_requires_the_intervening_recei
     result = host.run()
     assert result["deployment"]["status"] == "verified"
     expected_tip = attempted if outcome == "accepted" else advanced
-    assert checked == [(verified, expected_tip, True), (verified, expected_tip, True)]
+    assert checked == [(verified, expected_tip, True)] * (3 if outcome == "accepted" else 2)
     assert host.on_main(topic) == (outcome == "accepted")
 
 
