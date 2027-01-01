@@ -2140,13 +2140,10 @@ def _push_base_candidates(repo: Path, *, deadline=None) -> list[str]:
 
 
 def _push_base(repo: Path, *, head="HEAD", deadline=None, prefer_main=False) -> str:
-    """The base of the range a PUSH would carry — the receipt's own base.
+    """Resolve the push base. Exact admission requires a fetched origin/main.
 
-    Returns "" when nothing resolves (git failures surface as "" through `_git_capture`, a
-    pre-existing helper that never raises). Falls back to the repository ROOT when no remote/default
-    branch resolves. That fallback stays (an unresolvable base must remain fail-closed) but it is now
-    DISCLOSED by :func:`_push_base_is_root_fallback` rather than being silent, because the range it
-    produces is the whole history.
+    Legacy callers may use the local root for reporting. Local-only work has
+    no exact publication range.
     """
     if prefer_main:
         # The pre-push and landing gates query origin/main, with a root fallback.
@@ -8814,8 +8811,9 @@ def _rereview_change(args: dict) -> CallToolResult:
     previous_marker = dict((_read_lock(args) or {}).get("close_refused") or {})
     # A CLEAN aggregate can predate a durable blocking path write. Consult
     # the exact coverage gate before treating the aggregate as current.
-    existing_bulk = (pending_write_recovery or old_verdict == "CLEAN"
-                     or dict(rev).get("reviewer_id") in {"bulk", "per-blob"})
+    local_only = bool(cycle.get("_local_only_review"))
+    existing_bulk = not local_only and (pending_write_recovery or old_verdict == "CLEAN"
+                                        or dict(rev).get("reviewer_id") in {"bulk", "per-blob"})
     if existing_bulk:
         cycle["_persist_review_note"] = persist_note
         block = None
@@ -8831,9 +8829,9 @@ def _rereview_change(args: dict) -> CallToolResult:
             + "\n".join(c.text for c in block.content if getattr(c, "text", None))))])
 
     marker = (_read_lock(args) or {}).get("close_refused") or {}
-    needs_bulk = existing_bulk or _requires_bulk_review(cycle_id, dict(rev), previous_marker, marker)
+    needs_bulk = not local_only and (existing_bulk or _requires_bulk_review(cycle_id, dict(rev), previous_marker, marker))
     cleared = 0
-    if not needs_bulk or cycle.get("_fresh_range_clean"):
+    if not local_only and (not needs_bulk or cycle.get("_fresh_range_clean")):
         try:
             deadline = cycle["_review_deadline"]
             with _range_review_deadline(deadline):
@@ -10255,19 +10253,8 @@ def _end_change(args: dict) -> CallToolResult:
             )
         )])
 
-    # Step 3b: SELF-adversarial review hard gate (worker-invoked, event-driven,
-    # complexity-gated). The independent evaluator is the orch sweep.
-    # A "sufficiently complex" change cannot close until an independent
-    # reviewer returns CLEAN. Trivial changes skip. Reviewer outage refuses
-    # the close (fail loudly). Runs AFTER the scored-cycle requirement and
-    # BEFORE the lock release, so a blocked review keeps the lock held.
-    # ONE CLOCK FOR THIS CLOSE (2026-10-18; reviewer findings ADV-12800-2/3 on cycle 12800).
-    # The gate above and the per-blob pass below are two passes of the SAME close, and the
-    # caller waits on ONE window. The clock starts here, above both, and the blob pass is
-    # handed only what is LEFT of it — capped at CLOSE_BLOBS_PER_WINDOW blob calls, since a
-    # blob call measures 180-220s and one window fits exactly one. Without this, a close
-    # could spend its whole range budget AND a full blob budget, which is what produced six
-    # 300s stalls with no verdict (cycles 12777/12779/12782/12792/12795/12797).
+    # Range and per-path review share one deadline. An unanswered review
+    # retains the lock so a retry can resume from recorded coverage.
     close_started = time.monotonic()
     _eval_off = _EVAL is not None and _EVAL.backend == "off"   # no reviewer: no plan/blob review
     plan_block = None if _eval_off else _plan_review_gate(cycle_data or {})
@@ -10369,19 +10356,8 @@ def _end_change(args: dict) -> CallToolResult:
             ))], isError=True)
         landing_note = f"\n\n🛬 Landing: {focused_ref} is held back ({hold[1] or 'no reason given'})."
 
-    # Step 3c: write the push receipt.
-    #
-    # WHY IT GOES HERE and not only in _clear_close_refused(): the pre-push gate
-    # demands a receipt for the whole UNPUSHED RANGE, but the review is gated on
-    # THIS cycle's own diff — and a cycle that changed no code is skipped as
-    # "simple (0 lines, 0 files)". So a range whose commits were reviewed across
-    # several earlier cycles could never produce a receipt, and the push was
-    # blocked permanently. Observed 2026-10-07: cycle 10827 skipped its review,
-    # wrote no receipt, and the 6-commit range stayed unpushable with no way out.
-    #
-    # The close being PERMITTED is the authorisation event. A CLEAN review is one
-    # way to reach it, not the only one — so the receipt is written at the point
-    # the gate stops objecting, whichever path got us there.
+    # Publish authorization only after review, tests and any queue or hold
+    # acknowledgement. The receipt covers the push range across cycles.
     bulk_coverage = cycle_data.get("_bulk_coverage")
     receipt_options = {}
     if bulk_coverage is not None:
