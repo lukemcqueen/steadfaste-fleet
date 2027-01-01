@@ -348,6 +348,7 @@ def test_review_gate_requires_applicable_focused_evidence_and_retains_full_landi
     spec.loader.exec_module(server)
     monkeypatch.setattr(server, "HOME", tmp_path / "home")
     monkeypatch.setenv("STEADFASTE_STATE_DIR", str(state))
+    _git(repo, "config", "remote.origin.url", ".")
     _git(repo, "update-ref", "refs/remotes/origin/main", base)
     lock = {"repo_path": str(repo), "repo_slug": slug}
     cycle = {}
@@ -728,6 +729,7 @@ def gov(tmp_path):
 
 
 def _unpushed_change(repo):
+    _git(repo, "config", "remote.origin.url", ".")
     _git(repo, "update-ref", "refs/remotes/origin/main", _commit(repo, "second"))
     _write(repo, {"src/a.py": "A = 2\n"})
     return _commit(repo, "work")
@@ -750,6 +752,7 @@ def _copy_with_close(tmp_path, enforce):
 ])
 def test_review_preflight_uses_the_exact_entry_budget(repo, size, expected, status):
     base = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "config", "remote.origin.url", ".")
     _git(repo, "update-ref", "refs/remotes/origin/main", base)
     _write(repo, {"src/a.py": "A = " + "'" + "x" * size + "'\n"})
     _commit(repo, "change review entry size")
@@ -773,6 +776,15 @@ def test_local_initial_commit_cannot_admit_a_publication(repo, gov, other_remote
         _git(repo, "remote", "add", "upstream", str(repo.parent / "some-other-checkout"))
     cycle = {}
     assert gov._focused_review_gate({"repo_path": str(repo), "repo_slug": repo.name}, cycle) is None
+    assert cycle == {"_local_only_review": True}
+
+
+def test_stale_origin_tracking_ref_cannot_admit_local_publication(repo, gov):
+    _git(repo, "remote", "add", "origin", ".")
+    _git(repo, "update-ref", "refs/remotes/origin/main", _git(repo, "rev-parse", "HEAD"))
+    _git(repo, "config", "--remove-section", "remote.origin")
+    cycle = {}
+    assert gov._focused_review_gate({"repo_path": str(repo)}, cycle) is None
     assert cycle == {"_local_only_review": True}
 
 
@@ -857,5 +869,6 @@ def test_the_close_gate_never_holds_a_lock_for_its_own_failure(repo, tmp_path, g
 
 
 def test_a_repo_with_nothing_to_push_is_not_asked_for_a_receipt(repo, tmp_path, gov):
+    _git(repo, "config", "remote.origin.url", ".")
     _git(repo, "update-ref", "refs/remotes/origin/main", _git(repo, "rev-parse", "HEAD"))
     assert gov._test_receipt_gate(repo, "done") == (False, "")

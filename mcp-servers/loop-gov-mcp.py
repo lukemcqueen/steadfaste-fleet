@@ -2150,18 +2150,14 @@ def _push_base(repo: Path, *, head="HEAD", deadline=None, prefer_main=False) -> 
     """
     if prefer_main:
         # The pre-push and landing gates query origin/main, with a root fallback.
-        ref = "refs/remotes/origin/main"
-        published = _git_capture(repo, "rev-parse", "--verify", "--quiet", ref,
-                                 timeout=_bulk_git_timeout(deadline), allow_status=(1,)).strip()
-        if published:
-            base = _git_capture(repo, "merge-base", ref, head, timeout=_bulk_git_timeout(deadline),
-                                allow_status=(1,)).strip()
-            if base:
-                return base
-        elif "origin" not in _git_capture(repo, "remote", timeout=_bulk_git_timeout(deadline),
-                                          allow_status=()).splitlines():
-            return ""  # Local work has no range to authorize for publication.
-        raise ValueError("origin/main has no usable review base; fetch the published baseline before closing")
+        remotes = _git_capture(repo, "remote", timeout=_bulk_git_timeout(deadline), allow_status=())
+        if "origin" not in remotes.splitlines():
+            return ""
+        base = _git_capture(repo, "merge-base", "refs/remotes/origin/main", head,
+                            timeout=_bulk_git_timeout(deadline), allow_status=(1, 128)).strip()
+        if not base:
+            raise ValueError("origin/main has no usable review base; fetch the published baseline before closing")
+        return base
     for ref in _push_base_candidates(repo, deadline=deadline):
         base = _git_capture(repo, "merge-base", ref, head, timeout=_bulk_git_timeout(deadline)).strip()
         if base:
@@ -3016,8 +3012,6 @@ def _bulk_model_matches(row, required_models):
 
 
 def _bulk_matching_rows(rows, keys, required_models=(), *, review_range=()):
-    # A changed sibling invalidates positive coverage. An exact blocker still
-    # requires a new review of its original scope with the current sibling patches.
     return {path: row for path, row in rows.items()
             if _blocking_findings(row["findings_json"])[0]
             or (_bulk_model_matches(row, required_models)
@@ -3202,8 +3196,6 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
         return run_reviewer(prompt, timeout=timeout)
 
     try:
-        # The governance operation initializes the schema before entering the close
-        # window. This read connection cannot begin a migration or wait on a writer.
         _bulk_seconds_left(deadline)
         conn = sqlite3.connect(LOOP_DB.resolve().as_uri() + "?mode=ro", uri=True, timeout=0)
         conn.row_factory = sqlite3.Row
@@ -3258,8 +3250,6 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
                     **{path: keys[path][2:4] for path in sorted(replies)},
                     **{path: ["unchanged", base, head] for path in reverted},
                 })
-                # The read connection already initialized the schema. Only the write-lock
-                # acquisition may wait on other sessions. Recheck the same deadline before commit.
                 write_timeout = min(30, _bulk_seconds_left(deadline))
                 with closing(sqlite3.connect(str(LOOP_DB), timeout=write_timeout)) as writer, writer:
                     writer.execute("BEGIN IMMEDIATE")
@@ -3613,6 +3603,10 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
         _mark_close_refused(cycle.get("id", 0), "REVIEW_PENDING", "[]", lock)
         return CallToolResult(content=[TextContent(type="text", text=(
             "Cannot close: the validated bulk reply could not be recorded. No receipt was written."
+        ))], isError=True)
+    if not remaining and pb.get("oversized"):
+        return CallToolResult(content=[TextContent(type="text", text=(
+            f"Cannot close: exact bulk review preparation failed. {pb['oversized']}"
         ))], isError=True)
     if (remaining or continuation_options) and not preserve_admission():
         _mark_close_refused(cycle.get("id", 0), "REVIEW_PENDING", "[]", lock, **continuation_options)

@@ -38,6 +38,8 @@ def batch(monkeypatch, tmp_path, request):
             return "test-head"
         if args == ("rev-parse", "HEAD"):
             return "test-head"
+        if args == ("remote",):
+            return "origin"
         if args == ("rev-parse", "--verify", "--quiet", "refs/remotes/origin/main"):
             return "test-base"
         if args[:1] == ("merge-base",):
@@ -461,6 +463,7 @@ def test_replacement_respects_the_active_peer_that_resolved_a_merge(
     git("add", "sibling.py")
     git("commit", "-qm", "base")
     base = git("rev-parse", "HEAD").stdout.strip()
+    git("config", "remote.origin.url", ".")
     git("update-ref", "refs/remotes/origin/main", base)
     git("switch", "-qc", "side")
     sibling.write_text("value = 2\n")
@@ -1668,6 +1671,21 @@ def test_checkout_validation_cannot_extend_the_shared_bulk_review_window(batch, 
     assert block.is_error and "shared review window" in block.content[0].text
 
 
+def test_complete_cached_coverage_cannot_hide_preparation_refusal(batch, monkeypatch):
+    mod, template, blobs, _ = batch
+    monkeypatch.setattr(mod, "_lock_repo", lambda _: Path("/tmp"))
+    monkeypatch.setattr(mod, "_review_template_text", lambda _: template)
+    monkeypatch.setattr(mod, "_agent_author", lambda _: "worker")
+    monkeypatch.setattr(mod, "_reviewer_backend", lambda: "llm")
+    monkeypatch.setattr(mod, "_reviewer_label", lambda _: "test:reviewer")
+    monkeypatch.setattr(mod, "_complete_blob_reviews", lambda *_, **__: {
+        "remaining": [], "oversized": "the original sibling is owned by an active peer",
+        "bulk_rows": {}, "bulk_coverage": ("test-base", "test-head", "rules", blobs, {}, {}),
+    })
+    result = mod._complete_push_range_blobs({}, {"id": 1}, cx={"lines": 1}, require_full=True)
+    assert "preparation failed" in result.content[0].text and "active peer" in result.content[0].text
+
+
 def test_close_reviews_fourteen_files_in_one_request_and_keeps_receipt_coverage(batch, monkeypatch):
     mod, template, blobs, _ = batch
     monkeypatch.setattr(mod, "_lock_repo", lambda _: Path("/tmp"))
@@ -2005,6 +2023,7 @@ def test_real_rename_requires_both_paths_at_close_and_push(batch, tmp_path, monk
     git("add", "before.py")
     git("commit", "-qm", "base")
     base = git("rev-parse", "HEAD")
+    git("config", "remote.origin.url", ".")
     git("update-ref", "refs/remotes/origin/main", base)
     git("mv", "before.py", "after.py")
     git("commit", "-qm", "rename")
@@ -2275,6 +2294,7 @@ def test_file_and_tree_replacements_receive_exact_verdicts(batch, monkeypatch, t
     before.write_text("previous content\n")
     git("add", "--all")
     git("commit", "-qm", "base")
+    git("config", "remote.origin.url", ".")
     git("update-ref", "refs/remotes/origin/main", git("rev-parse", "HEAD"))
     before.unlink()
     if file_becomes_tree:
@@ -2323,6 +2343,7 @@ def test_bulk_patch_preserves_carriage_returns_and_ignores_replacement_objects(b
     git("add", "text.txt")
     git("commit", "-qm", "base")
     base = git("rev-parse", "HEAD")
+    git("config", "remote.origin.url", ".")
     git("update-ref", "refs/remotes/origin/main", base)
     path.write_bytes(b"surrounding line\none\r\ntwo\r\n")
     git("add", "text.txt")
@@ -2374,6 +2395,7 @@ def test_a_transient_git_rendering_change_earns_coverage_only_for_the_bytes_sent
     git("init", "-q")
     git("config", "diff.noprefix", "false")
     git("commit", "--allow-empty", "-qm", "base")
+    git("config", "remote.origin.url", ".")
     git("update-ref", "refs/remotes/origin/main", git("rev-parse", "HEAD"))
     (repo / "one.txt").write_text("one\n")
     (repo / "two.txt").write_text("two\n")
@@ -2478,6 +2500,7 @@ def test_submodule_patch_and_verdict_are_independent_of_local_checkout(batch, tm
     git(repo, "update-index", "--add", "--cacheinfo", f"160000,{old},vendor")
     git(repo, "commit", "-qm", "base")
     base = git(repo, "rev-parse", "HEAD")
+    git(repo, "config", "remote.origin.url", ".")
     git(repo, "update-ref", "refs/remotes/origin/main", base)
     git(repo, "update-index", "--cacheinfo", f"160000,{new},vendor")
     git(repo, "commit", "-qm", "update submodule pointer")

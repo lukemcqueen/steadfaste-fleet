@@ -158,6 +158,7 @@ class TestEndChangeRequiresScoredCycle:
 
         git("config", "fleet.autoland", "true")
         base = git("rev-parse", "HEAD")
+        git("config", "remote.origin.url", ".")
         git("update-ref", "refs/remotes/origin/main", base)
         git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "reviewed")
         tip = git("rev-parse", "HEAD")
@@ -207,6 +208,7 @@ class TestEndChangeRequiresScoredCycle:
                         "--expect-tip", tip, "--queue-only"], check=True, capture_output=True)
         queue = list((isolated / "state" / "land-ready").glob("*/branch-*.json"))
         assert len(queue) == 1
+        subprocess.run(["git", "-C", str(repo), "config", "remote.origin.url", "."], check=True)
         subprocess.run(["git", "-C", str(repo), "update-ref", "refs/remotes/origin/main", tip], check=True)
         mcp._begin_change({**args, "description": "hold an empty promotion range"})
         release = mcp._release_lock
@@ -226,6 +228,7 @@ class TestEndChangeRequiresScoredCycle:
         repo = isolated / "steadfaste-fleet"
         subprocess.run(["git", "-C", str(repo), "switch", "-q", "--detach"], check=True)
         tip = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+        subprocess.run(["git", "-C", str(repo), "config", "remote.origin.url", "."], check=True)
         subprocess.run(["git", "-C", str(repo), "update-ref", "refs/remotes/origin/main", tip], check=True)
         mcp._begin_change({**args, "description": "attempt a detached hold"})
         monkeypatch.delenv("FLEET_NO_HARNESS_CLEANUP", raising=False)

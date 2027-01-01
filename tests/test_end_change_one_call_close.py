@@ -120,6 +120,7 @@ def test_retry_after_range_preparation_timeout_uses_exact_bulk_coverage(gov, mon
         return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
 
     base, tip = git("rev-parse", "HEAD^"), git("rev-parse", "HEAD")
+    git("config", "remote.origin.url", ".")
     git("update-ref", "refs/remotes/origin/main", base)
 
     def focused_review(_lock, cycle):
