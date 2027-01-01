@@ -1232,15 +1232,22 @@ class Landing:
     def pending_combined_candidate(self, base, reviewed):
         pending = read_json(self.repo.pending_combined_review)
         tip = pending.get("tip")
+        current = {(r["branch"], r["tip"]) for r in reviewed}
+        for candidate in {sha for _, sha in current}:
+            path = self.repo.dir / f"combined-cohort-{candidate}.json"
+            if path.exists():
+                cohort = read_json(path).get("cohort", ())
+            elif candidate == tip and pending.get("version") == 2:
+                cohort = pending.get("cohort", ())
+            else:
+                continue
+            missing = {tuple(entry) for entry in cohort} - current
+            if not cohort or any(not is_ancestor(self.repo.main, sha, base, strict=True) for _, sha in missing):
+                raise Stop("the retained combined candidate includes withdrawn source work; "
+                           "hold its named review branch so the remaining work can be assembled")
         if not tip or pending.get("version") != 2:
             return base, None
         original = {tuple(entry) for entry in pending.get("cohort", [])}
-        current = {(r["branch"], r["tip"]) for r in reviewed}
-        if any(sha == tip for _, sha in current):
-            missing = original - current
-            if not original or any(not is_ancestor(self.repo.main, sha, base, strict=True) for _, sha in missing):
-                raise Stop("the retained combined candidate includes withdrawn source work; "
-                           "hold its named review branch so the remaining work can be assembled")
         if pending.get("base") != base or not original or not original <= current or any(
             sha != tip for _, sha in current - original
         ):
@@ -1251,14 +1258,22 @@ class Landing:
         merged = [r for r in reviewed if is_ancestor(self.repo.main, r["tip"], tip, strict=True)]
         return (tip, merged) if merged else (base, None)
 
-    def retain_combined_review(self, base, tip, reviewed):
-        out(self.repo.main, "update-ref", COMBINED_REVIEW_REF, tip)
-        write_json(self.repo.pending_combined_review, {
+    def retain_combined_review(self, base, tip, merged):
+        retained = {
             "version": 2,
             "base": base,
             "tip": tip,
-            "cohort": sorted((r["branch"], r["tip"]) for r in reviewed),
-        })
+            "cohort": sorted((r["branch"], r["tip"]) for r in merged),
+        }
+        previous = read_json(self.repo.pending_combined_review)
+        for candidate in (previous, retained):
+            if len(candidate.get("cohort", ())) > 1:
+                candidate_tip = candidate["tip"]
+                path = self.repo.dir / f"combined-cohort-{candidate_tip}.json"
+                if not path.exists():
+                    write_json(path, candidate)
+        out(self.repo.main, "update-ref", COMBINED_REVIEW_REF, tip)
+        write_json(self.repo.pending_combined_review, retained)
 
     def attempt(self, records: list, *, cohort=None, cohort_base=None, publish_only=False) -> bool:
         """Land the selected records, keeping the queue snapshot through a fallback."""
@@ -1284,7 +1299,7 @@ class Landing:
                     return True
                 fleet = self.is_fleet()
                 if start != tip:
-                    self.retain_combined_review(base, tip, reviewed)
+                    self.retain_combined_review(base, tip, merged)
                 if fleet:
                     policy = _pinned_receipt_lib("test-receipt-check", tree)
                     if policy.touches_always_review(tree, base, tip):
@@ -1303,7 +1318,7 @@ class Landing:
                     needs_exact_review = policy.touches_always_review(tree, review_base, tip)
                     require_full = self.deployment_needs_full_tests(plan, needs_exact_review)
                     if needs_exact_review and not self.exact_deployment_review(tree, tree, review_base, tip):
-                        self.retain_combined_review(base, tip, reviewed)
+                        self.retain_combined_review(base, tip, merged)
                         raise Stop(f"no review receipt for exact landing range {review_base}..{tip}; "
                                    f"create a named landing branch at {COMBINED_REVIEW_REF} and close it "
                                    "to review the retained commit")
@@ -1333,7 +1348,7 @@ class Landing:
                 elif self.ordinary_promotion:
                     journal["ordinary_base"] = self.result["deployment"]["base"]
                 if needs_exact_review and not self.exact_deployment_review(tree, tree, review_base, tip):
-                    self.retain_combined_review(base, tip, reviewed)
+                    self.retain_combined_review(base, tip, merged)
                     raise Stop(f"review coverage changed while testing exact landing range {review_base}..{tip}")
                 with self.repo.queue_lock():
                     queued = {record["branch"]: record for record in self.repo.records(include_landed=True)}

@@ -313,7 +313,8 @@ def test_fleet_retains_combined_protected_candidate_when_staging_review_is_missi
 
 
 @pytest.mark.parametrize("publish_only", [False, True])
-def test_named_retained_candidate_cannot_reintroduce_withdrawn_work(tmp_path, monkeypatch, publish_only):
+@pytest.mark.parametrize("replace_retained", [False, True])
+def test_named_retained_candidate_cannot_reintroduce_withdrawn_work(tmp_path, monkeypatch, publish_only, replace_retained):
     host = Host(tmp_path, monkeypatch, publish=True)
     one = host.branch("one", file="first.py")
     two = host.branch("two", file="second.py")
@@ -331,12 +332,37 @@ def test_named_retained_candidate_cannot_reintroduce_withdrawn_work(tmp_path, mo
     landing.retain_combined_review(base, tip, reviewed)
     host.receipt(named, tip)
     host.close(named)
+    if replace_retained:
+        other = host.branch("other", file="unrelated.py")
+        host.close(other)
+        other_tip = git(other, "rev-parse", "HEAD")
+        later = [record for record in landing.candidates() if record["branch"] == "other"]
+        landing.retain_combined_review(base, other_tip, later)
+        assert git(host.main, "rev-parse", host.land.COMBINED_REVIEW_REF) == other_tip
     host.close(one, hold="withdraw first change")
     with pytest.raises(host.land.Stop, match="includes withdrawn source work"):
         landing.attempt(landing.candidates(), publish_only=publish_only)
     assert not git(host.origin, "for-each-ref", "refs/heads/ci/")
     assert git(host.origin, "rev-parse", "main") == base
     assert not host.runs()
+
+
+def test_retained_candidate_tracks_only_the_successfully_merged_records(tmp_path, monkeypatch):
+    host = Host(tmp_path, monkeypatch, publish=True)
+    one = host.branch("one", 1)
+    conflict = host.branch("conflict", 1)
+    host.close(one)
+    host.close(conflict)
+    landing = host.land.Landing(host.land.Repo(host.main))
+    assert landing.attempt(landing.candidates(), publish_only=True)
+    tip = git(one, "rev-parse", "HEAD")
+    assert host.land.read_json(landing.repo.pending_combined_review)["cohort"] == [["one", tip]]
+    host.close(conflict, hold="withdraw the conflicting branch")
+    named = host.tmp / "named-candidate"
+    git(host.main, "worktree", "add", "-q", "-b", "named-candidate", str(named), tip)
+    host.close(named)
+    assert landing.attempt(landing.candidates(), publish_only=True)
+    assert landing.result["candidate"]["tip"] == tip
 
 
 def test_staging_guard_keeps_holds_serialized_after_worker_death(tmp_path, monkeypatch):
