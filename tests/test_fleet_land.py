@@ -1288,8 +1288,6 @@ def test_interrupted_rejected_push_recovers_deployment_without_a_branch_record(t
         if cmd[0] == "env" and sum(command[0] == "env" for command in commands) == 1:
             return 2
         if cmd[0] == sys.executable and failure == "advanced map":
-            assert cmd[cmd.index("--tip") + 1] == successor
-            assert cmd[cmd.index("--expected-manifest") + 1] == str(snapshot)
             return 1  # verifier rejected an incomplete installed map
         return 0
 
@@ -1301,6 +1299,7 @@ def test_interrupted_rejected_push_recovers_deployment_without_a_branch_record(t
         return
     pending = result["deployment"]
     assert pending["status"] == "pending" and pending["tip"] == (successor if failure == "advanced map" else base)
+    assert all(command[0] != sys.executable for command in commands)
     assert not repo.in_flight.exists()
     assert host.land.sweep() == 0 and host.started == [("--if-idle",)]
     verified = host.run()["deployment"]
@@ -1308,6 +1307,11 @@ def test_interrupted_rejected_push_recovers_deployment_without_a_branch_record(t
     if not failure:
         assert verified["tip"] == base and commands[-2][-1] == f"--pinned-tip={base}"
         assert str(snapshot) in commands[-1] and not repo.unresolved_maps.exists()
+    else:
+        [verification] = [command for command in commands if command[0] == sys.executable]
+        assert verification[verification.index("--tip") + 1] == successor
+        assert verification[verification.index("--expected-manifest") + 1] == str(snapshot)
+        assert verified["verification_exit"] == 1 and repo.unresolved_maps.exists()
     assert not host.on_main(abandoned)
 
 
