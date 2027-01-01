@@ -437,6 +437,56 @@ def test_replacement_waits_for_an_active_peer_that_owns_a_sibling(batch, monkeyp
     assert held["calls"] == 0 and "f00.py" in held["remaining_paths"]
 
 
+@pytest.mark.parametrize("batch", [True], indirect=True)
+def test_replacement_respects_the_active_peer_that_resolved_a_merge(batch, monkeypatch, tmp_path):
+    mod, template, _, _ = batch
+    repo = tmp_path / "merge-ownership"
+    repo.mkdir()
+
+    def git(*args, check=True):
+        return subprocess.run(
+            ["git", "-C", str(repo), "-c", "user.name=Test", "-c", "user.email=t@example.com", *args],
+            capture_output=True, text=True, check=check,
+        )
+
+    git("init", "-q", "-b", "main")
+    sibling = repo / "sibling.py"
+    sibling.write_text("value = 1\n")
+    git("add", "sibling.py")
+    git("commit", "-qm", "base")
+    base = git("rev-parse", "HEAD").stdout.strip()
+    git("update-ref", "refs/remotes/origin/main", base)
+    git("switch", "-qc", "side")
+    sibling.write_text("value = 2\n")
+    git("commit", "-qam", "left change")
+    git("switch", "-q", "main")
+    sibling.write_text("value = 3\n")
+    (repo / "f00.py").write_text("f = 'candidate'\n")
+    git("add", "f00.py", "sibling.py")
+    git("commit", "-qm", "right change")
+    assert git("merge", "side", check=False).returncode == 1
+    sibling.write_text("value = 4\n")
+    git("add", "sibling.py")
+    git("commit", "-qm", "resolve the sibling", "-m", "FLEET-Session: active-peer")
+    head = git("rev-parse", "HEAD").stdout.strip()
+    ctx = {"head_sha": head, "sid": "owner"}
+    peers = []
+    monkeypatch.setattr(mod, "_live_locks", lambda: peers)
+
+    def blocker(prompt, timeout):
+        replies = _response(mod, prompt)
+        replies[0].update(verdict="FINDINGS", findings=[_finding("high", evidence="f = 'candidate'")])
+        return json.dumps({"files": replies})
+
+    assert mod._complete_blob_reviews(repo, template, ctx, blocker, bulk=True)["blocking"]
+    peers.append({"session_id": "active-peer", "repo_path": str(repo)})
+    result = mod._complete_blob_reviews(
+        repo, template, {**ctx, "recheck_blockers": True},
+        lambda *_a, **_k: pytest.fail("replacement included an active peer’s merge resolution"), bulk=True,
+    )
+    assert result["calls"] == 0 and "active peer owners: sibling.py" in result["oversized"]
+
+
 def test_ordinary_scan_does_not_rebuy_coverage_when_a_sibling_is_unreadable(batch, monkeypatch):
     mod = batch[0]
     assert not _judge(batch, lambda prompt: json.dumps({"files": _response(mod, prompt)}))["remaining"]
@@ -855,7 +905,7 @@ def test_explicit_rereview_can_recover_an_unrecorded_blocker_without_changing_th
     (False, False, None), (True, False, None), (False, True, None), (False, True, "obsolete"),
     (False, True, "mixed"), (False, False, "failed rewrite"), (False, False, "scope changed"),
     (True, False, "aggregate failed"), (True, False, "replacement moved"), (True, False, "scope expanded"),
-    (False, False, "reverted sibling"),
+    (False, False, "reverted sibling"), (False, False, "peer hold"),
 ])
 def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_byte_limit(
     batch, monkeypatch, continuing_blocker, independent_path, variant
@@ -948,6 +998,20 @@ def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_by
         blobs["z-uncovered.py"] = "f" * 40
         diffs["z-uncovered.py"] = "diff for z-uncovered.py\n+independent\n"
     args = {"task_id": "recovery", "note": "New evidence for both original blocking batches."}
+    if variant == "peer hold":
+        with monkeypatch.context() as active_peer:
+            active_peer.setattr(mod, "_session_push_blobs", lambda *_a, **_k:
+                                ("test-base", blobs, [], {paths[1]}, [paths[1]]))
+            held = mod._rereview_change(args)
+            assert "active peer owners" in held.content[0].text
+        assert not calls
+        with mod._db() as reader:
+            assert reader.execute("SELECT outcome_note FROM loop_cycles WHERE id=1").fetchone()[0] == "prior review note"
+        assert mod._rereview_change(args).is_error
+        assert calls == [expected_groups[0]]
+        assert "passed bulk re-review" in mod._rereview_change(args).content[0].text
+        assert calls == expected_groups
+        return
     if variant == "obsolete":
         blobs[paths[0]] = "a" * 40
         diffs[paths[0]] += "+fix the first original blocker\n"
@@ -1031,8 +1095,8 @@ def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_by
         with mod._db() as conn:
             conn.execute("UPDATE bulk_path_reviews SET verdict='FINDINGS', findings_json=?, write_id=? WHERE path=?",
                          (json.dumps([_finding("high", target="f03.py")]), "independent-blocker", "f03.py"))
-        assert "outstanding exact blocker verdicts changed" in mod._rereview_change(args).content[0].text
-        assert "note is unchanged" in mod._rereview_change(args).content[0].text
+        for _ in range(2):
+            assert "outstanding exact blocker verdicts changed" in mod._rereview_change(args).content[0].text
         assert calls == [expected_groups[0]]
         return
 

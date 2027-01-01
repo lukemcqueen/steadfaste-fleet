@@ -2677,36 +2677,35 @@ def _peer_session_range_paths(repo: Path, base: str, my_session_id: str, *, acti
             raise ValueError("Cannot verify repository identity for bulk review ownership")
     out = set()
     seen = set()
-    other, first_path = "", False
-    fields = iter(_git_capture(repo, "log", "--format=%x00%H", "--no-renames", "--name-only", "-z",
-                               f"{base}..{head}", preserve_newlines=True,
-                               timeout=_bulk_git_timeout(deadline), **strict).split("\0"))
-    for field in fields:
-        if not field:
-            other = _commit_session(repo, next(fields, ""), timeout=_bulk_git_timeout(deadline), strict=active_only)
-            first_path = True
+    # Three NULs separate commits. A combined diff can add an extra NUL before its first path.
+    history = _git_capture(repo, "log", "--format=%x00%x00%H", "--topo-order", "--diff-merges=combined",
+                           "--no-renames", "--name-only", "-z", f"{base}..{head}", preserve_newlines=True,
+                           timeout=_bulk_git_timeout(deadline), **strict)
+    for record in re.split(r"\0{3,}", history.lstrip("\0")):
+        sha, _, names = record.partition("\0")
+        if not names:
             continue
-        # Git places one formatting newline before the first NUL-terminated path.
-        path = field.removeprefix("\n") if first_path else field
-        first_path = False
-        if not path or path in seen:
-            continue
-        seen.add(path)
-        if not other or other == my_session_id:
-            continue
-        if active is not None:
-            if other not in active:
+        other = _commit_session(repo, sha, timeout=_bulk_git_timeout(deadline), strict=active_only)
+        # Git prefixes the first path with a NUL in combined diffs or a newline otherwise.
+        for path in names[1:].split("\0"):
+            if not path or path in seen:
                 continue
-            if other not in peer_repos:
-                peer_path = active[other]
-                identity = (_git_common_dir(Path(peer_path), timeout=_bulk_git_timeout(deadline, 5))
-                            if peer_path else None)
-                if identity is None:
-                    raise ValueError(f"cannot verify repository ownership for the active peer {other}")
-                peer_repos[other] = identity
-            if peer_repos[other] != common:
+            seen.add(path)
+            if not other or other == my_session_id:
                 continue
-        out.add(path)
+            if active is not None:
+                if other not in active:
+                    continue
+                if other not in peer_repos:
+                    peer_path = active[other]
+                    identity = (_git_common_dir(Path(peer_path), timeout=_bulk_git_timeout(deadline, 5))
+                                if peer_path else None)
+                    if identity is None:
+                        raise ValueError(f"cannot verify repository ownership for the active peer {other}")
+                    peer_repos[other] = identity
+                if peer_repos[other] != common:
+                    continue
+            out.add(path)
     return out
 
 
@@ -3168,6 +3167,8 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
         if focused and _git_capture(repo, "status", "--porcelain", "--untracked-files=all",
                                     timeout=_bulk_git_timeout(deadline, 5), allow_status=()):
             raise _FocusedReviewRangeChanged("The checkout gained uncommitted changes before bulk review dispatch.")
+        if persist_note := ctx.get("persist_review_note"):
+            persist_note()
         timeout = _bulk_seconds_left(deadline)
         if review_batch is not None:
             return review_batch(prompt, paths=paths, timeout=timeout, required_depth=required_depth)
@@ -3440,6 +3441,7 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
         "expected_blockers": cycle.get("_bulk_expected_blockers"),
         "expected_remaining": cycle.get("_bulk_expected_remaining"),
         "require_existing_blocker": cycle.get("_require_existing_bulk_blocker"),
+        "persist_review_note": cycle.get("_persist_review_note"),
     }
     evidence = "\n".join(dict.fromkeys(str(note) for note in (cycle.get("close_note"), cycle.get("outcome_note")) if note))
     if evidence:
@@ -3484,6 +3486,10 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
         return _call_codex_close(prompt, depth,
                                  min(timeout, _reviewer_timeout(cx, "agent")))
 
+    def preserve_admission():
+        return (cycle.get("_persist_review_note") and not cycle.get("_review_note_submitted")
+                and (lock.get("close_refused") or {}).get("bulk_continuation"))
+
     ctx["complexity"] = cx
     review_options = ({"review_batch": review_batch} if _reviewer_backend() == "codex"
                       else dict(reviewer_label=_reviewer_label(cx)))
@@ -3500,7 +3506,8 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
             **({"cap": int(cap)} if cap is not None else {}),
             **({"budget_s": budget_s} if budget_s is not None else {}))
     except (TimeoutError, ValueError, CodexReviewError) as exc:
-        _mark_close_refused(cycle.get("id", 0), "REVIEW_INCOMPLETE", "[]", lock)
+        if not preserve_admission():
+            _mark_close_refused(cycle.get("id", 0), "REVIEW_INCOMPLETE", "[]", lock)
         return CallToolResult(content=[TextContent(type="text", text=(
             f"Cannot close: exact bulk review scope could not be prepared. {exc}"
         ))])
@@ -3554,7 +3561,7 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
         if unrecorded:
             _mark_close_refused(cycle.get("id", 0), "BULK_BLOCKER_WRITE_FAILED", _fj, lock,
                                 unrecorded_blobs=unrecorded, unrecorded_context=pb.get("unrecorded_context"))
-        else:
+        elif not preserve_admission():
             _mark_close_refused(cycle.get("id", 0), "FINDINGS", _fj, lock, **continuation_options)
         recorded = json.dumps([*pb["blocking"], *_stored_range_mediums(_stored_review(cycle.get("id")))])
         _record_review(cycle.get("id", 0), "per-blob", model, "FINDINGS", recorded,
@@ -3574,7 +3581,7 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
         return CallToolResult(content=[TextContent(type="text", text=(
             "Cannot close: the validated bulk reply could not be recorded. No receipt was written."
         ))], isError=True)
-    if remaining or continuation_options:
+    if (remaining or continuation_options) and not preserve_admission():
         _mark_close_refused(cycle.get("id", 0), "REVIEW_PENDING", "[]", lock, **continuation_options)
     if remaining:
         if pb.get("cached_scan_limited"):
@@ -8616,6 +8623,12 @@ def _review_bulk_gate(lock, cycle, *, require_full, budget_s, rereview=False):
             type="text", text="Cannot confirm bulk review: no exact range coverage was produced.")], isError=True)
     if not rereview:
         return None
+    if persist_note := cycle.get("_persist_review_note"):
+        try:
+            persist_note()  # A fully cached re-review may succeed without a transport call.
+        except (_FocusedReviewRangeChanged, sqlite3.Error) as exc:
+            return CallToolResult(content=[TextContent(
+                type="text", text=f"Cannot confirm re-review evidence: {exc}")], isError=True)
     model = _bulk_reviewer_label(cycle.get("_bulk_rows", {}).values())
     stored_mediums = json.dumps(_stored_range_mediums(_stored_review(cycle["id"])))
     _record_review(cycle["id"], "bulk", model, "CLEAN", stored_mediums,
@@ -8727,11 +8740,23 @@ def _rereview_change(args: dict) -> CallToolResult:
             cycle["_bulk_expected_blockers"] = continuation["blockers"]
             cycle["_bulk_expected_remaining"] = continuation["remaining"]
 
-        conn.execute("UPDATE loop_cycles SET outcome_note=? WHERE id=?",
-                     (new_note, cycle_id))
-        conn.commit()
     finally:
         conn.close()
+
+    note_persisted = False
+
+    def persist_note():
+        nonlocal note_persisted
+        if not note_persisted:
+            with closing(_db()) as writer, writer:
+                updated = writer.execute(
+                    "UPDATE loop_cycles SET outcome_note=? WHERE id=? AND COALESCE(outcome_note, '')=?",
+                    (new_note, cycle_id, old_note),
+                )
+                if updated.rowcount != 1:
+                    raise _FocusedReviewRangeChanged("The cycle evidence changed before review dispatch.")
+            note_persisted = True
+            cycle["_review_note_submitted"] = True
 
     log.info("rereview: cycle %s task %s — verdict was %s, material changed",
              cycle_id, task_id, old_verdict)
@@ -8741,7 +8766,12 @@ def _rereview_change(args: dict) -> CallToolResult:
     # the exact coverage gate before treating the aggregate as current.
     existing_bulk = (pending_write_recovery or old_verdict == "CLEAN"
                      or dict(rev).get("reviewer_id") in {"bulk", "per-blob"})
-    block = None if existing_bulk else _adversarial_review_gate(lock, cycle, force=True, medium_gate=False)
+    if existing_bulk:
+        cycle["_persist_review_note"] = persist_note
+        block = None
+    else:
+        persist_note()
+        block = _adversarial_review_gate(lock, cycle, force=True, medium_gate=False)
     if block is not None:
         # The gate already recorded the fresh verdict; report it plainly.
         return CallToolResult(content=[TextContent(type="text", text=(
