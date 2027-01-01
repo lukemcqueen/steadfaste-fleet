@@ -560,6 +560,38 @@ def test_interleaved_receipt_writers_publish_only_their_own_payload(tmp_path, mo
     assert [path.suffix for path in state.iterdir()] == [".json"]
 
 
+@pytest.mark.parametrize(("remote", "branch"), [("origin", "master"), ("upstream", "trunk")])
+def test_review_and_receipt_share_non_main_published_base(tmp_path, monkeypatch, remote, branch):
+    repo = _make_repo(tmp_path)
+    state = tmp_path / "state"
+    monkeypatch.setattr(mcp, "GOVERNANCE_STATE_DIR", state)
+    monkeypatch.setattr(mcp, "_receipt_blobs", lambda *args, **kwargs: {})
+    monkeypatch.setenv("FLEET_PUSH_REMOTE", remote)
+    monkeypatch.setenv("STEADFASTE_STATE_DIR", str(state))
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+
+    base = git("rev-parse", "HEAD")
+    if remote != "origin":
+        git("remote", "rename", "origin", remote)
+    git("update-ref", f"refs/remotes/{remote}/{branch}", base)
+    git("symbolic-ref", f"refs/remotes/{remote}/HEAD", f"refs/remotes/{remote}/{branch}")
+    git("add", "-A")
+    git("commit", "-qm", "candidate")
+    tip = git("rev-parse", "HEAD")
+    lock = {"repo_path": str(repo), "repo_slug": SLUG}
+    args = {"repo_path": str(repo)}
+    cycle = {}
+    # The gate must reach test-evidence validation for the exact published range.
+    block = mcp._focused_review_gate(lock, cycle)
+    assert "passing focused tests are required" in _block_text(block)
+    assert mcp._push_base(repo, prefer_main=True) == base
+    assert mcp._write_review_receipt(1, args, state=lock, focused_range=(base, tip)) is None
+    receipt, = state.glob(".reviewed-*.json")
+    assert json.loads(receipt.read_text())["base_sha"] == base
+
+
 @pytest.mark.parametrize("rewrite_opening", [False, True], ids=["narrow-window", "rewritten-opening"])
 @pytest.mark.parametrize("late_edit", [False, True])
 def test_prior_unpushed_commits_require_exact_push_range_coverage(tmp_path, monkeypatch, rewrite_opening, late_edit):

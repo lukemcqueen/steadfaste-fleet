@@ -294,3 +294,23 @@ def bulk_blocker_siblings(rows, paths, is_blocking):
         if row and is_blocking(row):
             siblings.update(json.loads(row["batch_context"] or "{}").keys())
     return siblings
+
+
+def published_review_base(remote, head, git):
+    """Choose a published ref without falling back when its history is unreadable."""
+    if remote not in git("remote").splitlines():
+        return ""
+    prefix = f"refs/remotes/{remote}/"
+    main = prefix + "main"
+    ref = main
+    if not git("rev-parse", "--verify", "--quiet", f"{main}^{{commit}}", allow_status=(1,)).strip():
+        default = git("symbolic-ref", "--quiet", prefix + "HEAD", allow_status=(1,)).strip()
+        if default.startswith(prefix):
+            ref = default
+        elif git("rev-parse", "--verify", "--quiet", f"{prefix}master^{{commit}}", allow_status=(1,)).strip():
+            ref = prefix + "master"
+    base = git("merge-base", ref, head, allow_status=(1, 128)).strip()
+    if not base:
+        name = ref.removeprefix("refs/remotes/")
+        raise ValueError(f"{name} has no usable review base; fetch the published baseline before closing")
+    return base

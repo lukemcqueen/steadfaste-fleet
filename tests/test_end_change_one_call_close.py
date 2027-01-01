@@ -612,6 +612,30 @@ def test_timed_out_range_rereview_cannot_be_resolved_by_cached_paths(gov, monkey
     assert mod._stored_review(cycle_id)["verdict"] == "CLEAN"
 
 
+def test_rejected_local_replacement_does_not_allow_identical_evidence_again(gov, monkeypatch):
+    mod, _ = gov
+    cycle = _latest_cycle(mod)["id"]
+    finding = {"finding_id": "ADV-local", "severity": "high", "target": "work.txt",
+               "technique": "unverified-claim", "evidence": "+y", "recommendation": "correct the change"}
+    mod._record_review(cycle, "adv-local-fixture", "fixture", "FINDINGS", json.dumps([finding]), "local blocker")
+    monkeypatch.setattr(mod, "_review_template_text", lambda _: mod.REVIEW_MARKER)
+    monkeypatch.setattr(mod, "_release_after_refusal", lambda *args: "")
+    monkeypatch.setattr(mod, "_triage_findings", lambda *args, **kwargs: [])
+    calls = []
+
+    def reviewer(*args, **kwargs):
+        calls.append(1)
+        return json.dumps({"verdict": "FINDINGS", "findings": [finding]})
+
+    monkeypatch.setattr(mod, "_call_reviewer", reviewer)
+    args = {"task_id": "oc-1", "note": "Fixed: ADV-local — tested replacement evidence"}
+    first = mod._rereview_change(args)
+    assert "Self-adversarial review FAILED" in first.content[0].text
+    assert _latest_cycle(mod)["outcome_note"] == args["note"]
+    second = mod._rereview_change(args)
+    assert "note is unchanged" in second.content[0].text and len(calls) == 1
+
+
 @pytest.mark.parametrize("oversized", [False, True])
 def test_rebased_range_blocker_needs_fresh_evidence_and_replacement_review(gov, monkeypatch, oversized):
     mod, state = gov

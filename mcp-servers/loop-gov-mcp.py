@@ -2104,14 +2104,10 @@ def _push_base(repo: Path, *, head="HEAD", deadline=None, prefer_main=False) -> 
     produces is the whole history.
     """
     if prefer_main:
-        remotes = _git_capture(repo, "remote", timeout=_bulk_git_timeout(deadline), allow_status=())
-        if "origin" not in remotes.splitlines():
-            return ""
-        base = _git_capture(repo, "merge-base", "refs/remotes/origin/main", head,
-                            timeout=_bulk_git_timeout(deadline), allow_status=(1, 128)).strip()
-        if not base:
-            raise ValueError("origin/main has no usable review base; fetch the published baseline before closing")
-        return base
+        remote = (_env_value("FLEET_PUSH_REMOTE") or "origin").strip() or "origin"
+        return published_review_base(
+            remote, head, lambda *args, allow_status=(): _git_capture(
+                repo, *args, timeout=_bulk_git_timeout(deadline), allow_status=allow_status))
     for ref in _push_base_candidates(repo, deadline=deadline):
         base = _git_capture(repo, "merge-base", ref, head, timeout=_bulk_git_timeout(deadline)).strip()
         if base:
@@ -2820,7 +2816,7 @@ from fleet_lib.review_patch import (  # noqa: E402
     bulk_reviewer_label as _bulk_reviewer_label,
     bulk_seconds_left as _bulk_seconds_left,
     unwritten_blocker_state as _unwritten_blocker_state,
-    next_bulk_blocker_scope, read_bounded_review_patch, remember_unwritten_blockers,
+    next_bulk_blocker_scope, published_review_base, read_bounded_review_patch, remember_unwritten_blockers,
     retire_unwritten_group, unwritten_groups, unwritten_versions,
 )
 
@@ -8611,15 +8607,15 @@ def _rereview_change(args: dict) -> CallToolResult:
         cycle["_persist_review_note"] = persist_note
         block = None
     else:
-        if not (local_only or range_blocked):
+        if local_only or range_blocked:
+            cycle["_persist_review_note"] = persist_note
+        else:
             persist_note()
         block = _adversarial_review_gate(lock, cycle, force=True, medium_gate=False)
         if block is None and range_blocked and _blocking_range_verdict(_stored_review(cycle_id)):
             return CallToolResult(content=[TextContent(
                 type="text", text="The blocking range verdict is still active. Retry the range review."
             )], isError=True)
-        if (local_only or range_blocked) and block is None:
-            persist_note()
     if block is not None:
         # The gate already recorded the fresh verdict; report it plainly.
         return CallToolResult(content=[TextContent(type="text", text=(
@@ -9769,6 +9765,8 @@ def _review_committed_range(lock: dict, cycle: dict, force: bool,
     # UNIQUE per cycle. Without it the judgement is silently DISCARDED on a re-review
     # (the IntegrityError path below is a no-op), which left a FINDINGS verdict frozen
     # forever — the exact gap rereview_change exists to close.
+    if persist_note := cycle.get("_persist_review_note"):
+        persist_note(deadline=review_deadline)
     _record_review(cycle.get("id"), reviewer_id,
                    getattr(reviewer_text, "reviewer_model", None) or _reviewer_label(cx),
                    verdict, findings_json, (reviewer_text[:2000] + _ref_note),
