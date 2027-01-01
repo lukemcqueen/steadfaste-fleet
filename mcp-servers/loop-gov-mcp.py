@@ -8446,7 +8446,7 @@ def _build_review_material(p: dict) -> tuple[str, str]:
     return material, artifact
 
 
-def _review_window_base(repo: Path, lock: dict) -> str:
+def _review_window_base(repo: Path, lock: dict, *, require_verified: bool = False) -> str:
     """The base revision the review gate judges: HEAD as it stood when the lock was taken.
 
     ONE implementation, because two consumers must agree about WHICH RANGE was judged: the gate
@@ -8460,6 +8460,8 @@ def _review_window_base(repo: Path, lock: dict) -> str:
         return start
     if lock.get("unborn_at_start"):
         return _git_capture(repo, "hash-object", "-t", "tree", os.devnull, allow_status=()).strip()
+    if require_verified:
+        raise ValueError("the original opening revision is missing or no longer an ancestor")
     started_at = lock.get("started_at")
     if not started_at:
         return "HEAD"
@@ -9423,6 +9425,10 @@ def _adversarial_review_gate(lock: dict, cycle: dict,
         return CallToolResult(content=[TextContent(
             type="text", text=f"Cannot complete code review within the shared review window: {exc}")],
             isError=True)
+    except ValueError as exc:
+        return CallToolResult(content=[TextContent(
+            type="text", text=f"Cannot complete code review: {exc}. The lock is still held."
+        )], isError=True)
 
 
 def _review_committed_range(lock: dict, cycle: dict, force: bool,
@@ -9469,7 +9475,7 @@ def _review_committed_range(lock: dict, cycle: dict, force: bool,
             "  reviewed against."
         ))])
 
-    window_base = _review_window_base(repo, lock)
+    window_base = _review_window_base(repo, lock, require_verified=bool(cycle.get("_local_only_review")))
     cx = _complexity(repo, lock.get("started_at", ""), lock.get("dirty_at_start"),
                      lock.get("session_id", ""), window_base)
     cycle["_review_complexity"] = cx
@@ -9636,13 +9642,13 @@ def _review_committed_range(lock: dict, cycle: dict, force: bool,
         _peer_shas = [sha for sha in _peer_shas if sha in eligible]
     if _authored:
         # AUDIT this session's own commits; the rest of the window stays disclosed below.
-        diff_text = _git_capture(repo, "show", "-p", "--no-ext-diff", "-U3", *_authored)
+        diff_text = _git_capture(repo, "show", "-p", "--no-ext-diff", "-U3", *_authored, allow_status=())
         _mine = set(_authored)
         _peer = set(_peer_shas)
         _theirs = [s for s in range_shas if s not in _mine and s not in _peer]
         if _theirs:
             diff_text += _provenance_block(repo, _base, _author, **review_refs)
-            diff_text += _git_capture(repo, "show", "-p", "--no-ext-diff", "-U3", *_theirs)
+            diff_text += _git_capture(repo, "show", "-p", "--no-ext-diff", "-U3", *_theirs, allow_status=())
         if _peer_shas:
             # Another SESSION's work: named, and deliberately not presented as reviewable content.
             diff_text += _peer_session_block(repo, _peer_shas)
@@ -9657,7 +9663,7 @@ def _review_committed_range(lock: dict, cycle: dict, force: bool,
         # always-review fail-safe in _complexity() still forces this review.
         # Only the authorship is disclosed — and it comes from git, not from the
         # worker's claim, so it cannot be forged from the note.
-        diff_text = _git_capture(repo, "diff", "--no-ext-diff", "-U3", f"{_base}..{review_head}")
+        diff_text = _git_capture(repo, "diff", "--no-ext-diff", "-U3", f"{_base}..{review_head}", allow_status=())
         diff_text += _provenance_block(repo, _base, "", **review_refs)
     # Bound the diff so a huge change still fits the reviewer (head+tail, with the
     # cut DISCLOSED — see _bound_diff; a silent mid-line cut made a reviewer report

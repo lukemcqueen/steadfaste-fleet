@@ -212,6 +212,35 @@ def test_general_review_includes_initial_commit_created_under_unborn_lock(gov, m
     assert len(calls) == 1 and not _locks(state)
 
 
+def test_local_close_holds_when_opening_history_was_rewritten(gov):
+    mod, state = gov
+    subprocess.run(["git", "checkout", "--orphan", "replacement"], check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-qm", "new history"], check=True, capture_output=True)
+    result = mod._end_change({"task_id": "oc-1", "note": "rewritten history",
+                              "completeness": 8, "quality": 8, "progress": 8})
+    assert "opening revision is missing or no longer an ancestor" in result.content[0].text
+    assert _locks(state)
+
+
+def test_failed_git_material_read_holds_local_review(gov, monkeypatch):
+    mod, state = gov
+    capture = mod._git_capture
+
+    def material_failure(repo, *args, **kwargs):
+        if args[:2] in {("diff", "--no-ext-diff"), ("show", "-p")}:
+            return capture(repo, "diff", "--no-ext-diff", "nonexistent-review-revision", **kwargs)
+        return capture(repo, *args, **kwargs)
+
+    monkeypatch.setattr(mod, "_git_capture", material_failure)
+    monkeypatch.setattr(mod, "_review_skip_needed", lambda _: (False, "B"))
+    monkeypatch.setattr(mod, "_review_template_text", lambda _: mod.REVIEW_MARKER)
+    monkeypatch.setattr(mod, "_call_reviewer", lambda *_, **__: pytest.fail("review received failed Git material"))
+    result = mod._end_change({"task_id": "oc-1", "note": "test result",
+                              "completeness": 8, "quality": 8, "progress": 8})
+    assert "Cannot complete code review: Git diff" in result.content[0].text
+    assert _locks(state) and mod._stored_review(_latest_cycle(mod)["id"]) is None
+
+
 def test_local_close_cannot_discard_an_unwritten_publication_blocker(gov, monkeypatch):
     mod, state = gov
     def git(*args):
