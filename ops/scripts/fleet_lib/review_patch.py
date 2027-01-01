@@ -1,4 +1,4 @@
-"""Read and pack bounded Git review material."""
+"""Prepare bounded Git review requests and check exact verdicts."""
 from __future__ import annotations
 
 import json
@@ -76,3 +76,45 @@ def pack_review_entries(metadata, candidates, max_files, max_bytes, required_pat
         material_bytes += size
         files.append(entry)
     return sorted(files, key=lambda file: file["path"]), oversized
+
+
+def valid_review_findings(findings) -> bool:
+    severities = {"critical", "high", "medium", "low", "info"}
+    return isinstance(findings, list) and all(
+        isinstance(finding, dict) and isinstance(finding.get("severity"), str)
+        and finding["severity"].lower() in severities for finding in findings)
+
+
+def validate_review_reply(reply, wave: list[tuple[str, str]], blocking_severities) -> dict[str, dict]:
+    """Check every exact path and blob before treating any verdict as coverage."""
+    if not isinstance(reply, dict) or set(reply) != {"files"} or not isinstance(reply["files"], list):
+        raise ValueError("review batch must return one files list")
+    pending = dict(wave)
+    rows: dict[str, dict] = {}
+    finding_ids = set()
+    for item in reply["files"]:
+        if not isinstance(item, dict) or set(item) != {"path", "blob_sha", "verdict", "findings"}:
+            raise ValueError("review batch contains a malformed file verdict")
+        path, sha = item["path"], item["blob_sha"]
+        if not isinstance(path, str) or path not in pending or pending.pop(path) != sha:
+            raise ValueError("review batch returned an unknown, duplicate or mismatched path or blob SHA")
+        findings = item["findings"]
+        if not valid_review_findings(findings):
+            raise ValueError("review batch contains a malformed finding")
+        for finding in findings:
+            if any(not isinstance(finding.get(field), str) or not finding[field].strip()
+                   for field in ("finding_id", "technique", "target", "evidence", "recommendation")):
+                raise ValueError("review batch finding is missing required details")
+            finding_id = finding["finding_id"].strip()
+            if finding_id in finding_ids:
+                raise ValueError("review batch contains a duplicate finding ID")
+            finding_ids.add(finding_id)
+        blocking = any(f["severity"].lower() in blocking_severities for f in findings)
+        if item["verdict"] not in ("CLEAN", "FINDINGS") or (item["verdict"] == "FINDINGS" and not blocking):
+            raise ValueError("review batch contains an unusable verdict")
+        marked = [dict(finding, _batch_review=True) for finding in findings]
+        rows[path] = {"verdict": "FINDINGS" if blocking else "CLEAN",
+                      "findings_json": json.dumps(marked)}
+    if pending:
+        raise ValueError(f"review batch omitted {len(pending)} requested file verdict(s)")
+    return rows

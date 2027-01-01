@@ -348,6 +348,7 @@ def test_timed_out_range_rereview_cannot_be_resolved_by_cached_paths(gov, monkey
     cycle_id = _latest_cycle(mod)["id"]
     finding = {"finding_id": "range-blocker", "severity": "high", "target": "work.txt"}
     mod._record_review(cycle_id, "range", "fixture", "FINDINGS", json.dumps([finding]), "original blocker")
+    original_focused_gate = mod._focused_review_gate
     monkeypatch.setattr(mod, "_focused_review_gate",
                         lambda _, cycle: cycle.update(_focused_review_range=(base, tip)))
     monkeypatch.setattr(mod, "_review_skip_needed", lambda _: (False, "B"))
@@ -365,6 +366,14 @@ def test_timed_out_range_rereview_cannot_be_resolved_by_cached_paths(gov, monkey
                               "quality": 8, "progress": 8})
     assert "blocking range verdict is still active" in result.content[0].text
     assert _locks(state) and mod._stored_review(cycle_id)["verdict"] == "FINDINGS"
+
+    git("config", "--remove-section", "remote.origin")
+    with monkeypatch.context() as local:
+        local.setattr(mod, "_focused_review_gate", original_focused_gate)
+        result = mod._rereview_change({"task_id": "oc-1", "note": note})
+        assert "without its verified publication base" in result.content[0].text
+        assert mod._stored_review(cycle_id)["verdict"] == "FINDINGS" and _locks(state)
+    git("config", "remote.origin.url", ".")
 
     monkeypatch.setattr(mod, "_call_reviewer", lambda *_, **__: json.dumps({"verdict": "CLEAN", "findings": []}))
     result = mod._rereview_change({"task_id": "oc-1", "note": note})

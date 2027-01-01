@@ -2890,46 +2890,13 @@ def _bulk_blob_reviews(template: str, ctx: dict, candidates, run_reviewer,
     return _bulk_blob_reply(text, submitted), oversized, getattr(text, "reviewer_model", "")
 
 
-def _valid_review_findings(findings) -> bool:
-    severities = {"critical", "high", "medium", "low", "info"}
-    return isinstance(findings, list) and all(
-        isinstance(finding, dict) and isinstance(finding.get("severity"), str)
-        and finding["severity"].lower() in severities for finding in findings)
+from fleet_lib.review_patch import valid_review_findings as _valid_review_findings  # noqa: E402
 
 
 def _bulk_blob_reply(text: str, wave: list[tuple[str, str]]) -> dict[str, dict]:
-    reply = load_review_json(text)
-    if not isinstance(reply, dict) or set(reply) != {"files"} or not isinstance(reply["files"], list):
-        raise ValueError("review batch must return one files list")
-    pending = dict(wave)
-    rows: dict[str, dict] = {}
-    finding_ids = set()
-    for item in reply["files"]:
-        if not isinstance(item, dict) or set(item) != {"path", "blob_sha", "verdict", "findings"}:
-            raise ValueError("review batch contains a malformed file verdict")
-        path, sha = item["path"], item["blob_sha"]
-        if not isinstance(path, str) or path not in pending or pending.pop(path) != sha:
-            raise ValueError("review batch returned an unknown, duplicate or mismatched path or blob SHA")
-        findings = item["findings"]
-        if not _valid_review_findings(findings):
-            raise ValueError("review batch contains a malformed finding")
-        for finding in findings:
-            if any(not isinstance(finding.get(field), str) or not finding[field].strip()
-                   for field in ("finding_id", "technique", "target", "evidence", "recommendation")):
-                raise ValueError("review batch finding is missing required details")
-            finding_id = finding["finding_id"].strip()
-            if finding_id in finding_ids:
-                raise ValueError("review batch contains a duplicate finding ID")
-            finding_ids.add(finding_id)
-        blocking = any(f["severity"].lower() in BLOCKING_SEVERITIES for f in findings)
-        if item["verdict"] not in ("CLEAN", "FINDINGS") or (item["verdict"] == "FINDINGS" and not blocking):
-            raise ValueError("review batch contains an unusable verdict")
-        marked = [dict(finding, _batch_review=True) for finding in findings]
-        rows[path] = {"verdict": "FINDINGS" if blocking else "CLEAN",
-                      "findings_json": json.dumps(marked)}
-    if pending:
-        raise ValueError(f"review batch omitted {len(pending)} requested file verdict(s)")
-    return rows
+    from fleet_lib.review_patch import validate_review_reply
+
+    return validate_review_reply(load_review_json(text), wave, BLOCKING_SEVERITIES)
 
 
 def _bulk_context_matches(path, encoded_context, keys, review_range) -> bool:
@@ -9877,7 +9844,8 @@ def _review_committed_range(lock: dict, cycle: dict, force: bool,
             "shape: check REVIEWER_REASONING_EFFORT and the reviewer model."
         ))])
 
-    reviewer_id = f"adv-review-{uuid.uuid4().hex[:8]}"
+    scope = "local" if cycle.get("_local_only_review") else "review"
+    reviewer_id = f"adv-{scope}-{uuid.uuid4().hex[:8]}"
 
     # Layer 1 — deterministic refutation; Layer 2 — optional fast-model triage.
     # Both run BEFORE the verdict is recorded, so what is stored is the final set.
@@ -10444,6 +10412,11 @@ def _focused_review_gate(lock: dict, cycle: dict) -> CallToolResult | None:
         return CallToolResult(content=[TextContent(type="text", text=f"Cannot start code review: {exc}.")],
                               isError=True)
     if not base:
+        prior = _stored_review(cycle["id"]) if cycle.get("id") else None
+        if _blocking_range_verdict(prior) and not (prior.get("reviewer_id") or "").startswith("adv-local-"):
+            return CallToolResult(content=[TextContent(type="text", text=(
+                "Cannot replace a blocking publication review without its verified publication base."
+            ))], isError=True)
         if (lock.get("close_refused") or {}).get("unrecorded_blobs"):
             return CallToolResult(content=[TextContent(type="text", text=(
                 "Cannot close local work while an unwritten blocking review is unresolved. "
