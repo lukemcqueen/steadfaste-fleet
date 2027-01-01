@@ -2149,7 +2149,6 @@ def _push_base(repo: Path, *, head="HEAD", deadline=None, prefer_main=False) -> 
     produces is the whole history.
     """
     if prefer_main:
-        # The pre-push and landing gates query origin/main, with a root fallback.
         remotes = _git_capture(repo, "remote", timeout=_bulk_git_timeout(deadline), allow_status=())
         if "origin" not in remotes.splitlines():
             return ""
@@ -3173,7 +3172,7 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
     transient_failure = False
     conn = None
     required_depth = ctx.get("review_depth", "routine")
-    force_review = ctx.get("force_review", frozenset())
+    original_force = force_review = ctx.get("force_review", frozenset())
     force_recorded = not force_review
     required_models = ((codex_reviewer_label(depth="deep"), f"codex:requested:{CODEX_DEEP_MODEL}")
                        if required_depth == "deep" else ())
@@ -3204,7 +3203,6 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
             repo, base, head, blobs, ctx["rules_rev"], conn, deadline=deadline, max_candidates=cap,
             peer_paths=ctx.get("peer_paths", ()), recheck_blockers=ctx.get("recheck_blockers", False),
             required_models=required_models, force_review=force_review)
-        original_force = force_review
         if (_bulk_blocker_siblings(rows, original_force) & blobs.keys()) - original_force:
             force_review = _next_bulk_blocker_scope(rows, original_force, blobs.keys())
             keys, rows, candidates, refused, prior, required_scope = _bulk_snapshot(
@@ -3222,7 +3220,7 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
         expected_blockers = ctx.get("expected_blockers")
         if expected_blockers is not None and blockers_before != expected_blockers:
             raise _FocusedReviewRangeChanged("The outstanding exact blocker verdicts changed. Supply updated evidence.")
-        pending_before = set(blobs) - _bulk_covered_paths(rows)
+        pending_before = (set(blobs) - _bulk_covered_paths(rows)) | original_force
         expected_remaining = ctx.get("expected_remaining")
         if expected_remaining is not None and pending_before != set(expected_remaining):
             raise _FocusedReviewRangeChanged("The outstanding exact review paths changed. Supply updated evidence.")
@@ -3234,8 +3232,6 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
         if candidates and cap > 0:
             try:
                 reverted = _bulk_reverted_siblings(repo, base, head, original_siblings - blobs.keys(), deadline)
-                # The transport owns timeout and cleanup. Wait for it here instead of
-                # abandoning an in-flight process when a separate future times out.
                 replies, oversized, actual_model = _bulk_blob_reviews(
                     template, {**ctx, "reverted_siblings": reverted}, candidates, dispatch, cap,
                     required_paths=required_scope)
@@ -3311,8 +3307,9 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
     durable_progress = bool(replies and not write_failed and blockers_after.items() < blockers_before.items())
     rows.update(unpersisted_blockers)
     covered = _bulk_covered_paths(rows)
-    if not force_recorded:
-        covered.difference_update(force_review)
+    original_recorded = force_recorded and force_review == original_force
+    if not original_recorded:
+        covered.difference_update(original_force)
     remaining = sorted(set(blobs) - covered)
     return {
         "verdicts": {path: row["verdict"] for path, row in rows.items()},
@@ -3333,7 +3330,7 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
         "pending_before": pending_before,
         "retry_scope": {"blockers": blockers_before, "remaining": sorted(pending_before)}
         if transient_failure else None,
-        "recorded_forced_context": bool(force_review == ctx.get("force_review") and force_review and force_recorded),
+        "recorded_forced_context": bool(original_force and original_recorded),
         "bulk_coverage": (base, head, ctx["rules_rev"], {path: blobs[path] for path in covered},
                           {path: keys[path][3] for path in covered},
                           {path: rows[path]["write_id"] for path in covered}),
@@ -8518,8 +8515,6 @@ def _invalidate_range_blob_verdicts(repo: Optional[Path], base: str, *, rules_re
         if review_deadline is None:
             conn = _db()
         else:
-            # The re-review opened the store and initialized its schema already.
-            # Cleanup may defer on contention instead of using _db's writer wait.
             _bulk_seconds_left(review_deadline)
             conn = sqlite3.connect(str(LOOP_DB), timeout=0)
             conn.row_factory = sqlite3.Row
@@ -8833,6 +8828,10 @@ def _rereview_change(args: dict) -> CallToolResult:
                                       budget_s=_close_budget_left(review_started))
         if bulk_block is not None:
             return bulk_block
+        if old_verdict == "CLEAN" and not cycle.get("_review_note_submitted"):
+            return CallToolResult(content=[TextContent(type="text", text=(
+                "✅ Exact coverage was already CLEAN. No new review was sent. Call end_change to close."
+            ))])
         return CallToolResult(content=[TextContent(type="text", text=(
             f"✅ Cycle #{cycle_id} passed bulk re-review. "
             f"Call end_change('{task_id}') to check the receipt and release the lock."

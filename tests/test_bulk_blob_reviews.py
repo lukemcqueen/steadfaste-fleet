@@ -1602,6 +1602,33 @@ def test_public_rereview_recovers_blocker_with_stale_or_missing_aggregate(batch,
     assert len(calls) == 1 and "close_refused" not in lock
 
 
+def test_resolving_a_durable_dependency_does_not_cover_the_unwritten_group(batch):
+    mod, template, blobs, _ = batch
+    assert not _judge(batch, lambda prompt: json.dumps({"files": _response(mod, prompt)}))["remaining"]
+    repo = Path("/tmp")
+    durable, unwritten = {"f00.py", "f01.py"}, {"f01.py", "f02.py"}
+
+    def block_second(prompt, timeout):
+        files = _response(mod, prompt)
+        files[1].update(verdict="FINDINGS", findings=[_finding("high")])
+        return json.dumps({"files": files})
+
+    mod._complete_blob_reviews(repo, template, {"head_sha": "test-head", "force_review": durable},
+                               block_second, cap=2, bulk=True)
+    reviewed = []
+
+    def clean_dependency(prompt, timeout):
+        files = _response(mod, prompt)
+        reviewed.append({file["path"] for file in files})
+        return json.dumps({"files": files})
+
+    result = mod._complete_blob_reviews(repo, template, {"head_sha": "test-head", "force_review": unwritten},
+                                       clean_dependency, cap=2, bulk=True)
+    assert reviewed == [durable]
+    assert unwritten <= set(result["remaining_paths"])
+    assert not result["recorded_forced_context"]
+
+
 def test_public_rereview_rejects_changes_only_in_the_truncated_suffix(batch, monkeypatch):
     mod = batch[0]
     prefix = "한" * (mod.BULK_REVIEW_EVIDENCE_BYTES // 3)
@@ -1653,6 +1680,22 @@ def test_cached_rereview_does_not_spend_evidence_or_finalize_after_the_deadline(
         assert stored_review(1) is None
     else:
         assert result is None and stored_review(1)["verdict"] == "CLEAN"
+
+        with mod._db() as writer:
+            writer.execute(
+                "INSERT INTO loop_cycles (id, task_id, cycle_num, completeness, quality, progress, composite, "
+                "decision, outcome_note) VALUES (1, 'cached', 1, 0, 0, 0, 0, 'LOOP', 'prior evidence')"
+            )
+        lock = {"task_id": "cached"}
+        monkeypatch.setattr(mod, "_verify_lock_for_task", lambda *_: (lock, None))
+        monkeypatch.setattr(mod, "_read_lock", lambda *_: lock)
+        monkeypatch.setattr(mod, "_focused_review_gate",
+                            lambda _, cycle: cycle.update(_focused_review_range=("test-base", "test-head")))
+        monkeypatch.setattr(mod, "_bulk_review_checkout_gate", lambda *_, **__: None)
+        response = mod._rereview_change({"task_id": "cached", "note": "new unreviewed evidence"})
+        assert "already CLEAN. No new review was sent" in response.content[0].text
+        with mod._db() as reader:
+            assert reader.execute("SELECT outcome_note FROM loop_cycles WHERE id=1").fetchone()[0] == "prior evidence"
 
 
 def test_checkout_validation_cannot_extend_the_shared_bulk_review_window(batch, monkeypatch):
