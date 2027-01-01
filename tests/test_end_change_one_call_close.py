@@ -371,6 +371,52 @@ def test_timed_out_range_rereview_cannot_be_resolved_by_cached_paths(gov, monkey
     assert mod._stored_review(cycle_id)["verdict"] == "CLEAN"
 
 
+def test_rebased_range_blocker_needs_fresh_evidence_and_replacement_review(gov, monkeypatch):
+    mod, state = gov
+    repo = Path.cwd()
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], text=True, stderr=subprocess.PIPE).strip()
+
+    work_branch, opening = git("branch", "--show-current"), git("rev-parse", "HEAD^")
+    cycle_id = _latest_cycle(mod)["id"]
+    finding = {"finding_id": "range-blocker", "severity": "high", "target": "work.txt"}
+    mod._record_review(cycle_id, "range", "fixture", "FINDINGS", json.dumps([finding]), "original blocker")
+    git("switch", "-qc", "published-base", opening)
+    (repo / "upstream.txt").write_text("published baseline changes\n")
+    git("add", "upstream.txt")
+    git("commit", "-qm", "upstream change")
+    new_base = git("rev-parse", "HEAD")
+    git("switch", "-q", work_branch)
+    git("rebase", new_base)
+    git("config", "remote.origin.url", ".")
+    git("update-ref", "refs/remotes/origin/main", new_base)
+    command = repo / "ops/scripts/test-command.sh"
+    command.parent.mkdir(parents=True)
+    command.write_text("#!/bin/sh\ngrep -q '^y$' work.txt\n")
+    command.chmod(0o755)
+    git("add", str(command))
+    git("commit", "-qm", "project test command")
+    monkeypatch.setenv("STEADFASTE_STATE_DIR", str(state))
+    monkeypatch.setattr(mod, "_review_template_text", lambda _: mod.REVIEW_MARKER)
+    calls = []
+
+    def reviewer(prompt, **kwargs):
+        calls.append(prompt)
+        assert "+y" in prompt and "+published baseline changes" not in prompt
+        return json.dumps({"verdict": "CLEAN", "findings": []})
+
+    monkeypatch.setattr(mod, "_call_reviewer", reviewer)
+    args = {"task_id": "oc-1", "note": "Fixed: range-blocker — reverified work on the new base"}
+    denied = mod._rereview_change(args)
+    assert "passing focused tests are required" in denied.content[0].text and not calls
+    assert mod._stored_review(cycle_id)["verdict"] == "FINDINGS"
+    subprocess.run([sys.executable, str(mod._TEST_RECEIPT_CHECK), "run", "--repo", str(repo),
+                    "--", "ops/scripts/test-command.sh"], check=True, capture_output=True)
+    accepted = mod._rereview_change(args)
+    assert "re-reviewed and CLEAN" in accepted.content[0].text and len(calls) == 1
+
+
 def test_bulk_continuation_requires_the_stored_range_medium_disposition(gov, monkeypatch):
     mod, state = gov
     range_calls = []

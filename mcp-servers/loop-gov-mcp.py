@@ -3062,7 +3062,6 @@ def _bulk_snapshot(repo, base, head, blobs, rules_rev, conn, *, deadline, max_ca
         except ValueError as exc:
             refused.append(str(exc))
     rows = _bulk_matching_rows(prior, keys, required_models, review_range=(base, head))
-    # A stored path can lose coverage when a sibling it was reviewed alongside changes.
     siblings = set()
     if recheck_blockers and max_candidates and not force_review:
         siblings = _next_bulk_blocker_scope(rows, rows.keys(), blobs.keys())
@@ -3925,7 +3924,6 @@ def _write_review_receipt(cycle_id=None, args: dict | None = None,
         receipt_deadline = deadline
         with ExitStack() as stack:
             if bulk_coverage is not None:
-                # Serialize final verdict validation and publication with writers and invalidators.
                 receipt_deadline = deadline if deadline is not None else time.monotonic() + 15
                 current = stack.enter_context(closing(sqlite3.connect(str(LOOP_DB), timeout=0)))
                 current.row_factory = sqlite3.Row
@@ -8756,6 +8754,7 @@ def _rereview_change(args: dict) -> CallToolResult:
     previous_marker = dict((_read_lock(args) or {}).get("close_refused") or {})
     local_only = bool(cycle.get("_local_only_review"))
     range_blocked = _blocking_range_verdict(dict(rev))
+    cycle["_replace_range_blocker"] = range_blocked
     existing_bulk = not (local_only or range_blocked) and (pending_write_recovery or old_verdict == "CLEAN"
                                         or dict(rev).get("reviewer_id") in {"bulk", "per-blob"})
     if existing_bulk:
@@ -9452,7 +9451,10 @@ def _review_committed_range(lock: dict, cycle: dict, force: bool,
             "  reviewed against."
         ))])
 
-    window_base = _review_window_base(repo, lock, require_verified=bool(cycle.get("_local_only_review")))
+    replacement = force and cycle.get("_replace_range_blocker")
+    tested = cycle.get("_focused_review_range")
+    window_base = tested[0] if replacement and tested else _review_window_base(
+        repo, lock, require_verified=bool(cycle.get("_local_only_review")))
     cx = _complexity(repo, lock.get("started_at", ""), lock.get("dirty_at_start"),
                      lock.get("session_id", ""), window_base)
     cycle["_review_complexity"] = cx
@@ -9589,7 +9591,7 @@ def _review_committed_range(lock: dict, cycle: dict, force: bool,
     if focused_range and focused_range[0] != focused_range[1] and window_base != focused_range[0]:
         _mark_close_refused(cycle.get("id", 0), "REVIEW_INCOMPLETE", "[]", lock)
         return None
-    if _skip:
+    if _skip and not replacement:
         log.info("self-adversarial review: cycle %s %s (%s lines, %s files, "
                  "class %s) — no model judge", cycle.get("id"),
                  "A0 docs-only" if _cls == "A0" else "simple",
@@ -9616,7 +9618,7 @@ def _review_committed_range(lock: dict, cycle: dict, force: bool,
     # Diff stat and its tier (Titus: a close refused on scripts/archive/… it never touched).
     _scope_sid = lock.get("session_id", "") or get_session_id(None)
     _peer_shas = _excluded_session_commits(repo, _base, _scope_sid)
-    _authored = _own_commit_shas(repo, _base, _author, _scope_sid)
+    _authored = [] if replacement else _own_commit_shas(repo, _base, _author, _scope_sid)
     revision = review_head if lock.get("unborn_at_start") else f"{_base}..{review_head}"
     range_shas = (_git_capture(repo, "log", "--format=%H", revision, allow_status=()).split()
                   if _authored or focused_range or local_tip else [])
@@ -9789,7 +9791,7 @@ def _review_committed_range(lock: dict, cycle: dict, force: bool,
     # which is bounded, resumable and REQUIRED by the caller anyway (the marker below makes
     # coverage full). Below the threshold the light reviewer answers in seconds, leaving
     # room for blob work behind it.
-    if not cycle.get("_local_only_review") and cx["lines"] > CLOSE_SPLIT_OWN_LINES:
+    if not replacement and not cycle.get("_local_only_review") and cx["lines"] > CLOSE_SPLIT_OWN_LINES:
         log.info("self-adversarial review: cycle %s own diff is wide (%s lines > %s) — "
                  "splitting to REQUIRED per-blob coverage instead of one range call",
                  cycle.get("id"), cx["lines"], CLOSE_SPLIT_OWN_LINES)
