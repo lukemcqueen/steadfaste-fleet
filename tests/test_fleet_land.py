@@ -3183,7 +3183,9 @@ def test_two_landers_at_once_push_once(host, stale_process):
         hook = '''if sys.argv[1:2] == ['_guard'] and 'worktree' in sys.argv and 'add' in sys.argv:
     load = _lib
     read_identity = _darwin_process_identity
+    certify = _darwin_job_gone
     phantom_pid = 2_000_000_000
+    state = Path(os.environ['STEADFASTE_STATE_DIR'])
 
     def fixture_library(name):
         module = load(name)
@@ -3197,7 +3199,7 @@ def test_two_landers_at_once_push_once(host, stale_process):
                 rows = read_table()
                 if rows is not None and sample == 2:
                     rows.append((phantom_pid, 1, phantom_pid, False))
-                    Path(os.environ['STEADFASTE_STATE_DIR'], 'transient-process-observed').touch()
+                    (state / 'transient-process-observed').touch()
                 return rows
 
             module._proc_table = table
@@ -3208,8 +3210,15 @@ def test_two_landers_at_once_push_once(host, stale_process):
         identity, same_user = read_identity()
         return identity, lambda pid: pid == phantom_pid or same_user(pid)
 
+    def fixture_census(generation):
+        result = certify(generation)
+        if result and (state / 'transient-process-observed').is_file():
+            (state / 'transient-process-census-passed').touch()
+        return result
+
     _lib = fixture_library
     _darwin_process_identity = fixture_identity
+    _darwin_job_gone = fixture_census
 
 '''
         code = script.read_text()
@@ -3223,6 +3232,7 @@ def test_two_landers_at_once_push_once(host, stale_process):
     assert host.on_main(topic)
     if stale_process:
         assert (host.state / 'transient-process-observed').is_file()
+        assert (host.state / 'transient-process-census-passed').is_file()
 
 
 def test_known_bad_changes_that_pass_alone_and_fail_together(host):

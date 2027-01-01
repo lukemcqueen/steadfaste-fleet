@@ -150,7 +150,7 @@ def _darwin_process_identity():
     return identity, same_user
 
 
-def _darwin_generation_excluded(root_generation, processes, launchd_generations=()):
+def _darwin_generation_excluded(root_generation, processes):
     """Can every process be excluded from the old job by its original parent?"""
     if (not processes or max(row[0] for row in processes) <= root_generation
             or len({row[0] for row in processes}) != len(processes)):
@@ -161,7 +161,7 @@ def _darwin_generation_excluded(root_generation, processes, launchd_generations=
             return False
         if generation > root_generation and (
             parent <= 1 or original_parent_version == 0 or outside.get(parent) != original_parent_version
-        ) and not (parent == 1 and generation in launchd_generations):
+        ):
             return False
         outside[generation] = version
     return True
@@ -221,23 +221,10 @@ def _darwin_fenced_census(proc_info):
 def _darwin_job_gone(root_generation):
     try:
         proc_info = _darwin_proc_info()
-        launchd_generations = None
         for _ in range(3):
             processes = _darwin_fenced_census(proc_info)
             if processes is not None:
-                if _darwin_generation_excluded(root_generation, processes, launchd_generations or ()):
-                    return True
-                if launchd_generations is not None or any(row[0] == root_generation for row in processes):
-                    return False
-                # Bracket the registry read with stable identities so a PID
-                # reused during the query does not inherit service status.
-                identity, _ = _darwin_process_identity()
-                before = {pid: found for pid in (_darwin_pid_snapshot() or ())
-                          if (found := identity(pid)) is not None and found[1] == 1}
-                launchd_generations = {before[pid][0] for pid in _darwin_launchd_jobs() & before.keys()
-                                       if identity(pid) == before[pid]}
-                if not launchd_generations:
-                    return False
+                return _darwin_generation_excluded(root_generation, processes)
     except (OSError, AttributeError, subprocess.SubprocessError):
         pass
     return False
