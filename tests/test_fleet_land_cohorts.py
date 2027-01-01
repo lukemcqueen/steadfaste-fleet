@@ -151,7 +151,31 @@ def test_replaced_same_tip_cohort_still_checks_withdrawal_for_descendants(tmp_pa
     assert git(host.origin, "rev-parse", "main") == base
 
 
-def test_retained_cohort_accepts_a_reviewed_fast_forward_of_its_source(tmp_path, monkeypatch):
+@pytest.mark.parametrize("publish_only", [False, True])
+def test_repeated_retention_keeps_a_new_same_tip_source(tmp_path, monkeypatch, publish_only):
+    host = Host(tmp_path, monkeypatch, publish=True)
+    one = host.branch("one", file="first.py")
+    base, tip = git(host.origin, "rev-parse", "main"), git(one, "rev-parse", "HEAD")
+    for branch in ("two", "three"):
+        tree = host.tmp / branch
+        git(host.main, "worktree", "add", "-qb", branch, str(tree), tip)
+        if branch == "two":
+            host.close(tree)
+    host.close(one)
+    landing = host.land.Landing(host.land.Repo(host.main))
+    landing.retain_combined_review(base, tip, landing.candidates())
+    three = host.tmp / "three"
+    host.close(three)
+    landing.retain_combined_review(base, tip, landing.candidates())
+    host.close(three, hold="withdraw the newly added source")
+    with pytest.raises(host.land.Stop, match="includes withdrawn source work"):
+        landing.attempt(landing.candidates(), publish_only=publish_only)
+    assert not git(host.origin, "for-each-ref", "refs/heads/ci/")
+    assert git(host.origin, "rev-parse", "main") == base
+
+
+@pytest.mark.parametrize("hold_successor", [False, True])
+def test_retained_cohort_accepts_a_reviewed_fast_forward_of_its_source(tmp_path, monkeypatch, hold_successor):
     host = Host(tmp_path, monkeypatch, publish=True)
     one = host.branch("one", file="first.py")
     base, earlier = git(host.origin, "rev-parse", "main"), git(one, "rev-parse", "HEAD")
@@ -167,6 +191,19 @@ def test_retained_cohort_accepts_a_reviewed_fast_forward_of_its_source(tmp_path,
     host.receipt(one, new_tip)
     host.close(one)
     ready = [record for record in landing.candidates() if record["branch"] == "two"]
+    actual = host.land.git
+    held = []
+
+    def hold_new_work(tree, *args, **kwargs):
+        if hold_successor and args[:3] == ("push", "origin", f"{tip}:refs/heads/main"):
+            held.append(host.close(one, hold="withdraw only the new commit"))
+        return actual(tree, *args, **kwargs)
+
+    monkeypatch.setattr(host.land, "git", hold_new_work)
     assert landing.attempt(ready)
     assert git(host.origin, "rev-parse", "main") == tip
     assert not host.on_main(one)
+    if hold_successor:
+        assert len(held) == 1 and "held back" in held[0]
+        assert not landing.repo.record_path("one").exists()
+        assert not host.run()["landed"] and git(host.origin, "rev-parse", "main") == tip

@@ -1267,7 +1267,11 @@ class Landing:
             raise Stop("the retained combined candidate includes withdrawn source work; "
                        "hold its named review branch so the remaining work can be assembled")
 
-        return list({record["branch"]: record for record in (*merged, *eligible)}.values())
+        reserved = {record["branch"]: record for record in merged}
+        for branch in {branch for branch, _ in sources - missing} - reserved.keys():
+            included_tip = out(self.repo.main, "merge-base", eligible_tips[branch], tip)
+            reserved[branch] = {"branch": branch, "tip": included_tip}
+        return list(reserved.values())
 
     def pending_combined_candidate(self, base, reviewed):
         pending = read_json(self.repo.pending_combined_review)
@@ -1297,10 +1301,12 @@ class Landing:
         for candidate in (previous, retained):
             candidate_tip = candidate.get("tip")
             cohort = candidate.get("cohort", ())
-            if len(cohort) > 1 or any(source_tip != candidate_tip for _, source_tip in cohort):
+            if cohort:
                 path = self.repo.dir / f"combined-cohort-{candidate_tip}.json"
-                if not path.exists():
-                    write_json(path, candidate)
+                saved = read_json(path).get("cohort", ())
+                combined = sorted({tuple(source) for source in (*saved, *cohort)})
+                if combined != [tuple(source) for source in saved]:
+                    write_json(path, {**candidate, "cohort": combined})
         out(self.repo.main, "update-ref", COMBINED_REVIEW_REF, tip)
         write_json(self.repo.pending_combined_review, retained)
 
