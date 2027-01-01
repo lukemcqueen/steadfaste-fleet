@@ -2848,8 +2848,6 @@ def _bulk_patch(repo, path, args, deadline):
 
 def _bulk_file(repo: Path, base: str, head: str, path: str, sha: str,
                deadline: float) -> tuple[dict, int]:
-    # The raw range already pins the file identity. A deleted file can have a tree
-    # at its old path. When a tree becomes a file, its deleted children are separate.
     status_filter = "--diff-filter=D" if sha == BLOB_DELETED else "--diff-filter=AMT"
     flags = ("--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-renames",
              "--no-color", "--ignore-submodules=dirty", "--submodule=short", "--diff-algorithm=myers",
@@ -3111,7 +3109,6 @@ def _bulk_snapshot(repo, base, head, blobs, rules_rev, conn, *, deadline, max_ca
             refused.append(str(exc))
     rows = _bulk_matching_rows(prior, keys, required_models, review_range=(base, head))
     # A stored path can lose coverage when a sibling it was reviewed alongside changes.
-    # Re-render only those candidates whose exact bytes were not retained in the first pass.
     siblings = set()
     if recheck_blockers and max_candidates and not force_review:
         siblings = _next_bulk_blocker_scope(rows, rows.keys(), blobs.keys())
@@ -5847,6 +5844,15 @@ def _begin_change_inner(args: dict) -> CallToolResult:
     # appearing in the diff stat is material the reviewer cannot see. Empty when the repo
     # cannot be resolved (the close then keeps the previous whole-tree behaviour).
     _snap_repo = _session_repo_path(args)
+    opening_head, unborn = "", False
+    if _snap_repo:
+        try:
+            opening_head = _git_capture(_snap_repo, "rev-parse", "--verify", "--quiet", "HEAD",
+                                        allow_status=(1,)).strip()
+            unborn = not opening_head and bool(_git_capture(
+                _snap_repo, "symbolic-ref", "--quiet", "HEAD", allow_status=(1,)).strip())
+        except (ValueError, TimeoutError):
+            log.warning("Could not verify the opening HEAD for %s", _snap_repo)
     state = {
         "task_id": task_id,
         "description": description,
@@ -5857,7 +5863,8 @@ def _begin_change_inner(args: dict) -> CallToolResult:
         # for a checkout nested deeper than a HOME child (dev hosts holding many
         # project repos) and re-created the wrong-repo review.
         "repo_path": str(_snap_repo or ""),
-        "head_at_start": _git_capture(_snap_repo, "rev-parse", "HEAD").strip() if _snap_repo else "",
+        "head_at_start": opening_head,
+        "unborn_at_start": unborn,
         "dirty_at_start": (_dirty_snapshot(_snap_repo) if _snap_repo else {}),
         "started_at": now_iso,
         "agent": os.environ.get("AGENT_NAME", "unknown"),
@@ -8238,8 +8245,6 @@ def _triage_findings(findings, material, client=None, primary_fn=None, config=No
     ``primary_fn`` is the injectable transport ``(base_url, payload, timeout) ->
     dict``, used by tests so they never touch the network.
     """
-    # Codex is the only model judge for its verdicts. Keep the deterministic
-    # evidence check in the caller, without using a second provider to triage.
     if isinstance(reviewer_text, CodexReviewText) or not findings:
         return None
     if primary_fn is None and not _env_value("ADVERSARIAL_TRIAGE_MODEL"):
@@ -8462,6 +8467,8 @@ def _review_window_base(repo: Path, lock: dict) -> str:
     start = lock.get("head_at_start")
     if start and _git_capture(repo, "merge-base", start, "HEAD").strip() == start:
         return start
+    if lock.get("unborn_at_start"):
+        return _git_capture(repo, "hash-object", "-t", "tree", os.devnull, allow_status=()).strip()
     started_at = lock.get("started_at")
     if not started_at:
         return "HEAD"

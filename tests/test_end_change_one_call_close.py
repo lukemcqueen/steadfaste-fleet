@@ -183,6 +183,35 @@ def test_local_review_retry_never_invokes_publication_bulk_or_writes_receipt(gov
     assert not list(state.glob("land-ready/*/branch-*.json"))
 
 
+def test_general_review_includes_initial_commit_created_under_unborn_lock(gov, monkeypatch, tmp_path):
+    mod, state = gov
+    old = mod._end_change({"task_id": "oc-1", "note": "test result",
+                           "completeness": 8, "quality": 8, "progress": 8})
+    assert "closed." in old.content[0].text
+    repo = _mkrepo(tmp_path / "initial")
+    monkeypatch.chdir(repo)
+    mod._begin_change({"task_id": "new-root", "description": "make initial commit",
+                       "repo_path": str(repo)})
+    assert mod._read_lock(None)["unborn_at_start"]
+    (repo / "new.py").write_text("from_initial_commit = True\n")
+    subprocess.run(["git", "add", "new.py"], check=True)
+    subprocess.run(["git", "commit", "-qm", "first commit"], check=True)
+    calls = []
+
+    def reviewer(prompt, **kwargs):
+        calls.append(prompt)
+        assert "+from_initial_commit = True" in prompt
+        return json.dumps({"verdict": "CLEAN", "findings": []})
+
+    monkeypatch.setattr(mod, "_review_skip_needed", lambda _: (False, "B"))
+    monkeypatch.setattr(mod, "_review_template_text", lambda _: mod.REVIEW_MARKER)
+    monkeypatch.setattr(mod, "_call_reviewer", reviewer)
+    result = mod._end_change({"task_id": "new-root", "note": "initial commit tests",
+                              "completeness": 8, "quality": 8, "progress": 8})
+    assert "local history has no published baseline" in result.content[0].text
+    assert len(calls) == 1 and not _locks(state)
+
+
 def test_local_close_cannot_discard_an_unwritten_publication_blocker(gov, monkeypatch):
     mod, state = gov
     def git(*args):
