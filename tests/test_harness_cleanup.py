@@ -148,8 +148,10 @@ def test_the_landing_step_is_off_in_tests(gov, monkeypatch, tmp_path):
     assert gov._record_landing({"repo_path": str(tmp_path)}, 7, "") == "" and not log.exists()
 
 
-def test_the_landing_step_runs_after_release_and_only_with_a_receipt():
+def test_landing_is_queued_before_release_and_starts_after_receipt():
     src = SERVER.read_text()
     end = src[src.index("def _end_change("):src.index("def _receipt_close_note(")]
-    assert end.index("_release_lock(args)") < end.index("_record_landing(lock,")
-    assert "if receipt_fail is None else" in end
+    release = end.index("_release_lock(args)")
+    assert end.index("queue_only=True") < release
+    assert release < end.index("if not hold and receipt_fail is None and focused_ref")
+    assert release < end.index("recorded = _record_landing(lock,")

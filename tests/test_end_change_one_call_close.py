@@ -399,6 +399,9 @@ def test_rebased_range_blocker_needs_fresh_evidence_and_replacement_review(gov, 
     new_base = git("rev-parse", "HEAD")
     git("switch", "-q", work_branch)
     git("rebase", new_base)
+    (repo / "peer.txt").write_text("peer work within the publication range\n")
+    git("add", "peer.txt")
+    git("-c", "user.name=Peer", "commit", "-qm", "peer commit")
     git("config", "remote.origin.url", ".")
     git("update-ref", "refs/remotes/origin/main", new_base)
     command = repo / "ops/scripts/test-command.sh"
@@ -414,6 +417,7 @@ def test_rebased_range_blocker_needs_fresh_evidence_and_replacement_review(gov, 
     def reviewer(prompt, **kwargs):
         calls.append(prompt)
         assert "+y" in prompt and "+published baseline changes" not in prompt
+        assert "+peer work within the publication range" in prompt
         return json.dumps({"verdict": "CLEAN", "findings": []})
 
     monkeypatch.setattr(mod, "_call_reviewer", reviewer)
@@ -423,7 +427,10 @@ def test_rebased_range_blocker_needs_fresh_evidence_and_replacement_review(gov, 
     assert mod._stored_review(cycle_id)["verdict"] == "FINDINGS"
     subprocess.run([sys.executable, str(mod._TEST_RECEIPT_CHECK), "run", "--repo", str(repo),
                     "--", "ops/scripts/test-command.sh"], check=True, capture_output=True)
-    accepted = mod._rereview_change(args)
+    ordinary = mod._end_change({**args, "completeness": 8, "quality": 8, "progress": 8})
+    assert "blocking range verdict is still active" in ordinary.content[0].text and not calls
+    assert mod._stored_review(cycle_id)["verdict"] == "FINDINGS" and _locks(state)
+    accepted = mod._rereview_change({**args, "note": args["note"] + " and reviewed the peer commit"})
     assert "re-reviewed and CLEAN" in accepted.content[0].text and len(calls) == 1
 
 

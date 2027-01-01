@@ -260,9 +260,13 @@ class ProgressPlugin:
             # is the suite. A run from a subdirectory collects that subdirectory.
             source = getattr(getattr(self.config, "args_source", None), "name", None)
             started_in = Path(str(self.config.invocation_params.dir)).resolve()
-            given = [a for a in asked if not a.startswith("-") and any(
-                (d / a.split("::", 1)[0]).exists() for d in (self.root, started_in))]
-            positional = source == "ARGS" or (source is None and bool(given)) or started_in != self.root.resolve()
+            positional = source == "ARGS" or started_in != self.root.resolve()
+            if source is None and not narrowing and not positional:
+                try:
+                    positional = any((d / a).exists() for a in asked if not a.startswith("-")
+                                     for d in (self.root, started_in))
+                except OSError:
+                    positional = True  # Unknown input cannot count as a whole suite.
             full = not narrowing and not positional and not partial and not self.partial_files
             path = self.receipts.write_receipt(top, self.tree_before, self.receipts.snapshot(self.root), {
                 "kind": "full" if full else "targeted", "declared_kind": os.environ.get("FLEET_TEST_KIND"),

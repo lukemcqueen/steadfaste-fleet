@@ -10222,6 +10222,10 @@ def _end_change(args: dict) -> CallToolResult:
     focused_block = None if _eval_off else _focused_review_gate(lock, cycle_data)
     if focused_block is not None:
         return focused_block
+    if _blocking_range_verdict(previous_review):
+        return CallToolResult(content=[TextContent(
+            type="text", text="The blocking range verdict is still active. Run rereview_change with new evidence."
+        )], isError=True)
     local_only = bool(cycle_data.get("_local_only_review"))
     existing_bulk = not local_only and _requires_bulk_review(cycle_data.get("id"), previous_review, previous_marker)
     if existing_bulk:
@@ -10230,11 +10234,6 @@ def _end_change(args: dict) -> CallToolResult:
         lock, cycle_data, session_repo=cycle_data["_review_caller_repo"])
     if review_block is not None:
         return review_block
-    if _blocking_range_verdict(previous_review) and _blocking_range_verdict(_stored_review(cycle_data["id"])):
-        return CallToolResult(content=[TextContent(
-            type="text", text="The blocking range verdict is still active. Retry the range review."
-        )], isError=True)
-
     # Step 3b: complete per-blob coverage for the push range.
     #
     # ONE call site, on the single path every permitted close takes. The receipt may
