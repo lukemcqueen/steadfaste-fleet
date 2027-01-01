@@ -2071,9 +2071,9 @@ def main(argv=None) -> int:
                     or (operation == "reset" and not landing.owns_checkout_update(move.get("owned"), head))):
                 raise Stop(f"the guarded checkout changed before {action}")
             # Check branch, index, files and commit in the same final Git status read.
-            status = out(repo, "status", "--porcelain=v2", "--branch", "--untracked-files=all").splitlines()
-            if (f"# branch.oid {move['head']}" not in status or "# branch.head main" not in status
-                    or any(not line.startswith("# ") for line in status)):
+            checkout_status = out(repo, "status", "--porcelain=v2", "--branch", "--untracked-files=all").splitlines()
+            if (f"# branch.oid {move['head']}" not in checkout_status or "# branch.head main" not in checkout_status
+                    or any(not line.startswith("# ") for line in checkout_status)):
                 raise Stop(f"the guarded checkout changed before {action}")
         except (Stop, KeyError, ValueError, OSError) as exc:
             print(f"fleet-land: {exc}", file=sys.stderr)

@@ -2461,8 +2461,9 @@ def test_known_bad_a_commit_that_left_its_branch_is_named_not_dropped(host, how)
     assert repo.gone() == []                                        # named once, then the owner closes again
 
 
-def test_status_with_nothing_recorded(host):
-    assert host.land.status(host.land.Repo(host.main)) == "nothing is recorded"
+def test_status_with_nothing_recorded(host, capsys):
+    assert host.land.main(["status", "--repo", str(host.main)]) == 0
+    assert capsys.readouterr().out.strip() == "nothing is recorded"
 
 
 def test_known_bad_a_push_that_never_ends_is_stopped_and_named(host, monkeypatch):
