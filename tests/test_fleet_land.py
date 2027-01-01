@@ -283,7 +283,7 @@ def test_a_rejected_push_keeps_its_snapshot_for_a_different_tip(tmp_path, monkey
     assert host.on_main(second) and not repo.unresolved_maps.exists() and not repo.in_flight.exists()
 
 
-@pytest.mark.parametrize("earlier_status", [None, "pending", "verified"])
+@pytest.mark.parametrize("earlier_status", [None, "pending", "verified", "verified-successor"])
 def test_pinned_recovery_holds_the_next_push_until_receipts_and_verification_pass(tmp_path, monkeypatch, earlier_status):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
@@ -291,7 +291,7 @@ def test_pinned_recovery_holds_the_next_push_until_receipts_and_verification_pas
     repo = host.land.Repo(host.main)
     base = git(host.main, "rev-parse", "HEAD")
     rollback_base = base
-    if earlier_status:
+    if earlier_status in ("pending", "verified"):
         rollback_base = host.commit(host.main, "earlier.txt", "a previous deployment still needs verification\n")
         git(host.main, "push", "-q", "origin", "main")
     monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")
@@ -307,7 +307,7 @@ def test_pinned_recovery_holds_the_next_push_until_receipts_and_verification_pas
     hook.unlink()
     host.close(rejected, hold="rejected topic")
 
-    if earlier_status:
+    if earlier_status in ("pending", "verified"):
         host.land.write_json(repo.pending_deployment, {"status": earlier_status, "base": base, "tip": rollback_base})
     external = host.commit(host.main, "external.py", "VALUE = 2\n")
     git(host.main, "push", "origin", "main")
@@ -324,7 +324,8 @@ def test_pinned_recovery_holds_the_next_push_until_receipts_and_verification_pas
             def scan(_state, _slug, _repo, start, end, need_full):
                 test_ranges.append((start, end))
                 assert need_full
-                if start == external or full_range_tested or (earlier_status and start == rollback_base):
+                if (start == external or full_range_tested or start == intermediate
+                        or (earlier_status in ("pending", "verified") and start == rollback_base)):
                     return tmp_path / "test-receipt", ""
                 return None, "external advance is untested"
 
@@ -1288,7 +1289,7 @@ def test_deployment_only_sweep_runs_with_recurring_locks_on_other_worktrees(tmp_
 
 
 @pytest.mark.parametrize("failure", [
-    "", "no-receipt", "authorization", "partial-update", "verification", "wrong-map", "remote-advance",
+    "", "no-receipt", "authorization", "authority-unsupported", "partial-update", "verification", "wrong-map", "remote-advance",
     "worker-replaced", "damaged-snapshot",
 ])
 def test_rejected_first_rollout_restores_the_legacy_tip_without_moving_local_main(tmp_path, monkeypatch, failure):
@@ -1342,9 +1343,10 @@ def test_rejected_first_rollout_restores_the_legacy_tip_without_moving_local_mai
         f"assert expected.read_bytes() == Path({str(manifest)!r}).read_bytes()\n"
         f"assert Path({str(installed)!r}).read_text() == 'legacy bytes\\n'\n"
         f"raise SystemExit({2 if failure == 'verification' else 0})\n")
-    (updater.parent / "fleet-dogfood.sh").write_text(
-        f'#!/bin/bash\n[[ "$1" == --authorize-only ]] && exit {1 if failure == "authorization" else 0}\n'
-        'exit 3\n')
+    if failure != "authority-unsupported":
+        (updater.parent / "fleet-dogfood.sh").write_text(
+            f'#!/bin/bash\n[[ "$1" == --authorize-only ]] && exit {1 if failure == "authorization" else 0}\n'
+            'exit 3\n')
     attempted = host.commit(host.main, "payload.txt", "candidate bytes\n")
     before = host.land.Landing(repo).snapshot_deploy_manifest(attempted)
     hook = host.hooks / "pre-push"
@@ -1372,19 +1374,22 @@ def test_rejected_first_rollout_restores_the_legacy_tip_without_moving_local_mai
     if not failure:
         assert result["test_receipt"] == "none-needed"
     assert result["tip"] == base
+    # The old target rejects new flags, but only the pinned rejected candidate
+    # can authorize running that older updater.
+    assert git(host.main, "show", f"{base}:ops/scripts/fleet-dogfood.sh").count("unknown arg") == 1
     assert git(host.main, "rev-parse", "origin/main") == (attempted if failure == "remote-advance" else base)
     assert git(host.main, "rev-parse", "HEAD") == attempted
-    expected = {"authorization": "candidate bytes\n", "no-receipt": "candidate bytes\n",
-                "partial-update": "partial update\n", "damaged-snapshot": "partial update\n"}
+    expected = {"authorization": "candidate bytes\n", "authority-unsupported": "candidate bytes\n",
+                "no-receipt": "candidate bytes\n", "partial-update": "partial update\n", "damaged-snapshot": "partial update\n"}
     assert installed.read_text() == expected.get(failure, "legacy bytes\n")
     assert (deploy / "state/source-dir").read_text().strip() == str(host.main)
     assert not repo.in_flight.exists()
     assert repo.unresolved_maps.exists() is bool(failure)
-    assert repo.enabled() is (failure in {"", "no-receipt", "authorization"})
+    assert repo.enabled() is (failure in {"", "no-receipt", "authorization", "authority-unsupported"})
     if failure:
         assert result["legacy_restore_incomplete"]
         assert (Path(repo.common) / "fleet-legacy-recovery" / base).is_dir() is (
-            failure not in {"authorization", "no-receipt"})
+            failure not in {"authorization", "authority-unsupported", "no-receipt"})
         monkeypatch.setattr(host.land.Landing, "candidates",
                             lambda _: pytest.fail("no new landing until restoration verifies"))
         if failure == "damaged-snapshot":

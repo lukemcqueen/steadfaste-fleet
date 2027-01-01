@@ -444,7 +444,8 @@ def main(argv=None) -> int:
         if not base:
             print("could not resolve a committed review range")
             return 2
-        found, reason = scan(state_dir(), repo_slug(repo), repo, base, tip, review=True)
+        found, reason = scan(state_dir(), repo_slug(repo), repo, base, tip,
+                             need_full="--need-full" in argv, review=True)
         print(f"{reason} ({found})" if found else reason)
         return 0 if found else 1
     if argv[:1] == ["gate"]:

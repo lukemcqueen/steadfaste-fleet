@@ -1029,10 +1029,17 @@ class Landing:
         earlier = self.result.get("deployment") or self.previous.get("deployment") or {}
         remote_advanced = tip != restore_base
         earlier_pending = earlier.get("status") in {"pending", "superseded"}
+        earlier_base = None
         if earlier_pending:
-            base = earlier.get("verify_base") or earlier.get("base") or base
+            earlier_base = earlier.get("verify_base") or earlier.get("base")
         elif earlier.get("status") == "verified" and earlier.get("tip") in (restore_base, tip):
-            base = earlier.get("base") or base
+            earlier_base = earlier.get("base")
+        if earlier_base and earlier_base != base:
+            try:
+                base = out(self.repo.main, "merge-base", base, earlier_base)
+            except Stop as exc:
+                self.result["notes"].append(f"deployment recovery pending: could not establish its earliest receipt base ({exc})")
+                return
         self.begin_deployment(base, tip, tip)
         if earlier_pending or remote_advanced:
             self.result["deployment"]["base"] = base
@@ -1244,6 +1251,8 @@ class Landing:
                             raise Stop("legacy recovery has no verified candidate source in the push journal")
                         out(main, "worktree", "add", "-q", "--detach", str(verifier), rejected,
                             lock_fd=self.lock_fd, **guard_options)
+                        # Authorize the retry with the exact rejected release's contract.
+                        # The older rollback target supplies only its pinned installed bytes.
                         authority = verifier / "ops/scripts/fleet-dogfood.sh"
                         supervisor = verifier / "ops/scripts/fleet-land.py"
                         if (out(verifier, "rev-parse", "HEAD") != rejected
