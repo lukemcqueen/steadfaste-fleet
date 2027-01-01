@@ -2157,6 +2157,9 @@ def _push_base(repo: Path, *, head="HEAD", deadline=None, prefer_main=False) -> 
                                 allow_status=(1,)).strip()
             if base:
                 return base
+        if _git_capture(repo, "remote", "get-url", "origin",
+                        timeout=_bulk_git_timeout(deadline), allow_status=(2,)).strip():
+            raise ValueError("origin/main has no usable review base; fetch the published baseline before closing")
         roots = _git_capture(repo, "rev-list", "--max-parents=0", head,
                              timeout=_bulk_git_timeout(deadline), allow_status=()).splitlines()
         return roots[-1].strip() if roots else ""
