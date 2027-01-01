@@ -1547,6 +1547,8 @@ def test_restore_or_deploy_after_external_advance_requires_the_intervening_recei
     repo.dir.mkdir(parents=True)
     verified = git(host.main, "rev-parse", "HEAD")
     if outcome == "rewound":
+        verified = host.commit(host.main, "previously-verified.txt", "verified deployment that will be replaced\n")
+        git(host.main, "push", "-q", "origin", "main")
         git(host.main, "reset", "--hard", f"{verified}^")
     advanced = host.commit(host.main, "external.txt", "advanced without a deployment receipt\n")
     if outcome == "rewound":
