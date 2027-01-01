@@ -759,6 +759,14 @@ def test_review_preflight_uses_the_exact_entry_budget(repo, size, expected, stat
     assert expected in run.stderr and "src/a.py" in run.stderr
 
 
+def test_focused_review_refuses_an_unborn_branch(gov, tmp_path):
+    repo = tmp_path / "empty"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    result = gov._focused_review_gate({"repo_path": str(repo)}, {})
+    assert "no committed HEAD" in result.content[0].text
+
+
 def test_local_initial_commit_cannot_admit_a_publication(repo, gov):
     cycle = {}
     assert gov._focused_review_gate({"repo_path": str(repo), "repo_slug": repo.name}, cycle) is None

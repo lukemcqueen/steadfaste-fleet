@@ -21,6 +21,7 @@ import os
 import subprocess
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -219,6 +220,33 @@ class TestEndChangeRequiresScoredCycle:
                                   "completeness": 10, "quality": 9, "progress": 9})
         assert "held back" in result.content[0].text
         assert not queue[0].exists()
+
+    @pytest.mark.parametrize("mode", ["cleanup-disabled", "evaluation"])
+    def test_isolated_close_with_hold_does_not_require_landing_or_authorize_push(self, isolated, monkeypatch, mode):
+        args = {"session_id": "sess_isolated_hold", "task_id": "task-isolated-hold"}
+        mcp._begin_change({**args, "description": "record an isolated close"})
+        if mode == "evaluation":
+            monkeypatch.setattr(mcp, "_EVAL", SimpleNamespace(backend="llm"))
+        else:
+            monkeypatch.setenv("FLEET_NO_HARNESS_CLEANUP", "1")
+
+        def focused_review(_lock, cycle):
+            cycle["_focused_review_range"] = ("a" * 40, "b" * 40)
+            cycle["_focused_review_ref"] = "refs/heads/main"
+
+        def forbidden(*args, **kwargs):
+            pytest.fail("isolated hold attempted a publication action")
+
+        monkeypatch.setattr(mcp, "_focused_review_gate", focused_review)
+        monkeypatch.setattr(mcp, "_test_receipt_gate", lambda *_: (False, "tests passed"))
+        monkeypatch.setattr(mcp, "_adversarial_review_gate", lambda *_, **__: None)
+        monkeypatch.setattr(mcp, "_review_bulk_gate", lambda *_, **__: None)
+        monkeypatch.setattr(mcp, "_record_landing", forbidden)
+        monkeypatch.setattr(mcp, "_write_review_receipt", forbidden)
+        result = mcp._end_change({**args, "note": "Hold landing: evaluation fixture",
+                                  "completeness": 10, "quality": 9, "progress": 9})
+        assert "no push authorized" in result.content[0].text
+        assert not (isolated / "state" / ".governance-sess_isolated_hold.json").exists()
 
     def test_override_with_reason_releases(self, isolated):
         """An override also has to leave a closed-out record (2026-09-23):

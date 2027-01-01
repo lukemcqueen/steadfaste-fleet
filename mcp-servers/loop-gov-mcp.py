@@ -10338,7 +10338,8 @@ def _end_change(args: dict) -> CallToolResult:
             ))], isError=True)
 
     landing_note = ""
-    if hold and focused_ref and focused_range:
+    isolated_landing = _EVAL is not None or os.environ.get("FLEET_NO_HARNESS_CLEANUP") == "1"
+    if hold and focused_ref and focused_range and not isolated_landing:
         tip = focused_range[1]
         held = _record_landing(lock, row["id"], close_note, expect_tip=tip, expect_ref=focused_ref)
         if held != f"held {tip}":
@@ -10368,9 +10369,12 @@ def _end_change(args: dict) -> CallToolResult:
         receipt_options["focused_range"] = focused_range
     if receipt_options:
         receipt_options["deadline"] = cycle_data["_review_deadline"]
-    receipt_fail = (_RECEIPT_NO_OP + "local history has no published baseline"
-                    if local_only else
-                    _write_review_receipt(task_id, args, state=lock, **receipt_options))
+    if hold and isolated_landing:
+        receipt_fail = _RECEIPT_NO_OP + "landing hold requested in isolation; no push authorized"
+    elif local_only:
+        receipt_fail = _RECEIPT_NO_OP + "local history has no published baseline"
+    else:
+        receipt_fail = _write_review_receipt(task_id, args, state=lock, **receipt_options)
     if (bulk_coverage is not None or focused_range is not None) and (
             receipt_fail and not receipt_fail.startswith(_RECEIPT_NO_OP)):
         return CallToolResult(content=[TextContent(type="text", text=(
@@ -10429,12 +10433,13 @@ def _focused_review_gate(lock: dict, cycle: dict) -> CallToolResult | None:
         check = HOME / ".steadfaste-fleet" / "scripts" / "lib" / "test-receipt-check.py"
     deadline = cycle.get("_review_deadline")
     try:
-        head = _git_capture(repo, "rev-parse", "HEAD", timeout=_bulk_git_timeout(deadline, 5)).strip()
-        base = _push_base(repo, head=head, prefer_main=True, deadline=deadline) if head else ""
+        head = _git_capture(repo, "rev-parse", "--verify", "--quiet", "HEAD^{commit}",
+                            timeout=_bulk_git_timeout(deadline, 5), allow_status=(1,)).strip()
+        if not head:
+            raise ValueError("this checkout has no committed HEAD")
+        base = _push_base(repo, head=head, prefer_main=True, deadline=deadline)
         ref = _git_capture(repo, "symbolic-ref", "--quiet", "HEAD",
                            timeout=_bulk_git_timeout(deadline), allow_status=(1,)).strip()
-        published = _git_capture(repo, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/main",
-                                 timeout=_bulk_git_timeout(deadline), allow_status=(1,)).strip()
     except TimeoutError:
         return CallToolResult(content=[TextContent(
             type="text", text="Cannot start code review: the review window was spent before focused verification.")],
@@ -10442,11 +10447,11 @@ def _focused_review_gate(lock: dict, cycle: dict) -> CallToolResult | None:
     except ValueError as exc:
         return CallToolResult(content=[TextContent(type="text", text=f"Cannot start code review: {exc}.")],
                               isError=True)
-    if head and not base and not published:
+    if not base:
         # Permit local bookkeeping without granting any publication evidence.
         cycle["_local_only_review"] = True
         return None
-    if head and head == base and published:
+    if head == base:
         cycle["_focused_review_ref"] = ref
         cycle["_focused_review_range"] = (base, head)
         return None  # There is no committed push range to test.
