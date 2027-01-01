@@ -99,6 +99,8 @@ def test_automated_sync_never_rebases_the_permanent_checkout(fleet_env, entry_po
     source_git("add", "local.txt")
     deployed = fleet_env.tmp / "dogfood-deploy-attempted"
     if entry_point == "dogfood":
+        # The production authorization uses the account database when getent is available.
+        fleet_env.stub("getent", f"printf '%s\\n' {shlex.quote(f'fixture:x:1:1::{fleet_env.home}:/bin/bash')}")
         (clone / "docs/fleet-committers.txt").write_text(f"{fleet_env.home} full\n")
         (clone / "ops/scripts/fleet-update.sh").write_text(
             f"#!/bin/bash\ntouch {shlex.quote(str(deployed))}\nexit 3\n")
