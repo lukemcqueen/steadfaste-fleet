@@ -1353,7 +1353,10 @@ def _mark_close_refused(cycle_id: int, verdict: str, findings_json: str,
         if saved := {**prior_blobs, **(unrecorded_blobs or {})}:
             lock_state["close_refused"].update(unrecorded_blobs=saved, unrecorded_context=contexts)
             if previous.get("unrecorded_resume_note"):
-                lock_state["close_refused"]["unrecorded_resume_note"] = previous["unrecorded_resume_note"]
+                lock_state["close_refused"].update(
+                    unrecorded_resume_note=previous["unrecorded_resume_note"],
+                    unrecorded_resume_range=previous.get("unrecorded_resume_range"),
+                )
         _write_lock(lock_state, None)
         _eval_log({"event": "close_refusal", "reason": str(verdict or "FINDINGS").upper()})
         log.warning("close refused for cycle %s (%s) — marker written to the lock; "
@@ -8617,17 +8620,19 @@ def _rereview_change(args: dict) -> CallToolResult:
         if focused_block is not None:
             return focused_block
 
+        focused = list(cycle.get("_focused_review_range") or ())
+        expected_range = continuation.get("range") if continuing_bulk else marker.get("unrecorded_resume_range")
+        if (continuing_bulk or continuing_recovery) and (not focused or focused != expected_range):
+            return CallToolResult(content=[TextContent(type="text", text=(
+                "Cannot continue bulk re-review: the tested range changed. Supply updated evidence."
+            ))], isError=True)
         if continuing_bulk:
-            if list(cycle.get("_focused_review_range") or ()) != continuation["range"]:
-                return CallToolResult(content=[TextContent(type="text", text=(
-                    "Cannot continue bulk re-review: the tested range changed. Supply updated evidence."
-                ))], isError=True)
             cycle["_bulk_expected_blockers"] = continuation["blockers"]
 
         # Recovery of an unwritten batch can need multiple review windows. Its
         # already-admitted evidence may continue only while that write debt remains.
         if pending_write_recovery and not continuing_recovery:
-            marker["unrecorded_resume_note"] = note_digest
+            marker.update(unrecorded_resume_note=note_digest, unrecorded_resume_range=focused)
             _write_lock(lock, None)
         conn.execute("UPDATE loop_cycles SET outcome_note=? WHERE id=?",
                      (new_note, cycle_id))

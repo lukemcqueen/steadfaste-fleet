@@ -876,6 +876,14 @@ def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_by
     args = {"task_id": "recovery", "note": "New evidence for both original blocking batches."}
     first = mod._rereview_change(args)
     assert lock["close_refused"]["unrecorded_blobs"] == {paths[1]: blobs[paths[1]]}
+    original_sibling = blobs[paths[2]]
+    with monkeypatch.context() as moved:
+        moved.setitem(blobs, paths[2], "a" * 40)
+        moved.setattr(mod, "_focused_review_gate",
+                      lambda _, cycle: cycle.update(_focused_review_range=("test-base", "new-sibling-tip")))
+        assert "the tested range changed" in mod._rereview_change(args).content[0].text
+        assert calls == [expected_groups[0]]
+    assert blobs[paths[2]] == original_sibling
     if continuing_blocker:
         assert "blocking finding" in first.content[0].text
         assert mod._rereview_change(args).is_error

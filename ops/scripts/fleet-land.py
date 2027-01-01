@@ -807,6 +807,19 @@ class Landing:
             return
         self.verified_deployment_gap(earlier, base)
 
+    def rewound_receipt_base(self, earlier, boundary):
+        """Recover an older unverified range independently of a discarded tip."""
+        if earlier.get("status") != "rewound":
+            return None
+        verify_base = earlier.get("verify_base")
+        if earlier.get("earlier_receipt_pending"):
+            return verify_base or earlier.get("base")
+        if verify_base and (earlier.get("restore_base") or (
+            verify_base != boundary and is_ancestor(self.repo.main, verify_base, boundary, strict=True)
+        )):
+            return verify_base
+        return None
+
     def begin_deployment(self, base, tip, remote_tip, previous_manifest=None, *, restoring=False):
         earlier = self.result.get("deployment") or self.previous.get("deployment") or {}
         if earlier.get("status") == "pending" and earlier.get("tip") not in (None, tip):
@@ -830,6 +843,11 @@ class Landing:
                 deployment.update(base=earlier["base"], external_successor=True)
             elif earlier.get("tip") and earlier["tip"] not in (base, tip):
                 deployment.update(base=earlier["tip"], external_successor=True)
+        if not restoring and (rewound_base := self.rewound_receipt_base(earlier, base)):
+            deployment.update(base=out(self.repo.main, "merge-base", base, rewound_base),
+                              earlier_receipt_pending=True)
+            if earlier.get("external_successor"):
+                deployment["external_successor"] = True
         if unresolved or (previously_pending and earlier.get("carried_rejection")):
             deployment["carried_rejection"] = True
         unresolved_base = unresolved.get("base")
@@ -1209,18 +1227,10 @@ class Landing:
         earlier_base = None
         verified_gap = False
         try:
-            verify_base = earlier.get("verify_base")
-            earlier_pending = earlier.get("status") in {"pending", "superseded"} or (
-                earlier.get("status") == "rewound" and (
-                    earlier.get("earlier_receipt_pending")
-                    or bool(verify_base and (
-                        earlier.get("restore_base") or (verify_base != restore_base
-                        and is_ancestor(self.repo.main, verify_base, restore_base, strict=True))
-                    ))
-                )
-            )
+            rewound_base = self.rewound_receipt_base(earlier, restore_base)
+            earlier_pending = earlier.get("status") in {"pending", "superseded"} or bool(rewound_base)
             if earlier_pending:
-                earlier_base = earlier.get("verify_base") or earlier.get("base")
+                earlier_base = rewound_base or earlier.get("verify_base") or earlier.get("base")
             elif earlier.get("status") == "verified":
                 earlier_base = self.verified_deployment_gap(earlier, restore_base, tip)
                 verified_gap = bool(earlier_base)

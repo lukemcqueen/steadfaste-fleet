@@ -543,24 +543,49 @@ def test_fleet_rewind_of_an_accepted_push_requires_the_earlier_external_receipts
     assert host.run()["deployment"]["status"] == "verified"
 
 
-def test_fleet_recovers_owned_checkout_when_a_successor_rewinds_to_the_accepted_tip(tmp_path, monkeypatch):
+@pytest.mark.parametrize("earlier_gap", [False, True])
+def test_fleet_recovers_owned_checkout_when_a_successor_rewinds_to_the_accepted_tip(tmp_path, monkeypatch, earlier_gap):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
     _pinned_recovery_scripts(host)
+    repo = host.land.Repo(host.main)
+    repo.dir.mkdir(parents=True)
+    verified = git(host.origin, "rev-parse", "main")
+    if earlier_gap:
+        host.commit(host.main, "earlier.txt", "earlier external advance\n")
+        git(host.main, "push", "-q", "origin", "main")
+        host.land.write_json(repo.pending_deployment, {"status": "verified", "base": verified, "tip": verified})
     accepted = host.branch("accepted", file="accepted.txt")
     accepted_tip = git(accepted, "rev-parse", "HEAD")
     external = host.tmp / "wt-external"
     git(host.main, "worktree", "add", "-q", "-b", "external", str(external), accepted_tip)
     successor = host.commit(external, "external.txt", "external advance\n")
     host.close(accepted)
-    repo = host.land.Repo(host.main)
+    receipts_allowed = True
     real_deploy, library = host.land.Landing.deploy, host.land._lib
 
     def receipt_library(name):
         lib = library(name)
         if name == "test-receipt-check":
-            lib.scan = lambda *_: (tmp_path / "covered-test-receipt", "")
+            if earlier_gap:
+                lib.touches_always_review = lambda *_: True
+
+            def scan(_state, _slug, _source, base, tip, need_full):
+                if earlier_gap:
+                    assert (base, need_full) == (verified, True)
+                return (tmp_path / "covered-test-receipt" if receipts_allowed else None), "test fixture"
+
+            lib.scan = scan
         return lib
+
+    def review_receipt(tree, tip):
+        (host.state / f".reviewed-{repo.slug}-{tip}.json").write_text(json.dumps({
+            "verdict": "CLEAN", "tip_sha": tip, "base_sha": verified,
+            "reviewed_blobs": host.rrc.range_blobs(tree, verified, tip),
+        }))
+
+    if earlier_gap:
+        review_receipt(external, successor)
 
     def deploy_after_advance(landing):
         git(external, "push", "-q", "origin", "HEAD:main")
@@ -584,8 +609,19 @@ def test_fleet_recovers_owned_checkout_when_a_successor_rewinds_to_the_accepted_
     assert pending["accepted_push"]["tip"] == accepted_tip
     assert pending["accepted_push"]["checkout_update"]["tip"] == successor
     git(host.origin, "update-ref", "refs/heads/main", accepted_tip, successor)
-    monkeypatch.setattr(host.land, "deployment_command", lambda *a, **k: 0)
     assert host.run()["deployment"]["status"] == "rewound"
+    if earlier_gap:
+        receipts_allowed = False
+        with monkeypatch.context() as held:
+            held.setattr(host.land, "deployment_command",
+                         lambda *a, **k: pytest.fail("rewound successor has no earlier coverage"))
+            waiting = host.run()
+            assert waiting["deployment"]["base"] == verified
+            assert "no test receipt" in " ".join(waiting["notes"])
+            receipts_allowed = True
+            assert "no review receipt" in " ".join(host.run()["notes"])
+        review_receipt(host.main, accepted_tip)
+    monkeypatch.setattr(host.land, "deployment_command", lambda *a, **k: 0)
     result = host.run()
     assert result["deployment"]["status"] == "verified"
     assert git(host.main, "rev-parse", "HEAD") == accepted_tip
