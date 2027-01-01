@@ -2808,6 +2808,11 @@ def _check_focused_review_range(repo, admitted, deadline=None):
         raise _FocusedReviewRangeChanged("The tested review range changed. Run focused tests for the new range.")
 
 
+def _check_local_review_tip(repo, tip):
+    if tip and tip != _git_capture(repo, "rev-parse", "--verify", "HEAD^{commit}", allow_status=()).strip():
+        raise _FocusedReviewRangeChanged("The local review tip changed. Review the new commit.")
+
+
 def _bulk_file_size_error(path, *, entry_bytes=None):
     measured = f" ({entry_bytes} bytes)" if entry_bytes is not None else ""
     return ValueError(f"The review entry for {path!r} exceeds the individual file limit "
@@ -8525,10 +8530,10 @@ def _invalidate_range_blob_verdicts(repo: Optional[Path], base: str, *, rules_re
 
 def _requires_bulk_review(cycle_id, review, *markers) -> bool:
     return (review or {}).get("reviewer_id") in {"bulk", "per-blob"} or any(
-        marker.get("cycle_id") == cycle_id and marker.get("verdict") in {
+        marker.get("cycle_id") == cycle_id and (marker.get("unrecorded_blobs") or marker.get("verdict") in {
             "REVIEW_INCOMPLETE", "REVIEWER_UNAVAILABLE", "REVIEW_PENDING", "REVIEW_WINDOW_SPENT",
             "BULK_BLOCKER_WRITE_FAILED",
-            "RANGE_REVIEW_TIMEOUT"}
+            "RANGE_REVIEW_TIMEOUT"})
         for marker in markers)
 
 
@@ -9585,9 +9590,7 @@ def _review_committed_range(lock: dict, cycle: dict, force: bool,
     local_tip = cycle.get("_local_review_tip")
 
     def check_review_tip():
-        if local_tip and local_tip != _git_capture(repo, "rev-parse", "--verify", "HEAD^{commit}",
-                                                   allow_status=()).strip():
-            raise _FocusedReviewRangeChanged("The local review tip changed. Review the new commit.")
+        _check_local_review_tip(repo, local_tip)
         _check_focused_review_range(repo, focused_range, cycle.get("_review_deadline"))
 
     if focused_range and focused_range[0] != focused_range[1] and window_base != focused_range[0]:
@@ -10369,6 +10372,12 @@ def _end_change(args: dict) -> CallToolResult:
         return CallToolResult(content=[TextContent(type="text", text=(
             f"Cannot close '{task_id}': {receipt_fail}. The lock is still held."
         ))], isError=True)
+
+    if local_only:
+        try:
+            _check_local_review_tip(repo, cycle_data["_local_review_tip"])
+        except (ValueError, TimeoutError) as exc:
+            return CallToolResult(content=[TextContent(type="text", text=str(exc))], isError=True)
 
     # Step 4: Release the lock
     _release_lock(args)

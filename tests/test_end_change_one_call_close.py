@@ -292,6 +292,49 @@ def test_local_close_cannot_discard_an_unwritten_publication_blocker(gov, monkey
     assert mod._read_lock(None)["close_refused"]["unrecorded_blobs"] == {"work.txt": blocked_blob}
 
 
+def test_local_finalize_rechecks_the_tip_after_the_test_gate(gov, monkeypatch):
+    mod, state = gov
+
+    def tests(*_):
+        subprocess.run(["git", "commit", "-qm", "commit during test gate", "--allow-empty"], check=True)
+        return False, "tests passed"
+
+    monkeypatch.setattr(mod, "_test_receipt_gate", tests)
+    result = mod._end_change({"task_id": "oc-1", "note": "test result",
+                              "completeness": 8, "quality": 8, "progress": 8})
+    assert "local review tip changed" in result.content[0].text and _locks(state)
+
+
+def test_missing_aggregate_cannot_hide_an_unwritten_findings_marker(gov, monkeypatch):
+    mod, state = gov
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], text=True).strip()
+
+    base, tip = git("rev-parse", "HEAD^"), git("rev-parse", "HEAD")
+    git("config", "remote.origin.url", ".")
+    git("update-ref", "refs/remotes/origin/main", base)
+    lock = mod._read_lock(None)
+    cycle_id = _latest_cycle(mod)["id"]
+    pending = {"work.txt": git("rev-parse", "HEAD:work.txt")}
+    mod._mark_close_refused(cycle_id, "FINDINGS", "[]", lock, unrecorded_blobs=pending)
+    assert mod._stored_review(cycle_id) is None
+    general_reviews = []
+
+    def general_clean(*args, **kwargs):
+        general_reviews.append(True)
+        mod._clear_close_refused(cycle_id, lock)
+
+    monkeypatch.setattr(mod, "_focused_review_gate",
+                        lambda _, cycle: cycle.update(_focused_review_range=(base, tip)))
+    monkeypatch.setattr(mod, "_adversarial_review_gate", general_clean)
+    result = mod._end_change({"task_id": "oc-1", "note": "test result",
+                              "completeness": 8, "quality": 8, "progress": 8})
+    assert "a blocking reply could not be written" in result.content[0].text and _locks(state)
+    assert not general_reviews
+    assert mod._read_lock(None)["close_refused"]["unrecorded_blobs"] == pending
+
+
 def test_bulk_continuation_requires_the_stored_range_medium_disposition(gov, monkeypatch):
     mod, state = gov
     range_calls = []
