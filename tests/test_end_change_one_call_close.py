@@ -427,6 +427,30 @@ def test_rebased_range_blocker_needs_fresh_evidence_and_replacement_review(gov, 
     assert "re-reviewed and CLEAN" in accepted.content[0].text and len(calls) == 1
 
 
+@pytest.mark.parametrize("reviewer_id", ["bulk", "per-blob"])
+def test_durable_path_findings_survive_removal_of_origin(gov, monkeypatch, reviewer_id):
+    mod, state = gov
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], text=True).strip()
+
+    head = git("rev-parse", "HEAD")
+    git("config", "remote.origin.url", ".")
+    git("update-ref", "refs/remotes/origin/main", git("rev-parse", "HEAD^"))
+    cycle_id = _latest_cycle(mod)["id"]
+    finding = {"finding_id": "path-blocker", "severity": "high", "target": "work.txt"}
+    mod._record_review(cycle_id, reviewer_id, "fixture", "FINDINGS", json.dumps([finding]), "recorded blocker")
+    git("config", "--remove-section", "remote.origin")
+    monkeypatch.setattr(mod, "_call_reviewer", lambda *_, **__: pytest.fail("local review replaced a publication blocker"))
+    args = {"task_id": "oc-1", "note": "Fixed: path-blocker — attempted review without remote"}
+    reviewed = mod._rereview_change(args)
+    closed = mod._end_change({**args, "completeness": 8, "quality": 8, "progress": 8})
+    for result in (reviewed, closed):
+        assert "without its verified publication base" in result.content[0].text
+    assert git("rev-parse", "HEAD") == head and _locks(state)
+    assert mod._stored_review(cycle_id)["verdict"] == "FINDINGS"
+
+
 def test_bulk_continuation_requires_the_stored_range_medium_disposition(gov, monkeypatch):
     mod, state = gov
     range_calls = []

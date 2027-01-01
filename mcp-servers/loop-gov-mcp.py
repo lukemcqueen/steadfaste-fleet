@@ -8471,10 +8471,13 @@ def _invalidate_range_blob_verdicts(repo: Optional[Path], base: str, *, rules_re
     return cleared
 
 
-def _blocking_range_verdict(review):
+def _blocking_review_verdict(review):
     return bool(review and review.get("verdict") == "FINDINGS"
-                and review.get("reviewer_id") not in {"bulk", "per-blob"}
                 and _blocking_findings(review.get("findings_json") or "[]")[0])
+
+
+def _blocking_range_verdict(review):
+    return _blocking_review_verdict(review) and review.get("reviewer_id") not in {"bulk", "per-blob"}
 
 
 def _requires_bulk_review(cycle_id, review, *markers) -> bool:
@@ -10413,7 +10416,7 @@ def _focused_review_gate(lock: dict, cycle: dict) -> CallToolResult | None:
                               isError=True)
     if not base:
         prior = _stored_review(cycle["id"]) if cycle.get("id") else None
-        if _blocking_range_verdict(prior) and not (prior.get("reviewer_id") or "").startswith("adv-local-"):
+        if _blocking_review_verdict(prior) and not (prior.get("reviewer_id") or "").startswith("adv-local-"):
             return CallToolResult(content=[TextContent(type="text", text=(
                 "Cannot replace a blocking publication review without its verified publication base."
             ))], isError=True)
