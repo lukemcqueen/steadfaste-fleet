@@ -591,6 +591,36 @@ def test_review_and_receipt_share_non_main_published_base(tmp_path, monkeypatch,
     assert json.loads(receipt.read_text())["base_sha"] == base
 
 
+def test_review_base_rejects_stale_advertised_branch_without_crediting_receipt(tmp_path, monkeypatch):
+    repo = _make_repo(tmp_path)
+    remote = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "--bare", "-qb", "master", str(remote)], check=True)
+    state = tmp_path / "receipts"
+    monkeypatch.setattr(mcp, "GOVERNANCE_STATE_DIR", state)
+
+    def git(*args, directory=repo):
+        return subprocess.check_output(["git", *args], cwd=directory, text=True).strip()
+
+    base = git("rev-parse", "HEAD")
+    git("remote", "set-url", "origin", str(remote))
+    git("push", "-q", "origin", "HEAD:refs/heads/master")
+    git("fetch", "-q", "origin")
+    assert git("rev-parse", "refs/remotes/origin/master") == base
+    git("add", "-A")
+    git("commit", "-qm", "remote advance")
+    advanced = git("rev-parse", "HEAD")
+    git("push", "-q", "origin", "HEAD:refs/heads/temporary")
+    git("update-ref", "refs/heads/master", advanced, directory=remote)
+    lock = {"repo_path": str(repo), "repo_slug": SLUG}
+    cycle = {}
+    result = mcp._focused_review_gate(lock, cycle)
+    assert "origin/master is missing or stale" in _block_text(result)
+    assert "_focused_review_range" not in cycle
+    assert not list(state.glob(".reviewed-*.json"))
+    git("fetch", "-q", "origin")
+    assert mcp._push_base(repo, prefer_main=True) == advanced
+
+
 @pytest.mark.parametrize("rewrite_opening", [False, True], ids=["narrow-window", "rewritten-opening"])
 @pytest.mark.parametrize("late_edit", [False, True])
 def test_prior_unpushed_commits_require_exact_push_range_coverage(tmp_path, monkeypatch, rewrite_opening, late_edit):

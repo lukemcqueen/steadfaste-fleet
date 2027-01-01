@@ -300,18 +300,35 @@ def bulk_blocker_siblings(rows, paths, is_blocking):
 
 
 def published_review_base(remote, head, git):
-    """Choose a published ref without falling back when its history is unreadable."""
+    """Verify the published baseline. A Git self-remote has no upstream to query."""
     if remote not in git("remote").splitlines():
         return ""
     prefix = f"refs/remotes/{remote}/"
     main = prefix + "main"
     ref = main
-    if not git("rev-parse", "--verify", "--quiet", f"{main}^{{commit}}", allow_status=(1,)).strip():
-        default = git("symbolic-ref", "--quiet", prefix + "HEAD", allow_status=(1,)).strip()
-        if default.startswith(prefix):
-            ref = default
-        elif git("rev-parse", "--verify", "--quiet", f"{prefix}master^{{commit}}", allow_status=(1,)).strip():
-            ref = prefix + "master"
+    if git("remote", "get-url", remote).strip() == ".":
+        if not git("rev-parse", "--verify", "--quiet", f"{main}^{{commit}}", allow_status=(1,)).strip():
+            default = git("symbolic-ref", "--quiet", prefix + "HEAD", allow_status=(1,)).strip()
+            if default.startswith(prefix):
+                ref = default
+            elif git("rev-parse", "--verify", "--quiet", f"{prefix}master^{{commit}}", allow_status=(1,)).strip():
+                ref = prefix + "master"
+    else:
+        advertised = {}
+        default = ""
+        reply = git("ls-remote", "--symref", remote, "HEAD", "refs/heads/main", "refs/heads/master")
+        for line in reply.splitlines():
+            value, separator, name = line.partition("\t")
+            if separator and name == "HEAD" and value.startswith("ref: refs/heads/"):
+                default = value.removeprefix("ref: refs/heads/")
+            elif separator and len(value) in (40, 64):
+                advertised[name] = value
+        branch = "main" if "refs/heads/main" in advertised else default or "master"
+        ref = prefix + branch
+        live_tip = advertised.get(f"refs/heads/{branch}") or (advertised.get("HEAD") if branch == default else None)
+        tracked_tip = git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", allow_status=(1,)).strip()
+        if not live_tip or live_tip != tracked_tip:
+            raise ValueError(f"{remote}/{branch} is missing or stale; fetch the published baseline before closing")
     base = git("merge-base", ref, head, allow_status=(1, 128)).strip()
     if not base:
         name = ref.removeprefix("refs/remotes/")

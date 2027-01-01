@@ -40,7 +40,9 @@ def batch(monkeypatch, tmp_path, request):
             return "test-head"
         if args == ("remote",):
             return "origin"
-        if args == ("rev-parse", "--verify", "--quiet", "refs/remotes/origin/main"):
+        if args == ("remote", "get-url", "origin"):
+            return "."
+        if args[:3] == ("rev-parse", "--verify", "--quiet") and args[3].startswith("refs/remotes/origin/main"):
             return "test-base"
         if args[:1] == ("merge-base",):
             return "test-base"
