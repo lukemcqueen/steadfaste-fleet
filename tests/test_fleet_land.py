@@ -2156,6 +2156,8 @@ def test_landing_cannot_reuse_targeted_receipt_for_selector_required_full_suite(
         return scan(state, slug, repo, tested_base, tested_tip, need_full)
 
     monkeypatch.setattr(checker, "scan", capture)
+    load = host.land._lib
+    monkeypatch.setattr(host.land, "_lib", lambda name: checker if name == "test-receipt-check" else load(name))
     host.close(topic)
     assert host.run()["landed"] == ["one"]
     assert requirements == [True]
