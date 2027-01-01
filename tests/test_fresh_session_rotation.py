@@ -231,6 +231,34 @@ def test_invalid_interrupted_marker_blocks_an_alternate_state_root(rotation, mon
     assert json.loads(path.read_text()) == marker and not list(alternate.glob("rotation/*/*.json"))
 
 
+@pytest.mark.parametrize("damage", ["no phase", "no repo", "wrong repo", "wrong branch"])
+def test_abandonment_keeps_the_hold_if_checkpoint_identity_is_invalid(rotation, monkeypatch, tmp_path, damage):
+    module, directory = rotation
+
+    def interrupt(*_):
+        raise module.RotationError("fixture interrupted")
+
+    monkeypatch.setattr(module, "launch", interrupt)
+    assert module.main(["pi", "initial task"]) == 3
+    path = next(directory.glob("rotation/*/*.json"))
+    marker = Path(".git/fleet-rotation.interrupted")
+    previous_marker = marker.read_bytes()
+    state = json.loads(path.read_text())
+    if damage == "no phase":
+        state.pop("phase")
+    elif damage == "no repo":
+        state.pop("repo")
+    elif damage == "wrong repo":
+        state["repo"] = str(tmp_path / "another-checkout")
+    else:
+        state["branch"] = "refs/heads/another-branch"
+    path.write_text(json.dumps(state))
+    previous_state = path.read_bytes()
+    assert module.main(["--abandon", path.stem]) == 3
+    assert marker.read_bytes() == previous_marker
+    assert path.read_bytes() == previous_state
+
+
 def test_checkpoint_failure_never_launches_successor(rotation, monkeypatch):
     module, _ = rotation
     save = module.save

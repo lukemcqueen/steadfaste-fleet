@@ -114,21 +114,25 @@ def read_checkpoint(output: str, harness: str) -> dict:
         if len(records) != 1 or records[0] != lines[-1] or len(records[0]) > MAX_FIELD * 6:
             raise ValueError("expected one final Fleet checkpoint line")
         data = json.loads(records[0][len(PREFIX):], object_pairs_hook=unique_fields)
-        if not isinstance(data, dict) or set(data) != {"status", "done", "pending", "evidence"}:
-            raise ValueError("checkpoint fields must be status, done, pending and evidence")
-        if not all(isinstance(value, str) and len(value) <= MAX_FIELD for value in data.values()):
-            raise ValueError("checkpoint fields must be bounded text")
-        data = {key: value.strip() for key, value in data.items()}
-        if data["status"] not in ("continue", "done", "blocked"):
-            raise ValueError("invalid checkpoint status")
-        if data["status"] == "done" and (data["pending"] or not data["done"] or not data["evidence"]):
-            raise ValueError("a done checkpoint needs completed work and evidence and no pending work")
-        if data["status"] != "done" and not data["pending"]:
-            raise ValueError("checkpoint is missing the next step or blocker")
-        if data["status"] == "continue" and (not data["done"] or not data["evidence"]):
-            raise ValueError("continuation needs a completed milestone and test evidence")
+        return validate_checkpoint(data)
     except ValueError as exc:
         raise RotationError(f"invalid checkpoint: {exc}") from exc
+
+
+def validate_checkpoint(data) -> dict:
+    if not isinstance(data, dict) or set(data) != {"status", "done", "pending", "evidence"}:
+        raise ValueError("checkpoint fields must be status, done, pending and evidence")
+    if not all(isinstance(value, str) and len(value) <= MAX_FIELD for value in data.values()):
+        raise ValueError("checkpoint fields must be bounded text")
+    data = {key: value.strip() for key, value in data.items()}
+    if data["status"] not in ("continue", "done", "blocked"):
+        raise ValueError("invalid checkpoint status")
+    if data["status"] == "done" and (data["pending"] or not data["done"] or not data["evidence"]):
+        raise ValueError("a done checkpoint needs completed work and evidence and no pending work")
+    if data["status"] != "done" and not data["pending"]:
+        raise ValueError("checkpoint is missing the next step or blocker")
+    if data["status"] == "continue" and (not data["done"] or not data["evidence"]):
+        raise ValueError("continuation needs a completed milestone and test evidence")
     return data
 
 
@@ -191,6 +195,22 @@ def load(path: Path) -> dict:
     if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1:
         raise RotationError("unrecognized checkpoint format")
     return data
+
+
+def load_state(path: Path, repo: Path, branch: str) -> dict:
+    state = load(path)
+    if set(state) != {"version", "repo", "branch", "head", "harness", "task", "checkpoint", "phase"}:
+        raise RotationError("checkpoint state is missing required recovery fields")
+    if state["repo"] != str(repo) or state["branch"] != branch:
+        raise RotationError("checkout no longer matches the saved checkpoint")
+    if (not isinstance(state["head"], str) or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", state["head"])
+            or state["harness"] not in HARNESSES
+            or not isinstance(state["task"], str) or not state["task"].strip() or len(state["task"]) > MAX_TASK
+            or state["phase"] not in ("ready", "running", "blocked", "done", "abandoned")):
+        raise RotationError("invalid saved recovery state")
+    if state["checkpoint"] is not None:
+        validate_checkpoint(state["checkpoint"])
+    return state
 
 
 def task_prompt(state: dict) -> str:
@@ -288,7 +308,7 @@ def execute(args, parser) -> int:
             if not isinstance(pending, str) or not Path(pending).is_absolute():
                 raise RotationError("invalid interrupted-run marker; inspect it before starting another Fleet run")
         if args.abandon:
-            state = load(path)
+            state = load_state(path, repo, git(repo, "symbolic-ref", "HEAD"))
             if pending != str(path) and state["phase"] not in ("running", "blocked", "ready"):
                 raise RotationError("only an unfinished run can be abandoned")
             state["phase"] = "abandoned"
@@ -303,10 +323,10 @@ def execute(args, parser) -> int:
         branch = git(repo, "symbolic-ref", "HEAD")
         head = boundary(repo, branch)
         if args.resume:
-            state = load(path)
+            state = load_state(path, repo, branch)
             if state["phase"] != "ready":
                 raise RotationError("only a ready checkpoint can resume; inspect the work and explicitly abandon an interrupted run")
-            if (state["repo"], state["branch"], state["head"]) != (str(repo), branch, head):
+            if state["head"] != head:
                 raise RotationError("checkout no longer matches the saved checkpoint")
         else:
             state = {"version": 1, "repo": str(repo), "branch": branch, "head": head,
