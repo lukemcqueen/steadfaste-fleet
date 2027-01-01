@@ -362,7 +362,7 @@ def test_named_aggregate_can_land_in_fallback_when_its_constituents_are_still_el
     two = host.branch("two", file="second.py")
     failing = host.branch("failing", file="fails.py")
     landing = host.land.Landing(host.land.Repo(host.main))
-    base = landing.fetch()
+    base = git(host.origin, "rev-parse", "main")
     named = host.tmp / "named-candidate"
     git(host.main, "worktree", "add", "-q", "-b", "named-candidate", str(named), base)
     git(named, "merge", "--no-edit", git(one, "rev-parse", "HEAD"))
