@@ -522,6 +522,44 @@ def test_focused_only_receipt_rechecks_checkout_before_publication(tmp_path, mon
     assert not list(mcp.GOVERNANCE_STATE_DIR.iterdir())
 
 
+def test_interleaved_receipt_writers_publish_only_their_own_payload(tmp_path, monkeypatch):
+    repo = _make_repo(tmp_path)
+    state = tmp_path / "receipts"
+    monkeypatch.setattr(mcp, "GOVERNANCE_STATE_DIR", state)
+    monkeypatch.setattr(mcp, "_receipt_blobs", lambda *a, **k: {})
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+
+    base = git("rev-parse", "HEAD")
+    git("config", "remote.origin.url", ".")
+    git("update-ref", "refs/remotes/origin/main", base)
+    (repo / "change.txt").write_text("reviewed file")
+    git("add", "change.txt")
+    git("commit", "-qm", "reviewed change")
+    head = git("rev-parse", "HEAD")
+    lock = {"repo_path": str(repo), "repo_slug": SLUG}
+    checkout = {"repo_path": str(repo)}
+    replace = Path.replace
+    published = []
+    entered = False
+
+    def interleave(path, target):
+        nonlocal entered
+        if path.parent == state and not entered:
+            entered = True
+            assert mcp._write_review_receipt(2, checkout, state=lock, focused_range=(base, head)) is None
+        result = replace(path, target)
+        if path.parent == state:
+            published.append(json.loads(target.read_text())["cycle_id"])
+        return result
+
+    monkeypatch.setattr(Path, "replace", interleave)
+    assert mcp._write_review_receipt(1, checkout, state=lock, focused_range=(base, head)) is None
+    assert published == [2, 1]
+    assert [path.suffix for path in state.iterdir()] == [".json"]
+
+
 @pytest.mark.parametrize("rewrite_opening", [False, True], ids=["narrow-window", "rewritten-opening"])
 @pytest.mark.parametrize("late_edit", [False, True])
 def test_prior_unpushed_commits_require_exact_push_range_coverage(tmp_path, monkeypatch, rewrite_opening, late_edit):

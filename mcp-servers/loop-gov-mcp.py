@@ -3823,7 +3823,7 @@ def _write_review_receipt(cycle_id=None, args: dict | None = None,
             }
         GOVERNANCE_STATE_DIR.mkdir(parents=True, exist_ok=True)
         path = GOVERNANCE_STATE_DIR / (REVIEW_RECEIPT_PREFIX + slug + "-" + head + ".json")
-        tmp = path.with_suffix(".tmp")
+        tmp = path.with_suffix(f".{uuid.uuid4().hex}.tmp")
         payload = json.dumps(receipt, indent=2)
         receipt_deadline = deadline
         with ExitStack() as stack:
