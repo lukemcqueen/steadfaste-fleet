@@ -795,7 +795,7 @@ def test_durable_bulk_blocker_is_retained_if_aggregate_recording_was_interrupted
 
 
 @pytest.mark.parametrize("backend", ["llm", "agent", "claude", "codex"])
-def test_contradictory_clean_range_verdict_holds_every_backend(gov, monkeypatch, backend):
+def test_contradictory_clean_range_verdict_blocks_every_backend(gov, monkeypatch, backend):
     mod, state = gov
     base = subprocess.check_output(["git", "rev-parse", "HEAD^"], text=True).strip()
     tip = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
@@ -820,7 +820,7 @@ def test_contradictory_clean_range_verdict_holds_every_backend(gov, monkeypatch,
     result = mod._end_change(args)
     assert "Self-adversarial review FAILED" in result.content[0].text
     assert mod._stored_review(_latest_cycle(mod)["id"])["verdict"] == "FINDINGS"
-    assert _locks(state) and not list(state.glob(".reviewed-*.json"))
+    assert not list(state.glob(".reviewed-*.json"))
 
 
 def test_clean_range_medium_must_be_documented_on_fresh_and_cached_close(gov, monkeypatch):

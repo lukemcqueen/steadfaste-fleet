@@ -2758,12 +2758,7 @@ def _check_local_review_tip(repo, tip):
 
 
 def _bulk_patch(repo, path, args, deadline):
-    from fleet_lib.review_patch import ReviewPatchTooLarge, read_git_patch, review_entry_size_error
-
-    try:
-        return read_git_patch(repo, args, deadline, BULK_REVIEW_FILE_BYTES)
-    except ReviewPatchTooLarge as exc:
-        raise review_entry_size_error(path, BULK_REVIEW_FILE_BYTES) from exc
+    return read_bounded_review_patch(repo, path, args, deadline, BULK_REVIEW_FILE_BYTES)
 
 
 def _bulk_file(repo: Path, base: str, head: str, path: str, sha: str,
@@ -2825,7 +2820,7 @@ from fleet_lib.review_patch import (  # noqa: E402
     bulk_reviewer_label as _bulk_reviewer_label,
     bulk_seconds_left as _bulk_seconds_left,
     unwritten_blocker_state as _unwritten_blocker_state,
-    remember_unwritten_blockers, retire_unwritten_group, unwritten_groups, unwritten_versions,
+    read_bounded_review_patch, remember_unwritten_blockers, retire_unwritten_group, unwritten_groups, unwritten_versions,
 )
 
 

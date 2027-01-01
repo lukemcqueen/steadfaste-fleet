@@ -261,3 +261,10 @@ def build_review_entry(repo, base, head, path, sha, deadline, limit, *, deleted,
     if entry_bytes > limit:
         raise review_entry_size_error(path, limit, entry_bytes=entry_bytes)
     return entry, entry_bytes + 2
+
+
+def read_bounded_review_patch(repo, path, args, deadline, limit):
+    try:
+        return read_git_patch(repo, args, deadline, limit)
+    except ReviewPatchTooLarge as exc:
+        raise review_entry_size_error(path, limit) from exc
