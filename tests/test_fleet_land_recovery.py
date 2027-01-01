@@ -133,6 +133,7 @@ def test_candidate_push_cannot_skip_protected_changes_since_last_verified_deploy
             worker.attempt(records)
     assert not hook_marker.exists()
     receipt.write_text(evidence)
+    host.test_receipt(candidate)
     assert worker.attempt(records) and tested == [(verified, True)]
     assert hook_marker.exists() and git(host.origin, "rev-parse", "main") == tip
 
@@ -219,9 +220,11 @@ def test_ordinary_external_advance_requires_full_tests_before_any_push_hook(tmp_
         worker.attempt(records)
     assert not hook_marker.exists() and git(host.origin, "rev-parse", "main") == advanced
     full_available = True
+    scanned.clear()
     assert worker.attempt(records)
     assert hook_marker.exists() and git(host.origin, "rev-parse", "main") == tip
-    assert scanned == [(verified, True)] * 4
+    # Reuse the full receipt, then independently recheck it at promotion admission.
+    assert scanned == [(verified, True), (verified, True)]
 
 
 @pytest.mark.parametrize("external", [True, False])
