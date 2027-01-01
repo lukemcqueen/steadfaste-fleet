@@ -1761,8 +1761,7 @@ def test_queue_change_during_tests_prevents_stale_promotion(tmp_path, monkeypatc
         if queue_change == "hold":
             host.close(topic, hold="new operator hold")
         else:
-            next_tip = host.commit(topic, "later.py", "new candidate
-")
+            next_tip = host.commit(topic, "later.py", "new candidate\n")
             host.receipt(topic, next_tip)
             host.close(topic)
         return ""
@@ -1777,8 +1776,7 @@ def test_queue_change_during_tests_prevents_stale_promotion(tmp_path, monkeypatc
 
 def test_landing_cannot_reuse_targeted_receipt_for_selector_required_full_suite(host):
     topic = host.branch("one", 1)
-    tip = host.commit(topic, "conftest.py", "# changed test infrastructure
-")
+    tip = host.commit(topic, "conftest.py", "# changed test infrastructure\n")
     base = git(host.origin, "rev-parse", "main")
     host.receipt(topic, tip)
     checker = host.land._lib("test-receipt-check")

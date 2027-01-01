@@ -95,9 +95,7 @@ def _scan(tmp_path, root, base, tip="HEAD", *flags):
 
 
 def test_explicit_node_cannot_issue_full_receipt_without_args_source(repo, tmp_path):
-    _write(repo, {"conftest.py": "def pytest_configure(config):
-    config.args_source = None
-"})
+    _write(repo, {"conftest.py": "def pytest_configure(config):\n    config.args_source = None\n"})
     result = _pytest(repo, tmp_path, "tests/test_a.py::test_a")
     assert result.returncode == 0, result.out
     receipt, = _receipts(tmp_path)
