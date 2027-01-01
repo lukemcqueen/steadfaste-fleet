@@ -1206,7 +1206,10 @@ class Landing:
             return
         earlier = self.result.get("deployment") or self.previous.get("deployment") or {}
         remote_advanced = tip != restore_base
-        earlier_pending = earlier.get("status") in {"pending", "superseded"}
+        earlier_pending = earlier.get("status") in {"pending", "superseded"} or bool(
+            earlier.get("status") == "rewound" and earlier.get("restore_base")
+            and (earlier.get("earlier_receipt_pending") or earlier.get("verify_base"))
+        )
         earlier_base = None
         verified_gap = False
         try:
@@ -1533,14 +1536,6 @@ class Landing:
                             raise Stop("legacy recovery is not authorized by Fleet dogfood")
                         deploy_source = self.legacy_recovery_checkout(tip) if legacy else source
                         deploy_cwd = deploy_source
-                        if self.fetch() != tip:
-                            raise Stop("origin/main changed before legacy recovery could start")
-                        if legacy and not self.repo.recovery_paused():
-                            if not self.repo.enabled():
-                                raise Stop("autoland was disabled before legacy recovery")
-                            # The old worker may itself be restored before verification.
-                            # Its boolean gate refuses this value; the new worker retries recovery only.
-                            out(main, "config", "--local", "fleet.autoland", RECOVERY_PAUSE)
                         command = ["env", f"FLEET_REPO={deploy_source if legacy else main}", "bash",
                                    str(deploy_source / "ops/scripts/fleet-update.sh")]
                         if not legacy:
@@ -1549,6 +1544,14 @@ class Landing:
                     deployment["previous_manifests"] = list(dict.fromkeys(
                         [*self.deployment_manifests(deployment), observed]))
                     self.save()
+                    if self.fetch() != tip:
+                        raise Stop("origin/main changed before deployment could start")
+                    if legacy and not self.repo.recovery_paused():
+                        if not self.repo.enabled():
+                            raise Stop("autoland was disabled before legacy recovery")
+                        # The old worker may itself be restored before verification.
+                        # Its boolean gate refuses this value; the new worker retries recovery only.
+                        out(main, "config", "--local", "fleet.autoland", RECOVERY_PAUSE)
                     rc = deployment_command(command, deploy_cwd, DEPLOY_LIMIT_S, self.lock_fd, **guard_options)
                     if rc != 0:
                         self.result["notes"].append(f"the deploy failed (exit {rc}; log: {self.repo.log})")

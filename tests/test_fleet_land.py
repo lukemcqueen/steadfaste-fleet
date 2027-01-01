@@ -379,6 +379,34 @@ def test_fleet_recovers_when_an_acknowledged_push_rewinds_after_journal_removal(
 
 
 
+def test_fleet_does_not_dispatch_after_remote_rewinds_during_normal_deployment_preparation(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    _pinned_recovery_scripts(host)
+    base = git(host.origin, "rev-parse", "main")
+    topic = host.branch("accepted", file="accepted.txt")
+    tip = git(topic, "rev-parse", "HEAD")
+    host.close(topic)
+    monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")
+    snapshot = host.land.Landing.snapshot_expected_manifest
+
+    def snapshot_and_rewind(landing, updater, path, expected_tip):
+        expected = snapshot(landing, updater, path, expected_tip)
+        assert expected_tip == tip
+        git(host.origin, "update-ref", "refs/heads/main", base, tip)
+        return expected
+
+    monkeypatch.setattr(host.land.Landing, "snapshot_expected_manifest", snapshot_and_rewind)
+    monkeypatch.setattr(host.land, "deployment_command",
+                        lambda *args, **kwargs: pytest.fail("deployment dispatched on a stale remote tip"))
+    result = host.run()
+    assert "rewound or diverged" in " ".join(result["notes"])
+    assert result["deployment"]["status"] == "rewound"
+    move = result["deployment"]["accepted_push"]["checkout_update"]
+    assert move["before"] == base and move["tip"] == tip
+    assert host.land.Landing(host.land.Repo(host.main)).owns_checkout_update(move, tip)
+
+
 @pytest.mark.parametrize(("unpublished_local", "advance"), [(False, False), (True, False), (False, True)])
 def test_fleet_rewind_restores_an_owned_checkout_after_interrupted_verification(tmp_path, monkeypatch,
                                                                                 unpublished_local, advance):
@@ -819,8 +847,8 @@ def test_same_tip_waits_for_recovery_with_its_original_pre_push_map(tmp_path, mo
     assert host.on_main(topic)
 
 
-@pytest.mark.parametrize("degenerate", [False, True])
-def test_rollback_to_current_main_checks_the_earliest_pending_receipt_range(tmp_path, monkeypatch, degenerate):
+@pytest.mark.parametrize(("degenerate", "rewind"), [(False, False), (True, False), (False, True)])
+def test_rollback_to_current_main_checks_the_earliest_pending_receipt_range(tmp_path, monkeypatch, degenerate, rewind):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
     _pinned_recovery_scripts(host)
@@ -838,6 +866,7 @@ def test_rollback_to_current_main_checks_the_earliest_pending_receipt_range(tmp_
     snapshot = host.land.Landing(repo).snapshot_deploy_manifest(tip)
     host.land.write_json(repo.in_flight, {"tip": tip, "base": rollback, "previous_manifest": snapshot})
     checks = []
+    accepted = False
     load = host.land._lib
 
     def library(name):
@@ -847,7 +876,7 @@ def test_rollback_to_current_main_checks_the_earliest_pending_receipt_range(tmp_
                 checks.append((base, end))
                 if degenerate:
                     assert need_full
-                if base == previous:
+                if accepted or base == previous:
                     return host.tmp / "too-narrow", ""
                 return None, "earliest changes have no receipt"
             module.scan = scan
@@ -856,10 +885,24 @@ def test_rollback_to_current_main_checks_the_earliest_pending_receipt_range(tmp_
     monkeypatch.setattr(host.land, "_lib", library)
     monkeypatch.setattr(host.land, "deployment_command",
                         lambda *args, **kwargs: pytest.fail("the earlier pending range is untested"))
+    if rewind:
+        external = host.branch("external", file="external.txt", reviewed=False)
+        external_tip = git(external, "rev-parse", "HEAD")
+        git(external, "push", "-q", "origin", "HEAD:main")
+        advanced = host.run()["deployment"]
+        assert advanced["status"] == "pending" and advanced["tip"] == external_tip
+        assert checks == [(pending_base, external_tip)]
+        git(host.origin, "update-ref", "refs/heads/main", rollback, external_tip)
+        checks.clear()
     result = host.run()
     assert checks == [(pending_base, rollback)]
     assert result["deployment"]["base"] == pending_base
     assert result["deployment"]["status"] == "pending" and repo.unresolved_maps.exists()
+    if rewind:
+        accepted = True
+        monkeypatch.setattr(host.land, "deployment_command", lambda *args, **kwargs: 0)
+        assert host.run()["deployment"]["status"] == "verified"
+        assert checks[-1] == (pending_base, rollback)
 
 
 @pytest.mark.parametrize("earlier_verify_base", [False, True])

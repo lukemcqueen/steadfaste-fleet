@@ -884,6 +884,43 @@ def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_by
 
 
 
+def test_rereview_preserves_durable_blocker_scope_when_sibling_is_independently_clean(batch):
+    mod, template, blobs, diffs = batch
+    repo = Path("/tmp")
+    scope = {"f00.py", "f01.py"}
+
+    def blocking(prompt, timeout):
+        files = _response(mod, prompt)
+        files[0].update(verdict="FINDINGS", findings=[_finding("high")])
+        return json.dumps({"files": files})
+
+    def judge(review, **options):
+        return mod._complete_blob_reviews(repo, template, {"head_sha": "test-head", **options},
+                                          review, cap=2, reviewer_label="fixture", bulk=True)
+
+    first = judge(blocking, force_review=scope)
+    assert first["verdicts"]["f00.py"] == "FINDINGS"
+    blobs["f01.py"] = "a" * 40
+    diffs["f01.py"] += "+independent change\n"
+
+    def independently_clean(prompt, timeout):
+        files = _response(mod, prompt)
+        assert [file["path"] for file in files] == ["f01.py"]
+        return json.dumps({"files": files})
+
+    cached = judge(independently_clean, force_review={"f01.py"})
+    assert cached["verdicts"]["f01.py"] == "CLEAN"
+    assert cached["verdicts"]["f00.py"] == "FINDINGS"
+
+    def replacement(prompt, timeout):
+        files = _response(mod, prompt)
+        assert {file["path"] for file in files} == scope
+        return json.dumps({"files": files})
+
+    resolved = judge(replacement, recheck_blockers=True)
+    assert not scope.intersection(resolved["remaining"])
+
+
 def test_rereview_resolves_transitive_durable_blocker_contexts(batch, monkeypatch):
     mod, template, blobs, diffs = batch
     repo = Path("/tmp")
