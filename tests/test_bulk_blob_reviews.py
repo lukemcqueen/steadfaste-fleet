@@ -86,9 +86,10 @@ def _finding(severity, finding_id="ADV-test-1", target="f00.py", evidence="diff 
             "target": target, "evidence": evidence, "recommendation": "fix the covered change"}
 
 
-def _judge(batch, responder, repo=Path("/tmp")):
+def _judge(batch, responder, repo=Path("/tmp"), *, recheck_blockers=False):
     mod, template, _, _ = batch
-    return mod._complete_blob_reviews(repo, template, {"head_sha": "test-head"},
+    ctx = {"head_sha": "test-head", "recheck_blockers": recheck_blockers}
+    return mod._complete_blob_reviews(repo, template, ctx,
                                       lambda prompt, timeout: responder(prompt), cap=mod.CLOSE_BLOBS_PER_WINDOW,
                                       reviewer_label="test:reviewer", bulk=True)
 
@@ -225,7 +226,7 @@ def test_a_concurrent_blocking_write_is_not_replaced_by_a_stale_clean_reply(batc
 
     result = _judge(batch, responder)
     assert target in result["remaining_paths"]
-    assert bool(result["blocking"]) is refresh_context
+    assert [finding["finding_id"] for finding in result["blocking"]] == ["peer-finding"]
     conn = mod._db()
     try:
         assert conn.execute("SELECT verdict FROM bulk_path_reviews WHERE path=?", (target,)).fetchone()[0] == "FINDINGS"
@@ -721,8 +722,8 @@ def test_mandatory_bulk_close_refuses_if_checkout_disappears_after_validation(ba
     mod = batch[0]
     repo = tmp_path / "checkout"
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
-    resolutions = iter([repo, None])
-    monkeypatch.setattr(mod, "_lock_repo", lambda _: next(resolutions))
+    resolutions = iter([repo])
+    monkeypatch.setattr(mod, "_lock_repo", lambda _: next(resolutions, None))
     monkeypatch.setattr(mod, "_git_capture", lambda repo, *args, **kwargs: subprocess.run(
         ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout)
     cycle = {"id": 1, "_focused_review_range": ("base", "tip"), "_review_caller_repo": repo}
@@ -1256,7 +1257,7 @@ def test_a_clean_alias_cannot_erase_a_cross_file_high_finding(batch):
         assert [f["path"] for f in files][:2] == ["f00.py", "f01.py"]
         return json.dumps({"files": files})
 
-    assert not _judge(batch, fixed)["remaining"]
+    assert not _judge(batch, fixed, recheck_blockers=True)["remaining"]
 
 def test_byte_limit_defers_an_alias_without_crediting_it(batch, monkeypatch):
     mod, template, blobs, diffs = batch
