@@ -7379,30 +7379,25 @@ def _extract_verdict(text: str):
     FAILURE before it reaches here; this remains the backstop for any other caller. That claim is not
     taken on trust: `test_leaf_raises_on_empty_content_so_silence_is_a_failure` exercises it with the
     HTTP layer stubbed to the measured shape, and the RUN is recorded in
-    docs/evidence/unjudged-sentinel-2026-10-18.txt. Both parse branches below are covered there too —
-    findings-without-a-verdict returns FINDINGS (case 2, `test_json_without_a_verdict_is_unjudged_not_clean`),
-    and a reply asserting neither returns UNJUDGED (case 3, same test).
+    docs/evidence/unjudged-sentinel-2026-10-18.txt.
     """
     if not isinstance(text, str) or not text.strip():
         return "UNJUDGED", "[]"
-    start = text.find("{")
-    end = text.rfind("}")
-    codex = isinstance(text, CodexReviewText)
-    if start != -1 and end > start:
-        try:
-            obj = load_review_json(text[start:end + 1])
-            findings = obj.get("findings")
-            default = "FINDINGS" if findings and not codex else ""
-            verdict = str(obj.get("verdict", default)).upper()
-            if (verdict not in ("CLEAN", "FINDINGS")
-                    or not _valid_review_findings(findings)
-                    or (verdict == "FINDINGS" and not findings)):
-                return "UNJUDGED", "[]"
-            findings_json = json.dumps(findings)
-            return ("FINDINGS" if _blocking_findings(findings_json)[0] else verdict), findings_json
-        except (ValueError, RecursionError):
-            pass
-    return "UNJUDGED", "[]"
+    try:
+        obj = load_review_json(text)
+    except (ValueError, RecursionError):
+        return "UNJUDGED", "[]"
+    if not isinstance(obj, dict):
+        return "UNJUDGED", "[]"
+    findings = obj.get("findings")
+    verdict = obj.get("verdict")
+    if (verdict not in ("CLEAN", "FINDINGS")
+            or not _valid_review_findings(findings)
+            or (verdict == "FINDINGS" and not findings)):
+        return "UNJUDGED", "[]"
+    findings_json = json.dumps(findings)
+    return ("FINDINGS" if _blocking_findings(findings_json)[0] else verdict), findings_json
+
 
 
 # Severity policy (operator directive 2026-12-09, task_event #471): CRITICAL and

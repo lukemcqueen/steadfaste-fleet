@@ -276,8 +276,7 @@ def test_json_without_a_verdict_is_unjudged_not_clean():
     assert mcp._extract_verdict('{"verdict": "CLEAN", "findings": []}')[0] == "CLEAN"
     assert mcp._extract_verdict(
         '{"verdict": "FINDINGS", "findings": [{"severity": "high"}]}')[0] == "FINDINGS"
-    # Findings but no verdict key is still an assertion of something to look at.
-    assert mcp._extract_verdict('{"findings": [{"severity": "low"}]}')[0] == "FINDINGS"
+    assert mcp._extract_verdict('{"findings": [{"severity": "low"}]}')[0] == "UNJUDGED"
 
 
 def test_a_stored_unjudged_row_neither_covers_nor_skips():

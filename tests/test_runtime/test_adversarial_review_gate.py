@@ -57,7 +57,7 @@ def test_extract_clean_verdict():
 
 
 def test_extract_findings_verdict():
-    text = 'some prose {"verdict": "FINDINGS", "findings": [{"finding_id": "ADV-1", "severity": "high"}]} trailing'
+    text = '{"verdict": "FINDINGS", "findings": [{"finding_id": "ADV-1", "severity": "high"}]}'
     verdict, findings = mod._extract_verdict(text)
     assert verdict == "FINDINGS"
     assert json.loads(findings)[0]["finding_id"] == "ADV-1"
@@ -182,7 +182,7 @@ def test_a_well_formed_reply_still_parses():
     """The guard must not swallow the normal path."""
     v, f = mod._extract_verdict('{"verdict": "CLEAN", "findings": []}')
     assert v == "CLEAN" and f == "[]"
-    v, f = mod._extract_verdict('prose before {"verdict":"FINDINGS","findings":[{"severity":"low"}]} after')
+    v, f = mod._extract_verdict('{"verdict":"FINDINGS","findings":[{"severity":"low"}]}')
     assert v == "FINDINGS" and json.loads(f) == [{"severity": "low"}]
 
 
