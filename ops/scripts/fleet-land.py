@@ -597,6 +597,24 @@ class Repo:
                 gone.append(rec)
         return sorted(found, key=lambda r: r.get("at", 0)), gone
 
+    def close_record_ready(self, record: dict, locks: list) -> bool:
+        """Admit delegated work only after its exact receipt is written and the owner unlocks."""
+        checkout = record.get("pending_close")
+        if not checkout:
+            return True
+        if any(lock.get("repo_path") == checkout for lock in locks):
+            return False
+        tip = record["tip"]
+        receipt_path = state_dir() / f".reviewed-{self.slug}-{tip}.json"
+        try:
+            with receipt_path.open() as stream:
+                receipt = json.load(stream)
+                return (receipt["verdict"] == "CLEAN" and receipt["tip_sha"] == tip
+                        and str(receipt["cycle_id"]) == record["cycle"]
+                        and os.fstat(stream.fileno()).st_mtime >= record["at"])
+        except (KeyError, OSError, TypeError, ValueError):
+            return False
+
     def other_locks(self) -> list:
         """Live governance locks on any checkout of this repo."""
         live = []
@@ -656,10 +674,17 @@ def record(repo: Repo, cycle: str, task: str, hold: str, expect_tip: str = "", q
         return ""
     repo.dir.mkdir(parents=True, exist_ok=True)
     observed_main = git(repo.path, "rev-parse", "--verify", MAIN).stdout.strip()
-    write_json(path, {"branch": branch, "tip": tip, "cycle": cycle, "task": task,
-                      "repo": str(repo.main), "observed_main": observed_main, "at": time.time()})
+    queued = read_json(path)
+    if queue_only or queued.get("tip") != tip or not queued.get("pending_close"):
+        queued = {"branch": branch, "tip": tip, "cycle": cycle, "task": task,
+                  "repo": str(repo.main), "observed_main": observed_main, "at": time.time()}
+        if queue_only:
+            queued["pending_close"] = str(repo.path)
+        write_json(path, queued)
     if queue_only:
         return f"queued {tip}"
+    if not repo.close_record_ready(queued, repo.other_locks()):
+        return f"queued {tip}; waiting for completed close"
     status = f"python3 {Path(__file__).resolve()} status --repo {repo.main}"
     try:
         start_run(repo)
@@ -959,7 +984,11 @@ class Landing:
         """Check each receipt against the candidate's branch point at this remote tip."""
         rrc = _lib("review-receipt-check")
         ready = []
+        locks = self.repo.other_locks() if any(rec.get("pending_close") for rec in records) else []
         for rec in records:
+            if not self.repo.close_record_ready(rec, locks):
+                self.left_out(rec, "waiting for completed close")
+                continue
             branch_base = out(self.repo.main, "merge-base", base, rec["tip"])
             if branch_base == rec["tip"]:
                 continue
@@ -2016,11 +2045,12 @@ def sweep() -> int:
             continue
         if repo and (repo.enabled() or repo.recovery_paused()) and repo.dir == directory and not landing_running(repo):
             failed, failed_since = last.get("failed") or {}, last.get("failed_since") or {}
-            waiting = [r for r in repo.records() if not recorded_failure(r, failed, failed_since, last.get("at", 0))]
+            locks = repo.other_locks()
+            waiting = [r for r in repo.records() if repo.close_record_ready(r, locks)
+                       and not recorded_failure(r, failed, failed_since, last.get("at", 0))]
             deployment = read_json(repo.pending_deployment) or last.get("deployment") or {}
             pending_deploy = bool(in_flight or unresolved.get("base") or cleanup) or deployment.get("status") in {
                 "pending", "superseded"}
-            locks = repo.other_locks()
             deployment_only = pending_deploy and (not waiting or repo.recovery_paused()) and not any(
                 os.path.realpath(str(lock.get("repo_path"))) == str(repo.main) for lock in locks)
             if waiting or (pending_deploy and (not locks or deployment_only)):

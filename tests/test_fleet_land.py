@@ -97,10 +97,10 @@ class Host:
             self.receipt(tree, tip)
         return tree
 
-    def receipt(self, tree, tip):
+    def receipt(self, tree, tip, *, cycle=None):
         base = git(tree, "merge-base", "origin/main", tip)
         (self.state / f".reviewed-{self.main.name}-{tip}.json").write_text(json.dumps(
-            {"verdict": "CLEAN", "tip_sha": tip, "base_sha": base,
+            {"verdict": "CLEAN", "tip_sha": tip, "base_sha": base, "cycle_id": cycle,
              "reviewed_blobs": self.rrc.range_blobs(tree, base, tip)}))
 
     def test_receipt(self, tree):
@@ -1676,12 +1676,40 @@ def test_exact_ready_record_survives_worker_start_failure(host, monkeypatch):
         raise OSError("process unavailable")
 
     assert host.land.record(repo, "7", "task", "", expect_tip=tip, queue_only=True) == f"queued {tip}"
+    host.receipt(tree, tip, cycle=7)
     with monkeypatch.context() as outage:
         outage.setattr(host.land, "start_run", failed_start)
         result = host.land.record(repo, "7", "task", "", expect_tip=tip)
     assert result == f"queued {tip}; worker startup failed: process unavailable"
     assert [record["tip"] for record in repo.records()] == [tip]
     assert host.land.sweep() == 0 and host.started == [("--if-idle",)]
+
+def test_incomplete_close_cannot_publish_a_reviewed_queued_tip(tmp_path, monkeypatch):
+    host = Host(tmp_path, monkeypatch, publish=True)
+    tree = host.branch("one", 1)
+    repo = host.land.Repo(tree)
+    base, tip = git(host.origin, "rev-parse", "main"), git(tree, "rev-parse", "HEAD")
+    lock = host.lock(tree)
+    assert host.land.record(repo, "7", "task-wt-one", "", expect_tip=tip, queue_only=True) == f"queued {tip}"
+
+    def assert_waiting():
+        assert host.land.sweep() == 0 and not host.started
+        result = host.run()
+        assert not result["landed"] and not host.runs()
+        assert git(host.origin, "rev-parse", "main") == base
+        assert not git(host.origin, "for-each-ref", "refs/heads/ci/")
+
+    assert_waiting()
+    lock.unlink()
+    assert_waiting()
+    lock = host.lock(tree)
+    host.receipt(tree, tip, cycle=7)
+    assert_waiting()
+    lock.unlink()
+    assert host.land.sweep() == 0 and host.started == [("--if-idle",)]
+    assert host.run()["landed"] == ["one"]
+    assert host.on_main(tree)
+
 
 
 def test_worker_publishes_combined_closed_work_before_tests_with_an_active_peer(tmp_path, monkeypatch):

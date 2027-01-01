@@ -1266,14 +1266,6 @@ def _release_lock_after_metadata_refusal(cycle_id: int, verdict: str, reason: st
     return resolved
 
 
-def _unwritten_blocker_state(marker):
-    state = {"blobs": dict(marker.get("unrecorded_blobs") or {}),
-             "groups": dict(marker.get("unrecorded_context") or {})}
-    if history := marker.get("unrecorded_history"):
-        state["history"] = history
-    return state
-
-
 def _mark_close_refused(cycle_id: int, verdict: str, findings_json: str,
                         state: dict | None = None, *, unrecorded_blobs=None, unrecorded_context=None,
                         bulk_continuation=None, publication_blocker=False) -> None:
@@ -2743,13 +2735,6 @@ def _bulk_repo_key(repo: Path, deadline=None) -> str:
     return str(common) if common is not None else ""
 
 
-def _bulk_seconds_left(deadline: float) -> float:
-    left = deadline - time.monotonic()
-    if left <= 0:
-        raise TimeoutError("the close window was exhausted during bulk review preparation")
-    return left
-
-
 def _bulk_git_timeout(deadline, limit=15):
     return limit if deadline is None else min(limit, _bulk_seconds_left(deadline))
 
@@ -2852,6 +2837,12 @@ def _bulk_blob_reviews(template: str, ctx: dict, candidates, run_reviewer,
 
 from fleet_lib.review_patch import valid_review_findings as _valid_review_findings  # noqa: E402
 from fleet_lib.review_patch import (  # noqa: E402
+    bulk_context_matches as _bulk_context_matches,
+    bulk_diff_identity as _bulk_diff_identity,
+    bulk_recorded_rows as _bulk_recorded_rows,
+    bulk_reviewer_label as _bulk_reviewer_label,
+    bulk_seconds_left as _bulk_seconds_left,
+    unwritten_blocker_state as _unwritten_blocker_state,
     remember_unwritten_blockers, retire_unwritten_group, unwritten_groups, unwritten_versions,
 )
 
@@ -2860,32 +2851,6 @@ def _bulk_blob_reply(text: str, wave: list[tuple[str, str]]) -> dict[str, dict]:
     from fleet_lib.review_patch import validate_review_reply
 
     return validate_review_reply(load_review_json(text), wave, BLOCKING_SEVERITIES)
-
-
-def _bulk_context_matches(path, encoded_context, keys, review_range) -> bool:
-    try:
-        context = json.loads(encoded_context)
-    except (ValueError, TypeError):
-        return False
-    return (isinstance(context, dict) and path in context
-            and all(identity == (list(keys[p][2:4]) if p in keys else ["unchanged", *review_range])
-                    for p, identity in context.items()))
-
-
-def _bulk_diff_identity(diff: str) -> str:
-    return hashlib.sha256(b"rendered-git-patch-v1\0" + diff.encode("utf-8")).hexdigest()
-
-
-def _bulk_recorded_rows(conn, keys, deadline):
-    rows = {}
-    for path, key in keys.items():
-        _bulk_seconds_left(deadline)
-        recorded = conn.execute(
-            "SELECT verdict, findings_json, reviewer_model, batch_context, write_id FROM bulk_path_reviews"
-            " WHERE repo_key=? AND path=? AND blob_sha=? AND diff_hash=? AND rules_rev=?", key).fetchone()
-        if recorded:
-            rows[path] = dict(recorded)
-    return rows
 
 
 def _bulk_model_matches(row, required_models):
@@ -3031,10 +2996,6 @@ def _bulk_covered_paths(rows):
         if not blocking and (row["verdict"] == "CLEAN" or (row["verdict"] == "FINDINGS" and notes)):
             covered.add(path)
     return covered
-
-
-def _bulk_reviewer_label(rows) -> str:
-    return ", ".join(sorted({row["reviewer_model"] for row in rows if row.get("reviewer_model")}))
 
 
 def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, deadline, reviewer_label,
@@ -9689,7 +9650,7 @@ def _review_committed_range(lock: dict, cycle: dict, force: bool,
                 log.info("self-adversarial review: cycle %s CLEAN (stored, artifact unchanged — a "
                          "note-only change does not re-open it)", cycle.get("id"))
                 _clear_close_refused(cycle.get("id"), lock)
-                return None
+                return _collect_mediums(_stored_range_mediums(stored), cycle) if medium_gate else None
             _block, _annot = _blocking_findings(stored.get("findings_json") or "[]")
             if not _block:
                 log.info("self-adversarial review: cycle %s stored %s but no critical/high (%d "
@@ -9863,7 +9824,7 @@ def _review_committed_range(lock: dict, cycle: dict, force: bool,
         cycle["_fresh_range_clean"] = True
         log.info("self-adversarial review: cycle %s CLEAN", cycle.get("id"))
         _clear_close_refused(cycle.get("id"), lock)
-        return None
+        return _collect_mediums(json.loads(findings_json), cycle) if medium_gate else None
 
     # Severity policy (#471): CRITICAL/HIGH block; MEDIUM/LOW annotate. Annotating
     # findings are NOT discarded — they stay in the stored review row (findings_json,
@@ -10314,7 +10275,7 @@ def _end_change(args: dict) -> CallToolResult:
     elif local_only:
         receipt_fail = _RECEIPT_NO_OP + "local history has no published baseline"
     else:
-        receipt_fail = _write_review_receipt(task_id, args, state=lock, **receipt_options)
+        receipt_fail = _write_review_receipt(row["id"] if delegated_tests else task_id, args, state=lock, **receipt_options)
     if (bulk_coverage is not None or focused_range is not None) and (
             receipt_fail and not receipt_fail.startswith(_RECEIPT_NO_OP)):
         return CallToolResult(content=[TextContent(type="text", text=(

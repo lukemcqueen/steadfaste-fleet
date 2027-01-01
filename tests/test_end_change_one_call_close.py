@@ -751,6 +751,35 @@ def test_durable_bulk_blocker_is_retained_if_aggregate_recording_was_interrupted
     assert "passed bulk re-review" in accepted.content[0].text
 
 
+def test_clean_range_medium_must_be_documented_on_fresh_and_cached_close(gov, monkeypatch):
+    mod, state = gov
+    base = subprocess.check_output(["git", "rev-parse", "HEAD^"], text=True).strip()
+    tip = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    subprocess.run(["git", "remote", "add", "origin", "."], check=True)
+    subprocess.run(["git", "update-ref", "refs/remotes/origin/main", base], check=True)
+    monkeypatch.setattr(mod, "_focused_review_gate",
+                        lambda _, cycle: cycle.update(_focused_review_range=(base, tip)))
+    monkeypatch.setattr(mod, "_review_skip_needed", lambda _: (False, "B"))
+    monkeypatch.setattr(mod, "_review_template_text", lambda _: mod.REVIEW_MARKER)
+    monkeypatch.setattr(mod, "_review_bulk_gate", lambda _, cycle, **kw: cycle.update(_bulk_rows={}))
+    calls = []
+    finding = {"finding_id": "ADV-clean-medium", "severity": "medium", "target": "work.txt",
+               "technique": "unverified-claim", "evidence": "example", "recommendation": "document the limit"}
+
+    def reviewer(*args, **kwargs):
+        calls.append(1)
+        return json.dumps({"verdict": "CLEAN", "findings": [finding]})
+
+    monkeypatch.setattr(mod, "_call_reviewer", reviewer)
+    args = {"task_id": "oc-1", "note": "test result", "completeness": 8, "quality": 8, "progress": 8}
+    for attempt in (args, {"task_id": "oc-1"}):
+        result = mod._end_change(attempt)
+        assert finding["finding_id"] in result.content[0].text and _locks(state)
+    result = mod._end_change({"task_id": "oc-1", "note": "Known limits: ADV-clean-medium — Fixture scope."})
+    assert not _locks(state), result.content[0].text
+    assert len(calls) == 1
+
+
 def test_bulk_continuation_requires_the_stored_range_medium_disposition(gov, monkeypatch):
     mod, state = gov
     range_calls = []

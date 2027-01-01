@@ -1,6 +1,7 @@
 """Prepare bounded Git review requests and check exact verdicts."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import selectors
@@ -190,4 +191,50 @@ def validate_review_reply(reply, wave: list[tuple[str, str]], blocking_severitie
                       "findings_json": json.dumps(marked)}
     if pending:
         raise ValueError(f"review batch omitted {len(pending)} requested file verdict(s)")
+    return rows
+
+
+
+def bulk_context_matches(path, encoded_context, keys, review_range) -> bool:
+    try:
+        context = json.loads(encoded_context)
+    except (ValueError, TypeError):
+        return False
+    return (isinstance(context, dict) and path in context
+            and all(identity == (list(keys[p][2:4]) if p in keys else ["unchanged", *review_range])
+                    for p, identity in context.items()))
+
+
+def bulk_diff_identity(diff: str) -> str:
+    return hashlib.sha256(b"rendered-git-patch-v1\0" + diff.encode("utf-8")).hexdigest()
+
+
+def unwritten_blocker_state(marker):
+    state = {"blobs": dict(marker.get("unrecorded_blobs") or {}),
+             "groups": dict(marker.get("unrecorded_context") or {})}
+    if history := marker.get("unrecorded_history"):
+        state["history"] = history
+    return state
+
+
+def bulk_reviewer_label(rows) -> str:
+    return ", ".join(sorted({row["reviewer_model"] for row in rows if row.get("reviewer_model")}))
+
+
+def bulk_seconds_left(deadline: float) -> float:
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError("the close window was exhausted during bulk review preparation")
+    return left
+
+
+def bulk_recorded_rows(conn, keys, deadline):
+    rows = {}
+    for path, key in keys.items():
+        bulk_seconds_left(deadline)
+        recorded = conn.execute(
+            "SELECT verdict, findings_json, reviewer_model, batch_context, write_id FROM bulk_path_reviews"
+            " WHERE repo_key=? AND path=? AND blob_sha=? AND diff_hash=? AND rules_rev=?", key).fetchone()
+        if recorded:
+            rows[path] = dict(recorded)
     return rows
