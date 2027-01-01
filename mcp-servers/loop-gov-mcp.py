@@ -3126,6 +3126,7 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
     unpersisted_blockers = {}
     unrecorded_context = {}
     blockers_before = {}
+    pending_before = set()
     write_failed = False
     codex_error = ""
     transient_failure = False
@@ -3166,8 +3167,9 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
         expected_blockers = ctx.get("expected_blockers")
         if expected_blockers is not None and blockers_before != expected_blockers:
             raise _FocusedReviewRangeChanged("The outstanding exact blocker verdicts changed. Supply updated evidence.")
+        pending_before = set(blobs) - _bulk_covered_paths(rows)
         expected_remaining = ctx.get("expected_remaining")
-        if expected_remaining is not None and set(blobs) - _bulk_covered_paths(rows) != set(expected_remaining):
+        if expected_remaining is not None and pending_before != set(expected_remaining):
             raise _FocusedReviewRangeChanged("The outstanding exact review paths changed. Supply updated evidence.")
         original_force = force_review
         if _bulk_blocker_siblings(rows, original_force) - original_force:
@@ -3264,9 +3266,11 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
         "bulk_rows": rows, "codex_error": codex_error, "write_failed": write_failed,
         "unrecorded_blobs": {path: blobs[path] for path in unpersisted_blockers},
         "unrecorded_context": unrecorded_context,
-        "progressed_blockers": blockers_after if durable_progress else {},
+        "blocker_versions": blockers_after,
         "durable_progress": durable_progress,
-        "transient_failure": transient_failure,
+        "new_blockers": bool(blockers_after.items() - blockers_before.items()),
+        "retry_scope": {"blockers": blockers_before, "remaining": sorted(pending_before)}
+        if transient_failure else None,
         "recorded_forced_context": bool(force_review == ctx.get("force_review") and force_review and force_recorded),
         "bulk_coverage": (base, head, ctx["rules_rev"], {path: blobs[path] for path in covered},
                           {path: keys[path][3] for path in covered},
@@ -3467,20 +3471,23 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
     if pb.get("calls"):
         log.info("bulk close review: reviewed %d blob(s) of the push range in one request "
                  "(%d still unreviewed)", pb["calls"], len(remaining))
-    continuation = cycle.get("_bulk_continuation") if pb.get("transient_failure") else None
-    pending_paths = set(pb.get("remaining_paths", ()))
-    expected_paths = set(cycle.get("_bulk_expected_remaining") or ())
-    progressed = retired_unwritten or pb.get("durable_progress") or (
-        pb.get("calls") and not pb.get("blocking") and pending_paths < expected_paths
-    )
-    if progressed and pending_paths and ctx["recheck_blockers"] and ctx["focused_range"]:
-        continuation = {
-            "note": hashlib.sha256(cycle["outcome_note"].encode()).hexdigest(),
-            "range": list(ctx["focused_range"]),
-            "blockers": pb.get("progressed_blockers") or {},
-            "remaining": sorted(pending_paths),
-        }
-    continuation_options = {"bulk_continuation": continuation} if continuation else {}
+    continuation_options = {}
+    if ctx["recheck_blockers"] and ctx["focused_range"]:
+        retry_scope = pb.get("retry_scope")
+        pending_paths = set(pb.get("remaining_paths", ()))
+        expected_paths = set(cycle.get("_bulk_expected_remaining") or ())
+        progressed = not pb.get("new_blockers") and (
+            retired_unwritten or pb.get("durable_progress")
+            or (pb.get("calls") and pending_paths < expected_paths)
+        )
+        if progressed and pending_paths and not pb.get("unrecorded_blobs"):
+            retry_scope = {"blockers": pb.get("blocker_versions", {}), "remaining": sorted(pending_paths)}
+        if retry_scope and retry_scope["remaining"]:
+            continuation_options["bulk_continuation"] = {
+                **retry_scope,
+                "note": hashlib.sha256(cycle["outcome_note"].encode()).hexdigest(),
+                "range": list(ctx["focused_range"]),
+            }
     if pb.get("blocking"):
         _fj = json.dumps(pb["blocking"])
         log.error("per-blob close pass: %d blocking finding(s) — refusing the close",
@@ -8668,7 +8675,6 @@ def _rereview_change(args: dict) -> CallToolResult:
         if continuing_bulk:
             cycle["_bulk_expected_blockers"] = continuation["blockers"]
             cycle["_bulk_expected_remaining"] = continuation.get("remaining")
-            cycle["_bulk_continuation"] = continuation
 
         # Recovery of an unwritten batch can need multiple review windows. Its
         # already-admitted evidence may continue only while that write debt remains.

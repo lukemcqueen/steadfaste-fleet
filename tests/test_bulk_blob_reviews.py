@@ -802,11 +802,12 @@ def test_explicit_rereview_can_recover_an_unrecorded_blocker_without_changing_th
 
 
 
-@pytest.mark.parametrize(("continuing_blocker", "independent_path", "obsolete"), [
-    (False, False, False), (True, False, False), (False, True, False), (False, True, True),
+@pytest.mark.parametrize(("continuing_blocker", "independent_path", "variant"), [
+    (False, False, None), (True, False, None), (False, True, None), (False, True, "obsolete"),
+    (False, True, "mixed"),
 ])
 def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_byte_limit(
-    batch, monkeypatch, continuing_blocker, independent_path, obsolete
+    batch, monkeypatch, continuing_blocker, independent_path, variant
 ):
     mod, template, blobs, diffs = batch
     repo = Path("/tmp")
@@ -847,6 +848,17 @@ def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_by
                                 unrecorded_blobs=failed["unrecorded_blobs"],
                                 unrecorded_context=failed["unrecorded_context"])
 
+    if variant == "mixed":
+        def durable_blocker(prompt, timeout):
+            replies = _response(mod, prompt)
+            replies[0].update(verdict="FINDINGS", findings=[_finding("high", target="f03.py")])
+            return json.dumps({"files": replies})
+
+        judged = mod._complete_blob_reviews(
+            repo, template, {"head_sha": "test-head", "force_review": {"f03.py", "f04.py"}},
+            durable_blocker, cap=2, reviewer_label="fixture", bulk=True)
+        assert judged["verdicts"]["f03.py"] == "FINDINGS"
+
     sizes = {path: mod._bulk_file(repo, "test-base", "test-head", path, blobs[path], time.monotonic() + 10)[1]
              for path in paths}
     byte_limit = max(sum(sizes[p] for p in group) for group in expected_groups) + 150
@@ -879,7 +891,7 @@ def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_by
         blobs["z-uncovered.py"] = "f" * 40
         diffs["z-uncovered.py"] = "diff for z-uncovered.py\n+independent\n"
     args = {"task_id": "recovery", "note": "New evidence for both original blocking batches."}
-    if obsolete:
+    if variant == "obsolete":
         blobs[paths[0]] = "a" * 40
         diffs[paths[0]] += "+fix the first original blocker\n"
         assert "Cannot close yet" in mod._rereview_change(args).content[0].text
@@ -899,6 +911,15 @@ def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_by
         else:
             pytest.fail("persisted review batches did not converge")
         assert {path for group in calls[1:] for path in group} == pending
+        return
+    if variant == "mixed":
+        assert "blocking finding" in mod._rereview_change(args).content[0].text
+        assert "blocking finding" in mod._rereview_change(args).content[0].text
+        resume = lock["close_refused"]["bulk_continuation"]
+        assert list(resume["blockers"]) == ["f03.py"]
+        assert "Cannot close yet" in mod._rereview_change(args).content[0].text
+        assert "passed bulk re-review" in mod._rereview_change(args).content[0].text
+        assert calls == [*expected_groups, ["f03.py", "f04.py"], ["z-uncovered.py"]]
         return
     first = mod._rereview_change(args)
     assert lock["close_refused"]["unrecorded_blobs"] == {paths[1]: blobs[paths[1]]}
@@ -986,7 +1007,8 @@ def test_rereview_preserves_durable_blocker_scope_when_sibling_is_independently_
 
 @pytest.mark.parametrize(("overlap", "uncovered", "retry"), [
     (True, False, None), (False, False, "blocked timeout"),
-    (False, True, None), (False, True, "pending timeout"), (False, True, "coverage moved"),
+    (False, False, "first timeout"), (False, True, None), (False, True, "pending timeout"),
+    (False, True, "coverage moved"),
 ])
 def test_rereview_resumes_durable_blocker_contexts_with_the_same_evidence(batch, monkeypatch, overlap, uncovered,
                                                                          retry):
@@ -1048,6 +1070,18 @@ def test_rereview_resumes_durable_blocker_contexts_with_the_same_evidence(batch,
         blobs["z-uncovered.py"] = "f" * 40
         diffs["z-uncovered.py"] = "diff for z-uncovered.py\n+independent\n"
     args = {"task_id": "recovery", "note": "Corrected both original review findings."}
+    def timeout(*args, **kwargs):
+        raise mod.CodexReviewTimeout("fixture transport timed out before a verdict")
+
+    if retry == "first timeout":
+        with monkeypatch.context() as transport:
+            transport.setattr(mod, "_call_reviewer", timeout)
+            timed_out = mod._rereview_change(args)
+        assert "blocking finding" in timed_out.content[0].text
+        first_scope = lock["close_refused"]["bulk_continuation"]
+        assert set(first_scope["blockers"]) == {scope[0] for scope in scopes}
+        assert not calls
+
     order = scopes[::-1] if overlap else scopes
     blocked = mod._rereview_change(args)
     assert "blocking finding" in blocked.content[0].text and calls == [order[0]]
@@ -1059,9 +1093,6 @@ def test_rereview_resumes_durable_blocker_contexts_with_the_same_evidence(batch,
                       lambda _, cycle: cycle.update(_focused_review_range=("test-base", "other-head")))
         assert "the tested range changed" in mod._rereview_change(args).content[0].text
         assert calls == [order[0]]
-    def timeout(*args, **kwargs):
-        raise mod.CodexReviewTimeout("fixture transport timed out before a verdict")
-
     if retry == "blocked timeout":
         with monkeypatch.context() as transport:
             transport.setattr(mod, "_call_reviewer", timeout)
