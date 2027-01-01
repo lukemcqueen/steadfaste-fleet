@@ -26,7 +26,6 @@ import json
 import logging
 import os
 import re
-import selectors
 import shlex
 import signal
 import sqlite3
@@ -2817,32 +2816,12 @@ def _bulk_file_size_error(path, *, entry_bytes=None):
 
 
 def _bulk_patch(repo, path, args, deadline):
-    """Read at most one file's byte allowance and always reap Git."""
-    deadline = min(deadline, time.monotonic() + 15)
-    argv = ["git", "-C", str(repo), "--no-replace-objects", *args]
-    env = {**os.environ, "LC_ALL": "C"}
-    # Git lets this legacy variable override even the explicit -U3 flag.
-    env.pop("GIT_DIFF_OPTS", None)
-    output = bytearray()
-    with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env) as proc:
-        try:
-            with selectors.DefaultSelector() as selector:
-                selector.register(proc.stdout, selectors.EVENT_READ)
-                while True:
-                    if not selector.select(_bulk_seconds_left(deadline)):
-                        raise subprocess.TimeoutExpired(argv, 15)
-                    chunk = os.read(proc.stdout.fileno(), min(8192, BULK_REVIEW_FILE_BYTES + 1 - len(output)))
-                    if not chunk:
-                        break
-                    output.extend(chunk)
-                    if len(output) > BULK_REVIEW_FILE_BYTES:
-                        raise _bulk_file_size_error(path)
-            if proc.wait(timeout=_bulk_seconds_left(deadline)) != 0:
-                raise subprocess.CalledProcessError(proc.returncode, argv)
-        finally:
-            if proc.poll() is None:
-                proc.kill()
-    return output.decode("utf-8")
+    from fleet_lib.review_patch import ReviewPatchTooLarge, read_git_patch
+
+    try:
+        return read_git_patch(repo, args, deadline, BULK_REVIEW_FILE_BYTES)
+    except ReviewPatchTooLarge as exc:
+        raise _bulk_file_size_error(path) from exc
 
 
 def _bulk_file(repo: Path, base: str, head: str, path: str, sha: str,

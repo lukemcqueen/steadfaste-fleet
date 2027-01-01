@@ -1113,6 +1113,7 @@ register "ops/scripts/fleet_lib/__init__.py"      "${FLEET_DEPLOY_HOME}/scripts/
 # adversarial-review.py; ADVERSARIAL_REVIEW_BACKEND=claude turns it on per host.
 register "ops/scripts/fleet_lib/claude_reviewer.py" "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/claude_reviewer.py"
 register "ops/scripts/fleet_lib/codex_reviewer.py"  "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/codex_reviewer.py"
+register "ops/scripts/fleet_lib/review_patch.py"    "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/review_patch.py"
 register "ops/scripts/fleet_lib/codex_rpc.py"       "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/codex_rpc.py"
 register "ops/scripts/fleet_lib/codex_usage_defaults.py" "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/codex_usage_defaults.py"
 register "ops/scripts/fleet_lib/context_budget.py" "${FLEET_DEPLOY_HOME}/scripts/fleet_lib/context_budget.py"
