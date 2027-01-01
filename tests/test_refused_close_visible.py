@@ -535,7 +535,7 @@ def test_interleaved_receipt_writers_publish_only_their_own_payload(tmp_path, mo
     git("config", "remote.origin.url", ".")
     git("update-ref", "refs/remotes/origin/main", base)
     (repo / "change.txt").write_text("reviewed file")
-    git("add", "change.txt")
+    git("add", "-A")
     git("commit", "-qm", "reviewed change")
     head = git("rev-parse", "HEAD")
     lock = {"repo_path": str(repo), "repo_slug": SLUG}

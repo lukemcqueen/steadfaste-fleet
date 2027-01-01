@@ -2735,10 +2735,6 @@ def _bulk_repo_key(repo: Path, deadline=None) -> str:
     return str(common) if common is not None else ""
 
 
-def _bulk_git_timeout(deadline, limit=15):
-    return limit if deadline is None else min(limit, _bulk_seconds_left(deadline))
-
-
 class _FocusedReviewRangeChanged(ValueError):
     """The live range admitted by the focused receipt could not be confirmed."""
 
@@ -2839,6 +2835,7 @@ from fleet_lib.review_patch import valid_review_findings as _valid_review_findin
 from fleet_lib.review_patch import (  # noqa: E402
     bulk_context_matches as _bulk_context_matches,
     bulk_diff_identity as _bulk_diff_identity,
+    bulk_git_timeout as _bulk_git_timeout,
     bulk_recorded_rows as _bulk_recorded_rows,
     bulk_reviewer_label as _bulk_reviewer_label,
     bulk_seconds_left as _bulk_seconds_left,

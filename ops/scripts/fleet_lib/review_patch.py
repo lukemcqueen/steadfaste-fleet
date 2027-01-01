@@ -238,3 +238,7 @@ def bulk_recorded_rows(conn, keys, deadline):
         if recorded:
             rows[path] = dict(recorded)
     return rows
+
+
+def bulk_git_timeout(deadline, limit=15):
+    return limit if deadline is None else min(limit, bulk_seconds_left(deadline))
