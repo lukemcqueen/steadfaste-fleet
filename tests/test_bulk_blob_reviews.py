@@ -948,15 +948,15 @@ def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_by
         return
     first = mod._rereview_change(args)
     assert lock["close_refused"]["unrecorded_blobs"] == {paths[1]: blobs[paths[1]]}
-    original_sibling = blobs[paths[2]]
-    with monkeypatch.context() as moved:
-        moved.setitem(blobs, paths[2], "a" * 40)
-        moved.setattr(mod, "_focused_review_gate",
-                      lambda _, cycle: cycle.update(_focused_review_range=("test-base", "new-sibling-tip")))
-        assert "the tested range changed" in mod._rereview_change(args).content[0].text
-        assert calls == [expected_groups[0]]
-    assert blobs[paths[2]] == original_sibling
     if not continuing_blocker:
+        original_sibling = blobs[paths[2]]
+        with monkeypatch.context() as moved:
+            moved.setitem(blobs, paths[2], "a" * 40)
+            moved.setattr(mod, "_focused_review_gate",
+                          lambda _, cycle: cycle.update(_focused_review_range=("test-base", "new-sibling-tip")))
+            assert "the tested range changed" in mod._rereview_change(args).content[0].text
+            assert calls == [expected_groups[0]]
+        assert blobs[paths[2]] == original_sibling
         with monkeypatch.context() as removed:
             removed.delitem(blobs, paths[2])
             refused = mod._rereview_change({**args, "note": "A sibling was reverted to the range base."})
@@ -964,6 +964,10 @@ def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_by
             assert calls == [expected_groups[0]]
     if continuing_blocker:
         assert "blocking finding" in first.content[0].text
+        assert "unrecorded_resume_note" not in lock["close_refused"]
+        assert "note is unchanged" in mod._rereview_change(args).content[0].text
+        assert calls == [expected_groups[0]]
+        args = {**args, "note": "Additional evidence addresses the newly recorded blocker."}
         assert mod._rereview_change(args).is_error
         assert lock["close_refused"]["unrecorded_blobs"] == {paths[1]: blobs[paths[1]]}
     elif independent_path:
@@ -1034,7 +1038,7 @@ def test_rereview_preserves_durable_blocker_scope_when_sibling_is_independently_
     (True, False, None), (False, False, "blocked timeout"),
     (False, False, "first timeout"), (False, False, "exhausted first deadline"),
     (False, True, None), (False, True, "pending timeout"),
-    (False, True, "coverage moved"),
+    (False, True, "coverage moved"), (False, True, "all fixed"),
 ])
 def test_rereview_resumes_durable_blocker_contexts_with_the_same_evidence(batch, monkeypatch, overlap, uncovered,
                                                                          retry):
@@ -1096,6 +1100,27 @@ def test_rereview_resumes_durable_blocker_contexts_with_the_same_evidence(batch,
         blobs["z-uncovered.py"] = "f" * 40
         diffs["z-uncovered.py"] = "diff for z-uncovered.py\n+independent\n"
     args = {"task_id": "recovery", "note": "Corrected both original review findings."}
+    if retry == "all fixed":
+        for index, scope in enumerate(scopes, 1):
+            path = scope[0]
+            blobs[path] = f"{index + 32:040x}"
+            diffs[path] += "+fixed original blocker\n"
+        response = mod._rereview_change(args)
+        assert "Cannot close yet" in response.content[0].text
+        pending = set(lock["close_refused"]["bulk_continuation"]["remaining"])
+        assert pending and len(calls) == 1
+        for _ in range(len(pending)):
+            response = mod._rereview_change(args)
+            if "passed bulk re-review" in response.content[0].text:
+                break
+            following = set(lock["close_refused"]["bulk_continuation"]["remaining"])
+            assert following < pending
+            pending = following
+        else:
+            pytest.fail("changing every original blocker did not permit continued exact review")
+        assert "close_refused" not in lock
+        return
+
     def timeout(*args, **kwargs):
         raise mod.CodexReviewTimeout("fixture transport timed out before a verdict")
 

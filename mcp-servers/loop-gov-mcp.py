@@ -1304,7 +1304,7 @@ def _retire_unrecorded_group(group, live, lock, *, obsolete=()):
 
 def _mark_close_refused(cycle_id: int, verdict: str, findings_json: str,
                         state: dict | None = None, *, unrecorded_blobs=None, unrecorded_context=None,
-                        bulk_continuation=None) -> None:
+                        bulk_continuation=None, fresh_blocking_reply=False) -> None:
     """Record ON THE LOCK that the adversarial review refused this close.
 
     Why this exists (2026-10-02, Luke: "will your lock issue be a continual
@@ -1356,7 +1356,7 @@ def _mark_close_refused(cycle_id: int, verdict: str, findings_json: str,
             contexts[path] = [list(group) for group in sorted(groups)]
         if saved := {**prior_blobs, **(unrecorded_blobs or {})}:
             lock_state["close_refused"].update(unrecorded_blobs=saved, unrecorded_context=contexts)
-            if not unrecorded_blobs and previous.get("unrecorded_resume_note"):
+            if not (unrecorded_blobs or fresh_blocking_reply) and previous.get("unrecorded_resume_note"):
                 lock_state["close_refused"].update(
                     unrecorded_resume_note=previous["unrecorded_resume_note"],
                     unrecorded_resume_range=previous.get("unrecorded_resume_range"),
@@ -3272,7 +3272,8 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
         "unrecorded_context": unrecorded_context,
         "blocker_versions": blockers_after,
         "durable_progress": durable_progress,
-        "new_blockers": bool(blockers_after.items() - blockers_before.items()),
+        "new_blockers": any(_blocking_findings(row["findings_json"])[0] for row in replies.values()),
+        "pending_before": pending_before,
         "retry_scope": {"blockers": blockers_before, "remaining": sorted(pending_before)}
         if transient_failure else None,
         "recorded_forced_context": bool(force_review == ctx.get("force_review") and force_review and force_recorded),
@@ -3479,10 +3480,10 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
     if ctx["recheck_blockers"] and ctx["focused_range"]:
         retry_scope = pb.get("retry_scope")
         pending_paths = set(pb.get("remaining_paths", ()))
-        expected_paths = set(cycle.get("_bulk_expected_remaining") or ())
+        pending_before = set(pb.get("pending_before", ()))
         progressed = not pb.get("new_blockers") and (
             retired_unwritten or pb.get("durable_progress")
-            or (pb.get("calls") and pending_paths < expected_paths)
+            or (pb.get("calls") and pending_paths < pending_before)
         )
         if progressed and pending_paths and not pb.get("unrecorded_blobs"):
             retry_scope = {"blockers": pb.get("blocker_versions", {}), "remaining": sorted(pending_paths)}
@@ -3492,6 +3493,8 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
                 "note": hashlib.sha256(cycle["outcome_note"].encode()).hexdigest(),
                 "range": list(ctx["focused_range"]),
             }
+    if pb.get("new_blockers") and (lock.get("close_refused") or {}).get("unrecorded_resume_note"):
+        continuation_options["fresh_blocking_reply"] = True
     if pb.get("blocking"):
         _fj = json.dumps(pb["blocking"])
         log.error("per-blob close pass: %d blocking finding(s) — refusing the close",
