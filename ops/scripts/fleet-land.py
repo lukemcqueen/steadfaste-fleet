@@ -601,13 +601,20 @@ class Repo:
             tip = rec.get("tip", "")
             if not tip:
                 continue
-            if not include_landed and is_ancestor(self.main, tip, MAIN):
-                if prune:
-                    self.remove_record(rec)
-            elif is_ancestor(self.main, tip, f"refs/heads/{rec['branch']}"):
-                found.append(rec)
-            else:
-                gone.append(rec)
+            branch = f"refs/heads/{rec['branch']}"
+            try:
+                if not include_landed and is_ancestor(self.main, tip, MAIN, strict=True):
+                    if prune:
+                        self.remove_record(rec)
+                    continue
+                exists = git(self.main, "show-ref", "--verify", "--quiet", branch)
+                if exists.returncode == 1:
+                    gone.append(rec)
+                elif exists.returncode == 0:
+                    target = found if is_ancestor(self.main, tip, branch, strict=True) else gone
+                    target.append(rec)
+            except Stop:
+                continue  # Indeterminate ancestry cannot delete a queued record.
         return sorted(found, key=lambda r: r.get("at", 0)), gone
 
     def close_record_ready(self, record: dict, locks: list) -> bool:
@@ -680,8 +687,9 @@ def record(repo: Repo, cycle: str, task: str, hold: str, expect_tip: str = "", q
         raise Stop("reviewed tip no longer matches the source branch")
     with repo.queue_lock():
         reservation = read_json(repo.in_flight)
-        if (branch in reservation.get("branches", ())
-                or any(entry.get("branch") == branch for entry in reservation.get("candidates", ()))):
+        reserved = next((entry for entry in reservation.get("candidates", ()) if entry.get("branch") == branch), None)
+        has_reservation = reserved is not None or branch in reservation.get("branches", ())
+        if has_reservation and (hold or not reserved or reserved.get("tip") == tip):
             return f"{branch} already has a promotion reserved; waiting for its remote result"
         if hold:
             if not path.is_file() and is_ancestor(repo.path, tip, MAIN):
@@ -702,6 +710,8 @@ def record(repo: Repo, cycle: str, task: str, hold: str, expect_tip: str = "", q
         return f"queued {tip}"
     if not repo.close_record_ready(queued, repo.other_locks()):
         return f"queued {tip}; waiting for completed close"
+    if has_reservation:
+        return f"queued {tip}; the release worker will pick it up after the reserved push"
     status = f"python3 {Path(__file__).resolve()} status --repo {repo.main}"
     try:
         start_run(repo)
@@ -1887,11 +1897,13 @@ class Landing:
             else:
                 self.result["notes"].append(f"deployment verification failed for {tip[:9]} (exit {rc}; log: {self.repo.log})")
         else:
-            if not is_ancestor(main, "main", MAIN):
-                self.result["notes"].append(f"{main} was not updated: it has commits that are not on origin")
-                return
             try:
-                self.fast_forward_deployment_checkout({}, out(main, "rev-parse", MAIN), self.recovery_guard)
+                remote_tip = self.fetch()
+                if pending.get("tip") and not is_ancestor(main, pending["tip"], remote_tip, strict=True):
+                    raise Stop(f"pending tip {pending['tip'][:9]} is not in current main")
+                if not is_ancestor(main, "main", remote_tip, strict=True):
+                    raise Stop("it has commits that are not on origin")
+                self.fast_forward_deployment_checkout({}, remote_tip, self.recovery_guard)
             except Stop as exc:
                 self.result["notes"].append(f"{main} was not updated: {exc}")
             else:

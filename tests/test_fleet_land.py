@@ -1874,6 +1874,78 @@ def test_interrupted_accepted_push_retains_dirty_ordinary_checkout_for_sweep(hos
     assert git(host.main, "rev-parse", "HEAD") == tip and not repo.pending_deployment.exists()
 
 
+def test_gone_cleanup_preserves_branch_when_ancestry_query_fails(host, monkeypatch):
+    topic = host.branch("one", 1)
+    repo = host.land.Repo(topic)
+    tip = git(topic, "rev-parse", "HEAD")
+    host.close(topic)
+    actual = host.land.git
+
+    def fail(repo, *args, **kwargs):
+        if args == ("merge-base", "--is-ancestor", tip, "refs/heads/one"):
+            return subprocess.CompletedProcess(args, 128, "", "read failure")
+        return actual(repo, *args, **kwargs)
+
+    with monkeypatch.context() as broken:
+        broken.setattr(host.land, "git", fail)
+        assert not host.run()["landed"]
+        assert repo.record_path("one").is_file()
+    assert host.run()["landed"] == ["one"]
+
+
+def test_successor_is_queued_without_replacing_the_promotion_reservation(host, monkeypatch):
+    topic = host.branch("one", 1)
+    host.close(topic)
+    repo = host.land.Repo(topic)
+    first = git(topic, "rev-parse", "HEAD")
+    actual_git = host.land.git
+    actual_tests = host.land.Landing.tests
+    next_tip = None
+
+    def interleave(tree, *args, **kwargs):
+        nonlocal next_tip
+        if args[:2] == ("push", "origin") and args[2] == f"{first}:refs/heads/main":
+            reservation = host.land.read_json(repo.in_flight)
+            next_tip = host.commit(topic, "next.py", "next reviewed candidate\n")
+            host.receipt(topic, next_tip)
+            assert host.close(topic) == f"queued {next_tip}; the release worker will pick it up after the reserved push"
+            assert host.land.read_json(repo.in_flight) == reservation
+        return actual_git(tree, *args, **kwargs)
+
+    def test_candidate(landing, tree, *args):
+        if git(tree, "rev-parse", "HEAD") == next_tip:
+            raise host.land.Stop("fixture delays successor tests")
+        return actual_tests(landing, tree, *args)
+
+    monkeypatch.setattr(host.land, "git", interleave)
+    with monkeypatch.context() as paused:
+        paused.setattr(host.land.Landing, "tests", test_candidate)
+        assert host.run()["landed"] == ["one"]
+    assert git(host.origin, "rev-parse", "main") == first
+    assert host.land.read_json(repo.record_path("one"))["tip"] == next_tip
+    assert host.run()["landed"] == ["one"] and host.on_main(topic)
+
+
+@pytest.mark.parametrize("failure", ["fetch", "rewind"])
+def test_pending_ordinary_update_requires_live_main_to_contain_tip(host, monkeypatch, failure):
+    repo = host.land.Repo(host.main)
+    topic = host.branch("one", 1)
+    base, tip = git(host.origin, "rev-parse", "main"), git(topic, "rev-parse", "HEAD")
+    git(topic, "push", "-q", "origin", f"{tip}:refs/heads/main")
+    git(host.main, "fetch", "-q", "origin", "main")
+    host.land.write_json(repo.pending_deployment, {"status": "pending", "base": base, "tip": tip})
+    if failure == "rewind":
+        git(host.origin, "update-ref", "refs/heads/main", base)
+    else:
+        monkeypatch.setattr(host.land.Landing, "fetch",
+                            lambda *_: (_ for _ in ()).throw(host.land.Stop("fixture network failure")))
+    result = host.run()
+    assert result["deployment"]["status"] == "pending"
+    assert repo.pending_deployment.is_file()
+    assert git(host.main, "rev-parse", "HEAD") == base
+    assert "was not updated" in " ".join(result["notes"])
+
+
 def test_hold_reports_an_already_reserved_promotion(host, monkeypatch):
     topic = host.branch("one", 1)
     host.close(topic)
