@@ -722,8 +722,17 @@ def test_worktree_cleanup_must_complete_before_certification(tmp_path, monkeypat
     assert result["deployment"]["status"] == "pending"
     notes = " ".join(result["notes"])
     if failure == "worktree-remove":
-        assert "could not remove deployment worktrees" in notes
+        assert "could not remove landing worktree" in notes
         assert "fixture worktree cleanup failure" in notes
+        repo = host.land.Repo(host.main)
+        journal = repo.dir / "worktree-cleanup.json"
+        retained = Path(host.land.read_json(journal)["root"]) / repo.slug
+        assert str(retained) in git(host.main, "worktree", "list", "--porcelain")
+        assert retained.is_dir()
+        monkeypatch.setattr(host.land, "git", real_git)
+        assert host.run()["deployment"]["status"] == "verified"
+        assert not journal.exists() and not retained.exists()
+        assert str(retained) not in git(host.main, "worktree", "list", "--porcelain")
     else:
         assert advanced
         assert "origin/main changed before the deployment could be certified" in notes
@@ -754,7 +763,9 @@ def test_failed_candidate_removal_holds_accepted_deployment_until_retry(tmp_path
     assert host.on_main(topic)
     assert result["deployment"]["status"] == "pending" and not verification_calls
     assert "fixture candidate cleanup failure" in " ".join(result["notes"])
-    path = Path(result["deployment"]["candidate_cleanup"])
+    repo = host.land.Repo(host.main)
+    journal = repo.dir / "worktree-cleanup.json"
+    path = Path(host.land.read_json(journal)["root"]) / repo.slug
     assert path.is_dir()
     retry = host.run()
     assert retry["deployment"]["status"] == "pending" and not verification_calls
@@ -762,7 +773,43 @@ def test_failed_candidate_removal_holds_accepted_deployment_until_retry(tmp_path
     monkeypatch.setattr(host.land, "git", real_git)
     verified = host.run()
     assert verified["deployment"]["status"] == "verified"
-    assert not path.exists() and verification_calls
+    assert not journal.exists() and not path.exists() and verification_calls
+
+
+def test_worker_killed_after_remote_acceptance_keeps_the_cleanup_obligation(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    _pinned_recovery_scripts(host)
+    topic = host.branch("accepted", file="accepted.txt")
+    host.close(topic)
+    driver = ("import importlib.util,os,signal,sys\n"
+              "spec=importlib.util.spec_from_file_location('land',sys.argv[1])\n"
+              "land=importlib.util.module_from_spec(spec)\nspec.loader.exec_module(land)\n"
+              "real=land.git\n"
+              "def cut_after_push(path,*args,**kwargs):\n"
+              "    result=real(path,*args,**kwargs)\n"
+              "    if args[0]=='push' and not result.returncode: os.kill(os.getpid(),signal.SIGKILL)\n"
+              "    return result\n"
+              "land.git=cut_after_push\nland.Landing.tests=lambda *args: ''\n"
+              "sys.exit(land.run(land.Repo(sys.argv[2]),False))\n")
+    worker = subprocess.run([sys.executable, "-c", driver, str(host.scripts / "fleet-land.py"), str(host.main)],
+                            capture_output=True, timeout=30)
+    assert worker.returncode == -signal.SIGKILL, worker.stderr
+    repo = host.land.Repo(host.main)
+    journal = repo.dir / "worktree-cleanup.json"
+    temporary = Path(host.land.read_json(journal)["root"]) / repo.slug
+    assert host.on_main(topic) and repo.in_flight.exists() and temporary.is_dir()
+
+    def deploy(command, *args, **kwargs):
+        assert host.land.read_json(journal).get("root") != str(temporary.parent)
+        assert not temporary.exists()
+        assert str(temporary) not in git(host.main, "worktree", "list", "--porcelain")
+        return 0
+
+    monkeypatch.setattr(host.land, "deployment_command", deploy)
+    result = host.run()
+    assert result["deployment"]["status"] == "verified"
+    assert not repo.in_flight.exists() and not journal.exists()
 
 
 def test_legacy_clone_staging_survives_an_unresolved_guard(host, monkeypatch):

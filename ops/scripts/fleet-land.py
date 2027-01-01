@@ -67,6 +67,7 @@ DEFAULT_TTL_S = 3600
 GIT_LIMIT_S = {"fetch": 300, "push": 7200, "merge": 1800, "worktree": 600, "clone": 600, "checkout": 600}
 DEPLOY_LIMIT_S = 3600
 VERIFY_DEPLOY_LIMIT_S = 120
+LANDING_TEST_LIMIT_S = 7200
 RECOVERY_PAUSE = "legacy-recovery-pending"
 DEPLOY_SNAPSHOT_NAME = re.compile(r"manifest-before-([0-9a-f]{40}|[0-9a-f]{64})-([0-9a-f]{64})\.tsv")
 LANDING_JOB_ID = "FLEET_LANDING_JOB_ID"
@@ -78,8 +79,8 @@ class Stop(Exception):
     """This landing ends here; the text is the reason."""
 
 
-class CandidateCleanupFailed(Stop):
-    """A candidate worktree is still pending cleanup."""
+class WorktreeCleanupFailed(Stop):
+    """An interrupted landing still owns temporary worktrees."""
 
 
 def _lib(name: str):
@@ -821,41 +822,68 @@ class Landing:
         cmd = ["bash", str(HERE / "ci-offload.sh"), "--full", "--alone"] if on_ci else \
               ["bash", str(HERE / "fleet-test.sh"), *(["--full", "--alone"] if full else [])]
         self.say(f"tests: {'full' if full else 'targeted'} run {'on the CI box' if on_ci else 'on this host'}")
-        rc = subprocess.run(cmd, cwd=tree, stdin=subprocess.DEVNULL).returncode
+        rc = _timed_command(cmd, LANDING_TEST_LIMIT_S, self.lock_fd, cwd=tree).returncode
         if rc == 0:
             return ""
         if rc in (TESTS_FAILED if on_ci else (1,)):
             return f"the tests fail on it together with main (log: {self.repo.log})"
         raise Stop(f"the tests gave no answer (exit {rc}); tried again at the next close or hourly check")
 
-    def remove_candidate_worktree(self, tree: Path):
-        where = tree.parent
-        if (not tree.is_absolute() or tree.name != self.repo.slug
-                or where.parent.resolve() != Path(tempfile.gettempdir()).resolve()
-                or not where.name.startswith("fleet-land.") or where.is_symlink() or tree.is_symlink()):
-            raise CandidateCleanupFailed(f"cannot identify the temporary landing worktree at {tree}")
-        listing = git(self.repo.main, "worktree", "list", "--porcelain", "-z")
+    def finish_worktree_cleanup(self, **guard_options):
+        journal = self.repo.dir / "worktree-cleanup.json"
+        if not journal.exists():
+            return
+        record = read_json(journal)
+        root = record.get("root")
+        if not isinstance(root, str) or not root:
+            raise WorktreeCleanupFailed("temporary worktree cleanup record is unreadable")
+        where = Path(root)
+        if (not where.is_absolute() or where.parent != Path(tempfile.gettempdir()).resolve()
+                or not where.name.startswith(("fleet-land.", "fleet-land-deploy."))
+                or where.is_symlink() or record.get("repo") != str(self.repo.main)):
+            raise WorktreeCleanupFailed(f"cannot identify the temporary landing workspace at {root}")
+        listing = git(self.repo.main, "worktree", "list", "--porcelain", "-z",
+                      lock_fd=self.lock_fd, **guard_options)
         if listing.returncode != 0:
-            raise CandidateCleanupFailed(f"could not read the landing worktree registration: {listing.stderr.strip()[-400:]}")
-        registered = f"worktree {tree.resolve()}" in listing.stdout.split("\x00")
-        if registered or tree.exists():
-            removal = git(self.repo.main, "worktree", "remove", "--force", str(tree), lock_fd=self.lock_fd)
+            raise WorktreeCleanupFailed(f"could not read landing worktree registrations: {listing.stderr.strip()[-400:]}")
+        worktrees = [Path(entry.removeprefix("worktree ")) for entry in listing.stdout.split("\x00")
+                     if entry.startswith("worktree ")]
+        for tree in worktrees:
+            if tree.parent != where:
+                continue
+            if tree.name not in (self.repo.slug, "verifier") or tree.is_symlink():
+                raise WorktreeCleanupFailed(f"unexpected worktree in the landing workspace: {tree}")
+            removal = git(self.repo.main, "worktree", "remove", "--force", str(tree),
+                          lock_fd=self.lock_fd, **guard_options)
             if removal.returncode != 0:
                 detail = (removal.stderr or removal.stdout).strip()[-400:]
-                raise CandidateCleanupFailed(f"could not remove landing worktree {tree}: {detail}")
+                raise WorktreeCleanupFailed(f"could not remove landing worktree {tree}: {detail}")
         try:
             if where.exists():
-                where.rmdir()
+                shutil.rmtree(where)
+            journal.unlink()
         except OSError as exc:
-            raise CandidateCleanupFailed(f"could not clean the landing directory {where}: {exc}") from exc
+            raise WorktreeCleanupFailed(f"could not clean the landing workspace {where}: {exc}") from exc
+
+    @contextmanager
+    def linked_worktree_workspace(self, prefix, **guard_options):
+        journal = self.repo.dir / "worktree-cleanup.json"
+        if journal.exists():
+            raise WorktreeCleanupFailed("an earlier landing workspace still requires cleanup")
+        where = Path(tempfile.mkdtemp(prefix=prefix)).resolve()
+        write_json(journal, {"root": str(where), "repo": str(self.repo.main)})
+        try:
+            yield where
+        finally:
+            if not _process_hold_armed(self.lock_fd):
+                self.finish_worktree_cleanup(**(self.recovery_guard or guard_options))
 
     def attempt(self, records: list) -> bool:
         """Land these together. False when their tests fail."""
         for _ in range(MAX_ROUNDS):
             base = self.fetch()
-            where = Path(tempfile.mkdtemp(prefix="fleet-land."))
-            tree = where / self.repo.slug
-            try:
+            with self.linked_worktree_workspace("fleet-land.") as where:
+                tree = where / self.repo.slug
                 out(self.repo.main, "worktree", "add", "-q", "--detach", str(tree), base, lock_fd=self.lock_fd)
                 merged = self.merge(tree, records)
                 tip = out(tree, "rev-parse", "HEAD")
@@ -891,7 +919,6 @@ class Landing:
                     if journal is not None:
                         previous_manifest = self.push_snapshot(journal)
                         self.begin_deployment(base, tip, now, previous_manifest)
-                        self.result["deployment"]["candidate_cleanup"] = str(tree)
                     self.pushed = tip
                     self.result["landed"] += [r["branch"] for r in merged]
                     if self.repo.in_flight.is_file():
@@ -909,13 +936,6 @@ class Landing:
                 if journal is not None:
                     raise Stop("the push was refused after origin/main advanced; deployment recovery must verify before retry")
                 self.say("main moved while this was tested: starting again")
-            finally:
-                if not _process_hold_armed(self.lock_fd):
-                    self.remove_candidate_worktree(tree)
-                    deployment = self.result.get("deployment") or {}
-                    if deployment.get("candidate_cleanup") == str(tree):
-                        deployment.pop("candidate_cleanup")
-                        self.save()
         raise Stop(f"main moved {MAX_ROUNDS} times while this was tested")
 
     def reconcile_push(self, remote_tip: str) -> None:
@@ -1074,17 +1094,7 @@ class Landing:
             if deployment["status"] == "verified":
                 return
             try:
-                candidate_cleanup = deployment.get("candidate_cleanup")
-                if candidate_cleanup is not None:
-                    if not isinstance(candidate_cleanup, str) or not candidate_cleanup:
-                        raise CandidateCleanupFailed("invalid pending landing worktree path")
-                    self.remove_candidate_worktree(Path(candidate_cleanup))
-                    deployment.pop("candidate_cleanup")
-                    self.save()
                 remote_tip = self.fetch()
-            except CandidateCleanupFailed as exc:
-                self.result["notes"].append(f"deployment verification pending: {exc}")
-                return
             except Stop as exc:
                 self.result["notes"].append(f"deployment verification pending: could not refresh origin/main ({exc})")
                 return
@@ -1141,109 +1151,98 @@ class Landing:
             try:
                 for path in self.deployment_manifests(deployment):
                     self.snapshot_checksum(path)
-                with _guarded_workspace(self.lock_fd, prefix="fleet-land-deploy.") as tmp:
+                with self.linked_worktree_workspace("fleet-land-deploy.", **self.recovery_guard) as tmp:
                     source = tmp / self.repo.slug
                     verifier = tmp / "verifier"
                     guard_options = self.recovery_guard
-                    try:
-                        out(main, "worktree", "add", "-q", "--detach", str(source), tip,
+                    out(main, "worktree", "add", "-q", "--detach", str(source), tip,
+                        lock_fd=self.lock_fd, **guard_options)
+                    if out(source, "rev-parse", "HEAD") != tip or out(source, "status", "--porcelain"):
+                        raise Stop(f"could not isolate a clean deployment source at {tip[:9]}")
+                    dogfood = source / "ops/scripts/fleet-dogfood.sh"
+                    updater = source / "ops/scripts/fleet-update.sh"
+                    if restoring:
+                        deployment["legacy_restore_incomplete"] = True
+                        self.save()
+                        if not dogfood.is_file() or not updater.is_file():
+                            raise Stop("recovery requires the pinned dogfood and updater scripts")
+                    legacy = restoring and "# fleet-pinned-deploy-v1" not in updater.read_text()
+                    recovery_args = []
+                    map_check = []
+                    verify_source = source
+                    deploy_cwd = main
+                    command = ["bash", str(dogfood), "--quiet", f"--deploy-tip={tip}"]
+                    if not restoring:
+                        expected = self.snapshot_expected_manifest(updater, Path(tmp) / "expected-map.tsv", tip)
+                        map_check = ["--require-deploy-map", "--expected-manifest", str(expected)]
+                    if restoring:
+                        rejected = deployment["rejected_tip"]
+                        journal_base = deployment["restore_base"]
+                        if rejected == journal_base or not is_ancestor(main, journal_base, rejected):
+                            raise Stop("legacy recovery has no verified candidate source in the push journal")
+                        out(main, "worktree", "add", "-q", "--detach", str(verifier), rejected,
                             lock_fd=self.lock_fd, **guard_options)
-                        if out(source, "rev-parse", "HEAD") != tip or out(source, "status", "--porcelain"):
-                            raise Stop(f"could not isolate a clean deployment source at {tip[:9]}")
-                        dogfood = source / "ops/scripts/fleet-dogfood.sh"
-                        updater = source / "ops/scripts/fleet-update.sh"
-                        if restoring:
-                            deployment["legacy_restore_incomplete"] = True
-                            self.save()
-                            if not dogfood.is_file() or not updater.is_file():
-                                raise Stop("recovery requires the pinned dogfood and updater scripts")
-                        legacy = restoring and "# fleet-pinned-deploy-v1" not in updater.read_text()
-                        recovery_args = []
-                        map_check = []
-                        verify_source = source
-                        deploy_cwd = main
-                        command = ["bash", str(dogfood), "--quiet", f"--deploy-tip={tip}"]
-                        if not restoring:
-                            expected = self.snapshot_expected_manifest(updater, Path(tmp) / "expected-map.tsv", tip)
-                            map_check = ["--require-deploy-map", "--expected-manifest", str(expected)]
-                        if restoring:
-                            rejected = deployment["rejected_tip"]
-                            journal_base = deployment["restore_base"]
-                            if rejected == journal_base or not is_ancestor(main, journal_base, rejected):
-                                raise Stop("legacy recovery has no verified candidate source in the push journal")
-                            out(main, "worktree", "add", "-q", "--detach", str(verifier), rejected,
-                                lock_fd=self.lock_fd, **guard_options)
-                            authority = verifier / "ops/scripts/fleet-dogfood.sh"
-                            supervisor = verifier / "ops/scripts/fleet-land.py"
-                            if (out(verifier, "rev-parse", "HEAD") != rejected
-                                    or out(verifier, "status", "--porcelain") or not authority.is_file()
-                                    or not supervisor.is_file()
-                                    or not (verifier / "ops/scripts/manage/verify-landed.py").is_file()):
-                                raise Stop("legacy recovery cannot pin its verification entrypoint")
-                            verify_source = verifier
-                            rollback_map = deployment.get("rollback_manifest")
-                            if not rollback_map or not Path(rollback_map).is_file():
-                                raise Stop("recovery needs the exact rollback deployment map")
-                            digest = deployment.get("rollback_digest")
-                            self.snapshot_checksum(rollback_map, digest, require_recorded=True)
-                            if tip != journal_base and git(main, "diff", "--quiet", journal_base, tip,
-                                                            "--", "ops/scripts/fleet-update.sh").returncode != 0:
-                                raise Stop("origin/main changed the deployment registry; no verified map exists for recovery")
-                            recovery_args = ["--verify-all-deployed", "--require-deploy-map", "--expected-manifest", rollback_map]
-                            if deployment_command(["bash", str(authority), "--authorize-only"],
-                                                  main, VERIFY_DEPLOY_LIMIT_S, self.lock_fd, **guard_options) != 0:
-                                raise Stop("legacy recovery is not authorized by Fleet dogfood")
-                            deploy_source = self.legacy_recovery_checkout(tip) if legacy else source
-                            deploy_cwd = deploy_source
-                            if self.fetch() != tip:
-                                raise Stop("origin/main changed before legacy recovery could start")
-                            observed = self.snapshot_deploy_manifest(tip)
-                            deployment["previous_manifests"] = list(dict.fromkeys(
-                                [*self.deployment_manifests(deployment), observed]))
-                            self.save()
-                            if legacy and not self.repo.recovery_paused():
-                                if not self.repo.enabled():
-                                    raise Stop("autoland was disabled before legacy recovery")
-                                # The old worker may itself be restored before verification.
-                                # Its boolean gate refuses this value; the new worker retries recovery only.
-                                out(main, "config", "--local", "fleet.autoland", RECOVERY_PAUSE)
-                            # The previous release may replace the deployed worker on disk.
-                            if not self.recovery_guard:
-                                self.pin_recovery_supervisor(rejected)
-                            guard_options = self.recovery_guard
-                            command = ["env", f"FLEET_REPO={deploy_source if legacy else main}", "bash",
-                                       str(deploy_source / "ops/scripts/fleet-update.sh")]
-                            if not legacy:
-                                command.append(f"--pinned-tip={tip}")
-                        rc = deployment_command(command, deploy_cwd, DEPLOY_LIMIT_S, self.lock_fd, **guard_options)
-                        if rc != 0:
-                            self.result["notes"].append(f"the deploy failed (exit {rc}; log: {self.repo.log})")
-                            return
-                        phase = "deployment verification"
-                        verify_range = (["--deploy-base", deployment["verify_base"]]
-                                        if deployment.get("verify_base") else [])
-                        previous_map = []
-                        for path in self.deployment_manifests(deployment):
-                            self.snapshot_checksum(path)
-                            previous_map.extend(("--previous-manifest", path))
-                        verification_args = recovery_args
-                        if deployment.get("carried_rejection") and not verification_args:
-                            verification_args = ["--verify-all-deployed"]
-                        rc = deployment_command([sys.executable, str(verify_source / "ops/scripts/manage/verify-landed.py"),
-                                                 "--repo", str(main), "--base", base, "--tip", tip,
-                                                 "--receipt-dir", str(state_dir()), *verify_range, *previous_map,
-                                                 *verification_args, *map_check],
-                                                main, VERIFY_DEPLOY_LIMIT_S, self.lock_fd, **guard_options)
-                    finally:
-                        cleanup_failed = []
-                        for checkout in (source, verifier):
-                            if checkout.exists() and not _process_hold_armed(self.lock_fd):
-                                result = git(main, "worktree", "remove", "--force", str(checkout),
-                                             lock_fd=self.lock_fd, **guard_options)
-                                if result.returncode != 0:
-                                    cleanup_failed.append(f"{checkout}: {(result.stderr or result.stdout).strip()[-300:]}")
-                        if cleanup_failed:
-                            raise Stop(f"could not remove deployment worktrees: {', '.join(cleanup_failed)}")
+                        authority = verifier / "ops/scripts/fleet-dogfood.sh"
+                        supervisor = verifier / "ops/scripts/fleet-land.py"
+                        if (out(verifier, "rev-parse", "HEAD") != rejected
+                                or out(verifier, "status", "--porcelain") or not authority.is_file()
+                                or not supervisor.is_file()
+                                or not (verifier / "ops/scripts/manage/verify-landed.py").is_file()):
+                            raise Stop("legacy recovery cannot pin its verification entrypoint")
+                        verify_source = verifier
+                        rollback_map = deployment.get("rollback_manifest")
+                        if not rollback_map or not Path(rollback_map).is_file():
+                            raise Stop("recovery needs the exact rollback deployment map")
+                        digest = deployment.get("rollback_digest")
+                        self.snapshot_checksum(rollback_map, digest, require_recorded=True)
+                        if tip != journal_base and git(main, "diff", "--quiet", journal_base, tip,
+                                                        "--", "ops/scripts/fleet-update.sh").returncode != 0:
+                            raise Stop("origin/main changed the deployment registry; no verified map exists for recovery")
+                        recovery_args = ["--verify-all-deployed", "--require-deploy-map", "--expected-manifest", rollback_map]
+                        if deployment_command(["bash", str(authority), "--authorize-only"],
+                                              main, VERIFY_DEPLOY_LIMIT_S, self.lock_fd, **guard_options) != 0:
+                            raise Stop("legacy recovery is not authorized by Fleet dogfood")
+                        deploy_source = self.legacy_recovery_checkout(tip) if legacy else source
+                        deploy_cwd = deploy_source
+                        if self.fetch() != tip:
+                            raise Stop("origin/main changed before legacy recovery could start")
+                        observed = self.snapshot_deploy_manifest(tip)
+                        deployment["previous_manifests"] = list(dict.fromkeys(
+                            [*self.deployment_manifests(deployment), observed]))
+                        self.save()
+                        if legacy and not self.repo.recovery_paused():
+                            if not self.repo.enabled():
+                                raise Stop("autoland was disabled before legacy recovery")
+                            # The old worker may itself be restored before verification.
+                            # Its boolean gate refuses this value; the new worker retries recovery only.
+                            out(main, "config", "--local", "fleet.autoland", RECOVERY_PAUSE)
+                        # The previous release may replace the deployed worker on disk.
+                        if not self.recovery_guard:
+                            self.pin_recovery_supervisor(rejected)
+                        guard_options = self.recovery_guard
+                        command = ["env", f"FLEET_REPO={deploy_source if legacy else main}", "bash",
+                                   str(deploy_source / "ops/scripts/fleet-update.sh")]
+                        if not legacy:
+                            command.append(f"--pinned-tip={tip}")
+                    rc = deployment_command(command, deploy_cwd, DEPLOY_LIMIT_S, self.lock_fd, **guard_options)
+                    if rc != 0:
+                        self.result["notes"].append(f"the deploy failed (exit {rc}; log: {self.repo.log})")
+                        return
+                    phase = "deployment verification"
+                    verify_range = (["--deploy-base", deployment["verify_base"]]
+                                    if deployment.get("verify_base") else [])
+                    previous_map = []
+                    for path in self.deployment_manifests(deployment):
+                        self.snapshot_checksum(path)
+                        previous_map.extend(("--previous-manifest", path))
+                    verification_args = recovery_args
+                    if deployment.get("carried_rejection") and not verification_args:
+                        verification_args = ["--verify-all-deployed"]
+                    rc = deployment_command([sys.executable, str(verify_source / "ops/scripts/manage/verify-landed.py"),
+                                             "--repo", str(main), "--base", base, "--tip", tip,
+                                             "--receipt-dir", str(state_dir()), *verify_range, *previous_map,
+                                             *verification_args, *map_check],
+                                            main, VERIFY_DEPLOY_LIMIT_S, self.lock_fd, **guard_options)
                 if rc == 0 and self.fetch(**guard_options) != tip:
                     raise Stop("origin/main changed before the deployment could be certified")
             except (OSError, subprocess.TimeoutExpired, Stop) as exc:
@@ -1276,6 +1275,12 @@ class Landing:
                 self.result["notes"].append(f"deployment recovery pending: {exc}")
                 self.save()
                 return
+        try:
+            self.finish_worktree_cleanup(**self.recovery_guard)
+        except Stop as exc:
+            self.result["notes"].append(f"landing workspace cleanup pending: {exc}")
+            self.save()
+            return
         tried = None
         recovery_started = False
         for rec in self.repo.gone():
@@ -1307,7 +1312,7 @@ class Landing:
         except Stop as stop:
             self.say(str(stop))
             self.result["notes"].append(str(stop))
-            if isinstance(stop, CandidateCleanupFailed):
+            if isinstance(stop, WorktreeCleanupFailed):
                 self.save()
                 return
         unresolved = read_json(self.repo.unresolved_maps)
@@ -1377,8 +1382,9 @@ def sweep() -> int:
         last = read_json(directory / "last.json")
         in_flight = read_json(directory / "pushing.json")
         unresolved = read_json(directory / "unresolved-deploy-maps.json")
+        cleanup = read_json(directory / "worktree-cleanup.json")
         record = next(iter(sorted(directory.glob("branch-*.json"))), None)
-        where = (last.get("repo") or in_flight.get("repo") or unresolved.get("repo")
+        where = (last.get("repo") or in_flight.get("repo") or unresolved.get("repo") or cleanup.get("repo")
                  or (read_json(record).get("repo") if record else ""))
         try:
             repo = Repo(where) if where else None
@@ -1387,7 +1393,8 @@ def sweep() -> int:
         if repo and (repo.enabled() or repo.recovery_paused()) and repo.dir == directory and not landing_running(repo):
             waiting = [r for r in repo.records() if r["tip"] not in (last.get("failed") or {})]
             deployment = read_json(repo.pending_deployment) or last.get("deployment") or {}
-            pending_deploy = bool(in_flight or unresolved.get("base")) or deployment.get("status") in {"pending", "superseded"}
+            pending_deploy = bool(in_flight or unresolved.get("base") or cleanup) or deployment.get("status") in {
+                "pending", "superseded"}
             locks = repo.other_locks()
             stale_branch = waiting and time.time() - waiting[0].get("at", 0) > MAX_WAIT_S
             deployment_only = pending_deploy and (not waiting or repo.recovery_paused()) and not any(
