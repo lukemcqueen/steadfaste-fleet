@@ -649,14 +649,16 @@ def test_explicit_bulk_rereview_reuses_accepted_paths_and_records_the_actual_mod
 def test_heavy_cycle_cost_route_persists_on_bulk_pending_retry(batch, monkeypatch, rereview):
     from fleet_lib import codex_reviewer
 
-    mod, template, _, _ = batch
+    mod, template, blobs, diffs = batch
+    blobs["tests/test_app.py"] = blobs.pop("f00.py")
+    diffs["tests/test_app.py"] = diffs.pop("f00.py")
     monkeypatch.setattr(mod, "_lock_repo", lambda _: Path("/tmp"))
     monkeypatch.setattr(mod, "_review_template_text", lambda _: template)
     monkeypatch.setattr(mod, "_agent_author", lambda _: "worker")
     monkeypatch.setattr(mod, "_reviewer_backend", lambda: "codex")
-    monkeypatch.setattr(mod, "_complexity", lambda *_: {"paths": ["app.py"], "files": 1, "lines": 3000})
+    measured_lines = 25
+    monkeypatch.setattr(mod, "_complexity", lambda *_: {"paths": ["app.py", "tests/test_app.py"], "files": 2, "lines": measured_lines})
     monkeypatch.setattr(codex_reviewer, "_setting", lambda _name, _env, default="": default)
-    monkeypatch.setattr(mod, "CLOSE_BLOBS_PER_WINDOW", 8)
     models = []
 
     def transport(_command, prompt, *, model, timeout, env):
@@ -664,11 +666,17 @@ def test_heavy_cycle_cost_route_persists_on_bulk_pending_retry(batch, monkeypatc
         return json.dumps({"files": _response(mod, prompt)}), {}
 
     monkeypatch.setattr(codex_reviewer, "run_isolated_review", transport)
+    assert mod._review_bulk_gate({}, {"id": 1}, require_full=True, budget_s=200) is None
+    measured_lines = 3000
+    monkeypatch.setattr(mod, "CLOSE_BLOBS_PER_WINDOW", 8)
     cycle = {"id": 1}
     assert mod._review_bulk_gate({}, cycle, require_full=True, budget_s=200, rereview=rereview)
+    assert mod._review_bulk_gate({}, {"id": 1}, require_full=True, budget_s=200) is None
+    measured_lines = 3000
+    monkeypatch.setattr(mod, "CLOSE_BLOBS_PER_WINDOW", 8)
     cycle = {"id": 1}
     assert mod._review_bulk_gate({}, cycle, require_full=True, budget_s=200, rereview=rereview) is None
-    assert models == ["gpt-6.3-astra", "gpt-6.3-astra"]
+    assert models == ["gpt-6.2-sol", "gpt-6.3-astra", "gpt-6.3-astra"]
 
 
 @pytest.mark.parametrize("obstacle", ["different checkout", "uncommitted changes", "preexisting changes",

@@ -379,8 +379,9 @@ def test_fleet_recovers_when_an_acknowledged_push_rewinds_after_journal_removal(
 
 
 
-@pytest.mark.parametrize("unpublished_local", [False, True])
-def test_fleet_rewind_restores_an_owned_checkout_after_interrupted_verification(tmp_path, monkeypatch, unpublished_local):
+@pytest.mark.parametrize(("unpublished_local", "advance"), [(False, False), (True, False), (False, True)])
+def test_fleet_rewind_restores_an_owned_checkout_after_interrupted_verification(tmp_path, monkeypatch,
+                                                                                unpublished_local, advance):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
     _pinned_recovery_scripts(host)
@@ -421,6 +422,29 @@ def test_fleet_rewind_restores_an_owned_checkout_after_interrupted_verification(
 
     monkeypatch.setattr(host.land, "deployment_command", deployment)
     host.run()
+    if advance:
+        external = host.branch("external", file="external.txt", reviewed=False)
+        latest = git(external, "rev-parse", "HEAD")
+        normal_deploy, library = host.land.Landing.deploy, host.land._lib
+
+        def receipt_library(name):
+            lib = library(name)
+            if name == "test-receipt-check":
+                lib.scan = lambda *_: (tmp_path / "tested-external-receipt", "")
+            return lib
+
+        def deploy_after_advance(landing):
+            assert landing.result["deployment"]["checkout_update"] == move
+            git(external, "push", "-q", "origin", "HEAD:main")
+            return normal_deploy(landing)
+
+        with monkeypatch.context() as drift:
+            drift.setattr(host.land, "_lib", receipt_library)
+            drift.setattr(host.land.Landing, "deploy", deploy_after_advance)
+            restored = host.run()
+        assert restored["deployment"]["status"] == "verified" and live.read_text() == old_map
+        assert git(host.main, "rev-parse", "HEAD") == latest
+        return
     restored = host.run()
     assert restored["deployment"]["status"] == "verified" and live.read_text() == old_map
     assert git(host.main, "rev-parse", "HEAD") == before
@@ -433,6 +457,56 @@ def test_fleet_rewind_restores_an_owned_checkout_after_interrupted_verification(
     landed = host.run()
     assert landed["landed"] == ["successor"] and landed["deployment"]["status"] == "verified"
     assert git(host.main, "rev-parse", "HEAD") == git(successor, "rev-parse", "HEAD")
+
+
+
+def test_fleet_recovers_owned_checkout_when_a_successor_rewinds_to_the_accepted_tip(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    _pinned_recovery_scripts(host)
+    accepted = host.branch("accepted", file="accepted.txt")
+    accepted_tip = git(accepted, "rev-parse", "HEAD")
+    external = host.tmp / "wt-external"
+    git(host.main, "worktree", "add", "-q", "-b", "external", str(external), accepted_tip)
+    successor = host.commit(external, "external.txt", "external advance\n")
+    host.close(accepted)
+    repo = host.land.Repo(host.main)
+    real_deploy, library = host.land.Landing.deploy, host.land._lib
+
+    def receipt_library(name):
+        lib = library(name)
+        if name == "test-receipt-check":
+            lib.scan = lambda *_: (tmp_path / "covered-test-receipt", "")
+        return lib
+
+    def deploy_after_advance(landing):
+        git(external, "push", "-q", "origin", "HEAD:main")
+        return real_deploy(landing)
+
+    def interrupt_verifier(argv, *args, **kwargs):
+        if argv[0] == sys.executable:
+            assert git(host.main, "rev-parse", "HEAD") == successor
+            raise KeyboardInterrupt()
+        return 0
+
+    monkeypatch.setattr(host.land, "_lib", receipt_library)
+    monkeypatch.setattr(host.land.Landing, "tests", lambda *a: "")
+    with monkeypatch.context() as first:
+        first.setattr(host.land.Landing, "deploy", deploy_after_advance)
+        first.setattr(host.land, "deployment_command", interrupt_verifier)
+        with pytest.raises(KeyboardInterrupt):
+            host.run()
+    pending = host.land.read_json(repo.pending_deployment)
+    assert pending["tip"] == successor
+    assert pending["accepted_push"]["tip"] == accepted_tip
+    assert pending["accepted_push"]["checkout_update"]["tip"] == successor
+    git(host.origin, "update-ref", "refs/heads/main", accepted_tip, successor)
+    monkeypatch.setattr(host.land, "deployment_command", lambda *a, **k: 0)
+    assert host.run()["deployment"]["status"] == "rewound"
+    result = host.run()
+    assert result["deployment"]["status"] == "verified"
+    assert git(host.main, "rev-parse", "HEAD") == accepted_tip
+    assert not repo.in_flight.exists() and not repo.pending_deployment.exists()
 
 
 @pytest.mark.parametrize("interrupted", [False, True])

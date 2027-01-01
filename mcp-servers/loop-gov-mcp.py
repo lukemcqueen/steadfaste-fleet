@@ -8497,8 +8497,14 @@ def _review_bulk_gate(lock, cycle, *, require_full, budget_s, rereview=False):
         ))], isError=True)
     if rereview:
         cycle["_recheck_bulk_blockers"] = True
+    cx = cycle.get("_review_complexity")
+    repo = _lock_repo(lock)
+    if cx is None and repo is not None:
+        with _range_review_deadline(deadline):
+            cx = _complexity(repo, lock.get("started_at", ""), lock.get("dirty_at_start"),
+                             lock.get("session_id", ""), _review_window_base(repo, lock))
     block = _complete_push_range_blobs(lock, cycle, require_full=require_full,
-                                       cap=CLOSE_BLOBS_PER_WINDOW, budget_s=budget_s)
+                                       cap=CLOSE_BLOBS_PER_WINDOW, budget_s=budget_s, cx=cx)
     if block is not None:
         return block
     if cycle.get("_unrecorded_group"):
@@ -9293,6 +9299,7 @@ def _review_committed_range(lock: dict, cycle: dict, force: bool,
     window_base = _review_window_base(repo, lock)
     cx = _complexity(repo, lock.get("started_at", ""), lock.get("dirty_at_start"),
                      lock.get("session_id", ""), window_base)
+    cycle["_review_complexity"] = cx
 
     # The session's OWN repo identity, used by the wrong-repo guard below to decide whether
     # the lock's tag is actually wrong. Resolved here when the caller did not pass it, so

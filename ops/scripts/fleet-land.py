@@ -1371,8 +1371,12 @@ class Landing:
         if update.returncode != 0 or out(main, "rev-parse", "HEAD") != tip:
             raise Stop(f"could not fast-forward to {tip[:9]} ({update.stderr.strip()[-600:]})")
 
+    @staticmethod
+    def deployment_checkout_move(deployment):
+        return deployment.get("checkout_update") or (deployment.get("accepted_push") or {}).get("checkout_update")
+
     def restore_deployment_checkout(self, deployment, tip, guard_options):
-        move = deployment.get("checkout_update")
+        move = self.deployment_checkout_move(deployment)
         if not move:
             return
         main = self.repo.main
@@ -1416,8 +1420,11 @@ class Landing:
                 self.result["notes"].append(f"deployment verification pending: could not refresh origin/main ({exc})")
                 return
             if not restoring and not is_ancestor(main, "main", remote_tip):
-                self.result["notes"].append(f"{main} was not updated: it has commits that are not on origin")
-                return
+                move = self.deployment_checkout_move(deployment)
+                if (not self.owns_checkout_update(move, out(main, "rev-parse", "HEAD"))
+                        or not is_ancestor(main, move["before"], remote_tip, strict=True)):
+                    self.result["notes"].append(f"{main} was not updated: it has commits that are not on origin")
+                    return
             if remote_tip != tip:
                 if not is_ancestor(main, tip, remote_tip):
                     self.result["notes"].append(f"deployment verification pending: {tip[:9]} is not in current main")
@@ -1437,7 +1444,7 @@ class Landing:
                     deployment["accepted_push"] = pending["accepted_push"]
                 if restoring:
                     for key in ("restore_base", "rejected_tip", "rollback_manifest", "rollback_digest",
-                                "legacy_restore_incomplete", "earlier_receipt_pending"):
+                                "legacy_restore_incomplete", "earlier_receipt_pending", "checkout_update"):
                         if key in pending:
                             deployment[key] = pending[key]
                 self.pushed = tip = remote_tip
@@ -1494,6 +1501,8 @@ class Landing:
                     if not self.admit_deployment(deployment, source, verify_source, restoring):
                         return
                     if not restoring:
+                        if not is_ancestor(main, "main", tip, strict=True):
+                            self.restore_deployment_checkout(deployment, tip, guard_options)
                         self.fast_forward_deployment_checkout(deployment, tip, guard_options)
                         expected = self.snapshot_expected_manifest(updater, Path(tmp) / "expected-map.tsv", tip)
                         map_check = ["--require-deploy-map", "--expected-manifest", str(expected)]
