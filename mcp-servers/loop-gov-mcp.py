@@ -8795,8 +8795,11 @@ def _rereview_change(args: dict) -> CallToolResult:
         cycle["_persist_review_note"] = persist_note
         block = None
     else:
-        persist_note()
+        if not local_only:
+            persist_note()
         block = _adversarial_review_gate(lock, cycle, force=True, medium_gate=False)
+        if local_only and block is None:
+            persist_note()
     if block is not None:
         # The gate already recorded the fresh verdict; report it plainly.
         return CallToolResult(content=[TextContent(type="text", text=(
@@ -10447,7 +10450,11 @@ def _focused_review_gate(lock: dict, cycle: dict) -> CallToolResult | None:
         return CallToolResult(content=[TextContent(type="text", text=f"Cannot start code review: {exc}.")],
                               isError=True)
     if not base:
-        # Permit local bookkeeping without granting any publication evidence.
+        if (lock.get("close_refused") or {}).get("unrecorded_blobs"):
+            return CallToolResult(content=[TextContent(type="text", text=(
+                "Cannot close local work while an unwritten blocking review is unresolved. "
+                "Restore the publication base and finish the blocking review first."
+            ))], isError=True)
         cycle["_local_only_review"] = True
         return None
     if head == base:

@@ -173,11 +173,35 @@ def test_local_review_retry_never_invokes_publication_bulk_or_writes_receipt(gov
     result = mod._end_change(args)
     assert "Local review did not finish" in result.content[0].text and _locks(state)
     if explicit_retry:
-        result = mod._rereview_change({"task_id": "oc-1", "note": "retry after reviewer timeout"})
+        retry = {"task_id": "oc-1", "note": "retry after reviewer timeout"}
+        result = mod._rereview_change(retry)
         assert "Local review did not finish" in result.content[0].text and _locks(state)
+        result = mod._rereview_change(retry)
+        assert "re-reviewed and CLEAN" in result.content[0].text and _locks(state)
     assert "local history has no published baseline" in mod._end_change({"task_id": "oc-1"}).content[0].text
     assert len(attempts) == 2 + explicit_retry and not _locks(state)
     assert not list(state.glob("land-ready/*/branch-*.json"))
+
+
+def test_local_close_cannot_discard_an_unwritten_publication_blocker(gov, monkeypatch):
+    mod, state = gov
+    def git(*args):
+        return subprocess.check_output(["git", *args], text=True).strip()
+
+    git("config", "remote.origin.url", ".")
+    git("update-ref", "refs/remotes/origin/main", git("rev-parse", "HEAD^"))
+    lock = mod._read_lock(None)
+    cycle_id = _latest_cycle(mod)["id"]
+    blocked_blob = git("rev-parse", "HEAD:work.txt")
+    mod._mark_close_refused(cycle_id, "BULK_BLOCKER_WRITE_FAILED", "[]", lock,
+                            unrecorded_blobs={"work.txt": blocked_blob})
+    git("config", "--remove-section", "remote.origin")
+    monkeypatch.setattr(mod, "_write_review_receipt", lambda *_, **__: pytest.fail("blocked local work authorized"))
+    result = mod._end_change({"task_id": "oc-1", "note": "local work",
+                              "completeness": 8, "quality": 8, "progress": 8})
+    assert "unwritten blocking review is unresolved" in result.content[0].text
+    assert _locks(state)
+    assert mod._read_lock(None)["close_refused"]["unrecorded_blobs"] == {"work.txt": blocked_blob}
 
 
 def test_bulk_continuation_requires_the_stored_range_medium_disposition(gov, monkeypatch):
