@@ -216,65 +216,64 @@ def _start_guarded_job(command):
         os.close(writer)
 
 
-def _process_generation(pid):
-    if sys.platform == "darwin":
-        identity = _darwin_process_identity()[0](pid)
-        return str(identity[0]) if identity else None
-    if sys.platform.startswith("linux"):
-        try:
-            return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
-        except (OSError, IndexError, UnicodeError):
-            return None
+def _boot_identity():
+    try:
+        if sys.platform == "darwin":
+            return subprocess.check_output(["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"],
+                                           stderr=subprocess.DEVNULL, text=True, timeout=3).strip() or None
+        if sys.platform.startswith("linux"):
+            return Path("/proc/sys/kernel/random/boot_id").read_text().strip() or None
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        pass
     return None
 
 
-def _save_process_hold(lock_fd, suspects, *, census_failed):
-    if lock_fd is None:
-        return
-    # An empty failed census leaves no evidence that every process was observed.
-    hold = {"unknown": census_failed, "processes": {pid: _process_generation(pid) for pid in sorted(suspects)}}
-    data = memoryview((json.dumps(hold) + "\n").encode())
+def _arm_process_hold(lock_fd):
+    # Persist before dispatch. A killed guard or descendant with unproven
+    # lineage can leave work running, even after every observed PID disappears.
+    data = memoryview((json.dumps({"boot": _boot_identity()}) + "\n").encode())
     while data:
         data = data[os.write(lock_fd, data):]
     os.fsync(lock_fd)
 
 
+def _clear_process_hold(lock_fd):
+    os.ftruncate(lock_fd, 0)
+    os.fsync(lock_fd)
+
+
 def _process_hold_pending(lock):
     lock.seek(0)
-    data = lock.read()
-    if not data:
-        return False
     try:
-        hold = json.loads(data)
-        if hold["unknown"] is not False or not isinstance(hold["processes"], dict):
-            return True
-        generations = {int(pid): generation for pid, generation in hold["processes"].items()}
-        if not generations or any(pid <= 0 for pid in generations):
-            return True
-    except (AttributeError, KeyError, TypeError, ValueError):
+        data = lock.read()
+        if not data:
+            return False
+        recorded_boot = json.loads(data)["boot"]
+    except (KeyError, TypeError, ValueError):
         return True
-    rows = _lib("heavy-slot")._proc_table()
-    if rows is None:
+    if not isinstance(recorded_boot, str) or not recorded_boot:
         return True
-    for pid, _, _, zombie in rows:
-        if pid in generations and not zombie:
-            current = _process_generation(pid)
-            if current is None or generations[pid] in (None, current):
-                return True
-    lock.seek(0)
-    lock.truncate()
-    os.fsync(lock.fileno())
+    current_boot = _boot_identity()
+    if not current_boot or current_boot == recorded_boot:
+        return True
+    # The exclusive lock is held and the recorded boot's processes are gone.
+    _clear_process_hold(lock.fileno())
     return False
 
 
 def _guard_command(command, limit, capture, lock_fd=None):
     """Keep the inherited landing lock until the job exits or its process tree stops."""
+    def confirmed(status):
+        if lock_fd is not None:
+            _clear_process_hold(lock_fd)
+        return status
+
     process_tools = _lib("heavy-slot")
     baseline = set()
     if sys.platform == "darwin":
         rows = process_tools._proc_table()
         if rows is None:
-            return 125
+            return confirmed(125)
         baseline = {pid for pid, _, _, zombie in rows if not zombie}
     try:
         proc, darwin, related = _start_guarded_job(command)
@@ -328,7 +327,7 @@ def _guard_command(command, limit, capture, lock_fd=None):
                 if backpressured:
                     time.sleep(min(0.05, left))
         if output_failed.is_set():
-            return 125
+            return confirmed(125)
     except (OSError, subprocess.TimeoutExpired) as exc:
         # TERM gives the deploy a chance to relock. Use the same process tree
         # cleanup as heavy-slot so separately grouped hooks are stopped too.
@@ -346,12 +345,10 @@ def _guard_command(command, limit, capture, lock_fd=None):
                 ambiguous = _darwin_ambiguous_orphans(rows, *darwin, known, related, baseline, process_tools._probe)
             if stopped and not known:
                 if not ambiguous:
-                    return 124 if isinstance(exc, subprocess.TimeoutExpired) else 125
+                    return confirmed(124 if isinstance(exc, subprocess.TimeoutExpired) else 125)
                 break
-        suspects = known | ambiguous if rows is not None else known
-        _save_process_hold(lock_fd, suspects, census_failed=rows is None or not suspects)
-        return 125
-    return proc.returncode if proc.returncode >= 0 else 128 - proc.returncode
+        return 125  # The durable hold survives even if the still-unaccounted-for processes change.
+    return confirmed(proc.returncode if proc.returncode >= 0 else 128 - proc.returncode)
 
 
 def _timed_command(command, limit, lock_fd, *, capture=False, guard_script=None, **kwargs):
@@ -362,13 +359,14 @@ def _timed_command(command, limit, lock_fd, *, capture=False, guard_script=None,
              str(limit), "capture" if capture else "stream"]
     if lock_fd is not None:
         if os.fstat(lock_fd).st_size:
-            raise Stop("landing recovery held until the previous job's processes exit")
+            raise Stop("landing recovery held until Fleet can establish the previous job has stopped")
+        _arm_process_hold(lock_fd)
         guard.append(f"--lock-fd={lock_fd}")
     result = subprocess.run([*guard, *command], stdin=subprocess.DEVNULL, start_new_session=True,
                             pass_fds=() if lock_fd is None else (lock_fd,),
                             capture_output=capture, text=True, **kwargs)
     if lock_fd is not None and os.fstat(lock_fd).st_size:
-        raise Stop("landing recovery held until the previous job's processes exit")
+        raise Stop("landing recovery held until Fleet can establish the previous job has stopped")
     return result
 
 
@@ -1251,7 +1249,7 @@ def run(repo: Repo, if_idle: bool) -> int:
         except OSError:
             return 0
         if _process_hold_pending(lock):
-            print("fleet-land: recovery held until the previous job's processes exit")
+            print("fleet-land: recovery held until Fleet can establish the previous job has stopped")
             return 0
         landing = Landing(repo, lock.fileno())
         try:

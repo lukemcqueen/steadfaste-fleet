@@ -1613,6 +1613,7 @@ def test_darwin_guard_accounts_for_an_orphan_whose_parent_already_exited(host, o
               "    module._darwin_process_identity=lambda: (unavailable,same_user)\n"
               "sys.exit(module._guard_command([sys.executable,'-c',*sys.argv[2:5]],0.4,False,int(sys.argv[5])))\n")
     with lock_file.open("a+") as lock:
+        host.land._arm_process_hold(lock.fileno())
         result = subprocess.run([sys.executable, "-c", driver, str(host.scripts / "fleet-land.py"),
                                  child, str(ready), orphan, str(lock.fileno())], pass_fds=(lock.fileno(),),
                                 capture_output=True, cwd=host.main, timeout=8)
@@ -1630,11 +1631,6 @@ def test_darwin_guard_accounts_for_an_orphan_whose_parent_already_exited(host, o
                     os.kill(pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
-        for _ in range(50):
-            if not host.land._process_hold_pending(lock):
-                break
-            time.sleep(0.02)
-        assert not host.land._process_hold_pending(lock)
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Darwin marker isolation is distinct from Linux subreaping")
@@ -1665,10 +1661,18 @@ def test_darwin_guard_leaves_an_unrelated_persistent_orphan_alone(host):
                 pass
 
 
-def test_landing_holds_after_repeated_job_cleanup_failure(host):
+def test_landing_holds_after_repeated_job_cleanup_failure(host, monkeypatch):
     pid_file = host.tmp / "stuck-worker.pid"
+    late_child = host.tmp / "late-child.pid"
+    spawn = host.tmp / "spawn-child"
     child = ("import os,sys,time\nfrom pathlib import Path\n"
-             "Path(sys.argv[1]).write_text(str(os.getpid()))\ntime.sleep(30)\n")
+             "Path(sys.argv[1]).write_text(str(os.getpid()))\n"
+             "for _ in range(300):\n"
+             "    if Path(sys.argv[2]).exists(): break\n    time.sleep(0.02)\n"
+             "if os.fork(): os._exit(0)\n"
+             "os.setsid()\n"
+             "fd=os.open(os.devnull,os.O_WRONLY)\nos.dup2(fd,1)\nos.dup2(fd,2)\nos.close(fd)\n"
+             "Path(sys.argv[3]).write_text(str(os.getpid()))\ntime.sleep(30)\n")
     driver = ("import importlib.util,sys\n"
               "spec=importlib.util.spec_from_file_location('land_guard',sys.argv[1])\n"
               "module=importlib.util.module_from_spec(spec)\nspec.loader.exec_module(module)\n"
@@ -1676,30 +1680,77 @@ def test_landing_holds_after_repeated_job_cleanup_failure(host):
               "def library(name):\n"
               "    proc=load(name)\n    proc._stop_tree=lambda *args,**kwargs: False\n    return proc\n"
               "module._lib=library\n"
-              "sys.exit(module._guard_command([sys.executable,'-c',*sys.argv[2:4]],0.5,False,int(sys.argv[4])))\n")
+              "sys.exit(module._guard_command([sys.executable,'-c',*sys.argv[2:-1]],0.5,False,int(sys.argv[-1])))\n")
     repo = host.land.Repo(host.main)
     repo.dir.mkdir(parents=True, exist_ok=True)
     with (repo.dir / "run.lock").open("a+") as lock:
+        host.land._arm_process_hold(lock.fileno())
         try:
             result = subprocess.run([sys.executable, "-c", driver, str(host.scripts / "fleet-land.py"),
-                                     child, str(pid_file), str(lock.fileno())], capture_output=True,
+                                     child, str(pid_file), str(spawn), str(late_child), str(lock.fileno())],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                     pass_fds=(lock.fileno(),), cwd=host.main, timeout=6)
-            assert result.returncode == 125, result.stdout + result.stderr
+            assert result.returncode == 125
             assert host.land._process_hold_pending(lock)
+            spawn.touch()
+            for _ in range(50):
+                if late_child.exists():
+                    break
+                time.sleep(0.02)
+            assert late_child.exists()
+            pid = int(pid_file.read_text())
+            rows = host.land._lib("heavy-slot")._proc_table()
+            assert not any(p == pid and not zombie for p, _, _, zombie in rows)
             assert host.land.run(repo, False) == 0
             assert host.land._process_hold_pending(lock)
             assert not repo.last.exists()
         finally:
-            if pid_file.is_file():
+            for path in (late_child, pid_file):
+                if path.is_file():
+                    try:
+                        os.kill(int(path.read_text()), signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+        monkeypatch.setattr(host.land, "_boot_identity", lambda: "next-boot")
+        assert not host.land._process_hold_pending(lock)
+
+
+def test_landing_guard_crash_retains_the_hold_armed_by_the_caller(host):
+    ready = host.tmp / "guard-and-child"
+    lock_path = host.tmp / "run.lock"
+    child = ("import os,sys,time\nfrom pathlib import Path\n"
+             "Path(sys.argv[1]).write_text(f'{os.getppid()} {os.getpid()}')\ntime.sleep(30)\n")
+    driver = ("import importlib.util,sys\n"
+              "spec=importlib.util.spec_from_file_location('land_guard',sys.argv[1])\n"
+              "module=importlib.util.module_from_spec(spec)\nspec.loader.exec_module(module)\n"
+              "with open(sys.argv[4],'a+') as lock:\n"
+              "    try:\n"
+              "        module._timed_command([sys.executable,'-c',*sys.argv[2:4]],15,lock.fileno())\n"
+              "    except module.Stop as exc:\n        print(exc)\n    else:\n        sys.exit(1)\n")
+    pid = None
+    with subprocess.Popen([sys.executable, "-c", driver, str(host.scripts / "fleet-land.py"),
+                           child, str(ready), str(lock_path)], cwd=host.main, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, text=True) as caller:
+        try:
+            for _ in range(200):
+                if ready.exists() and len(parts := ready.read_text().split()) == 2:
+                    break
+                time.sleep(0.02)
+            else:
+                pytest.fail("guarded process did not launch")
+            guard, pid = map(int, parts)
+            os.kill(guard, signal.SIGKILL)
+            assert caller.wait(timeout=5) == 0
+            assert "landing recovery held" in caller.stdout.read()
+            with lock_path.open("a+") as lock:
+                assert host.land._process_hold_pending(lock)
+            assert any(p == pid and not zombie for p, _, _, zombie in host.land._lib("heavy-slot")._proc_table())
+        finally:
+            if pid is not None:
                 try:
-                    os.kill(int(pid_file.read_text()), signal.SIGKILL)
+                    os.kill(pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
-        for _ in range(50):
-            if not host.land._process_hold_pending(lock):
-                break
-            time.sleep(0.02)
-        assert not host.land._process_hold_pending(lock)
 
 
 @pytest.mark.parametrize("before_push", [True, False])
