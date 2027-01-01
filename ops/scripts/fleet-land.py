@@ -67,6 +67,7 @@ GIT_LIMIT_S = {"fetch": 300, "push": 7200, "merge": 1800, "worktree": 600, "clon
 DEPLOY_LIMIT_S = 3600
 VERIFY_DEPLOY_LIMIT_S = 120
 RECOVERY_PAUSE = "legacy-recovery-pending"
+DEPLOY_SNAPSHOT_NAME = re.compile(r"manifest-before-([0-9a-f]{40}|[0-9a-f]{64})-([0-9a-f]{64})\.tsv")
 GONE = "the commit that was closed is no longer on this branch (rebased, amended or deleted); close it again"
 TESTS_FAILED = (1, 11)          # ci-offload: failed, or stopped at the suite's own limit. Anything else says nothing.
 
@@ -490,10 +491,8 @@ class Landing:
         snapshot = push.get("previous_manifest")
         if isinstance(snapshot, str) and snapshot:
             if self.repo.main == Path.home().resolve() / "steadfaste-fleet":
-                prefix = f"manifest-before-{push.get('tip')}-"
-                name = Path(snapshot).name
-                digest = name.removeprefix(prefix).removesuffix(".tsv") if name.startswith(prefix) else ""
-                if len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest):
+                parsed = DEPLOY_SNAPSHOT_NAME.fullmatch(Path(snapshot).name)
+                if not parsed or parsed[1] != push.get("tip"):
                     raise Stop("the Fleet push snapshot has no recorded checksum for its exact tip")
             self.snapshot_checksum(snapshot)
             return snapshot
@@ -535,52 +534,43 @@ class Landing:
                 prior.get("rollback_manifest") == self.recovery_snapshot(unresolved) and
                 prior.get("rollback_digest") == unresolved.get("rollback_digest"))
 
-    def begin_deployment(self, base, tip, remote_tip, previous_manifest=None, *, restore=False):
+    def begin_deployment(self, base, tip, remote_tip, previous_manifest=None):
         earlier = self.result.get("deployment") or self.previous.get("deployment") or {}
         if earlier.get("status") == "pending" and earlier.get("tip") not in (None, tip):
             self.save_deployment({**earlier, "status": "superseded", "superseded_by": tip})
-        if not restore and earlier.get("tip") == tip and earlier.get("status") == "verified":
-            self.result["deployment"] = dict(earlier)
-        else:
-            self.result["deployment"] = {"status": "pending" if remote_tip == tip else "superseded",
-                                         "base": base, "tip": tip}
-            if remote_tip != tip:
-                self.result["deployment"]["superseded_by"] = remote_tip
-                self.result["deployment"]["external_successor"] = True
-            unresolved = read_json(self.repo.unresolved_maps)
-            snapshots = []
-            if earlier.get("status") in {"pending", "superseded"} and earlier.get("base"):
-                self.result["deployment"]["verify_base"] = earlier.get("verify_base") or earlier["base"]
-                snapshots.extend(self.deployment_manifests(earlier))
-                if earlier.get("external_successor"):
-                    # Never discard a possible coverage gap until it has passed
-                    # both receipt checks and deployment verification.
-                    self.result["deployment"]["base"] = earlier["base"]
-                    self.result["deployment"]["external_successor"] = True
-                elif earlier.get("tip") and earlier["tip"] not in (base, tip):
-                    # The push started after an external advance. Its own
-                    # receipts say nothing about the gap since the pending tip.
-                    self.result["deployment"]["base"] = earlier["tip"]
-                    self.result["deployment"]["external_successor"] = True
-            deployment = self.result["deployment"]
-            if unresolved or (earlier.get("status") in {"pending", "superseded"} and earlier.get("carried_rejection")):
-                deployment["carried_rejection"] = True
-            unresolved_base = unresolved.get("base")
-            if unresolved_base and not (
-                is_ancestor(self.repo.main, deployment["base"], unresolved_base)
-                and is_ancestor(self.repo.main, unresolved_base, tip)
-            ):
-                # The newer push receipt cannot cover an advance after the rejected push.
-                deployment["base"] = unresolved_base
-                deployment["external_successor"] = True
-                verify_base = deployment.get("verify_base")
-                if verify_base and is_ancestor(self.repo.main, unresolved_base, verify_base):
-                    del deployment["verify_base"]
-            snapshots.extend(self.deployment_manifests(unresolved))
-            if previous_manifest:
-                snapshots.append(previous_manifest)
-            if snapshots:
-                self.result["deployment"]["previous_manifests"] = list(dict.fromkeys(snapshots))
+        # A newly accepted push may have run deployment hooks again, even at the same commit.
+        deployment = {"status": "pending" if remote_tip == tip else "superseded", "base": base, "tip": tip}
+        if remote_tip != tip:
+            deployment.update(superseded_by=remote_tip, external_successor=True)
+        unresolved = read_json(self.repo.unresolved_maps)
+        snapshots = []
+        previously_pending = earlier.get("status") in {"pending", "superseded"}
+        if previously_pending and earlier.get("base"):
+            deployment["verify_base"] = earlier.get("verify_base") or earlier["base"]
+            snapshots.extend(self.deployment_manifests(earlier))
+            if earlier.get("external_successor"):
+                # Keep the unresolved range through both receipt checks and deployment verification.
+                deployment.update(base=earlier["base"], external_successor=True)
+            elif earlier.get("tip") and earlier["tip"] not in (base, tip):
+                deployment.update(base=earlier["tip"], external_successor=True)
+        if unresolved or (previously_pending and earlier.get("carried_rejection")):
+            deployment["carried_rejection"] = True
+        unresolved_base = unresolved.get("base")
+        if unresolved_base and not (
+            is_ancestor(self.repo.main, deployment["base"], unresolved_base)
+            and is_ancestor(self.repo.main, unresolved_base, tip)
+        ):
+            # The newer push receipt cannot cover an advance after the rejected push.
+            deployment.update(base=unresolved_base, external_successor=True)
+            verify_base = deployment.get("verify_base")
+            if verify_base and is_ancestor(self.repo.main, unresolved_base, verify_base):
+                del deployment["verify_base"]
+        snapshots.extend(self.deployment_manifests(unresolved))
+        if previous_manifest:
+            snapshots.append(previous_manifest)
+        if snapshots:
+            deployment["previous_manifests"] = list(dict.fromkeys(snapshots))
+        self.result["deployment"] = deployment
 
     def snapshot_deploy_manifest(self, tip):
         default = Path.home() / ".steadfaste-fleet"
@@ -601,7 +591,7 @@ class Landing:
         return str(snapshot)
 
     @staticmethod
-    def snapshot_checksum(snapshot, expected=None):
+    def snapshot_checksum(snapshot, expected=None, *, require_recorded=False):
         path = Path(snapshot)
         if path.is_symlink() or not path.is_file():
             raise Stop("the deployment map snapshot is not a regular file")
@@ -609,7 +599,10 @@ class Landing:
             digest = hashlib.sha256(path.read_bytes()).hexdigest()
         except OSError as exc:
             raise Stop(f"cannot read the deployment map snapshot ({exc})") from exc
-        recorded = path.stem.rsplit("-", 1)[-1] if path.name.startswith("manifest-before-") else None
+        parsed = DEPLOY_SNAPSHOT_NAME.fullmatch(path.name)
+        if not parsed and (path.name.startswith("manifest-before-") or (require_recorded and not expected)):
+            raise Stop("the rollback deployment map has no valid recorded checksum")
+        recorded = parsed[2] if parsed else None
         if (recorded and digest != recorded) or (expected and digest != expected):
             raise Stop("the deployment map snapshot does not match its recorded checksum")
         return digest
@@ -771,7 +764,7 @@ class Landing:
             if not unresolved.get("rejected_tip"):
                 snapshot = self.recovery_snapshot(unresolved)
                 name = Path(snapshot).name if snapshot else ""
-                parsed = re.fullmatch(r"manifest-before-([0-9a-f]{40}|[0-9a-f]{64})-([0-9a-f]{64})\.tsv", name)
+                parsed = DEPLOY_SNAPSHOT_NAME.fullmatch(name)
                 if (not parsed or parsed[1] == restore_base
                         or not is_ancestor(self.repo.main, restore_base, parsed[1])):
                     raise Stop("historical recovery needs the original push journal or its single checksummed snapshot")
@@ -791,7 +784,7 @@ class Landing:
         remote_advanced = tip != restore_base
         if earlier.get("status") in {"pending", "superseded"} or (not remote_advanced and earlier.get("tip") == tip):
             base = earlier.get("base") or base
-        self.begin_deployment(base, tip, tip, restore=True)
+        self.begin_deployment(base, tip, tip)
         if unresolved.get("rejected_tip"):
             self.result["deployment"]["restore_base"] = restore_base
             self.result["deployment"]["rejected_tip"] = unresolved["rejected_tip"]
@@ -994,9 +987,7 @@ class Landing:
                             if not rollback_map or not Path(rollback_map).is_file():
                                 raise Stop("recovery needs the exact rollback deployment map")
                             digest = deployment.get("rollback_digest")
-                            if not digest and not Path(rollback_map).name.startswith("manifest-before-"):
-                                raise Stop("recovery needs a checksum for its rollback deployment map")
-                            self.snapshot_checksum(rollback_map, digest)
+                            self.snapshot_checksum(rollback_map, digest, require_recorded=True)
                             if tip != journal_base and git(main, "diff", "--quiet", journal_base, tip,
                                                             "--", "ops/scripts/fleet-update.sh").returncode != 0:
                                 raise Stop("origin/main changed the deployment registry; no verified map exists for recovery")

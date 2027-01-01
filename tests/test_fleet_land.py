@@ -654,6 +654,40 @@ def test_rejected_push_restores_a_missing_journal_before_a_fallible_fetch(tmp_pa
     assert not host.on_main(topic) and not repo.in_flight.exists()
 
 
+def test_repeated_tip_after_remote_rewind_requires_new_deployment_verification(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    _pinned_recovery_scripts(host)
+    base = git(host.main, "rev-parse", "origin/main")
+    topic = host.branch("repeated", file="accepted.txt")
+    tip = git(topic, "rev-parse", "HEAD")
+    host.close(topic)
+    verification = []
+    verification_status = 0
+
+    def deploy(argv, *args, **kwargs):
+        if argv[0] == sys.executable:
+            verification.append(argv)
+            return verification_status
+        return 0
+
+    monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")
+    monkeypatch.setattr(host.land, "deployment_command", deploy)
+    assert host.run()["deployment"]["status"] == "verified" and len(verification) == 1
+
+    git(host.origin, "update-ref", "refs/heads/main", base, tip)
+    git(host.main, "fetch", "-q", "origin", "main")
+    live, previous_map, hook_map = _rewriting_push_hook(host, monkeypatch)
+    host.close(topic)
+    verification_status = 7
+    result = host.run()["deployment"]
+    assert git(host.origin, "rev-parse", "main") == tip and live.read_text() == hook_map
+    assert result["status"] == "pending" and result["verification_exit"] == 7
+    assert len(verification) == 2
+    verify = verification[-1]
+    assert Path(verify[verify.index("--previous-manifest") + 1]).read_text() == previous_map
+
+
 def test_remote_advance_during_worktree_cleanup_prevents_certification(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
@@ -825,7 +859,7 @@ def test_interrupted_rejected_push_recovers_deployment_without_a_branch_record(t
     assert not host.on_main(abandoned)
 
 
-@pytest.mark.parametrize("snapshot_kind", ["checksummed", "ambiguous", "empty checksum"])
+@pytest.mark.parametrize("snapshot_kind", ["checksummed", "ambiguous", "empty checksum", "populated empty checksum"])
 def test_historical_rejection_needs_an_identifiable_single_snapshot(tmp_path, monkeypatch, snapshot_kind):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
@@ -837,11 +871,14 @@ def test_historical_rejection_needs_an_identifiable_single_snapshot(tmp_path, mo
     tip = git(abandoned, "rev-parse", "HEAD")
     snapshot = host.land.Landing(repo).snapshot_deploy_manifest(tip)
     if snapshot_kind != "checksummed":
-        name = f"manifest-before-{tip}-.tsv" if snapshot_kind == "empty checksum" else "ambiguous.tsv"
+        name = f"manifest-before-{tip}-.tsv" if snapshot_kind.endswith("empty checksum") else "ambiguous.tsv"
         path = tmp_path / name
         path.write_bytes(Path(snapshot).read_bytes())
         snapshot = str(path)
-    host.land.write_json(repo.unresolved_maps, {"base": base, "previous_manifests": [snapshot]})
+    journal = {"base": base, "previous_manifests": [snapshot]}
+    if snapshot_kind == "populated empty checksum":
+        journal.update(rejected_tip=tip, rollback_manifest=snapshot)
+    host.land.write_json(repo.unresolved_maps, journal)
     commands = []
     monkeypatch.setattr(host.land, "deployment_command", lambda argv, *a, **k: commands.append(argv) or 0)
     result = host.run()
@@ -849,7 +886,9 @@ def test_historical_rejection_needs_an_identifiable_single_snapshot(tmp_path, mo
         assert result["deployment"]["status"] == "verified" and commands
         assert result["deployment"]["rejected_tip"] == tip and not repo.unresolved_maps.exists()
     else:
-        assert "historical recovery needs the original push journal" in " ".join(result["notes"])
+        message = ("no valid recorded checksum" if snapshot_kind == "populated empty checksum"
+                   else "historical recovery needs the original push journal")
+        assert message in " ".join(result["notes"])
         assert repo.unresolved_maps.is_file() and not commands
 
 
