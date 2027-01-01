@@ -586,9 +586,9 @@ class Repo:
             if read_json(path) == record:
                 path.unlink(missing_ok=True)
 
-    def records(self, *, prune_base=None, include_landed=False) -> list:
-        """Return queued work, pruning only against a verified immutable remote tip."""
-        return self._read(prune_base=prune_base, include_landed=include_landed)[0]
+    def records(self, *, prune_base=None, prune_records=None, include_landed=False) -> list:
+        """Return queued work, pruning only records covered by the remote observation."""
+        return self._read(prune_base=prune_base, prune_records=prune_records, include_landed=include_landed)[0]
 
     def raw_records(self):
         return [record for path in self.dir.glob("branch-*.json") if (record := read_json(path)).get("tip")]
@@ -597,14 +597,14 @@ class Repo:
         """Records whose commit left its source branch."""
         return self._read()[1]
 
-    def _read(self, *, prune_base=None, include_landed=False) -> tuple:
+    def _read(self, *, prune_base=None, prune_records=None, include_landed=False) -> tuple:
         found, gone = [], []
         for rec in self.raw_records():
             tip = rec["tip"]
             branch = f"refs/heads/{rec['branch']}"
             try:
                 if not include_landed and is_ancestor(self.main, tip, prune_base or MAIN, strict=True):
-                    if prune_base:
+                    if prune_base and (prune_records is None or prune_records.get(rec["branch"]) == rec):
                         self.remove_record(rec)
                     continue
                 exists = git(self.main, "show-ref", "--verify", "--quiet", branch)
@@ -751,6 +751,7 @@ class Landing:
             self.previous["deployment"] = saved
         self.main_floor = self.previous.get("main_floor") or self.previous.get("ordinary_floor")
         self.fetched_tip = None
+        self.fetched_records = {}
         self.failed = self.previous.get("failed") or {}
         self.failed_since = self.previous.get("failed_since") or {}
         self.failed_fallback = self.previous.get("at", 0)
@@ -781,7 +782,7 @@ class Landing:
     def save(self, *, prune=True) -> None:
         if prune:
             if self.fetched_tip:
-                self.repo.records(prune_base=self.fetched_tip)
+                self.repo.records(prune_base=self.fetched_tip, prune_records=self.fetched_records)
             self.failed = {r["tip"]: why for r in self.repo.raw_records() if (why := self.failure_for(r))}
             self.failed_since = {t: self.failed_since.get(t, self.failed_fallback) for t in self.failed}
         deployment = self.result.get("deployment")
@@ -1007,6 +1008,7 @@ class Landing:
         tracking = "refs/remotes/origin/main"
         observed = f"refs/fleet/observed-main/{os.urandom(12).hex()}"
         self.fetched_tip = None
+        queued = {record["branch"]: record for record in self.repo.raw_records()}
         try:
             out(self.repo.main, "fetch", "-q", "origin", f"+refs/heads/main:{tracking}",
                 f"+refs/heads/main:{observed}", lock_fd=self.lock_fd, **(guard_options or self.recovery_guard))
@@ -1015,6 +1017,7 @@ class Landing:
             git(self.repo.main, "update-ref", "-d", observed, lock_fd=self.lock_fd)
         self.observe_main(tip)
         self.fetched_tip = tip
+        self.fetched_records = queued
         return tip
 
     def reviewed_candidates(self, records, base):
@@ -1070,13 +1073,15 @@ class Landing:
         # Fleet's local deployment checker needs a locally verifiable test receipt.
         return not self.is_fleet() and (tree / ".github/workflows/ci-self-hosted.yml").is_file()
 
-    def publish_candidate(self, tree, tip):
+    def publish_candidate(self, tree, base, tip):
         head = out(tree, "rev-parse", "HEAD")
         if head != tip or out(tree, "status", "--porcelain"):
             raise Stop(f"could not publish the exact landing candidate {tip[:9]}")
         suffix = ""
-        if self.hosted_ci(tree) and self.needs_full_tests(tree, out(tree, "rev-parse", MAIN)):
-            suffix = ".full"
+        if self.hosted_ci(tree):
+            policy = _lib("test-receipt-check")
+            if self.needs_full_tests(tree, base, policy.touches_always_review(tree, base, tip)):
+                suffix = ".full"
         branch = CANDIDATE_BRANCH + tip + suffix
         ref = "refs/heads/" + branch
         observed = out(tree, "ls-remote", "--refs", "origin", ref, lock_fd=self.lock_fd, **self.recovery_guard)
@@ -1277,7 +1282,7 @@ class Landing:
                         if not checker.scan_covering(state_dir(), self.repo.slug, tip, base, repo=tree)[0]:
                             raise Stop(f"no review receipt for staged landing range {base}..{tip}; "
                                        f"review the retained commit at {COMBINED_REVIEW_REF}")
-                self.publish_candidate(tree, tip)
+                self.publish_candidate(tree, base, tip)
                 if publish_only:
                     return True
                 review_base, needs_exact_review, require_full = base, False, False
@@ -1315,6 +1320,8 @@ class Landing:
                 if fleet:
                     journal["attempt_id"] = os.urandom(16).hex()
                     journal["previous_manifest"] = self.snapshot_deploy_manifest(tip)
+                elif self.ordinary_promotion:
+                    journal["ordinary_base"] = self.result["deployment"]["base"]
                 if needs_exact_review and not self.exact_deployment_review(tree, tree, review_base, tip):
                     self.retain_combined_review(base, tip, reviewed)
                     raise Stop(f"review coverage changed while testing exact landing range {review_base}..{tip}")
@@ -1358,8 +1365,7 @@ class Landing:
                         self.begin_deployment(base, tip, observed, previous_manifest)
                         self.result["deployment"]["accepted_push"] = journal
                     else:
-                        previous = self.result.get("deployment") or {}
-                        self.result["deployment"] = {"status": "pending", "base": previous.get("base", base), "tip": tip}
+                        self.result["deployment"] = {"status": "pending", "base": journal.get("ordinary_base", base), "tip": tip}
                         self.ordinary_promotion = True
                     self.pushed = tip
                     self.result["landed"] += [r["branch"] for r in merged]
@@ -1432,7 +1438,7 @@ class Landing:
             self.begin_deployment(base, tip, remote_tip, snapshot)
             self.result["deployment"]["accepted_push"] = {**push, "accepted": True}
         else:
-            self.result["deployment"] = {"status": "pending", "base": base, "tip": tip}
+            self.result["deployment"] = {"status": "pending", "base": push.get("ordinary_base", base), "tip": tip}
         self.pushed = tip
         self.result["landed"] = list(push.get("branches") or [])
         self.save()

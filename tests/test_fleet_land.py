@@ -2166,6 +2166,64 @@ def test_ordinary_runner_binds_base_and_requires_receipt_when_tracking_moves(hos
     assert host.run()["landed"] == ["one"] and host.on_main(topic)
 
 
+def test_hosted_full_suffix_uses_selected_base_even_after_tracking_moves(tmp_path, monkeypatch):
+    host = Host(tmp_path, monkeypatch, publish=True)
+    host.commit(host.main, ".github/workflows/ci-self-hosted.yml", "on: push\n")
+    git(host.main, "push", "-q", "origin", "main")
+    topic = host.branch("one", file="conftest.py")
+    base, tip = git(host.origin, "rev-parse", "main"), git(topic, "rev-parse", "HEAD")
+    host.close(topic)
+    publish = host.land.Landing.publish_candidate
+
+    def move_tracking(landing, tree, selected_base, selected_tip):
+        assert (selected_base, selected_tip) == (base, tip)
+        git(host.main, "update-ref", "refs/remotes/origin/main", tip)
+        return publish(landing, tree, selected_base, selected_tip)
+
+    monkeypatch.setattr(host.land.Landing, "publish_candidate", move_tracking)
+    result = host.run()
+    assert result["candidate"]["branch"].endswith(".full")
+    assert host.runs() == ["ci-offload.sh --full --landing"]
+    assert host.on_main(topic)
+
+
+def test_interrupted_ordinary_successor_preserves_oldest_pending_base(host):
+    repo = host.land.Repo(host.main)
+    first = host.branch("one", 1)
+    base, one = git(host.origin, "rev-parse", "main"), git(first, "rev-parse", "HEAD")
+    git(first, "push", "-q", "origin", f"{one}:refs/heads/main")
+    git(host.main, "fetch", "-q", "origin", "main")
+    successor = host.branch("two", file="later.py")
+    two = git(successor, "rev-parse", "HEAD")
+    git(successor, "push", "-q", "origin", f"{two}:refs/heads/main")
+    repo.dir.mkdir(parents=True)
+    host.land.write_json(repo.pending_deployment, {"status": "pending", "base": base, "tip": one})
+    host.land.write_json(repo.in_flight, {"base": one, "tip": two, "ordinary_base": base,
+                                          "branches": ["two"], "repo": str(host.main)})
+    lock = host.lock(host.main)
+    result = host.run()
+    assert result["deployment"] == {"status": "pending", "base": base, "tip": two}
+    assert not repo.in_flight.exists()
+    lock.unlink()
+
+
+def test_save_cannot_prune_a_replacement_close_after_its_remote_observation(host):
+    topic = host.branch("one", 1)
+    repo = host.land.Repo(topic)
+    base, tip = git(host.origin, "rev-parse", "main"), git(topic, "rev-parse", "HEAD")
+    host.close(topic)
+    git(topic, "push", "-q", "origin", f"{tip}:refs/heads/main")
+    landing = host.land.Landing(repo)
+    assert landing.fetch() == tip
+    previous = host.land.read_json(repo.record_path("one"))
+    git(host.origin, "update-ref", "refs/heads/main", base)
+    host.close(topic)
+    newer = host.land.read_json(repo.record_path("one"))
+    assert newer["at"] > previous["at"]
+    landing.save()
+    assert host.land.read_json(repo.record_path("one")) == newer
+
+
 def test_staging_cannot_replace_a_fast_forwardable_ref_created_during_push(tmp_path, monkeypatch):
     host = Host(tmp_path, monkeypatch, publish=True)
     topic = host.branch("one", 1)
