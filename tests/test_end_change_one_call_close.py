@@ -794,6 +794,35 @@ def test_durable_bulk_blocker_is_retained_if_aggregate_recording_was_interrupted
     assert "passed bulk re-review" in accepted.content[0].text
 
 
+@pytest.mark.parametrize("backend", ["llm", "agent", "claude", "codex"])
+def test_contradictory_clean_range_verdict_holds_every_backend(gov, monkeypatch, backend):
+    mod, state = gov
+    base = subprocess.check_output(["git", "rev-parse", "HEAD^"], text=True).strip()
+    tip = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    subprocess.run(["git", "remote", "add", "origin", "."], check=True)
+    subprocess.run(["git", "update-ref", "refs/remotes/origin/main", base], check=True)
+    monkeypatch.setattr(mod, "_focused_review_gate",
+                        lambda _, cycle: cycle.update(_focused_review_range=(base, tip)))
+    monkeypatch.setattr(mod, "_review_skip_needed", lambda _: (False, "B"))
+    monkeypatch.setattr(mod, "_review_template_text", lambda _: mod.REVIEW_MARKER)
+    monkeypatch.setattr(mod, "_reviewer_backend", lambda: backend)
+    monkeypatch.setattr(mod, "_tier", lambda *_: "heavy")
+    monkeypatch.setattr(mod, "_triage_findings", lambda *_, **__: [])
+    finding = {"finding_id": "ADV-contradiction", "severity": "critical", "target": "work.txt",
+               "technique": "unverified-claim", "evidence": "+y", "recommendation": "correct the change"}
+    reply = json.dumps({"verdict": "CLEAN", "findings": [finding]})
+    backend_call = {"llm": "_call_reviewer_llm", "agent": "_call_reviewer_agent",
+                    "claude": "_call_reviewer_claude", "codex": "_call_codex_close"}
+    if backend == "codex":
+        reply = mod.CodexReviewText(reply, "fixture")
+    monkeypatch.setattr(mod, backend_call[backend], lambda *_, **__: reply)
+    args = {"task_id": "oc-1", "note": "verified tests", "completeness": 8, "quality": 8, "progress": 8}
+    result = mod._end_change(args)
+    assert "Self-adversarial review FAILED" in result.content[0].text
+    assert mod._stored_review(_latest_cycle(mod)["id"])["verdict"] == "FINDINGS"
+    assert _locks(state) and not list(state.glob(".reviewed-*.json"))
+
+
 def test_clean_range_medium_must_be_documented_on_fresh_and_cached_close(gov, monkeypatch):
     mod, state = gov
     base = subprocess.check_output(["git", "rev-parse", "HEAD^"], text=True).strip()

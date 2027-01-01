@@ -7400,16 +7400,14 @@ def _extract_verdict(text: str):
             findings = obj.get("findings", [])
             if not isinstance(findings, list):
                 findings = []
-            if codex:
-                verdict = obj.get("verdict")
-                if (verdict not in ("CLEAN", "APPROVE", "FINDINGS")
-                        or not _valid_review_findings(obj.get("findings"))
-                        or (verdict == "FINDINGS" and not findings)):
-                    return "UNJUDGED", "[]"
-                findings_json = json.dumps(findings)
-                return ("FINDINGS" if _blocking_findings(findings_json)[0] else verdict), findings_json
+            verdict = obj.get("verdict")
+            if codex and (verdict not in ("CLEAN", "APPROVE", "FINDINGS")
+                          or not _valid_review_findings(obj.get("findings"))
+                          or (verdict == "FINDINGS" and not findings)):
+                return "UNJUDGED", "[]"
             if "verdict" in obj:
-                return str(obj["verdict"]).upper(), json.dumps(findings)
+                findings_json = json.dumps(findings)
+                return ("FINDINGS" if _blocking_findings(findings_json)[0] else str(verdict).upper()), findings_json
             # No verdict key. Findings are an assertion of SOMETHING to look at; their absence means
             # the reply asserted nothing — which is not CLEAN. (A reply carrying only a summary used
             # to parse as CLEAN here, i.e. any JSON object without a verdict key credited a blob.)
@@ -8395,8 +8393,7 @@ def _invalidate_range_blob_verdicts(repo: Optional[Path], base: str, *, rules_re
 
 
 def _blocking_review_verdict(review):
-    return bool(review and review.get("verdict") == "FINDINGS"
-                and _blocking_findings(review.get("findings_json") or "[]")[0])
+    return bool(review and _blocking_findings(review.get("findings_json") or "[]")[0])
 
 
 def _blocking_range_verdict(review):
@@ -9636,7 +9633,8 @@ def _review_committed_range(lock: dict, cycle: dict, force: bool,
         stored = _stored_review(cycle.get("id"))
         if stored is not None and (stored.get("fingerprint") or "") == fingerprint:
             stored_verdict = str(stored.get("verdict") or "").upper()
-            if stored_verdict == "CLEAN":
+            _block, _annot = _blocking_findings(stored.get("findings_json") or "[]")
+            if stored_verdict == "CLEAN" and not _block:
                 # Reused across a NOTE change on purpose (2026-10-13): the key covers the artifact,
                 # not the commentary, so re-explaining the same diff no longer buys a review. The
                 # note is still IN the material the verdict was reached on if it was unchanged, and
@@ -9645,7 +9643,6 @@ def _review_committed_range(lock: dict, cycle: dict, force: bool,
                          "note-only change does not re-open it)", cycle.get("id"))
                 _clear_close_refused(cycle.get("id"), lock)
                 return _collect_mediums(_stored_range_mediums(stored), cycle) if medium_gate else None
-            _block, _annot = _blocking_findings(stored.get("findings_json") or "[]")
             if not _block:
                 log.info("self-adversarial review: cycle %s stored %s but no critical/high (%d "
                          "annotating) — not blocking", cycle.get("id"), stored_verdict, len(_annot))
