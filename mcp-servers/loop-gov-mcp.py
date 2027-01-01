@@ -10416,11 +10416,13 @@ def _focused_review_gate(lock: dict, cycle: dict) -> CallToolResult | None:
                               isError=True)
     if not base:
         prior = _stored_review(cycle["id"]) if cycle.get("id") else None
-        if _blocking_review_verdict(prior) and not (prior.get("reviewer_id") or "").startswith("adv-local-"):
+        marker = lock.get("close_refused") or {}
+        local_verdict = ((prior or {}).get("reviewer_id") or "").startswith("adv-local-")
+        if not local_verdict and (_blocking_review_verdict(prior) or marker.get("blocking")):
             return CallToolResult(content=[TextContent(type="text", text=(
                 "Cannot replace a blocking publication review without its verified publication base."
             ))], isError=True)
-        if (lock.get("close_refused") or {}).get("unrecorded_blobs"):
+        if marker.get("unrecorded_blobs"):
             return CallToolResult(content=[TextContent(type="text", text=(
                 "Cannot close local work while an unwritten blocking review is unresolved. "
                 "Restore the publication base and finish the blocking review first."

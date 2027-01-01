@@ -451,6 +451,59 @@ def test_durable_path_findings_survive_removal_of_origin(gov, monkeypatch, revie
     assert mod._stored_review(cycle_id)["verdict"] == "FINDINGS"
 
 
+def test_durable_bulk_blocker_is_retained_if_aggregate_recording_was_interrupted(gov, monkeypatch):
+    mod, state = gov
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], text=True).strip()
+
+    base, tip = git("rev-parse", "HEAD^"), git("rev-parse", "HEAD")
+    git("config", "remote.origin.url", ".")
+    git("update-ref", "refs/remotes/origin/main", base)
+    lock = mod._read_lock(None)
+    cycle_id = _latest_cycle(mod)["id"]
+    monkeypatch.setattr(mod, "_review_template_text", lambda _: mod.REVIEW_MARKER)
+    monkeypatch.setattr(mod, "_reviewer_backend", lambda: "llm")
+    finding = {"finding_id": "durable-blocker", "severity": "high", "technique": "fixture",
+               "target": "work.txt", "evidence": "changed data", "recommendation": "verify the result"}
+
+    def review(prompt, **kwargs):
+        files = json.loads(prompt.rpartition(f"\n{mod.REVIEW_MARKER}\n")[2])["files"]
+        return json.dumps({"files": [
+            {"path": file["path"], "blob_sha": file["blob_sha"], "verdict": "FINDINGS", "findings": [finding]}
+            for file in files
+        ]})
+
+    def interrupted(*args, **kwargs):
+        raise sqlite3.OperationalError("aggregate write interrupted")
+
+    with monkeypatch.context() as outage:
+        outage.setattr(mod, "_call_reviewer", review)
+        outage.setattr(mod, "_record_review", interrupted)
+        with pytest.raises(sqlite3.OperationalError, match="aggregate write interrupted"):
+            mod._complete_push_range_blobs(lock, {"id": cycle_id, "_focused_review_range": (base, tip)},
+                                           require_full=True, cx={"lines": 1})
+    assert mod._stored_review(cycle_id) is None
+    assert mod._read_lock(None)["close_refused"]["blocking"] == 1
+    with mod._db() as reader:
+        assert reader.execute("SELECT verdict FROM bulk_path_reviews").fetchone()[0] == "FINDINGS"
+    git("config", "--remove-section", "remote.origin")
+    args = {"task_id": "oc-1", "note": "Fixed: durable-blocker — recovery evidence"}
+    checked = [mod._rereview_change(args), mod._end_change({**args, "completeness": 8, "quality": 8, "progress": 8})]
+    assert all("without its verified publication base" in result.content[0].text for result in checked)
+    assert git("rev-parse", "HEAD") == tip and _locks(state)
+
+    git("config", "remote.origin.url", ".")
+    monkeypatch.setattr(mod, "_focused_review_gate",
+                        lambda _, cycle: cycle.update(_focused_review_range=(base, tip)))
+    monkeypatch.setattr(mod, "_call_reviewer", lambda prompt, **kwargs: json.dumps({"files": [
+        {"path": file["path"], "blob_sha": file["blob_sha"], "verdict": "CLEAN", "findings": []}
+        for file in json.loads(prompt.rpartition(f"\n{mod.REVIEW_MARKER}\n")[2])["files"]
+    ]}))
+    accepted = mod._rereview_change({**args, "note": "Fixed: durable-blocker — verified after restoring origin"})
+    assert "passed bulk re-review" in accepted.content[0].text
+
+
 def test_bulk_continuation_requires_the_stored_range_medium_disposition(gov, monkeypatch):
     mod, state = gov
     range_calls = []
