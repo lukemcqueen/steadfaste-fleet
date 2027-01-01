@@ -53,6 +53,7 @@ import sys
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -118,7 +119,7 @@ def _darwin_process_identity():
         data = ctypes.create_string_buffer(64)
         if proc_info(pid, 13, 0, data, len(data)) == len(data):
             return struct.unpack_from("=I", data, 36)[0] == os.geteuid()
-        return False
+        return None
 
     return identity, same_user
 
@@ -177,16 +178,20 @@ def _darwin_ambiguous_orphans(rows, lookup, marker, known, related, baseline, li
             continue
         original = identity(pid)
         if original is None:
-            if pid in known or (pid not in baseline and same_user(pid) and live(pid)):
+            if pid not in known and pid not in baseline and same_user(pid) is not False and live(pid):
                 ambiguous.add(pid)
             continue
         uid, parent_uid = original
         if pid in known:
             related.add(uid)
-        elif uid >= first and (parent_uid == 1 or parent_uid >= first) and same_user(pid):
+        elif uid >= first and (parent_uid == 1 or parent_uid >= first):
             # Darwin can replace the recorded parent with launchd when an
             # already reparented orphan execs. Its own identity is unchanged.
-            orphans[pid] = original
+            owner = same_user(pid)
+            if owner is True:
+                orphans[pid] = original
+            elif owner is None and live(pid):
+                ambiguous.add(pid)
     launchd_jobs = None
     for pid, (uid, parent_uid) in orphans.items():
         inherited = True if parent_uid in related else marker(pid)
@@ -249,6 +254,20 @@ def _boot_identity():
     return None
 
 
+def _process_hold_armed(lock_fd):
+    return lock_fd is not None and os.fstat(lock_fd).st_size > 0
+
+
+@contextmanager
+def _deployment_workspace(lock_fd):
+    where = Path(tempfile.mkdtemp(prefix="fleet-land-deploy."))
+    try:
+        yield where
+    finally:
+        if not _process_hold_armed(lock_fd):
+            shutil.rmtree(where)
+
+
 def _arm_process_hold(lock_fd):
     # Persist before dispatch. A killed guard or descendant with unproven
     # lineage can leave work running, even after every observed PID disappears.
@@ -298,12 +317,14 @@ def _guard_command(command, limit, capture, lock_fd=None):
         baseline = {pid for pid, _, _, zombie in rows if not zombie}
     try:
         proc, darwin, related = _start_guarded_job(command)
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"fleet-land: cannot start guarded job: {exc}", file=sys.stderr)
         return 125
     deadline = time.monotonic() + limit
     known = {proc.pid}
     group = proc.pid
     output_failed = threading.Event()
+    unresolved_lineage = False
     try:
         with selectors.DefaultSelector() as streams, proc.stdout, proc.stderr:
             writers = []
@@ -327,7 +348,10 @@ def _guard_command(command, limit, capture, lock_fd=None):
                     else:
                         ambiguous = _darwin_ambiguous_orphans(rows, *darwin, known, related, baseline, process_tools._probe)
                     known.intersection_update(pid for pid, _, _, zombie in rows if not zombie)
+                    unresolved_lineage |= bool(ambiguous)
                     active = bool(known or ambiguous)
+                    if proc.poll() is not None and unresolved_lineage and not active:
+                        raise OSError("Fleet lost an orphan whose lineage was unresolved")
                     if proc.poll() is not None and not any(pgid == group and not zombie for _, _, pgid, zombie in rows):
                         group = None
                 if (proc.poll() is not None and not active and not streams.get_map()
@@ -364,10 +388,15 @@ def _guard_command(command, limit, capture, lock_fd=None):
                 ambiguous = set()
             else:
                 ambiguous = _darwin_ambiguous_orphans(rows, *darwin, known, related, baseline, process_tools._probe)
+            unresolved_lineage |= bool(ambiguous)
             if stopped and not known:
-                if not ambiguous:
+                if not unresolved_lineage:
                     return confirmed(124 if isinstance(exc, subprocess.TimeoutExpired) else 125)
                 break
+        if unresolved_lineage:
+            print("fleet-land: guarded job has unresolved detached process lineage", file=sys.stderr)
+        else:
+            print("fleet-land: could not confirm the guarded command stopped", file=sys.stderr)
         return 125  # The durable hold survives even if the still-unaccounted-for processes change.
     return confirmed(proc.returncode if proc.returncode >= 0 else 128 - proc.returncode)
 
@@ -379,15 +408,17 @@ def _timed_command(command, limit, lock_fd, *, capture=False, guard_script=None,
     guard = [sys.executable, str(guard_script or __file__), "_guard",
              str(limit), "capture" if capture else "stream"]
     if lock_fd is not None:
-        if os.fstat(lock_fd).st_size:
+        if _process_hold_armed(lock_fd):
             raise Stop("landing recovery held until Fleet can establish the previous job has stopped")
         _arm_process_hold(lock_fd)
         guard.append(f"--lock-fd={lock_fd}")
     result = subprocess.run([*guard, *command], stdin=subprocess.DEVNULL, start_new_session=True,
                             pass_fds=() if lock_fd is None else (lock_fd,),
                             capture_output=capture, text=True, **kwargs)
-    if lock_fd is not None and os.fstat(lock_fd).st_size:
-        raise Stop("landing recovery held until Fleet can establish the previous job has stopped")
+    if _process_hold_armed(lock_fd):
+        diagnostic = (result.stderr or "").strip().splitlines()[-1:] if capture else []
+        context = f", {diagnostic[0][-240:]}" if diagnostic else ""
+        raise Stop(f"landing recovery held after guard exit {result.returncode}{context}")
     return result
 
 
@@ -853,8 +884,9 @@ class Landing:
                     raise Stop("the push was refused after origin/main advanced; deployment recovery must verify before retry")
                 self.say("main moved while this was tested: starting again")
             finally:
-                git(self.repo.main, "worktree", "remove", "--force", str(tree), lock_fd=self.lock_fd)
-                shutil.rmtree(where, ignore_errors=True)
+                if not _process_hold_armed(self.lock_fd):
+                    git(self.repo.main, "worktree", "remove", "--force", str(tree), lock_fd=self.lock_fd)
+                    shutil.rmtree(where, ignore_errors=True)
         raise Stop(f"main moved {MAX_ROUNDS} times while this was tested")
 
     def reconcile_push(self, remote_tip: str) -> None:
@@ -1070,9 +1102,9 @@ class Landing:
             try:
                 for path in self.deployment_manifests(deployment):
                     self.snapshot_checksum(path)
-                with tempfile.TemporaryDirectory(prefix="fleet-land-deploy.") as tmp:
-                    source = Path(tmp) / self.repo.slug
-                    verifier = Path(tmp) / "verifier"
+                with _deployment_workspace(self.lock_fd) as tmp:
+                    source = tmp / self.repo.slug
+                    verifier = tmp / "verifier"
                     guard_options = self.recovery_guard
                     try:
                         out(main, "worktree", "add", "-q", "--detach", str(source), tip,
@@ -1166,7 +1198,7 @@ class Landing:
                     finally:
                         cleanup_failed = []
                         for checkout in (source, verifier):
-                            if checkout.exists():
+                            if checkout.exists() and not _process_hold_armed(self.lock_fd):
                                 result = git(main, "worktree", "remove", "--force", str(checkout),
                                              lock_fd=self.lock_fd, **guard_options)
                                 if result.returncode != 0:

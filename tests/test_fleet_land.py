@@ -1590,17 +1590,24 @@ def test_captured_output_writer_error_fails_and_stops_the_job(host):
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Darwin orphan ambiguity is distinct from Linux subreaping")
-@pytest.mark.parametrize("orphan", ["marked", "scrubbed", "identity-unavailable"])
+@pytest.mark.parametrize("orphan", ["marked", "scrubbed", "identity-unavailable", "owner-unavailable", "lost-lineage"])
 def test_darwin_guard_accounts_for_an_orphan_whose_parent_already_exited(host, orphan):
     ready = host.tmp / "orphan-ready"
     lock_file = host.tmp / "run.lock"
+    late_child = host.tmp / "late-orphan"
+    late_spawn = host.tmp / "observed-orphan"
     child = ("import os,sys\n"
              "if os.fork(): os._exit(0)\nif os.fork(): os._exit(0)\nos.setsid()\n"
              "fd=os.open(os.devnull,os.O_WRONLY)\nos.dup2(fd,1)\nos.dup2(fd,2)\nos.close(fd)\n"
-             "code='import os,sys,time; from pathlib import Path; '\n"
-             "code+='Path(sys.argv[1]).write_text(str(os.getpid())); time.sleep(30)'\n"
-             "env={} if sys.argv[2]=='scrubbed' else os.environ\n"
-             "os.execve(sys.executable,[sys.executable,'-c',code,sys.argv[1]],env)\n")
+             "code='import os,sys,time\\nfrom pathlib import Path\\n'\n"
+             "code+='Path(sys.argv[1]).write_text(str(os.getpid()))\\n'\n"
+             "code+='if sys.argv[2]==\"lost-lineage\":\\n'\n"
+             "code+='    while not Path(sys.argv[3]).exists(): time.sleep(0.01)\\n'\n"
+             "code+='    if os.fork(): os._exit(0)\\n    os.setsid()\\n'\n"
+             "code+='    Path(sys.argv[4]).write_text(str(os.getpid()))\\n'\n"
+             "code+='time.sleep(30)\\n'\n"
+             "env={} if sys.argv[2] in ('scrubbed','lost-lineage') else os.environ\n"
+             "os.execve(sys.executable,[sys.executable,'-c',code,*sys.argv[1:]],env)\n")
     driver = ("import importlib.util,sys,time\nfrom pathlib import Path\n"
               "spec=importlib.util.spec_from_file_location('land_guard',sys.argv[1])\n"
               "module=importlib.util.module_from_spec(spec)\nspec.loader.exec_module(module)\n"
@@ -1613,19 +1620,31 @@ def test_darwin_guard_accounts_for_an_orphan_whose_parent_already_exited(host, o
               "        first=False\n        return census()\n"
               "    proc._proc_table=delayed\n    return proc\n"
               "module._lib=library\n"
-              "if mode=='identity-unavailable':\n"
+              "if mode in ('identity-unavailable','owner-unavailable'):\n"
               "    identity,same_user=module._darwin_process_identity()\n"
               "    def unavailable(pid):\n"
               "        if ready.is_file() and str(pid)==ready.read_text(): return None\n"
-              "        return identity(pid)\n"
-              "    module._darwin_process_identity=lambda: (unavailable,same_user)\n"
-              "sys.exit(module._guard_command([sys.executable,'-c',*sys.argv[2:5]],0.4,False,int(sys.argv[5])))\n")
+              "        return (identity if mode=='identity-unavailable' else same_user)(pid)\n"
+              "    identity_lookup = (unavailable,same_user) if mode=='identity-unavailable' else (identity,unavailable)\n"
+              "    module._darwin_process_identity=lambda: identity_lookup\n"
+              "if mode=='lost-lineage':\n"
+              "    classify=module._darwin_ambiguous_orphans\n"
+              "    observed,late=map(Path,sys.argv[5:7])\n"
+              "    def initial_only(*args):\n"
+              "        if observed.exists(): return set()\n"
+              "        uncertain=classify(*args)\n"
+              "        if uncertain:\n"
+              "            observed.touch()\n            for _ in range(50):\n"
+              "                if late.exists(): break\n                time.sleep(0.01)\n"
+              "        return uncertain\n"
+              "    module._darwin_ambiguous_orphans=initial_only\n"
+              "sys.exit(module._guard_command([sys.executable,'-c',*sys.argv[2:-1]],0.4,False,int(sys.argv[-1])))\n")
     with lock_file.open("a+") as lock:
         host.land._arm_process_hold(lock.fileno())
         result = subprocess.run([sys.executable, "-c", driver, str(host.scripts / "fleet-land.py"),
-                                 child, str(ready), orphan, str(lock.fileno())], pass_fds=(lock.fileno(),),
-                                capture_output=True, cwd=host.main, timeout=8)
-        pid = int(ready.read_text())
+                                 child, str(ready), orphan, str(late_spawn), str(late_child), str(lock.fileno())],
+                                pass_fds=(lock.fileno(),), capture_output=True, cwd=host.main, timeout=8)
+        pid = int((late_child if orphan == "lost-lineage" else ready).read_text())
         try:
             expected = 124 if orphan == "marked" else 125
             assert result.returncode == expected, result.stdout + result.stderr
