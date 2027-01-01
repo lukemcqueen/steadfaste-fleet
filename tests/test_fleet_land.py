@@ -1796,6 +1796,59 @@ def test_worker_publishes_combined_closed_work_before_tests_with_an_active_peer(
     assert not repo.pending_combined_review.exists()
 
 
+def test_idle_sweep_and_close_admit_ready_tip_despite_stale_tracking(tmp_path, monkeypatch):
+    host = Host(tmp_path, monkeypatch, publish=True)
+    topic = host.branch("one", 1)
+    repo = host.land.Repo(topic)
+    tip = git(topic, "rev-parse", "HEAD")
+    git(host.main, "update-ref", "refs/remotes/origin/main", tip)
+    assert "queued" in host.close(topic)
+    assert repo.record_path("one").exists()
+    assert not host.land.Repo(host.main).pending_deployment.exists()
+    host.started.clear()
+    assert host.land.sweep() == 0 and host.started == [("--if-idle",)]
+    assert host.run()["landed"] == ["one"]
+    assert host.on_main(topic)
+
+
+def test_pruning_does_not_remove_a_replaced_queue_record(host, monkeypatch):
+    topic = host.branch("one", 1)
+    repo = host.land.Repo(topic)
+    old = git(topic, "rev-parse", "HEAD")
+    host.close(topic)
+    git(host.main, "update-ref", "refs/remotes/origin/main", old)
+    is_ancestor = host.land.is_ancestor
+    newer = None
+
+    def interleave(cwd, tip, ref, **kwargs):
+        nonlocal newer
+        if tip == old and ref == host.land.MAIN and newer is None:
+            newer = host.commit(topic, "new.py", "new queue entry\n")
+            host.close(topic)
+        return is_ancestor(cwd, tip, ref, **kwargs)
+
+    monkeypatch.setattr(host.land, "is_ancestor", interleave)
+    repo.records(prune=True)
+    assert host.land.read_json(repo.record_path("one"))["tip"] == newer
+
+
+def test_hold_reports_an_already_reserved_promotion(host, monkeypatch):
+    topic = host.branch("one", 1)
+    host.close(topic)
+    real_git = host.land.git
+    holds = []
+
+    def interleave(repo, *args, **kwargs):
+        if args[:2] == ("push", "origin") and args[2].endswith(":refs/heads/main"):
+            holds.append(host.close(topic, hold="operator hold"))
+        return real_git(repo, *args, **kwargs)
+
+    monkeypatch.setattr(host.land, "git", interleave)
+    assert host.run()["landed"] == ["one"]
+    assert "already has a promotion reserved" in holds[0]
+    assert "already on tracked main" in host.close(topic, hold="too late")
+
+
 @pytest.mark.parametrize("queue_change", ["hold", "supersede"])
 def test_queue_change_during_tests_prevents_stale_promotion(tmp_path, monkeypatch, queue_change):
     host = Host(tmp_path, monkeypatch, publish=True)

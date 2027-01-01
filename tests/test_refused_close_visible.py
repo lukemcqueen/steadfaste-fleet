@@ -621,6 +621,35 @@ def test_review_base_rejects_stale_advertised_branch_without_crediting_receipt(t
     assert mcp._push_base(repo, prefer_main=True) == advanced
 
 
+def test_review_base_uses_the_advertised_sha_when_tracking_changes(tmp_path):
+    repo = _make_repo(tmp_path)
+    from fleet_lib.review_patch import published_review_base
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+
+    base = git("rev-parse", "HEAD")
+    git("add", "-A")
+    git("commit", "-qm", "candidate")
+    tip = git("rev-parse", "HEAD")
+    tracking = "refs/remotes/origin/main"
+    git("update-ref", tracking, base)
+
+    def interleave(*args, **kwargs):
+        if args == ("remote", "get-url", "origin"):
+            return "fixture-remote"
+        if args[:3] == ("ls-remote", "--symref", "origin"):
+            return f"{base}\trefs/heads/main"
+        if args == ("rev-parse", "--verify", "--quiet", tracking + "^{commit}"):
+            verified = git(*args)
+            git("update-ref", tracking, tip)
+            return verified
+        return git(*args)
+
+    assert published_review_base("origin", tip, interleave) == base
+    assert git("rev-parse", tracking) == tip
+
+
 @pytest.mark.parametrize("rewrite_opening", [False, True], ids=["narrow-window", "rewritten-opening"])
 @pytest.mark.parametrize("late_edit", [False, True])
 def test_prior_unpushed_commits_require_exact_push_range_coverage(tmp_path, monkeypatch, rewrite_opening, late_edit):

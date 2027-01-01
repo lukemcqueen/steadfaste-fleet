@@ -573,24 +573,37 @@ class Repo:
     def record_path(self, branch: str) -> Path:
         return self.dir / f"branch-{hashlib.sha256(branch.encode()).hexdigest()[:16]}.json"
 
-    def records(self, *, prune=False) -> list:
-        """Recorded work still to land. Prune only after the worker observes the remote."""
-        return self._read(prune=prune)[0]
+    @contextmanager
+    def queue_lock(self):
+        self.dir.mkdir(parents=True, exist_ok=True)
+        with (self.dir / "queue.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield
+
+    def remove_record(self, record):
+        path = self.record_path(record["branch"])
+        with self.queue_lock():
+            if read_json(path) == record:
+                path.unlink(missing_ok=True)
+
+    def records(self, *, prune=False, include_landed=False) -> list:
+        """Return queued work. Only a worker with a fresh remote observation prunes."""
+        return self._read(prune=prune, include_landed=include_landed)[0]
 
     def gone(self) -> list:
-        """Records whose commit left its branch (rebased, amended, branch deleted): never landed, always named."""
+        """Records whose commit left its source branch."""
         return self._read()[1]
 
-    def _read(self, *, prune=False) -> tuple:
+    def _read(self, *, prune=False, include_landed=False) -> tuple:
         found, gone = [], []
         for path in self.dir.glob("branch-*.json"):
             rec = read_json(path)
             tip = rec.get("tip", "")
             if not tip:
                 continue
-            if is_ancestor(self.main, tip, MAIN):
-                if prune and read_json(path).get("tip") == tip:
-                    path.unlink(missing_ok=True)
+            if not include_landed and is_ancestor(self.main, tip, MAIN):
+                if prune:
+                    self.remove_record(rec)
             elif is_ancestor(self.main, tip, f"refs/heads/{rec['branch']}"):
                 found.append(rec)
             else:
@@ -665,22 +678,26 @@ def record(repo: Repo, cycle: str, task: str, hold: str, expect_tip: str = "", q
     tip = out(repo.path, "rev-parse", "HEAD")
     if expect_tip and (tip != expect_tip or out(repo.path, "rev-parse", ref) != tip):
         raise Stop("reviewed tip no longer matches the source branch")
-    if hold:
-        path.unlink(missing_ok=True)
-        if expect_tip:
-            return f"held {tip}"
-        return f"{branch} is held back ({hold}): it lands after a later close without `Hold landing:`"
-    if is_ancestor(repo.path, tip, MAIN):
-        return ""
-    repo.dir.mkdir(parents=True, exist_ok=True)
-    observed_main = git(repo.path, "rev-parse", "--verify", MAIN).stdout.strip()
-    queued = read_json(path)
-    if queue_only or queued.get("tip") != tip or not queued.get("pending_close"):
-        queued = {"branch": branch, "tip": tip, "cycle": cycle, "task": task,
-                  "repo": str(repo.main), "observed_main": observed_main, "at": time.time()}
-        if queue_only:
-            queued["pending_close"] = str(repo.path)
-        write_json(path, queued)
+    with repo.queue_lock():
+        reservation = read_json(repo.in_flight)
+        if (branch in reservation.get("branches", ())
+                or any(entry.get("branch") == branch for entry in reservation.get("candidates", ()))):
+            return f"{branch} already has a promotion reserved; waiting for its remote result"
+        if hold:
+            if not path.is_file() and is_ancestor(repo.path, tip, MAIN):
+                return f"{branch} is already on tracked main; a hold cannot withdraw it"
+            path.unlink(missing_ok=True)
+            if expect_tip:
+                return f"held {tip}"
+            return f"{branch} is held back ({hold}): it lands after a later close without `Hold landing:`"
+        observed_main = git(repo.path, "rev-parse", "--verify", MAIN).stdout.strip()
+        queued = read_json(path)
+        if queue_only or queued.get("tip") != tip or not queued.get("pending_close"):
+            queued = {"branch": branch, "tip": tip, "cycle": cycle, "task": task,
+                      "repo": str(repo.main), "observed_main": observed_main, "at": time.time()}
+            if queue_only:
+                queued["pending_close"] = str(repo.path)
+            write_json(path, queued)
     if queue_only:
         return f"queued {tip}"
     if not repo.close_record_ready(queued, repo.other_locks()):
@@ -1281,12 +1298,13 @@ class Landing:
                 if needs_exact_review and not self.exact_deployment_review(tree, tree, review_base, tip):
                     self.retain_combined_review(base, tip, reviewed)
                     raise Stop(f"review coverage changed while testing exact landing range {review_base}..{tip}")
-                queued = {record["branch"]: record for record in self.repo.records()}
-                if any(queued.get(record["branch"]) != record for record in merged):
-                    raise Stop(f"the landing queue changed while testing {tip[:9]}; the candidate was not promoted")
-                # A detached combined merge may have no branch of its own.
-                out(self.repo.main, "update-ref", RECOVERY_REFS + tip, tip)
-                write_json(self.repo.in_flight, journal)
+                with self.repo.queue_lock():
+                    queued = {record["branch"]: record for record in self.repo.records()}
+                    if any(queued.get(record["branch"]) != record for record in merged):
+                        raise Stop(f"the landing queue changed while testing {tip[:9]}; the candidate was not promoted")
+                    # A detached combined merge may have no branch of its own.
+                    out(self.repo.main, "update-ref", RECOVERY_REFS + tip, tip)
+                    write_json(self.repo.in_flight, journal)
                 try:
                     # Compare the exact remote ref, even when it rewinds to an ancestor.
                     # The ancestry gate above still requires a fast-forward.
@@ -2058,7 +2076,7 @@ def sweep() -> int:
         if repo and (repo.enabled() or repo.recovery_paused()) and repo.dir == directory and not landing_running(repo):
             failed, failed_since = last.get("failed") or {}, last.get("failed_since") or {}
             locks = repo.other_locks()
-            waiting = [r for r in repo.records() if repo.close_record_ready(r, locks)
+            waiting = [r for r in repo.records(include_landed=True) if repo.close_record_ready(r, locks)
                        and not recorded_failure(r, failed, failed_since, last.get("at", 0))]
             deployment = read_json(repo.pending_deployment) or last.get("deployment") or {}
             pending_deploy = bool(in_flight or unresolved.get("base") or cleanup) or deployment.get("status") in {

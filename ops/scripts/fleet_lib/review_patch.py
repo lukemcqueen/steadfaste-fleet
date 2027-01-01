@@ -306,6 +306,7 @@ def published_review_base(remote, head, git):
     prefix = f"refs/remotes/{remote}/"
     main = prefix + "main"
     ref = main
+    live_tip = None
     if git("remote", "get-url", remote).strip() == ".":
         if not git("rev-parse", "--verify", "--quiet", f"{main}^{{commit}}", allow_status=(1,)).strip():
             default = git("symbolic-ref", "--quiet", prefix + "HEAD", allow_status=(1,)).strip()
@@ -329,7 +330,7 @@ def published_review_base(remote, head, git):
         tracked_tip = git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", allow_status=(1,)).strip()
         if not live_tip or live_tip != tracked_tip:
             raise ValueError(f"{remote}/{branch} is missing or stale; fetch the published baseline before closing")
-    base = git("merge-base", ref, head, allow_status=(1, 128)).strip()
+    base = git("merge-base", live_tip or ref, head, allow_status=(1, 128)).strip()
     if not base:
         name = ref.removeprefix("refs/remotes/")
         raise ValueError(f"{name} has no usable review base; fetch the published baseline before closing")
