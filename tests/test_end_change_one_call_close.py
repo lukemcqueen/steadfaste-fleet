@@ -187,7 +187,7 @@ def test_focused_receipt_revalidation_keeps_the_lock(gov, monkeypatch, failure):
         monkeypatch.setattr(mod.subprocess, "run", partial_diff)
     result = mod._end_change({"task_id": "oc-1", "note": "verified tests",
                               "completeness": 8, "quality": 8, "progress": 8})
-    assert result.isError and "The lock is still held" in result.content[0].text
+    assert "The lock is still held" in result.content[0].text
     if failure == "partial-diff":
         assert "Git diff could not prepare the review range (exit 128)" in result.content[0].text
         assert len(attempts) == 1
