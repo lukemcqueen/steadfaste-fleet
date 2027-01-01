@@ -2884,7 +2884,7 @@ def _bulk_rules_rev(template: str) -> str:
 
 
 def _bulk_blob_reviews(template: str, ctx: dict, candidates, run_reviewer,
-                       max_files: int) -> tuple[dict, list[str], str]:
+                       max_files: int, *, required_paths=frozenset()) -> tuple[dict, list[str], str]:
     """Return exact-content verdicts from one request, or reject the whole reply."""
     lines = template.splitlines()
     if lines.count(REVIEW_MARKER) != 1:
@@ -2900,6 +2900,19 @@ def _bulk_blob_reviews(template: str, ctx: dict, candidates, run_reviewer,
     if reverted := ctx.get("reverted_siblings"):
         metadata["unchanged_original_siblings"] = reverted
     envelope_size = len(json.dumps({**metadata, "files": []}, ensure_ascii=False).encode())
+    if required_paths:
+        sizes = {entry["path"]: size for entry, size in candidates}
+        if len(required_paths) > max_files:
+            return {}, [f"The original blocking review requires {len(required_paths)} paths, "
+                        f"over the {max_files}-path limit. Reduce the range by reverting unrelated "
+                        "changes in the original group to the target branch, then rerun focused tests."], ""
+        if required_paths <= sizes.keys():
+            required_bytes = envelope_size + sum(sizes[path] for path in required_paths)
+            if required_bytes > BULK_REVIEW_INPUT_BYTES:
+                return {}, [f"The original blocking review requires {required_bytes} bytes together, "
+                            f"over the {BULK_REVIEW_INPUT_BYTES}-byte batch limit. Reduce the replacement "
+                            "patches or revert unrelated changes in the original group to the target branch, "
+                            "then rerun focused tests and retry the complete group."], ""
     material_bytes = envelope_size
     for entry, size in candidates:
         if envelope_size + size > BULK_REVIEW_INPUT_BYTES:
@@ -3187,7 +3200,7 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
                                     timeout=_bulk_git_timeout(deadline, 5), allow_status=()):
             raise _FocusedReviewRangeChanged("The checkout gained uncommitted changes before bulk review dispatch.")
         if persist_note := ctx.get("persist_review_note"):
-            persist_note()
+            persist_note(deadline=deadline)
         timeout = _bulk_seconds_left(deadline)
         if review_batch is not None:
             return review_batch(prompt, paths=paths, timeout=timeout, required_depth=required_depth)
@@ -3234,7 +3247,8 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
                 # The transport owns timeout and cleanup. Wait for it here instead of
                 # abandoning an in-flight process when a separate future times out.
                 replies, oversized, actual_model = _bulk_blob_reviews(
-                    template, {**ctx, "reverted_siblings": reverted}, candidates, dispatch, cap)
+                    template, {**ctx, "reverted_siblings": reverted}, candidates, dispatch, cap,
+                    required_paths=required_scope)
                 refused.extend(oversized)
                 if not required_scope.issubset(replies):
                     raise ValueError("No durable replacement was returned for the original blocking review context.")
@@ -3591,7 +3605,8 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
             "❌ Self-adversarial review FAILED on a per-blob verdict — this change cannot "
             "close.\n\n"
             f"Blocking findings ({len(pb['blocking'])}): {_replay_safe_findings(_fj)}\n\n"
-            "Verdicts are stored against the exact path and diff, so fixing a file and committing "
+            + (f"{pb['oversized']}\n\n" if pb.get("oversized") else "")
+            + "Verdicts are stored against the exact path and diff, so fixing a file and committing "
             "it produces a new blob judged on its own. The lock is HELD and nothing is "
             "authorised; no receipt is written for a range with blocking findings."
         ))])
@@ -8764,9 +8779,11 @@ def _rereview_change(args: dict) -> CallToolResult:
 
     note_persisted = False
 
-    def persist_note():
+    def persist_note(*, deadline=None):
         nonlocal note_persisted
         if not note_persisted:
+            if deadline is not None:
+                _bulk_seconds_left(deadline)
             with closing(_db()) as writer, writer:
                 updated = writer.execute(
                     "UPDATE loop_cycles SET outcome_note=? WHERE id=? AND COALESCE(outcome_note, '')=?",
@@ -8774,6 +8791,8 @@ def _rereview_change(args: dict) -> CallToolResult:
                 )
                 if updated.rowcount != 1:
                     raise _FocusedReviewRangeChanged("The cycle evidence changed before review dispatch.")
+                if deadline is not None:
+                    _bulk_seconds_left(deadline)
             note_persisted = True
             cycle["_review_note_submitted"] = True
 

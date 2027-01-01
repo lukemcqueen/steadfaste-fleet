@@ -1202,11 +1202,13 @@ def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_by
 
 
 
-@pytest.mark.parametrize("change", ["within budget", "oversized", "reverted", "failed persistence"])
+@pytest.mark.parametrize("change", ["within budget", "oversized", "aggregate limit", "reverted", "failed persistence"])
 def test_rereview_preserves_durable_blocker_scope_when_sibling_is_independently_clean(batch, monkeypatch, change):
     mod, template, blobs, diffs = batch
     repo = Path("/tmp")
     scope = {"f00.py", "f01.py"}
+    if change == "aggregate limit":
+        diffs["f00.py"] += "+" + "a" * 1200 + "\n"
 
     def blocking(prompt, timeout):
         files = _response(mod, prompt)
@@ -1288,11 +1290,16 @@ def test_rereview_preserves_durable_blocker_scope_when_sibling_is_independently_
 
         resolved = judge(with_reverted_sibling, recheck_blockers=True)
         assert "f00.py" not in resolved["remaining_paths"] and resolved["calls"] == 1
-    elif change == "oversized":
-        diffs["f01.py"] += "+" + "x" * 4096 + "\n"
+    elif change in {"oversized", "aggregate limit"}:
+        if change == "aggregate limit":
+            diffs["f01.py"] += "+" + "b" * 1200 + "\n"
+        else:
+            diffs["f01.py"] += "+" + "x" * 4096 + "\n"
         monkeypatch.setattr(mod, "BULK_REVIEW_INPUT_BYTES", 2048)
-        held = judge(lambda *_: pytest.fail("partial context incurred a paid review"), recheck_blockers=True)
+        held = judge(lambda *_a, **_k: pytest.fail("partial context incurred a paid review"), recheck_blockers=True)
         assert held["remaining_paths"][0] == "f00.py" and held["calls"] == 0
+        assert "2048-byte batch limit" in held["oversized"]
+        assert "rerun focused tests and retry the complete group" in held["oversized"]
     else:
         resolved = judge(replacement, recheck_blockers=True)
         assert not scope.intersection(resolved["remaining_paths"])
@@ -1301,6 +1308,7 @@ def test_rereview_preserves_durable_blocker_scope_when_sibling_is_independently_
 @pytest.mark.parametrize(("overlap", "uncovered", "retry"), [
     (True, False, None), (False, False, "blocked timeout"),
     (False, False, "first timeout"), (False, False, "exhausted first deadline"),
+    (False, False, "evidence commit exhausts deadline"),
     (False, True, None), (False, True, "pending timeout"),
     (False, True, "coverage moved"), (False, True, "all fixed"),
     (False, False, "concurrent blocker"), (False, True, "scan limited"),
@@ -1393,9 +1401,29 @@ def test_rereview_resumes_durable_blocker_contexts_with_the_same_evidence(batch,
     def timeout(*args, **kwargs):
         raise mod.CodexReviewTimeout("fixture transport timed out before a verdict")
 
-    if retry in {"first timeout", "exhausted first deadline"}:
+    if retry in {"first timeout", "exhausted first deadline", "evidence commit exhausts deadline"}:
         with monkeypatch.context() as transport:
-            if retry == "exhausted first deadline":
+            if retry == "evidence commit exhausts deadline":
+                clock = [mod.time.monotonic()]
+                transport.setattr(mod.time, "monotonic", lambda: clock[0])
+                connect = mod._db
+                writing_note = False
+
+                def trace(sql):
+                    nonlocal writing_note
+                    if sql.startswith("UPDATE loop_cycles SET outcome_note"):
+                        writing_note = True
+                    if sql == "COMMIT" and writing_note:
+                        clock[0] += mod.CLOSE_TOTAL_BUDGET_S + 1
+                        writing_note = False
+
+                def traced_database():
+                    connection = connect()
+                    connection.set_trace_callback(trace)
+                    return connection
+
+                transport.setattr(mod, "_db", traced_database)
+            elif retry == "exhausted first deadline":
                 clock = [mod.time.monotonic()]
                 transport.setattr(mod.time, "monotonic", lambda: clock[0])
 
