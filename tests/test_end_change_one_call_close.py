@@ -606,9 +606,14 @@ def test_timed_out_range_rereview_cannot_be_resolved_by_cached_paths(gov, monkey
         assert mod._stored_review(cycle_id)["verdict"] == "FINDINGS" and _locks(state)
     git("config", "remote.origin.url", ".")
 
+    def verify_bulk_after_clean_range(_lock, cycle, **kwargs):
+        assert cycle.get("_fresh_range_clean")
+        assert kwargs["rereview"] is True
+
+    monkeypatch.setattr(mod, "_review_bulk_gate", verify_bulk_after_clean_range)
     monkeypatch.setattr(mod, "_call_reviewer", lambda *_, **__: json.dumps({"verdict": "CLEAN", "findings": []}))
     result = mod._rereview_change({"task_id": "oc-1", "note": note})
-    assert "re-reviewed and CLEAN" in result.content[0].text
+    assert "passed bulk re-review" in result.content[0].text
     assert mod._stored_review(cycle_id)["verdict"] == "CLEAN"
 
 

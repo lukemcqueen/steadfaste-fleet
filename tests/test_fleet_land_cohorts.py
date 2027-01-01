@@ -208,3 +208,46 @@ def test_retained_cohort_accepts_a_reviewed_fast_forward_of_its_source(tmp_path,
         assert not landing.repo.record_path("one").exists()
         host.run()
         assert git(host.origin, "rev-parse", "main") == tip
+
+
+@pytest.mark.parametrize("publish_only", [False, True])
+def test_unreadable_cohort_cannot_be_replaced_by_current_sources(tmp_path, monkeypatch, publish_only):
+    host = Host(tmp_path, monkeypatch, publish=True)
+    topic = host.branch("topic", file="protected.py")
+    base, tip = git(host.origin, "rev-parse", "main"), git(topic, "rev-parse", "HEAD")
+    host.close(topic)
+    landing = host.land.Landing(host.land.Repo(host.main))
+    ready = landing.candidates()
+    landing.retain_combined_review(base, tip, ready)
+    record = landing.repo.dir / f"combined-cohort-{tip}.json"
+    record.write_text("invalid JSON")
+    with pytest.raises(host.land.Stop, match="cohort evidence.*unreadable or malformed"):
+        landing.retain_combined_review(base, tip, ready)
+    with pytest.raises(host.land.Stop, match="cohort evidence.*unreadable or malformed"):
+        landing.attempt(ready, publish_only=publish_only)
+    assert record.read_text() == "invalid JSON"
+    assert not git(host.origin, "for-each-ref", "refs/heads/ci/")
+    assert git(host.origin, "rev-parse", "main") == base
+
+
+def test_fleet_receipt_withdrawn_after_tests_prevents_promotion(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet", publish=True)
+    topic = host.branch("topic", 1)
+    base, tip = git(host.origin, "rev-parse", "main"), git(topic, "rev-parse", "HEAD")
+    host.close(topic)
+    receipt = host.test_receipt(topic)
+    landing_class = host.land.Landing
+    snapshot = landing_class.snapshot_deploy_manifest
+
+    def withdraw(landing, candidate):
+        result = snapshot(landing, candidate)
+        receipt.unlink()
+        return result
+
+    monkeypatch.setattr(landing_class, "snapshot_deploy_manifest", withdraw)
+    result = host.run()
+    assert "test receipt coverage changed before promoting" in " ".join(result["notes"])
+    assert not host.runs()
+    assert result["candidate"]["tip"] == tip
+    assert git(host.origin, "rev-parse", "main") == base

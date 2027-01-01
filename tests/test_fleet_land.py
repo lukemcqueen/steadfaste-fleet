@@ -1088,7 +1088,7 @@ def test_push_with_external_advances_checks_the_entire_unverified_range(tmp_path
     deployment = host.run()["deployment"]
     [tip] = after_push
     assert checks == [("review", initial, candidate_tip)] * 2 + [
-        ("test", initial, tip), ("review", initial, tip),
+        ("test", initial, candidate_tip), ("test", initial, tip), ("review", initial, tip),
     ]
     assert deployment["status"] == "verified" and deployment["tip"] == tip
     assert f"--deploy-tip={tip}" in commands[0]
@@ -1102,6 +1102,7 @@ def test_ordinary_repository_deploy_preserves_an_operator_branch_during_guard_st
     tip = git(topic, "rev-parse", "HEAD")
     git(topic, "push", "-q", "origin", "HEAD:main")
     landing = host.land.Landing(host.land.Repo(main))
+    landing.repo.dir.mkdir(parents=True)
     timed = host.land._timed_command
 
     def switch_before_guard(command, *args, **kwargs):

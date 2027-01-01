@@ -17,6 +17,12 @@ SERVER = Path(os.environ.get("SERVER_UNDER_TEST") or
               Path(__file__).resolve().parents[1] / "mcp-servers" / "loop-gov-mcp.py")
 
 
+def _set_review_clock(mod, monkeypatch, monotonic):
+    clock = SimpleNamespace(monotonic=monotonic)
+    monkeypatch.setattr(mod, "time", clock)
+    monkeypatch.setattr(sys.modules[mod._bulk_git_timeout.__module__], "time", clock)
+
+
 @pytest.fixture
 def batch(monkeypatch, tmp_path, request):
     spec = importlib.util.spec_from_file_location("loop_gov_bulk_review", SERVER)
@@ -573,7 +579,7 @@ def test_the_deadline_bounds_the_snapshot_of_a_range_larger_than_one_batch(batch
         return json.dumps({"files": files})
 
     monkeypatch.setattr(mod, "_bulk_file", slow_file)
-    monkeypatch.setattr(mod, "time", SimpleNamespace(monotonic=lambda: elapsed))
+    _set_review_clock(mod, monkeypatch, lambda: elapsed)
     args = (Path("/tmp"), template, {"head_sha": "test-head"}, reviewer)
     for _ in range(0, len(blobs), cap):
         mod._complete_blob_reviews(*args, cap=cap, budget_s=100, bulk=True)
@@ -657,7 +663,7 @@ def test_staged_patches_take_priority_when_preparation_runs_out(batch, monkeypat
     diffs["z-new.py"] = "new exact patch\n"
     diffs["f13.py"] += "changed context\n"
     elapsed = [10.0]
-    mod.time = SimpleNamespace(monotonic=lambda: elapsed[0])
+    _set_review_clock(mod, monkeypatch, lambda: elapsed[0])
     render = mod._bulk_file
     requests = []
 
@@ -1848,7 +1854,7 @@ def test_checkout_validation_cannot_extend_the_shared_bulk_review_window(batch, 
         nonlocal now
         now = 106.0
 
-    monkeypatch.setattr(mod, "time", SimpleNamespace(monotonic=lambda: now))
+    _set_review_clock(mod, monkeypatch, lambda: now)
     monkeypatch.setattr(mod, "_bulk_review_checkout_gate", validate)
     monkeypatch.setattr(mod, "_complete_push_range_blobs",
                         lambda *a, **k: pytest.fail("checkout consumed the remaining review window"))
@@ -1934,7 +1940,7 @@ def test_codex_batch_routes_exact_blobs_and_reuses_verdicts(batch, monkeypatch, 
     monkeypatch.setattr(mod, "_review_template_text", lambda _: template)
     monkeypatch.setattr(mod, "_agent_author", lambda _: "worker")
     monkeypatch.setattr(mod, "_reviewer_backend", lambda: "codex")
-    monkeypatch.setattr(mod, "_mark_close_refused", lambda *_: None)
+    monkeypatch.setattr(mod, "_mark_close_refused", lambda *_, **__: None)
     monkeypatch.setattr(mod, "_push_range_blobs", lambda *_: blobs)
     monkeypatch.setattr(mod, "_blob_paths_for",
                         lambda _, shas: [path for path, sha in blobs.items() if sha in shas])
@@ -2347,7 +2353,7 @@ def test_range_resolution_consumes_the_same_deadline_as_transport(batch, monkeyp
         return json.dumps({"files": _response(mod, prompt)})
 
     monkeypatch.setattr(mod, "_session_push_blobs", scope)
-    monkeypatch.setattr(mod, "time", SimpleNamespace(monotonic=lambda: elapsed))
+    _set_review_clock(mod, monkeypatch, lambda: elapsed)
     result = mod._complete_blob_reviews(
         Path("/tmp"), template, {"head_sha": "test-head"}, reviewer, budget_s=25, bulk=True)
     assert not result["remaining"]
@@ -2356,7 +2362,7 @@ def test_range_resolution_consumes_the_same_deadline_as_transport(batch, monkeyp
 @pytest.mark.parametrize("batch", [True], indirect=True)
 def test_repository_lookup_has_only_the_remaining_close_window(batch, monkeypatch):
     mod, _, _, _ = batch
-    monkeypatch.setattr(mod, "time", SimpleNamespace(monotonic=lambda: 20.0))
+    _set_review_clock(mod, monkeypatch, lambda: 20.0)
 
     def common_dir(repo, *, timeout):
         assert timeout == 0.25

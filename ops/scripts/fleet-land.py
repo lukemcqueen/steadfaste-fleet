@@ -1230,6 +1230,17 @@ class Landing:
         # should not consume the ready records before the follow-up fetch reconciles it.
         self.save(prune=False)
 
+    def retained_cohort(self, path, tip):
+        saved = read_json(path)
+        cohort = saved.get("cohort")
+        if saved.get("tip") != tip or not isinstance(cohort, list) or not cohort or any(
+            not isinstance(source, list) or len(source) != 2 or not isinstance(source[0], str)
+            or not isinstance(source[1], str) or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", source[1])
+            for source in cohort
+        ):
+            raise Stop(f"retained cohort evidence for {tip[:9]} is unreadable or malformed")
+        return cohort
+
     def check_candidate_queue(self, base, tip, merged, phase):
         queued = {record["branch"]: record for record in self.repo.records(include_landed=True)}
         if any(queued.get(record["branch"]) != record for record in merged):
@@ -1245,7 +1256,7 @@ class Landing:
             visited.add(candidate)
             path = self.repo.dir / f"combined-cohort-{candidate}.json"
             if path.exists():
-                cohort = read_json(path).get("cohort", ())
+                cohort = self.retained_cohort(path, candidate)
             elif candidate == pending.get("tip") and pending.get("version") == 2:
                 cohort = pending.get("cohort", ())
             else:
@@ -1303,7 +1314,7 @@ class Landing:
             cohort = candidate.get("cohort", ())
             if cohort:
                 path = self.repo.dir / f"combined-cohort-{candidate_tip}.json"
-                saved = read_json(path).get("cohort", ())
+                saved = self.retained_cohort(path, candidate_tip) if path.exists() else ()
                 combined = sorted({tuple(source) for source in (*saved, *cohort)})
                 if combined != [tuple(source) for source in saved]:
                     write_json(path, {**candidate, "cohort": combined})
@@ -1384,6 +1395,8 @@ class Landing:
                 if needs_exact_review and not self.exact_deployment_review(tree, tree, review_base, tip):
                     self.retain_combined_review(base, tip, merged)
                     raise Stop(f"review coverage changed while testing exact landing range {review_base}..{tip}")
+                if fleet and not policy.scan(state_dir(), self.repo.slug, tree, review_base, tip, require_full)[0]:
+                    raise Stop(f"test receipt coverage changed before promoting {review_base}..{tip}")
                 with self.repo.queue_lock():
                     reserved = self.check_candidate_queue(base, tip, merged, "while testing")
                     journal["candidates"] = [{"branch": r["branch"], "tip": r["tip"]} for r in reserved]
