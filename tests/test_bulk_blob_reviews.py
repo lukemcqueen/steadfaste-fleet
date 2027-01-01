@@ -1624,7 +1624,8 @@ def test_cached_rereview_does_not_spend_evidence_or_finalize_after_the_deadline(
     monkeypatch.setattr(mod, "_reviewer_label", lambda _: "fixture")
     monkeypatch.setattr(mod, "_call_reviewer", lambda *_a, **_k: pytest.fail("cache hit called reviewer"))
     now = [mod.time.monotonic()]
-    deadline = now[0] + 100
+    budget = mod.BLOB_REVIEW_MIN_CALL_S + 60
+    deadline = now[0] + budget
     monkeypatch.setattr(mod.time, "monotonic", lambda: now[0])
     stored_review = mod._stored_review
 
@@ -1642,7 +1643,7 @@ def test_cached_rereview_does_not_spend_evidence_or_finalize_after_the_deadline(
 
     cycle = {"id": 1, "outcome_note": "Evidence reserved for a real review", "_review_deadline": deadline,
              "_review_complexity": {"files": 1, "lines": 1}, "_persist_review_note": delayed_note_write}
-    result = mod._review_bulk_gate({}, cycle, require_full=True, budget_s=100, rereview=True)
+    result = mod._review_bulk_gate({}, cycle, require_full=True, budget_s=budget, rereview=True)
     assert not persisted and mod._bulk_covered_paths(cycle["_bulk_rows"]) == set(blobs)
     if deadline_elapsed:
         assert result.is_error and "shared review window was spent" in result.content[0].text
