@@ -625,6 +625,10 @@ def test_a_short_base_resolves_to_the_receipts_range():
     """
     with tempfile.TemporaryDirectory() as td:
         repo, source, base, deployed, manifest, receipt_dir = _fixture(td)
+        (repo / "notes.txt").write_text("second base for the range check\n")
+        assert _git(repo, "add", "notes.txt").returncode == 0
+        assert _git(repo, "commit", "-qm", "second base").returncode == 0
+        base = _tip(repo)
         source.write_text("v2\n")
         _git(repo, "commit", "-q", "-am", "change")
         _git(repo, "push", "-q", "origin", "main")

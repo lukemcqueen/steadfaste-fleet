@@ -2964,7 +2964,10 @@ def test_known_bad_a_push_that_never_ends_is_stopped_and_named(host, monkeypatch
     assert "stopped after 1 s" in host.land.status(host.land.Repo(tree))
     hook.unlink()
     monkeypatch.setitem(host.land.GIT_LIMIT_S, "push", 60)
-    host.land.run(host.land.Repo(tree), False)          # the lock is free and the work is still recorded
+    host.land.run(host.land.Repo(tree), False)
+    assert not host.on_main(tree)                       # an unconfirmed push is held until a new close
+    host.close(tree)
+    host.land.run(host.land.Repo(tree), False)
     assert "one on main" in host.land.status(host.land.Repo(tree))
 
 

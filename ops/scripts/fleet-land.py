@@ -641,6 +641,14 @@ def record(repo: Repo, cycle: str, task: str, hold: str) -> str:
             f"background (merge, tests, push, deploy). Do not wait for it. Status: {status}")
 
 
+
+def recorded_failure(record, failed, failed_since, fallback):
+    tip = record["tip"]
+    if record.get("at", 0) > failed_since.get(tip, fallback):
+        return None
+    return failed.get(tip)
+
+
 # ── run ────────────────────────────────────────────────────────────
 
 class Landing:
@@ -655,7 +663,9 @@ class Landing:
         if saved:
             self.previous["deployment"] = saved
         self.ordinary_floor = self.previous.get("ordinary_floor")
-        self.failed = self.previous.get("failed") or {}      # tip -> why it failed when it was tried alone
+        self.failed = self.previous.get("failed") or {}
+        self.failed_since = self.previous.get("failed_since") or {}
+        self.failed_fallback = self.previous.get("at", 0)
         self.result = {"landed": [], "left_out": {}, "notes": []}
         self.pushed = ""
 
@@ -671,9 +681,18 @@ class Landing:
         self.say(f"left out {rec['branch']}: {why}")
         self.result["left_out"][rec["branch"]] = why
 
+    def failure_for(self, record):
+        return recorded_failure(record, self.failed, self.failed_since, self.failed_fallback)
+
+    def fail(self, record, why):
+        tip = record["tip"]
+        self.failed[tip] = why
+        self.failed_since[tip] = time.time()
+        self.left_out(record, why)
+
     def save(self) -> None:
-        tips = {r["tip"] for r in self.repo.records()}
-        self.failed = {t: w for t, w in self.failed.items() if t in tips}
+        self.failed = {r["tip"]: why for r in self.repo.records() if (why := self.failure_for(r))}
+        self.failed_since = {t: self.failed_since.get(t, self.failed_fallback) for t in self.failed}
         deployment = self.result.get("deployment")
         if deployment:
             self.save_deployment(deployment)
@@ -684,8 +703,8 @@ class Landing:
             recorded["ordinary_floor"] = self.ordinary_floor
         if not deployment and self.previous.get("deployment"):
             recorded["deployment"] = self.previous["deployment"]
-        write_json(self.repo.last, {**recorded, "failed": self.failed, "main": self.pushed or self.previous.get("main", ""),
-                                    "repo": str(self.repo.main), "at": time.time()})
+        write_json(self.repo.last, {**recorded, "failed": self.failed, "failed_since": self.failed_since,
+                                    "main": self.pushed or self.previous.get("main", ""), "repo": str(self.repo.main), "at": time.time()})
         if deployment and deployment["status"] == "verified":
             self.repo.pending_deployment.unlink(missing_ok=True)
 
@@ -845,8 +864,8 @@ class Landing:
         """Recorded work that is reviewed and has not failed alone already."""
         rrc, ready = _lib("review-receipt-check"), []
         for rec in self.repo.records():
-            if rec["tip"] in self.failed:
-                self.left_out(rec, self.failed[rec["tip"]])
+            if why := self.failure_for(rec):
+                self.left_out(rec, why)
                 continue
             base = out(self.repo.main, "merge-base", MAIN, rec["tip"])
             if rrc.scan_covering(state_dir(), self.repo.slug, rec["tip"], base, repo=self.repo.main)[0]:
@@ -947,8 +966,7 @@ class Landing:
         if why is None:
             why = "origin/main rewound or diverged during landing; reconcile with current main and close again"
         for rec in {r["tip"]: r for r in [*records, *self.repo.records()]}.values():
-            self.failed[rec["tip"]] = why
-            self.left_out(rec, why)
+            self.fail(rec, why)
         self.save()
         return why
 
@@ -987,8 +1005,7 @@ class Landing:
                 why = self.tests(tree, base)
                 if why:
                     if len(merged) == 1:
-                        self.failed[merged[0]["tip"]] = why
-                        self.left_out(merged[0], why)
+                        self.fail(merged[0], why)
                     return False
                 if out(tree, "rev-parse", "HEAD") != tip or out(tree, "status", "--porcelain"):
                     raise Stop(f"the landing checkout changed while testing {tip[:9]}")
@@ -1597,7 +1614,8 @@ def sweep() -> int:
         except Stop:
             continue
         if repo and (repo.enabled() or repo.recovery_paused()) and repo.dir == directory and not landing_running(repo):
-            waiting = [r for r in repo.records() if r["tip"] not in (last.get("failed") or {})]
+            failed, failed_since = last.get("failed") or {}, last.get("failed_since") or {}
+            waiting = [r for r in repo.records() if not recorded_failure(r, failed, failed_since, last.get("at", 0))]
             deployment = read_json(repo.pending_deployment) or last.get("deployment") or {}
             pending_deploy = bool(in_flight or unresolved.get("base") or cleanup) or deployment.get("status") in {
                 "pending", "superseded"}
