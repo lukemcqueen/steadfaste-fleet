@@ -772,10 +772,12 @@ class Landing:
     def snapshot_deploy_manifest(self, tip):
         default = Path.home() / ".steadfaste-fleet"
         deploy_home = Path(os.environ.get("FLEET_DEPLOY_HOME") or default)
-        current = next((path for root in (deploy_home, default)
-                        if (path := root / "deploy-manifest.tsv").is_file()), None)
+        current = deploy_home / "deploy-manifest.tsv"
         try:
-            content = (current.read_bytes() if current else b"# No deployed map before this push.\n")
+            try:
+                content = current.read_bytes()
+            except FileNotFoundError:
+                content = b"# No deployed map before this push.\n"
             checksum = hashlib.sha256(content).hexdigest()
             snapshot = self.repo.dir / f"manifest-before-{tip}-{checksum}.tsv"
             if not snapshot.is_file():
@@ -1029,7 +1031,7 @@ class Landing:
         earlier_pending = earlier.get("status") in {"pending", "superseded"}
         if earlier_pending:
             base = earlier.get("verify_base") or earlier.get("base") or base
-        elif not remote_advanced and earlier.get("tip") == tip:
+        elif earlier.get("status") == "verified" and earlier.get("tip") in (restore_base, tip):
             base = earlier.get("base") or base
         self.begin_deployment(base, tip, tip)
         if earlier_pending or remote_advanced:

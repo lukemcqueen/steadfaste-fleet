@@ -139,6 +139,24 @@ def _rewriting_push_hook(host, monkeypatch):
     return manifest, old, new
 
 
+def test_deploy_map_snapshot_does_not_fall_back_to_a_different_installation(host, monkeypatch):
+    monkeypatch.setenv("HOME", str(host.tmp))
+    default = host.tmp / ".steadfaste-fleet"
+    selected = host.tmp / "separate-installation"
+    default.mkdir()
+    selected.mkdir()
+    (default / "deploy-manifest.tsv").write_text("other.py\t/default/other.py\n")
+    monkeypatch.setenv("FLEET_DEPLOY_HOME", str(selected))
+    repo = host.land.Repo(host.main)
+    repo.dir.mkdir(parents=True)
+    landing = host.land.Landing(repo)
+    tip = git(host.main, "rev-parse", "HEAD")
+    absent = Path(landing.snapshot_deploy_manifest(tip)).read_text()
+    assert absent == "# No deployed map before this push.\n"
+    (selected / "deploy-manifest.tsv").write_text("chosen.py\t/selected/chosen.py\n")
+    assert Path(landing.snapshot_deploy_manifest(tip)).read_text() == "chosen.py\t/selected/chosen.py\n"
+
+
 @pytest.mark.parametrize("fleet_repo", [True, False])
 def test_unpushed_attempt_without_a_ready_branch_retains_an_incomplete_fleet_journal(tmp_path, monkeypatch, fleet_repo):
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -265,15 +283,15 @@ def test_a_rejected_push_keeps_its_snapshot_for_a_different_tip(tmp_path, monkey
     assert host.on_main(second) and not repo.unresolved_maps.exists() and not repo.in_flight.exists()
 
 
-@pytest.mark.parametrize("earlier_pending", [False, True])
-def test_pinned_recovery_holds_the_next_push_until_receipts_and_verification_pass(tmp_path, monkeypatch, earlier_pending):
+@pytest.mark.parametrize("earlier_status", [None, "pending", "verified"])
+def test_pinned_recovery_holds_the_next_push_until_receipts_and_verification_pass(tmp_path, monkeypatch, earlier_status):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
     _pinned_recovery_scripts(host)
     repo = host.land.Repo(host.main)
     base = git(host.main, "rev-parse", "HEAD")
     rollback_base = base
-    if earlier_pending:
+    if earlier_status:
         rollback_base = host.commit(host.main, "earlier.txt", "a previous deployment still needs verification\n")
         git(host.main, "push", "-q", "origin", "main")
     monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")
@@ -289,8 +307,8 @@ def test_pinned_recovery_holds_the_next_push_until_receipts_and_verification_pas
     hook.unlink()
     host.close(rejected, hold="rejected topic")
 
-    if earlier_pending:
-        host.land.write_json(repo.pending_deployment, {"status": "pending", "base": base, "tip": rollback_base})
+    if earlier_status:
+        host.land.write_json(repo.pending_deployment, {"status": earlier_status, "base": base, "tip": rollback_base})
     external = host.commit(host.main, "external.py", "VALUE = 2\n")
     git(host.main, "push", "origin", "main")
     queued = host.branch("queued", file="queued.py")
@@ -306,7 +324,7 @@ def test_pinned_recovery_holds_the_next_push_until_receipts_and_verification_pas
             def scan(_state, _slug, _repo, start, end, need_full):
                 test_ranges.append((start, end))
                 assert need_full
-                if start == external or full_range_tested or (earlier_pending and start == rollback_base):
+                if start == external or full_range_tested or (earlier_status and start == rollback_base):
                     return tmp_path / "test-receipt", ""
                 return None, "external advance is untested"
 

@@ -327,6 +327,8 @@ def test_review_gate_requires_applicable_focused_evidence_and_retains_full_landi
     assert run.returncode == 0, run.stdout + run.stderr
     receipt, _ = rc.scan(state, slug, repo, base, "HEAD", review=True)
     assert receipt and rc.scan(state, slug, repo, base, "HEAD")[0] is None
+    full_receipt, why_full = rc.scan(state, slug, repo, base, "HEAD", need_full=True, review=True)
+    assert full_receipt is None and "a full run is needed" in why_full
     spec = importlib.util.spec_from_file_location("focused_review_receipt_gate",
                                                  REPO / "mcp-servers/loop-gov-mcp.py")
     server = importlib.util.module_from_spec(spec)

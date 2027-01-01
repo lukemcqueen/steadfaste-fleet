@@ -251,7 +251,7 @@ def _covers(receipt, repo, base, tip, need_full, *, review=False):
                            + ", which the tip does not hold in that form (commit it, or rerun on the tip with a "
                              "clean tree)")
     ran = set(receipt.get("files_run_fully") or [])
-    if review:
+    if review and not need_full:
         if counts.get("pass", 0) < 1:
             return False, "no selected test actually passed"
         if receipt.get("kind") == "full" and not dirty and receipt.get("tree") == rng["tree"]:
