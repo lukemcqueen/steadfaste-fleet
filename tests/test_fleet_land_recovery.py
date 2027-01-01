@@ -429,7 +429,8 @@ def test_acknowledged_fleet_push_rewound_before_refresh_retains_restoration_jour
     assert host.run()["landed"] == ["rewound"]
 
 
-def test_ordinary_acknowledged_push_persists_its_floor_before_rewind_hold(host, monkeypatch):
+def test_ordinary_acknowledged_push_persists_its_floor_before_rewind_hold(tmp_path, monkeypatch):
+    host = Host(tmp_path, monkeypatch)
     base = git(host.origin, "rev-parse", "main")
     topic = host.branch("rewound", 2)
     tip = git(topic, "rev-parse", "HEAD")

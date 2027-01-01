@@ -3094,6 +3094,12 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
     required_models = ((codex_reviewer_label(depth="deep"), f"codex:requested:{CODEX_DEEP_MODEL}")
                        if required_depth == "deep" else ())
 
+    def hold_unconfirmed_blockers():
+        for path, row in replies.items():
+            if _blocking_findings(row["findings_json"])[0]:
+                unpersisted_blockers[path] = row
+                unrecorded_context[path] = sorted(replies.keys() | reverted.keys())
+
     def dispatch(prompt, paths):
         candidates_sent = set(paths)
         if (not required_scope.issubset(candidates_sent)
@@ -3195,11 +3201,7 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
                 transient_failure = not write_failed and isinstance(
                     exc, (CodexReviewTimeout, TimeoutError, subprocess.TimeoutExpired)
                 )
-                unpersisted_blockers = {path: row for path, row in replies.items()
-                                        if _blocking_findings(row["findings_json"])[0]}
-                unrecorded_context = {
-                    path: sorted(replies.keys() | reverted.keys()) for path in unpersisted_blockers
-                }
+                hold_unconfirmed_blockers()
                 replies = {}
                 failed = [blobs[entry["path"]] for entry, _ in candidates]
                 if isinstance(exc, CodexReviewError):
@@ -3209,22 +3211,16 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
                 log.warning("bulk review failed: %s", exc)
             if not transient_failure:
                 rows = {}
-                try:
-                    rows = _bulk_matching_rows(_bulk_recorded_rows(conn, keys, deadline), keys, required_models,
-                                               review_range=(base, head))
-                except (sqlite3.Error, TimeoutError):
-                    unpersisted_blockers.update({path: row for path, row in replies.items()
-                                                 if _blocking_findings(row["findings_json"])[0]})
-                    unrecorded_context.update(dict.fromkeys(unpersisted_blockers, sorted(replies.keys() | reverted.keys())))
-                    force_recorded = False
-                    raise
+                rows = _bulk_matching_rows(_bulk_recorded_rows(conn, keys, deadline), keys, required_models,
+                                           review_range=(base, head))
         if not transient_failure:
             _check_focused_review_range(repo, ctx.get("focused_range"), deadline)
-    except _FocusedReviewRangeChanged:
-        if not unpersisted_blockers:
-            raise
-        rows = {}  # Retain the blocking reply even when the original review window expired.
     except (ValueError, TimeoutError, OSError, subprocess.SubprocessError, sqlite3.Error) as exc:
+        hold_unconfirmed_blockers()
+        if isinstance(exc, _FocusedReviewRangeChanged) and not unpersisted_blockers:
+            raise
+        rows = {}
+        force_recorded = False
         refused.append(str(exc))
     finally:
         if conn is not None:

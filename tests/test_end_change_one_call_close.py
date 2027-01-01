@@ -452,9 +452,9 @@ def test_durable_path_findings_survive_removal_of_origin(gov, monkeypatch, revie
 
 
 @pytest.mark.parametrize("prior_local", [False, True])
-@pytest.mark.parametrize("interrupt_refresh", [False, True])
+@pytest.mark.parametrize("failure", ["aggregate", "refresh", "head-changed"])
 def test_durable_bulk_blocker_is_retained_if_aggregate_recording_was_interrupted(
-    gov, monkeypatch, prior_local, interrupt_refresh
+    gov, monkeypatch, prior_local, failure
 ):
     mod, state = gov
 
@@ -488,7 +488,9 @@ def test_durable_bulk_blocker_is_retained_if_aggregate_recording_was_interrupted
 
     def fail_refresh(*args, **kwargs):
         if reviewer_returned:
-            raise sqlite3.OperationalError("post-commit review refresh interrupted")
+            if failure == "refresh":
+                raise sqlite3.OperationalError("post-commit review refresh interrupted")
+            git("commit", "--allow-empty", "-m", "Concurrent HEAD change")
         return recorded_rows(*args, **kwargs)
 
     def review_with_outage(prompt, **kwargs):
@@ -497,7 +499,7 @@ def test_durable_bulk_blocker_is_retained_if_aggregate_recording_was_interrupted
         return review(prompt, **kwargs)
 
     with monkeypatch.context() as outage:
-        if interrupt_refresh:
+        if failure != "aggregate":
             outage.setattr(mod, "_bulk_recorded_rows", fail_refresh)
         outage.setattr(mod, "_call_reviewer", review_with_outage)
         outage.setattr(mod, "_record_review", interrupted)
@@ -507,11 +509,11 @@ def test_durable_bulk_blocker_is_retained_if_aggregate_recording_was_interrupted
     assert (mod._stored_review(cycle_id) is None) == (not prior_local)
     marker = mod._read_lock(None)["close_refused"]
     assert marker["publication_blocker"]
-    assert bool(marker.get("unrecorded_blobs")) == interrupt_refresh
+    assert bool(marker.get("unrecorded_blobs")) == (failure != "aggregate")
     with mod._db() as reader:
         assert reader.execute("SELECT verdict FROM bulk_path_reviews").fetchone()[0] == "FINDINGS"
     args = {"task_id": "oc-1", "note": "Fixed: durable-blocker — recovery evidence"}
-    if not interrupt_refresh:
+    if failure == "aggregate":
         with monkeypatch.context() as retry:
             retry.setattr(mod, "_focused_review_gate",
                           lambda _, cycle: cycle.update(_focused_review_range=(base, tip)))
@@ -521,6 +523,9 @@ def test_durable_bulk_blocker_is_retained_if_aggregate_recording_was_interrupted
             with pytest.raises(sqlite3.OperationalError, match="aggregate write interrupted"):
                 mod._end_change({**args, "completeness": 8, "quality": 8, "progress": 8})
             assert _locks(state) and mod._read_lock(None)["close_refused"]["publication_blocker"]
+    final_tip = git("rev-parse", "HEAD")
+    assert (final_tip != tip) == (failure == "head-changed")
+    tip = final_tip
     git("config", "--remove-section", "remote.origin")
     rereview = mod._rereview_change({**args, "note": "Fixed: durable-blocker — retry with the publication base missing"})
     close = mod._end_change({**args, "completeness": 8, "quality": 8, "progress": 8})

@@ -993,7 +993,7 @@ def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_by
 
     def reviewer(prompt, **kwargs):
         replies = _response(mod, prompt)
-        if variant == "reverted sibling" and len(calls) == 1:
+        if variant == "reverted sibling" and calls:
             material = json.loads(prompt.rpartition(f"\n{mod.REVIEW_MARKER}\n")[2])
             assert material["unchanged_original_siblings"] == {paths[2]: "absent at both revisions"}
         calls.append([file["path"] for file in replies])
@@ -1106,8 +1106,28 @@ def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_by
         assert mod._rereview_change(args).is_error
         blobs.pop(paths[2])
         fixed = {**args, "note": "The original sibling was reverted to the base."}
-        assert "passed bulk re-review" in mod._rereview_change(fixed).content[0].text
-        assert calls == [expected_groups[0], [paths[1]]]
+        with monkeypatch.context() as interrupted:
+            def fail_refresh(*_args, **_kwargs):
+                raise sqlite3.OperationalError("refresh failed after the write failed")
+
+            def fail_next_write(database, *args, **kwargs):
+                if kwargs.get("timeout", 0) > 0:
+                    interrupted.setattr(mod.sqlite3, "connect", connect)
+                return fail_writer(database, *args, **kwargs)
+
+            def block_and_interrupt(prompt, **kwargs):
+                replies = json.loads(reviewer(prompt, **kwargs))["files"]
+                replies[0].update(verdict="FINDINGS", findings=[_finding("high", "still-blocked")])
+                interrupted.setattr(mod.sqlite3, "connect", fail_next_write)
+                interrupted.setattr(mod, "_bulk_recorded_rows", fail_refresh)
+                return json.dumps({"files": replies})
+
+            interrupted.setattr(mod, "_call_reviewer", block_and_interrupt)
+            assert "still-blocked" in mod._rereview_change(fixed).content[0].text
+        assert lock["close_refused"]["unrecorded_context"][paths[1]] == [paths[1:]]
+        fresh = {**args, "note": "Fresh evidence after the failed refresh retains both siblings."}
+        assert "passed bulk re-review" in mod._rereview_change(fresh).content[0].text
+        assert calls == [expected_groups[0], [paths[1]], [paths[1]]]
         return
 
     first = mod._rereview_change(args)

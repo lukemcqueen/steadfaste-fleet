@@ -1154,11 +1154,13 @@ class Landing:
     def pending_combined_candidate(self, base, reviewed):
         pending = read_json(self.repo.pending_combined_review)
         tip = pending.get("tip")
-        if not tip or pending.get("base") != base:
+        if not tip or pending.get("base") != base or pending.get("version") != 2:
             return base, None
-        # Closing a branch directly at the retained tip may add its own queue record.
-        cohort = sorted((r["branch"], r["tip"]) for r in reviewed if r["tip"] != tip)
-        if [list(entry) for entry in cohort] != pending.get("cohort"):
+        original = {tuple(entry) for entry in pending.get("cohort", [])}
+        current = {(r["branch"], r["tip"]) for r in reviewed}
+        # The entire original cohort must still be present, including a
+        # fast-forwarded branch whose tip also happens to be the retained tip.
+        if not original or not original <= current or any(sha != tip for _, sha in current - original):
             return base, None
         actual = git(self.repo.main, "rev-parse", "--verify", "--quiet", COMBINED_REVIEW_REF)
         if actual.returncode or actual.stdout.strip() != tip or not is_ancestor(self.repo.main, base, tip, strict=True):
@@ -1169,9 +1171,10 @@ class Landing:
     def retain_combined_review(self, base, tip, reviewed):
         out(self.repo.main, "update-ref", COMBINED_REVIEW_REF, tip)
         write_json(self.repo.pending_combined_review, {
+            "version": 2,
             "base": base,
             "tip": tip,
-            "cohort": sorted((r["branch"], r["tip"]) for r in reviewed if r["tip"] != tip),
+            "cohort": sorted((r["branch"], r["tip"]) for r in reviewed),
         })
 
     def attempt(self, records: list, *, cohort=None, cohort_base=None, publish_only=False) -> bool:

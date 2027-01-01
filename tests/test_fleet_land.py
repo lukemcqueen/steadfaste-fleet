@@ -2062,7 +2062,7 @@ def test_restart_after_accepted_singleton_holds_dependents_if_main_rewinds(host,
               "real_git=land.git\nreal_attempt=land.Landing.attempt\n"
               "def interrupted_git(path,*args,**options):\n"
               "    result=real_git(path,*args,**options)\n"
-              "    if phase=='before-acceptance-record' and args[0]=='push' and not result.returncode:\n"
+              "    if phase=='before-acceptance-record' and args[0]=='push' and args[2].endswith(':refs/heads/main') and not result.returncode:\n"
               "        os.kill(os.getpid(),signal.SIGKILL)\n"
               "    return result\n"
               "def interrupted_attempt(self,records,**kwargs):\n"
