@@ -1894,7 +1894,7 @@ def test_gone_cleanup_preserves_branch_when_ancestry_query_fails(host, monkeypat
     assert host.run()["landed"] == ["one"]
 
 
-@pytest.mark.parametrize("hold_successor", [False, True])
+@pytest.mark.parametrize("hold_successor", ["none", "same", "newer"])
 def test_successor_is_queued_without_replacing_the_promotion_reservation(host, monkeypatch, hold_successor):
     topic = host.branch("one", 1)
     host.close(topic)
@@ -1911,7 +1911,9 @@ def test_successor_is_queued_without_replacing_the_promotion_reservation(host, m
             next_tip = host.commit(topic, "next.py", "next reviewed candidate\n")
             host.receipt(topic, next_tip)
             assert host.close(topic) == f"queued {next_tip}; the release worker will pick it up after the reserved push"
-            if hold_successor:
+            if hold_successor == "newer":
+                host.commit(topic, "third.py", "further work after the queued successor")
+            if hold_successor != "none":
                 assert "held back" in host.close(topic, hold="only hold the successor")
             assert host.land.read_json(repo.in_flight) == reservation
         return actual_git(tree, *args, **kwargs)
@@ -1926,8 +1928,10 @@ def test_successor_is_queued_without_replacing_the_promotion_reservation(host, m
         paused.setattr(host.land.Landing, "tests", test_candidate)
         assert host.run()["landed"] == ["one"]
     assert git(host.origin, "rev-parse", "main") == first
-    if hold_successor:
+    if hold_successor != "none":
         assert not repo.record_path("one").exists()
+        assert not host.run()["landed"]
+        assert git(host.origin, "rev-parse", "main") == first
         assert not host.on_main(topic)
     else:
         assert host.land.read_json(repo.record_path("one"))["tip"] == next_tip
@@ -2134,6 +2138,28 @@ def test_candidate_withdrawn_during_assembly_is_never_published(tmp_path, monkey
     assert not host.runs()
 
 
+@pytest.mark.parametrize("publish_only", [False, True])
+def test_hold_during_staging_remote_lookup_stops_push(tmp_path, monkeypatch, publish_only):
+    host = Host(tmp_path, monkeypatch, publish=True)
+    topic = host.branch("one", 1)
+    host.close(topic)
+    tip = git(topic, "rev-parse", "HEAD")
+    ref = "refs/heads/" + host.land.CANDIDATE_BRANCH + tip
+    actual = host.land.git
+
+    def hold_on_lookup(tree, *args, **kwargs):
+        result = actual(tree, *args, **kwargs)
+        if args == ("ls-remote", "--refs", "origin", ref):
+            assert "held back" in host.close(topic, hold="withdraw while looking up staging ref")
+        return result
+
+    monkeypatch.setattr(host.land, "git", hold_on_lookup)
+    landing = host.land.Landing(host.land.Repo(host.main))
+    with pytest.raises(host.land.Stop, match="landing queue changed before publishing"):
+        landing.attempt(landing.candidates(), publish_only=publish_only)
+    assert not git(host.origin, "for-each-ref", ref)
+
+
 def test_landing_cannot_reuse_targeted_receipt_for_selector_required_full_suite(host, monkeypatch):
     topic = host.branch("one", 1)
     tip = host.commit(topic, "conftest.py", "# changed test infrastructure\n")
@@ -2216,10 +2242,10 @@ def test_hosted_full_suffix_uses_selected_base_even_after_tracking_moves(tmp_pat
     host.close(topic)
     publish = host.land.Landing.publish_candidate
 
-    def move_tracking(landing, tree, selected_base, selected_tip):
+    def move_tracking(landing, tree, selected_base, selected_tip, merged):
         assert (selected_base, selected_tip) == (base, tip)
         git(host.main, "update-ref", "refs/remotes/origin/main", tip)
-        return publish(landing, tree, selected_base, selected_tip)
+        return publish(landing, tree, selected_base, selected_tip, merged)
 
     monkeypatch.setattr(host.land.Landing, "publish_candidate", move_tracking)
     result = host.run()

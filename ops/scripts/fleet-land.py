@@ -484,12 +484,12 @@ def _timed_command(command, limit, lock_fd, *, capture=False, guard_script=None,
     return result
 
 
-def git(repo, *args, lock_fd=None, reflog_action=None, checkout_move=None, **guard_options) -> subprocess.CompletedProcess:
+def git(repo, *args, lock_fd=None, reflog_action=None, checkout_move=None, limit_s=None, **guard_options) -> subprocess.CompletedProcess:
     """Run Git with deadlines on operations involving network access or hooks."""
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_NO_REPLACE_OBJECTS": "1"}
     if reflog_action is not None:
         env["GIT_REFLOG_ACTION"] = reflog_action
-    cmd, limit = ["git", "-C", str(repo), *args], GIT_LIMIT_S.get(args[0])
+    cmd, limit = ["git", "-C", str(repo), *args], limit_s or GIT_LIMIT_S.get(args[0])
     if limit is None:
         return subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env)
     guarded = cmd
@@ -694,7 +694,7 @@ def record(repo: Repo, cycle: str, task: str, hold: str, expect_tip: str = "", q
         if hold:
             if not path.is_file() and is_ancestor(repo.path, tip, MAIN):
                 return f"{branch} is already on tracked main; a hold cannot withdraw it"
-            if not has_reservation or read_json(path).get("tip") == tip:
+            if not has_reservation or (reserved and read_json(path).get("tip") != reserved.get("tip")):
                 path.unlink(missing_ok=True)
             if expect_tip:
                 return f"held {tip}"
@@ -1073,7 +1073,7 @@ class Landing:
         # Fleet's local deployment checker needs a locally verifiable test receipt.
         return not self.is_fleet() and (tree / ".github/workflows/ci-self-hosted.yml").is_file()
 
-    def publish_candidate(self, tree, base, tip):
+    def publish_candidate(self, tree, base, tip, merged):
         head = out(tree, "rev-parse", "HEAD")
         if head != tip or out(tree, "status", "--porcelain"):
             raise Stop(f"could not publish the exact landing candidate {tip[:9]}")
@@ -1085,9 +1085,15 @@ class Landing:
         branch = CANDIDATE_BRANCH + tip + suffix
         ref = "refs/heads/" + branch
         observed = out(tree, "ls-remote", "--refs", "origin", ref, lock_fd=self.lock_fd, **self.recovery_guard)
+        with self.repo.queue_lock():
+            queued = {record["branch"]: record for record in self.repo.records(include_landed=True)}
+            if any(queued.get(record["branch"]) != record for record in merged):
+                raise Stop(f"the landing queue changed before publishing {tip[:9]}")
+            if not observed:
+                # Serialize staging with holds. Bound the time a slow remote can occupy the queue.
+                result = git(tree, "push", "origin", f"{tip}:{ref}", f"--force-with-lease={ref}:",
+                             lock_fd=self.lock_fd, limit_s=60, **self.recovery_guard)
         if not observed:
-            result = git(tree, "push", "origin", f"{tip}:{ref}", f"--force-with-lease={ref}:",
-                         lock_fd=self.lock_fd, **self.recovery_guard)
             # A race may have created the same ref. The actual remote commit is the authority.
             observed = out(tree, "ls-remote", "--refs", "origin", ref, lock_fd=self.lock_fd, **self.recovery_guard)
             if not observed and result.returncode:
@@ -1281,11 +1287,7 @@ class Landing:
                         if not checker.scan_covering(state_dir(), self.repo.slug, tip, base, repo=tree)[0]:
                             raise Stop(f"no review receipt for staged landing range {base}..{tip}; "
                                        f"review the retained commit at {COMBINED_REVIEW_REF}")
-                with self.repo.queue_lock():
-                    queued = {record["branch"]: record for record in self.repo.records(include_landed=True)}
-                    if any(queued.get(record["branch"]) != record for record in merged):
-                        raise Stop(f"the landing queue changed before publishing {tip[:9]}")
-                self.publish_candidate(tree, base, tip)
+                self.publish_candidate(tree, base, tip, merged)
                 if publish_only:
                     return True
                 review_base, needs_exact_review, require_full = base, False, False
