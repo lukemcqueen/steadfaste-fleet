@@ -579,13 +579,15 @@ def test_fleet_recovers_owned_checkout_when_a_successor_rewinds_to_the_accepted_
         return lib
 
     def review_receipt(tree, tip):
-        (host.state / f".reviewed-{repo.slug}-{tip}.json").write_text(json.dumps({
+        path = host.state / f".reviewed-{repo.slug}-{tip}.json"
+        path.write_text(json.dumps({
             "verdict": "CLEAN", "tip_sha": tip, "base_sha": verified,
             "reviewed_blobs": host.rrc.range_blobs(tree, verified, tip),
         }))
+        return path
 
     if earlier_gap:
-        review_receipt(external, successor)
+        successor_review = review_receipt(external, successor)
 
     def deploy_after_advance(landing):
         git(external, "push", "-q", "origin", "HEAD:main")
@@ -611,6 +613,7 @@ def test_fleet_recovers_owned_checkout_when_a_successor_rewinds_to_the_accepted_
     git(host.origin, "update-ref", "refs/heads/main", accepted_tip, successor)
     assert host.run()["deployment"]["status"] == "rewound"
     if earlier_gap:
+        successor_review.unlink()
         receipts_allowed = False
         with monkeypatch.context() as held:
             held.setattr(host.land, "deployment_command",
