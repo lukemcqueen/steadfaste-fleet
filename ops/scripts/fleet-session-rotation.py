@@ -208,8 +208,17 @@ def load_state(path: Path, repo: Path, branch: str) -> dict:
             or not isinstance(state["task"], str) or not state["task"].strip() or len(state["task"]) > MAX_TASK
             or state["phase"] not in ("ready", "running", "blocked", "done", "abandoned")):
         raise RotationError("invalid saved recovery state")
-    if state["checkpoint"] is not None:
-        validate_checkpoint(state["checkpoint"])
+    data = state["checkpoint"]
+    status = None if data is None else validate_checkpoint(data)["status"]
+    allowed = {
+        "ready": {None, "continue"},
+        "running": {None, "continue"},
+        "blocked": {"blocked"},
+        "done": {"done"},
+        "abandoned": {None, "continue", "blocked", "done"},
+    }
+    if status not in allowed[state["phase"]]:
+        raise RotationError("checkpoint status conflicts with the saved recovery phase")
     return state
 
 

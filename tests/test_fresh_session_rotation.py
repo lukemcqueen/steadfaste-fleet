@@ -259,6 +259,32 @@ def test_abandonment_keeps_the_hold_if_checkpoint_identity_is_invalid(rotation, 
     assert path.read_bytes() == previous_state
 
 
+@pytest.mark.parametrize("status", ["done", "blocked"])
+def test_terminal_checkpoint_cannot_resume_or_clear_an_inconsistent_hold(rotation, monkeypatch, status, capsys):
+    module, directory = rotation
+
+    def milestone(*_):
+        subprocess.run(["git", "commit", "--quiet", "--allow-empty", "-m", "milestone"], check=True)
+        return checkpoint("continue", "another step")
+
+    monkeypatch.setattr(module, "launch", milestone)
+    assert module.main(["pi", "--max-sessions", "1", "initial task"]) == 3
+    path = next(directory.glob("rotation/*/*.json"))
+    state = json.loads(path.read_text())
+    state["checkpoint"] = json.loads(checkpoint(status, "inspect" if status == "blocked" else "").split(" ", 1)[1])
+    path.write_text(json.dumps(state))
+    saved = path.read_bytes()
+    monkeypatch.setattr(module, "launch", lambda *_: pytest.fail("terminal checkpoint authorized a successor"))
+    assert module.main(["--resume", path.stem]) == 3
+    assert "checkpoint status conflicts" in capsys.readouterr().err
+    marker = Path(".git/fleet-rotation.interrupted")
+    module.save(marker, {"version": 1, "checkpoint": str(path)})
+    old_marker = marker.read_bytes()
+    assert module.main(["--abandon", path.stem]) == 3
+    assert "checkpoint status conflicts" in capsys.readouterr().err
+    assert marker.read_bytes() == old_marker and path.read_bytes() == saved
+
+
 def test_checkpoint_failure_never_launches_successor(rotation, monkeypatch):
     module, _ = rotation
     save = module.save
