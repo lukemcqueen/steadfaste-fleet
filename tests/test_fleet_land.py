@@ -829,6 +829,7 @@ def test_fleet_will_not_push_a_dependent_of_a_verified_tip_missing_from_remote(t
     git(host.main, "push", "-q", "origin", "main")
     dependent = host.branch("dependent", file="dependent.txt")
     repo = host.land.Repo(host.main)
+    repo.dir.mkdir(parents=True)
     host.land.write_json(repo.last, {"deployment": {"base": base, "tip": verified, "status": "verified"}})
     git(host.origin, "update-ref", "refs/heads/main", base, verified)
     git(host.main, "fetch", "-q", "origin", "main")
