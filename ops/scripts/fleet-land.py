@@ -931,10 +931,13 @@ class Landing:
         self.save()
         return why
 
-    def attempt(self, records: list) -> bool:
-        """Land these together. False when their tests fail."""
+    def attempt(self, records: list, *, cohort=None, cohort_base=None) -> bool:
+        """Land the selected records, keeping the queue snapshot through a fallback."""
+        affected = records if cohort is None else cohort
         for _ in range(MAX_ROUNDS):
             base = self.fetch()
+            if cohort_base and not is_ancestor(self.repo.main, cohort_base, base):
+                raise Stop(self.hold_rewound_candidates(affected))
             with self.linked_worktree_workspace("fleet-land.") as where:
                 tree = where / self.repo.slug
                 out(self.repo.main, "worktree", "add", "-q", "--detach", str(tree), base, lock_fd=self.lock_fd)
@@ -956,7 +959,7 @@ class Landing:
                 fleet = self.repo.main == Path.home().resolve() / "steadfaste-fleet"
                 journal = {"base": base, "tip": tip, "branches": [r["branch"] for r in merged],
                            "repo": str(self.repo.main),
-                           "candidates": [{"branch": r["branch"], "tip": r["tip"]} for r in records]}
+                           "candidates": [{"branch": r["branch"], "tip": r["tip"]} for r in affected]}
                 if fleet:
                     journal["previous_manifest"] = self.snapshot_deploy_manifest(tip)
                 # A detached combined merge may have no branch of its own.
@@ -994,7 +997,7 @@ class Landing:
                 if fleet:
                     self.keep_unresolved_deploy_map(journal)
                 elif not is_ancestor(self.repo.main, base, now):
-                    why = self.hold_rewound_candidates(records)
+                    why = self.hold_rewound_candidates(affected)
                     self.repo.in_flight.unlink(missing_ok=True)
                     raise Stop(why)
                 self.repo.in_flight.unlink(missing_ok=True)
@@ -1421,17 +1424,17 @@ class Landing:
                 self.recover_rejected_deployment(unresolved)
             # Finish and verify the interrupted restoration before another push.
             while not recovery_first and not self.deployment_pending() and not self.repo.recovery_paused():
-                self.fetch()
+                cohort_base = self.fetch()
                 ready = self.candidates()
                 tips = {r["tip"] for r in ready}
                 if not ready or tips == tried:      # what is left was left out for a reason
                     break
                 tried = tips
-                if not self.attempt(ready) and len(ready) > 1:
+                if not self.attempt(ready, cohort_base=cohort_base) and len(ready) > 1:
                     for rec in ready:
                         if self.deployment_pending():
                             break
-                        self.attempt([rec])
+                        self.attempt([rec], cohort=ready, cohort_base=cohort_base)
         except Stop as stop:
             self.say(str(stop))
             self.result["notes"].append(str(stop))

@@ -2341,8 +2341,8 @@ def test_push_does_not_reintroduce_a_concurrently_rewound_main(tmp_path, monkeyp
         assert git(host.origin, "rev-parse", "main") == rewind
 
 
-@pytest.mark.parametrize("reconciliation_offline", [False, True])
-def test_rewound_main_holds_even_a_conflicting_topic_after_restart(host, monkeypatch, reconciliation_offline):
+@pytest.mark.parametrize(("reconciliation_offline", "singleton"), [(False, False), (True, False), (True, True)])
+def test_rewound_main_holds_even_a_conflicting_topic_after_restart(host, monkeypatch, reconciliation_offline, singleton):
     rewind = git(host.origin, "rev-parse", "main")
     base = host.commit(host.main, "new-base.txt", "this change is removed by a rewind\n")
     git(host.main, "push", "-q", "origin", "main")
@@ -2353,10 +2353,14 @@ def test_rewound_main_holds_even_a_conflicting_topic_after_restart(host, monkeyp
     ordinary = host.land.Repo(host.main)
     actual_fetch = host.land.Landing.fetch
     refused = False
+    attempts = 0
 
     def tests(_landing, _checkout, tested_base):
-        nonlocal refused
+        nonlocal refused, attempts
         assert tested_base == base
+        attempts += 1
+        if singleton and attempts == 1:
+            return "fixture combined tests failed"
         git(host.origin, "update-ref", "refs/heads/main", rewind, base)
         refused = True
         return ""
@@ -2371,6 +2375,7 @@ def test_rewound_main_holds_even_a_conflicting_topic_after_restart(host, monkeyp
         transient.setattr(host.land.Landing, "fetch", fetch)
         result = host.run()
     assert not result["landed"] and git(host.origin, "rev-parse", "main") == rewind
+    assert attempts == (2 if singleton else 1)
     if reconciliation_offline:
         assert ordinary.in_flight.exists()
         assert "fixture fetch failure after lease was refused" in " ".join(result["notes"])
