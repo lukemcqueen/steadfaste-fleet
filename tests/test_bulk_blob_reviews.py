@@ -804,7 +804,8 @@ def test_explicit_rereview_can_recover_an_unrecorded_blocker_without_changing_th
 
 @pytest.mark.parametrize(("continuing_blocker", "independent_path", "variant"), [
     (False, False, None), (True, False, None), (False, True, None), (False, True, "obsolete"),
-    (False, True, "mixed"), (False, False, "failed rewrite"),
+    (False, True, "mixed"), (False, False, "failed rewrite"), (False, False, "scope changed"),
+    (True, False, "aggregate failed"),
 ])
 def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_byte_limit(
     batch, monkeypatch, continuing_blocker, independent_path, variant
@@ -938,7 +939,7 @@ def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_by
 
             unavailable.setattr(mod, "_call_reviewer", block_and_fail_again)
             assert "fresh-blocker" in mod._rereview_change(args).content[0].text
-        assert "unrecorded_resume_note" not in lock["close_refused"]
+        assert "bulk_continuation" not in lock["close_refused"]
         assert "note is unchanged" in mod._rereview_change(args).content[0].text
         assert calls == [expected_groups[0]]
         fresh = {**args, "note": "New test evidence addresses the fresh blocker as well."}
@@ -946,7 +947,31 @@ def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_by
         assert "passed bulk re-review" in mod._rereview_change(fresh).content[0].text
         assert calls == [expected_groups[0], *expected_groups]
         return
+    if variant == "aggregate failed":
+        def fail_aggregate(*args, **kwargs):
+            raise sqlite3.OperationalError("aggregate review unavailable")
+
+        with monkeypatch.context() as unavailable:
+            unavailable.setattr(mod, "_record_review", fail_aggregate)
+            with pytest.raises(sqlite3.OperationalError, match="aggregate review unavailable"):
+                mod._rereview_change(args)
+        assert "bulk_continuation" not in lock["close_refused"]
+        assert lock["close_refused"]["unrecorded_blobs"] == {paths[1]: blobs[paths[1]]}
+        assert "note is unchanged" in mod._rereview_change(args).content[0].text
+        assert calls == [expected_groups[0]]
+        return
+
     first = mod._rereview_change(args)
+    if variant == "scope changed":
+        assert lock["close_refused"]["bulk_continuation"]["unwritten"]["blobs"] == {paths[1]: blobs[paths[1]]}
+        with mod._db() as conn:
+            conn.execute("UPDATE bulk_path_reviews SET verdict='FINDINGS', findings_json=?, write_id=? WHERE path=?",
+                         (json.dumps([_finding("high", target="f03.py")]), "independent-blocker", "f03.py"))
+        assert "outstanding exact blocker verdicts changed" in mod._rereview_change(args).content[0].text
+        assert "note is unchanged" in mod._rereview_change(args).content[0].text
+        assert calls == [expected_groups[0]]
+        return
+
     assert lock["close_refused"]["unrecorded_blobs"] == {paths[1]: blobs[paths[1]]}
     if not continuing_blocker:
         original_sibling = blobs[paths[2]]
@@ -964,7 +989,7 @@ def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_by
             assert calls == [expected_groups[0]]
     if continuing_blocker:
         assert "blocking finding" in first.content[0].text
-        assert "unrecorded_resume_note" not in lock["close_refused"]
+        assert "bulk_continuation" not in lock["close_refused"]
         assert "note is unchanged" in mod._rereview_change(args).content[0].text
         assert calls == [expected_groups[0]]
         args = {**args, "note": "Additional evidence addresses the newly recorded blocker."}
@@ -1240,7 +1265,8 @@ def test_public_rereview_recovers_blocker_with_stale_or_missing_aggregate(batch,
     if path_write_fails:
         assert lock["close_refused"]["unrecorded_blobs"]
     else:
-        assert "close_refused" not in lock
+        assert lock["close_refused"]["verdict"] == "FINDINGS"
+        lock.pop("close_refused")  # Recover from the durable path rows alone.
         with sqlite3.connect(mod.LOOP_DB) as db:
             assert db.execute(
                 "SELECT verdict FROM bulk_path_reviews WHERE path='f00.py'").fetchone()[0] == "FINDINGS"
