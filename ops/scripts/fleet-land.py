@@ -663,12 +663,12 @@ def record(repo: Repo, cycle: str, task: str, hold: str, expect_tip: str = "", q
     status = f"python3 {Path(__file__).resolve()} status --repo {repo.main}"
     try:
         start_run(repo)
-    except OSError:
+    except OSError as exc:
         if not expect_tip:
             raise
-        # The ready record remains available for the scheduled sweep.
+        return f"queued {tip}; worker startup failed: {exc}"
     if expect_tip:
-        return f"queued {tip}"
+        return f"started {tip}"
     return (f"{branch} at {tip[:9]} is queued. The repository release worker publishes and tests ready commits "
             f"in the background. Status: {status}")
 

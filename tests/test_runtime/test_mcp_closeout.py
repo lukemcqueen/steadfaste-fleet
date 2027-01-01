@@ -115,7 +115,8 @@ class TestEndChangeRequiresScoredCycle:
         assert "closed" in text, text
         assert not (isolated / "state" / ".governance-sess_2.json").exists()
 
-    def test_delegated_release_tests_require_exact_queue_ack(self, isolated, monkeypatch):
+    @pytest.mark.parametrize("startup_failed", [False, True])
+    def test_delegated_release_tests_require_exact_queue_ack(self, isolated, monkeypatch, startup_failed):
         args = {"session_id": "sess_queue", "task_id": "task-queue"}
         mcp._begin_change({**args, "description": "test exact landing handoff"})
         tip = "b" * 40
@@ -128,7 +129,9 @@ class TestEndChangeRequiresScoredCycle:
         def record(_lock, _cycle, _note, *, expect_tip, expect_ref, queue_only=False):
             assert expect_tip == tip and expect_ref == "refs/heads/main"
             assert lock.exists() == queue_only
-            return next(acks) if queue_only else f"queued {tip}"
+            if queue_only:
+                return next(acks)
+            return f"queued {tip}; worker startup failed" if startup_failed else f"started {tip}"
 
         receipts = []
 
@@ -147,7 +150,10 @@ class TestEndChangeRequiresScoredCycle:
         assert "did not queue reviewed tip" in result.content[0].text
         assert lock.exists() and receipts == []
         result = mcp._end_change(args)
-        assert f"queued {tip}" in result.content[0].text
+        if startup_failed:
+            assert "Promotion tests have not started. The landing sweep will retry." in result.content[0].text
+        else:
+            assert f"started {tip}" in result.content[0].text
         assert receipts == [tip]
         assert not lock.exists()
 

@@ -1675,9 +1675,13 @@ def test_exact_ready_record_survives_worker_start_failure(host, monkeypatch):
     def failed_start(*args):
         raise OSError("process unavailable")
 
-    monkeypatch.setattr(host.land, "start_run", failed_start)
-    assert host.land.record(repo, "7", "task", "", expect_tip=tip) == f"queued {tip}"
+    assert host.land.record(repo, "7", "task", "", expect_tip=tip, queue_only=True) == f"queued {tip}"
+    with monkeypatch.context() as outage:
+        outage.setattr(host.land, "start_run", failed_start)
+        result = host.land.record(repo, "7", "task", "", expect_tip=tip)
+    assert result == f"queued {tip}; worker startup failed: process unavailable"
     assert [record["tip"] for record in repo.records()] == [tip]
+    assert host.land.sweep() == 0 and host.started == [("--if-idle",)]
 
 
 def test_worker_publishes_combined_closed_work_before_tests_with_an_active_peer(tmp_path, monkeypatch):

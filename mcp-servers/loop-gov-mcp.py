@@ -10337,6 +10337,8 @@ def _end_change(args: dict) -> CallToolResult:
     receipt_note = _receipt_close_note(receipt_fail)
     if not hold and receipt_fail is None and focused_ref and focused_range and focused_range[0] != focused_range[1]:
         recorded = _record_landing(lock, row["id"], close_note, expect_tip=focused_range[1], expect_ref=focused_ref)
+        if delegated_tests and recorded != f"started {tip}":
+            recorded = "Promotion tests have not started. The landing sweep will retry. " + recorded
         landing_note = f"\n\n🛬 Landing: {recorded}" if recorded else ""
     try:
         cleanup_note = _run_cleanup(_lock_repo(lock))
