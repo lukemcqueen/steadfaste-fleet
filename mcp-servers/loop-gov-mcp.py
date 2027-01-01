@@ -8753,7 +8753,8 @@ def _rereview_change(args: dict) -> CallToolResult:
             + "\n".join(c.text for c in block.content if getattr(c, "text", None))))])
 
     marker = (_read_lock(args) or {}).get("close_refused") or {}
-    needs_bulk = not local_only and (existing_bulk or _requires_bulk_review(cycle_id, dict(rev), previous_marker, marker))
+    current_review = _stored_review(cycle_id) if cycle.get("_fresh_range_clean") else dict(rev)
+    needs_bulk = not local_only and (existing_bulk or _requires_bulk_review(cycle_id, current_review, previous_marker, marker))
     cleared = 0
     if not local_only and (not needs_bulk or cycle.get("_fresh_range_clean")):
         try:

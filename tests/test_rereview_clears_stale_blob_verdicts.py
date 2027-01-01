@@ -177,6 +177,11 @@ def _seed_cycle(mod, reviewer_id="t/judge"):
                        '[{"finding_id": "F0", "severity": "high"}]', "older findings")
 
 
+def _record_range_clean(mod, cycle):
+    mod._record_review(cycle["id"], "t/judge", "t/judge", "CLEAN", "[]", "replacement review", replace=True)
+    cycle["_fresh_range_clean"] = True
+
+
 def test_rereview_calls_the_invalidator_and_reports_the_count():
     """D. Wiring: a CLEAN range re-review clears the stale verdicts and says so."""
     mod = _mod()
@@ -186,7 +191,7 @@ def test_rereview_calls_the_invalidator_and_reports_the_count():
     mod._verify_lock_for_task = lambda task_id, args: (
         {"session_id": "s", "task_id": task_id, "repo_path": "/tmp/repo"}, None)
     mod._read_lock = lambda args: {}
-    mod._adversarial_review_gate = lambda lock, cycle, force=False, **kw: None
+    mod._adversarial_review_gate = lambda _lock, cycle, **_: _record_range_clean(mod, cycle)
     mod._focused_review_gate = lambda lock, cycle: None
     mod._lock_repo = lambda lock: Path("/tmp/repo")
     mod._review_template_text = lambda repo: mod.REVIEW_MARKER + "\n"
@@ -218,7 +223,7 @@ def test_rereview_calls_the_invalidator_and_reports_the_count():
 
 def test_rereview_does_not_report_clean_while_required_bulk_coverage_is_pending():
     _check_rereview_with_pending_paths("per-blob", "FINDINGS")
-    _check_rereview_with_pending_paths("t/judge", "REVIEW_INCOMPLETE")
+    _check_rereview_with_pending_paths("t/judge", "REVIEW_INCOMPLETE", fresh_range_clean=True)
 
 
 def test_rereview_refuses_a_range_change_after_the_range_verdict(monkeypatch):
@@ -228,7 +233,7 @@ def test_rereview_refuses_a_range_change_after_the_range_verdict(monkeypatch):
     monkeypatch.setattr(mod, "_verify_lock_for_task", lambda *_: (lock, None))
     monkeypatch.setattr(mod, "_read_lock", lambda _: lock)
     monkeypatch.setattr(mod, "_focused_review_gate", lambda *_: None)
-    monkeypatch.setattr(mod, "_adversarial_review_gate", lambda *a, **k: None)
+    monkeypatch.setattr(mod, "_adversarial_review_gate", lambda _lock, cycle, **_: _record_range_clean(mod, cycle))
     monkeypatch.setattr(mod, "_lock_repo", lambda _: Path("/tmp/repo"))
     monkeypatch.setattr(mod, "_mark_close_refused", lambda *args: lock.update(refused=args[1]))
 
@@ -280,6 +285,7 @@ def test_rereview_invalidation_has_only_the_original_remaining_budget(monkeypatc
     deadlines = []
 
     def reviewer(_lock, cycle, **_kwargs):
+        _record_range_clean(mod, cycle)
         clock[0] = cycle["_review_deadline"] - remaining
 
     covered_paths = mod._blobs_with_covered_verdict
@@ -334,7 +340,7 @@ def _check_rereview_with_pending_paths(reviewer_id, refusal, *, fresh_range_clea
     def clean_range(_lock, cycle, **kwargs):
         lock.pop("close_refused")
         if fresh_range_clean:
-            cycle["_fresh_range_clean"] = True
+            _record_range_clean(mod, cycle)
 
     mod._adversarial_review_gate = clean_range
     mod._focused_review_gate = lambda lock, cycle: None
@@ -359,7 +365,7 @@ def _check_rereview_with_pending_paths(reviewer_id, refusal, *, fresh_range_clea
     mod._complete_push_range_blobs = bulk
     assert mod._rereview_change({"task_id": "t", "note": "Findings fixed in the new commit."}) is pending
     assert calls == (["clear stale", 4242] if fresh_range_clean else [4242])
-    assert mod._stored_review(4242)["verdict"] == "FINDINGS"
+    assert mod._stored_review(4242)["verdict"] == ("CLEAN" if fresh_range_clean else "FINDINGS")
 
 
 mod_global = _mod()

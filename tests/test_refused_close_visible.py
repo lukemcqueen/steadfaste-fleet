@@ -81,6 +81,7 @@ def _make_repo(home: Path) -> Path:
     repo = home / SLUG
     (repo / "mcp-servers").mkdir(parents=True)
     subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(["git", "remote", "add", "origin", "."], cwd=repo, check=True)
     subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=repo, check=True)
     subprocess.run(["git", "config", "user.name", "t"], cwd=repo, check=True)
     (repo / "README.md").write_text("base\n")
@@ -412,7 +413,9 @@ def test_range_review_respects_the_admitted_refs_and_deadline(tmp_path, monkeypa
         else:
             unrelated = git("commit-tree", "HEAD^{tree}", "-m", "unrelated history")
             git("update-ref", "refs/remotes/origin/main", unrelated)
-        assert mcp._push_base(repo, prefer_main=True) == opening
+        block = mcp._focused_review_gate(lock, cycle)
+        assert "origin/main has no usable review base" in _block_text(block)
+        assert "_focused_review_range" not in cycle and not recorded
         return
     if case.startswith("base-"):
         real_run = mcp.subprocess.run
