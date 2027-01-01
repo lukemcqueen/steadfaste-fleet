@@ -1413,7 +1413,7 @@ class Landing:
                                              "--receipt-dir", str(state_dir()), *verify_range, *previous_map,
                                              *verification_args, *map_check],
                                             main, VERIFY_DEPLOY_LIMIT_S, self.lock_fd, **guard_options)
-                if rc == 0 and self.fetch(**guard_options) != tip:
+                if rc == 0 and self.fetch() != tip:
                     raise Stop("origin/main changed before the deployment could be certified")
             except (OSError, subprocess.TimeoutExpired, Stop) as exc:
                 self.result["notes"].append(f"{phase} could not complete ({exc}; log: {self.repo.log})")
