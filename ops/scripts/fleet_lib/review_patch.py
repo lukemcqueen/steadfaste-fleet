@@ -314,3 +314,32 @@ def published_review_base(remote, head, git):
         name = ref.removeprefix("refs/remotes/")
         raise ValueError(f"{name} has no usable review base; fetch the published baseline before closing")
     return base
+
+
+def extract_range_reply(text, load_review_json, is_blocking):
+    if not isinstance(text, str) or not text.strip():
+        return "UNJUDGED", "[]"
+    try:
+        obj = load_review_json(text)
+    except (ValueError, RecursionError):
+        return "UNJUDGED", "[]"
+    if not isinstance(obj, dict):
+        return "UNJUDGED", "[]"
+    findings = obj.get("findings")
+    verdict = obj.get("verdict")
+    if (verdict not in ("CLEAN", "FINDINGS")
+            or not valid_review_findings(findings)
+            or (verdict == "FINDINGS" and not findings)):
+        return "UNJUDGED", "[]"
+    findings_json = json.dumps(findings)
+    return ("FINDINGS" if is_blocking(findings_json) else verdict), findings_json
+
+
+def bulk_reverted_siblings(base, head, paths, tree_entry):
+    reverted = {}
+    for path in sorted(paths):
+        before, after = (tree_entry(ref, path) for ref in (base, head))
+        if before != after:
+            raise ValueError(f"Original blocking review sibling {path!r} has a change outside the prepared range.")
+        reverted[path] = before.partition("\t")[0] or "absent at both revisions"
+    return reverted

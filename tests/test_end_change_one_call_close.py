@@ -612,6 +612,32 @@ def test_timed_out_range_rereview_cannot_be_resolved_by_cached_paths(gov, monkey
     assert mod._stored_review(cycle_id)["verdict"] == "CLEAN"
 
 
+def test_blocking_range_reply_survives_a_moved_and_restored_tip(gov, monkeypatch):
+    mod, state = gov
+    tip = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    monkeypatch.setattr(mod, "_review_skip_needed", lambda _: (False, "B"))
+    monkeypatch.setattr(mod, "_review_template_text", lambda _: mod.REVIEW_MARKER)
+    monkeypatch.setattr(mod, "_triage_findings", lambda *args, **kwargs: [])
+    finding = {"finding_id": "ADV-original-tip", "severity": "high", "target": "work.txt",
+               "technique": "unverified-claim", "evidence": "+y", "recommendation": "correct the change"}
+    calls = []
+
+    def reviewer(*args, **kwargs):
+        calls.append(1)
+        subprocess.run(["git", "commit", "-qm", "concurrent tip", "--allow-empty"], check=True)
+        return json.dumps({"verdict": "FINDINGS", "findings": [finding]})
+
+    monkeypatch.setattr(mod, "_call_reviewer", reviewer)
+    args = {"task_id": "oc-1", "note": "test evidence", "completeness": 8, "quality": 8, "progress": 8}
+    report = mod._end_change(args)
+    assert "local review tip changed" in report.content[0].text.lower()
+    assert mod._stored_review(_latest_cycle(mod)["id"])["verdict"] == "FINDINGS"
+    subprocess.run(["git", "reset", "--hard", tip], check=True)
+    resumed = mod._end_change(args)
+    assert "blocking range verdict is still active" in resumed.content[0].text
+    assert calls == [1] and _locks(state) and not list(state.glob(".reviewed-*.json"))
+
+
 def test_rejected_local_replacement_does_not_allow_identical_evidence_again(gov, monkeypatch):
     mod, _ = gov
     cycle = _latest_cycle(mod)["id"]

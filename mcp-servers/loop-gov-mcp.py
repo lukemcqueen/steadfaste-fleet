@@ -2764,15 +2764,9 @@ def _bulk_file(repo: Path, base: str, head: str, path: str, sha: str,
 
 
 def _bulk_reverted_siblings(repo, base, head, paths, deadline):
-    reverted = {}
-    for path in sorted(paths):
-        entries = [_git_capture(repo, "--literal-pathspecs", "ls-tree", "-z", ref, "--", path,
-                                timeout=_bulk_git_timeout(deadline, 5), allow_status=())
-                   for ref in (base, head)]
-        if entries[0] != entries[1]:
-            raise ValueError(f"Original blocking review sibling {path!r} has a change outside the prepared range.")
-        reverted[path] = entries[0].partition("\t")[0] or "absent at both revisions"
-    return reverted
+    return bulk_reverted_siblings(base, head, paths, lambda ref, path: _git_capture(
+        repo, "--literal-pathspecs", "ls-tree", "-z", ref, "--", path,
+        timeout=_bulk_git_timeout(deadline, 5), allow_status=()))
 
 
 def _bulk_rules_rev(template: str) -> str:
@@ -2808,7 +2802,7 @@ def _bulk_blob_reviews(template: str, ctx: dict, candidates, run_reviewer,
 
 from fleet_lib.review_patch import valid_review_findings as _valid_review_findings  # noqa: E402
 from fleet_lib.review_patch import (  # noqa: E402
-    build_review_entry, bulk_blocker_siblings,
+    build_review_entry, bulk_blocker_siblings, bulk_reverted_siblings, extract_range_reply,
     bulk_context_matches as _bulk_context_matches,
     bulk_diff_identity as _bulk_diff_identity,
     bulk_git_timeout as _bulk_git_timeout,
@@ -3099,6 +3093,8 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
         hold_unconfirmed_blockers()
         if isinstance(exc, _FocusedReviewRangeChanged) and not unpersisted_blockers:
             raise
+        write_failed = write_failed or bool(replies)
+        replies = {}
         rows = {}
         force_recorded = False
         refused.append(str(exc))
@@ -7359,22 +7355,7 @@ def _extract_verdict(text: str):
     HTTP layer stubbed to the measured shape, and the RUN is recorded in
     docs/evidence/unjudged-sentinel-2026-10-18.txt.
     """
-    if not isinstance(text, str) or not text.strip():
-        return "UNJUDGED", "[]"
-    try:
-        obj = load_review_json(text)
-    except (ValueError, RecursionError):
-        return "UNJUDGED", "[]"
-    if not isinstance(obj, dict):
-        return "UNJUDGED", "[]"
-    findings = obj.get("findings")
-    verdict = obj.get("verdict")
-    if (verdict not in ("CLEAN", "FINDINGS")
-            or not _valid_review_findings(findings)
-            or (verdict == "FINDINGS" and not findings)):
-        return "UNJUDGED", "[]"
-    findings_json = json.dumps(findings)
-    return ("FINDINGS" if _blocking_findings(findings_json)[0] else verdict), findings_json
+    return extract_range_reply(text, load_review_json, lambda findings: _blocking_findings(findings)[0])
 
 
 
@@ -9688,11 +9669,12 @@ def _review_committed_range(lock: dict, cycle: dict, force: bool,
                     "finish; falling back to REQUIRED per-blob coverage", cycle.get("id"))
         return None
 
+    drift = None
     try:
         check_review_tip()
-    except _FocusedReviewRangeChanged as exc:
-        return CallToolResult(content=[TextContent(type="text", text=f"Cannot finish code review: {exc}")],
-                              isError=True)
+    except (ValueError, TimeoutError) as exc:
+        drift = CallToolResult(content=[TextContent(type="text", text=f"Cannot finish code review: {exc}")],
+                               isError=True)
 
     if not _reviewer_reply_is_usable(reviewer_text):
         # FAIL CLOSED on silence (2026-10-14, cycle 12530): a null/empty reply means
@@ -9712,6 +9694,8 @@ def _review_committed_range(lock: dict, cycle: dict, force: bool,
         ))])
 
     verdict, findings_json = _extract_verdict(reviewer_text)
+    if drift is not None and not _blocking_findings(findings_json)[0]:
+        return drift
 
     if verdict == "UNJUDGED":
         # Nothing was judged: the reply was unparseable, or JSON carrying no verdict. This is NOT a
@@ -9765,12 +9749,18 @@ def _review_committed_range(lock: dict, cycle: dict, force: bool,
     # UNIQUE per cycle. Without it the judgement is silently DISCARDED on a re-review
     # (the IntegrityError path below is a no-op), which left a FINDINGS verdict frozen
     # forever — the exact gap rereview_change exists to close.
+    if drift is not None:
+        if not _blocking_findings(findings_json)[0]:
+            return drift
+        _mark_close_refused(cycle.get("id", 0), verdict, findings_json, lock)
     if persist_note := cycle.get("_persist_review_note"):
         persist_note(deadline=review_deadline)
     _record_review(cycle.get("id"), reviewer_id,
                    getattr(reviewer_text, "reviewer_model", None) or _reviewer_label(cx),
                    verdict, findings_json, (reviewer_text[:2000] + _ref_note),
                    replace=True, fingerprint=fingerprint)
+    if drift is not None:
+        return drift
 
     if verdict == "CLEAN":
         cycle["_fresh_range_clean"] = True

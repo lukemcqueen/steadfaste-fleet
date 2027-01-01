@@ -693,6 +693,48 @@ def test_changing_only_bulk_instructions_invalidates_reviews(batch, monkeypatch)
     assert requests == [list(blobs), list(blobs)]
 
 
+def test_failed_clean_refresh_cannot_claim_progress_over_another_blocker(batch, monkeypatch):
+    mod, template, blobs, _ = batch
+    path_a, path_b = tuple(blobs)[:2]
+
+    def judge(paths, responder, **extra):
+        return mod._review_bulk(
+            Path("/tmp"), "test-base", "test-head", paths, template,
+            {"rules_rev": mod._bulk_rules_rev(template), **extra}, responder,
+            16, mod.time.monotonic() + 90, "fixture")
+
+    for path in (path_a, path_b):
+        def blocker(prompt, **kwargs):
+            files = _response(mod, prompt)
+            files[0].update(verdict="FINDINGS", findings=[_finding("high", target=path)])
+            return json.dumps({"files": files})
+
+        assert judge({path: blobs[path]}, blocker)["blocking"]
+
+    recorded = mod._bulk_recorded_rows
+    dispatched = False
+
+    def refresh(*args):
+        if dispatched:
+            raise sqlite3.OperationalError("post-commit refresh failed")
+        return recorded(*args)
+
+    def repair(prompt, **kwargs):
+        nonlocal dispatched
+        files = _response(mod, prompt)
+        assert [file["path"] for file in files] == [path_a]
+        dispatched = True
+        return json.dumps({"files": files})
+
+    with monkeypatch.context() as failed:
+        failed.setattr(mod, "_bulk_recorded_rows", refresh)
+        result = judge(blobs, repair, force_review={path_a}, recheck_blockers=True)
+    assert result["write_failed"] and not result["durable_progress"] and not result["retry_scope"]
+    with sqlite3.connect(mod.LOOP_DB) as conn:
+        rows = dict(conn.execute("SELECT path, verdict FROM bulk_path_reviews"))
+    assert rows[path_a] == "CLEAN" and rows[path_b] == "FINDINGS"
+
+
 def test_fresh_range_review_preserves_bulk_blocker_with_wider_sibling_scope(batch):
     mod, template, blobs, diffs = batch
     target = "f00.py"
