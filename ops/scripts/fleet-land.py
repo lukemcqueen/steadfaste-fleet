@@ -1005,6 +1005,10 @@ class Landing:
                 tip = out(tree, "rev-parse", "HEAD")
                 if tip == base:
                     return True
+                fleet = self.repo.main == Path.home().resolve() / "steadfaste-fleet"
+                if fleet:
+                    earlier = self.result.get("deployment") or self.previous.get("deployment") or {}
+                    self.verified_deployment_gap(earlier, base, tip)
                 self.say(f"trying {names(merged)} on main {base[:9]}")
                 why = self.tests(tree, base)
                 if why:
@@ -1015,7 +1019,6 @@ class Landing:
                     raise Stop(f"the landing checkout changed while testing {tip[:9]}")
                 if not is_ancestor(tree, base, tip):
                     raise Stop(f"the landing candidate {tip[:9]} is not a fast-forward from {base[:9]}")
-                fleet = self.repo.main == Path.home().resolve() / "steadfaste-fleet"
                 journal = {"base": base, "tip": tip, "branches": [r["branch"] for r in merged],
                            "repo": str(self.repo.main),
                            "candidates": [{"branch": r["branch"], "tip": r["tip"]} for r in affected]}
@@ -1332,7 +1335,7 @@ class Landing:
             needs_review = trc.touches_always_review(main, base, tip)
             same_tip_restore = restoring and base == tip == deployment["restore_base"]
             prior_receipt = bool(deployment.get("earlier_receipt_pending") or deployment.get("verify_base"))
-            need_full = (needs_review or bool(deployment.get("earlier_receipt_pending"))
+            need_full = (needs_review or bool(deployment.get("external_successor") or deployment.get("earlier_receipt_pending"))
                          or (restoring and (tip != deployment["restore_base"] or prior_receipt)))
             if same_tip_restore and not prior_receipt:
                 # A rejected first push never introduced a remote change. The

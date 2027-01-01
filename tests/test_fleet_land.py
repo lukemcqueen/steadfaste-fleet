@@ -489,7 +489,10 @@ def test_same_tip_waits_for_recovery_with_its_original_pre_push_map(tmp_path, mo
     assert not host.on_main(topic) and result["deployment"]["status"] == "verified"
     assert [Path(path).read_text() for path in result["deployment"]["previous_manifests"]] == [old_map, new_map]
     assert "deployment verification unresolved" not in host.land.status(host.land.Repo(host.main))
-    host.run()
+    assert not host.run()["landed"]
+    assert not host.on_main(topic)
+    host.close(topic)
+    assert host.run()["landed"] == ["topic"]
     assert host.on_main(topic)
 
 
@@ -537,7 +540,8 @@ def test_rollback_to_current_main_checks_the_earliest_pending_receipt_range(tmp_
 
 
 @pytest.mark.parametrize("earlier_verify_base", [False, True])
-def test_external_successors_keep_the_unverified_receipt_range(tmp_path, monkeypatch, earlier_verify_base):
+@pytest.mark.parametrize("review_required", [False, True])
+def test_external_successors_keep_the_unverified_receipt_range(tmp_path, monkeypatch, earlier_verify_base, review_required):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
     repo = host.land.Repo(host.main)
@@ -559,9 +563,9 @@ def test_external_successors_keep_the_unverified_receipt_range(tmp_path, monkeyp
     accepted = False
     real_lib = host.land._lib
 
-    def reject_receipt(_state, _slug, _repo, base, tip, _need_full):
+    def reject_receipt(_state, _slug, _repo, base, tip, need_full):
         checks.append((base, tip))
-        if accepted or base == pending_tip:
+        if accepted or not need_full or base == pending_tip:
             return tmp_path / "test-receipt", ""
         return None, "fixture has no matching receipt"
 
@@ -569,7 +573,7 @@ def test_external_successors_keep_the_unverified_receipt_range(tmp_path, monkeyp
         mod = real_lib(name)
         if name == "test-receipt-check":
             mod.scan = reject_receipt
-            mod.touches_always_review = lambda *_: True
+            mod.touches_always_review = lambda *_: review_required
         if name == "review-receipt-check":
             def review_receipt(_state, _slug, tip, base, _repo):
                 reviewed.append((base, tip))
@@ -597,7 +601,8 @@ def test_external_successors_keep_the_unverified_receipt_range(tmp_path, monkeyp
     monkeypatch.setattr(host.land, "deployment_command", lambda command, *_, **_guard: commands.append(command) or 0)
     deployment = host.run()["deployment"]
     assert deployment["status"] == "verified"
-    assert checks[-1] == (initial, tips[-1]) and reviewed == [(initial, tips[-1])]
+    assert checks[-1] == (initial, tips[-1])
+    assert reviewed == ([(initial, tips[-1])] if review_required else [])
     verify = commands[-1]
     assert [verify[index + 1] for index, arg in enumerate(verify) if arg == "--previous-manifest"] == (
         deployment["previous_manifests"])
@@ -812,6 +817,29 @@ def test_rejected_push_restores_a_missing_journal_before_a_fallible_fetch(tmp_pa
     assert retry["deployment"]["restore_base"] == original[0]["base"]
     assert retry["deployment"]["rollback_manifest"] == original[0]["previous_manifest"]
     assert not host.on_main(topic) and not repo.in_flight.exists()
+
+
+
+def test_fleet_will_not_push_a_dependent_of_a_verified_tip_missing_from_remote(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    _pinned_recovery_scripts(host)
+    base = git(host.origin, "rev-parse", "main")
+    verified = host.commit(host.main, "verified.txt", "previously deployed commit\n")
+    git(host.main, "push", "-q", "origin", "main")
+    dependent = host.branch("dependent", file="dependent.txt")
+    host.close(dependent)
+    repo = host.land.Repo(host.main)
+    host.land.write_json(repo.last, {"deployment": {"base": base, "tip": verified, "status": "verified"}})
+    git(host.origin, "update-ref", "refs/heads/main", base, verified)
+    hook = host.hooks / "pre-push"
+    invoked = tmp_path / "push-started"
+    hook.write_text(f'#!/bin/sh\ntouch "{invoked}"\n')
+    hook.chmod(0o755)
+    result = host.run()
+    assert "is outside current history" in " ".join(result["notes"])
+    assert not invoked.exists() and not repo.in_flight.exists()
+    assert git(host.origin, "rev-parse", "main") == base and not host.on_main(dependent)
 
 
 def test_repeated_tip_after_remote_rewind_requires_new_deployment_verification(tmp_path, monkeypatch):
@@ -2334,6 +2362,9 @@ def test_landing_records_exact_deployment_evidence_and_sweep_retries_pending(tmp
         assert host.run()["deployment"]["status"] == "verified"
         assert not host.on_main(topic)
         verification_passes.unlink()
+        assert not host.run()["landed"]
+        assert not host.on_main(topic)
+        host.close(topic)
     result = host.run()
     assert not landing_repo.in_flight.exists()
     assert result["landed"] == ["one"]
