@@ -2614,7 +2614,19 @@ def test_push_does_not_reintroduce_a_concurrently_rewound_main(tmp_path, monkeyp
     assert git(host.origin, "rev-parse", "main") == rewind
     assert not host.on_main(topic) and not repo.pending_deployment.exists()
     if fleet_repo:
-        assert host.land.read_json(repo.unresolved_maps)["restore_base"] == tested_base
+        journal = host.land.read_json(repo.in_flight)
+        assert journal["base"] == tested_base
+        snapshot = journal["previous_manifest"]
+        assert Path(snapshot).is_file()
+        assert not repo.unresolved_maps.exists()
+        retried = host.run()
+        assert not repo.in_flight.exists()
+        unresolved = host.land.read_json(repo.unresolved_maps)
+        assert unresolved["restore_base"] == tested_base
+        assert unresolved["rollback_manifest"] == snapshot
+        assert "is not in current main" in " ".join(retried["notes"])
+        assert not host.runs() and not host.on_main(topic)
+        assert git(host.origin, "rev-parse", "main") == rewind
     else:
         tip = git(topic, "rev-parse", "HEAD")
         assert "rewound or diverged" in first["failed"][tip]
