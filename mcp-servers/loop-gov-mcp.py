@@ -3098,9 +3098,6 @@ def _bulk_snapshot(repo, base, head, blobs, rules_rev, conn, *, deadline, max_ca
         siblings = _next_bulk_blocker_scope(rows, rows.keys(), blobs.keys())
     candidates = []
     scope = force_review or siblings
-    if blocked_peers := scope & peers:
-        raise ValueError("Original blocking review paths still have active peer owners: "
-                         + ", ".join(sorted(blocked_peers)) + ".")
     unscanned = blobs.keys() - keys.keys()
     for path in sorted(keys, key=lambda path: (path not in scope, path not in staged, path)):
         if len(candidates) >= max_candidates:
@@ -3206,9 +3203,13 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
         expected_remaining = ctx.get("expected_remaining")
         if expected_remaining is not None and pending_before != set(expected_remaining):
             raise _FocusedReviewRangeChanged("The outstanding exact review paths changed. Supply updated evidence.")
+        original_siblings = (set(required_scope) | _bulk_blocker_siblings(rows, required_scope)
+                             | set(ctx.get("unwritten_siblings", ())))
+        if blocked_peers := original_siblings.intersection(ctx.get("peer_paths", ())):
+            raise ValueError("Original blocking review paths still have active peer owners: "
+                             + ", ".join(sorted(blocked_peers)) + ".")
         if candidates and cap > 0:
             try:
-                original_siblings = _bulk_blocker_siblings(rows, required_scope) | set(ctx.get("unwritten_siblings", ()))
                 reverted = _bulk_reverted_siblings(repo, base, head, original_siblings - blobs.keys(), deadline)
                 # The transport owns timeout and cleanup. Wait for it here instead of
                 # abandoning an in-flight process when a separate future times out.

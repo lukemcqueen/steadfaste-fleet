@@ -409,7 +409,8 @@ def test_unavailable_sibling_patch_cannot_clear_an_exact_blocker(batch, monkeypa
 
 
 @pytest.mark.parametrize("unwritten", [False, True])
-def test_replacement_waits_for_an_active_peer_that_owns_a_sibling(batch, monkeypatch, unwritten):
+@pytest.mark.parametrize("reverted", [False, True])
+def test_replacement_waits_for_an_active_peer_that_owns_a_sibling(batch, monkeypatch, unwritten, reverted):
     mod, template, blobs, _ = batch
     scope = {"f00.py", "f01.py"}
     if not unwritten:
@@ -421,11 +422,14 @@ def test_replacement_waits_for_an_active_peer_that_owns_a_sibling(batch, monkeyp
         assert mod._complete_blob_reviews(
             Path("/tmp"), template, {"head_sha": "test-head", "force_review": scope},
             original, cap=2, reviewer_label="fixture", bulk=True)["blocking"]
+    if reverted:
+        del blobs["f01.py"]
     monkeypatch.setattr(mod, "_session_push_blobs",
                         lambda *_, **__: ("test-base", blobs, [], {"f01.py"}, []))
     ctx = {"head_sha": "test-head", "recheck_blockers": True}
     if unwritten:
-        ctx["force_review"] = scope
+        ctx["force_review"] = scope.intersection(blobs)
+        ctx["unwritten_siblings"] = scope
     held = mod._complete_blob_reviews(
         Path("/tmp"), template, ctx, lambda *_: pytest.fail("reviewed an active peer's sibling"),
         cap=2, reviewer_label="fixture", bulk=True)

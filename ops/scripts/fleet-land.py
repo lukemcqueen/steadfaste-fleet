@@ -484,7 +484,7 @@ def _timed_command(command, limit, lock_fd, *, capture=False, guard_script=None,
     return result
 
 
-def git(repo, *args, lock_fd=None, reflog_action=None, **guard_options) -> subprocess.CompletedProcess:
+def git(repo, *args, lock_fd=None, reflog_action=None, checkout_move=None, **guard_options) -> subprocess.CompletedProcess:
     """Run Git with deadlines on operations involving network access or hooks."""
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_NO_REPLACE_OBJECTS": "1"}
     if reflog_action is not None:
@@ -492,7 +492,11 @@ def git(repo, *args, lock_fd=None, reflog_action=None, **guard_options) -> subpr
     cmd, limit = ["git", "-C", str(repo), *args], GIT_LIMIT_S.get(args[0])
     if limit is None:
         return subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env)
-    result = _timed_command(cmd, limit, lock_fd, capture=True, env=env, **guard_options)
+    guarded = cmd
+    if checkout_move is not None:
+        guarded = [sys.executable, str(guard_options.get("guard_script") or __file__),
+                   "_reset-owned", str(repo), args[-1], json.dumps(checkout_move)]
+    result = _timed_command(guarded, limit, lock_fd, capture=True, env=env, **guard_options)
     if result.returncode == 124:
         return subprocess.CompletedProcess(cmd, 124, "", f"stopped after {limit} s without an end")
     return subprocess.CompletedProcess(cmd, result.returncode, result.stdout, result.stderr)
@@ -544,13 +548,13 @@ def common_dir(repo) -> str:
 
 
 class Repo:
-    def __init__(self, path):
+    def __init__(self, path, *, slug=None):
         self.path = Path(path).resolve()
         self.common = common_dir(self.path)
         if not self.common:
             raise Stop(f"{path} is not a git checkout")
         self.main = Path(self.common).parent if Path(self.common).name == ".git" else Path(self.common)
-        self.slug = _lib("review-receipt-check").repo_slug(self.path)
+        self.slug = slug or _lib("review-receipt-check").repo_slug(self.path)
         self.dir = state_dir() / "land-ready" / f"{self.slug}-{hashlib.sha256(self.common.encode()).hexdigest()[:8]}"
         self.last = self.dir / "last.json"
         self.in_flight = self.dir / "pushing.json"
@@ -676,6 +680,8 @@ class Landing:
         self.recovery_guard = {}
         self.supervisor_tip = None
         self.supervisor_dir = None
+        self.checkout_worker = None
+        self.checkout_guard_script = None
         self.previous = read_json(repo.last)
         saved = read_json(repo.pending_deployment)
         if saved:
@@ -1340,13 +1346,15 @@ class Landing:
             raise Stop("cannot pin a supervisor without an exact rejected commit ID")
         if self.supervisor_dir is not None and self.supervisor_tip == rejected_tip:
             return
+        if self.checkout_worker is None:
+            self.checkout_worker = (HERE / "fleet-land.py").read_bytes()
         supervisor_dir = tempfile.TemporaryDirectory(prefix="fleet-deploy-guard.")
         root = Path(supervisor_dir.name)
         try:
             (root / "lib").mkdir()
             for relative in ("fleet-land.py", "lib/heavy-slot.py"):
                 if rejected_tip is None:
-                    body = (HERE / relative).read_bytes()
+                    body = self.checkout_worker if relative == "fleet-land.py" else (HERE / relative).read_bytes()
                 else:
                     process = subprocess.run(["git", "-C", str(self.repo.main), "--no-replace-objects", "show",
                                               f"{rejected_tip}:ops/scripts/{relative}"], capture_output=True, timeout=10)
@@ -1354,6 +1362,11 @@ class Landing:
                         raise Stop("cannot pin the supervisor from the rejected candidate")
                     body = process.stdout
                 (root / relative).write_bytes(body)
+            checkout_script = root / "fleet-land.py"
+            if rejected_tip is not None:
+                # Old supervisors still enforce timeouts, but may not implement _reset-owned.
+                checkout_script = root / "fleet-land-checkout.py"
+                checkout_script.write_bytes(self.checkout_worker)
         except BaseException:
             supervisor_dir.cleanup()
             raise
@@ -1362,6 +1375,7 @@ class Landing:
         self.supervisor_dir = supervisor_dir
         self.supervisor_tip = rejected_tip
         self.recovery_guard = {"guard_script": root / "fleet-land.py"}
+        self.checkout_guard_script = checkout_script
 
     def snapshot_expected_manifest(self, updater, path, tip):
         """Derive the expected map from the pinned registry before updating files."""
@@ -1476,8 +1490,11 @@ class Landing:
         action = self.stage_checkout_move(journal, before, restored, move)
         if self.deployment_checkout_problem() or not self.owns_checkout_update(move, out(main, "rev-parse", "HEAD")):
             raise Stop("the deployment checkout changed before restoration could reset it")
-        out(main, "reset", "--keep", restored, reflog_action=action, lock_fd=self.lock_fd, **guard_options)
-        if out(main, "rev-parse", "HEAD") != restored or out(main, "status", "--porcelain"):
+        if self.checkout_guard_script is not None:
+            guard_options = {**guard_options, "guard_script": self.checkout_guard_script}
+        out(main, "reset", "--keep", restored, reflog_action=action, checkout_move=move,
+            lock_fd=self.lock_fd, **guard_options)
+        if self.deployment_checkout_problem() or out(main, "rev-parse", "HEAD") != restored:
             raise Stop("the deployment checkout did not return to its preserved history")
         self.confirm_checkout_move(journal, restored)
 
@@ -1889,6 +1906,20 @@ def status(repo: Repo) -> str:
 
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["_reset-owned"]:
+        if len(argv) != 4:
+            return 2
+        _, repo, restored, encoded_move = argv
+        try:
+            # The standalone pinned guard carries no receipt libraries.
+            landing = Landing(Repo(Path(repo), slug="steadfaste-fleet"))
+            if (landing.repo.main != Path(repo) or landing.deployment_checkout_problem()
+                    or not landing.owns_checkout_update(json.loads(encoded_move), out(repo, "rev-parse", "HEAD"))):
+                raise Stop("the guarded checkout changed before restoration could reset it")
+        except (Stop, ValueError, OSError) as exc:
+            print(f"fleet-land: {exc}", file=sys.stderr)
+            return 1
+        os.execvp("git", ["git", "-C", repo, "reset", "--keep", restored])
     if argv[:1] == ["_guard"]:
         if len(argv) < 4 or argv[2] not in ("capture", "stream"):
             return 2

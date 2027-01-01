@@ -292,6 +292,7 @@ def test_fleet_does_not_dispatch_after_remote_rewinds_during_normal_deployment_p
 @pytest.mark.parametrize(("unpublished_local", "advance", "reset_failure"), [
     (False, False, None), (True, False, None), (False, True, None), (False, True, "interrupt"),
     (False, True, "rewind"), (False, False, "dirty"), (False, False, "branch switch"),
+    (False, False, "guard branch switch"),
 ])
 def test_fleet_rewind_restores_an_owned_checkout_after_interrupted_verification(
     tmp_path, monkeypatch, unpublished_local, advance, reset_failure
@@ -354,6 +355,23 @@ def test_fleet_rewind_restores_an_owned_checkout_after_interrupted_verification(
             if git(host.main, "branch", "--show-current") == "main":
                 held = host.run()
         assert "changed before restoration could reset it" in " ".join(held["notes"])
+        assert held["deployment"]["status"] == "pending"
+        assert git(host.main, "rev-parse", "main") == tip == git(host.main, "rev-parse", "operator")
+        git(host.main, "switch", "-q", "main")
+    if reset_failure == "guard branch switch":
+        timed = host.land._timed_command
+
+        def switch_before_guard(command, *args, **kwargs):
+            if command[2:3] == ["_reset-owned"]:
+                git(host.main, "switch", "-q", "-c", "operator")
+            return timed(command, *args, **kwargs)
+
+        with monkeypatch.context() as switched:
+            switched.setattr(host.land, "_timed_command", switch_before_guard)
+            held = host.run()
+            if git(host.main, "branch", "--show-current") == "main":
+                held = host.run()
+        assert "guarded checkout changed before restoration could reset it" in " ".join(held["notes"])
         assert held["deployment"]["status"] == "pending"
         assert git(host.main, "rev-parse", "main") == tip == git(host.main, "rev-parse", "operator")
         git(host.main, "switch", "-q", "main")
