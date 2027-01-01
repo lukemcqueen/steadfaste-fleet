@@ -1257,7 +1257,8 @@ class Landing:
         saved = read_json(path)
         cohort = saved.get("cohort")
         valid_sha = r"[0-9a-f]{40}(?:[0-9a-f]{24})?"
-        if (not isinstance(tip, str) or not re.fullmatch(valid_sha, tip) or saved.get("tip") != tip
+        if (type(saved.get("version")) is not int or saved["version"] != 2
+                or not isinstance(tip, str) or not re.fullmatch(valid_sha, tip) or saved.get("tip") != tip
                 or not isinstance(cohort, list) or not cohort or any(
                     not isinstance(source, list) or len(source) != 2 or not isinstance(source[0], str)
                     or not isinstance(source[1], str) or not re.fullmatch(valid_sha, source[1])
@@ -1270,11 +1271,10 @@ class Landing:
 
     def pending_review(self):
         path = self.repo.pending_combined_review
+        if not path.exists():
+            return {}
         pending = read_json(path)
-        if pending.get("version") == 2:
-            pending["cohort"] = self.retained_cohort(path, pending.get("tip"))
-        elif not pending and path.exists():
-            raise Stop(f"retained cohort evidence in {path.name} is unreadable or malformed")
+        pending["cohort"] = self.retained_cohort(path, pending.get("tip"))
         return pending
 
     def check_candidate_queue(self, base, tip, merged, phase):

@@ -446,7 +446,8 @@ def test_incomplete_pending_cohort_is_not_treated_as_single_source(tmp_path, mon
 
 
 @pytest.mark.parametrize("publish_only", [False, True])
-def test_pending_provenance_supplements_a_partial_saved_cohort(tmp_path, monkeypatch, publish_only):
+@pytest.mark.parametrize("schema", ["valid", "missing", "corrupt"])
+def test_pending_provenance_supplements_a_partial_saved_cohort(tmp_path, monkeypatch, publish_only, schema):
     host = Host(tmp_path, monkeypatch, publish=True)
     one = host.branch("one", file="first.py")
     base, tip = git(host.origin, "rev-parse", "main"), git(one, "rev-parse", "HEAD")
@@ -462,7 +463,16 @@ def test_pending_provenance_supplements_a_partial_saved_cohort(tmp_path, monkeyp
     partial["cohort"] = [source for source in partial["cohort"] if source[0] != "three"]
     host.land.write_json(path, partial)
     host.close(host.tmp / "three", hold="withdraw the source recorded by the pending record")
-    with pytest.raises(host.land.Stop, match="includes withdrawn source work"):
+    expected = "includes withdrawn source work"
+    if schema != "valid":
+        pending = host.land.read_json(landing.repo.pending_combined_review)
+        if schema == "missing":
+            pending.pop("version")
+        else:
+            pending["version"] = "2"
+        host.land.write_json(landing.repo.pending_combined_review, pending)
+        expected = "cohort evidence.*unreadable or malformed"
+    with pytest.raises(host.land.Stop, match=expected):
         landing.attempt(landing.candidates(), publish_only=publish_only)
     assert not git(host.origin, "for-each-ref", "refs/heads/ci/")
     assert git(host.origin, "rev-parse", "main") == base
@@ -528,7 +538,8 @@ def test_replaying_an_already_persisted_push_preserves_targeted_coverage(tmp_pat
     assert after["base"] == base and after["test_receipt"] == str(receipt)
 
 
-def test_cleanup_keeps_corrupt_pending_provenance_even_after_main_includes_tip(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("damage", ["missing cohort", "missing version", "unsupported version"])
+def test_cleanup_keeps_corrupt_pending_provenance_even_after_main_includes_tip(tmp_path, monkeypatch, capsys, damage):
     host = Host(tmp_path, monkeypatch)
     topic = host.branch("topic", 1)
     host.close(topic)
@@ -537,7 +548,12 @@ def test_cleanup_keeps_corrupt_pending_provenance_even_after_main_includes_tip(t
     base = git(host.origin, "rev-parse", "main")
     landing.retain_combined_review(base, tip, landing.candidates())
     pending = host.land.read_json(landing.repo.pending_combined_review)
-    pending.pop("cohort")
+    if damage == "missing cohort":
+        pending.pop("cohort")
+    elif damage == "missing version":
+        pending.pop("version")
+    else:
+        pending["version"] = 99
     host.land.write_json(landing.repo.pending_combined_review, pending)
     git(topic, "push", "-q", "origin", "HEAD:main")
     landing.release_recovery_refs()
