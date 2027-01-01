@@ -393,6 +393,8 @@ def _guard_command(command, limit, capture, lock_fd=None):
             while True:
                 if output_failed.is_set():
                     raise OSError("Fleet could not forward its subprocess output")
+                # Reap first so this census can see an adopted child of the exited root.
+                root_status = proc.poll()
                 rows = process_tools._proc_table()
                 if rows is None:
                     active = True  # A failed process census cannot certify quiescence.
@@ -405,11 +407,11 @@ def _guard_command(command, limit, capture, lock_fd=None):
                         ambiguous = _darwin_ambiguous_orphans(rows, *darwin, known, related, baseline, process_tools._probe, foreign, unresolved_lineage)
                     known.intersection_update(pid for pid, _, _, zombie in rows if not zombie)
                     active = bool(known or ambiguous)
-                    if proc.poll() is not None and unresolved_lineage and not active:
+                    if root_status is not None and unresolved_lineage and not active:
                         raise OSError("Fleet lost an orphan whose lineage was unresolved")
-                    if proc.poll() is not None and not any(pgid == group and not zombie for _, _, pgid, zombie in rows):
+                    if root_status is not None and not any(pgid == group and not zombie for _, _, pgid, zombie in rows):
                         group = None
-                if (proc.poll() is not None and not active and not streams.get_map()
+                if (root_status is not None and not active and not streams.get_map()
                         and not any(writer.is_alive() for writer in writers)):
                     break
                 left = deadline - time.monotonic()

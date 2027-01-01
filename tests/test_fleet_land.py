@@ -1095,6 +1095,58 @@ def test_push_with_external_advances_checks_the_entire_unverified_range(tmp_path
     assert commands[-1][commands[-1].index("--tip") + 1] == tip
 
 
+def test_process_census_after_reaping_root_preserves_hold_for_adopted_child(host, monkeypatch, capfd):
+    from io import BytesIO
+
+    events = []
+
+    class Streams:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def register(self, *_):
+            pass
+
+        def get_map(self):
+            return {}
+
+        def select(self, _):
+            return []
+
+    with (host.tmp / "held.lock").open("a+") as hold:
+        fd = hold.fileno()
+        host.land._arm_process_hold(fd)
+
+        def poll():
+            events.append("root reaped")
+            return 0
+
+        def census():
+            assert host.land._process_hold_armed(fd)
+            if not events:
+                return []
+            if "child observed" not in events:
+                events.append("child observed")
+                return [(8002, os.getpid(), 8002, False)]
+            events.append("child gone")
+            return []
+
+        proc = SimpleNamespace(pid=8001, poll=poll, returncode=0, stdout=BytesIO(), stderr=BytesIO())
+        process_tools = SimpleNamespace(_proc_table=census, _remember_descendants=lambda *_: None)
+        monkeypatch.setattr(host.land.sys, "platform", "linux")
+        monkeypatch.setattr(host.land, "_start_guarded_job", lambda _: (proc, None, set()))
+        monkeypatch.setattr(host.land, "_lib", lambda _: process_tools)
+        monkeypatch.setattr(host.land.selectors, "DefaultSelector", Streams)
+        monkeypatch.setattr(host.land.threading, "Thread", lambda **_: SimpleNamespace(
+            start=lambda: None, is_alive=lambda: False))
+        assert host.land._guard_command(["fixture"], 1, True, fd) == 0
+        assert events == ["root reaped", "child observed", "root reaped", "child gone"]
+        assert not host.land._process_hold_armed(fd)
+
+
 def test_ordinary_repository_deploy_preserves_an_operator_branch_during_guard_startup(host, monkeypatch):
     main = host.main
     base = git(main, "rev-parse", "HEAD")
