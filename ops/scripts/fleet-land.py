@@ -879,13 +879,13 @@ class Landing:
         for rec in records:
             before = out(tree, "rev-parse", "HEAD")
             r = git(tree, "merge", "-m", f"Merge {rec['branch']} (cycle {rec['cycle']})", rec["tip"],
-                    lock_fd=self.lock_fd)
+                    lock_fd=self.lock_fd, **self.recovery_guard)
             if r.returncode == 0:
                 merged.append(rec)
                 self.result["left_out"].pop(rec["branch"], None)
                 continue
             files = git(tree, "diff", "--name-only", "--diff-filter=U").stdout.split()
-            aborted = git(tree, "merge", "--abort", lock_fd=self.lock_fd)
+            aborted = git(tree, "merge", "--abort", lock_fd=self.lock_fd, **self.recovery_guard)
             if aborted.returncode or out(tree, "rev-parse", "HEAD") != before or out(tree, "status", "--porcelain"):
                 raise Stop(f"could not restore the landing checkout after merging {rec['branch']}")
             why = f"conflicts in {', '.join(files)}" if files else (r.stderr or r.stdout).strip()[-400:]
@@ -906,7 +906,7 @@ class Landing:
         cmd = ["bash", str(HERE / "ci-offload.sh"), "--full", "--alone"] if on_ci else \
               ["bash", str(HERE / "fleet-test.sh"), *(["--full", "--alone"] if full else [])]
         self.say(f"tests: {'full' if full else 'targeted'} run {'on the CI box' if on_ci else 'on this host'}")
-        rc = _timed_command(cmd, LANDING_TEST_LIMIT_S, self.lock_fd, cwd=tree).returncode
+        rc = _timed_command(cmd, LANDING_TEST_LIMIT_S, self.lock_fd, cwd=tree, **self.recovery_guard).returncode
         if rc == 0:
             return ""
         if rc in (TESTS_FAILED if on_ci else (1,)):
@@ -962,10 +962,13 @@ class Landing:
             if not _process_hold_armed(self.lock_fd):
                 self.finish_worktree_cleanup(**(self.recovery_guard or guard_options))
 
-    def hold_rewound_candidates(self, records, why=None):
+    def hold_rewound_candidates(self, records, why=None, *, attempted_tip=None):
         if why is None:
             why = "origin/main rewound or diverged during landing; reconcile with current main and close again"
-        for rec in {r["tip"]: r for r in [*records, *self.repo.records()]}.values():
+        ready = self.repo.records()
+        if attempted_tip:
+            ready = [r for r in ready if is_ancestor(self.repo.main, attempted_tip, r["tip"], strict=True)]
+        for rec in {r["tip"]: r for r in [*records, *ready]}.values():
             self.fail(rec, why)
         self.save()
         return why
@@ -996,7 +999,8 @@ class Landing:
                 raise Stop(self.hold_rewound_candidates(affected))
             with self.linked_worktree_workspace("fleet-land.") as where:
                 tree = where / self.repo.slug
-                out(self.repo.main, "worktree", "add", "-q", "--detach", str(tree), base, lock_fd=self.lock_fd)
+                out(self.repo.main, "worktree", "add", "-q", "--detach", str(tree), base,
+                    lock_fd=self.lock_fd, **self.recovery_guard)
                 merged = self.merge(tree, records)
                 tip = out(tree, "rev-parse", "HEAD")
                 if tip == base:
@@ -1059,14 +1063,18 @@ class Landing:
                     if fleet:
                         self.fetch()
                     return True
+                stale = any(line.split("\t") == ["!", f"{tip}:refs/heads/main", "[rejected] (stale info)"]
+                            for line in push.stdout.splitlines())
                 if fleet:
                     self.keep_unresolved_deploy_map(journal)
+                    if not stale:
+                        reason = "the remote did not confirm whether the push landed; reconcile with current main and close again"
+                        self.hold_rewound_candidates(affected, reason, attempted_tip=tip)
                 elif not is_ancestor(self.repo.main, base, now, strict=True):
                     why = self.hold_rewound_candidates(affected)
                     self.repo.in_flight.unlink(missing_ok=True)
                     raise Stop(why)
-                elif not any(line.split("\t") == ["!", f"{tip}:refs/heads/main", "[rejected] (stale info)"]
-                             for line in push.stdout.splitlines()):
+                elif not stale:
                     why = self.hold_rewound_candidates(
                         affected, "the remote did not confirm whether the push landed; reconcile with current main and close again")
                     self.repo.in_flight.unlink(missing_ok=True)
@@ -1089,10 +1097,12 @@ class Landing:
         self.observe_ordinary_main(remote_tip, push.get("candidates") or ())
         ancestor = git(self.repo.main, "merge-base", "--is-ancestor", tip, remote_tip)
         if ancestor.returncode == 1:
-            # Fetch succeeded and the attempt never arrived. The normal queue
-            # below can retry any branch that still has a valid landing record.
+            # The tip is absent now; an interrupted push may have landed and then been rewound.
             if fleet:
                 self.keep_unresolved_deploy_map(push)
+                reason = "an interrupted push has an unconfirmed outcome; reconcile with current main and close again"
+                self.result["notes"].append(self.hold_rewound_candidates(
+                    push.get("candidates") or (), reason, attempted_tip=tip))
             else:
                 candidates = push.get("candidates") or self.repo.records()
                 floor = tip if push.get("accepted") else base

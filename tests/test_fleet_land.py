@@ -235,6 +235,96 @@ def test_later_push_resolves_the_earlier_pending_deployment(tmp_path, monkeypatc
     assert all(path != earliest and path.read_text() == new_map for path in intermediate)
 
 
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_unconfirmed_fleet_push_requires_a_reviewed_reclose_after_restoration(tmp_path, monkeypatch, interrupted):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    _pinned_recovery_scripts(host)
+    topic = host.branch("needs-reclose", 2)
+    tip = git(topic, "rev-parse", "HEAD")
+    host.close(topic)
+    repo = host.land.Repo(host.main)
+    live_map, original, hook_map = _rewriting_push_hook(host, monkeypatch)
+    hook = host.hooks / "pre-push"
+    with hook.open("a") as stream:
+        stream.write("sleep 60\n")
+    normal = host.land.git
+
+    def interrupted_after_hook(tree, *args, **kwargs):
+        result = normal(tree, *args, **kwargs)
+        if args[0] == "push":
+            assert result.returncode == 124 and live_map.read_text() == hook_map
+            raise KeyboardInterrupt()
+        return result
+
+    def deployed(command, *args, **guard):
+        if command[0] == "env":
+            live_map.write_text(original)
+        return 0
+
+    monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")
+    monkeypatch.setattr(host.land, "deployment_command", deployed)
+    with monkeypatch.context() as timed:
+        timed.setitem(host.land.GIT_LIMIT_S, "push", 1)
+        if interrupted:
+            timed.setattr(host.land, "git", interrupted_after_hook)
+            with pytest.raises(KeyboardInterrupt):
+                host.run()
+            assert repo.in_flight.exists()
+        else:
+            assert host.run()["deployment"]["status"] == "verified"
+    hook.unlink()
+    result = host.run()
+    assert result["deployment"]["status"] == "verified" and live_map.read_text() == original
+    assert tip in result["failed"] and "close again" in result["failed"][tip]
+    assert not repo.in_flight.exists() and not repo.unresolved_maps.exists()
+    host.started.clear()
+    assert host.land.sweep() == 0 and not host.started
+    assert not host.on_main(topic)
+    host.close(topic)
+    assert host.run()["landed"] == ["needs-reclose"]
+    assert host.on_main(topic)
+
+
+def test_candidate_commands_keep_the_pinned_supervisor_after_live_replacement(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    _pinned_recovery_scripts(host)
+    first, conflicting = host.branch("first", 2), host.branch("conflicting", 2)
+    host.close(first)
+    host.close(conflicting)
+    original_fetch, timed = host.land.Landing.fetch, host.land._timed_command
+    live = host.scripts / "fleet-land.py"
+    checked = []
+    replaced = False
+
+    def fetch(landing, **kwargs):
+        nonlocal replaced
+        tip = original_fetch(landing, **kwargs)
+        if not replaced:
+            assert landing.recovery_guard["guard_script"].is_file()
+            live.write_text("raise SystemExit(91)\n")
+            replaced = True
+        return tip
+
+    def timed_command(command, limit, lock_fd, **options):
+        if replaced:
+            guard = options["guard_script"]
+            assert guard != live and "def _guard_command(" in guard.read_text()
+            checked.append((command[0], *command[3:5]) if command[0] == "git" else tuple(command[:2]))
+        return timed(command, limit, lock_fd, **options)
+
+    monkeypatch.setattr(host.land.Landing, "fetch", fetch)
+    monkeypatch.setattr(host.land, "_timed_command", timed_command)
+    monkeypatch.setattr(host.land, "deployment_command", lambda *args, **kwargs: 0)
+    result = host.run()
+    assert result["landed"] == ["first"] and "conflicts" in result["left_out"]["conflicting"]
+    assert ("git", "worktree", "add") in checked
+    assert ("git", "merge", "-m") in checked and ("git", "merge", "--abort") in checked
+    assert ("bash", str(host.scripts / "fleet-test.sh")) in checked
+
+
 @pytest.mark.parametrize("interrupted", [False, True])
 def test_a_rejected_push_keeps_its_snapshot_for_a_different_tip(tmp_path, monkeypatch, interrupted):
     monkeypatch.setenv("HOME", str(tmp_path))
