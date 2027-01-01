@@ -1409,6 +1409,8 @@ class Landing:
             snapshot = self.push_snapshot(push)
             self.begin_deployment(base, tip, remote_tip, snapshot)
             self.result["deployment"]["accepted_push"] = {**push, "accepted": True}
+        else:
+            self.result["deployment"] = {"status": "pending", "base": base, "tip": tip}
         self.pushed = tip
         self.result["landed"] = list(push.get("branches") or [])
         self.save()
@@ -1942,9 +1944,7 @@ class Landing:
         recovery_started = False
         for rec in self.repo.gone():
             self.left_out(rec, GONE)
-            path = self.repo.record_path(rec["branch"])
-            if read_json(path).get("tip") == rec["tip"]:        # named once; a new close records it again
-                path.unlink(missing_ok=True)
+            self.repo.remove_record(rec)
         try:
             if self.repo.in_flight.is_file():
                 self.reconcile_push(self.fetch())

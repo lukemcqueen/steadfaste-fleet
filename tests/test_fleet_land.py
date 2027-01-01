@@ -1832,6 +1832,48 @@ def test_pruning_does_not_remove_a_replaced_queue_record(host, monkeypatch):
     assert host.land.read_json(repo.record_path("one"))["tip"] == newer
 
 
+def test_gone_cleanup_keeps_the_replacement_closed_during_reporting(host, monkeypatch):
+    topic = host.branch("one", 1)
+    repo = host.land.Repo(topic)
+    host.close(topic)
+    git(topic, "reset", "--hard", "origin/main")
+    left_out = host.land.Landing.left_out
+    new_tip = None
+
+    def replace(landing, record, why):
+        nonlocal new_tip
+        if why == host.land.GONE:
+            new_tip = host.commit(topic, "later.py", "closed after the old tip was discarded\n")
+            host.close(topic)
+        return left_out(landing, record, why)
+
+    monkeypatch.setattr(host.land.Landing, "left_out", replace)
+    assert not host.run()["landed"]
+    assert host.land.read_json(repo.record_path("one"))["tip"] == new_tip
+
+
+def test_interrupted_accepted_push_retains_dirty_ordinary_checkout_for_sweep(host):
+    topic = host.branch("one", 1)
+    repo = host.land.Repo(host.main)
+    base, tip = git(host.origin, "rev-parse", "main"), git(topic, "rev-parse", "HEAD")
+    host.close(topic)
+    git(topic, "push", "-q", "origin", f"{tip}:refs/heads/main")
+    host.land.write_json(repo.in_flight, {"base": base, "tip": tip, "branches": ["one"],
+                                          "candidates": [{"branch": "one", "tip": tip}], "repo": str(host.main)})
+    dirty = host.main / "in-progress.txt"
+    dirty.write_text("uncommitted work")
+    result = host.run()
+    assert result["deployment"]["status"] == "pending"
+    assert repo.pending_deployment.is_file() and not repo.in_flight.exists()
+    assert git(host.main, "rev-parse", "HEAD") == base
+    assert "uncommitted" in " ".join(result["notes"])
+    dirty.unlink()
+    host.started.clear()
+    assert host.land.sweep() == 0 and host.started == [("--if-idle",)]
+    assert host.run()["deployment"]["status"] == "verified"
+    assert git(host.main, "rev-parse", "HEAD") == tip and not repo.pending_deployment.exists()
+
+
 def test_hold_reports_an_already_reserved_promotion(host, monkeypatch):
     topic = host.branch("one", 1)
     host.close(topic)
