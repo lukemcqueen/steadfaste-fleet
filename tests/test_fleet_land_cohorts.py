@@ -326,13 +326,16 @@ def test_fleet_full_receipt_replaced_during_reservation_lock_blocks_promotion(
     assert git(host.origin, "rev-parse", "main") == base
 
 
-def test_fleet_uses_candidate_selector_for_tests_and_deployment_receipts(tmp_path, monkeypatch):
+@pytest.mark.parametrize("reconcile", [False, True])
+def test_fleet_uses_candidate_selector_for_tests_and_deployment_receipts(tmp_path, monkeypatch, reconcile):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet", publish=True)
     topic = host.branch("topic", 1)
     candidate_selector = topic / "ops/scripts/lib/test-select.py"
     candidate_selector.parent.mkdir(parents=True)
-    tip = host.commit(topic, str(candidate_selector.relative_to(topic)), "raise SystemExit(3)")
+    changed_selection = tmp_path / "selector-now-targeted"
+    tip = host.commit(topic, str(candidate_selector.relative_to(topic)),
+                      f"from pathlib import Path\nraise SystemExit(0 if Path({str(changed_selection)!r}).exists() else 3)")
     base = git(host.origin, "rev-parse", "main")
     host.receipt(topic, tip)
     host.close(topic)
@@ -357,14 +360,23 @@ def test_fleet_uses_candidate_selector_for_tests_and_deployment_receipts(tmp_pat
     monkeypatch.setattr(host.land, "_pinned_receipt_lib", load_policy)
     host.runner("exit 0")
     landing = host.land.Landing(host.land.Repo(host.main))
-    # Capture deployment admission after the accepted promotion, without installing anything in this fixture.
-    monkeypatch.setattr(landing, "begin_deployment", lambda *_: landing.result.update(
-        deployment={"status": "pending", "base": base, "tip": tip}))
     assert landing.attempt(landing.candidates())
     assert host.runs() == [f"fleet-test.sh --full --alone --base {base}"]
     assert git(host.origin, "rev-parse", "main") == tip
-    pending = landing.result["deployment"]
-    assert not landing.admit_deployment(pending, topic, topic, False)
+    repo = landing.repo
+    pending = host.land.read_json(repo.pending_deployment)
+    assert pending["accepted_push"]["require_full_tests"] is True
+    changed_selection.touch()
+    restarted = host.land.Landing(repo)
+    if reconcile:
+        repo.pending_deployment.unlink()
+        repo.last.unlink()
+        host.land.write_json(repo.in_flight, pending["accepted_push"])
+        restarted = host.land.Landing(repo)
+        restarted.reconcile_push(tip)
+        pending = restarted.result["deployment"]
+    assert pending["accepted_push"]["require_full_tests"] is True
+    assert not restarted.admit_deployment(pending, topic, topic, False)
     assert pending["status"] == "pending" and checks == [True, True, True, True]
 
 

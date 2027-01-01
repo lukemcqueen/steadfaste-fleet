@@ -1430,6 +1430,7 @@ class Landing:
                                                          policy=policy)
                         if not policy.scan(state_dir(), self.repo.slug, tree, review_base, tip, required)[0]:
                             raise Stop(f"test receipt coverage changed before promoting {review_base}..{tip}")
+                        journal["require_full_tests"] = required
                     journal["candidates"] = [{"branch": r["branch"], "tip": r["tip"]} for r in reserved]
                     # A detached combined merge may have no branch of its own.
                     out(self.repo.main, "update-ref", RECOVERY_REFS + tip, tip)
@@ -1718,7 +1719,9 @@ class Landing:
 
     def deployment_needs_full_tests(self, deployment, needs_review, *, restoring=False):
         prior_receipt = bool(deployment.get("earlier_receipt_pending") or deployment.get("verify_base"))
+        accepted = deployment.get("accepted_push") or {}
         return (needs_review or bool(deployment.get("external_successor")) or prior_receipt
+                or accepted.get("require_full_tests") is True
                 or (restoring and deployment["tip"] != deployment["restore_base"]))
 
     def admit_deployment(self, deployment, source, verifier, restoring, *, registry_changed=False):
