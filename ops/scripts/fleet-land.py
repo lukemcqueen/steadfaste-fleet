@@ -1107,6 +1107,7 @@ class Landing:
                 if why:
                     if len(merged) == 1:
                         self.fail(merged[0], why)
+                        self.save(prune=False)
                     return False
                 if out(tree, "rev-parse", "HEAD") != tip or out(tree, "status", "--porcelain"):
                     raise Stop(f"the landing checkout changed while testing {tip[:9]}")
@@ -1472,6 +1473,8 @@ class Landing:
             raise Stop("the owned checkout movement cannot be safely reconciled")
         journal = deployment.get("accepted_push") or deployment
         action = self.stage_checkout_move(journal, before, restored, move)
+        if self.deployment_checkout_problem() or not self.owns_checkout_update(move, out(main, "rev-parse", "HEAD")):
+            raise Stop("the deployment checkout changed before restoration could reset it")
         out(main, "reset", "--keep", restored, reflog_action=action, lock_fd=self.lock_fd, **guard_options)
         if out(main, "rev-parse", "HEAD") != restored or out(main, "status", "--porcelain"):
             raise Stop("the deployment checkout did not return to its preserved history")

@@ -3098,13 +3098,20 @@ def _bulk_snapshot(repo, base, head, blobs, rules_rev, conn, *, deadline, max_ca
         siblings = _next_bulk_blocker_scope(rows, rows.keys(), blobs.keys())
     candidates = []
     scope = force_review or siblings
+    unscanned = blobs.keys() - keys.keys()
     for path in sorted(keys, key=lambda path: (path not in scope, path not in staged, path)):
         if len(candidates) >= max_candidates:
             break
         if scope and path not in scope:
             continue
-        if path not in siblings and path not in force_review and (path in peers or path in rows):
-            continue
+        if path not in siblings and path not in force_review:
+            if path in peers or path in rows:
+                continue
+            saved = prior.get(path)
+            if unscanned and saved and _bulk_covered_paths({path: saved}) and unscanned.intersection(
+                json.loads(saved["batch_context"] or "{}")
+            ):
+                continue  # A sibling that could not be scanned cannot justify buying a new verdict.
         if path in staged:
             candidates.append(staged[path])
             continue
@@ -3138,6 +3145,7 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
     rows, replies, failed, refused, keys = {}, {}, [], [], {}
     unpersisted_blockers = {}
     unrecorded_context = {}
+    reverted = {}
     blockers_before = {}
     pending_before = set()
     write_failed = False
@@ -3250,7 +3258,9 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
                 )
                 unpersisted_blockers = {path: row for path, row in replies.items()
                                         if _blocking_findings(row["findings_json"])[0]}
-                unrecorded_context = {path: sorted(replies) for path in unpersisted_blockers}
+                unrecorded_context = {
+                    path: sorted(replies.keys() | reverted.keys()) for path in unpersisted_blockers
+                }
                 replies = {}
                 failed = [blobs[entry["path"]] for entry, _ in candidates]
                 if isinstance(exc, CodexReviewError):

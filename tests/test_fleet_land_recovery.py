@@ -291,7 +291,7 @@ def test_fleet_does_not_dispatch_after_remote_rewinds_during_normal_deployment_p
 
 @pytest.mark.parametrize(("unpublished_local", "advance", "reset_failure"), [
     (False, False, None), (True, False, None), (False, True, None), (False, True, "interrupt"),
-    (False, True, "rewind"), (False, False, "dirty"),
+    (False, True, "rewind"), (False, False, "dirty"), (False, False, "branch switch"),
 ])
 def test_fleet_rewind_restores_an_owned_checkout_after_interrupted_verification(
     tmp_path, monkeypatch, unpublished_local, advance, reset_failure
@@ -340,6 +340,23 @@ def test_fleet_rewind_restores_an_owned_checkout_after_interrupted_verification(
         return 0
 
     monkeypatch.setattr(host.land, "deployment_command", deployment)
+    if reset_failure == "branch switch":
+        stage = host.land.Landing.stage_checkout_move
+
+        def stage_and_switch(landing, *args):
+            action = stage(landing, *args)
+            git(host.main, "switch", "-q", "-c", "operator")
+            return action
+
+        with monkeypatch.context() as switched:
+            switched.setattr(host.land.Landing, "stage_checkout_move", stage_and_switch)
+            held = host.run()
+            if git(host.main, "branch", "--show-current") == "main":
+                held = host.run()
+        assert "changed before restoration could reset it" in " ".join(held["notes"])
+        assert held["deployment"]["status"] == "pending"
+        assert git(host.main, "rev-parse", "main") == tip == git(host.main, "rev-parse", "operator")
+        git(host.main, "switch", "-q", "main")
     host.run()
     if make_dirty:
         if not local_file.exists():

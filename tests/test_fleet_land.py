@@ -1608,7 +1608,10 @@ def test_a_conflict_leaves_out_that_branch_only(host):
     assert not host.on_main(clash)
 
 
-def test_conflict_fallback_does_not_retry_a_candidate_held_for_standalone_failure(host, monkeypatch):
+@pytest.mark.parametrize("interrupt_fallback", [False, True])
+def test_conflict_fallback_does_not_retry_a_candidate_held_for_standalone_failure(
+    host, monkeypatch, interrupt_fallback
+):
     first = host.branch("first", line=2)
     conflicting = host.branch("conflicting", line=2)
     first_tip = git(first, "rev-parse", "HEAD")
@@ -1617,23 +1620,33 @@ def test_conflict_fallback_does_not_retry_a_candidate_held_for_standalone_failur
     host.close(conflicting)
     repo = host.land.Repo(host.main)
     checks = []
+    other_receipt = host.state / f".reviewed-{repo.slug}-{other_tip}.json"
 
     def test_attempt(_landing, checkout, _base):
         tip = git(checkout, "rev-parse", "HEAD")
         checks.append(tip)
         if checks == [first_tip]:
-            (host.state / f".reviewed-{repo.slug}-{other_tip}.json").unlink()
+            if not interrupt_fallback:
+                other_receipt.unlink()
             return "standalone candidate failed tests"
+        if interrupt_fallback and tip == other_tip:
+            raise KeyboardInterrupt()
         return ""
 
     monkeypatch.setattr(host.land.Landing, "tests", test_attempt)
+    prior_checks = [first_tip, other_tip] if interrupt_fallback else [first_tip]
+    if interrupt_fallback:
+        with pytest.raises(KeyboardInterrupt):
+            host.run()
+        assert host.land.read_json(repo.last)["failed"][first_tip] == "standalone candidate failed tests"
+        other_receipt.unlink()
     result = host.run()
-    assert checks == [first_tip]
+    assert checks == prior_checks
     assert result["failed"][first_tip] == "standalone candidate failed tests"
     assert not host.on_main(first)
     host.close(first)
     assert host.run()["landed"] == ["first"]
-    assert checks == [first_tip, first_tip] and host.on_main(first)
+    assert checks == [*prior_checks, first_tip] and host.on_main(first)
 
 
 def test_a_failed_conflict_abort_stops_landing_before_the_next_candidate(host, monkeypatch):

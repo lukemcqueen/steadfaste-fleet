@@ -408,6 +408,22 @@ def test_unavailable_sibling_patch_cannot_clear_an_exact_blocker(batch, monkeypa
             "SELECT verdict FROM bulk_path_reviews WHERE path='f00.py'").fetchone()["verdict"] == "FINDINGS"
 
 
+def test_ordinary_scan_does_not_rebuy_coverage_when_a_sibling_is_unreadable(batch, monkeypatch):
+    mod = batch[0]
+    assert not _judge(batch, lambda prompt: json.dumps({"files": _response(mod, prompt)}))["remaining"]
+    read_file = mod._bulk_file
+
+    def unavailable(repo, base, head, path, sha, deadline):
+        if path == "f01.py":
+            raise subprocess.TimeoutExpired("git", 1)
+        return read_file(repo, base, head, path, sha, deadline)
+
+    monkeypatch.setattr(mod, "_bulk_file", unavailable)
+    result = _judge(batch, lambda _: pytest.fail("a missing scan result cannot invalidate paid coverage"))
+    assert result["calls"] == 0
+    assert {"f00.py", "f01.py"} <= set(result["remaining_paths"])
+
+
 @pytest.mark.parametrize("rereview", [False, True])
 def test_changes_during_bulk_preparation_prevent_dispatch(batch, monkeypatch, tmp_path, rereview):
     mod = batch[0]
@@ -1076,7 +1092,7 @@ def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_by
 
 
 
-@pytest.mark.parametrize("change", ["within budget", "oversized", "reverted"])
+@pytest.mark.parametrize("change", ["within budget", "oversized", "reverted", "failed persistence"])
 def test_rereview_preserves_durable_blocker_scope_when_sibling_is_independently_clean(batch, monkeypatch, change):
     mod, template, blobs, diffs = batch
     repo = Path("/tmp")
@@ -1109,6 +1125,46 @@ def test_rereview_preserves_durable_blocker_scope_when_sibling_is_independently_
         files = _response(mod, prompt)
         assert {file["path"] for file in files} == scope
         return json.dumps({"files": files})
+
+    if change == "failed persistence":
+        blobs.pop("f01.py")
+        connect = sqlite3.connect
+        with monkeypatch.context() as fault:
+            def new_blocker(prompt, timeout):
+                material = json.loads(prompt.rpartition(f"\n{mod.REVIEW_MARKER}\n")[2])
+                assert "f01.py" in material["unchanged_original_siblings"]
+                files = _response(mod, prompt)
+                files[0].update(verdict="FINDINGS", findings=[_finding("high", "unwritten-after-revert")])
+
+                def refuse_writer(database, *args, **kwargs):
+                    if kwargs.get("timeout", 0) > 0:
+                        raise sqlite3.OperationalError("fixture cannot store the replacement blocker")
+                    return connect(database, *args, **kwargs)
+
+                fault.setattr(mod.sqlite3, "connect", refuse_writer)
+                return json.dumps({"files": files})
+
+            failed = judge(new_blocker, recheck_blockers=True)
+        assert failed["unrecorded_context"] == {"f00.py": ["f00.py", "f01.py"]}
+        lock = {"task_id": "recovery"}
+        mod._mark_close_refused(1, "BULK_BLOCKER_WRITE_FAILED", json.dumps(failed["blocking"]), lock,
+                                unrecorded_blobs=failed["unrecorded_blobs"],
+                                unrecorded_context=failed["unrecorded_context"])
+        blobs["f01.py"] = "b" * 40
+        monkeypatch.setattr(mod, "_lock_repo", lambda _: repo)
+        monkeypatch.setattr(mod, "_bulk_review_checkout_gate", lambda *a, **k: None)
+        monkeypatch.setattr(mod, "_write_lock", lambda *_: None)
+        seen = []
+
+        def capture(_lock, cycle, **kwargs):
+            seen.append(cycle["_force_bulk_review"])
+            return mod.CallToolResult(content=[mod.TextContent(type="text", text="fixture")])
+
+        monkeypatch.setattr(mod, "_complete_push_range_blobs", capture)
+        cycle = {"id": 1, "_focused_review_range": ("test-base", "test-head"), "_review_complexity": {}}
+        mod._review_bulk_gate(lock, cycle, require_full=True, budget_s=20, rereview=True)
+        assert seen == [{"f00.py", "f01.py"}]
+        return
 
     if change == "reverted":
         blobs.pop("f01.py")
@@ -1801,14 +1857,10 @@ def test_real_rename_requires_both_paths_at_close_and_push(batch, tmp_path, monk
     assert "binary diff" in mod._write_review_receipt(
         state=lock, bulk_coverage=result["bulk_coverage"])
 
-    def review_remaining(prompt, **_):
-        files = _response(mod, prompt)
-        assert [file["path"] for file in files] == ["before.py"]
-        return json.dumps({"files": files})
-
     after_attributes_change = mod._complete_blob_reviews(
-        repo, template, {"head_sha": head}, review_remaining, bulk=True)
-    assert after_attributes_change["remaining_paths"] == ["after.py"]
+        repo, template, {"head_sha": head},
+        lambda *_a, **_kw: pytest.fail("binary sibling cannot justify buying a new deletion verdict"), bulk=True)
+    assert after_attributes_change["remaining_paths"] == ["after.py", "before.py"]
     assert "binary diff" in after_attributes_change["oversized"]
 
 
