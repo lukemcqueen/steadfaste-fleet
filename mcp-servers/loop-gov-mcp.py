@@ -3759,7 +3759,7 @@ def _write_review_receipt(cycle_id=None, args: dict | None = None,
             )
         def git(*git_args):
             kwargs = {"timeout": min(15, _bulk_seconds_left(deadline))} if deadline is not None else {}
-            return _git_capture(Path(repo), *git_args, **kwargs)
+            return _git_capture(Path(repo), *git_args, allow_status=(), **kwargs)
 
         repo_path = Path(repo)
         _check_focused_review_range(repo_path, focused_range, deadline)

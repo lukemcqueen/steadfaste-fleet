@@ -154,6 +154,38 @@ def test_retry_after_range_preparation_timeout_uses_exact_bulk_coverage(gov, mon
     assert batches == [["work.txt"]]
 
 
+def test_partial_git_receipt_diff_keeps_the_lock(gov, monkeypatch):
+    mod, state = gov
+    base = subprocess.check_output(["git", "rev-parse", "HEAD^"], text=True).strip()
+    tip = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    ref = subprocess.check_output(["git", "symbolic-ref", "HEAD"], text=True).strip()
+    subprocess.run(["git", "remote", "add", "origin", "."], check=True)
+    subprocess.run(["git", "update-ref", "refs/remotes/origin/main", base], check=True)
+    real_run = subprocess.run
+    attempts = []
+
+    def partial_diff(cmd, *args, **kwargs):
+        if cmd[:1] == ["git"] and "diff" in cmd and "--name-only" in cmd:
+            attempts.append(cmd)
+            return subprocess.CompletedProcess(cmd, 128, "work.txt\n", "second path could not be read")
+        return real_run(cmd, *args, **kwargs)
+
+    def focused(_lock, cycle):
+        cycle.update(_focused_review_range=(base, tip), _focused_review_ref=ref)
+
+    monkeypatch.setattr(mod, "_focused_review_gate", focused)
+    monkeypatch.setattr(mod, "_adversarial_review_gate", lambda *_, **__: None)
+    monkeypatch.setattr(mod, "_review_bulk_gate", lambda *_, **__: None)
+    monkeypatch.setattr(mod, "_test_receipt_gate", lambda *_, **__: (False, "verified tests"))
+    monkeypatch.setattr(mod.subprocess, "run", partial_diff)
+    result = mod._end_change({"task_id": "oc-1", "note": "verified tests",
+                              "completeness": 8, "quality": 8, "progress": 8})
+    assert "could not write review receipt" in result.content[0].text
+    assert "Git diff could not prepare the review range (exit 128)" in result.content[0].text
+    assert len(attempts) == 1 and _locks(state)
+    assert not list(state.glob(".reviewed-*.json"))
+
+
 @pytest.mark.parametrize("explicit_retry", [False, True])
 def test_local_review_retry_never_invokes_publication_bulk_or_writes_receipt(gov, monkeypatch, explicit_retry):
     mod, state = gov
