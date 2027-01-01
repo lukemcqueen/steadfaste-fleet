@@ -44,6 +44,7 @@ import importlib.util
 import json
 import os
 import queue
+import re
 import shutil
 import selectors
 import subprocess
@@ -110,7 +111,38 @@ def _darwin_process_identity():
             return struct.unpack_from("=QQ", data, 16)
         return None
 
-    return identity
+    def same_user(pid):
+        # PROC_PIDT_SHORTBSDINFO supplies process ownership without reading its environment.
+        data = ctypes.create_string_buffer(64)
+        if proc_info(pid, 13, 0, data, len(data)) == len(data):
+            return struct.unpack_from("=I", data, 36)[0] == os.geteuid()
+        return False
+
+    return identity, same_user
+
+
+def _darwin_ambiguous_orphans(rows, lookup, known, related):
+    identity, same_user = lookup
+    first = min(related)
+    orphans = {}
+    for pid, ppid, _, zombie in rows:
+        if zombie or (pid not in known and ppid != 1):
+            continue
+        original = identity(pid)
+        if original is None:
+            continue
+        uid, parent_uid = original
+        if pid in known:
+            related.add(uid)
+        elif parent_uid >= first and same_user(pid):
+            orphans[pid] = original
+    for pid, (uid, parent_uid) in orphans.items():
+        if parent_uid in related:
+            known.add(pid)
+            related.add(uid)
+    # A new, same-owner orphan with an unknown original parent born during
+    # this job might have passed through a short-lived, unobserved process.
+    return set(orphans) - known
 
 
 def _start_guarded_job(command):
@@ -124,7 +156,7 @@ def _start_guarded_job(command):
     if sys.platform != "darwin":
         raise OSError("Fleet cannot verify detached job ownership on this platform")
 
-    identity = _darwin_process_identity()
+    lookup = _darwin_process_identity()
     reader, writer = os.pipe()
     try:
         # Hold exec until the guard has obtained the child's stable operating-system ID.
@@ -132,13 +164,13 @@ def _start_guarded_job(command):
                     "if not ready: sys.exit(125)\nos.execvp(sys.argv[2], sys.argv[2:])")
         proc = subprocess.Popen([sys.executable, "-c", launcher, str(reader), *command],
                                 pass_fds=(reader,), **options)
-        root = identity(proc.pid)
+        root = lookup[0](proc.pid)
         if root is None:
             proc.terminate()
             proc.wait(timeout=5)
             raise OSError("could not establish the Fleet job's original process identity")
         os.write(writer, b"1")
-        return proc, identity, {root[0]}
+        return proc, lookup, {root[0]}
     finally:
         os.close(reader)
         os.close(writer)
@@ -148,7 +180,7 @@ def _guard_command(command, limit, capture):
     """Keep the inherited landing lock until the job exits or its process tree stops."""
     process_tools = _lib("heavy-slot")
     try:
-        proc, identity, related = _start_guarded_job(command)
+        proc, lookup, related = _start_guarded_job(command)
     except (OSError, subprocess.SubprocessError):
         return 125
     deadline = time.monotonic() + limit
@@ -172,18 +204,13 @@ def _guard_command(command, limit, capture):
                     active = True  # A failed process census cannot certify quiescence.
                 else:
                     process_tools._remember_descendants(rows, proc.pid, group, known)
-                    for pid, ppid, _, zombie in rows:
-                        if zombie:
-                            continue
-                        if identity is None and ppid == os.getpid():
-                            known.add(pid)
-                        elif identity is not None and (pid in known or ppid == 1):
-                            original = identity(pid)
-                            if original is not None and (pid in known or original[1] in related):
-                                known.add(pid)
-                                related.add(original[0])
+                    if lookup is None:
+                        known.update(pid for pid, ppid, _, zombie in rows if not zombie and ppid == os.getpid())
+                        ambiguous = set()
+                    else:
+                        ambiguous = _darwin_ambiguous_orphans(rows, lookup, known, related)
                     known.intersection_update(pid for pid, _, _, zombie in rows if not zombie)
-                    active = bool(known)
+                    active = bool(known or ambiguous)
                     if proc.poll() is not None and not any(pgid == group and not zombie for _, _, pgid, zombie in rows):
                         group = None
                 if (proc.poll() is not None and not active and not streams.get_map()
@@ -208,9 +235,19 @@ def _guard_command(command, limit, capture):
     except (OSError, subprocess.TimeoutExpired) as exc:
         # TERM gives the deploy a chance to relock. Use the same process tree
         # cleanup as heavy-slot so separately grouped hooks are stopped too.
-        while not process_tools._stop_tree(proc.pid, 15, include_root=proc.poll() is None,
-                                           group=group, reap=proc.poll, initial_known=known):
-            pass
+        while True:
+            stopped = process_tools._stop_tree(proc.pid, 15, include_root=proc.poll() is None,
+                                               group=group, reap=proc.poll, initial_known=known)
+            if stopped and lookup is None:
+                break
+            if stopped:
+                rows = process_tools._proc_table()
+                if rows is not None:
+                    known.intersection_update(pid for pid, _, _, zombie in rows if not zombie)
+                    ambiguous = _darwin_ambiguous_orphans(rows, lookup, known, related)
+                    if not known and not ambiguous:
+                        break
+            time.sleep(0.1)  # Retain the landing lock without signaling unowned processes.
         return 124 if isinstance(exc, subprocess.TimeoutExpired) else 125
     return proc.returncode if proc.returncode >= 0 else 128 - proc.returncode
 
@@ -734,13 +771,12 @@ class Landing:
             if not unresolved.get("rejected_tip"):
                 snapshot = self.recovery_snapshot(unresolved)
                 name = Path(snapshot).name if snapshot else ""
-                candidate = name.removeprefix("manifest-before-").split("-", 1)[0]
-                if (not name.startswith("manifest-before-") or len(candidate) not in (40, 64)
-                        or any(char not in "0123456789abcdef" for char in candidate)
-                        or candidate == restore_base or not is_ancestor(self.repo.main, restore_base, candidate)):
+                parsed = re.fullmatch(r"manifest-before-([0-9a-f]{40}|[0-9a-f]{64})-([0-9a-f]{64})\.tsv", name)
+                if (not parsed or parsed[1] == restore_base
+                        or not is_ancestor(self.repo.main, restore_base, parsed[1])):
                     raise Stop("historical recovery needs the original push journal or its single checksummed snapshot")
-                digest = self.snapshot_checksum(snapshot)
-                unresolved = {**unresolved, "restore_base": restore_base, "rejected_tip": candidate,
+                digest = self.snapshot_checksum(snapshot, parsed[2])
+                unresolved = {**unresolved, "restore_base": restore_base, "rejected_tip": parsed[1],
                               "rollback_manifest": snapshot, "rollback_digest": digest}
                 write_json(self.repo.unresolved_maps, unresolved)
             legacy = self.requires_legacy_recovery(unresolved)

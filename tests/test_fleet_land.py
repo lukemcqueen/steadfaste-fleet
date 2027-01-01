@@ -825,8 +825,8 @@ def test_interrupted_rejected_push_recovers_deployment_without_a_branch_record(t
     assert not host.on_main(abandoned)
 
 
-@pytest.mark.parametrize("exact_snapshot", [True, False])
-def test_historical_rejection_needs_an_identifiable_single_snapshot(tmp_path, monkeypatch, exact_snapshot):
+@pytest.mark.parametrize("snapshot_kind", ["checksummed", "ambiguous", "empty checksum"])
+def test_historical_rejection_needs_an_identifiable_single_snapshot(tmp_path, monkeypatch, snapshot_kind):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
     _pinned_recovery_scripts(host)
@@ -836,15 +836,16 @@ def test_historical_rejection_needs_an_identifiable_single_snapshot(tmp_path, mo
     abandoned = host.branch("abandoned", file="abandoned.txt", reviewed=False)
     tip = git(abandoned, "rev-parse", "HEAD")
     snapshot = host.land.Landing(repo).snapshot_deploy_manifest(tip)
-    if not exact_snapshot:
-        path = tmp_path / "ambiguous.tsv"
+    if snapshot_kind != "checksummed":
+        name = f"manifest-before-{tip}-.tsv" if snapshot_kind == "empty checksum" else "ambiguous.tsv"
+        path = tmp_path / name
         path.write_bytes(Path(snapshot).read_bytes())
         snapshot = str(path)
     host.land.write_json(repo.unresolved_maps, {"base": base, "previous_manifests": [snapshot]})
     commands = []
     monkeypatch.setattr(host.land, "deployment_command", lambda argv, *a, **k: commands.append(argv) or 0)
     result = host.run()
-    if exact_snapshot:
+    if snapshot_kind == "checksummed":
         assert result["deployment"]["status"] == "verified" and commands
         assert result["deployment"]["rejected_tip"] == tip and not repo.unresolved_maps.exists()
     else:
@@ -1539,6 +1540,29 @@ def test_captured_output_writer_error_fails_and_stops_the_job(host):
     if alive:
         os.kill(pid, signal.SIGKILL)
     assert not alive
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Darwin orphan ambiguity is distinct from Linux subreaping")
+def test_darwin_guard_waits_for_an_orphan_whose_intermediate_parent_already_exited(host):
+    ready = host.tmp / "orphan-ready"
+    finished = host.tmp / "orphan-finished"
+    child = ("import os,sys,time\nfrom pathlib import Path\n"
+             "if os.fork(): os._exit(0)\nif os.fork(): os._exit(0)\nos.setsid()\n"
+             "fd=os.open(os.devnull,os.O_WRONLY)\nos.dup2(fd,1)\nos.dup2(fd,2)\nos.close(fd)\n"
+             "Path(sys.argv[1]).write_text(str(os.getpid()))\ntime.sleep(1.2)\nPath(sys.argv[2]).touch()\n")
+    driver = ("import importlib.util,sys,time\nfrom pathlib import Path\n"
+              "spec=importlib.util.spec_from_file_location('land_guard',sys.argv[1])\n"
+              "module=importlib.util.module_from_spec(spec)\nspec.loader.exec_module(module)\n"
+              "load=module._lib\nready=Path(sys.argv[3])\n"
+              "def library(name):\n"
+              "    proc=load(name)\n    census=proc._proc_table\n"
+              "    def delayed():\n        for _ in range(50):\n"
+              "            if ready.is_file(): break\n            time.sleep(0.02)\n        return census()\n"
+              "    proc._proc_table=delayed\n    return proc\n"
+              "module._lib=library\nsys.exit(module._guard_command([sys.executable,'-c',*sys.argv[2:]],0.4,False))\n")
+    result = subprocess.run([sys.executable, "-c", driver, str(host.scripts / "fleet-land.py"),
+                             child, str(ready), str(finished)], capture_output=True, cwd=host.main, timeout=8)
+    assert result.returncode == 124 and finished.is_file(), result.stdout + result.stderr
 
 
 @pytest.mark.parametrize("before_push", [True, False])
