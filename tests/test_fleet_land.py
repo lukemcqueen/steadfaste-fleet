@@ -3093,21 +3093,27 @@ def test_no_answer_from_the_tests_pushes_nothing_and_keeps_the_record(host):
 
 
 def test_main_moving_during_the_tests_starts_again(host, monkeypatch):
+    initial = git(host.origin, "rev-parse", "main")
     one = host.branch("one", 1)
-    other = host.branch("other", file="other.py", reviewed=False)       # its owner pushes it by hand
+    first_tip = git(one, "rev-parse", "HEAD")
+    other = host.branch("other", 10, reviewed=False)
+    advance = host.commit(other, "other.py", "its owner pushes this by hand")
     host.runner(f'git -C "{other}" push -q origin HEAD:main')
     host.close(one)
     timed = host.land._timed_command
+    tested = []
 
     def leave_receipt(command, *args, **kwargs):
         result = timed(command, *args, **kwargs)
         if Path(command[1]).name == "fleet-test.sh" and result.returncode == 0:
+            tested.append((command[-1], git(kwargs["cwd"], "rev-parse", "HEAD")))
             host.test_receipt(kwargs["cwd"])
         return result
 
     monkeypatch.setattr(host.land, "_timed_command", leave_receipt)
     assert host.run()["landed"] == ["one"]
-    assert host.runs()
+    final_tip = git(host.origin, "rev-parse", "main")
+    assert tested == [(initial, first_tip), (advance, final_tip)]
     assert "other.py" in git(host.origin, "ls-tree", "--name-only", "main").split()
 
 
