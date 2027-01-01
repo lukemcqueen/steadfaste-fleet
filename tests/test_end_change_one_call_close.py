@@ -241,6 +241,36 @@ def test_failed_git_material_read_holds_local_review(gov, monkeypatch):
     assert _locks(state) and mod._stored_review(_latest_cycle(mod)["id"]) is None
 
 
+@pytest.mark.parametrize("failure", ["changed-tip", "failed-enumeration"])
+def test_local_review_keeps_exact_commit_window(gov, monkeypatch, failure):
+    mod, state = gov
+    capture = mod._git_capture
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    calls = []
+
+    def git(repo, *args, **kwargs):
+        if failure == "failed-enumeration" and args[:2] == ("log", "--format=%H") and kwargs.get("allow_status") == ():
+            return capture(repo, "log", "--format=%H", "nonexistent-review-revision", **kwargs)
+        return capture(repo, *args, **kwargs)
+
+    def reviewer(prompt, **kwargs):
+        calls.append(prompt)
+        subprocess.run(["git", "commit", "-qm", "new unreviewed commit", "--allow-empty"], check=True)
+        return json.dumps({"verdict": "CLEAN", "findings": []})
+
+    monkeypatch.setattr(mod, "_git_capture", git)
+    monkeypatch.setattr(mod, "_review_skip_needed", lambda _: (False, "B"))
+    monkeypatch.setattr(mod, "_review_template_text", lambda _: mod.REVIEW_MARKER)
+    monkeypatch.setattr(mod, "_own_commit_shas", lambda *_: [head])
+    monkeypatch.setattr(mod, "_call_reviewer", reviewer)
+    result = mod._end_change({"task_id": "oc-1", "note": "test result",
+                              "completeness": 8, "quality": 8, "progress": 8})
+    expected = "local review tip changed" if failure == "changed-tip" else "Cannot complete code review: Git log"
+    assert expected in result.content[0].text
+    assert len(calls) == (1 if failure == "changed-tip" else 0)
+    assert _locks(state) and mod._stored_review(_latest_cycle(mod)["id"]) is None
+
+
 def test_local_close_cannot_discard_an_unwritten_publication_blocker(gov, monkeypatch):
     mod, state = gov
     def git(*args):

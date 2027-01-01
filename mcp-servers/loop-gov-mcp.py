@@ -9582,6 +9582,14 @@ def _review_committed_range(lock: dict, cycle: dict, force: bool,
         "is_complex": bool(cx.get("is_complex", False)),
     })
     focused_range = cycle.get("_focused_review_range")
+    local_tip = cycle.get("_local_review_tip")
+
+    def check_review_tip():
+        if local_tip and local_tip != _git_capture(repo, "rev-parse", "--verify", "HEAD^{commit}",
+                                                   allow_status=()).strip():
+            raise _FocusedReviewRangeChanged("The local review tip changed. Review the new commit.")
+        _check_focused_review_range(repo, focused_range, cycle.get("_review_deadline"))
+
     if focused_range and focused_range[0] != focused_range[1] and window_base != focused_range[0]:
         _mark_close_refused(cycle.get("id", 0), "REVIEW_INCOMPLETE", "[]", lock)
         return None
@@ -9601,8 +9609,8 @@ def _review_committed_range(lock: dict, cycle: dict, force: bool,
     task_id = lock.get("task_id", "")
     description = lock.get("description", "")
     outcome_note = cycle.get("outcome_note") or "(no note)"
-    review_head = focused_range[1] if focused_range else "HEAD"
-    review_refs = {"head": review_head} if focused_range else {}
+    review_head = focused_range[1] if focused_range else local_tip or "HEAD"
+    review_refs = {"head": review_head} if focused_range or local_tip else {}
     _base = window_base
     if focused_range and _base == "HEAD":
         _base = review_head
@@ -9613,9 +9621,10 @@ def _review_committed_range(lock: dict, cycle: dict, force: bool,
     _scope_sid = lock.get("session_id", "") or get_session_id(None)
     _peer_shas = _excluded_session_commits(repo, _base, _scope_sid)
     _authored = _own_commit_shas(repo, _base, _author, _scope_sid)
-    range_shas = (_git_capture(repo, "log", "--format=%H", f"{_base}..{review_head}").split()
-                  if _authored or focused_range else [])
-    if focused_range:
+    revision = review_head if lock.get("unborn_at_start") else f"{_base}..{review_head}"
+    range_shas = (_git_capture(repo, "log", "--format=%H", revision, allow_status=()).split()
+                  if _authored or focused_range or local_tip else [])
+    if focused_range or local_tip:
         eligible = set(range_shas)
         _authored = [sha for sha in _authored if sha in eligible]
         _peer_shas = [sha for sha in _peer_shas if sha in eligible]
@@ -9793,7 +9802,7 @@ def _review_committed_range(lock: dict, cycle: dict, force: bool,
 
     review_deadline = cycle.get("_review_deadline")
     try:
-        _check_focused_review_range(repo, focused_range, review_deadline)
+        check_review_tip()
         review_options = ({"timeout": _bulk_seconds_left(review_deadline)}
                           if review_deadline is not None else {})
     except _FocusedReviewRangeChanged as exc:
@@ -9829,7 +9838,7 @@ def _review_committed_range(lock: dict, cycle: dict, force: bool,
         return None
 
     try:
-        _check_focused_review_range(repo, focused_range, review_deadline)
+        check_review_tip()
     except _FocusedReviewRangeChanged as exc:
         return CallToolResult(content=[TextContent(type="text", text=f"Cannot finish code review: {exc}")],
                               isError=True)
@@ -10433,6 +10442,7 @@ def _focused_review_gate(lock: dict, cycle: dict) -> CallToolResult | None:
                 "Restore the publication base and finish the blocking review first."
             ))], isError=True)
         cycle["_local_only_review"] = True
+        cycle["_local_review_tip"] = head
         return None
     if head == base:
         cycle["_focused_review_ref"] = ref

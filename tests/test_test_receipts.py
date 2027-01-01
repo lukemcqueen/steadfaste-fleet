@@ -776,7 +776,7 @@ def test_local_initial_commit_cannot_admit_a_publication(repo, gov, other_remote
         _git(repo, "remote", "add", "upstream", str(repo.parent / "some-other-checkout"))
     cycle = {}
     assert gov._focused_review_gate({"repo_path": str(repo), "repo_slug": repo.name}, cycle) is None
-    assert cycle == {"_local_only_review": True}
+    assert cycle == {"_local_only_review": True, "_local_review_tip": _git(repo, "rev-parse", "HEAD")}
 
 
 def test_stale_origin_tracking_ref_cannot_admit_local_publication(repo, gov):
@@ -785,7 +785,7 @@ def test_stale_origin_tracking_ref_cannot_admit_local_publication(repo, gov):
     _git(repo, "config", "--remove-section", "remote.origin")
     cycle = {}
     assert gov._focused_review_gate({"repo_path": str(repo)}, cycle) is None
-    assert cycle == {"_local_only_review": True}
+    assert cycle == {"_local_only_review": True, "_local_review_tip": _git(repo, "rev-parse", "HEAD")}
 
 
 @pytest.mark.parametrize("empty_url", [False, True])
