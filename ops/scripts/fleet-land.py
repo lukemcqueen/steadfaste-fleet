@@ -1134,6 +1134,9 @@ class Landing:
         self.say(f"tests: {'full' if full else 'targeted'} run {'on the CI box' if on_ci else 'on this host'}")
         rc = _timed_command(cmd, LANDING_TEST_LIMIT_S, self.lock_fd, cwd=tree, **self.recovery_guard).returncode
         if rc == 0:
+            # Hosted success already binds a completed test run with positive counts to the exact
+            # staged SHA. Local success runs in the pinned tree and is followed by the clean-HEAD
+            # check in attempt. A receipt is needed when tracking moved, and for Fleet deployment.
             tracking_moved = not on_ci and base != out(tree, "rev-parse", MAIN)
             if (fleet or tracking_moved) and not trc.scan(state_dir(), self.repo.slug, tree, base, tip, full)[0]:
                 raise Stop(f"tests finished without a receipt for the required landing range {base}..{tip}")
@@ -1265,7 +1268,7 @@ class Landing:
             if path.exists():
                 cohort = self.retained_cohort(path, candidate)
             elif candidate == pending.get("tip") and pending.get("version") == 2:
-                cohort = pending.get("cohort", ())
+                cohort = self.retained_cohort(self.repo.pending_combined_review, candidate)
                 if not self.combined_sources(cohort, candidate):
                     continue
             else:

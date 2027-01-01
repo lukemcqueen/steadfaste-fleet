@@ -401,3 +401,21 @@ def test_stalled_landing_selector_is_bounded_without_promotion(tmp_path, monkeyp
     assert "could not select landing tests (exit 124)" in " ".join(result["notes"])
     assert not result["landed"] and not host.runs()
     assert git(host.origin, "rev-parse", "main") == base
+
+
+@pytest.mark.parametrize("publish_only", [False, True])
+def test_incomplete_pending_cohort_is_not_treated_as_single_source(tmp_path, monkeypatch, publish_only):
+    host = Host(tmp_path, monkeypatch, publish=True)
+    topic = host.branch("topic", 1)
+    base, tip = git(host.origin, "rev-parse", "main"), git(topic, "rev-parse", "HEAD")
+    host.close(topic)
+    landing = host.land.Landing(host.land.Repo(host.main))
+    ready = landing.candidates()
+    landing.retain_combined_review(base, tip, ready)
+    pending = host.land.read_json(landing.repo.pending_combined_review)
+    pending.pop("cohort")
+    host.land.write_json(landing.repo.pending_combined_review, pending)
+    with pytest.raises(host.land.Stop, match="cohort evidence.*unreadable or malformed"):
+        landing.attempt(ready, publish_only=publish_only)
+    assert not git(host.origin, "for-each-ref", "refs/heads/ci/")
+    assert git(host.origin, "rev-parse", "main") == base
