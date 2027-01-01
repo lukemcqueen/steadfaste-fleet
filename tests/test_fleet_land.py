@@ -621,7 +621,7 @@ def test_failed_candidate_removal_holds_accepted_deployment_until_retry(tmp_path
 def test_worker_killed_after_remote_acceptance_keeps_the_cleanup_obligation(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
-    _pinned_recovery_scripts(host)
+    _pinned_recovery_scripts(host, include_policy=True)
     topic = host.branch("accepted", file="accepted.txt")
     host.close(topic)
     driver = ("import importlib.util,os,signal,sys\n"
@@ -788,7 +788,7 @@ def test_reconciled_superseded_push_preserves_receipt_scope_through_the_next_lan
     assert following["tip"] == git(topic, "rev-parse", "HEAD")
 
 
-def _pinned_recovery_scripts(host, *, missing_updater=False):
+def _pinned_recovery_scripts(host, *, missing_updater=False, include_policy=False):
     scripts = host.main / "ops/scripts"
     scripts.mkdir(parents=True)
     (scripts / "fleet-dogfood.sh").write_text("exit 0\n")
@@ -799,6 +799,10 @@ def _pinned_recovery_scripts(host, *, missing_updater=False):
     (scripts / "lib").mkdir()
     shutil.copy(SCRIPTS / "fleet-land.py", scripts)
     shutil.copy(SCRIPTS / "lib/heavy-slot.py", scripts / "lib")
+    if include_policy:
+        for name in ("test-receipt-check.py", "test-select.py", "review-receipt-check.py", "always-review-paths.txt"):
+            shutil.copy(SCRIPTS / "lib" / name, scripts / "lib")
+        (host.main / ".gitignore").write_text("__pycache__/\n")
     host.commit(host.main, "recovery-scripts.txt", "fixture\n")
     git(host.main, "push", "origin", "main")
 
@@ -2459,6 +2463,10 @@ def test_an_unreadable_recovery_updater_holds_ready_branches(tmp_path, monkeypat
     journal = {"base": git(host.main, "rev-parse", "HEAD"), "rejected_tip": git(rejected, "rev-parse", "HEAD")}
     host.land.write_json(repo.unresolved_maps, journal)
     result = host.run()
-    assert json.loads(repo.unresolved_maps.read_text()) == journal
+    persisted = json.loads(repo.unresolved_maps.read_text())
+    assert persisted == {**journal, "attempt_id": persisted["attempt_id"]}
+    assert persisted["attempt_id"]
+    assert "cannot classify the recovery updater" in " ".join(host.run()["notes"])
+    assert json.loads(repo.unresolved_maps.read_text()) == persisted
     assert not host.on_main(ready)
     assert "cannot classify the recovery updater" in " ".join(result["notes"])

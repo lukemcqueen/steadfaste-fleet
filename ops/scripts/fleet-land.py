@@ -1976,10 +1976,14 @@ def main(argv=None) -> int:
             landing = Landing(Repo(Path(repo), slug="steadfaste-fleet"))
             move = json.loads(encoded_move)
             head = out(repo, "rev-parse", "HEAD")
-            if (landing.repo.main != Path(repo) or landing.deployment_checkout_problem()
-                    or head != move["head"]
+            action = "fast-forwarding" if operation == "merge" else "restoration could reset it"
+            if (landing.repo.main != Path(repo) or head != move["head"] or landing.deployment_checkout_problem()
                     or (operation == "reset" and not landing.owns_checkout_update(move.get("owned"), head))):
-                action = "fast-forwarding" if operation == "merge" else "restoration could reset it"
+                raise Stop(f"the guarded checkout changed before {action}")
+            # Check branch, index, files and commit in the same final Git status read.
+            status = out(repo, "status", "--porcelain=v2", "--branch", "--untracked-files=all").splitlines()
+            if (f"# branch.oid {move['head']}" not in status or "# branch.head main" not in status
+                    or any(not line.startswith("# ") for line in status)):
                 raise Stop(f"the guarded checkout changed before {action}")
         except (Stop, KeyError, ValueError, OSError) as exc:
             print(f"fleet-land: {exc}", file=sys.stderr)

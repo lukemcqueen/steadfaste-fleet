@@ -36,6 +36,30 @@ def test_guarded_fast_forward_will_not_move_an_operator_branch(tmp_path, monkeyp
     assert git(host.main, "rev-parse", "operator") == base
 
 
+@pytest.mark.parametrize("operator_change", ["switch", "commit"])
+def test_guard_rechecks_head_and_branch_after_checkout_validation(tmp_path, monkeypatch, operator_change):
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    base = git(host.main, "rev-parse", "HEAD")
+    tip = git(host.branch("candidate", file="candidate.txt"), "rev-parse", "HEAD")
+    initial_check = host.land.Landing.deployment_checkout_problem
+    preserved = base
+
+    def change_during_validation(landing):
+        nonlocal preserved
+        assert not initial_check(landing)
+        if operator_change == "switch":
+            git(host.main, "switch", "-q", "-c", "operator")
+        else:
+            preserved = host.commit(host.main, "operator.txt", "concurrent commit\n")
+        return ""
+
+    monkeypatch.setattr(host.land.Landing, "deployment_checkout_problem", change_during_validation)
+    monkeypatch.setattr(host.land.os, "execvp", lambda *_a: pytest.fail("Git ran after the checkout changed"))
+    assert host.land.main(["_move-checkout", str(host.main), "merge", tip, json.dumps({"head": base})]) == 1
+    assert git(host.main, "rev-parse", "HEAD") == git(host.main, "rev-parse", "main") == preserved
+    assert git(host.main, "rev-parse", "candidate") == tip
+
+
 def test_pre_push_uses_the_pinned_candidate_policy_before_running_any_hook(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
