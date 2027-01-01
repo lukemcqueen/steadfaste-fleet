@@ -872,9 +872,12 @@ def test_rollback_to_current_main_checks_the_earliest_pending_receipt_range(tmp_
     def library(name):
         module = load(name)
         if name == "test-receipt-check":
+            if rewind:
+                module.touches_always_review = lambda *_: True
+
             def scan(_state, _slug, _repo, base, end, need_full):
                 checks.append((base, end))
-                if degenerate:
+                if degenerate or rewind:
                     assert need_full
                 if accepted or base == previous:
                     return host.tmp / "too-narrow", ""
@@ -900,6 +903,13 @@ def test_rollback_to_current_main_checks_the_earliest_pending_receipt_range(tmp_
     assert result["deployment"]["status"] == "pending" and repo.unresolved_maps.exists()
     if rewind:
         accepted = True
+        waiting = host.run()
+        assert waiting["deployment"]["status"] == "pending"
+        assert "no review receipt" in " ".join(waiting["notes"])
+        (host.state / f".reviewed-{repo.slug}-{rollback}.json").write_text(json.dumps({
+            "verdict": "CLEAN", "tip_sha": rollback, "base_sha": pending_base,
+            "reviewed_blobs": host.rrc.range_blobs(host.main, pending_base, rollback),
+        }))
         monkeypatch.setattr(host.land, "deployment_command", lambda *args, **kwargs: 0)
         assert host.run()["deployment"]["status"] == "verified"
         assert checks[-1] == (pending_base, rollback)

@@ -8331,9 +8331,11 @@ def _review_window_base(repo: Path, lock: dict) -> str:
     )
 
 
-def _invalidate_range_blob_verdicts(repo: Optional[Path], base: str, *,
-                                rules_rev: str = "", bulk_rules_rev: str = "") -> int:
-    """Delete the per-blob verdicts inside ``base..HEAD`` that are NOT covered. Returns the count.
+def _invalidate_range_blob_verdicts(repo: Optional[Path], base: str, *, rules_rev: str = "") -> int:
+    """Delete the uncovered legacy single-blob verdicts inside ``base..HEAD``.
+
+    Exact bulk blockers retain their original sibling scopes. Only a committed
+    replacement batch can supersede them.
 
     WHY (2026-10-27). `rereview_change` re-runs the reviewer LIVE over the cycle's range and
     replaces the row in `adversarial_reviews`, but the per-blob verdicts live in `blob_reviews` — a
@@ -8359,8 +8361,7 @@ def _invalidate_range_blob_verdicts(repo: Optional[Path], base: str, *,
         log.warning("rereview: no repo/base to invalidate per-blob verdicts against — cleared 0")
         return 0
     try:
-        head = _git_capture(repo, "rev-parse", "HEAD").strip() if bulk_rules_rev else ""
-        blobs = _range_blobs(repo, base, head or "HEAD")
+        blobs = _range_blobs(repo, base, "HEAD")
     except Exception as exc:  # noqa: BLE001 — an invalidation must never break the rereview
         log.warning("rereview: could not resolve the re-reviewed range (%s) — cleared 0", exc)
         return 0
@@ -8382,24 +8383,6 @@ def _invalidate_range_blob_verdicts(repo: Optional[Path], base: str, *,
             conn.set_progress_handler(lambda: int(time.monotonic() >= review_deadline), 1000)
         covered = _blobs_with_covered_verdict(blobs, conn=conn, rules_rev=rules_rev)
         stale = sorted({sha for sha in blobs.values() if sha and sha not in covered})
-        try:
-            keys, rows = {}, {}
-            if head:
-                deadline = time.monotonic() + 15
-                if review_deadline is not None:
-                    deadline = min(deadline, review_deadline)
-                _bulk_seconds_left(deadline)
-                keys, rows, _, _, _ = _bulk_snapshot(repo, base, head, blobs, bulk_rules_rev, conn,
-                                                      deadline=deadline)
-        except (ValueError, TimeoutError, OSError, subprocess.SubprocessError):
-            keys, rows = {}, {}
-        if review_deadline is not None:
-            _bulk_seconds_left(review_deadline)
-        for path in set(rows) - _bulk_covered_paths(rows):
-            cur = conn.execute("DELETE FROM bulk_path_reviews WHERE repo_key=? AND path=?"
-                               " AND blob_sha=? AND diff_hash=? AND rules_rev=? AND write_id IS ?",
-                               (*keys[path], rows[path]["write_id"]))
-            cleared += cur.rowcount or 0
         for sha in stale:
             cur = conn.execute("DELETE FROM blob_reviews WHERE blob_sha=?", (sha,))
             cleared += cur.rowcount or 0
@@ -8589,9 +8572,6 @@ def _rereview_change(args: dict) -> CallToolResult:
             return CallToolResult(content=[TextContent(type="text", text=(
                 f"✅ Cycle #{cycle_id}: the review is skipped in this cell (eval backend off) — "
                 "nothing to re-judge; call end_change to release."))])
-        if old_verdict == "CLEAN" and not pending_write_recovery:
-            return CallToolResult(content=[TextContent(type="text", text=(
-                f"✅ Cycle #{cycle_id} already CLEAN — call end_change to release."))])
         note_digest = hashlib.sha256(new_note.encode()).hexdigest()
         continuing_recovery = pending_write_recovery and marker.get("unrecorded_resume_note") == note_digest
         if new_note == (old_note or "").strip() and not continuing_recovery:
@@ -8624,7 +8604,10 @@ def _rereview_change(args: dict) -> CallToolResult:
              cycle_id, task_id, old_verdict)
 
     previous_marker = dict((_read_lock(args) or {}).get("close_refused") or {})
-    existing_bulk = pending_write_recovery or dict(rev).get("reviewer_id") in {"bulk", "per-blob"}
+    # A CLEAN aggregate can predate a durable blocking path write. Consult
+    # the exact coverage gate before treating the aggregate as current.
+    existing_bulk = (pending_write_recovery or old_verdict == "CLEAN"
+                     or dict(rev).get("reviewer_id") in {"bulk", "per-blob"})
     block = None if existing_bulk else _adversarial_review_gate(lock, cycle, force=True, medium_gate=False)
     if block is not None:
         # The gate already recorded the fresh verdict; report it plainly.
@@ -8635,7 +8618,7 @@ def _rereview_change(args: dict) -> CallToolResult:
             + "\n".join(c.text for c in block.content if getattr(c, "text", None))))])
 
     marker = (_read_lock(args) or {}).get("close_refused") or {}
-    needs_bulk = pending_write_recovery or _requires_bulk_review(cycle_id, dict(rev), previous_marker, marker)
+    needs_bulk = existing_bulk or _requires_bulk_review(cycle_id, dict(rev), previous_marker, marker)
     cleared = 0
     if not needs_bulk or cycle.get("_fresh_range_clean"):
         try:
@@ -8647,8 +8630,7 @@ def _rereview_change(args: dict) -> CallToolResult:
                     _check_focused_review_range(repo, cycle.get("_focused_review_range"), deadline)
                     template = _review_template_text(repo)
                     cleared = _invalidate_range_blob_verdicts(
-                        repo, _review_window_base(repo, lock), rules_rev=_rules_rev(template),
-                        bulk_rules_rev=_bulk_rules_rev(template))
+                        repo, _review_window_base(repo, lock), rules_rev=_rules_rev(template))
         except (_FocusedReviewRangeChanged, TimeoutError) as exc:
             _mark_close_refused(cycle_id, "REVIEW_INCOMPLETE", "[]", lock)
             return CallToolResult(content=[TextContent(

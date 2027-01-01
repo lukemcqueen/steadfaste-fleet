@@ -574,7 +574,7 @@ def test_changing_only_bulk_instructions_invalidates_reviews(batch, monkeypatch)
     assert requests == [list(blobs), list(blobs)]
 
 
-def test_fresh_range_review_reopens_a_blocker_without_discarding_clean_siblings(batch):
+def test_fresh_range_review_preserves_bulk_blocker_with_wider_sibling_scope(batch):
     mod, template, blobs, diffs = batch
     target = "f00.py"
 
@@ -584,18 +584,21 @@ def test_fresh_range_review_reopens_a_blocker_without_discarding_clean_siblings(
         return json.dumps({"files": files})
 
     assert _judge(batch, blocker)["remaining_paths"] == [target]
-    blobs["fix.py"] = "f" * 40
-    diffs["fix.py"] = "diff for fix.py\n+corrective material\n"
+    # The range-level reviewer saw a narrower range than the original batch.
+    sibling = "f01.py"
+    sibling_blob = blobs.pop(sibling)
     assert mod._invalidate_range_blob_verdicts(
-        Path("/tmp"), "test-base", rules_rev=mod._rules_rev(template),
-        bulk_rules_rev=mod._bulk_rules_rev(template)) == 1
+        Path("/tmp"), "test-base", rules_rev=mod._rules_rev(template)) == 0
+    blobs[sibling] = sibling_blob
+    blocked = _judge(batch, lambda _: pytest.fail("cached paths should not dispatch"))
+    assert blocked["remaining_paths"] == [target]
 
-    def reviewer(prompt, **_):
+    def reviewer(prompt):
         files = _response(mod, prompt)
-        assert [file["path"] for file in files] == [target, "fix.py"]
+        assert {file["path"] for file in files} == set(blobs)
         return json.dumps({"files": files})
 
-    assert not _judge(batch, reviewer)["remaining"]
+    assert not _judge(batch, reviewer, recheck_blockers=True)["remaining"]
 
 
 def test_explicit_bulk_rereview_reuses_accepted_paths_and_records_the_actual_models(batch, monkeypatch):
@@ -986,7 +989,8 @@ def test_rereview_resolves_transitive_durable_blocker_contexts(batch, monkeypatc
 
 
 
-def test_unrecorded_blocker_recovers_via_public_rereview_with_a_stale_clean_aggregate(batch, monkeypatch):
+@pytest.mark.parametrize("path_write_fails", [True, False])
+def test_blocker_recovers_via_public_rereview_with_a_stale_clean_aggregate(batch, monkeypatch, path_write_fails):
     mod, template, _, _ = batch
     repo = Path("/tmp")
     lock = {"task_id": "recovery"}
@@ -1025,7 +1029,8 @@ def test_unrecorded_blocker_recovers_via_public_rereview_with_a_stale_clean_aggr
         def finding(prompt, **kwargs):
             replies = _response(mod, prompt)
             replies[0].update(verdict="FINDINGS", findings=[_finding("high")])
-            unavailable.setattr(mod.sqlite3, "connect", fail_batch_writer)
+            if path_write_fails:
+                unavailable.setattr(mod.sqlite3, "connect", fail_batch_writer)
             return json.dumps({"files": replies})
 
         unavailable.setattr(mod, "_call_reviewer", finding)
@@ -1033,7 +1038,13 @@ def test_unrecorded_blocker_recovers_via_public_rereview_with_a_stale_clean_aggr
         unavailable.setattr(mod, "_stored_review", lambda _: clean_aggregate)
         with pytest.raises(sqlite3.OperationalError, match="cannot write aggregate"):
             mod._complete_push_range_blobs(lock, {"id": 1}, require_full=True, budget_s=200)
-    assert lock["close_refused"]["unrecorded_blobs"]
+    if path_write_fails:
+        assert lock["close_refused"]["unrecorded_blobs"]
+    else:
+        assert "close_refused" not in lock
+        with sqlite3.connect(mod.LOOP_DB) as db:
+            assert db.execute(
+                "SELECT verdict FROM bulk_path_reviews WHERE path='f00.py'").fetchone()[0] == "FINDINGS"
     assert mod._stored_review(1)["verdict"] == "CLEAN"
     calls = []
 
@@ -1584,36 +1595,6 @@ def test_a_replaced_cached_verdict_cannot_authorise_a_receipt(batch, monkeypatch
                                         bulk_coverage=outcome["bulk_coverage"])
     assert "exact" in refusal
     assert not list(tmp_path.glob(".reviewed-*.json"))
-
-
-def test_invalidation_cannot_delete_a_newer_verdict(batch, monkeypatch):
-    mod, template, _, _ = batch
-    target = "f00.py"
-
-    def blocker(prompt):
-        files = _response(mod, prompt)
-        files[0].update(verdict="FINDINGS", findings=[_finding("high", "old")])
-        return json.dumps({"files": files})
-
-    assert _judge(batch, blocker)["remaining_paths"] == [target]
-    snapshot = mod._bulk_snapshot
-
-    def concurrent_update(*args, **kwargs):
-        result = snapshot(*args, **kwargs)
-        with sqlite3.connect(mod.LOOP_DB) as peer:
-            peer.execute("UPDATE bulk_path_reviews SET write_id=?, findings_json=? WHERE path=?",
-                         ("peer-version", json.dumps([{"severity": "high", "finding_id": "new"}]), target))
-        return result
-
-    monkeypatch.setattr(mod, "_bulk_snapshot", concurrent_update)
-    assert mod._invalidate_range_blob_verdicts(
-        Path("/tmp"), "test-base", rules_rev=mod._rules_rev(template),
-        bulk_rules_rev=mod._bulk_rules_rev(template)) == 0
-    with sqlite3.connect(mod.LOOP_DB) as conn:
-        row = conn.execute("SELECT write_id, findings_json FROM bulk_path_reviews WHERE path=?",
-                           (target,)).fetchone()
-        assert row[0] == "peer-version"
-        assert json.loads(row[1])[0]["finding_id"] == "new"
 
 
 def test_new_medium_finding_requires_rechecking_before_receipt(batch, monkeypatch, tmp_path):
