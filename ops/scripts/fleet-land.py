@@ -1237,7 +1237,7 @@ class Landing:
         pending = read_json(self.repo.pending_combined_review)
         sources, visited = set(), set()
         candidates = {record["tip"] for record in merged}
-        candidates.update(out(self.repo.main, "rev-list", "--merges", f"{base}..{tip}").splitlines())
+        candidates.update(out(self.repo.main, "rev-list", f"{base}..{tip}").splitlines())
         while candidates:
             candidate = candidates.pop()
             if candidate in visited:

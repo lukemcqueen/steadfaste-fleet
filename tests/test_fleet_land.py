@@ -313,7 +313,7 @@ def test_fleet_retains_combined_protected_candidate_when_staging_review_is_missi
 
 
 @pytest.mark.parametrize("publish_only", [False, True])
-@pytest.mark.parametrize("assembly", ["combined", "replaced", "divergent", "nested", "descendant"])
+@pytest.mark.parametrize("assembly", ["combined", "replaced", "divergent", "nested", "descendant", "linear"])
 def test_named_retained_candidate_cannot_reintroduce_withdrawn_work(
     tmp_path, monkeypatch, publish_only, assembly,
 ):
@@ -324,7 +324,12 @@ def test_named_retained_candidate_cannot_reintroduce_withdrawn_work(
         host.commit(host.main, "advanced-main.txt", "create a divergent single-source merge")
         git(host.main, "push", "-q", "origin", "main")
     else:
-        two = host.branch("two", file="second.py")
+        if assembly == "linear":
+            two = host.tmp / "linear"
+            git(host.main, "worktree", "add", "-qb", "two", str(two), git(one, "rev-parse", "HEAD"))
+            host.receipt(two, host.commit(two, "second.py", "linear successor"))
+        else:
+            two = host.branch("two", file="second.py")
         host.close(two)
     repo = host.land.Repo(host.main)
     landing = host.land.Landing(repo)
@@ -359,13 +364,13 @@ def test_named_retained_candidate_cannot_reintroduce_withdrawn_work(
         landing.retain_combined_review(base, outer_tip, parts)
         host.receipt(outer, outer_tip)
         host.close(outer)
-    if assembly == "descendant":
+    if assembly in {"descendant", "linear"}:
         descendant = host.commit(named, "descendant.py", "one more commit after retained assembly")
         host.receipt(named, descendant)
         host.close(named)
     host.close(one, hold="withdraw first change")
     ready = landing.candidates()
-    if assembly in {"nested", "descendant"}:
+    if assembly in {"nested", "descendant", "linear"}:
         selected = "outer-candidate" if assembly == "nested" else "named-candidate"
         ready = [record for record in ready if record["branch"] == selected]
     with pytest.raises(host.land.Stop, match="includes withdrawn source work"):
