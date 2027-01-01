@@ -457,6 +457,7 @@ def test_pinned_recovery_holds_the_next_push_until_receipts_and_verification_pas
     queued = host.branch("queued", file="queued.py")
     host.close(queued)
 
+    coverage_base = rollback_base if earlier_status == "verified" else base
     test_ranges, commands = [], []
     full_range_tested = False
     real_lib = host.land._lib
@@ -467,8 +468,7 @@ def test_pinned_recovery_holds_the_next_push_until_receipts_and_verification_pas
             def scan(_state, _slug, _repo, start, end, need_full):
                 test_ranges.append((start, end))
                 assert need_full
-                if (start == external or full_range_tested or start == intermediate
-                        or (earlier_status in ("pending", "verified") and start == rollback_base)):
+                if start == external or full_range_tested:
                     return tmp_path / "test-receipt", ""
                 return None, "external advance is untested"
 
@@ -485,7 +485,7 @@ def test_pinned_recovery_holds_the_next_push_until_receipts_and_verification_pas
     waiting = host.run()["deployment"]
     assert not host.on_main(queued) and waiting["status"] == "pending"
     assert waiting["carried_rejection"]
-    assert waiting["base"] == base and test_ranges == [(base, external)] and not commands
+    assert waiting["base"] == coverage_base and test_ranges == [(coverage_base, external)] and not commands
     assert waiting["restore_base"] == rollback_base
     assert Path(waiting["previous_manifests"][0]).read_text() == old_map
     assert repo.unresolved_maps.is_file()
@@ -495,13 +495,13 @@ def test_pinned_recovery_holds_the_next_push_until_receipts_and_verification_pas
     assert not host.on_main(queued) and not commands
     git(host.main, "fetch", "origin", "main")
     (host.state / f".reviewed-{repo.slug}-{external}.json").write_text(json.dumps({
-        "verdict": "CLEAN", "tip_sha": external, "base_sha": base,
-        "reviewed_blobs": host.rrc.range_blobs(host.main, base, external),
+        "verdict": "CLEAN", "tip_sha": external, "base_sha": coverage_base,
+        "reviewed_blobs": host.rrc.range_blobs(host.main, coverage_base, external),
     }))
     assert host.run()["deployment"]["status"] == "verified"
     assert not host.on_main(queued) and not repo.unresolved_maps.exists()
     assert commands[-2][-1] == f"--pinned-tip={external}"
-    assert commands[-1][commands[-1].index("--base") + 1] == base
+    assert commands[-1][commands[-1].index("--base") + 1] == coverage_base
     assert "--verify-all-deployed" in commands[-1]
     delivered_maps = [Path(commands[-1][index + 1]).read_text()
                       for index, arg in enumerate(commands[-1]) if arg == "--previous-manifest"]
@@ -868,6 +868,40 @@ def test_rejected_push_restores_a_missing_journal_before_a_fallible_fetch(tmp_pa
 
 
 
+
+def test_fleet_persists_an_observed_forward_tip_before_an_interrupted_attempt(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    _pinned_recovery_scripts(host)
+    verified = git(host.origin, "rev-parse", "main")
+    advance = host.commit(host.main, "external.txt", "external advance that will be rewound\n")
+    git(host.main, "push", "-q", "origin", "main")
+    topic = host.branch("dependent", file="dependent.txt")
+    host.close(topic)
+    tip = git(topic, "rev-parse", "HEAD")
+    repo = host.land.Repo(host.main)
+    host.land.write_json(repo.last, {"deployment": {"base": verified, "tip": verified, "status": "verified"}})
+    normal_fetch = host.land.Landing.fetch
+
+    def interrupt_after_fetch(landing, **kwargs):
+        assert normal_fetch(landing, **kwargs) == advance
+        raise KeyboardInterrupt()
+
+    monkeypatch.setattr(host.land.Landing, "tests", lambda *a: pytest.fail("the removed advance should not reach tests"))
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(host.land.Landing, "fetch", interrupt_after_fetch)
+        with pytest.raises(KeyboardInterrupt):
+            host.run()
+    assert host.land.read_json(repo.last)["main_floor"]["tip"] == advance
+    git(host.origin, "update-ref", "refs/heads/main", verified, advance)
+    git(host.main, "fetch", "-q", "origin", "main")
+    host.receipt(topic, tip)
+    result = host.run()
+    assert "rewound or diverged" in result["failed"][tip]
+    assert not repo.in_flight.exists() and not host.on_main(topic)
+    assert git(host.origin, "rev-parse", "main") == verified
+
+
 def test_fleet_will_not_push_a_dependent_of_a_verified_tip_missing_from_remote(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
@@ -928,7 +962,7 @@ def test_repeated_tip_after_remote_rewind_requires_new_deployment_verification(t
     git(host.main, "fetch", "-q", "origin", "main")
     host.land.write_json(repo.record_path("repeated"), original_close)
     held = host.run()
-    assert "is outside current history" in " ".join(held["notes"])
+    assert "rewound or diverged" in " ".join(held["notes"])
     assert git(host.origin, "rev-parse", "main") == base
     assert len(verification) == 1
     live, previous_map, hook_map = _rewriting_push_hook(host, monkeypatch)
@@ -1678,11 +1712,16 @@ def test_rejected_hook_mutation_restores_the_previous_range(tmp_path, monkeypatc
 
     real_lib = host.land._lib
     checked_deploy_bases = []
+    saw_receipt_request = []
+    first_verify_base = governed if prior_status == "verified" else previous_base
 
     def library(name):
         lib = real_lib(name)
         if name == "test-receipt-check":
             def accepted(_state, _slug, _repo, base, tip, _need_full):
+                saw_receipt_request.append((base, tip))
+                if prior_status == "verified":
+                    return None, "original receipt has expired"
                 return (evidence, "") if (base, tip) == (previous_base, governed) else (None, "wrong range")
             lib.scan = accepted
         return lib
@@ -1695,14 +1734,17 @@ def test_rejected_hook_mutation_restores_the_previous_range(tmp_path, monkeypatc
             assert args[-1] == f"--pinned-tip={governed}"
             live_map.write_text(old_map)
         else:
-            assert args[args.index("--base") + 1] == previous_base and before in args
+            expected_base = governed if checked_deploy_bases else first_verify_base
+            assert args[args.index("--base") + 1] == expected_base and before in args
             checked_deploy_bases.append(args[args.index("--deploy-base") + 1] if "--deploy-base" in args else None)
         return 0
 
     monkeypatch.setattr(host.land, "_lib", library)
     monkeypatch.setattr(host.land, "deployment_command", command)
     restored = host.run()["deployment"]
-    assert restored["status"] == "verified" and restored["test_receipt"] == str(evidence)
+    assert restored["status"] == "verified"
+    expected_evidence = real_lib("test-receipt-check").NONE_NEEDED if prior_status == "verified" else evidence
+    assert restored["test_receipt"] == str(expected_evidence)
     assert restored["restore_base"] == governed and restored["rejected_tip"] == attempted
     assert live_map.read_text() == old_map and not host.on_main(topic)
     host.land.write_json(repo.in_flight, {"tip": attempted, "base": governed, "previous_manifest": before})
@@ -1713,6 +1755,7 @@ def test_rejected_hook_mutation_restores_the_previous_range(tmp_path, monkeypatc
     assert checked_deploy_bases == [previous_base if prior_status != "verified" else None, None]
 
 
+    assert saw_receipt_request == ([] if prior_status == "verified" else [(previous_base, governed)])
 
 @pytest.mark.parametrize("outcome", ["accepted", "rejected", "rewound"])
 def test_restore_or_deploy_after_external_advance_requires_the_intervening_receipt(tmp_path, monkeypatch, outcome):
@@ -2723,7 +2766,7 @@ def test_restart_after_accepted_singleton_holds_dependents_if_main_rewinds(host,
         assert "accepted" not in host.land.read_json(repo.in_flight)
     else:
         assert not repo.in_flight.exists()
-        assert host.land.read_json(repo.last)["ordinary_floor"]["tip"] == first
+        assert host.land.read_json(repo.last)["main_floor"]["tip"] == first
     git(host.origin, "update-ref", "refs/heads/main", base, first)
     result = host.run()
     assert second in result["failed"] and not host.on_main(dependent)
@@ -2927,7 +2970,7 @@ def test_observed_base_is_durable_before_landing_more_topics(host, monkeypatch, 
             transient.setattr(host.land.Landing, "tests", interrupted_tests)
             with pytest.raises(SystemExit, match="fixture restart"):
                 host.run()
-    assert host.land.read_json(repo.last)["ordinary_floor"]["tip"] == advance
+    assert host.land.read_json(repo.last)["main_floor"]["tip"] == advance
     result = host.run()
     assert all(tip in result["failed"] for tip in queued)
     assert not host.runs() and git(host.origin, "rev-parse", "main") == base
@@ -3013,7 +3056,7 @@ def test_ordinary_ancestry_error_preserves_floor_and_push_journal(host, monkeypa
     monkeypatch.setattr(host.land, "git", ancestry_error)
     result = host.run()
     assert "fixture ancestry unavailable" in " ".join(result["notes"])
-    assert host.land.read_json(repo.last)["ordinary_floor"] == floor
+    assert host.land.read_json(repo.last)["main_floor"] == floor
     assert host.land.read_json(repo.in_flight) == journal
     assert git(host.origin, "rev-parse", "main") == base
 

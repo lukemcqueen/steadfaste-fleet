@@ -663,7 +663,7 @@ class Landing:
         saved = read_json(repo.pending_deployment)
         if saved:
             self.previous["deployment"] = saved
-        self.ordinary_floor = self.previous.get("ordinary_floor")
+        self.main_floor = self.previous.get("main_floor") or self.previous.get("ordinary_floor")
         self.failed = self.previous.get("failed") or {}
         self.failed_since = self.previous.get("failed_since") or {}
         self.failed_fallback = self.previous.get("at", 0)
@@ -700,8 +700,8 @@ class Landing:
             if deployment["status"] != "verified":
                 write_json(self.repo.pending_deployment, deployment)
         recorded = dict(self.result)
-        if self.ordinary_floor:
-            recorded["ordinary_floor"] = self.ordinary_floor
+        if self.main_floor:
+            recorded["main_floor"] = self.main_floor
         if not deployment and self.previous.get("deployment"):
             recorded["deployment"] = self.previous["deployment"]
         write_json(self.repo.last, {**recorded, "failed": self.failed, "failed_since": self.failed_since,
@@ -870,7 +870,7 @@ class Landing:
         out(self.repo.main, "fetch", "-q", "origin", f"+refs/heads/main:{tracking}",
             lock_fd=self.lock_fd, **(guard_options or self.recovery_guard))
         tip = out(self.repo.main, "rev-parse", tracking)
-        self.observe_ordinary_main(tip)
+        self.observe_main(tip)
         return tip
 
     def candidates(self) -> list:
@@ -988,19 +988,19 @@ class Landing:
         self.save()
         return why
 
-    def observe_ordinary_main(self, tip, affected=()):
-        if self.repo.main == Path.home().resolve() / "steadfaste-fleet":
-            return
-        floor = (self.ordinary_floor or {}).get("tip")
+    def observe_main(self, tip, affected=()):
+        floor = (self.main_floor or {}).get("tip")
         if floor == tip:
             return
         if floor and not is_ancestor(self.repo.main, floor, tip, strict=True):
             in_flight = read_json(self.repo.in_flight)
-            self.ordinary_floor = None
+            self.main_floor = {"tip": tip}
             why = self.hold_rewound_candidates([*affected, *(in_flight.get("candidates") or ())])
-            self.repo.in_flight.unlink(missing_ok=True)
+            # Fleet still needs the journal and its pre-push map for restoration.
+            if self.repo.main != Path.home().resolve() / "steadfaste-fleet":
+                self.repo.in_flight.unlink(missing_ok=True)
             raise Stop(why)
-        self.ordinary_floor = {"tip": tip}
+        self.main_floor = {"tip": tip}
         self.save()
 
     def attempt(self, records: list, *, cohort=None, cohort_base=None) -> bool:
@@ -1010,7 +1010,7 @@ class Landing:
             base = self.fetch()
             if any(floor and not is_ancestor(self.repo.main, floor, base, strict=True)
                    for floor in (self.pushed, cohort_base)):
-                self.ordinary_floor = None
+                self.main_floor = None
                 raise Stop(self.hold_rewound_candidates(affected))
             with self.linked_worktree_workspace("fleet-land.") as where:
                 tree = where / self.repo.slug
@@ -1111,7 +1111,7 @@ class Landing:
                    all(char in "0123456789abcdef" for char in sha) for sha in (tip, base)):
             raise Stop("incomplete push journal: cannot reconcile without the exact tip and base")
         fleet = self.repo.main == Path.home().resolve() / "steadfaste-fleet"
-        self.observe_ordinary_main(remote_tip, push.get("candidates") or ())
+        self.observe_main(remote_tip, push.get("candidates") or ())
         ancestor = git(self.repo.main, "merge-base", "--is-ancestor", tip, remote_tip)
         if ancestor.returncode == 1:
             # The tip is absent now; an interrupted push may have landed and then been rewound.
@@ -1176,13 +1176,9 @@ class Landing:
         try:
             if earlier_pending:
                 earlier_base = earlier.get("verify_base") or earlier.get("base")
-            elif earlier.get("status") == "verified" and earlier.get("tip"):
-                verified_tip = earlier["tip"]
-                if verified_tip in (restore_base, tip):
-                    earlier_base = earlier.get("base")
-                else:
-                    earlier_base = self.verified_deployment_gap(earlier, restore_base, tip)
-                    verified_gap = bool(earlier_base)
+            elif earlier.get("status") == "verified":
+                earlier_base = self.verified_deployment_gap(earlier, restore_base, tip)
+                verified_gap = bool(earlier_base)
             if earlier_base and earlier_base != base:
                 base = out(self.repo.main, "merge-base", base, earlier_base)
         except Stop as exc:
