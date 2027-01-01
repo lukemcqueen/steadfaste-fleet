@@ -247,12 +247,6 @@ def drive(repo: Path, path: Path, state: dict, args, lock_fd: int, interrupted: 
                         args.timeout, env, lock_fd)
         data = read_checkpoint(output, state["harness"])
         state["checkpoint"] = data
-        if data["status"] == "blocked":
-            state["phase"] = "blocked"
-            save(path, state)
-            interrupted.unlink()
-            print(data["pending"], file=sys.stderr)
-            return 3
         next_head = boundary(repo, state["branch"])
         if data["status"] == "continue" and head == next_head:
             raise RotationError("continuation requires a new committed milestone")
@@ -261,10 +255,14 @@ def drive(repo: Path, path: Path, state: dict, args, lock_fd: int, interrupted: 
                                      cwd=repo, capture_output=True, timeout=15)
             if history.returncode != 0:
                 raise RotationError("a changed HEAD must descend from the previous milestone")
-        state.update(head=next_head, phase="done" if data["status"] == "done" else "ready")
+        phase = "ready" if data["status"] == "continue" else data["status"]
+        state.update(head=next_head, phase=phase)
         save(path, state)
         interrupted.unlink()
-        if state["phase"] == "done":
+        if phase == "blocked":
+            print(data["pending"], file=sys.stderr)
+            return 3
+        if phase == "done":
             print(f"Agent reported completion: {data['done']}\nEvidence reported: {data['evidence']}")
             return 0
         print(f"Checkpoint saved at {next_head[:12]}. Next: {data['pending']}", flush=True)

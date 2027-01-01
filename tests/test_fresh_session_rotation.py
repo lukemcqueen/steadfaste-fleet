@@ -293,7 +293,7 @@ def test_flat_deployment_finds_rotation_runner(tmp_path):
     assert "Run a coding task in bounded fresh sessions" in result.stdout
 
 
-@pytest.mark.parametrize("status", ["continue", "done"])
+@pytest.mark.parametrize("status", ["continue", "done", "blocked"])
 @pytest.mark.parametrize("divergent", [False, True])
 def test_rewritten_history_is_not_a_safe_boundary(rotation, monkeypatch, divergent, status):
     module, _ = rotation
@@ -309,11 +309,29 @@ def test_rewritten_history_is_not_a_safe_boundary(rotation, monkeypatch, diverge
         else:
             other = "HEAD^"
         subprocess.run(["git", "reset", "--quiet", "--hard", other], check=True)
-        return checkpoint(status, "next" if status == "continue" else "")
+        return checkpoint(status, "" if status == "done" else "next")
 
     monkeypatch.setattr(module, "launch", launch)
     assert module.main(["pi", "task"]) == 3
     assert calls == [1]
+    assert Path(".git/fleet-rotation.interrupted").is_file()
+
+
+def test_blocked_child_that_switches_branch_keeps_checkout_hold(rotation, monkeypatch, tmp_path):
+    module, directory = rotation
+
+    def switch_branch(*_):
+        subprocess.run(["git", "switch", "-qc", "other"], check=True)
+        return checkpoint("blocked", "inspect the work")
+
+    monkeypatch.setattr(module, "launch", switch_branch)
+    assert module.main(["codex", "initial task"]) == 3
+    saved = next(directory.glob("rotation/*/*.json"))
+    assert json.loads(saved.read_text())["phase"] == "running"
+    assert Path(".git/fleet-rotation.interrupted").is_file()
+    monkeypatch.setenv("STEADFASTE_STATE_DIR", str(tmp_path / "alternate-state"))
+    monkeypatch.setattr(module, "launch", lambda *_: pytest.fail("unsafe blocked child lost the hold"))
+    assert module.main(["codex", "next task"]) == 3
 
 
 def test_interrupted_peer_run_blocks_ready_resume(rotation, monkeypatch):
