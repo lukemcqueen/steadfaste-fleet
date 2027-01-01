@@ -2593,14 +2593,21 @@ def test_stale_lease_successor_becomes_a_floor_for_the_retry(host, monkeypatch):
 
 def test_rewind_holds_topics_from_all_previous_accepted_groups(host):
     base = git(host.origin, "rev-parse", "main")
+    repo = host.land.Repo(host.main)
     first = host.branch("first", file="first.txt")
     host.close(first)
+    first_record = host.land.read_json(repo.record_path("first"))
     assert host.run()["landed"] == ["first"]
     second = host.branch("second", file="second.txt")
     host.close(second)
+    second_record = host.land.read_json(repo.record_path("second"))
     assert host.run()["landed"] == ["second"]
     tip = git(second, "rev-parse", "HEAD")
     git(host.origin, "update-ref", "refs/heads/main", base, tip)
+    git(host.main, "fetch", "-q", "origin", "main")
+    # Represent a concurrent session that restored an already-observed ready record.
+    for record in (first_record, second_record):
+        host.land.write_json(repo.record_path(record["branch"]), record)
     result = host.run()
     assert all("rewound or diverged" in result["failed"][git(topic, "rev-parse", "HEAD")]
                for topic in (first, second))
