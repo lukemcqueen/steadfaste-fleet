@@ -114,6 +114,18 @@ def test_opening_head_is_used_only_while_it_is_an_ancestor(gov):
 
 def test_retry_after_range_preparation_timeout_uses_exact_bulk_coverage(gov, monkeypatch):
     mod, state = gov
+    repo = Path.cwd()
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+
+    base, tip = git("rev-parse", "HEAD^"), git("rev-parse", "HEAD")
+    git("update-ref", "refs/remotes/origin/main", base)
+
+    def focused_review(_lock, cycle):
+        cycle["_focused_review_range"] = (base, tip)
+
+    monkeypatch.setattr(mod, "_focused_review_gate", focused_review)
     batches = []
     monkeypatch.setattr(mod, "_review_template_text", lambda _: mod.REVIEW_MARKER)
     monkeypatch.setattr(mod, "_reviewer_backend", lambda: "llm")
@@ -140,6 +152,26 @@ def test_retry_after_range_preparation_timeout_uses_exact_bulk_coverage(gov, mon
     assert batches == [["work.txt"]]
 
 
+def test_local_review_retry_never_invokes_publication_bulk_or_writes_receipt(gov, monkeypatch):
+    mod, state = gov
+    attempts = []
+
+    def local_review(_lock, cycle, **_):
+        assert cycle["_local_only_review"]
+        attempts.append(cycle["id"])
+        if len(attempts) == 1:
+            return mod.CallToolResult(content=[mod.TextContent(type="text", text="retry local review")])
+
+    monkeypatch.setattr(mod, "_adversarial_review_gate", local_review)
+    monkeypatch.setattr(mod, "_review_bulk_gate", lambda *_, **__: pytest.fail("local close reached publication review"))
+    monkeypatch.setattr(mod, "_write_review_receipt", lambda *_, **__: pytest.fail("local close wrote a push receipt"))
+    args = {"task_id": "oc-1", "note": "test result", "completeness": 8, "quality": 8, "progress": 8}
+    assert "retry local review" in mod._end_change(args).content[0].text and _locks(state)
+    assert "local history has no published baseline" in mod._end_change({"task_id": "oc-1"}).content[0].text
+    assert len(attempts) == 2 and not _locks(state)
+    assert not list(state.glob("land-ready/*/branch-*.json"))
+
+
 def test_bulk_continuation_requires_the_stored_range_medium_disposition(gov, monkeypatch):
     mod, state = gov
     range_calls = []
@@ -156,6 +188,7 @@ def test_bulk_continuation_requires_the_stored_range_medium_disposition(gov, mon
             return mod.CallToolResult(content=[mod.TextContent(type="text", text="bulk remains pending")])
         cycle["_bulk_rows"] = {}
 
+    monkeypatch.setattr(mod, "_focused_review_gate", lambda *_: None)
     monkeypatch.setattr(mod, "_adversarial_review_gate", range_review)
     monkeypatch.setattr(mod, "_review_bulk_gate", bulk_review)
     first = mod._end_change({"task_id": "oc-1", "note": "test result",

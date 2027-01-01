@@ -635,7 +635,7 @@ def start_run(repo: Repo, *flags) -> None:
 
 def record(repo: Repo, cycle: str, task: str, hold: str, expect_tip: str = "", queue_only: bool = False, expect_ref: str = "") -> str:
     paused = repo.recovery_paused()
-    if not repo.enabled() and not paused:
+    if not hold and not repo.enabled() and not paused:
         return ""
     ref = git(repo.path, "symbolic-ref", "--quiet", "HEAD").stdout.strip()
     if expect_ref and ref != expect_ref:
@@ -649,6 +649,8 @@ def record(repo: Repo, cycle: str, task: str, hold: str, expect_tip: str = "", q
         raise Stop("reviewed tip no longer matches the source branch")
     if hold:
         path.unlink(missing_ok=True)
+        if expect_tip:
+            return f"held {tip}"
         return f"{branch} is held back ({hold}): it lands after a later close without `Hold landing:`"
     if is_ancestor(repo.path, tip, MAIN):
         return ""

@@ -188,7 +188,8 @@ class TestEndChangeRequiresScoredCycle:
         monkeypatch.setattr(mcp, "_release_lock", advance_after_release)
         result = mcp._end_change({**args, "note": note, "completeness": 10, "quality": 9, "progress": 9})
         mismatch = "reviewed source branch" if advance_branch else "reviewed tip"
-        assert f"{mismatch} no longer matches" in result.content[0].text
+        expected = "held back" if "Hold landing:" in note else f"{mismatch} no longer matches"
+        assert expected in result.content[0].text
         assert (git("rev-parse", "HEAD") == tip) == advance_branch
         assert not list((isolated / "state" / "land-ready").glob("*/branch-*.json"))
 
@@ -207,6 +208,13 @@ class TestEndChangeRequiresScoredCycle:
         assert len(queue) == 1
         subprocess.run(["git", "-C", str(repo), "update-ref", "refs/remotes/origin/main", tip], check=True)
         mcp._begin_change({**args, "description": "hold an empty promotion range"})
+        release = mcp._release_lock
+
+        def release_after_hold(close_args):
+            assert not queue[0].exists(), "a sweep at release must not see the old record"
+            release(close_args)
+
+        monkeypatch.setattr(mcp, "_release_lock", release_after_hold)
         result = mcp._end_change({**args, "note": "Hold landing: wait for the operator",
                                   "completeness": 10, "quality": 9, "progress": 9})
         assert "held back" in result.content[0].text

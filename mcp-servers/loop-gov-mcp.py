@@ -10281,7 +10281,8 @@ def _end_change(args: dict) -> CallToolResult:
     focused_block = None if _eval_off else _focused_review_gate(lock, cycle_data)
     if focused_block is not None:
         return focused_block
-    existing_bulk = _requires_bulk_review(cycle_data.get("id"), previous_review, previous_marker)
+    local_only = bool(cycle_data.get("_local_only_review"))
+    existing_bulk = not local_only and _requires_bulk_review(cycle_data.get("id"), previous_review, previous_marker)
     if existing_bulk:
         _collect_mediums(_stored_range_mediums(previous_review), cycle_data)
     review_block = None if existing_bulk else _adversarial_review_gate(
@@ -10297,7 +10298,7 @@ def _end_change(args: dict) -> CallToolResult:
     # a series of small calls instead of one a reasoning model cannot finish. Wiring it
     # into the review gate's own exits was the bug: the exit that writes no receipt
     # skipped it entirely (measured — a receipt with an EMPTY reviewed_blobs).
-    blob_block = None if _eval_off else _review_bulk_gate(
+    blob_block = None if _eval_off or local_only else _review_bulk_gate(
         lock, cycle_data,
         # REVIEW_WINDOW_SPENT is INCLUDED: a starved pass judged nothing, so there is still no
         # evidence standing behind any blob and the next close must keep demanding full coverage.
@@ -10331,7 +10332,8 @@ def _end_change(args: dict) -> CallToolResult:
     repo = _lock_repo(lock)
     focused_range = cycle_data.get("_focused_review_range")
     focused_ref = cycle_data.get("_focused_review_ref", "")
-    delegated_tests = bool(focused_ref) and _landing_owns_release_tests(repo, close_note, focused_range)
+    hold = _HOLD_LANDING.search(close_note)
+    delegated_tests = _landing_owns_release_tests(repo, close_note, focused_range, focused_ref)
     if delegated_tests:
         _tests_refuse, _tests_text = False, "Focused tests passed. The repository release worker checks promotion tests."
     else:
@@ -10357,6 +10359,16 @@ def _end_change(args: dict) -> CallToolResult:
                 f"The lock is still held.{detail}"
             ))], isError=True)
 
+    landing_note = ""
+    if hold and focused_ref and focused_range:
+        tip = focused_range[1]
+        held = _record_landing(lock, row["id"], close_note, expect_tip=tip, expect_ref=focused_ref)
+        if held != f"held {tip}":
+            return CallToolResult(content=[TextContent(type="text", text=(
+                f"Cannot close '{task_id}': landing hold was not applied. The lock is still held. {held[-800:]}"
+            ))], isError=True)
+        landing_note = f"\n\n🛬 Landing: {focused_ref} is held back ({hold[1] or 'no reason given'})."
+
     # Step 3c: write the push receipt.
     #
     # WHY IT GOES HERE and not only in _clear_close_refused(): the pre-push gate
@@ -10379,7 +10391,7 @@ def _end_change(args: dict) -> CallToolResult:
     if receipt_options:
         receipt_options["deadline"] = cycle_data["_review_deadline"]
     receipt_fail = (_RECEIPT_NO_OP + "local history has no published baseline"
-                    if cycle_data.get("_local_only_review") else
+                    if local_only else
                     _write_review_receipt(task_id, args, state=lock, **receipt_options))
     if (bulk_coverage is not None or focused_range is not None) and (
             receipt_fail and not receipt_fail.startswith(_RECEIPT_NO_OP)):
@@ -10395,12 +10407,9 @@ def _end_change(args: dict) -> CallToolResult:
     # released, and the agent only learned the receipt was missing when `git push`
     # refused — by which point the lock that could re-mint it was gone.
     receipt_note = _receipt_close_note(receipt_fail)
-    landing_note = ""
-    hold = _HOLD_LANDING.search(close_note)
-    if focused_ref and focused_range and (receipt_fail is None or (hold and receipt_fail.startswith(_RECEIPT_NO_OP))):
-        if focused_range[0] != focused_range[1] or hold:
-            recorded = _record_landing(lock, row["id"], close_note, expect_tip=focused_range[1], expect_ref=focused_ref)
-            landing_note = f"\n\n🛬 Landing: {recorded}" if recorded else ""
+    if not hold and receipt_fail is None and focused_ref and focused_range and focused_range[0] != focused_range[1]:
+        recorded = _record_landing(lock, row["id"], close_note, expect_tip=focused_range[1], expect_ref=focused_ref)
+        landing_note = f"\n\n🛬 Landing: {recorded}" if recorded else ""
     try:
         cleanup_note = _run_cleanup(_lock_repo(lock))
     except Exception as e:  # noqa: BLE001 — the lock is already released; cleanup never fails a close
@@ -10486,9 +10495,10 @@ def _focused_review_gate(lock: dict, cycle: dict) -> CallToolResult | None:
     ))], isError=True)
 
 
-def _landing_owns_release_tests(repo, note, focused_range):
+def _landing_owns_release_tests(repo, note, focused_range, focused_ref):
     """Only delegate promotion testing when a reviewed source branch can enter the landing queue."""
     if (repo is None or not focused_range or focused_range[0] == focused_range[1]
+            or not focused_ref.startswith("refs/heads/") or focused_ref.startswith("refs/heads/ci/")
             or _HOLD_LANDING.search(note) or not _cleanup_script("fleet-land.py")
             or os.environ.get("FLEET_NO_HARNESS_CLEANUP") == "1" or _EVAL is not None):
         return False
@@ -10497,7 +10507,7 @@ def _landing_owns_release_tests(repo, note, focused_range):
         ref = _git_capture(repo, "symbolic-ref", "--quiet", "HEAD", timeout=5).strip()
     except (ValueError, OSError, subprocess.SubprocessError):
         return False
-    return enabled.strip() == "true" and ref.startswith("refs/heads/") and not ref.startswith("refs/heads/ci/")
+    return enabled.strip() == "true" and ref == focused_ref
 
 
 def _test_receipt_gate(repo: Optional[Path], note: str) -> tuple[bool, str]:

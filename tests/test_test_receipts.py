@@ -768,17 +768,21 @@ def test_only_a_reviewed_source_branch_in_an_enabled_queue_defers_release_tests(
     tip = _unpushed_change(repo)
     base = _git(repo, "rev-parse", "origin/main")
     focused_range = (base, tip)
-    assert not gov._landing_owns_release_tests(repo, "done", focused_range)
+    main_ref = "refs/heads/main"
+    ci_ref = "refs/heads/ci/fleet-landing/must-not-promote"
+    assert not gov._landing_owns_release_tests(repo, "done", focused_range, main_ref)
     _git(repo, "config", "fleet.autoland", "true")
-    assert gov._landing_owns_release_tests(repo, "done", focused_range)
-    assert not gov._landing_owns_release_tests(repo, "done", None)
-    assert not gov._landing_owns_release_tests(repo, "Hold landing: retain for investigation", focused_range)
+    assert gov._landing_owns_release_tests(repo, "done", focused_range, main_ref)
+    assert not gov._landing_owns_release_tests(repo, "done", focused_range, ci_ref)
+    assert not gov._landing_owns_release_tests(repo, "done", None, main_ref)
+    assert not gov._landing_owns_release_tests(repo, "Hold landing: retain for investigation", focused_range, main_ref)
     _git(repo, "switch", "-qc", "ci/fleet-landing/must-not-promote")
     _git(repo, "tag", "ci/fleet-landing/must-not-promote")
     assert _git(repo, "symbolic-ref", "--short", "HEAD") == "heads/ci/fleet-landing/must-not-promote"
-    assert not gov._landing_owns_release_tests(repo, "done", focused_range)
+    assert not gov._landing_owns_release_tests(repo, "done", focused_range, main_ref)
+    assert not gov._landing_owns_release_tests(repo, "done", focused_range, ci_ref)
     _git(repo, "switch", "-q", "--detach", tip)
-    assert not gov._landing_owns_release_tests(repo, "done", focused_range)
+    assert not gov._landing_owns_release_tests(repo, "done", focused_range, main_ref)
 
 
 def test_known_bad_the_close_reports_an_uncovered_range_and_refuses_nothing_in_observe_mode(repo, tmp_path, gov):
