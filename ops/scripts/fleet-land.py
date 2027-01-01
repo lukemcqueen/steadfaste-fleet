@@ -638,8 +638,8 @@ def record(repo: Repo, cycle: str, task: str, hold: str) -> str:
     if not repo.enabled() and not paused:
         return ""
     branch = git(repo.path, "symbolic-ref", "--quiet", "--short", "HEAD").stdout.strip()
-    if not branch:
-        return "not recorded for landing: this checkout is on no branch"
+    if not branch or branch.startswith("ci/"):
+        return "not recorded for landing: select a named source branch outside ci/"
     path = repo.record_path(branch)
     if hold:
         path.unlink(missing_ok=True)

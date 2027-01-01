@@ -193,6 +193,22 @@ def test_a_green_run_of_the_pushed_commit_is_a_pass_and_the_branch_is_removed(bo
     assert "ci-self-hosted.yml" in box.calls()
 
 
+def test_landing_follows_only_the_worker_published_full_candidate(box: Box):
+    branch = f"ci/fleet-landing/{box.sha}.full"
+    box.scenario(list=[[box.run_json()]], view=[box.run_json()], log=GREEN_LOG)
+    absent = box.helper("--full", "--landing")
+    assert absent.returncode == 2 and box.remote_branches() == ["main"] and not box.calls()
+    base = git(box.work, "rev-parse", "origin/main")
+    git(box.work, "push", "origin", f"{base}:refs/heads/{branch}")
+    wrong = box.helper("--full", "--landing", "--result")
+    assert wrong.returncode == 8 and not box.calls()
+    git(box.work, "push", "origin", f"{box.sha}:refs/heads/{branch}")
+    passed = box.helper("--full", "--landing")
+    assert passed.returncode == 0, passed.stdout + passed.stderr
+    assert git(box.work, "ls-remote", "--refs", "origin", f"refs/heads/{branch}").split()[0] == box.sha
+    assert f"--branch {branch}" in box.calls()
+
+
 def test_failed_tests_are_not_a_pass_and_are_named(box: Box):
     box.finished("failure", RED_LOG)
     r = box.helper()

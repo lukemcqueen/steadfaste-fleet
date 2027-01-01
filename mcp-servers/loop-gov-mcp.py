@@ -10318,7 +10318,12 @@ def _end_change(args: dict) -> CallToolResult:
 
     # Step 3b'': does a test receipt cover the range? A refusal (enforce mode only) HOLDS the lock:
     # run the tests it names and close again; the reviews above are cached and do not run twice.
-    _tests_refuse, _tests_text = _test_receipt_gate(_lock_repo(lock), str(args.get("note") or ""))
+    close_note = str(args.get("note") or "")
+    repo = _lock_repo(lock)
+    if _landing_owns_release_tests(repo, close_note, cycle_data.get("_focused_review_range")):
+        _tests_refuse, _tests_text = False, "Focused tests passed. The repository release worker checks promotion tests."
+    else:
+        _tests_refuse, _tests_text = _test_receipt_gate(repo, close_note)
     if _tests_refuse:
         return CallToolResult(content=[TextContent(type="text", text=(
             f"🚫 Cannot close '{task_id}': {_tests_text}\n\n"
@@ -10441,6 +10446,20 @@ def _focused_review_gate(lock: dict, cycle: dict) -> CallToolResult | None:
         + (f" --base {base}\n" if base else "\n") +
         "A passing receipt for this content may be reused. Retry the review after tests pass."
     ))], isError=True)
+
+
+def _landing_owns_release_tests(repo, note, focused_range):
+    """Only delegate promotion testing when a reviewed source branch can enter the landing queue."""
+    if (repo is None or not focused_range or focused_range[0] == focused_range[1]
+            or _HOLD_LANDING.search(note) or not _cleanup_script("fleet-land.py")
+            or os.environ.get("FLEET_NO_HARNESS_CLEANUP") == "1" or _EVAL is not None):
+        return False
+    try:
+        enabled = _git_capture(repo, "config", "--type=bool", "--get", "fleet.autoland", timeout=5)
+        branch = _git_capture(repo, "symbolic-ref", "--quiet", "--short", "HEAD", timeout=5)
+    except (ValueError, OSError, subprocess.SubprocessError):
+        return False
+    return enabled.strip() == "true" and bool(branch.strip()) and not branch.strip().startswith("ci/")
 
 
 def _test_receipt_gate(repo: Optional[Path], note: str) -> tuple[bool, str]:

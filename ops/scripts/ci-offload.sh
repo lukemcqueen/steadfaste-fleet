@@ -349,6 +349,9 @@ if [ "$mode" = "result" ]; then
   # The commit under test is what the branch holds; HEAD may have moved on.
   remote_sha="$(remote_branch_sha)"
   [ ! -e "$tmp/remote.failed" ] || die 10 "NOTHING KNOWN: ${REMOTE} did not answer: $(tail -n 1 "$tmp/lsremote.err")"
+  if [ "$landing" -eq 1 ] && [ "$remote_sha" != "$sha" ]; then
+    die 8 "expected the release worker to publish the immutable landing branch at ${sha}"
+  fi
   [ -n "$remote_sha" ] && sha="$remote_sha"
   run_line="$(find_run "$sha")"
   [ ! -e "$tmp/list.failed" ] || die 10 "NOTHING KNOWN: gh could not list runs: $(tail -n 1 "$tmp/list.err")"
@@ -423,17 +426,12 @@ if [ "$already" = "$sha" ]; then
   # An earlier call pushed this commit and its branch is still there. Follow that run.
   say "${branch} already holds $(printf '%s' "$sha" | cut -c1-12): pushing nothing, following its run"
 else
+  [ "$landing" -eq 0 ] || die 2 "expected the release worker to publish the immutable landing branch at ${sha}"
   # Runs of this commit listed before the push belong to an earlier try. Never read them as this one's.
   find_run "$sha" "" ids > "$tmp/before.ids"
   [ ! -e "$tmp/list.failed" ] || die 2 "gh could not list runs, so a new run could not be told from an older one: $(tail -n 1 "$tmp/list.err")"
   say "pushing $(printf '%s' "$sha" | cut -c1-12) to ${branch} on ${REMOTE}"
-  if [ "$landing" -eq 1 ]; then
-    [ -z "$already" ] || die 2 "the immutable landing branch belongs to a different commit"
-    git push "$REMOTE" "HEAD:refs/heads/${branch}" "--force-with-lease=refs/heads/${branch}:" \
-      || die 2 "could not create the immutable landing branch"
-  else
-    git push "$REMOTE" "HEAD:refs/heads/${branch}" || die 2 "push failed (see above); nothing was sent to the CI box"
-  fi
+  git push "$REMOTE" "HEAD:refs/heads/${branch}" || die 2 "push failed (see above); nothing was sent to the CI box"
 fi
 
 # The run appears a few seconds after the push. No run at all is a failure.
