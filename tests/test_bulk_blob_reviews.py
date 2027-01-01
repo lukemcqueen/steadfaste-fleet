@@ -1308,7 +1308,7 @@ def test_rereview_preserves_durable_blocker_scope_when_sibling_is_independently_
 @pytest.mark.parametrize(("overlap", "uncovered", "retry"), [
     (True, False, None), (False, False, "blocked timeout"),
     (False, False, "first timeout"), (False, False, "exhausted first deadline"),
-    (False, False, "evidence commit exhausts deadline"),
+    (False, False, "evidence commit exhausts deadline"), (False, False, "individual file limit"),
     (False, True, None), (False, True, "pending timeout"),
     (False, True, "coverage moved"), (False, True, "all fixed"),
     (False, False, "concurrent blocker"), (False, True, "scan limited"),
@@ -1377,6 +1377,16 @@ def test_rereview_resumes_durable_blocker_contexts_with_the_same_evidence(batch,
         blobs["z-uncovered.py"] = "f" * 40
         diffs["z-uncovered.py"] = "diff for z-uncovered.py\n+independent\n"
     args = {"task_id": "recovery", "note": "Corrected both original review findings."}
+    if retry == "individual file limit":
+        original = diffs["f01.py"]
+        with monkeypatch.context() as oversized:
+            oversized.setitem(diffs, "f01.py", original + "+" + "x" * 1200 + "\n")
+            oversized.setattr(mod, "BULK_REVIEW_FILE_BYTES", 800)
+            refused = mod._rereview_change(args).content[0].text
+        assert "No review was sent" in refused
+        assert "'f01.py' exceeds the individual file limit of 800 bytes" in refused
+        assert "Reduce the replacement patch" in refused and "rerun focused tests" in refused
+        assert calls == []
     if retry == "all fixed":
         for index, scope in enumerate(scopes, 1):
             path = scope[0]

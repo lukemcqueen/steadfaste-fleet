@@ -2813,6 +2813,13 @@ def _check_focused_review_range(repo, admitted, deadline=None):
         raise _FocusedReviewRangeChanged("The tested review range changed. Run focused tests for the new range.")
 
 
+def _bulk_file_size_error(path, *, entry_bytes=None):
+    measured = f" ({entry_bytes} bytes)" if entry_bytes is not None else ""
+    return ValueError(f"The review entry for {path!r} exceeds the individual file limit "
+                      f"of {BULK_REVIEW_FILE_BYTES} bytes{measured}. Reduce the replacement patch "
+                      "or revert unrelated changes to the target branch, then rerun focused tests.")
+
+
 def _bulk_patch(repo, path, args, deadline):
     """Read at most one file's byte allowance and always reap Git."""
     deadline = min(deadline, time.monotonic() + 15)
@@ -2833,8 +2840,7 @@ def _bulk_patch(repo, path, args, deadline):
                         break
                     output.extend(chunk)
                     if len(output) > BULK_REVIEW_FILE_BYTES:
-                        raise ValueError(f"The review entry for {path!r} exceeds the individual file limit "
-                                         f"of {BULK_REVIEW_FILE_BYTES} bytes.")
+                        raise _bulk_file_size_error(path)
             if proc.wait(timeout=_bulk_seconds_left(deadline)) != 0:
                 raise subprocess.CalledProcessError(proc.returncode, argv)
         finally:
@@ -2861,8 +2867,7 @@ def _bulk_file(repo: Path, base: str, head: str, path: str, sha: str,
     entry = {"path": path, "blob_sha": sha, "diff": diff}
     entry_bytes = len(json.dumps(entry, ensure_ascii=False).encode())
     if entry_bytes > BULK_REVIEW_FILE_BYTES:
-        raise ValueError(f"The review entry for {path!r} exceeds the individual file limit of "
-                         f"{BULK_REVIEW_FILE_BYTES} bytes ({entry_bytes} bytes).")
+        raise _bulk_file_size_error(path, entry_bytes=entry_bytes)
     return entry, entry_bytes + 2
 
 
@@ -3225,7 +3230,10 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
                 peer_paths=ctx.get("peer_paths", ()), recheck_blockers=True,
                 required_models=required_models, force_review=force_review)
         if ctx.get("recheck_blockers") and keys.keys() != blobs.keys():
-            raise _FocusedReviewRangeChanged("The exact blocker scan did not cover every path. No review was sent.")
+            problems = " " + " ".join(refused) if refused else ""
+            raise _FocusedReviewRangeChanged(
+                "The exact blocker scan did not cover every path. No review was sent." + problems
+            )
         blockers_before = _bulk_blocker_versions(rows)
         if ctx.get("require_existing_blocker") and not blockers_before:
             raise _FocusedReviewRangeChanged("No exact durable blocking verdict was found. Run end_change to review.")
