@@ -1235,23 +1235,35 @@ class Landing:
         if any(queued.get(record["branch"]) != record for record in merged):
             raise Stop(f"the landing queue changed {phase} {tip[:9]}")
         pending = read_json(self.repo.pending_combined_review)
-        cohorts = []
-        for candidate in {record["tip"] for record in merged}:
+        sources, visited = set(), set()
+        candidates = {record["tip"] for record in merged}
+        while candidates:
+            candidate = candidates.pop()
+            if candidate in visited:
+                continue
+            visited.add(candidate)
             path = self.repo.dir / f"combined-cohort-{candidate}.json"
             if path.exists():
-                cohorts.append(read_json(path).get("cohort", ()))
+                cohort = read_json(path).get("cohort", ())
             elif candidate == pending.get("tip") and pending.get("version") == 2:
-                cohorts.append(pending.get("cohort", ()))
-        if not cohorts:
-            return
-        sources = {tuple(entry) for cohort in cohorts for entry in cohort}
+                cohort = pending.get("cohort", ())
+            else:
+                continue
+            if not cohort:
+                raise Stop(f"retained cohort evidence for {candidate[:9]} is missing")
+            sources.update(tuple(entry) for entry in cohort)
+            candidates.update(sha for _, sha in cohort if sha not in visited)
+        if not sources:
+            return merged
         eligible = self.reviewed_candidates(
             [record for branch, sha in sources if (record := queued.get(branch)) is not None
              and record["tip"] == sha and not self.failure_for(record)], base)
         missing = sources - {(record["branch"], record["tip"]) for record in eligible}
-        if not all(cohorts) or any(not is_ancestor(self.repo.main, sha, base, strict=True) for _, sha in missing):
+        if any(not is_ancestor(self.repo.main, sha, base, strict=True) for _, sha in missing):
             raise Stop("the retained combined candidate includes withdrawn source work; "
                        "hold its named review branch so the remaining work can be assembled")
+
+        return list({record["branch"]: record for record in (*merged, *eligible)}.values())
 
     def pending_combined_candidate(self, base, reviewed):
         pending = read_json(self.repo.pending_combined_review)
@@ -1352,8 +1364,7 @@ class Landing:
                 if not is_ancestor(tree, base, tip):
                     raise Stop(f"the landing candidate {tip[:9]} is not a fast-forward from {base[:9]}")
                 journal = {"base": base, "tip": tip, "branches": [r["branch"] for r in merged],
-                           "repo": str(self.repo.main),
-                           "candidates": [{"branch": r["branch"], "tip": r["tip"]} for r in merged]}
+                           "repo": str(self.repo.main)}
                 if fleet:
                     journal["attempt_id"] = os.urandom(16).hex()
                     journal["previous_manifest"] = self.snapshot_deploy_manifest(tip)
@@ -1363,7 +1374,8 @@ class Landing:
                     self.retain_combined_review(base, tip, merged)
                     raise Stop(f"review coverage changed while testing exact landing range {review_base}..{tip}")
                 with self.repo.queue_lock():
-                    self.check_candidate_queue(base, tip, merged, "while testing")
+                    reserved = self.check_candidate_queue(base, tip, merged, "while testing")
+                    journal["candidates"] = [{"branch": r["branch"], "tip": r["tip"]} for r in reserved]
                     # A detached combined merge may have no branch of its own.
                     out(self.repo.main, "update-ref", RECOVERY_REFS + tip, tip)
                     write_json(self.repo.in_flight, journal)

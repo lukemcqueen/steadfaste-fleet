@@ -313,14 +313,14 @@ def test_fleet_retains_combined_protected_candidate_when_staging_review_is_missi
 
 
 @pytest.mark.parametrize("publish_only", [False, True])
-@pytest.mark.parametrize(("replace_retained", "single"), [(False, False), (True, False), (True, True)])
+@pytest.mark.parametrize("assembly", ["combined", "replaced", "divergent", "nested"])
 def test_named_retained_candidate_cannot_reintroduce_withdrawn_work(
-    tmp_path, monkeypatch, publish_only, replace_retained, single,
+    tmp_path, monkeypatch, publish_only, assembly,
 ):
     host = Host(tmp_path, monkeypatch, publish=True)
     one = host.branch("one", file="first.py")
     host.close(one)
-    if single:
+    if assembly == "divergent":
         host.commit(host.main, "advanced-main.txt", "create a divergent single-source merge")
         git(host.main, "push", "-q", "origin", "main")
     else:
@@ -334,23 +334,37 @@ def test_named_retained_candidate_cannot_reintroduce_withdrawn_work(
     git(host.main, "worktree", "add", "-q", "-b", "named-candidate", str(named), base)
     first_tip = git(one, "rev-parse", "HEAD")
     git(named, "merge", "--no-edit", first_tip)
-    if not single:
+    if assembly != "divergent":
         git(named, "merge", "--no-edit", git(two, "rev-parse", "HEAD"))
     tip = git(named, "rev-parse", "HEAD")
     assert tip != first_tip
     landing.retain_combined_review(base, tip, reviewed)
     host.receipt(named, tip)
     host.close(named)
-    if replace_retained:
+    if assembly in {"replaced", "divergent"}:
         other = host.branch("other", file="unrelated.py")
         host.close(other)
         other_tip = git(other, "rev-parse", "HEAD")
         later = [record for record in landing.candidates() if record["branch"] == "other"]
         landing.retain_combined_review(base, other_tip, later)
         assert git(host.main, "rev-parse", host.land.COMBINED_REVIEW_REF) == other_tip
+    if assembly == "nested":
+        other = host.branch("other", file="unrelated.py")
+        host.close(other)
+        outer = host.tmp / "outer-candidate"
+        git(host.main, "worktree", "add", "-q", "-b", "outer-candidate", str(outer), tip)
+        git(outer, "merge", "--no-edit", git(other, "rev-parse", "HEAD"))
+        outer_tip = git(outer, "rev-parse", "HEAD")
+        parts = [record for record in landing.candidates() if record["branch"] in {"named-candidate", "other"}]
+        landing.retain_combined_review(base, outer_tip, parts)
+        host.receipt(outer, outer_tip)
+        host.close(outer)
     host.close(one, hold="withdraw first change")
+    ready = landing.candidates()
+    if assembly == "nested":
+        ready = [record for record in ready if record["branch"] == "outer-candidate"]
     with pytest.raises(host.land.Stop, match="includes withdrawn source work"):
-        landing.attempt(landing.candidates(), publish_only=publish_only)
+        landing.attempt(ready, publish_only=publish_only)
     assert not git(host.origin, "for-each-ref", "refs/heads/ci/")
     assert git(host.origin, "rev-parse", "main") == base
     assert not host.runs()
@@ -374,7 +388,17 @@ def test_named_aggregate_can_land_in_fallback_when_its_constituents_are_still_el
     landing.retain_combined_review(base, tip, [rec for rec in landing.candidates() if rec["branch"] != "named-candidate"])
     host.close(failing)
     host.runner('test ! -f fails.py')
+    actual = host.land.git
+    held = []
+
+    def hold_source(tree, *args, **kwargs):
+        if args[:3] == ("push", "origin", f"{tip}:refs/heads/main"):
+            held.append(host.close(one, hold="withdraw after reservation"))
+        return actual(tree, *args, **kwargs)
+
+    monkeypatch.setattr(host.land, "git", hold_source)
     result = host.run()
+    assert len(held) == 1 and "already has a promotion reserved" in held[0]
     assert result["landed"] == ["named-candidate"]
     assert git(host.origin, "rev-parse", "main") == tip
     assert host.on_main(one) and host.on_main(two) and not host.on_main(failing)
