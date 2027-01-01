@@ -120,9 +120,10 @@ choose() {  # sets selection and sel_rc for REPO
 choose
 field() { python3 -c 'import json,sys; d=json.load(sys.stdin); v=d[sys.argv[1]]; print("\n".join(v) if isinstance(v,list) else v)' "$1" <<<"$selection"; }
 
-if [[ "$dry" == 0 && ( "$review" == 1 || "$full" == 1 || "$sel_rc" == 3 ) && -f "$HERE/loop-gov.py" ]]; then
-  # Advisory only. Review admission remains pinned to the exact committed range.
-  "$PY" "$HERE/loop-gov.py" review-preflight --repo "$REPO" || :
+if [[ "$dry" == 0 && ( "$review" == 1 || "$full" == 1 || "$sel_rc" == 3 ) && -f "$HERE/loop-gov.py" ]] &&
+   git -C "$REPO" remote get-url origin >/dev/null 2>&1; then
+  # Use Fleet's interpreter, since a project's test runner may be an executable wrapper.
+  bash "$HERE/lib/python-with-module.sh" mcp "$HERE/loop-gov.py" review-preflight --repo "$REPO" || :
 fi
 
 if [[ "$review" == 1 ]]; then

@@ -1510,9 +1510,19 @@ def test_recovery_fetch_failure_retains_prior_deployment_record(tmp_path, monkey
 
     monkeypatch.setattr(host.land, "_lib", library)
     monkeypatch.setattr(host.land, "deployment_command", lambda *a, **k: 0)
+    if prior_status == "pending":
+        (host.state / f".reviewed-{repo.slug}-{current}.json").write_text(json.dumps({
+            "verdict": "CLEAN", "tip_sha": current, "base_sha": prior_base,
+            "reviewed_blobs": host.rrc.range_blobs(host.main, prior_base, current),
+        }))
     recovered = host.run()["deployment"]
-    assert recovered["status"] == "verified" and recovered["test_receipt"] == str(tmp_path / "receipt")
-    assert tested_ranges == [(prior_base, current)] and not repo.unresolved_maps.exists()
+    assert recovered["status"] == "verified" and not repo.unresolved_maps.exists()
+    if prior_status == "pending":
+        assert tested_ranges == [(prior_base, current)]
+        assert recovered["test_receipt"] == str(tmp_path / "receipt")
+    else:
+        assert tested_ranges == []
+        assert recovered["test_receipt"] == "none-needed"
 
 
 def test_same_rejected_tip_with_new_rollback_base_does_not_resume_the_old_map(tmp_path, monkeypatch):
@@ -1828,8 +1838,11 @@ def test_rejected_first_rollout_restores_the_legacy_tip_without_moving_local_mai
         assert result["legacy_restore_incomplete"]
         assert (Path(repo.common) / "fleet-legacy-recovery" / base).is_dir() is (
             failure not in {"authorization", "authority-unsupported", "no-receipt"})
-        monkeypatch.setattr(host.land.Landing, "candidates",
-                            lambda _: pytest.fail("no new landing until restoration verifies"))
+        def publish_only(_landing, _records, *, publish_only=False, **_options):
+            assert publish_only, "no promotion until restoration verifies"
+            return True
+
+        monkeypatch.setattr(host.land.Landing, "attempt", publish_only)
         if failure == "damaged-snapshot":
             Path(before).write_text("foreign.txt\t/replaced\n")
         if failure == "worker-replaced":
