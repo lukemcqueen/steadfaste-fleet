@@ -1766,7 +1766,11 @@ def test_rejected_hook_mutation_restores_the_previous_range(tmp_path, monkeypatc
     host.land.write_json(repo.in_flight, {"tip": attempted, "base": governed, "previous_manifest": before})
     assert host.land.git(topic, "push", "origin", "HEAD:refs/heads/main").returncode != 0
     assert live_map.read_text() == unlanded_map
-    assert host.run()["deployment"]["status"] == "verified"
+    retried = host.run()["deployment"]
+    assert retried["status"] == "verified"
+    assert restored["attempt_id"] and retried["attempt_id"] and restored["attempt_id"] != retried["attempt_id"]
+    assert retried["rollback_manifest"] == restored["rollback_manifest"]
+    assert retried["rollback_digest"] == restored["rollback_digest"]
     assert live_map.read_text() == old_map and not repo.unresolved_maps.exists()
     assert checked_deploy_bases == [previous_base if prior_status != "verified" else None, None]
 

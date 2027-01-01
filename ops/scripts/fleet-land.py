@@ -772,6 +772,7 @@ class Landing:
         updated = {"repo": str(self.repo.main), "base": unresolved.get("base") or restore_base,
                    "restore_base": restore_base, "rollback_manifest": rollback_map,
                    "rollback_digest": rollback_digest,
+                   "attempt_id": push.get("attempt_id") or os.urandom(16).hex(),
                    "rejected_tip": push.get("tip") or unresolved.get("rejected_tip"),
                    "previous_manifests": list(dict.fromkeys([*snapshots, snapshot]))}
         for key in ("checkout_update", "previous_checkout_update"):
@@ -788,7 +789,8 @@ class Landing:
         return snapshots[0] if len(snapshots) == 1 else None
 
     def matches_recovery(self, prior, unresolved):
-        return (prior.get("restore_base") and
+        return (prior.get("attempt_id") and prior.get("attempt_id") == unresolved.get("attempt_id") and
+                prior.get("restore_base") and
                 prior.get("restore_base") == (unresolved.get("restore_base") or unresolved.get("base")) and
                 prior.get("rejected_tip") == unresolved.get("rejected_tip") and
                 prior.get("rollback_manifest") == self.recovery_snapshot(unresolved) and
@@ -1157,6 +1159,7 @@ class Landing:
                            "repo": str(self.repo.main),
                            "candidates": [{"branch": r["branch"], "tip": r["tip"]} for r in merged]}
                 if fleet:
+                    journal["attempt_id"] = os.urandom(16).hex()
                     journal["previous_manifest"] = self.snapshot_deploy_manifest(tip)
                 # A detached combined merge may have no branch of its own.
                 out(self.repo.main, "update-ref", RECOVERY_REFS + tip, tip)
@@ -1232,6 +1235,11 @@ class Landing:
                    all(char in "0123456789abcdef" for char in sha) for sha in (tip, base)):
             raise Stop("incomplete push journal: cannot reconcile without the exact tip and base")
         fleet = self.repo.main == Path.home().resolve() / "steadfaste-fleet"
+        if fleet and not push.get("attempt_id"):
+            # A pre-upgrade in-flight journal still needs one identity across reconciliation retries.
+            self.push_snapshot(push)
+            push["attempt_id"] = os.urandom(16).hex()
+            write_json(self.repo.in_flight, push)
         self.observe_main(remote_tip, push.get("candidates") or ())
         ancestor = git(self.repo.main, "merge-base", "--is-ancestor", tip, remote_tip)
         if ancestor.returncode == 1:
@@ -1281,6 +1289,9 @@ class Landing:
                 digest = self.snapshot_checksum(snapshot, parsed[2])
                 unresolved = {**unresolved, "restore_base": restore_base, "rejected_tip": parsed[1],
                               "rollback_manifest": snapshot, "rollback_digest": digest}
+            if not unresolved.get("attempt_id"):
+                # A legacy journal cannot prove it belongs to an earlier verification. Recover it once.
+                unresolved = {**unresolved, "attempt_id": os.urandom(16).hex()}
                 write_json(self.repo.unresolved_maps, unresolved)
             legacy = self.requires_legacy_recovery(unresolved)
             tip = self.fetch()
@@ -1317,6 +1328,7 @@ class Landing:
             self.result["deployment"]["rejected_tip"] = unresolved["rejected_tip"]
             self.result["deployment"]["rollback_manifest"] = self.recovery_snapshot(unresolved)
             self.result["deployment"]["rollback_digest"] = unresolved.get("rollback_digest")
+            self.result["deployment"]["attempt_id"] = unresolved["attempt_id"]
             for key in ("checkout_update", "previous_checkout_update"):
                 if move := unresolved.get(key):
                     self.result["deployment"][key] = move
@@ -1583,7 +1595,7 @@ class Landing:
                 if pending.get("accepted_push"):
                     deployment["accepted_push"] = pending["accepted_push"]
                 if restoring:
-                    for key in ("restore_base", "rejected_tip", "rollback_manifest", "rollback_digest",
+                    for key in ("restore_base", "rejected_tip", "rollback_manifest", "rollback_digest", "attempt_id",
                                 "legacy_restore_incomplete", "earlier_receipt_pending",
                                 "checkout_update", "previous_checkout_update"):
                         if key in pending:
