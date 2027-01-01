@@ -1691,6 +1691,7 @@ def test_landing_records_exact_deployment_evidence_and_sweep_retries_pending(tmp
 
 
 def test_the_repository_worker_lands_the_ready_work_of_both(host):
+    base = git(host.origin, "rev-parse", "main")
     one, two = host.branch("one", 1), host.branch("two", 10)
     peer = host.lock(two)
     said = host.close(one)
@@ -1700,7 +1701,7 @@ def test_the_repository_worker_lands_the_ready_work_of_both(host):
     result = host.run()
     assert result["landed"] == ["one", "two"] and result["left_out"] == {}
     assert host.on_main(one) and host.on_main(two)
-    assert host.runs() == [f"fleet-test.sh --base {git(host.origin, 'rev-parse', 'main~2')}"]
+    assert host.runs() == [f"fleet-test.sh --base {base}"]
     assert git(host.main, "rev-parse", "HEAD") == git(host.origin, "rev-parse", "main")
     assert len(git(host.main, "worktree", "list").splitlines()) == 3  # its own worktree is gone, theirs are not
     assert host.land.Repo(host.main).records() == []
@@ -2150,12 +2151,12 @@ def test_ordinary_runner_binds_base_and_requires_receipt_when_tracking_moves(hos
     host.close(topic)
     timed = host.land._timed_command
 
-    def run(cmd, limit, fd, *, cwd, **kwargs):
+    def run(cmd, limit, fd, **kwargs):
         if Path(cmd[1]).name == "fleet-test.sh":
             assert cmd[-2:] == ["--base", base]
             git(host.main, "update-ref", "refs/remotes/origin/main", tip)
             return subprocess.CompletedProcess(cmd, 0)
-        return timed(cmd, limit, fd, cwd=cwd, **kwargs)
+        return timed(cmd, limit, fd, **kwargs)
 
     monkeypatch.setattr(host.land, "_timed_command", run)
     result = host.run()
