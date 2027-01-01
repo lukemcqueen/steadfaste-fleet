@@ -174,24 +174,31 @@ def _darwin_launchd_jobs():
     return pids
 
 
-def _darwin_ambiguous_orphans(rows, lookup, marker, known, related, baseline, live, foreign):
+def _darwin_ambiguous_orphans(rows, lookup, marker, known, related, baseline, live, foreign, unresolved):
     identity, same_user = lookup
     first = min(related)
     orphans = {}
     ambiguous = set()
+
+    def flag(pid, generation):
+        ambiguous.add(pid)
+        unresolved.add((pid, generation))
+
     for pid, ppid, _, zombie in rows:
         if zombie or (pid not in known and ppid != 1 and pid in baseline):
             continue
         original = identity(pid)
         if original is None:
             if ppid == 1 and pid not in known and pid not in baseline and same_user(pid) is not False and live(pid):
-                ambiguous.add(pid)
+                flag(pid, None)
             continue
         uid, parent_uid = original
         if pid in known:
             related.add(uid)
+            unresolved.discard((pid, uid))
         elif uid in foreign or parent_uid in foreign:
             foreign.add(uid)
+            unresolved.discard((pid, uid))
         elif ppid != 1 and 1 < parent_uid < first:
             # Remember positively foreign launchers while their pre-existing parent is visible.
             foreign.add(uid)
@@ -202,20 +209,23 @@ def _darwin_ambiguous_orphans(rows, lookup, marker, known, related, baseline, li
             if owner is True:
                 orphans[pid] = original
             elif owner is None and live(pid):
-                ambiguous.add(pid)
+                flag(pid, uid)
     launchd_jobs = None
     for pid, (uid, parent_uid) in orphans.items():
         inherited = True if parent_uid in related else marker(pid)
         if inherited:
             known.add(pid)
             related.add(uid)
+            unresolved.discard((pid, uid))
             continue
         if parent_uid == 1:
             if launchd_jobs is None:
                 launchd_jobs = _darwin_launchd_jobs()
             if pid in launchd_jobs and identity(pid) == (uid, parent_uid):
+                foreign.add(uid)
+                unresolved.discard((pid, uid))
                 continue
-        ambiguous.add(pid)
+        flag(pid, uid)
     return ambiguous
 
 
@@ -354,7 +364,7 @@ def _guard_command(command, limit, capture, lock_fd=None):
     known = {proc.pid}
     group = proc.pid
     output_failed = threading.Event()
-    unresolved_lineage = False
+    unresolved_lineage = set()
     foreign = set()
     try:
         with selectors.DefaultSelector() as streams, proc.stdout, proc.stderr:
@@ -377,9 +387,8 @@ def _guard_command(command, limit, capture, lock_fd=None):
                         known.update(pid for pid, ppid, _, zombie in rows if not zombie and ppid == os.getpid())
                         ambiguous = set()
                     else:
-                        ambiguous = _darwin_ambiguous_orphans(rows, *darwin, known, related, baseline, process_tools._probe, foreign)
+                        ambiguous = _darwin_ambiguous_orphans(rows, *darwin, known, related, baseline, process_tools._probe, foreign, unresolved_lineage)
                     known.intersection_update(pid for pid, _, _, zombie in rows if not zombie)
-                    unresolved_lineage |= bool(ambiguous)
                     active = bool(known or ambiguous)
                     if proc.poll() is not None and unresolved_lineage and not active:
                         raise OSError("Fleet lost an orphan whose lineage was unresolved")
@@ -418,8 +427,7 @@ def _guard_command(command, limit, capture, lock_fd=None):
                 known.update(pid for pid, ppid, _, zombie in rows if not zombie and ppid == os.getpid())
                 ambiguous = set()
             else:
-                ambiguous = _darwin_ambiguous_orphans(rows, *darwin, known, related, baseline, process_tools._probe, foreign)
-            unresolved_lineage |= bool(ambiguous)
+                ambiguous = _darwin_ambiguous_orphans(rows, *darwin, known, related, baseline, process_tools._probe, foreign, unresolved_lineage)
             if stopped and not known:
                 if not unresolved_lineage:
                     return confirmed(124 if isinstance(exc, subprocess.TimeoutExpired) else 125)
@@ -935,6 +943,8 @@ class Landing:
                     return False
                 if out(tree, "rev-parse", "HEAD") != tip or out(tree, "status", "--porcelain"):
                     raise Stop(f"the landing checkout changed while testing {tip[:9]}")
+                if not is_ancestor(tree, base, tip):
+                    raise Stop(f"the landing candidate {tip[:9]} is not a fast-forward from {base[:9]}")
                 journal = None
                 if self.repo.main == Path.home().resolve() / "steadfaste-fleet":
                     journal = {"base": base, "tip": tip, "branches": [r["branch"] for r in merged],
@@ -943,7 +953,10 @@ class Landing:
                     out(self.repo.main, "update-ref", RECOVERY_REFS + tip, tip)
                     write_json(self.repo.in_flight, journal)
                 try:
-                    push = git(tree, "push", "origin", f"{tip}:refs/heads/main", lock_fd=self.lock_fd)
+                    # Compare the exact remote ref, even when it rewinds to an ancestor.
+                    # The ancestry gate above still requires a fast-forward.
+                    push = git(tree, "push", "origin", f"{tip}:refs/heads/main",
+                               f"--force-with-lease=refs/heads/main:{base}", lock_fd=self.lock_fd)
                 finally:
                     if journal is not None and read_json(self.repo.in_flight) != journal:
                         write_json(self.repo.in_flight, journal)

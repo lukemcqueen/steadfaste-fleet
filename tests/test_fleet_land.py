@@ -1837,7 +1837,9 @@ def test_captured_output_writer_error_fails_and_stops_the_job(host):
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Darwin orphan ambiguity is distinct from Linux subreaping")
-@pytest.mark.parametrize("orphan", ["marked", "scrubbed", "identity-unavailable", "owner-unavailable", "lost-lineage"])
+@pytest.mark.parametrize("orphan", [
+    "marked", "scrubbed", "identity-unavailable", "owner-unavailable", "lost-lineage", "identified-service",
+])
 def test_darwin_guard_accounts_for_an_orphan_whose_parent_already_exited(host, orphan):
     ready = host.tmp / "orphan-ready"
     lock_file = host.tmp / "run.lock"
@@ -1853,7 +1855,7 @@ def test_darwin_guard_accounts_for_an_orphan_whose_parent_already_exited(host, o
              "code+='    if os.fork(): os._exit(0)\\n    os.setsid()\\n'\n"
              "code+='    Path(sys.argv[4]).write_text(str(os.getpid()))\\n'\n"
              "code+='time.sleep(30)\\n'\n"
-             "env={} if sys.argv[2] in ('scrubbed','lost-lineage') else os.environ\n"
+             "env={} if sys.argv[2] in ('scrubbed','lost-lineage','identified-service') else os.environ\n"
              "os.execve(sys.executable,[sys.executable,'-c',code,*sys.argv[1:]],env)\n")
     driver = ("import importlib.util,sys,time\nfrom pathlib import Path\n"
               "spec=importlib.util.spec_from_file_location('land_guard',sys.argv[1])\n"
@@ -1885,6 +1887,12 @@ def test_darwin_guard_accounts_for_an_orphan_whose_parent_already_exited(host, o
               "                if late.exists(): break\n                time.sleep(0.01)\n"
               "        return uncertain\n"
               "    module._darwin_ambiguous_orphans=initial_only\n"
+              "if mode=='identified-service':\n"
+              "    calls=0\n"
+              "    def services():\n"
+              "        global calls\n        calls+=1\n"
+              "        return {int(ready.read_text())} if calls>1 else set()\n"
+              "    module._darwin_launchd_jobs=services\n"
               "sys.exit(module._guard_command([sys.executable,'-c',*sys.argv[2:-1]],0.4,False,int(sys.argv[-1])))\n")
     with lock_file.open("a+") as lock:
         host.land._arm_process_hold(lock.fileno())
@@ -1893,12 +1901,12 @@ def test_darwin_guard_accounts_for_an_orphan_whose_parent_already_exited(host, o
                                 pass_fds=(lock.fileno(),), capture_output=True, cwd=host.main, timeout=8)
         pid = int((late_child if orphan == "lost-lineage" else ready).read_text())
         try:
-            expected = 124 if orphan == "marked" else 125
+            expected = {"marked": 124, "identified-service": 0}.get(orphan, 125)
             assert result.returncode == expected, result.stdout + result.stderr
             rows = host.land._lib("heavy-slot")._proc_table()
             assert rows is not None
             assert any(p == pid and not zombie for p, _, _, zombie in rows) == (orphan != "marked")
-            assert host.land._process_hold_pending(lock) == (orphan != "marked")
+            assert host.land._process_hold_pending(lock) == (orphan not in {"marked", "identified-service"})
         finally:
             if orphan != "marked":
                 try:
@@ -1919,7 +1927,7 @@ def test_darwin_guard_distinguishes_launchd_services_from_reparented_orphans(hos
     monkeypatch.setattr(host.land.subprocess, "check_output", listed_jobs)
     known = set()
     unrelated = host.land._darwin_ambiguous_orphans(
-        rows, (identities.get, lambda _: True), lambda _: False, known, {100}, set(), lambda _: True, set())
+        rows, (identities.get, lambda _: True), lambda _: False, known, {100}, set(), lambda _: True, set(), set())
     assert unrelated == {124}
     assert not known
 
@@ -2286,6 +2294,32 @@ def test_landing_refuses_drift_after_successful_tests(host, drift):
     result = host.run()
     assert "landing checkout changed while testing" in " ".join(result["notes"])
     assert not result["landed"] and git(host.origin, "rev-parse", "main") == original
+
+
+def test_fleet_push_does_not_reintroduce_a_concurrently_rewound_main(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    _pinned_recovery_scripts(host)
+    rewind = git(host.origin, "rev-parse", "main")
+    tested_base = host.commit(host.main, "new-base.txt", "upstream work before the rewind\n")
+    git(host.main, "push", "-q", "origin", "main")
+    topic = host.branch("one", file="topic.txt")
+    host.close(topic)
+    calls = []
+
+    def tests(_landing, _checkout, base):
+        calls.append(base)
+        git(host.origin, "update-ref", "refs/heads/main", rewind, tested_base)
+        return ""
+
+    monkeypatch.setattr(host.land.Landing, "tests", tests)
+    repo = host.land.Repo(host.main)
+    with pytest.raises(host.land.Stop, match="recovery must verify before retry"):
+        host.land.Landing(repo).attempt(repo.records())
+    assert calls == [tested_base]
+    assert git(host.origin, "rev-parse", "main") == rewind
+    assert not host.on_main(topic) and not repo.pending_deployment.exists()
+    assert host.land.read_json(repo.unresolved_maps)["restore_base"] == tested_base
 
 
 def test_no_answer_from_the_tests_pushes_nothing_and_keeps_the_record(host):
