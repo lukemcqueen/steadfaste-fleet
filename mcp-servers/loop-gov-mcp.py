@@ -2140,10 +2140,13 @@ def _push_base_candidates(repo: Path, *, deadline=None) -> list[str]:
 
 
 def _push_base(repo: Path, *, head="HEAD", deadline=None, prefer_main=False) -> str:
-    """Resolve the push base. Exact admission requires a fetched origin/main.
+    """The base of the range a PUSH would carry — the receipt's own base.
 
-    Legacy callers may use the local root for reporting. Local-only work has
-    no exact publication range.
+    Returns "" when nothing resolves (git failures surface as "" through `_git_capture`, a
+    pre-existing helper that never raises). Falls back to the repository ROOT when no remote/default
+    branch resolves. That fallback stays (an unresolvable base must remain fail-closed) but it is now
+    DISCLOSED by :func:`_push_base_is_root_fallback` rather than being silent, because the range it
+    produces is the whole history.
     """
     if prefer_main:
         # The pre-push and landing gates query origin/main, with a root fallback.
@@ -2927,8 +2930,6 @@ def _bulk_blob_reviews(template: str, ctx: dict, candidates, run_reviewer,
         files.append(entry)
     if not files:
         return {}, oversized, ""
-    # Prefer prepared patches for packing, then give the reviewer a stable
-    # path order once the contents of the batch are fixed.
     files.sort(key=lambda file: file["path"])
     prompt = (
         f"{instructions}\n{BULK_REVIEW_INSTRUCTIONS}\n\n{REVIEW_MARKER}\n"
@@ -2974,11 +2975,6 @@ def _bulk_blob_reply(text: str, wave: list[tuple[str, str]]) -> dict[str, dict]:
         blocking = any(f["severity"].lower() in BLOCKING_SEVERITIES for f in findings)
         if item["verdict"] not in ("CLEAN", "FINDINGS") or (item["verdict"] == "FINDINGS" and not blocking):
             raise ValueError("review batch contains an unusable verdict")
-        # The explicit findings carry their own severity. A high finding still
-        # blocks a mislabeled CLEAN, and an advisory finding can be retained
-        # without re-buying an otherwise complete review.
-        # Sibling context is available in this mode. Do not downgrade a real
-        # cross-file blocker merely because its target is another visible file.
         marked = [dict(finding, _batch_review=True) for finding in findings]
         rows[path] = {"verdict": "FINDINGS" if blocking else "CLEAN",
                       "findings_json": json.dumps(marked)}
@@ -3014,8 +3010,6 @@ def _bulk_recorded_rows(conn, keys, deadline):
 
 
 def _bulk_model_matches(row, required_models):
-    # A stronger route can be required for acceptance. A blocking verdict still
-    # holds the gate irrespective of the model that recorded it.
     return (not required_models or row["reviewer_model"] in required_models
             or (row["verdict"] == "FINDINGS" and bool(_blocking_findings(row["findings_json"])[0])))
 
@@ -3080,8 +3074,6 @@ def _bulk_snapshot(repo, base, head, blobs, rules_rev, conn, *, deadline, max_ca
                               for path, sha in blobs.items()):
         raise ValueError("Cannot pin the bulk review paths and blob identities to the Git range.")
     keys, prior, staged, refused = {}, {}, {}, []
-    # Prefer paths with no recorded batch verdict. These hints only choose the
-    # order of work. Every row still needs a freshly rendered exact patch key.
     hinted = set()
     if max_candidates:
         requested_model, standard_model = required_models or ("", "")
@@ -3095,7 +3087,6 @@ def _bulk_snapshot(repo, base, head, blobs, rules_rev, conn, *, deadline, max_ca
                 hinted.add(path)
     peers = set(peer_paths)
     paths = sorted(blobs, key=lambda path: (path not in force_review, path in peers, path in hinted, path))
-    # Reserve reviewer time only if some paths lack even a cached verdict hint.
     remaining = _bulk_seconds_left(deadline)
     if not max_candidates:
         prepare_until = deadline
@@ -3314,8 +3305,6 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
                 rows = {}
                 rows = _bulk_matching_rows(_bulk_recorded_rows(conn, keys, deadline), keys, required_models,
                                            review_range=(base, head))
-        # A timed-out transport produced no verdict. Keep the pre-dispatch
-        # snapshot only for retry admission, even if this window is now spent.
         if not transient_failure:
             _check_focused_review_range(repo, ctx.get("focused_range"), deadline)
     except _FocusedReviewRangeChanged:
@@ -3488,7 +3477,6 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
         notes = (cycle.get("close_note"), cycle.get("outcome_note"))
         evidence = "\n".join(dict.fromkeys(str(note) for note in notes if note))
     if evidence:
-        # Include evidence before accounting for batch size. Leave room for a full file entry.
         encoded = evidence.encode()
         ctx["close_evidence"] = (
             evidence if len(encoded) <= BULK_REVIEW_EVIDENCE_BYTES else
@@ -7182,8 +7170,6 @@ def _reviewer_timeout(cx: Optional[dict], backend: str) -> int:
 
 
 def _codex_review_depth(cx: Optional[dict], *, paths: Optional[list[str]] = None) -> str:
-    # A bulk push range can include older commits outside the current cycle.
-    # Classify the exact submitted paths as well as the cycle's measured risk.
     if (_tier(cx or {}) == "heavy" or _class_for_cx(cx) == "C"
             or (paths is not None and _review_class(paths) == "C")):
         return "deep"
@@ -7580,7 +7566,6 @@ def _extract_verdict(text: str):
                         or (verdict == "FINDINGS" and not findings)):
                     return "UNJUDGED", "[]"
                 findings_json = json.dumps(findings)
-                # As in bulk review, a supported blocker carries its own severity.
                 return ("FINDINGS" if _blocking_findings(findings_json)[0] else verdict), findings_json
             if "verdict" in obj:
                 return str(obj["verdict"]).upper(), json.dumps(findings)
@@ -8667,7 +8652,6 @@ def _review_bulk_gate(lock, cycle, *, require_full, budget_s, rereview=False):
             type="text", text="Cannot confirm bulk review: no exact range coverage was produced.")], isError=True)
     if not rereview:
         return None
-    # A cached verdict never saw the replacement note. Keep it available for a future dispatch.
     model = _bulk_reviewer_label(cycle.get("_bulk_rows", {}).values())
     stored_mediums = json.dumps(_stored_range_mediums(_stored_review(cycle["id"])))
     if deadline is not None and time.monotonic() >= deadline:
@@ -8809,8 +8793,6 @@ def _rereview_change(args: dict) -> CallToolResult:
              cycle_id, task_id, old_verdict)
 
     previous_marker = dict((_read_lock(args) or {}).get("close_refused") or {})
-    # A CLEAN aggregate can predate a durable blocking path write. Consult
-    # the exact coverage gate before treating the aggregate as current.
     local_only = bool(cycle.get("_local_only_review"))
     existing_bulk = not local_only and (pending_write_recovery or old_verdict == "CLEAN"
                                         or dict(rev).get("reviewer_id") in {"bulk", "per-blob"})
@@ -8849,8 +8831,6 @@ def _rereview_change(args: dict) -> CallToolResult:
         except Exception as e:  # noqa: BLE001 — a cache clear must never break the rereview itself
             log.warning("rereview: could not clear stale per-blob verdicts: %s", e)
     if needs_bulk:
-        # An explicit re-review already supplied a new evidence note. Keep every
-        # CLEAN row and ask again only for paths that still lack accepted coverage.
         bulk_block = _review_bulk_gate(lock, cycle, require_full=True, rereview=True,
                                       budget_s=_close_budget_left(review_started))
         if bulk_block is not None:
@@ -9432,8 +9412,6 @@ def _adversarial_review_gate(lock: dict, cycle: dict,
                             force: bool = False,
                             session_repo: Optional[Path] = None,
                             medium_gate: bool = True) -> Optional[CallToolResult]:
-    # All nested Git reads, including attribution and complexity measurement,
-    # draw from this review's deadline without affecting parallel sessions.
     try:
         with _range_review_deadline(cycle.get("_review_deadline")):
             return _review_committed_range(lock, cycle, force, session_repo, medium_gate)
@@ -9618,8 +9596,6 @@ def _review_committed_range(lock: dict, cycle: dict, force: bool,
     })
     focused_range = cycle.get("_focused_review_range")
     if focused_range and focused_range[0] != focused_range[1] and window_base != focused_range[0]:
-        # An unresolved or narrower cycle window cannot authorize the push range.
-        # Let the exact batch pass cover the outstanding paths in one request.
         _mark_close_refused(cycle.get("id", 0), "REVIEW_INCOMPLETE", "[]", lock)
         return None
     if _skip:
@@ -9634,7 +9610,6 @@ def _review_committed_range(lock: dict, cycle: dict, force: bool,
     if not force and marker.get("cycle_id") == cycle.get("id") and marker.get("verdict") in {
         "RANGE_REVIEW_TIMEOUT", "REVIEW_PENDING", "REVIEW_WINDOW_SPENT"
     }:
-        # A previous close already routed this cycle to exact bulk coverage.
         return None
 
     task_id = lock.get("task_id", "")
@@ -9655,8 +9630,6 @@ def _review_committed_range(lock: dict, cycle: dict, force: bool,
     range_shas = (_git_capture(repo, "log", "--format=%H", f"{_base}..{review_head}").split()
                   if _authored or focused_range else [])
     if focused_range:
-        # Attribution helpers may observe a newer checkout. Only the commits
-        # reachable from the receipt's pinned tip can supply review material.
         eligible = set(range_shas)
         _authored = [sha for sha in _authored if sha in eligible]
         _peer_shas = [sha for sha in _peer_shas if sha in eligible]
@@ -10253,8 +10226,19 @@ def _end_change(args: dict) -> CallToolResult:
             )
         )])
 
-    # Range and per-path review share one deadline. An unanswered review
-    # retains the lock so a retry can resume from recorded coverage.
+    # Step 3b: SELF-adversarial review hard gate (worker-invoked, event-driven,
+    # complexity-gated). The independent evaluator is the orch sweep.
+    # A "sufficiently complex" change cannot close until an independent
+    # reviewer returns CLEAN. Trivial changes skip. Reviewer outage refuses
+    # the close (fail loudly). Runs AFTER the scored-cycle requirement and
+    # BEFORE the lock release, so a blocked review keeps the lock held.
+    # ONE CLOCK FOR THIS CLOSE (2026-10-18; reviewer findings ADV-12800-2/3 on cycle 12800).
+    # The gate above and the per-blob pass below are two passes of the SAME close, and the
+    # caller waits on ONE window. The clock starts here, above both, and the blob pass is
+    # handed only what is LEFT of it — capped at CLOSE_BLOBS_PER_WINDOW blob calls, since a
+    # blob call measures 180-220s and one window fits exactly one. Without this, a close
+    # could spend its whole range budget AND a full blob budget, which is what produced six
+    # 300s stalls with no verdict (cycles 12777/12779/12782/12792/12795/12797).
     close_started = time.monotonic()
     _eval_off = _EVAL is not None and _EVAL.backend == "off"   # no reviewer: no plan/blob review
     plan_block = None if _eval_off else _plan_review_gate(cycle_data or {})
@@ -10356,8 +10340,19 @@ def _end_change(args: dict) -> CallToolResult:
             ))], isError=True)
         landing_note = f"\n\n🛬 Landing: {focused_ref} is held back ({hold[1] or 'no reason given'})."
 
-    # Publish authorization only after review, tests and any queue or hold
-    # acknowledgement. The receipt covers the push range across cycles.
+    # Step 3c: write the push receipt.
+    #
+    # WHY IT GOES HERE and not only in _clear_close_refused(): the pre-push gate
+    # demands a receipt for the whole UNPUSHED RANGE, but the review is gated on
+    # THIS cycle's own diff — and a cycle that changed no code is skipped as
+    # "simple (0 lines, 0 files)". So a range whose commits were reviewed across
+    # several earlier cycles could never produce a receipt, and the push was
+    # blocked permanently. Observed 2026-10-07: cycle 10827 skipped its review,
+    # wrote no receipt, and the 6-commit range stayed unpushable with no way out.
+    #
+    # The close being PERMITTED is the authorisation event. A CLEAN review is one
+    # way to reach it, not the only one — so the receipt is written at the point
+    # the gate stops objecting, whichever path got us there.
     bulk_coverage = cycle_data.get("_bulk_coverage")
     receipt_options = {}
     if bulk_coverage is not None:
