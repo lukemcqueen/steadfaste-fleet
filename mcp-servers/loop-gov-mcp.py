@@ -2812,7 +2812,7 @@ def _bulk_blob_reviews(template: str, ctx: dict, candidates, run_reviewer,
 
 from fleet_lib.review_patch import valid_review_findings as _valid_review_findings  # noqa: E402
 from fleet_lib.review_patch import (  # noqa: E402
-    build_review_entry,
+    build_review_entry, bulk_blocker_siblings,
     bulk_context_matches as _bulk_context_matches,
     bulk_diff_identity as _bulk_diff_identity,
     bulk_git_timeout as _bulk_git_timeout,
@@ -2820,7 +2820,8 @@ from fleet_lib.review_patch import (  # noqa: E402
     bulk_reviewer_label as _bulk_reviewer_label,
     bulk_seconds_left as _bulk_seconds_left,
     unwritten_blocker_state as _unwritten_blocker_state,
-    read_bounded_review_patch, remember_unwritten_blockers, retire_unwritten_group, unwritten_groups, unwritten_versions,
+    next_bulk_blocker_scope, read_bounded_review_patch, remember_unwritten_blockers,
+    retire_unwritten_group, unwritten_groups, unwritten_versions,
 )
 
 
@@ -2843,13 +2844,7 @@ def _bulk_matching_rows(rows, keys, required_models=(), *, review_range=()):
 
 
 def _bulk_blocker_siblings(rows, paths):
-    siblings = set()
-    for path in paths:
-        row = rows.get(path)
-        if row and _blocking_findings(row["findings_json"])[0]:
-            siblings.update(json.loads(row["batch_context"] or "{}").keys())
-    return siblings
-
+    return bulk_blocker_siblings(rows, paths, lambda row: _blocking_findings(row["findings_json"])[0])
 
 
 def _bulk_blocker_versions(rows):
@@ -2858,20 +2853,7 @@ def _bulk_blocker_versions(rows):
 
 
 def _next_bulk_blocker_scope(rows, paths, available):
-    scopes = set()
-    pending = set(paths)
-    visited = set()
-    while pending:
-        path = pending.pop()
-        visited.add(path)
-        scope = frozenset(_bulk_blocker_siblings(rows, (path,)) & available)
-        if scope:
-            scopes.add(scope)
-            pending.update(scope - visited)
-    terminal = [scope for scope in scopes if not (_bulk_blocker_siblings(rows, scope) & available) - scope]
-    if scopes and not terminal:
-        raise ValueError("The durable blocking review scopes form a cycle and cannot be replaced independently.")
-    return min(terminal, key=lambda scope: tuple(sorted(scope)), default=frozenset())
+    return next_bulk_blocker_scope(rows, paths, available, _bulk_blocker_siblings)
 
 
 _BULK_SCAN_LIMIT = (

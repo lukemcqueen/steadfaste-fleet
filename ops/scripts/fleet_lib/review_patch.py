@@ -268,3 +268,29 @@ def read_bounded_review_patch(repo, path, args, deadline, limit):
         return read_git_patch(repo, args, deadline, limit)
     except ReviewPatchTooLarge as exc:
         raise review_entry_size_error(path, limit) from exc
+
+
+def next_bulk_blocker_scope(rows, paths, available, siblings):
+    scopes = set()
+    pending = set(paths)
+    visited = set()
+    while pending:
+        path = pending.pop()
+        visited.add(path)
+        scope = frozenset(siblings(rows, (path,)) & available)
+        if scope:
+            scopes.add(scope)
+            pending.update(scope - visited)
+    terminal = [scope for scope in scopes if not (siblings(rows, scope) & available) - scope]
+    if scopes and not terminal:
+        raise ValueError("The durable blocking review scopes form a cycle and cannot be replaced independently.")
+    return min(terminal, key=lambda scope: tuple(sorted(scope)), default=frozenset())
+
+
+def bulk_blocker_siblings(rows, paths, is_blocking):
+    siblings = set()
+    for path in paths:
+        row = rows.get(path)
+        if row and is_blocking(row):
+            siblings.update(json.loads(row["batch_context"] or "{}").keys())
+    return siblings
