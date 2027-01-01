@@ -283,12 +283,21 @@ def test_always_review_requires_an_exact_combined_receipt_before_push_and_deploy
     assert not repo.pending_combined_review.exists()
 
 
+def _passing_promotion_tests(host, monkeypatch):
+    """Stub test execution but write actual evidence for the exact candidate tree."""
+    def tests(_landing, tree, _base, _require_full=False):
+        host.test_receipt(tree)
+        return ""
+
+    monkeypatch.setattr(host.land.Landing, "tests", tests)
+
+
 @pytest.mark.parametrize("external_advance", [True, False])
 def test_later_push_resolves_the_earlier_pending_deployment(tmp_path, monkeypatch, external_advance):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
     _pinned_recovery_scripts(host)
-    monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")
+    _passing_promotion_tests(host, monkeypatch)
     monkeypatch.setattr(host.land, "deployment_command", lambda *args, **kwargs: 7)
     repo = host.land.Repo(host.main)
 
@@ -367,7 +376,7 @@ def test_unconfirmed_fleet_push_requires_a_reviewed_reclose_after_restoration(tm
             live_map.write_text(original)
         return 0
 
-    monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")
+    _passing_promotion_tests(host, monkeypatch)
     monkeypatch.setattr(host.land, "deployment_command", deployed)
     with monkeypatch.context() as timed:
         timed.setitem(host.land.GIT_LIMIT_S, "push", 1)
@@ -415,7 +424,7 @@ def test_acknowledged_fleet_push_rewound_before_refresh_retains_restoration_jour
             deployed.write_text(old_map)
         return 0
 
-    monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")
+    _passing_promotion_tests(host, monkeypatch)
     monkeypatch.setattr(host.land, "deployment_command", deployment)
     with monkeypatch.context() as during_push:
         during_push.setattr(host.land, "git", rewind_after_ack)
@@ -475,7 +484,7 @@ def test_fleet_recovers_when_an_acknowledged_push_rewinds_after_journal_removal(
     host.close(topic)
     repo = host.land.Repo(host.main)
     live, old_map, changed_map = _rewriting_push_hook(host, monkeypatch)
-    monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")
+    _passing_promotion_tests(host, monkeypatch)
 
     def interrupt(landing):
         assert not repo.in_flight.exists()
@@ -737,7 +746,7 @@ def test_fleet_rewind_of_an_accepted_push_requires_the_earlier_external_receipts
     candidate = host.branch("accepted", file="candidate.txt")
     tip = git(candidate, "rev-parse", "HEAD")
     host.close(candidate)
-    monkeypatch.setattr(host.land.Landing, "tests", lambda *a: "")
+    _passing_promotion_tests(host, monkeypatch)
     with monkeypatch.context() as interrupted:
         def stop_before_deploy(_landing):
             raise KeyboardInterrupt()
@@ -878,7 +887,7 @@ def test_fleet_retains_confirmed_checkout_move_until_successor_fast_forward_fini
     tip = git(topic, "rev-parse", "HEAD")
     host.close(topic)
     repo = host.land.Repo(host.main)
-    monkeypatch.setattr(host.land.Landing, "tests", lambda *a: "")
+    _passing_promotion_tests(host, monkeypatch)
 
     def interrupt_verifier(argv, *args, **kwargs):
         if argv[0] == sys.executable:
@@ -952,7 +961,7 @@ def test_unconfirmed_combined_fleet_push_holds_a_dependent_of_one_topic(tmp_path
             raise KeyboardInterrupt()
         return subprocess.CompletedProcess(args, 128, "", "fixture lost the push response")
 
-    monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")
+    _passing_promotion_tests(host, monkeypatch)
     monkeypatch.setattr(host.land, "deployment_command", lambda *a, **k: 0)
     with monkeypatch.context() as transient:
         transient.setattr(host.land, "git", lose_reply)
@@ -1015,7 +1024,7 @@ def test_a_rejected_push_keeps_its_snapshot_for_a_different_tip(tmp_path, monkey
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
     _pinned_recovery_scripts(host)
-    monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")
+    _passing_promotion_tests(host, monkeypatch)
     repo = host.land.Repo(host.main)
     repo.dir.mkdir(parents=True)
     first = host.branch("first", 1)
@@ -1069,7 +1078,7 @@ def test_pinned_recovery_holds_the_next_push_until_receipts_and_verification_pas
     if earlier_status in ("pending", "verified"):
         rollback_base = host.commit(host.main, "earlier.txt", "a previous deployment still needs verification\n")
         git(host.main, "push", "-q", "origin", "main")
-    monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")
+    _passing_promotion_tests(host, monkeypatch)
     rejected = host.branch("rejected", file="rejected.txt")
     host.close(rejected)
     _, old_map, post_hook_map = _rewriting_push_hook(host, monkeypatch)
@@ -1151,7 +1160,7 @@ def test_same_tip_waits_for_recovery_with_its_original_pre_push_map(tmp_path, mo
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
     _pinned_recovery_scripts(host)
-    monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")
+    _passing_promotion_tests(host, monkeypatch)
     repo = host.land.Repo(host.main)
     repo.dir.mkdir(parents=True)
     topic = host.branch("topic", 1)
@@ -1656,7 +1665,7 @@ def test_a_rejected_legacy_push_does_not_retry_against_an_advanced_remote(tmp_pa
         return subprocess.CompletedProcess(args, 1, "", "remote advanced")
 
     monkeypatch.setattr(host.land, "git", push)
-    monkeypatch.setattr(host.land.Landing, "tests", lambda *a: "")
+    _passing_promotion_tests(host, monkeypatch)
     result = host.run()
     assert len(pushed) == 1 and not host.on_main(ready)
     assert json.loads(repo.unresolved_maps.read_text())["restore_base"] == base
