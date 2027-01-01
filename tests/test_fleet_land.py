@@ -2105,7 +2105,36 @@ def test_queue_change_during_tests_prevents_stale_promotion(tmp_path, monkeypatc
     assert git(host.origin, "rev-parse", "refs/heads/" + host.land.CANDIDATE_BRANCH + tip) == tip
 
 
-def test_landing_cannot_reuse_targeted_receipt_for_selector_required_full_suite(host):
+@pytest.mark.parametrize("queue_change", ["hold", "supersede", "rewrite"])
+@pytest.mark.parametrize("publish_only", [False, True])
+def test_candidate_withdrawn_during_assembly_is_never_published(tmp_path, monkeypatch, queue_change, publish_only):
+    host = Host(tmp_path, monkeypatch, publish=True)
+    topic = host.branch("one", 1)
+    host.close(topic)
+    base = git(host.origin, "rev-parse", "main")
+    landing = host.land.Landing(host.land.Repo(host.main))
+    merge = landing.merge
+
+    def withdraw(tree, records):
+        merged = merge(tree, records)
+        if queue_change == "hold":
+            host.close(topic, hold="operator withdrew the candidate")
+        elif queue_change == "supersede":
+            host.commit(topic, "next.txt", "replacement")
+            host.close(topic)
+        else:
+            git(topic, "reset", "--hard", base)
+        return merged
+
+    monkeypatch.setattr(landing, "merge", withdraw)
+    with pytest.raises(host.land.Stop, match="landing queue changed before publishing"):
+        landing.attempt(landing.candidates(), publish_only=publish_only)
+    assert not git(host.origin, "for-each-ref", "refs/heads/ci/fleet-landing")
+    assert git(host.origin, "rev-parse", "main") == base
+    assert not host.runs()
+
+
+def test_landing_cannot_reuse_targeted_receipt_for_selector_required_full_suite(host, monkeypatch):
     topic = host.branch("one", 1)
     tip = host.commit(topic, "conftest.py", "# changed test infrastructure\n")
     base = git(host.origin, "rev-parse", "main")
@@ -2119,8 +2148,17 @@ def test_landing_cannot_reuse_targeted_receipt_for_selector_required_full_suite(
     assert not checker.touches_always_review(topic, base, tip)
     found, reason = checker.scan(host.state, host.main.name, topic, base, tip, need_full=False)
     assert found is None and "a full run is needed" in reason
+    scan = checker.scan
+    requirements = []
+
+    def capture(state, slug, repo, tested_base, tested_tip, need_full=False):
+        requirements.append(need_full)
+        return scan(state, slug, repo, tested_base, tested_tip, need_full)
+
+    monkeypatch.setattr(checker, "scan", capture)
     host.close(topic)
     assert host.run()["landed"] == ["one"]
+    assert requirements == [True]
     assert host.runs() == [f"fleet-test.sh --full --alone --base {base}"]
 
 

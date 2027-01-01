@@ -1112,11 +1112,10 @@ class Landing:
         fleet = self.is_fleet()
         trc = _pinned_receipt_lib("test-receipt-check", tree) if fleet else _lib("test-receipt-check")
         tip = out(tree, "rev-parse", "HEAD")
-        need_full = require_full or trc.touches_always_review(tree, base, tip)
-        if trc.scan(state_dir(), self.repo.slug, tree, base, tip, need_full)[0]:
+        full = self.needs_full_tests(tree, base, require_full or trc.touches_always_review(tree, base, tip))
+        if trc.scan(state_dir(), self.repo.slug, tree, base, tip, full)[0]:
             self.say("tests: a receipt covers this result already")
             return ""
-        full = self.needs_full_tests(tree, base, need_full)
         on_ci = full and self.hosted_ci(tree)
         cmd = ["bash", str(HERE / "ci-offload.sh"), "--full", "--landing"] if on_ci else \
               ["bash", str(HERE / "fleet-test.sh"), *(["--full", "--alone"] if full else [])]
@@ -1282,6 +1281,10 @@ class Landing:
                         if not checker.scan_covering(state_dir(), self.repo.slug, tip, base, repo=tree)[0]:
                             raise Stop(f"no review receipt for staged landing range {base}..{tip}; "
                                        f"review the retained commit at {COMBINED_REVIEW_REF}")
+                with self.repo.queue_lock():
+                    queued = {record["branch"]: record for record in self.repo.records(include_landed=True)}
+                    if any(queued.get(record["branch"]) != record for record in merged):
+                        raise Stop(f"the landing queue changed before publishing {tip[:9]}")
                 self.publish_candidate(tree, base, tip)
                 if publish_only:
                     return True
