@@ -703,7 +703,8 @@ def record(repo: Repo, cycle: str, task: str, hold: str, expect_tip: str = "", q
             return f"{branch} is held back ({hold}): it lands after a later close without `Hold landing:`"
         observed_main = git(repo.path, "rev-parse", "--verify", MAIN).stdout.strip()
         queued = read_json(path)
-        if queue_only or queued.get("tip") != tip or not queued.get("pending_close"):
+        if (queue_only or queued.get("tip") != tip or queued.get("cycle") != cycle
+                or not queued.get("pending_close")):
             queued = {"branch": branch, "tip": tip, "cycle": cycle, "task": task,
                       "repo": str(repo.main), "observed_main": observed_main, "at": time.time()}
             if queue_only:
@@ -1088,9 +1089,7 @@ class Landing:
         ref = "refs/heads/" + branch
         observed = out(tree, "ls-remote", "--refs", "origin", ref, lock_fd=self.lock_fd, **self.recovery_guard)
         with self.repo.queue_lock() as queue_fd:
-            queued = {record["branch"]: record for record in self.repo.records(include_landed=True)}
-            if any(queued.get(record["branch"]) != record for record in merged):
-                raise Stop(f"the landing queue changed before publishing {tip[:9]}")
+            self.check_candidate_queue(base, tip, merged, "before publishing")
             if not observed:
                 # Serialize staging with holds. Bound the time a slow remote can occupy the queue.
                 result = git(tree, "push", "origin", f"{tip}:{ref}", f"--force-with-lease={ref}:",
@@ -1231,22 +1230,33 @@ class Landing:
         # should not consume the ready records before the follow-up fetch reconciles it.
         self.save(prune=False)
 
+    def check_candidate_queue(self, base, tip, merged, phase):
+        queued = {record["branch"]: record for record in self.repo.records(include_landed=True)}
+        if any(queued.get(record["branch"]) != record for record in merged):
+            raise Stop(f"the landing queue changed {phase} {tip[:9]}")
+        pending = read_json(self.repo.pending_combined_review)
+        cohorts = []
+        for candidate in {record["tip"] for record in merged}:
+            path = self.repo.dir / f"combined-cohort-{candidate}.json"
+            if path.exists():
+                cohorts.append(read_json(path).get("cohort", ()))
+            elif candidate == pending.get("tip") and pending.get("version") == 2:
+                cohorts.append(pending.get("cohort", ()))
+        if not cohorts:
+            return
+        sources = {tuple(entry) for cohort in cohorts for entry in cohort}
+        eligible = self.reviewed_candidates(
+            [record for branch, sha in sources if (record := queued.get(branch)) is not None
+             and record["tip"] == sha and not self.failure_for(record)], base)
+        missing = sources - {(record["branch"], record["tip"]) for record in eligible}
+        if not all(cohorts) or any(not is_ancestor(self.repo.main, sha, base, strict=True) for _, sha in missing):
+            raise Stop("the retained combined candidate includes withdrawn source work; "
+                       "hold its named review branch so the remaining work can be assembled")
+
     def pending_combined_candidate(self, base, reviewed):
         pending = read_json(self.repo.pending_combined_review)
         tip = pending.get("tip")
         current = {(r["branch"], r["tip"]) for r in reviewed}
-        for candidate in {sha for _, sha in current}:
-            path = self.repo.dir / f"combined-cohort-{candidate}.json"
-            if path.exists():
-                cohort = read_json(path).get("cohort", ())
-            elif candidate == tip and pending.get("version") == 2:
-                cohort = pending.get("cohort", ())
-            else:
-                continue
-            missing = {tuple(entry) for entry in cohort} - current
-            if not cohort or any(not is_ancestor(self.repo.main, sha, base, strict=True) for _, sha in missing):
-                raise Stop("the retained combined candidate includes withdrawn source work; "
-                           "hold its named review branch so the remaining work can be assembled")
         if not tip or pending.get("version") != 2:
             return base, None
         original = {tuple(entry) for entry in pending.get("cohort", [])}
@@ -1353,9 +1363,7 @@ class Landing:
                     self.retain_combined_review(base, tip, merged)
                     raise Stop(f"review coverage changed while testing exact landing range {review_base}..{tip}")
                 with self.repo.queue_lock():
-                    queued = {record["branch"]: record for record in self.repo.records(include_landed=True)}
-                    if any(queued.get(record["branch"]) != record for record in merged):
-                        raise Stop(f"the landing queue changed while testing {tip[:9]}; the candidate was not promoted")
+                    self.check_candidate_queue(base, tip, merged, "while testing")
                     # A detached combined merge may have no branch of its own.
                     out(self.repo.main, "update-ref", RECOVERY_REFS + tip, tip)
                     write_json(self.repo.in_flight, journal)

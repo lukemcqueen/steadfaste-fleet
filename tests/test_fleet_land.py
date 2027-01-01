@@ -356,6 +356,30 @@ def test_named_retained_candidate_cannot_reintroduce_withdrawn_work(
     assert not host.runs()
 
 
+def test_named_aggregate_can_land_in_fallback_when_its_constituents_are_still_eligible(tmp_path, monkeypatch):
+    host = Host(tmp_path, monkeypatch, publish=True)
+    one = host.branch("one", file="first.py")
+    two = host.branch("two", file="second.py")
+    failing = host.branch("failing", file="fails.py")
+    landing = host.land.Landing(host.land.Repo(host.main))
+    base = landing.fetch()
+    named = host.tmp / "named-candidate"
+    git(host.main, "worktree", "add", "-q", "-b", "named-candidate", str(named), base)
+    git(named, "merge", "--no-edit", git(one, "rev-parse", "HEAD"))
+    git(named, "merge", "--no-edit", git(two, "rev-parse", "HEAD"))
+    tip = git(named, "rev-parse", "HEAD")
+    host.receipt(named, tip)
+    for branch in (named, one, two):
+        host.close(branch)
+    landing.retain_combined_review(base, tip, [rec for rec in landing.candidates() if rec["branch"] != "named-candidate"])
+    host.close(failing)
+    host.runner('test ! -f fails.py')
+    result = host.run()
+    assert result["landed"] == ["named-candidate"]
+    assert git(host.origin, "rev-parse", "main") == tip
+    assert host.on_main(one) and host.on_main(two) and not host.on_main(failing)
+
+
 def test_retained_candidate_tracks_only_the_successfully_merged_records(tmp_path, monkeypatch):
     host = Host(tmp_path, monkeypatch, publish=True)
     one = host.branch("one", 1)
@@ -1828,6 +1852,18 @@ def test_exact_ready_record_survives_worker_start_failure(host, monkeypatch):
     assert result == f"queued {tip}; worker startup failed: process unavailable"
     assert [record["tip"] for record in repo.records()] == [tip]
     assert host.land.sweep() == 0 and host.started == [("--if-idle",)]
+
+def test_ordinary_close_supersedes_interrupted_delegated_close_at_same_tip(host):
+    tree = host.branch("one", 1)
+    repo = host.land.Repo(tree)
+    tip = git(tree, "rev-parse", "HEAD")
+    assert host.land.record(repo, "7", "interrupted", "", expect_tip=tip, queue_only=True) == f"queued {tip}"
+    host.receipt(tree, tip, cycle=8)
+    assert "repository release worker" in host.land.record(repo, "8", "complete", "")
+    queued = host.land.read_json(repo.record_path("one"))
+    assert queued["cycle"] == "8" and "pending_close" not in queued
+    assert host.run()["landed"] == ["one"]
+
 
 def test_incomplete_close_cannot_publish_a_reviewed_queued_tip(tmp_path, monkeypatch):
     host = Host(tmp_path, monkeypatch, publish=True)
