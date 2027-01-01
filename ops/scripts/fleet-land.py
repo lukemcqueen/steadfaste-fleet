@@ -455,10 +455,9 @@ def _guard_command(command, limit, capture, lock_fd=None):
     return confirmed(proc.returncode if proc.returncode >= 0 else 128 - proc.returncode)
 
 
-def _timed_command(command, limit, lock_fd, *, capture=False, guard_script=None, **kwargs):
-    # The detached guard, not the worker or the job, owns the inherited fd.
-    # It can enforce the deadline after the worker dies. The job does not
-    # inherit the fd, so background descendants cannot retain it on exit.
+def _timed_command(command, limit, lock_fd, *, capture=False, guard_script=None, held_fds=(), **kwargs):
+    # The detached guard keeps the worker's locks if the worker dies.
+    # The guarded job does not inherit these descriptors.
     guard = [sys.executable, str(guard_script or __file__), "_guard",
              str(limit), "capture" if capture else "stream"]
     if lock_fd is not None:
@@ -467,9 +466,10 @@ def _timed_command(command, limit, lock_fd, *, capture=False, guard_script=None,
         _arm_process_hold(lock_fd)
         guard.append(f"--lock-fd={lock_fd}")
     streams = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE} if capture else {}
+    pass_fds = held_fds if lock_fd is None else (lock_fd, *held_fds)
     try:
         worker = _spawn_job([*guard, *command], stdin=subprocess.DEVNULL, start_new_session=True,
-                            pass_fds=() if lock_fd is None else (lock_fd,), text=True, **streams, **kwargs)
+                            pass_fds=pass_fds, text=True, **streams, **kwargs)
     except JobNotStarted as exc:
         if lock_fd is not None:
             _clear_process_hold(lock_fd)
@@ -578,7 +578,7 @@ class Repo:
         self.dir.mkdir(parents=True, exist_ok=True)
         with (self.dir / "queue.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            yield
+            yield lock.fileno()
 
     def remove_record(self, record):
         path = self.record_path(record["branch"])
@@ -1085,14 +1085,14 @@ class Landing:
         branch = CANDIDATE_BRANCH + tip + suffix
         ref = "refs/heads/" + branch
         observed = out(tree, "ls-remote", "--refs", "origin", ref, lock_fd=self.lock_fd, **self.recovery_guard)
-        with self.repo.queue_lock():
+        with self.repo.queue_lock() as queue_fd:
             queued = {record["branch"]: record for record in self.repo.records(include_landed=True)}
             if any(queued.get(record["branch"]) != record for record in merged):
                 raise Stop(f"the landing queue changed before publishing {tip[:9]}")
             if not observed:
                 # Serialize staging with holds. Bound the time a slow remote can occupy the queue.
                 result = git(tree, "push", "origin", f"{tip}:{ref}", f"--force-with-lease={ref}:",
-                             lock_fd=self.lock_fd, limit_s=60, **self.recovery_guard)
+                             lock_fd=self.lock_fd, limit_s=60, held_fds=(queue_fd,), **self.recovery_guard)
         if not observed:
             # A race may have created the same ref. The actual remote commit is the authority.
             observed = out(tree, "ls-remote", "--refs", "origin", ref, lock_fd=self.lock_fd, **self.recovery_guard)
@@ -1232,13 +1232,18 @@ class Landing:
     def pending_combined_candidate(self, base, reviewed):
         pending = read_json(self.repo.pending_combined_review)
         tip = pending.get("tip")
-        if not tip or pending.get("base") != base or pending.get("version") != 2:
+        if not tip or pending.get("version") != 2:
             return base, None
         original = {tuple(entry) for entry in pending.get("cohort", [])}
         current = {(r["branch"], r["tip"]) for r in reviewed}
-        # The entire original cohort must still be present, including a
-        # fast-forwarded branch whose tip also happens to be the retained tip.
-        if not original or not original <= current or any(sha != tip for _, sha in current - original):
+        if any(sha == tip for _, sha in current):
+            missing = original - current
+            if not original or any(not is_ancestor(self.repo.main, sha, base, strict=True) for _, sha in missing):
+                raise Stop("the retained combined candidate includes withdrawn source work; "
+                           "hold its named review branch so the remaining work can be assembled")
+        if pending.get("base") != base or not original or not original <= current or any(
+            sha != tip for _, sha in current - original
+        ):
             return base, None
         actual = git(self.repo.main, "rev-parse", "--verify", "--quiet", COMBINED_REVIEW_REF)
         if actual.returncode or actual.stdout.strip() != tip or not is_ancestor(self.repo.main, base, tip, strict=True):

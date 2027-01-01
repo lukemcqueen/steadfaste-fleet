@@ -312,6 +312,69 @@ def test_fleet_retains_combined_protected_candidate_when_staging_review_is_missi
     assert not host.on_main(first) and not host.on_main(second)
 
 
+@pytest.mark.parametrize("publish_only", [False, True])
+def test_named_retained_candidate_cannot_reintroduce_withdrawn_work(tmp_path, monkeypatch, publish_only):
+    host = Host(tmp_path, monkeypatch, publish=True)
+    one = host.branch("one", file="first.py")
+    two = host.branch("two", file="second.py")
+    host.close(one)
+    host.close(two)
+    repo = host.land.Repo(host.main)
+    landing = host.land.Landing(repo)
+    base = landing.fetch()
+    reviewed = landing.candidates()
+    named = host.tmp / "named-candidate"
+    git(host.main, "worktree", "add", "-q", "-b", "named-candidate", str(named), base)
+    git(named, "merge", "--no-edit", git(one, "rev-parse", "HEAD"))
+    git(named, "merge", "--no-edit", git(two, "rev-parse", "HEAD"))
+    tip = git(named, "rev-parse", "HEAD")
+    landing.retain_combined_review(base, tip, reviewed)
+    host.receipt(named, tip)
+    host.close(named)
+    host.close(one, hold="withdraw first change")
+    with pytest.raises(host.land.Stop, match="includes withdrawn source work"):
+        landing.attempt(landing.candidates(), publish_only=publish_only)
+    assert not git(host.origin, "for-each-ref", "refs/heads/ci/")
+    assert git(host.origin, "rev-parse", "main") == base
+    assert not host.runs()
+
+
+def test_staging_guard_keeps_holds_serialized_after_worker_death(tmp_path, monkeypatch):
+    host = Host(tmp_path, monkeypatch, publish=True)
+    topic = host.branch("one", 1)
+    host.close(topic)
+    base = git(host.origin, "rev-parse", "main")
+    tip = git(topic, "rev-parse", "HEAD")
+    hook, started, release = host.hooks / "pre-push", tmp_path / "started", tmp_path / "release"
+    hook.write_text(f'#!/bin/bash\ntouch "{started}"\nwhile [[ ! -e "{release}" ]]; do sleep 0.05; done\n')
+    hook.chmod(0o755)
+    land = [sys.executable, str(host.scripts / "fleet-land.py")]
+    with subprocess.Popen([*land, "run", "--repo", str(host.main)], stdout=subprocess.DEVNULL) as worker:
+        try:
+            deadline = time.monotonic() + 20
+            while not started.exists() and worker.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert started.exists()
+            worker.kill()
+            assert worker.wait(10) == -signal.SIGKILL
+            command = [*land, "record", "--repo", str(topic), "--cycle", "8", "--task", "hold", "--hold", "withdraw"]
+            with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as hold:
+                try:
+                    with pytest.raises(subprocess.TimeoutExpired):
+                        hold.wait(0.5)
+                finally:
+                    release.touch()
+                assert "held back" in hold.communicate(timeout=15)[0]
+                assert hold.returncode == 0
+        finally:
+            release.touch()
+            if worker.poll() is None:
+                worker.kill()
+    assert git(host.origin, "rev-parse", "refs/heads/" + host.land.CANDIDATE_BRANCH + tip) == tip
+    assert git(host.origin, "rev-parse", "main") == base
+    assert not host.land.Repo(topic).record_path("one").exists()
+
+
 def test_pending_deploy_waits_for_interrupted_push_journal_reconciliation(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
