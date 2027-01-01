@@ -1,6 +1,7 @@
-"""Read bounded Git review material without modifying the checkout."""
+"""Read and pack bounded Git review material."""
 from __future__ import annotations
 
+import json
 import os
 import selectors
 import subprocess
@@ -45,3 +46,33 @@ def read_git_patch(repo, args, deadline: float, max_bytes: int) -> str:
             if proc.poll() is None:
                 proc.kill()
     return output.decode("utf-8")
+
+
+
+def pack_review_entries(metadata, candidates, max_files, max_bytes, required_paths):
+    """Keep exact entries whole and reject original groups that exceed a request."""
+    files, oversized = [], []
+    envelope_size = len(json.dumps({**metadata, "files": []}, ensure_ascii=False).encode())
+    if required_paths:
+        sizes = {entry["path"]: size for entry, size in candidates}
+        if len(required_paths) > max_files:
+            return [], [f"The original blocking review requires {len(required_paths)} paths, "
+                        f"over the {max_files}-path limit. Reduce the range by reverting unrelated "
+                        "changes in the original group to the target branch, then rerun focused tests."]
+        if required_paths <= sizes.keys():
+            required_bytes = envelope_size + sum(sizes[path] for path in required_paths)
+            if required_bytes > max_bytes:
+                return [], [f"The original blocking review requires {required_bytes} bytes together, "
+                            f"over the {max_bytes}-byte batch limit. Reduce the replacement "
+                            "patches or revert unrelated changes in the original group to the target branch, "
+                            "then rerun focused tests and retry the complete group."]
+    material_bytes = envelope_size
+    for entry, size in candidates:
+        if envelope_size + size > max_bytes:
+            oversized.append(f"The review entry for {entry['path']!r} cannot fit in the batch.")
+            continue
+        if len(files) >= max_files or material_bytes + size > max_bytes:
+            break
+        material_bytes += size
+        files.append(entry)
+    return sorted(files, key=lambda file: file["path"]), oversized

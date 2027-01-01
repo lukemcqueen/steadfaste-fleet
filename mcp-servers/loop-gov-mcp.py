@@ -2869,8 +2869,6 @@ def _bulk_blob_reviews(template: str, ctx: dict, candidates, run_reviewer,
     if lines.count(REVIEW_MARKER) != 1:
         raise ValueError("reviewer template must have one standalone material marker")
     instructions = "\n".join(lines[:lines.index(REVIEW_MARKER)])
-    files = []
-    oversized = []
     metadata = {"cycle_id": ctx.get("cycle_id", 0), "task_id": ctx.get("task_id", ""),
                 "description": ctx.get("description", "")}
     evidence = ctx.get("close_evidence")
@@ -2878,32 +2876,11 @@ def _bulk_blob_reviews(template: str, ctx: dict, candidates, run_reviewer,
         metadata["close_evidence"] = evidence
     if reverted := ctx.get("reverted_siblings"):
         metadata["unchanged_original_siblings"] = reverted
-    envelope_size = len(json.dumps({**metadata, "files": []}, ensure_ascii=False).encode())
-    if required_paths:
-        sizes = {entry["path"]: size for entry, size in candidates}
-        if len(required_paths) > max_files:
-            return {}, [f"The original blocking review requires {len(required_paths)} paths, "
-                        f"over the {max_files}-path limit. Reduce the range by reverting unrelated "
-                        "changes in the original group to the target branch, then rerun focused tests."], ""
-        if required_paths <= sizes.keys():
-            required_bytes = envelope_size + sum(sizes[path] for path in required_paths)
-            if required_bytes > BULK_REVIEW_INPUT_BYTES:
-                return {}, [f"The original blocking review requires {required_bytes} bytes together, "
-                            f"over the {BULK_REVIEW_INPUT_BYTES}-byte batch limit. Reduce the replacement "
-                            "patches or revert unrelated changes in the original group to the target branch, "
-                            "then rerun focused tests and retry the complete group."], ""
-    material_bytes = envelope_size
-    for entry, size in candidates:
-        if envelope_size + size > BULK_REVIEW_INPUT_BYTES:
-            oversized.append(f"The review entry for {entry['path']!r} cannot fit in the batch.")
-            continue
-        if len(files) >= max_files or material_bytes + size > BULK_REVIEW_INPUT_BYTES:
-            break
-        material_bytes += size
-        files.append(entry)
+    from fleet_lib.review_patch import pack_review_entries
+
+    files, oversized = pack_review_entries(metadata, candidates, max_files, BULK_REVIEW_INPUT_BYTES, required_paths)
     if not files:
         return {}, oversized, ""
-    files.sort(key=lambda file: file["path"])
     prompt = (
         f"{instructions}\n{BULK_REVIEW_INSTRUCTIONS}\n\n{REVIEW_MARKER}\n"
         + json.dumps({**metadata, "files": files}, ensure_ascii=False)
