@@ -12,6 +12,13 @@ class ReviewPatchTooLarge(ValueError):
     pass
 
 
+def review_entry_size_error(path, limit, *, entry_bytes=None):
+    measured = f" ({entry_bytes} bytes)" if entry_bytes is not None else ""
+    return ValueError(f"The review entry for {path!r} exceeds the individual file limit "
+                      f"of {limit} bytes{measured}. Reduce the replacement patch "
+                      "or revert unrelated changes to the target branch, then rerun focused tests.")
+
+
 def read_git_patch(repo, args, deadline: float, max_bytes: int) -> str:
     """Return complete text or refuse, with the same deadline for read and exit."""
     deadline = min(deadline, time.monotonic() + 15)

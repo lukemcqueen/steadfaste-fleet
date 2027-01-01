@@ -18,6 +18,7 @@ for one session, only caught later by the doctor at push time.
 
 import importlib.util
 import os
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -64,6 +65,9 @@ def isolated(monkeypatch):
         for argv in (["git", "init", "-q"], ["git", "add", "-A"]):
             sp.run(argv, cwd=repo, env=env, check=True, capture_output=True)
         (repo / "readme.txt").write_text("tiny sandbox change\n")
+        worker = Path("ops/scripts/fleet-land.py")
+        (repo / worker).parent.mkdir(parents=True)
+        shutil.copyfile(_MCP_PATH.parents[1] / worker, repo / worker)
         sp.run(["git", "add", "-A"], cwd=repo, env=env, check=True, capture_output=True)
         sp.run(["git", "commit", "-qm", "tiny"], cwd=repo, env=env, check=True, capture_output=True)
         mcp.HOME = tmp
@@ -146,6 +150,38 @@ class TestEndChangeRequiresScoredCycle:
         assert f"queued {tip}" in result.content[0].text
         assert receipts == [tip]
         assert not lock.exists()
+
+    @pytest.mark.parametrize("worker_damage", ["missing", "modified"])
+    def test_invalid_source_worker_cannot_acknowledge_delegated_tests(self, isolated, monkeypatch, worker_damage):
+        repo = isolated / "steadfaste-fleet"
+        args = {"session_id": "sess_worker", "task_id": "task-worker"}
+        mcp._begin_change({**args, "description": "verify release worker integrity"})
+        tip = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+        ref = subprocess.check_output(["git", "symbolic-ref", "HEAD"], text=True).strip()
+        worker = repo / "ops/scripts/fleet-land.py"
+        if worker_damage == "missing":
+            worker.unlink()
+        else:
+            worker.write_text(f"print('queued {tip}')\n")
+
+        deployed = isolated / "deploy/scripts/fleet-land.py"
+        deployed.parent.mkdir(parents=True)
+        deployed.write_text(f"print('queued {tip}')\n")
+        monkeypatch.setenv("FLEET_DEPLOY_HOME", str(deployed.parent.parent))
+        monkeypatch.delenv("FLEET_NO_HARNESS_CLEANUP", raising=False)
+
+        def focused_review(_lock, cycle):
+            cycle.update(_focused_review_range=("a" * 40, tip), _focused_review_ref=ref)
+
+        monkeypatch.setattr(mcp, "_focused_review_gate", focused_review)
+        monkeypatch.setattr(mcp, "_adversarial_review_gate", lambda *_, **__: None)
+        monkeypatch.setattr(mcp, "_review_bulk_gate", lambda *_, **__: None)
+        monkeypatch.setattr(mcp, "_landing_owns_release_tests", lambda *_: True)
+        monkeypatch.setattr(mcp, "_write_review_receipt", lambda *_, **__: pytest.fail("worker cannot authorize a receipt"))
+        result = mcp._end_change({**args, "note": "Focused tests passed", "completeness": 9,
+                                  "quality": 9, "progress": 9})
+        assert "exact source release worker is missing or differs" in result.content[0].text
+        assert (isolated / "state" / ".governance-sess_worker.json").exists()
 
     @pytest.mark.parametrize("note", ["Tests passed", "Tests passed\nHold landing: wait for the operator"])
     @pytest.mark.parametrize("advance_branch", [False, True])

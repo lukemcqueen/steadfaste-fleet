@@ -21,6 +21,7 @@ Loads the REPO source, not the deployed copy, so it is runnable before a deploy.
 Run: python3 -m pytest tests/test_receipt_repo_identity.py -q
 """
 
+import ast
 import importlib.util
 import json
 import os
@@ -188,9 +189,10 @@ def test_every_refusal_marker_site_passes_the_resolved_lock():
     already holds the lock, so every call site must pass it.
     """
     src = _SRC.read_text()
-    calls = _call_arguments(src, "_mark_close_refused")
+    calls = [node for node in ast.walk(ast.parse(src)) if isinstance(node, ast.Call)
+             and isinstance(node.func, ast.Name) and node.func.id == "_mark_close_refused"]
     assert calls, "expected the refusal marker call sites to exist"
-    bad = [c for c in calls if not c.replace("\n", " ").strip().endswith("lock")]
+    bad = [call.lineno for call in calls if len(call.args) < 4 or ast.unparse(call.args[3]) != "lock"]
     assert not bad, f"these sites would fall back to _read_lock(None): {bad}"
     print(f"  all {len(calls)} refusal-marker sites pass the resolved lock ✓")
 

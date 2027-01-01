@@ -381,7 +381,8 @@ def test_timed_out_range_rereview_cannot_be_resolved_by_cached_paths(gov, monkey
     assert mod._stored_review(cycle_id)["verdict"] == "CLEAN"
 
 
-def test_rebased_range_blocker_needs_fresh_evidence_and_replacement_review(gov, monkeypatch):
+@pytest.mark.parametrize("oversized", [False, True])
+def test_rebased_range_blocker_needs_fresh_evidence_and_replacement_review(gov, monkeypatch, oversized):
     mod, state = gov
     repo = Path.cwd()
 
@@ -399,7 +400,11 @@ def test_rebased_range_blocker_needs_fresh_evidence_and_replacement_review(gov, 
     new_base = git("rev-parse", "HEAD")
     git("switch", "-q", work_branch)
     git("rebase", new_base)
-    (repo / "peer.txt").write_text("peer work within the publication range\n")
+    peer = "peer work within the publication range\n"
+    if oversized:
+        peer = "before\n" * 200 + peer + "after\n" * 200
+        monkeypatch.setattr(mod, "DIFF_CHAR_BUDGET", 1024)
+    (repo / "peer.txt").write_text(peer)
     git("add", "peer.txt")
     git("-c", "user.name=Peer", "commit", "-qm", "peer commit")
     git("config", "remote.origin.url", ".")
@@ -430,8 +435,12 @@ def test_rebased_range_blocker_needs_fresh_evidence_and_replacement_review(gov, 
     ordinary = mod._end_change({**args, "completeness": 8, "quality": 8, "progress": 8})
     assert "blocking range verdict is still active" in ordinary.content[0].text and not calls
     assert mod._stored_review(cycle_id)["verdict"] == "FINDINGS" and _locks(state)
-    accepted = mod._rereview_change({**args, "note": args["note"] + " and reviewed the peer commit"})
-    assert "re-reviewed and CLEAN" in accepted.content[0].text and len(calls) == 1
+    result = mod._rereview_change({**args, "note": args["note"] + " and reviewed the peer commit"})
+    if oversized:
+        assert "complete tested range" in result.content[0].text and not calls
+        assert mod._stored_review(cycle_id)["verdict"] == "FINDINGS" and _locks(state)
+    else:
+        assert "re-reviewed and CLEAN" in result.content[0].text and len(calls) == 1
 
 
 @pytest.mark.parametrize("reviewer_id", ["bulk", "per-blob"])

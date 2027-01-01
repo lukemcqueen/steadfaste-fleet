@@ -2813,20 +2813,13 @@ def _check_local_review_tip(repo, tip):
         raise _FocusedReviewRangeChanged("The local review tip changed. Review the new commit.")
 
 
-def _bulk_file_size_error(path, *, entry_bytes=None):
-    measured = f" ({entry_bytes} bytes)" if entry_bytes is not None else ""
-    return ValueError(f"The review entry for {path!r} exceeds the individual file limit "
-                      f"of {BULK_REVIEW_FILE_BYTES} bytes{measured}. Reduce the replacement patch "
-                      "or revert unrelated changes to the target branch, then rerun focused tests.")
-
-
 def _bulk_patch(repo, path, args, deadline):
-    from fleet_lib.review_patch import ReviewPatchTooLarge, read_git_patch
+    from fleet_lib.review_patch import ReviewPatchTooLarge, read_git_patch, review_entry_size_error
 
     try:
         return read_git_patch(repo, args, deadline, BULK_REVIEW_FILE_BYTES)
     except ReviewPatchTooLarge as exc:
-        raise _bulk_file_size_error(path) from exc
+        raise review_entry_size_error(path, BULK_REVIEW_FILE_BYTES) from exc
 
 
 def _bulk_file(repo: Path, base: str, head: str, path: str, sha: str,
@@ -2845,7 +2838,9 @@ def _bulk_file(repo: Path, base: str, head: str, path: str, sha: str,
     entry = {"path": path, "blob_sha": sha, "diff": diff}
     entry_bytes = len(json.dumps(entry, ensure_ascii=False).encode())
     if entry_bytes > BULK_REVIEW_FILE_BYTES:
-        raise _bulk_file_size_error(path, entry_bytes=entry_bytes)
+        from fleet_lib.review_patch import review_entry_size_error
+
+        raise review_entry_size_error(path, BULK_REVIEW_FILE_BYTES, entry_bytes=entry_bytes)
     return entry, entry_bytes + 2
 
 
@@ -9633,6 +9628,8 @@ def _review_committed_range(lock: dict, cycle: dict, force: bool,
     # Bound the diff so a huge change still fits the reviewer (head+tail, with the
     # cut DISCLOSED — see _bound_diff; a silent mid-line cut made a reviewer report
     # committed evidence as missing).
+    if replacement and len(diff_text) > (DIFF_CHAR_BUDGET_DOCS if _range_is_docs_only(diff_text) else DIFF_CHAR_BUDGET):
+        raise ValueError("the replacement review needs the complete tested range, which exceeds the review budget")
     diff_text = _bound_diff(diff_text)
 
     template = _review_template_text(repo)
@@ -9996,9 +9993,13 @@ def _record_landing(lock: dict, cycle_id: int, note: str, *, expect_tip: str = "
     if os.environ.get("FLEET_NO_HARNESS_CLEANUP") == "1" or _EVAL is not None:
         return ""                           # test isolation / eval mode
     script, repo = _cleanup_script("fleet-land.py"), _lock_repo(lock)
-    source_worker = _TEST_RECEIPT_CHECK.parent.parent / "fleet-land.py"
-    if expect_tip and source_worker.is_file():
-        script = source_worker
+    if repo and expect_tip and _git_common_dir(repo) == (HOME / "steadfaste-fleet" / ".git").resolve():
+        path = "ops/scripts/fleet-land.py"
+        script = repo / path
+        expected = _git_capture(repo, "rev-parse", "--verify", f"{expect_tip}:{path}").strip()
+        if (not expected or script.is_symlink()
+                or _git_capture(repo, "hash-object", "--no-filters", "--", path).strip() != expected):
+            return "the exact source release worker is missing or differs from the reviewed commit"
     if script is None or not repo:
         return ""
     hold = _HOLD_LANDING.search(note)
