@@ -107,8 +107,6 @@ def test_automated_sync_never_rebases_the_permanent_checkout(fleet_env, entry_po
         (clone / "ops/scripts/fleet-update.sh").write_text(
             f"#!/bin/bash\ntouch {shlex.quote(str(deployed))}\nexit 3\n")
         source_git("add", "docs/fleet-committers.txt", "ops/scripts/fleet-update.sh")
-        # A missing tracking ref used to make the local-work check look empty.
-        source_git("update-ref", "-d", "refs/remotes/origin/main")
     source_git("commit", "-m", "local commit")
     local = source_git("rev-parse", "HEAD")
 
@@ -121,6 +119,11 @@ def test_automated_sync_never_rebases_the_permanent_checkout(fleet_env, entry_po
     pre_rebase.chmod(0o755)
     source_git("config", "core.hooksPath", str(hooks))
 
+    # A push can itself update origin/main. Prove each command fetches it anew.
+    source_git("update-ref", "-d", "refs/remotes/origin/main")
+    missing = fleet_env.git("-C", str(clone), "show-ref", "--verify", "--quiet", "refs/remotes/origin/main",
+                            check=False)
+    assert missing.returncode == 1, missing.stderr
     if entry_point == "update":
         command = [BASH4, clone / "ops/scripts/fleet-update.sh", "--delta"]
     else:
