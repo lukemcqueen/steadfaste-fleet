@@ -501,8 +501,10 @@ def test_durable_bulk_blocker_is_retained_if_aggregate_recording_was_interrupted
             mod._end_change({**args, "completeness": 8, "quality": 8, "progress": 8})
         assert _locks(state) and mod._read_lock(None)["close_refused"]["publication_blocker"]
     git("config", "--remove-section", "remote.origin")
-    checked = [mod._rereview_change(args), mod._end_change({**args, "completeness": 8, "quality": 8, "progress": 8})]
-    assert all("without its verified publication base" in result.content[0].text for result in checked)
+    rereview = mod._rereview_change({**args, "note": "Fixed: durable-blocker — retry with the publication base missing"})
+    close = mod._end_change({**args, "completeness": 8, "quality": 8, "progress": 8})
+    for result in (rereview, close):
+        assert "without its verified publication base" in result.content[0].text
     assert git("rev-parse", "HEAD") == tip and _locks(state)
 
     git("config", "remote.origin.url", ".")

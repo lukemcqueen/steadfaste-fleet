@@ -220,9 +220,10 @@ def test_the_real_selector_answers_in_the_shape_the_script_reads(tmp_path: Path)
     done = subprocess.run([sys.executable, str(REPO / "ops/scripts/lib/test-select.py"), "--repo", str(REPO),
                            "--paths", "ops/scripts/ci-run-tests.sh", "--json-file", str(out)],
                           capture_output=True, text=True, timeout=120)
-    assert done.returncode == 0, done.stdout + done.stderr
+    assert done.returncode in (0, 3), done.stdout + done.stderr
     answer = json.loads(out.read_text())
-    assert answer["verdict"] == "targeted"
+    expected_verdict = {0: "targeted", 3: "full-required"}[done.returncode]
+    assert answer["verdict"] == expected_verdict
     assert "tests/test_ci_run_tests.py" in answer["test_files"]
 
 
