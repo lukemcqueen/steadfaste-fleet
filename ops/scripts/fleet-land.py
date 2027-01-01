@@ -69,6 +69,7 @@ DEPLOY_LIMIT_S = 3600
 VERIFY_DEPLOY_LIMIT_S = 120
 LANDING_TEST_LIMIT_S = 7200
 RECOVERY_PAUSE = "legacy-recovery-pending"
+RECOVERY_REFS = "refs/fleet/landing-recovery/"
 DEPLOY_SNAPSHOT_NAME = re.compile(r"manifest-before-([0-9a-f]{40}|[0-9a-f]{64})-([0-9a-f]{64})\.tsv")
 LANDING_JOB_ID = "FLEET_LANDING_JOB_ID"
 GONE = "the commit that was closed is no longer on this branch (rebased, amended or deleted); close it again"
@@ -938,6 +939,8 @@ class Landing:
                 if self.repo.main == Path.home().resolve() / "steadfaste-fleet":
                     journal = {"base": base, "tip": tip, "branches": [r["branch"] for r in merged],
                                "repo": str(self.repo.main), "previous_manifest": self.snapshot_deploy_manifest(tip)}
+                    # A detached combined merge may have no branch of its own.
+                    out(self.repo.main, "update-ref", RECOVERY_REFS + tip, tip)
                     write_json(self.repo.in_flight, journal)
                 try:
                     push = git(tree, "push", "origin", f"{tip}:refs/heads/main", lock_fd=self.lock_fd)
@@ -1332,6 +1335,17 @@ class Landing:
             self.result["notes"].append(f"{main} updated" if r.returncode == 0 else
                                         f"{main} was not updated: {r.stderr.strip()}")
 
+    def release_recovery_refs(self):
+        if self.repo.in_flight.exists() or self.repo.unresolved_maps.exists() or self.repo.pending_deployment.exists():
+            return
+        try:
+            refs = out(self.repo.main, "for-each-ref", "--format=%(refname)", RECOVERY_REFS)
+            for name in refs.splitlines():
+                if name.startswith(RECOVERY_REFS):
+                    out(self.repo.main, "update-ref", "-d", name)
+        except Stop as exc:
+            self.say(f"could not release local landing recovery references: {exc}")
+
     def main(self) -> None:
         prior = self.previous.get("deployment") or {}
         if prior.get("legacy_restore_incomplete") and prior.get("rejected_tip"):
@@ -1410,6 +1424,7 @@ class Landing:
             self.save()
             if self.result.get("deployment", {}).get("status") == "verified":
                 self.repo.unresolved_maps.unlink(missing_ok=True)
+                self.release_recovery_refs()
 
 
 def run(repo: Repo, if_idle: bool) -> int:

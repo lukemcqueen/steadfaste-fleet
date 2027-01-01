@@ -894,6 +894,43 @@ def test_worker_killed_after_remote_acceptance_keeps_the_cleanup_obligation(tmp_
     assert not repo.in_flight.exists() and not journal.exists()
 
 
+def test_rejected_combined_merge_retains_its_pinned_recovery_commit_through_gc(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    _pinned_recovery_scripts(host)
+    repo = host.land.Repo(host.main)
+    _rewriting_push_hook(host, monkeypatch)
+    hook = host.hooks / "pre-push"
+    with hook.open("a") as script:
+        script.write("exit 1\n")
+    for name in ("one", "two"):
+        host.close(host.branch(name, file=f"{name}.txt"))
+    monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")
+    with pytest.raises(host.land.Stop, match="the push was refused"):
+        host.land.Landing(repo).attempt(repo.records())
+    rejected = host.land.read_json(repo.unresolved_maps)["rejected_tip"]
+    ref = host.land.RECOVERY_REFS + rejected
+    assert git(host.main, "for-each-ref", "--contains", rejected, "--format=%(refname)") == ref
+    assert not (repo.dir / "worktree-cleanup.json").exists()
+
+    git(host.main, "reflog", "expire", "--expire=now", "--all")
+    git(host.main, "gc", "--prune=now")
+    assert git(host.main, "rev-parse", ref) == rejected
+    hook.unlink()
+    hook_map_checked = []
+
+    def command(argv, *args, **kwargs):
+        if argv[0] == sys.executable:
+            hook_map_checked.append("--verify-all-deployed" in argv)
+        return 0
+
+    monkeypatch.setattr(host.land, "deployment_command", command)
+    result = host.run()
+    assert result["deployment"]["status"] == "verified" and hook_map_checked == [True]
+    assert not repo.unresolved_maps.exists()
+    assert not git(host.main, "for-each-ref", "--format=%(refname)", host.land.RECOVERY_REFS)
+
+
 def test_legacy_clone_staging_survives_an_unresolved_guard(host, monkeypatch):
     monkeypatch.setenv("HOME", str(host.tmp))
     deploy_state = host.tmp / ".steadfaste-fleet" / "state"
