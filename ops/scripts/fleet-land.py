@@ -754,7 +754,7 @@ class Landing:
             raise Stop(f"previously verified deployment {verified[:9]} is outside current history; reconcile before deploying")
         return verified
 
-    def begin_deployment(self, base, tip, remote_tip, previous_manifest=None):
+    def begin_deployment(self, base, tip, remote_tip, previous_manifest=None, *, restoring=False):
         earlier = self.result.get("deployment") or self.previous.get("deployment") or {}
         if earlier.get("status") == "pending" and earlier.get("tip") not in (None, tip):
             self.save_deployment({**earlier, "status": "superseded", "superseded_by": tip})
@@ -765,7 +765,7 @@ class Landing:
         unresolved = read_json(self.repo.unresolved_maps)
         snapshots = []
         previously_pending = earlier.get("status") in {"pending", "superseded"}
-        if verified_gap := self.verified_deployment_gap(earlier, base, tip):
+        if not restoring and (verified_gap := self.verified_deployment_gap(earlier, base, tip)):
             deployment.update(base=verified_gap, external_successor=True, earlier_receipt_pending=True)
         if previously_pending and earlier.get("base"):
             deployment["verify_base"] = earlier.get("verify_base") or earlier["base"]
@@ -1144,7 +1144,7 @@ class Landing:
         except Stop as exc:
             self.result["notes"].append(f"deployment recovery pending: could not establish its earliest receipt base ({exc})")
             return
-        self.begin_deployment(base, tip, tip)
+        self.begin_deployment(base, tip, tip, restoring=True)
         if earlier_pending or remote_advanced or verified_gap:
             self.result["deployment"]["base"] = base
         if earlier_pending or verified_gap:
@@ -1305,7 +1305,8 @@ class Landing:
             needs_review = trc.touches_always_review(main, base, tip)
             same_tip_restore = restoring and base == tip == deployment["restore_base"]
             prior_receipt = bool(deployment.get("earlier_receipt_pending") or deployment.get("verify_base"))
-            need_full = needs_review or prior_receipt or (restoring and tip != deployment["restore_base"])
+            need_full = (needs_review or bool(deployment.get("earlier_receipt_pending"))
+                         or (restoring and (tip != deployment["restore_base"] or prior_receipt)))
             if same_tip_restore and not prior_receipt:
                 # A rejected first push never introduced a remote change. The
                 # pre-push map and full pinned byte check below govern restoration.

@@ -1550,8 +1550,7 @@ def test_restore_or_deploy_after_external_advance_requires_the_intervening_recei
         git(host.main, "reset", "--hard", f"{verified}^")
     advanced = host.commit(host.main, "external.txt", "advanced without a deployment receipt\n")
     if outcome == "rewound":
-        git(host.origin, "update-ref", "refs/heads/main", advanced, verified)
-        git(host.main, "fetch", "-q", "origin", "main")
+        git(host.main, "push", "-q", f"--force-with-lease=main:{verified}", "origin", "main")
     else:
         git(host.main, "push", "-q", "origin", "main")
     topic = host.branch("candidate", file="candidate.txt")
