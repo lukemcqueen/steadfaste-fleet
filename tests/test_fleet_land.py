@@ -3169,13 +3169,60 @@ def test_the_hourly_check_can_take_over_ready_work_with_a_live_peer(host):
     assert not host.on_main(two)
 
 
-def test_two_landers_at_once_push_once(host):
-    host.close(host.branch("one", 1))
+@pytest.mark.parametrize('stale_process', [False, True])
+def test_two_landers_at_once_push_once(host, stale_process):
+    if stale_process and sys.platform != 'darwin':
+        pytest.skip('uses the actual Darwin guard and birth-fenced census')
+    topic = host.branch("one", 1)
+    host.close(topic)
     host.runner("sleep 1")
-    cmd = [sys.executable, str(host.scripts / "fleet-land.py"), "run", "--repo", str(host.main)]
+    script = host.scripts / 'fleet-land.py'
+    if stale_process:
+        # Inject one stale kernel-table row into the detached worktree guard.
+        # The real orphan classifier and later real fenced census must settle it.
+        hook = '''if sys.argv[1:2] == ['_guard'] and 'worktree' in sys.argv and 'add' in sys.argv:
+    load = _lib
+    read_identity = _darwin_process_identity
+    phantom_pid = 2_000_000_000
+
+    def fixture_library(name):
+        module = load(name)
+        if name == 'heavy-slot':
+            read_table, probe = module._proc_table, module._probe
+            sample = 0
+
+            def table():
+                nonlocal sample
+                sample += 1
+                rows = read_table()
+                if rows is not None and sample == 2:
+                    rows.append((phantom_pid, 1, phantom_pid, False))
+                    Path(os.environ['STEADFASTE_STATE_DIR'], 'transient-process-observed').touch()
+                return rows
+
+            module._proc_table = table
+            module._probe = lambda pid: pid == phantom_pid or probe(pid)
+        return module
+
+    def fixture_identity():
+        identity, same_user = read_identity()
+        return identity, lambda pid: pid == phantom_pid or same_user(pid)
+
+    _lib = fixture_library
+    _darwin_process_identity = fixture_identity
+
+'''
+        code = script.read_text()
+        invocation = 'if __name__ == "__main__":'
+        assert code.count(invocation) == 1
+        script.write_text(code.replace(invocation, hook + invocation))
+    cmd = [sys.executable, str(script), "run", "--repo", str(host.main)]
     both = [subprocess.Popen(cmd, env=os.environ.copy(), stdout=subprocess.DEVNULL) for _ in range(2)]
     assert [p.wait(60) for p in both] == [0, 0]
     assert len(host.runs()) == 1
+    assert host.on_main(topic)
+    if stale_process:
+        assert (host.state / 'transient-process-observed').is_file()
 
 
 def test_known_bad_changes_that_pass_alone_and_fail_together(host):

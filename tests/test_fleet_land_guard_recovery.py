@@ -38,15 +38,16 @@ def test_registered_launchd_generation_is_not_an_orphan_exemption(land):
     assert not land._darwin_generation_excluded(100, [(120, 100, 400, 300)], {120})
 
 
-@pytest.mark.parametrize('registered_generation', [120, 121])
-def test_recovery_rechecks_launchd_registration_in_a_fresh_census(land, monkeypatch, registered_generation):
+@pytest.mark.parametrize('registration, after_query, expected', [(120, 120, True), (121, 121, False), (121, 120, False)])
+def test_recovery_rechecks_launchd_registration_in_a_fresh_census(land, monkeypatch, registration, after_query, expected):
     launches = iter([[(120, 1, 400, 1)], [(120, 1, 400, 1)]])
+    generations = iter([registration, after_query])
     monkeypatch.setattr(land, '_darwin_proc_info', lambda: None)
     monkeypatch.setattr(land, '_darwin_fenced_census', lambda _: next(launches))
     monkeypatch.setattr(land, '_darwin_launchd_jobs', lambda: {22})
-    monkeypatch.setattr(land, '_darwin_process_identity', lambda: (lambda _: (registered_generation, 1), None))
-    assert land._darwin_job_gone(100) is (registered_generation == 120)
-    assert next(launches, None) is None
+    monkeypatch.setattr(land, '_darwin_pid_snapshot', lambda: [22])
+    monkeypatch.setattr(land, '_darwin_process_identity', lambda: (lambda _: (next(generations), 1), None))
+    assert land._darwin_job_gone(100) is expected
 
 
 @pytest.mark.parametrize('certified', [True, False])

@@ -229,11 +229,13 @@ def _darwin_job_gone(root_generation):
                     return True
                 if launchd_generations is not None or any(row[0] == root_generation for row in processes):
                     return False
-                # Match the live guard's launchd exception by stable identity,
-                # then verify those same generations and parents in a new census.
+                # Bracket the registry read with stable identities so a PID
+                # reused during the query does not inherit service status.
                 identity, _ = _darwin_process_identity()
-                launchd_generations = {found[0] for pid in _darwin_launchd_jobs()
-                                       if (found := identity(pid)) is not None and found[1] == 1}
+                before = {pid: found for pid in (_darwin_pid_snapshot() or ())
+                          if (found := identity(pid)) is not None and found[1] == 1}
+                launchd_generations = {before[pid][0] for pid in _darwin_launchd_jobs() & before.keys()
+                                       if identity(pid) == before[pid]}
                 if not launchd_generations:
                     return False
     except (OSError, AttributeError, subprocess.SubprocessError):
