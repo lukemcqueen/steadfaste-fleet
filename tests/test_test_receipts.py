@@ -833,6 +833,29 @@ def test_only_a_reviewed_source_branch_in_an_enabled_queue_defers_release_tests(
     assert not gov._landing_owns_release_tests(repo, "done", focused_range, main_ref)
 
 
+@pytest.mark.parametrize("query", ["config", "symbolic-ref"])
+def test_failed_git_status_cannot_delegate_release_tests(repo, gov, monkeypatch, query):
+    monkeypatch.setattr(gov, "_cleanup_script", lambda _: REPO / "ops/scripts/fleet-land.py")
+    monkeypatch.delenv("FLEET_NO_HARNESS_CLEANUP", raising=False)
+    _git(repo, "config", "fleet.autoland", "true")
+    base = _git(repo, "rev-parse", "HEAD")
+    _write(repo, {"docs/new.md": "new content\n"})
+    tip = _unpushed_change(repo)
+    ref = _git(repo, "symbolic-ref", "HEAD")
+    assert gov._landing_owns_release_tests(repo, "done", (base, tip), ref)
+    real_run = subprocess.run
+
+    def partial_query(cmd, *args, **kwargs):
+        result = real_run(cmd, *args, **kwargs)
+        if cmd[:1] == ["git"] and query in cmd:
+            assert result.returncode == 0 and result.stdout
+            return subprocess.CompletedProcess(cmd, 128, result.stdout, "failed after partial output")
+        return result
+
+    monkeypatch.setattr(gov.subprocess, "run", partial_query)
+    assert not gov._landing_owns_release_tests(repo, "done", (base, tip), ref)
+
+
 def test_known_bad_the_close_reports_an_uncovered_range_and_refuses_nothing_in_observe_mode(repo, tmp_path, gov):
     _write(repo, {"docs/x.md": "second\n"})
     _unpushed_change(repo)

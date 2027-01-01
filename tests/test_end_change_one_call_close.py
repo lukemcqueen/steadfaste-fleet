@@ -302,6 +302,24 @@ def test_local_close_holds_when_opening_history_was_rewritten(gov):
     assert _locks(state)
 
 
+def test_failed_git_ancestry_output_cannot_verify_the_local_opening(gov, monkeypatch):
+    mod, state = gov
+    opening = mod._read_lock(None)["head_at_start"]
+    real_run = subprocess.run
+
+    def partial_ancestry(cmd, *args, **kwargs):
+        if cmd[:1] == ["git"] and cmd[-3:] == ["merge-base", opening, "HEAD"]:
+            return subprocess.CompletedProcess(cmd, 128, opening + "\n", "failed after partial output")
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(mod.subprocess, "run", partial_ancestry)
+    monkeypatch.setattr(mod, "_call_reviewer", lambda *_, **__: pytest.fail("unverified ancestry reached review"))
+    result = mod._end_change({"task_id": "oc-1", "note": "verified tests",
+                              "completeness": 8, "quality": 8, "progress": 8})
+    assert "opening revision is missing or no longer an ancestor" in result.content[0].text
+    assert _locks(state) and not list(state.glob(".reviewed-*.json"))
+
+
 def test_failed_git_material_read_holds_local_review(gov, monkeypatch):
     mod, state = gov
     capture = mod._git_capture

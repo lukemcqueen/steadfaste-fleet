@@ -6201,10 +6201,9 @@ def _git_capture(repo: Path, *args: str, timeout: float = 15, preserve_newlines:
     if p.returncode != 0:
         log.warning("_git_capture(%s) exited %s in %s: %s",
                     args, p.returncode, repo, (p.stderr or "").strip()[:300])
-        if allow_status is not None:
-            if p.returncode not in allow_status:
-                raise ValueError(f"Git {args[0]} could not prepare the review range (exit {p.returncode})")
-            return ""
+        if allow_status is not None and p.returncode not in allow_status:
+            raise ValueError(f"Git {args[0]} could not prepare the review range (exit {p.returncode})")
+        return ""
     return stdout
 
 

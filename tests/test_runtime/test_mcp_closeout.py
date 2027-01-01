@@ -157,7 +157,7 @@ class TestEndChangeRequiresScoredCycle:
         assert receipts == [tip]
         assert not lock.exists()
 
-    @pytest.mark.parametrize("worker_damage", ["missing", "modified", "unknown-repo"])
+    @pytest.mark.parametrize("worker_damage", ["missing", "modified", "unknown-repo", "rev-parse", "hash-object"])
     def test_invalid_source_worker_cannot_acknowledge_delegated_tests(self, isolated, monkeypatch, worker_damage):
         repo = isolated / "steadfaste-fleet"
         args = {"session_id": "sess_worker", "task_id": "task-worker"}
@@ -169,8 +169,19 @@ class TestEndChangeRequiresScoredCycle:
             worker.unlink()
         elif worker_damage == "modified":
             worker.write_text(f"print('queued {tip}')\n")
-        else:
+        elif worker_damage == "unknown-repo":
             monkeypatch.setattr(mcp, "_git_common_dir", lambda *_: None)
+        else:
+            real_run = subprocess.run
+
+            def partial_worker_identity(cmd, *args, **kwargs):
+                completed = real_run(cmd, *args, **kwargs)
+                if cmd[:1] == ["git"] and worker_damage in cmd and any("fleet-land.py" in str(arg) for arg in cmd):
+                    assert completed.returncode == 0 and completed.stdout
+                    return subprocess.CompletedProcess(cmd, 128, completed.stdout, "failed after partial output")
+                return completed
+
+            monkeypatch.setattr(mcp.subprocess, "run", partial_worker_identity)
 
         deployed = isolated / "deploy/scripts/fleet-land.py"
         deployed.parent.mkdir(parents=True)
