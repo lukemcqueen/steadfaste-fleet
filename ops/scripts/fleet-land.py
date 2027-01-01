@@ -1127,8 +1127,7 @@ class Landing:
                 if arrived:
                     journal["accepted"] = True
                     write_json(self.repo.in_flight, journal)
-                    if fleet:
-                        self.observe_main(now)
+                    self.observe_main(now)
                     observed = self.fetch()
                     if not is_ancestor(self.repo.main, tip, observed, strict=True):
                         why = self.hold_rewound_candidates(affected)
@@ -1433,17 +1432,17 @@ class Landing:
         if not move:
             return
         main = self.repo.main
-        if (not self.owns_checkout_update(move, out(main, "rev-parse", "HEAD"))
-                or git(main, "symbolic-ref", "--quiet", "--short", "HEAD").stdout.strip() != "main"
-                or out(main, "status", "--porcelain")
-                or any(os.path.realpath(str(lock.get("repo_path"))) == str(main) for lock in self.repo.other_locks())):
-            return
         before = move["before"]
         if not is_ancestor(main, before, move["tip"], strict=True):
             raise Stop("cannot verify the pre-deployment checkout history")
         restored = tip if is_ancestor(main, before, tip, strict=True) else before
         if move["tip"] == restored:
             return
+        if (not self.owns_checkout_update(move, out(main, "rev-parse", "HEAD"))
+                or git(main, "symbolic-ref", "--quiet", "--short", "HEAD").stdout.strip() != "main"
+                or out(main, "status", "--porcelain")
+                or any(os.path.realpath(str(lock.get("repo_path"))) == str(main) for lock in self.repo.other_locks())):
+            raise Stop("the owned checkout movement cannot be safely reconciled")
         journal = deployment.get("accepted_push") or deployment
         action = self.stage_checkout_move(journal, before, restored, move)
         out(main, "reset", "--keep", restored, reflog_action=action, lock_fd=self.lock_fd, **guard_options)

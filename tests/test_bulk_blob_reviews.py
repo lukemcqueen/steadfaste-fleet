@@ -1042,8 +1042,9 @@ def test_rereview_resumes_durable_blocker_contexts_with_the_same_evidence(batch,
     assert calls == order and "close_refused" not in lock
 
 
-@pytest.mark.parametrize("path_write_fails", [True, False])
-def test_blocker_recovers_via_public_rereview_with_a_stale_clean_aggregate(batch, monkeypatch, path_write_fails):
+@pytest.mark.parametrize(("path_write_fails", "prior_aggregate"), [(True, True), (False, True), (False, False)])
+def test_public_rereview_recovers_blocker_with_stale_or_missing_aggregate(batch, monkeypatch, path_write_fails,
+                                                                       prior_aggregate):
     mod, template, _, _ = batch
     repo = Path("/tmp")
     lock = {"task_id": "recovery"}
@@ -1066,7 +1067,8 @@ def test_blocker_recovers_via_public_rereview_with_a_stale_clean_aggregate(batch
             "INSERT INTO loop_cycles (id, task_id, cycle_num, completeness, quality, progress, composite, "
             "decision, outcome_note) VALUES (1, 'recovery', 1, 0, 0, 0, 0, 'LOOP', 'old evidence')"
         )
-    mod._record_review(1, "range-fixture", "fixture", "CLEAN", "[]", "old clean verdict")
+    if prior_aggregate:
+        mod._record_review(1, "range-fixture", "fixture", "CLEAN", "[]", "old clean verdict")
     connect = sqlite3.connect
     clean_aggregate = mod._stored_review(1)
 
@@ -1098,7 +1100,10 @@ def test_blocker_recovers_via_public_rereview_with_a_stale_clean_aggregate(batch
         with sqlite3.connect(mod.LOOP_DB) as db:
             assert db.execute(
                 "SELECT verdict FROM bulk_path_reviews WHERE path='f00.py'").fetchone()[0] == "FINDINGS"
-    assert mod._stored_review(1)["verdict"] == "CLEAN"
+    if prior_aggregate:
+        assert mod._stored_review(1)["verdict"] == "CLEAN"
+    else:
+        assert mod._stored_review(1) is None
     calls = []
 
     def repaired(prompt, **kwargs):

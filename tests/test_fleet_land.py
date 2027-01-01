@@ -356,6 +356,38 @@ def test_acknowledged_fleet_push_rewound_before_refresh_retains_restoration_jour
 
 
 
+def test_ordinary_acknowledged_push_persists_its_floor_before_rewind_hold(host, monkeypatch):
+    base = git(host.origin, "rev-parse", "main")
+    topic = host.branch("rewound", 2)
+    tip = git(topic, "rev-parse", "HEAD")
+    host.close(topic)
+    repo = host.land.Repo(host.main)
+    normal = host.land.git
+
+    def rewind_after_ack(path, *args, **kwargs):
+        result = normal(path, *args, **kwargs)
+        if args[:2] == ("push", "origin"):
+            assert result.returncode == 0
+            git(host.origin, "update-ref", "refs/heads/main", base, tip)
+        return result
+
+    def interrupt_hold(*args, **kwargs):
+        raise KeyboardInterrupt()
+
+    with monkeypatch.context() as during_push:
+        during_push.setattr(host.land, "git", rewind_after_ack)
+        during_push.setattr(host.land.Landing, "hold_rewound_candidates", interrupt_hold)
+        with pytest.raises(KeyboardInterrupt):
+            host.run()
+    assert host.land.read_json(repo.in_flight)["accepted"]
+    assert host.land.read_json(repo.last)["main_floor"]["tip"] == tip
+    result = host.run()
+    assert "rewound or diverged" in result["failed"][tip]
+    assert not host.on_main(topic) and not repo.in_flight.exists()
+    host.close(topic)
+    assert host.run()["landed"] == ["rewound"]
+
+
 def test_fleet_recovers_when_an_acknowledged_push_rewinds_after_journal_removal(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
@@ -432,7 +464,7 @@ def test_fleet_does_not_dispatch_after_remote_rewinds_during_normal_deployment_p
 
 @pytest.mark.parametrize(("unpublished_local", "advance", "reset_failure"), [
     (False, False, None), (True, False, None), (False, True, None), (False, True, "interrupt"),
-    (False, True, "rewind"),
+    (False, True, "rewind"), (False, False, "dirty"),
 ])
 def test_fleet_rewind_restores_an_owned_checkout_after_interrupted_verification(
     tmp_path, monkeypatch, unpublished_local, advance, reset_failure
@@ -470,13 +502,27 @@ def test_fleet_rewind_restores_an_owned_checkout_after_interrupted_verification(
     assert live.read_text() == changed_map
     git(host.origin, "update-ref", "refs/heads/main", base, tip)
 
+    make_dirty = reset_failure == "dirty"
+    local_file = host.main / "operator.txt"
+
     def deployment(argv, *args, **kwargs):
         if argv[0] == "env":
             live.write_text(old_map)
+        if argv[0] == sys.executable and make_dirty:
+            local_file.write_text("concurrent work\n")
         return 0
 
     monkeypatch.setattr(host.land, "deployment_command", deployment)
     host.run()
+    if make_dirty:
+        if not local_file.exists():
+            host.run()
+        pending = host.land.read_json(repo.pending_deployment)
+        assert pending["status"] == "pending" and pending["checkout_update"] == move
+        assert "cannot be safely reconciled" in " ".join(host.land.read_json(repo.last)["notes"])
+        assert local_file.read_text() == "concurrent work\n"
+        local_file.unlink()
+        make_dirty = False
     if advance:
         external = host.branch("external", file="external.txt", reviewed=False)
         latest = git(external, "rev-parse", "HEAD")

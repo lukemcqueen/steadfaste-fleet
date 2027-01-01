@@ -3157,6 +3157,8 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
             peer_paths=ctx.get("peer_paths", ()), recheck_blockers=ctx.get("recheck_blockers", False),
             required_models=required_models, force_review=force_review)
         blockers_before = _bulk_blocker_versions(rows)
+        if ctx.get("require_existing_blocker") and not blockers_before:
+            raise _FocusedReviewRangeChanged("No exact durable blocking verdict was found. Run end_change to review.")
         expected_blockers = ctx.get("expected_blockers")
         if expected_blockers is not None and blockers_before != expected_blockers:
             raise _FocusedReviewRangeChanged("The outstanding exact blocker verdicts changed. Supply updated evidence.")
@@ -3295,6 +3297,8 @@ def _complete_blob_reviews(repo: Path, template: str, ctx: dict, run_reviewer,
         log.info("per-blob pass: %d blob(s) belong to another SESSION and are not demanded "
                  "of this one: %s", len(dropped), ", ".join(dropped[:8]))
     if not blobs:
+        if ctx.get("require_existing_blocker"):
+            raise ValueError("No exact durable blocking verdict was found. Run end_change to review.")
         return {"verdicts": {}, "remaining": [], "calls": 0, "blocking": [],
                 "peer_session_paths": sorted(peers), "deleted_paths": deleted,
                 **({"bulk_rows": {}, "bulk_coverage": (
@@ -3376,6 +3380,7 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
         "recheck_blockers": bool(cycle.get("_recheck_bulk_blockers")),
         "force_review": cycle.get("_force_bulk_review", frozenset()),
         "expected_blockers": cycle.get("_bulk_expected_blockers"),
+        "require_existing_blocker": cycle.get("_require_existing_bulk_blocker"),
     }
     evidence = "\n".join(str(note) for note in (cycle.get("outcome_note"), cycle.get("close_note")) if note)
     if evidence:
@@ -8607,17 +8612,17 @@ def _rereview_change(args: dict) -> CallToolResult:
                 f"❌ No cycle recorded for task '{task_id}'."))])
         cycle_id, old_note, decision = row["id"], (row["outcome_note"] or ""), row["decision"]
 
+        review_table = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='adversarial_reviews'"
+        ).fetchone()
         rev = conn.execute(
             "SELECT verdict, findings_json, reviewer_id FROM adversarial_reviews WHERE cycle_id=?",
-            (cycle_id,)).fetchone()
+            (cycle_id,)).fetchone() if review_table else None
         marker = lock.get("close_refused") or {}
         pending_write_recovery = marker.get("cycle_id") == cycle_id and marker.get("unrecorded_blobs")
-        if rev is None and pending_write_recovery:
+        missing_aggregate = rev is None
+        if missing_aggregate:
             rev = {"verdict": "FINDINGS", "reviewer_id": "bulk"}
-        if rev is None:
-            return CallToolResult(content=[TextContent(type="text", text=(
-                f"❌ Cycle #{cycle_id} has no recorded review — nothing to re-review. "
-                "Run end_change to get it reviewed."))])
         old_verdict = str(rev["verdict"] or "").upper()
         if old_verdict == "SKIPPED" and not pending_write_recovery:
             return CallToolResult(content=[TextContent(type="text", text=(
@@ -8636,6 +8641,7 @@ def _rereview_change(args: dict) -> CallToolResult:
                 "changed and attach the evidence (command output, not prose)."))])
 
         cycle = dict(row)
+        cycle["_require_existing_bulk_blocker"] = missing_aggregate and not (pending_write_recovery or continuing_bulk)
         cycle["outcome_note"] = new_note
         cycle["_review_caller_repo"] = _session_repo_path(args)
         review_started = time.monotonic()
