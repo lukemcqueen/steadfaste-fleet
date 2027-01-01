@@ -819,7 +819,9 @@ def test_initial_publication_requires_a_tracked_review_base(repo, gov, tmp_path,
     assert cycle["_focused_review_range"] == (head, head)
 
 
-def test_always_only_targeted_receipt_cannot_authorise_a_full_required_review(repo, tmp_path):
+def test_always_only_targeted_receipt_cannot_authorise_a_full_required_review(repo, tmp_path, monkeypatch):
+    # The official full-suite runner exports shared history. Use the fixture's own timings.
+    monkeypatch.setenv("STEADFASTE_PROGRESS_HISTORY", str(repo / ".pytest_durations.json"))
     _write(repo, {"ops/test-map.txt": "src/new.py ->\nalways: tests/test_a.py\n",
                   ".pytest_durations.json": json.dumps({"tests/test_a.py::test_a": 15.0,
                                                        "tests/test_b.py::test_b": 1.0,
