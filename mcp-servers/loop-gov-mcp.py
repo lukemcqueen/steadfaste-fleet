@@ -10395,11 +10395,9 @@ def _end_change(args: dict) -> CallToolResult:
     # refused — by which point the lock that could re-mint it was gone.
     receipt_note = _receipt_close_note(receipt_fail)
     if not delegated_tests and receipt_fail is None:
-        if _HOLD_LANDING.search(close_note):
-            landing_note = _record_landing(lock, row["id"], close_note)
-        elif focused_range and focused_range[0] != focused_range[1]:
-            queued = _record_landing(lock, row["id"], close_note, expect_tip=focused_range[1])
-            landing_note = f"\n\n🛬 Landing: {queued}" if queued else ""
+        if focused_range and (focused_range[0] != focused_range[1] or _HOLD_LANDING.search(close_note)):
+            recorded = _record_landing(lock, row["id"], close_note, expect_tip=focused_range[1])
+            landing_note = f"\n\n🛬 Landing: {recorded}" if recorded else ""
     try:
         cleanup_note = _run_cleanup(_lock_repo(lock))
     except Exception as e:  # noqa: BLE001 — the lock is already released; cleanup never fails a close

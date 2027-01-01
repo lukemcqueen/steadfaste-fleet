@@ -139,7 +139,8 @@ class TestEndChangeRequiresScoredCycle:
         assert "queued for publication" in result.content[0].text
         assert not lock.exists()
 
-    def test_ordinary_close_cannot_queue_a_commit_made_after_release(self, isolated, monkeypatch):
+    @pytest.mark.parametrize("note", ["Tests passed", "Tests passed\nHold landing: wait for the operator"])
+    def test_ordinary_close_cannot_queue_a_commit_made_after_release(self, isolated, monkeypatch, note):
         args = {"session_id": "sess_ordinary", "task_id": "task-ordinary"}
         repo = isolated / "steadfaste-fleet"
 
@@ -172,7 +173,7 @@ class TestEndChangeRequiresScoredCycle:
         monkeypatch.setattr(mcp, "_test_receipt_gate", lambda *_: (False, "tests passed"))
         monkeypatch.setattr(mcp, "_write_review_receipt", lambda *_, **__: None)
         monkeypatch.setattr(mcp, "_release_lock", advance_after_release)
-        result = mcp._end_change({**args, "note": "Tests passed", "completeness": 10, "quality": 9, "progress": 9})
+        result = mcp._end_change({**args, "note": note, "completeness": 10, "quality": 9, "progress": 9})
         assert "reviewed tip no longer matches the source branch" in result.content[0].text
         assert git("rev-parse", "HEAD") != tip
         assert not list((isolated / "state" / "land-ready").glob("*/branch-*.json"))

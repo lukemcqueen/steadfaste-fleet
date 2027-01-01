@@ -634,8 +634,6 @@ def start_run(repo: Repo, *flags) -> None:
 
 
 def record(repo: Repo, cycle: str, task: str, hold: str, expect_tip: str = "") -> str:
-    if hold and expect_tip:
-        raise Stop("cannot hold an exact ready record")
     paused = repo.recovery_paused()
     if not repo.enabled() and not paused:
         return ""
@@ -644,12 +642,12 @@ def record(repo: Repo, cycle: str, task: str, hold: str, expect_tip: str = "") -
         return "not recorded for landing: select a named source branch outside ci/"
     branch = ref.removeprefix("refs/heads/")
     path = repo.record_path(branch)
-    if hold:
-        path.unlink(missing_ok=True)
-        return f"{branch} is held back ({hold}): it lands after a later close without `Hold landing:`"
     tip = out(repo.path, "rev-parse", "HEAD")
     if expect_tip and (tip != expect_tip or out(repo.path, "rev-parse", ref) != tip):
         raise Stop("reviewed tip no longer matches the source branch")
+    if hold:
+        path.unlink(missing_ok=True)
+        return f"{branch} is held back ({hold}): it lands after a later close without `Hold landing:`"
     if is_ancestor(repo.path, tip, MAIN):
         return ""
     repo.dir.mkdir(parents=True, exist_ok=True)
