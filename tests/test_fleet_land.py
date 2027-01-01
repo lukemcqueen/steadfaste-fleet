@@ -701,11 +701,15 @@ def test_repeated_tip_after_remote_rewind_requires_new_deployment_verification(t
     tip = git(topic, "rev-parse", "HEAD")
     host.close(topic)
     verification = []
+    verified_maps = []
     verification_status = 0
 
     def deploy(argv, *args, **kwargs):
         if argv[0] == sys.executable:
             verification.append(argv)
+            expected = Path(argv[argv.index("--expected-manifest") + 1]).read_text()
+            prior = [Path(argv[i + 1]).read_text() for i, arg in enumerate(argv) if arg == "--previous-manifest"]
+            verified_maps.append((expected, prior))
             return verification_status
         return 0
 
@@ -722,8 +726,9 @@ def test_repeated_tip_after_remote_rewind_requires_new_deployment_verification(t
     assert git(host.origin, "rev-parse", "main") == tip and live.read_text() == hook_map
     assert result["status"] == "pending" and result["verification_exit"] == 7
     assert len(verification) == 2
-    verify = verification[-1]
-    assert Path(verify[verify.index("--previous-manifest") + 1]).read_text() == previous_map
+    expected, prior = verified_maps[-1]
+    assert len({expected, previous_map, hook_map}) == 3
+    assert prior == [previous_map, hook_map]
 
 
 @pytest.mark.parametrize("failure", ["remote-advanced", "worktree-remove"])
@@ -1913,7 +1918,7 @@ def test_landing_can_retry_after_a_missing_guarded_executable(host):
     lock_path = host.tmp / "run.lock"
     with lock_path.open("a+") as lock:
         missing = host.land._timed_command([str(host.tmp / "missing-executable")], 5, lock.fileno(), capture=True)
-        assert missing.returncode != 0
+        assert missing.returncode == 125
         assert not host.land._process_hold_pending(lock)
         retry = host.land._timed_command([sys.executable, "-c", "print('retry passed')"], 5, lock.fileno(),
                                          capture=True)

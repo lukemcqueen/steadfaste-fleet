@@ -246,7 +246,9 @@ def _start_guarded_job(command):
     try:
         # Hold exec until the guard has obtained the child's stable operating-system ID.
         launcher = ("import os,sys\nfd=int(sys.argv[1])\nready=os.read(fd,1)\nos.close(fd)\n"
-                    "if not ready: sys.exit(125)\nos.execvp(sys.argv[2], sys.argv[2:])")
+                    "if not ready: sys.exit(125)\n"
+                    "try:\n    os.execvp(sys.argv[2], sys.argv[2:])\n"
+                    "except OSError as exc:\n    print(exc, file=sys.stderr)\n    sys.exit(125)\n")
         proc = _spawn_job([sys.executable, "-c", launcher, str(reader), *command],
                           pass_fds=(reader,), **options)
         root = lookup[0](proc.pid)
@@ -1237,10 +1239,6 @@ class Landing:
                         deploy_cwd = deploy_source
                         if self.fetch() != tip:
                             raise Stop("origin/main changed before legacy recovery could start")
-                        observed = self.snapshot_deploy_manifest(tip)
-                        deployment["previous_manifests"] = list(dict.fromkeys(
-                            [*self.deployment_manifests(deployment), observed]))
-                        self.save()
                         if legacy and not self.repo.recovery_paused():
                             if not self.repo.enabled():
                                 raise Stop("autoland was disabled before legacy recovery")
@@ -1255,6 +1253,10 @@ class Landing:
                                    str(deploy_source / "ops/scripts/fleet-update.sh")]
                         if not legacy:
                             command.append(f"--pinned-tip={tip}")
+                    observed = self.snapshot_deploy_manifest(tip)
+                    deployment["previous_manifests"] = list(dict.fromkeys(
+                        [*self.deployment_manifests(deployment), observed]))
+                    self.save()
                     rc = deployment_command(command, deploy_cwd, DEPLOY_LIMIT_S, self.lock_fd, **guard_options)
                     if rc != 0:
                         self.result["notes"].append(f"the deploy failed (exit {rc}; log: {self.repo.log})")
