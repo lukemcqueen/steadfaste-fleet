@@ -1548,7 +1548,8 @@ class Landing:
             snapshot = self.push_snapshot(push)
             existing = self.result.get("deployment") or self.previous.get("deployment") or {}
             accepted = existing.get("accepted_push") or {}
-            if (accepted.get("attempt_id") == push["attempt_id"]
+            if (existing.get("status") in {"pending", "superseded"}
+                    and accepted.get("attempt_id") == push["attempt_id"]
                     and accepted.get("base") == base and accepted.get("tip") == tip):
                 self.result["deployment"] = dict(existing)
             else:
@@ -2054,7 +2055,7 @@ class Landing:
         if self.repo.in_flight.exists() or self.repo.unresolved_maps.exists() or self.repo.pending_deployment.exists():
             return
         try:
-            reviewed = read_json(self.repo.pending_combined_review)
+            reviewed = self.pending_review()
             if (tip := reviewed.get("tip")) and is_ancestor(self.repo.main, tip, MAIN, strict=True):
                 out(self.repo.main, "update-ref", "-d", COMBINED_REVIEW_REF, tip)
                 self.repo.pending_combined_review.unlink(missing_ok=True)

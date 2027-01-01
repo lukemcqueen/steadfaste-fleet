@@ -492,7 +492,8 @@ def test_deployment_range_planning_does_not_narrow_on_git_error(tmp_path, monkey
     assert landing.result["deployment"] == pending
 
 
-def test_replaying_an_already_persisted_push_preserves_targeted_coverage(tmp_path, monkeypatch):
+@pytest.mark.parametrize("rewound", [False, True])
+def test_replaying_an_already_persisted_push_preserves_targeted_coverage(tmp_path, monkeypatch, rewound):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
     topic = host.branch("topic", 1)
@@ -508,10 +509,38 @@ def test_replaying_an_already_persisted_push_preserves_targeted_coverage(tmp_pat
     before = host.land.read_json(repo.pending_deployment)
     assert before["accepted_push"]["require_full_tests"] is False
     assert "verify_base" not in before
-    host.land.write_json(repo.in_flight, before["accepted_push"])
+    if rewound:
+        git(host.origin, "update-ref", "refs/heads/main", base, tip)
+        with pytest.raises(host.land.Stop, match="origin/main rewound"):
+            landing.fetch()
+        assert host.land.read_json(repo.last)["deployment"]["status"] == "rewound"
+        git(host.origin, "update-ref", "refs/heads/main", tip, base)
+    else:
+        host.land.write_json(repo.in_flight, before["accepted_push"])
     restarted = host.land.Landing(repo)
     restarted.reconcile_push(tip)
     after = restarted.result["deployment"]
-    assert after == before and not repo.in_flight.exists()
+    assert after["status"] == "pending" and not repo.in_flight.exists()
+    assert "verify_base" not in after and after["accepted_push"] == before["accepted_push"]
+    if not rewound:
+        assert after == before
     assert restarted.admit_deployment(after, topic, topic, False)
     assert after["base"] == base and after["test_receipt"] == str(receipt)
+
+
+def test_cleanup_keeps_corrupt_pending_provenance_even_after_main_includes_tip(tmp_path, monkeypatch, capsys):
+    host = Host(tmp_path, monkeypatch)
+    topic = host.branch("topic", 1)
+    host.close(topic)
+    tip = git(topic, "rev-parse", "HEAD")
+    landing = host.land.Landing(host.land.Repo(host.main))
+    base = git(host.origin, "rev-parse", "main")
+    landing.retain_combined_review(base, tip, landing.candidates())
+    pending = host.land.read_json(landing.repo.pending_combined_review)
+    pending.pop("cohort")
+    host.land.write_json(landing.repo.pending_combined_review, pending)
+    git(topic, "push", "-q", "origin", "HEAD:main")
+    landing.release_recovery_refs()
+    assert "cohort evidence" in capsys.readouterr().out
+    assert host.land.read_json(landing.repo.pending_combined_review) == pending
+    assert git(host.main, "rev-parse", host.land.COMBINED_REVIEW_REF) == tip
