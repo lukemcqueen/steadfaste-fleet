@@ -3209,8 +3209,15 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
                 log.warning("bulk review failed: %s", exc)
             if not transient_failure:
                 rows = {}
-                rows = _bulk_matching_rows(_bulk_recorded_rows(conn, keys, deadline), keys, required_models,
-                                           review_range=(base, head))
+                try:
+                    rows = _bulk_matching_rows(_bulk_recorded_rows(conn, keys, deadline), keys, required_models,
+                                               review_range=(base, head))
+                except (sqlite3.Error, TimeoutError):
+                    unpersisted_blockers.update({path: row for path, row in replies.items()
+                                                 if _blocking_findings(row["findings_json"])[0]})
+                    unrecorded_context.update(dict.fromkeys(unpersisted_blockers, sorted(replies.keys() | reverted.keys())))
+                    force_recorded = False
+                    raise
         if not transient_failure:
             _check_focused_review_range(repo, ctx.get("focused_range"), deadline)
     except _FocusedReviewRangeChanged:

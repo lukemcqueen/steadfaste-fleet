@@ -452,7 +452,10 @@ def test_durable_path_findings_survive_removal_of_origin(gov, monkeypatch, revie
 
 
 @pytest.mark.parametrize("prior_local", [False, True])
-def test_durable_bulk_blocker_is_retained_if_aggregate_recording_was_interrupted(gov, monkeypatch, prior_local):
+@pytest.mark.parametrize("interrupt_refresh", [False, True])
+def test_durable_bulk_blocker_is_retained_if_aggregate_recording_was_interrupted(
+    gov, monkeypatch, prior_local, interrupt_refresh
+):
     mod, state = gov
 
     def git(*args):
@@ -480,26 +483,44 @@ def test_durable_bulk_blocker_is_retained_if_aggregate_recording_was_interrupted
     def interrupted(*args, **kwargs):
         raise sqlite3.OperationalError("aggregate write interrupted")
 
+    recorded_rows = mod._bulk_recorded_rows
+    reviewer_returned = False
+
+    def fail_refresh(*args, **kwargs):
+        if reviewer_returned:
+            raise sqlite3.OperationalError("post-commit review refresh interrupted")
+        return recorded_rows(*args, **kwargs)
+
+    def review_with_outage(prompt, **kwargs):
+        nonlocal reviewer_returned
+        reviewer_returned = True
+        return review(prompt, **kwargs)
+
     with monkeypatch.context() as outage:
-        outage.setattr(mod, "_call_reviewer", review)
+        if interrupt_refresh:
+            outage.setattr(mod, "_bulk_recorded_rows", fail_refresh)
+        outage.setattr(mod, "_call_reviewer", review_with_outage)
         outage.setattr(mod, "_record_review", interrupted)
         with pytest.raises(sqlite3.OperationalError, match="aggregate write interrupted"):
             mod._complete_push_range_blobs(lock, {"id": cycle_id, "_focused_review_range": (base, tip)},
                                            require_full=True, cx={"lines": 1})
     assert (mod._stored_review(cycle_id) is None) == (not prior_local)
-    assert mod._read_lock(None)["close_refused"]["publication_blocker"]
+    marker = mod._read_lock(None)["close_refused"]
+    assert marker["publication_blocker"]
+    assert bool(marker.get("unrecorded_blobs")) == interrupt_refresh
     with mod._db() as reader:
         assert reader.execute("SELECT verdict FROM bulk_path_reviews").fetchone()[0] == "FINDINGS"
     args = {"task_id": "oc-1", "note": "Fixed: durable-blocker — recovery evidence"}
-    with monkeypatch.context() as retry:
-        retry.setattr(mod, "_focused_review_gate",
-                      lambda _, cycle: cycle.update(_focused_review_range=(base, tip)))
-        retry.setattr(mod, "_adversarial_review_gate",
-                      lambda *_, **__: pytest.fail("a whole-range retry would mishandle the durable exact blocker"))
-        retry.setattr(mod, "_record_review", interrupted)
-        with pytest.raises(sqlite3.OperationalError, match="aggregate write interrupted"):
-            mod._end_change({**args, "completeness": 8, "quality": 8, "progress": 8})
-        assert _locks(state) and mod._read_lock(None)["close_refused"]["publication_blocker"]
+    if not interrupt_refresh:
+        with monkeypatch.context() as retry:
+            retry.setattr(mod, "_focused_review_gate",
+                          lambda _, cycle: cycle.update(_focused_review_range=(base, tip)))
+            retry.setattr(mod, "_adversarial_review_gate",
+                          lambda *_, **__: pytest.fail("a whole-range retry would mishandle the durable exact blocker"))
+            retry.setattr(mod, "_record_review", interrupted)
+            with pytest.raises(sqlite3.OperationalError, match="aggregate write interrupted"):
+                mod._end_change({**args, "completeness": 8, "quality": 8, "progress": 8})
+            assert _locks(state) and mod._read_lock(None)["close_refused"]["publication_blocker"]
     git("config", "--remove-section", "remote.origin")
     rereview = mod._rereview_change({**args, "note": "Fixed: durable-blocker — retry with the publication base missing"})
     close = mod._end_change({**args, "completeness": 8, "quality": 8, "progress": 8})

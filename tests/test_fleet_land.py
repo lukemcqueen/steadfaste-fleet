@@ -103,6 +103,14 @@ class Host:
             {"verdict": "CLEAN", "tip_sha": tip, "base_sha": base,
              "reviewed_blobs": self.rrc.range_blobs(tree, base, tip)}))
 
+    def test_receipt(self, tree):
+        checker = self.land._lib("test-receipt-check")
+        snapshot = checker.snapshot(tree)
+        return checker.write_receipt(tree, snapshot, snapshot, {
+            "kind": "full", "exit_status": 0, "counts": {"pass": 4, "fail": 0, "skip": 0},
+            "files_run_fully": sorted(p.relative_to(tree).as_posix() for p in (tree / "tests").glob("test_*.py")),
+        }, self.state)
+
     def lock(self, tree, minutes_ago=0):
         beat = (datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)).isoformat()
         path = self.state / f".governance-{Path(tree).name}.json"
@@ -266,6 +274,7 @@ def test_pending_deploy_waits_for_interrupted_push_journal_reconciliation(tmp_pa
     base = git(host.main, "rev-parse", "origin/main")
     host.land.write_json(repo.pending_deployment, {"tip": base, "base": base, "status": "pending"})
     tip = host.commit(host.main, "pushed.txt", "push accepted before interruption\n")
+    host.test_receipt(host.main)
     snapshot = host.land.Landing(repo).snapshot_deploy_manifest(tip)
     git(host.main, "push", "-q", "origin", "main")
     host.land.write_json(repo.in_flight, {"tip": tip, "base": base, "previous_manifest": str(snapshot)})
@@ -628,6 +637,7 @@ def test_worker_killed_after_remote_acceptance_keeps_the_cleanup_obligation(tmp_
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
     _pinned_recovery_scripts(host, include_policy=True)
     topic = host.branch("accepted", file="accepted.txt")
+    host.test_receipt(topic)
     host.close(topic)
     driver = ("import importlib.util,os,signal,sys\n"
               "spec=importlib.util.spec_from_file_location('land',sys.argv[1])\n"
@@ -635,7 +645,8 @@ def test_worker_killed_after_remote_acceptance_keeps_the_cleanup_obligation(tmp_
               "real=land.git\n"
               "def cut_after_push(path,*args,**kwargs):\n"
               "    result=real(path,*args,**kwargs)\n"
-              "    if args[0]=='push' and not result.returncode: os.kill(os.getpid(),signal.SIGKILL)\n"
+              "    if args[0]=='push' and args[2].endswith(':refs/heads/main') and not result.returncode:\n"
+              "        os.kill(os.getpid(),signal.SIGKILL)\n"
               "    return result\n"
               "land.git=cut_after_push\nland.Landing.tests=lambda *args: ''\n"
               "sys.exit(land.run(land.Repo(sys.argv[2]),False))\n")
@@ -675,9 +686,11 @@ def test_rejected_combined_merge_retains_its_pinned_recovery_commit_through_gc(t
         host.land.Landing(repo).attempt(repo.records())
     rejected = host.land.read_json(repo.unresolved_maps)["rejected_tip"]
     ref = host.land.RECOVERY_REFS + rejected
-    assert git(host.main, "for-each-ref", "--contains", rejected, "--format=%(refname)") == ref
+    assert ref in git(host.main, "for-each-ref", "--contains", rejected, "--format=%(refname)").splitlines()
     assert not (repo.dir / "worktree-cleanup.json").exists()
 
+    # A subsequent candidate may replace the combined-review ref during recovery.
+    git(host.main, "update-ref", "-d", host.land.COMBINED_REVIEW_REF)
     git(host.main, "reflog", "expire", "--expire=now", "--all")
     git(host.main, "gc", "--prune=now")
     assert git(host.main, "rev-parse", ref) == rejected
