@@ -152,28 +152,30 @@ def _darwin_job_marker(job_id):
     return belongs_to_job
 
 
-def _darwin_ambiguous_orphans(rows, lookup, marker, known, related):
+def _darwin_ambiguous_orphans(rows, lookup, marker, known, related, baseline, live):
     identity, same_user = lookup
     first = min(related)
     orphans = {}
+    ambiguous = set()
     for pid, ppid, _, zombie in rows:
         if zombie or (pid not in known and ppid != 1):
             continue
         original = identity(pid)
         if original is None:
+            if pid in known or (pid not in baseline and same_user(pid) and live(pid)):
+                ambiguous.add(pid)
             continue
         uid, parent_uid = original
         if pid in known:
             related.add(uid)
         elif parent_uid >= first and same_user(pid):
             orphans[pid] = original
-    ambiguous = set()
     for pid, (uid, parent_uid) in orphans.items():
         inherited = True if parent_uid in related else marker(pid)
         if inherited:
             known.add(pid)
             related.add(uid)
-        elif inherited is None:
+        else:
             ambiguous.add(pid)
     return ambiguous
 
@@ -212,9 +214,66 @@ def _start_guarded_job(command):
         os.close(writer)
 
 
-def _guard_command(command, limit, capture):
+def _process_generation(pid):
+    if sys.platform == "darwin":
+        identity = _darwin_process_identity()[0](pid)
+        return str(identity[0]) if identity else None
+    if sys.platform.startswith("linux"):
+        try:
+            return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+        except (OSError, IndexError, UnicodeError):
+            return None
+    return None
+
+
+def _save_process_hold(lock_fd, suspects, *, census_failed):
+    if lock_fd is None:
+        return
+    # An empty failed census leaves no evidence that every process was observed.
+    hold = {"unknown": census_failed, "processes": {pid: _process_generation(pid) for pid in sorted(suspects)}}
+    data = memoryview((json.dumps(hold) + "\n").encode())
+    while data:
+        data = data[os.write(lock_fd, data):]
+    os.fsync(lock_fd)
+
+
+def _process_hold_pending(lock):
+    lock.seek(0)
+    data = lock.read()
+    if not data:
+        return False
+    try:
+        hold = json.loads(data)
+        if hold["unknown"] is not False or not isinstance(hold["processes"], dict):
+            return True
+        generations = {int(pid): generation for pid, generation in hold["processes"].items()}
+        if not generations or any(pid <= 0 for pid in generations):
+            return True
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return True
+    rows = _lib("heavy-slot")._proc_table()
+    if rows is None:
+        return True
+    for pid, _, _, zombie in rows:
+        if pid in generations and not zombie:
+            current = _process_generation(pid)
+            if current is None or generations[pid] in (None, current):
+                return True
+    lock.seek(0)
+    lock.truncate()
+    os.fsync(lock.fileno())
+    return False
+
+
+def _guard_command(command, limit, capture, lock_fd=None):
     """Keep the inherited landing lock until the job exits or its process tree stops."""
     process_tools = _lib("heavy-slot")
+    baseline = set()
+    if sys.platform == "darwin":
+        rows = process_tools._proc_table()
+        if rows is None:
+            return 125
+        baseline = {pid for pid, _, _, zombie in rows if not zombie}
     try:
         proc, darwin, related = _start_guarded_job(command)
     except (OSError, subprocess.SubprocessError):
@@ -244,7 +303,7 @@ def _guard_command(command, limit, capture):
                         known.update(pid for pid, ppid, _, zombie in rows if not zombie and ppid == os.getpid())
                         ambiguous = set()
                     else:
-                        ambiguous = _darwin_ambiguous_orphans(rows, *darwin, known, related)
+                        ambiguous = _darwin_ambiguous_orphans(rows, *darwin, known, related, baseline, process_tools._probe)
                     known.intersection_update(pid for pid, _, _, zombie in rows if not zombie)
                     active = bool(known or ambiguous)
                     if proc.poll() is not None and not any(pgid == group and not zombie for _, _, pgid, zombie in rows):
@@ -271,23 +330,25 @@ def _guard_command(command, limit, capture):
     except (OSError, subprocess.TimeoutExpired) as exc:
         # TERM gives the deploy a chance to relock. Use the same process tree
         # cleanup as heavy-slot so separately grouped hooks are stopped too.
-        while True:
+        for _ in range(2):
             stopped = process_tools._stop_tree(proc.pid, 15, include_root=proc.poll() is None,
                                                group=group, reap=proc.poll, initial_known=known)
-            if stopped and darwin is None:
+            rows = process_tools._proc_table()
+            if rows is None:
+                continue
+            known.intersection_update(pid for pid, _, _, zombie in rows if not zombie)
+            if darwin is None:
+                known.update(pid for pid, ppid, _, zombie in rows if not zombie and ppid == os.getpid())
+                ambiguous = set()
+            else:
+                ambiguous = _darwin_ambiguous_orphans(rows, *darwin, known, related, baseline, process_tools._probe)
+            if stopped and not known:
+                if not ambiguous:
+                    return 124 if isinstance(exc, subprocess.TimeoutExpired) else 125
                 break
-            if stopped:
-                rows = process_tools._proc_table()
-                if rows is None:
-                    return 125
-                known.intersection_update(pid for pid, _, _, zombie in rows if not zombie)
-                ambiguous = _darwin_ambiguous_orphans(rows, *darwin, known, related)
-                if not known:
-                    if ambiguous:
-                        return 125  # Ownership was unproven. Fail without signaling unrelated processes.
-                    break
-            time.sleep(0.1)
-        return 124 if isinstance(exc, subprocess.TimeoutExpired) else 125
+        suspects = known | ambiguous if rows is not None else known
+        _save_process_hold(lock_fd, suspects, census_failed=rows is None or not suspects)
+        return 125
     return proc.returncode if proc.returncode >= 0 else 128 - proc.returncode
 
 
@@ -296,10 +357,17 @@ def _timed_command(command, limit, lock_fd, *, capture=False, guard_script=None,
     # It can enforce the deadline after the worker dies. The job does not
     # inherit the fd, so background descendants cannot retain it on exit.
     guard = [sys.executable, str(guard_script or __file__), "_guard",
-             str(limit), "capture" if capture else "stream", *command]
-    return subprocess.run(guard, stdin=subprocess.DEVNULL, start_new_session=True,
-                          pass_fds=() if lock_fd is None else (lock_fd,),
-                          capture_output=capture, text=True, **kwargs)
+             str(limit), "capture" if capture else "stream"]
+    if lock_fd is not None:
+        if os.fstat(lock_fd).st_size:
+            raise Stop("landing recovery held until the previous job's processes exit")
+        guard.append(f"--lock-fd={lock_fd}")
+    result = subprocess.run([*guard, *command], stdin=subprocess.DEVNULL, start_new_session=True,
+                            pass_fds=() if lock_fd is None else (lock_fd,),
+                            capture_output=capture, text=True, **kwargs)
+    if lock_fd is not None and os.fstat(lock_fd).st_size:
+        raise Stop("landing recovery held until the previous job's processes exit")
+    return result
 
 
 def git(repo, *args, lock_fd=None, **guard_options) -> subprocess.CompletedProcess:
@@ -1175,10 +1243,13 @@ def run(repo: Repo, if_idle: bool) -> int:
     if not repo.enabled() and not repo.recovery_paused():
         return 0
     repo.dir.mkdir(parents=True, exist_ok=True)
-    with (repo.dir / "run.lock").open("w") as lock:
+    with (repo.dir / "run.lock").open("a+", encoding="utf-8") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | (fcntl.LOCK_NB if if_idle else 0))
         except OSError:
+            return 0
+        if _process_hold_pending(lock):
+            print("fleet-land: recovery held until the previous job's processes exit")
             return 0
         landing = Landing(repo, lock.fileno())
         try:
@@ -1263,7 +1334,17 @@ def main(argv=None) -> int:
             return 2
         if not 0 < limit < float("inf"):
             return 2
-        return _guard_command(argv[3:], limit, argv[2] == "capture")
+        command = argv[3:]
+        lock_fd = None
+        if command[0].startswith("--lock-fd="):
+            try:
+                lock_fd = int(command[0].split("=", 1)[1])
+            except ValueError:
+                return 2
+            command = command[1:]
+        if not command:
+            return 2
+        return _guard_command(command, limit, argv[2] == "capture", lock_fd)
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("what", choices=["record", "run", "sweep", "status"])
     p.add_argument("--repo", default=".")
