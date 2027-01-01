@@ -891,6 +891,8 @@ def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_by
         assert "blocking finding" in first.content[0].text
         assert mod._rereview_change(args).is_error
         assert lock["close_refused"]["unrecorded_blobs"] == {paths[1]: blobs[paths[1]]}
+    elif independent_path:
+        assert "Cannot close yet" in first.content[0].text
     else:
         assert first.is_error
     expected = [expected_groups[0], *expected_groups] if continuing_blocker else expected_groups
