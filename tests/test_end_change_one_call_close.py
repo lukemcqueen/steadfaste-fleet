@@ -209,7 +209,8 @@ def test_published_tip_cannot_erase_a_blocking_local_review(gov, monkeypatch):
     assert mod._stored_review(cycle)["reviewer_id"].startswith("adv-local-") and _locks(state)
 
 
-def test_empty_publication_range_cannot_clear_a_blocked_bulk_verdict(gov, monkeypatch):
+@pytest.mark.parametrize("distinct_commits", [False, True])
+def test_empty_publication_range_cannot_clear_a_blocked_bulk_verdict(gov, monkeypatch, distinct_commits):
     mod, state = gov
     cycle = _latest_cycle(mod)["id"]
     original_base = subprocess.check_output(["git", "rev-parse", "HEAD^"], text=True).strip()
@@ -219,6 +220,8 @@ def test_empty_publication_range_cannot_clear_a_blocked_bulk_verdict(gov, monkey
     mod._mark_close_refused(cycle, "FINDINGS", findings, mod._read_lock(None), publication_blocker=True)
     subprocess.run(["git", "remote", "add", "origin", "."], check=True)
     subprocess.run(["git", "update-ref", "refs/remotes/origin/main", "HEAD"], check=True)
+    if distinct_commits:
+        subprocess.run(["git", "commit", "--allow-empty", "-qm", "identical tree at another commit"], check=True)
     monkeypatch.setattr(mod, "_review_bulk_gate", lambda *_, **__: pytest.fail("empty range reached bulk review"))
     args = {"task_id": "oc-1", "note": "Fixed: ADV-bulk — verified the current publication base"}
     for result in (mod._rereview_change(args), mod._end_change({**args, "completeness": 8, "quality": 8, "progress": 8})):
@@ -349,6 +352,35 @@ def test_mixed_author_local_review_omits_pre_window_history(gov, monkeypatch):
 
     monkeypatch.setattr(mod, "_call_reviewer", reviewer)
     result = mod._end_change({"task_id": "mixed-author", "note": "verified the short local range",
+                              "completeness": 8, "quality": 8, "progress": 8})
+    assert "local history has no published baseline" in result.content[0].text
+    assert not _locks(state)
+
+
+@pytest.mark.parametrize("own_author", [False, True])
+def test_local_review_preserves_committed_line_endings(gov, monkeypatch, own_author):
+    mod, state = gov
+    mod._end_change({"task_id": "oc-1", "note": "finished first change",
+                     "completeness": 8, "quality": 8, "progress": 8})
+    subprocess.run(["git", "config", "core.autocrlf", "false"], check=True)
+    content = Path("line.txt")
+    content.write_bytes(b"line\r\n")
+    subprocess.run(["git", "add", "line.txt"], check=True)
+    subprocess.run(["git", "commit", "-qm", "store CRLF"], check=True)
+    mod._begin_change({"task_id": "line-endings", "description": "normalize only line endings"})
+    content.write_bytes(b"line\n")
+    subprocess.run(["git", "commit", "-qam", "store LF"], check=True)
+    author = subprocess.check_output(["git", "config", "user.name"], text=True).strip() if own_author else ""
+    monkeypatch.setattr(mod, "_agent_author", lambda _: author)
+    monkeypatch.setattr(mod, "_review_skip_needed", lambda _: (False, "B"))
+    monkeypatch.setattr(mod, "_review_template_text", lambda _: mod.REVIEW_MARKER)
+
+    def reviewer(prompt, **kwargs):
+        assert "-line\r\n+line\n" in prompt
+        return json.dumps({"verdict": "CLEAN", "findings": []})
+
+    monkeypatch.setattr(mod, "_call_reviewer", reviewer)
+    result = mod._end_change({"task_id": "line-endings", "note": "verified line-ending change",
                               "completeness": 8, "quality": 8, "progress": 8})
     assert "local history has no published baseline" in result.content[0].text
     assert not _locks(state)
