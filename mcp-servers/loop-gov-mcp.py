@@ -7394,7 +7394,7 @@ def _extract_verdict(text: str):
             findings = obj.get("findings")
             default = "FINDINGS" if findings and not codex else ""
             verdict = str(obj.get("verdict", default)).upper()
-            if (verdict not in ("CLEAN", "APPROVE", "FINDINGS")
+            if (verdict not in ("CLEAN", "FINDINGS")
                     or not _valid_review_findings(findings)
                     or (verdict == "FINDINGS" and not findings)):
                 return "UNJUDGED", "[]"

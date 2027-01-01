@@ -796,7 +796,7 @@ def test_durable_bulk_blocker_is_retained_if_aggregate_recording_was_interrupted
 
 @pytest.mark.parametrize("backend", ["llm", "agent", "claude", "codex"])
 @pytest.mark.parametrize("shape", ["contradictory", "object", "duplicate-findings", "duplicate-verdict",
-                                   "missing-findings", "malformed-item", "unknown-verdict"])
+                                   "missing-findings", "malformed-item", "unknown-verdict", "approve"])
 def test_unsafe_clean_range_verdict_blocks_every_backend(gov, monkeypatch, backend, shape):
     mod, state = gov
     base = subprocess.check_output(["git", "rev-parse", "HEAD^"], text=True).strip()
@@ -820,6 +820,7 @@ def test_unsafe_clean_range_verdict_blocks_every_backend(gov, monkeypatch, backe
         "missing-findings": '{"verdict":"CLEAN"}',
         "malformed-item": '{"verdict":"CLEAN","findings":[{"severity":"uncertain"}]}',
         "unknown-verdict": '{"verdict":"ABSTAIN","findings":[]}',
+        "approve": '{"verdict":"APPROVE","findings":[]}',
     }[shape]
     backend_call = {"llm": "_call_reviewer_llm", "agent": "_call_reviewer_agent",
                     "claude": "_call_reviewer_claude", "codex": "_call_codex_close"}
