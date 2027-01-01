@@ -936,16 +936,28 @@ class Landing:
         self.save()
         return why
 
+    def observe_ordinary_main(self, tip, affected=()):
+        if self.repo.main == Path.home().resolve() / "steadfaste-fleet":
+            return
+        floor = (self.ordinary_floor or {}).get("tip")
+        if floor == tip:
+            return
+        if floor and not is_ancestor(self.repo.main, floor, tip):
+            self.ordinary_floor = None
+            raise Stop(self.hold_rewound_candidates(affected))
+        self.ordinary_floor = {"tip": tip}
+        self.save()
+
     def attempt(self, records: list, *, cohort=None, cohort_base=None) -> bool:
         """Land the selected records, keeping the queue snapshot through a fallback."""
         affected = records if cohort is None else cohort
         for _ in range(MAX_ROUNDS):
             base = self.fetch()
-            observed_floor = (self.ordinary_floor or {}).get("tip")
             if any(floor and not is_ancestor(self.repo.main, floor, base)
-                   for floor in (self.pushed, cohort_base, observed_floor)):
+                   for floor in (self.pushed, cohort_base)):
                 self.ordinary_floor = None
                 raise Stop(self.hold_rewound_candidates(affected))
+            self.observe_ordinary_main(base, affected)
             with self.linked_worktree_workspace("fleet-land.") as where:
                 tree = where / self.repo.slug
                 out(self.repo.main, "worktree", "add", "-q", "--detach", str(tree), base, lock_fd=self.lock_fd)
@@ -1025,9 +1037,7 @@ class Landing:
                         affected, "the remote did not confirm whether the push landed; reconcile with current main and close again")
                     self.repo.in_flight.unlink(missing_ok=True)
                     raise Stop(f"{why}: {(push.stdout + push.stderr).strip()[-1000:]}")
-                if not fleet and now != base:
-                    self.ordinary_floor = {"tip": now}
-                    self.save()
+                self.observe_ordinary_main(now, affected)
                 self.repo.in_flight.unlink(missing_ok=True)
                 if now == base:
                     raise Stop(f"the push was refused: {(push.stdout + push.stderr).strip()[-1500:]}")
@@ -1054,9 +1064,11 @@ class Landing:
                 floor = tip if push.get("accepted") else base
                 if not is_ancestor(self.repo.main, floor, remote_tip):
                     self.result["notes"].append(self.hold_rewound_candidates(candidates))
-                elif not push.get("accepted"):
-                    reason = "an interrupted push has an unconfirmed outcome; reconcile with current main and close again"
-                    self.result["notes"].append(self.hold_rewound_candidates(candidates, reason))
+                else:
+                    self.observe_ordinary_main(remote_tip, candidates)
+                    if not push.get("accepted"):
+                        reason = "an interrupted push has an unconfirmed outcome; reconcile with current main and close again"
+                        self.result["notes"].append(self.hold_rewound_candidates(candidates, reason))
             self.repo.in_flight.unlink(missing_ok=True)
             self.result["notes"].append(f"interrupted push of {tip[:9]} did not reach main; checking the queue")
             return
@@ -1460,9 +1472,7 @@ class Landing:
             # Finish and verify the interrupted restoration before another push.
             while not recovery_first and not self.deployment_pending() and not self.repo.recovery_paused():
                 cohort_base = self.fetch()
-                if self.ordinary_floor and not is_ancestor(self.repo.main, self.ordinary_floor["tip"], cohort_base):
-                    self.ordinary_floor = None
-                    raise Stop(self.hold_rewound_candidates([]))
+                self.observe_ordinary_main(cohort_base)
                 ready = self.candidates()
                 tips = {r["tip"] for r in ready}
                 if not ready or tips == tried:      # what is left was left out for a reason

@@ -2617,6 +2617,64 @@ def test_rewind_holds_topics_from_all_previous_accepted_groups(host):
     assert git(host.origin, "rev-parse", "main") == base
 
 
+@pytest.mark.parametrize("interrupt_at", ["combined-tests", "push-reconciliation"])
+def test_observed_base_is_durable_before_landing_more_topics(host, monkeypatch, interrupt_at):
+    base = git(host.origin, "rev-parse", "main")
+    external = host.branch("external", file="external.txt", reviewed=False)
+    advance = git(external, "rev-parse", "HEAD")
+    queued = []
+    for name in ("one", "two"):
+        tree = host.tmp / f"wt-{name}"
+        git(host.main, "worktree", "add", "-q", "-b", name, str(tree), advance)
+        tip = host.commit(tree, f"{name}.txt", "depends on the external advance\n")
+        host.receipt(tree, tip)
+        host.close(tree)
+        queued.append(tip)
+    repo = host.land.Repo(host.main)
+    if interrupt_at == "push-reconciliation":
+        host.land.write_json(repo.in_flight, {"repo": str(host.main), "base": base,
+            "tip": queued[0], "branches": ["one"], "candidates": [{"branch": "one", "tip": queued[0]}]})
+        git(external, "push", "-q", "origin", "HEAD:refs/heads/main")
+        real_reconcile = host.land.Landing.reconcile_push
+
+        def interrupted_reconcile(landing, remote):
+            assert remote == advance
+            real_reconcile(landing, remote)
+            git(host.origin, "update-ref", "refs/heads/main", base, advance)
+            raise SystemExit("fixture restart after reconciliation")
+
+        with monkeypatch.context() as transient:
+            transient.setattr(host.land.Landing, "reconcile_push", interrupted_reconcile)
+            with pytest.raises(SystemExit, match="fixture restart"):
+                host.run()
+    else:
+        real_fetch = host.land.Landing.fetch
+        fetches = 0
+
+        def advancing_fetch(landing, **kwargs):
+            nonlocal fetches
+            tip = real_fetch(landing, **kwargs)
+            fetches += 1
+            if fetches == 1:
+                git(external, "push", "-q", "origin", "HEAD:refs/heads/main")
+            return tip
+
+        def interrupted_tests(_landing, _checkout, tested_base):
+            assert tested_base == advance
+            git(host.origin, "update-ref", "refs/heads/main", base, advance)
+            raise SystemExit("fixture restart after failed combined tests")
+
+        with monkeypatch.context() as transient:
+            transient.setattr(host.land.Landing, "fetch", advancing_fetch)
+            transient.setattr(host.land.Landing, "tests", interrupted_tests)
+            with pytest.raises(SystemExit, match="fixture restart"):
+                host.run()
+    assert host.land.read_json(repo.last)["ordinary_floor"]["tip"] == advance
+    result = host.run()
+    assert all(tip in result["failed"] for tip in queued)
+    assert not host.runs() and git(host.origin, "rev-parse", "main") == base
+
+
 def test_no_answer_from_the_tests_pushes_nothing_and_keeps_the_record(host):
     one = host.branch("one", 1)
     host.runner("exit 2")

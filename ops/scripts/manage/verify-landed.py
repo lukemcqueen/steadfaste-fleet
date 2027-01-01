@@ -215,7 +215,8 @@ def main() -> int:
         print(f"{_CANNOT}: {repo} is not a git checkout. Nothing was checked.")
         return 2
 
-    rc, tip, _ = _git(repo, "rev-parse", "HEAD" if args.tip is None else args.tip)
+    requested_tip = "HEAD" if args.tip is None else args.tip
+    rc, tip, _ = _git(repo, "rev-parse", "--verify", "--end-of-options", f"{requested_tip}^{{commit}}")
     if rc != 0:
         print(f"{_CANNOT}: cannot resolve the tip revision. Nothing was checked.")
         return 2
@@ -232,7 +233,7 @@ def main() -> int:
         # resolves merge-base to a full sha, contradicted this tool and allowed the push).
         # The tip is already canonicalised by the `git rev-parse` above; this is the same
         # rule for the base, and it is what makes a short rev usable on the command line.
-        rc, resolved, _ = _git(repo, "rev-parse", args.base)
+        rc, resolved, _ = _git(repo, "rev-parse", "--verify", "--end-of-options", f"{args.base}^{{commit}}")
         if rc != 0:
             print(f"{_CANNOT}: cannot resolve --base {args.base!r} in {repo}. "
                   f"Nothing was checked.")

@@ -76,6 +76,14 @@ def _fixture(tmp):
     return repo, source, base, deployed, manifest, receipt_dir
 
 
+def test_a_tree_object_cannot_be_the_verification_base(tmp_path):
+    repo, _, _, _, manifest, receipt_dir = _fixture(tmp_path)
+    tree = _git(repo, "rev-parse", "HEAD^{tree}").stdout.strip()
+    result = _run(*_args(repo, tree, manifest, receipt_dir, ("--no-remote",)))
+    assert result.returncode == 2
+    assert "cannot resolve --base" in result.stdout
+
+
 def _tip(repo):
     return _git(repo, "rev-parse", "HEAD").stdout.strip()
 
