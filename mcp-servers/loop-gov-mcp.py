@@ -3114,6 +3114,9 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
                                         _now_iso(), context, str(uuid.uuid4()), prior.get(path, {}).get("write_id")))
                         if written.rowcount != 1 and (path in required_scope or _blocking_findings(row["findings_json"])[0]):
                             raise ValueError("A concurrent review prevented recording a required verdict.")
+                    guard = ctx.get("persist_publication_blocker")
+                    if guard and any(_blocking_findings(r["findings_json"])[0] for r in replies.values()):
+                        guard()
                     _bulk_seconds_left(deadline)
                 force_recorded = True
             except _FocusedReviewRangeChanged:
@@ -3353,6 +3356,12 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
         return (cycle.get("_persist_review_note") and not cycle.get("_review_note_submitted")
                 and (lock.get("close_refused") or {}).get("bulk_continuation"))
 
+    def persist_publication_blocker():
+        marker = lock.setdefault("close_refused", {})
+        marker.update(cycle_id=ctx["cycle_id"], publication_blocker=True)
+        _write_lock(lock, None)
+
+    ctx["persist_publication_blocker"] = persist_publication_blocker
     ctx["complexity"] = cx
     review_options = ({"review_batch": review_batch} if _reviewer_backend() == "codex"
                       else dict(reviewer_label=_reviewer_label(cx)))

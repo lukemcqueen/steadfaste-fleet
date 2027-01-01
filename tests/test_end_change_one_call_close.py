@@ -659,7 +659,7 @@ def test_durable_path_findings_survive_removal_of_origin(gov, monkeypatch, revie
 
 
 @pytest.mark.parametrize("prior_local", [False, True])
-@pytest.mark.parametrize("failure", ["aggregate", "refresh", "head-changed"])
+@pytest.mark.parametrize("failure", ["aggregate", "refresh", "head-changed", "interrupted-after-commit"])
 def test_durable_bulk_blocker_is_retained_if_aggregate_recording_was_interrupted(
     gov, monkeypatch, prior_local, failure
 ):
@@ -697,6 +697,8 @@ def test_durable_bulk_blocker_is_retained_if_aggregate_recording_was_interrupted
         if reviewer_returned:
             if failure == "refresh":
                 raise sqlite3.OperationalError("post-commit review refresh interrupted")
+            if failure == "interrupted-after-commit":
+                raise KeyboardInterrupt
             git("commit", "--allow-empty", "-m", "Concurrent HEAD change")
         return recorded_rows(*args, **kwargs)
 
@@ -710,13 +712,14 @@ def test_durable_bulk_blocker_is_retained_if_aggregate_recording_was_interrupted
             outage.setattr(mod, "_bulk_recorded_rows", fail_refresh)
         outage.setattr(mod, "_call_reviewer", review_with_outage)
         outage.setattr(mod, "_record_review", interrupted)
-        with pytest.raises(sqlite3.OperationalError, match="aggregate write interrupted"):
+        expected = KeyboardInterrupt if failure == "interrupted-after-commit" else sqlite3.OperationalError
+        with pytest.raises(expected):
             mod._complete_push_range_blobs(lock, {"id": cycle_id, "_focused_review_range": (base, tip)},
                                            require_full=True, cx={"lines": 1})
     assert (mod._stored_review(cycle_id) is None) == (not prior_local)
     marker = mod._read_lock(None)["close_refused"]
     assert marker["publication_blocker"]
-    assert bool(marker.get("unrecorded_blobs")) == (failure != "aggregate")
+    assert bool(marker.get("unrecorded_blobs")) == (failure in {"refresh", "head-changed"})
     with mod._db() as reader:
         assert reader.execute("SELECT verdict FROM bulk_path_reviews").fetchone()[0] == "FINDINGS"
     args = {"task_id": "oc-1", "note": "Fixed: durable-blocker — recovery evidence"}
