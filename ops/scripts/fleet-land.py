@@ -1318,7 +1318,7 @@ class Landing:
                     self.retain_combined_review(base, tip, reviewed)
                     raise Stop(f"review coverage changed while testing exact landing range {review_base}..{tip}")
                 with self.repo.queue_lock():
-                    queued = {record["branch"]: record for record in self.repo.records()}
+                    queued = {record["branch"]: record for record in self.repo.records(include_landed=True)}
                     if any(queued.get(record["branch"]) != record for record in merged):
                         raise Stop(f"the landing queue changed while testing {tip[:9]}; the candidate was not promoted")
                     # A detached combined merge may have no branch of its own.
@@ -2046,6 +2046,8 @@ class Landing:
                 except (OSError, Stop) as exc:
                     self.say(f"verified recovery cleanup pending: {exc}")
             self.release_recovery_refs()
+        elif self.fetched_tip:
+            self.save()
 
 
 def run(repo: Repo, if_idle: bool) -> int:

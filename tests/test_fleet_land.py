@@ -1989,6 +1989,35 @@ def test_save_prunes_against_fetched_sha_and_not_a_moved_tracking_ref(host):
     assert repo.record_path("one").is_file()
 
 
+def test_worker_prunes_already_landed_queue_without_waiting_for_more_work(host):
+    topic = host.branch("one", 1)
+    repo = host.land.Repo(topic)
+    tip = git(topic, "rev-parse", "HEAD")
+    git(topic, "push", "-q", "origin", f"{tip}:refs/heads/main")
+    host.close(topic)
+    assert repo.record_path("one").is_file()
+    assert not host.run()["landed"]
+    assert not repo.record_path("one").exists()
+    host.started.clear()
+    assert host.land.sweep() == 0 and not host.started
+
+
+def test_reserved_promotion_uses_tested_base_when_only_tracking_moves(host, monkeypatch):
+    topic = host.branch("one", 1)
+    tip = git(topic, "rev-parse", "HEAD")
+    base = git(host.origin, "rev-parse", "main")
+    host.close(topic)
+
+    def tests(_landing, _tree, test_base, *_args):
+        assert test_base == base and git(host.origin, "rev-parse", "main") == base
+        git(host.main, "update-ref", "refs/remotes/origin/main", tip)
+        return ""
+
+    monkeypatch.setattr(host.land.Landing, "tests", tests)
+    assert host.run()["landed"] == ["one"]
+    assert git(host.origin, "rev-parse", "main") == tip
+
+
 def test_fetch_uses_its_own_result_if_tracking_moves_before_rev_parse(host, monkeypatch):
     topic = host.branch("one", 1)
     base, tip = git(host.origin, "rev-parse", "main"), git(topic, "rev-parse", "HEAD")
