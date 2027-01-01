@@ -1293,8 +1293,7 @@ class Landing:
             needs_review = trc.touches_always_review(main, base, tip)
             same_tip_restore = restoring and base == tip == deployment["restore_base"]
             prior_receipt = bool(deployment.get("earlier_receipt_pending") or deployment.get("verify_base"))
-            need_full = needs_review or (restoring and tip != deployment["restore_base"]) or (
-                same_tip_restore and prior_receipt)
+            need_full = needs_review or (restoring and (tip != deployment["restore_base"] or prior_receipt))
             if same_tip_restore and not prior_receipt:
                 # A rejected first push never introduced a remote change. The
                 # pre-push map and full pinned byte check below govern restoration.
