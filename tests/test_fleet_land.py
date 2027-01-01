@@ -1223,7 +1223,7 @@ from pathlib import Path
 land = runpy.run_path(sys.argv[1])
 land["GIT_LIMIT_S"].update(push=2.5, worktree=2.5)
 child = [sys.executable, "-c", "import os,time,sys; open(sys.argv[1],'w').write(str(os.getpid())); time.sleep(20)", sys.argv[3]]
-with open(sys.argv[2], "w") as lock:
+with open(sys.argv[2], "a+") as lock:
     fcntl.flock(lock, fcntl.LOCK_EX)
     if sys.argv[4] == "push":
         land["git"](Path.cwd(), "push", "origin", "HEAD:refs/heads/main", lock_fd=lock.fileno())

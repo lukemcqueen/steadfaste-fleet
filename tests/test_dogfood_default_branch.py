@@ -40,7 +40,7 @@ def _extract_default_branch_logic() -> str:
 
 def test_dogfood_does_not_hardcode_main_pull():
     """The pull line must reference a variable, not a literal 'main'."""
-    assert "git pull --rebase origin main" not in _DOGFOOD, (
+    assert not re.search(r"git pull .*\borigin main\b", _DOGFOOD), (
         "dogfood still hardcodes 'origin main' — will pull stale history after rewrite")
 
 
@@ -49,8 +49,8 @@ def test_dogfood_resolves_remote_default_branch():
     block = _extract_default_branch_logic()
     assert "symbolic-ref refs/remotes/origin/HEAD" in block, (
         "must resolve the remote default branch via symbolic-ref origin/HEAD")
-    assert "git pull --rebase" in _DOGFOOD and 'origin "$_DEFAULT_BRANCH"' in _DOGFOOD, (
-        "pull must target the resolved default branch variable")
+    assert 'git pull --ff-only origin "$_DEFAULT_BRANCH"' in _DOGFOOD, (
+        "pull must fast-forward the resolved default branch")
 
 
 def test_dogfood_falls_back_to_main_when_no_remote_head():
