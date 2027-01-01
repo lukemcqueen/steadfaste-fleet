@@ -211,6 +211,26 @@ def test_checkout_lock_excludes_a_different_state_root(rotation, monkeypatch, tm
     assert "another Fleet run owns this checkout" in capsys.readouterr().err
     assert not Path(".git/fleet-rotation.interrupted").exists()
 
+@pytest.mark.parametrize("marker", [
+    {"version": 1},
+    {"version": 1, "checkpoint": None},
+    {"version": 1, "checkpoint": ""},
+    {"version": 1, "checkpoint": "relative"},
+    {"version": True, "checkpoint": "/tmp/original-checkpoint"},
+    {"version": 1.0, "checkpoint": "/tmp/original-checkpoint"},
+])
+def test_invalid_interrupted_marker_blocks_an_alternate_state_root(rotation, monkeypatch, tmp_path, capsys, marker):
+    module, _ = rotation
+    path = Path(".git/fleet-rotation.interrupted")
+    path.write_text(json.dumps(marker))
+    alternate = tmp_path / "alternate-state"
+    monkeypatch.setenv("STEADFASTE_STATE_DIR", str(alternate))
+    monkeypatch.setattr(module, "launch", lambda *_: pytest.fail("invalid hold allowed a new session"))
+    assert module.main(["pi", "would overlap the interrupted run"]) == 3
+    assert "invalid interrupted-run marker" in capsys.readouterr().err or type(marker["version"]) is not int
+    assert json.loads(path.read_text()) == marker and not list(alternate.glob("rotation/*/*.json"))
+
+
 def test_checkpoint_failure_never_launches_successor(rotation, monkeypatch):
     module, _ = rotation
     save = module.save

@@ -188,7 +188,7 @@ def save(path: Path, state: dict) -> None:
 def load(path: Path) -> dict:
     with path.open(encoding="utf-8") as source:
         data = json.load(source, object_pairs_hook=unique_fields)
-    if not isinstance(data, dict) or data.get("version") != 1:
+    if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1:
         raise RotationError("unrecognized checkpoint format")
     return data
 
@@ -282,7 +282,11 @@ def execute(args, parser) -> int:
             fcntl.flock(locker, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise RotationError("another Fleet run owns this checkout") from exc
-        pending = load(interrupted)["checkpoint"] if interrupted.exists() else None
+        pending = None
+        if interrupted.exists():
+            pending = load(interrupted).get("checkpoint")
+            if not isinstance(pending, str) or not Path(pending).is_absolute():
+                raise RotationError("invalid interrupted-run marker; inspect it before starting another Fleet run")
         if args.abandon:
             state = load(path)
             if pending != str(path) and state["phase"] not in ("running", "blocked", "ready"):
