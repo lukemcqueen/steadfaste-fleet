@@ -86,13 +86,15 @@ def test_automated_sync_never_rebases_the_permanent_checkout(fleet_env, entry_po
         assert result.returncode == 0, result.stderr
         return result.stdout.strip()
 
-    assert fleet_env.git("init", "--bare", str(origin)).returncode == 0
+    assert fleet_env.git("init", "--bare", "-b", "main", str(origin)).returncode == 0
     source_git("remote", "set-url", "origin", str(origin))
+    source_git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
     local_branch = source_git("symbolic-ref", "--short", "HEAD")
     source_git("switch", "-c", "fixture-upstream")
     (clone / "upstream.txt").write_text("remote commit\n")
     source_git("add", "upstream.txt")
     source_git("commit", "-m", "remote commit")
+    upstream = source_git("rev-parse", "HEAD")
     source_git("push", "origin", "HEAD:refs/heads/main")
     source_git("switch", local_branch)
     (clone / "local.txt").write_text("local commit\n")
@@ -128,6 +130,7 @@ def test_automated_sync_never_rebases_the_permanent_checkout(fleet_env, entry_po
     assert not marker.exists(), result.stdout + result.stderr
     assert not deployed.exists(), result.stdout + result.stderr
     assert "cannot fast-forward" in result.stdout + result.stderr
+    assert source_git("rev-parse", "refs/remotes/origin/main") == upstream
     assert source_git("rev-parse", "HEAD") == local
     assert (fleet_env.deploy / "templates/adversarial-reviewer-prompt.md").read_text() == "DRIFTED reviewer template\n"
 
