@@ -2158,7 +2158,8 @@ def _push_base(repo: Path, *, head="HEAD", deadline=None, prefer_main=False) -> 
                                 allow_status=(1,)).strip()
             if base:
                 return base
-        elif not _git_capture(repo, "remote", timeout=_bulk_git_timeout(deadline), allow_status=()).strip():
+        elif "origin" not in _git_capture(repo, "remote", timeout=_bulk_git_timeout(deadline),
+                                          allow_status=()).splitlines():
             return ""  # Local work has no range to authorize for publication.
         raise ValueError("origin/main has no usable review base; fetch the published baseline before closing")
     for ref in _push_base_candidates(repo, deadline=deadline):
@@ -10339,7 +10340,11 @@ def _end_change(args: dict) -> CallToolResult:
 
     landing_note = ""
     isolated_landing = _EVAL is not None or os.environ.get("FLEET_NO_HARNESS_CLEANUP") == "1"
-    if hold and focused_ref and focused_range and not isolated_landing:
+    if hold and focused_range and not isolated_landing:
+        if not focused_ref:
+            return CallToolResult(content=[TextContent(
+                type="text", text="A landing hold requires a named source branch. The lock is still held."
+            )], isError=True)
         tip = focused_range[1]
         held = _record_landing(lock, row["id"], close_note, expect_tip=tip, expect_ref=focused_ref)
         if held != f"held {tip}":

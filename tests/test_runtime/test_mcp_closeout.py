@@ -221,6 +221,20 @@ class TestEndChangeRequiresScoredCycle:
         assert "held back" in result.content[0].text
         assert not queue[0].exists()
 
+    def test_detached_hold_cannot_publish_a_receipt(self, isolated, monkeypatch):
+        args = {"session_id": "sess_detached_hold", "task_id": "task-detached-hold"}
+        repo = isolated / "steadfaste-fleet"
+        subprocess.run(["git", "-C", str(repo), "switch", "-q", "--detach"], check=True)
+        tip = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+        subprocess.run(["git", "-C", str(repo), "update-ref", "refs/remotes/origin/main", tip], check=True)
+        mcp._begin_change({**args, "description": "attempt a detached hold"})
+        monkeypatch.delenv("FLEET_NO_HARNESS_CLEANUP", raising=False)
+        monkeypatch.setattr(mcp, "_write_review_receipt", lambda *_, **__: pytest.fail("detached hold authorized push"))
+        result = mcp._end_change({**args, "note": "Hold landing: wait for the operator",
+                                  "completeness": 10, "quality": 9, "progress": 9})
+        assert "requires a named source branch" in result.content[0].text
+        assert (isolated / "state" / ".governance-sess_detached_hold.json").exists()
+
     @pytest.mark.parametrize("mode", ["cleanup-disabled", "evaluation"])
     def test_isolated_close_with_hold_does_not_require_landing_or_authorize_push(self, isolated, monkeypatch, mode):
         args = {"session_id": "sess_isolated_hold", "task_id": "task-isolated-hold"}

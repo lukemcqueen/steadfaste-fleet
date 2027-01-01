@@ -767,7 +767,10 @@ def test_focused_review_refuses_an_unborn_branch(gov, tmp_path):
     assert "no committed HEAD" in result.content[0].text
 
 
-def test_local_initial_commit_cannot_admit_a_publication(repo, gov):
+@pytest.mark.parametrize("other_remote", [False, True])
+def test_local_initial_commit_cannot_admit_a_publication(repo, gov, other_remote):
+    if other_remote:
+        _git(repo, "remote", "add", "upstream", str(repo.parent / "some-other-checkout"))
     cycle = {}
     assert gov._focused_review_gate({"repo_path": str(repo), "repo_slug": repo.name}, cycle) is None
     assert cycle == {"_local_only_review": True}
