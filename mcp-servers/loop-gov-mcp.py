@@ -1268,7 +1268,6 @@ def _release_lock_after_metadata_refusal(cycle_id: int, verdict: str, reason: st
 
 
 def _unrecorded_groups(context, fallback=()):
-    """Read the original batch scopes, including the older single-list format."""
     if not context:
         return {tuple(sorted(fallback))}
     if isinstance(context[0], str):
@@ -2867,7 +2866,6 @@ def _bulk_file(repo: Path, base: str, head: str, path: str, sha: str,
 
 
 def _bulk_reverted_siblings(repo, base, head, paths, deadline):
-    """Verify and disclose an original sibling that has no change at this exact range."""
     reverted = {}
     for path in sorted(paths):
         entries = [_git_capture(repo, "--literal-pathspecs", "ls-tree", "-z", ref, "--", path,
@@ -2885,7 +2883,6 @@ def _bulk_rules_rev(template: str) -> str:
 
 def _bulk_blob_reviews(template: str, ctx: dict, candidates, run_reviewer,
                        max_files: int, *, required_paths=frozenset()) -> tuple[dict, list[str], str]:
-    """Return exact-content verdicts from one request, or reject the whole reply."""
     lines = template.splitlines()
     if lines.count(REVIEW_MARKER) != 1:
         raise ValueError("reviewer template must have one standalone material marker")
@@ -2942,7 +2939,6 @@ def _valid_review_findings(findings) -> bool:
 
 
 def _bulk_blob_reply(text: str, wave: list[tuple[str, str]]) -> dict[str, dict]:
-    """Require an explicit verdict for every requested path and exact blob SHA."""
     reply = load_review_json(text)
     if not isinstance(reply, dict) or set(reply) != {"files"} or not isinstance(reply["files"], list):
         raise ValueError("review batch must return one files list")
@@ -3031,7 +3027,6 @@ def _bulk_blocker_versions(rows):
 
 
 def _next_bulk_blocker_scope(rows, paths, available):
-    """Resolve a durable blocker whose original scope is ready to replace."""
     scopes = set()
     pending = set(paths)
     visited = set()
@@ -3151,13 +3146,11 @@ def _bulk_covered_paths(rows):
 
 
 def _bulk_reviewer_label(rows) -> str:
-    """Attribute an aggregate verdict to the judges of its exact path rows."""
     return ", ".join(sorted({row["reviewer_model"] for row in rows if row.get("reviewer_model")}))
 
 
 def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, deadline, reviewer_label,
                  *, review_batch=None):
-    """Persist all validated per-path replies atomically and only after a batch answers."""
     rows, replies, failed, refused, keys = {}, {}, [], [], {}
     unpersisted_blockers = {}
     unrecorded_context = {}
@@ -4008,7 +4001,6 @@ def _write_review_receipt(cycle_id=None, args: dict | None = None,
 
 
 def _clear_close_refused(cycle_id=None, state: dict | None = None) -> None:
-    """Clear the transient refusal; only the final close may issue a receipt."""
     try:
         lock_state = state if state is not None else _read_lock(None)
         if lock_state and lock_state.pop("close_refused", None) is not None:
@@ -7813,7 +7805,6 @@ def _merge_mediums(*groups: list) -> list:
 
 
 def _stored_range_mediums(review):
-    """Carry unresolved range findings across exact bulk continuation."""
     _, annotations = _blocking_findings((review or {}).get("findings_json") or "[]")
     return [finding for finding in annotations
             if str(finding.get("severity", "")).lower() == "medium" and not finding.get("_batch_review")]
@@ -8592,7 +8583,6 @@ def _bulk_review_checkout_gate(lock, cycle, *, require_full=False):
 
 
 def _review_bulk_gate(lock, cycle, *, require_full, budget_s, rereview=False):
-    """Share the exact coverage gate across close and explicit re-review."""
     checkout_block = _bulk_review_checkout_gate(lock, cycle, require_full=require_full)
     if checkout_block is not None:
         return checkout_block
@@ -10030,10 +10020,7 @@ _HOLD_LANDING = re.compile(r"^[\s>*_`-]*Hold landing[ \t*_`]*:[ \t*_`]*(.*?)[ \t
 
 
 def _record_landing(lock: dict, cycle_id: int, note: str, *, expect_tip: str = "", expect_ref: str = "", queue_only: bool = False) -> str:
-    """Queue the closed branch for the repository release worker. Peer sessions can keep working.
-
-    A caller delegating promotion tests requests an exact acknowledgement before releasing its lock.
-    """
+    """Record the exact release handoff without waiting for promotion."""
     if os.environ.get("FLEET_NO_HARNESS_CLEANUP") == "1" or _EVAL is not None:
         return ""                           # test isolation / eval mode
     script, repo = _cleanup_script("fleet-land.py"), _lock_repo(lock)
@@ -10432,7 +10419,6 @@ TEST_RECEIPT_TIMEOUT_S = 120
 
 
 def _focused_review_gate(lock: dict, cycle: dict) -> CallToolResult | None:
-    """Enforce focused evidence on the shared MCP/CLI code-review boundary."""
     repo = _lock_repo(lock)
     if repo is None:
         return None  # The review gate reports and handles the invalid repo.
@@ -10491,7 +10477,6 @@ def _focused_review_gate(lock: dict, cycle: dict) -> CallToolResult | None:
 
 
 def _landing_owns_release_tests(repo, note, focused_range, focused_ref):
-    """Only delegate promotion testing when a reviewed source branch can enter the landing queue."""
     if (repo is None or not focused_range or focused_range[0] == focused_range[1]
             or not focused_ref.startswith("refs/heads/") or focused_ref.startswith("refs/heads/ci/")
             or _HOLD_LANDING.search(note) or not _cleanup_script("fleet-land.py")
