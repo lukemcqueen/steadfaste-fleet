@@ -84,14 +84,29 @@ class WorktreeCleanupFailed(Stop):
     """An interrupted landing still owns temporary worktrees."""
 
 
-def _lib(name: str):
-    path = HERE / "lib" / f"{name}.py"
-    if not path.is_file():          # the receipt checker is read from the checkout, as write-gate.py does
-        path = Path.home() / "steadfaste-fleet" / "ops" / "scripts" / "lib" / path.name
+def _load_lib(name, path):
     spec = importlib.util.spec_from_file_location(name.replace("-", "_"), path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+def _lib(name: str):
+    path = HERE / "lib" / f"{name}.py"
+    if not path.is_file():          # the receipt checker is read from the checkout, as write-gate.py does
+        path = Path.home() / "steadfaste-fleet" / "ops" / "scripts" / "lib" / path.name
+    return _load_lib(name, path)
+
+
+def _pinned_receipt_lib(name, verifier):
+    path = verifier / "ops" / "scripts" / "lib" / f"{name}.py"
+    dependencies = [path]
+    if name == "test-receipt-check":
+        dependencies.extend(path.parent / sibling for sibling in ("test-select.py", "always-review-paths.txt"))
+    for dependency in dependencies:
+        if not dependency.is_file() or dependency.is_symlink():
+            raise Stop(f"pinned deployment receipt input is unavailable: {dependency.name}")
+    return _load_lib(name, path)
 
 
 def _forward_output(fd, pending, failed, capture):
@@ -691,9 +706,10 @@ class Landing:
         self.failed_since[tip] = time.time()
         self.left_out(record, why)
 
-    def save(self) -> None:
-        self.failed = {r["tip"]: why for r in self.repo.records() if (why := self.failure_for(r))}
-        self.failed_since = {t: self.failed_since.get(t, self.failed_fallback) for t in self.failed}
+    def save(self, *, prune=True) -> None:
+        if prune:
+            self.failed = {r["tip"]: why for r in self.repo.records() if (why := self.failure_for(r))}
+            self.failed_since = {t: self.failed_since.get(t, self.failed_fallback) for t in self.failed}
         deployment = self.result.get("deployment")
         if deployment:
             self.save_deployment(deployment)
@@ -1001,7 +1017,9 @@ class Landing:
                 self.repo.in_flight.unlink(missing_ok=True)
             raise Stop(why)
         self.main_floor = {"tip": tip}
-        self.save()
+        # A push can update the tracking ref itself. Acknowledging that observation
+        # should not consume the ready records before the follow-up fetch reconciles it.
+        self.save(prune=False)
 
     def attempt(self, records: list, *, cohort=None, cohort_base=None) -> bool:
         """Land the selected records, keeping the queue snapshot through a fallback."""
@@ -1060,25 +1078,25 @@ class Landing:
                         raise Stop(f"could not reconcile push of {tip[:9]} ({reachability.stderr.strip()})")
                     arrived = reachability.returncode == 0
                 if arrived:
+                    journal["accepted"] = True
+                    write_json(self.repo.in_flight, journal)
+                    if fleet:
+                        self.observe_main(now)
+                    observed = self.fetch()
+                    if not is_ancestor(self.repo.main, tip, observed, strict=True):
+                        why = self.hold_rewound_candidates(affected)
+                        if not fleet:
+                            self.repo.in_flight.unlink(missing_ok=True)
+                        raise Stop(why)
                     if fleet:
                         previous_manifest = self.push_snapshot(journal)
-                        self.begin_deployment(base, tip, now, previous_manifest)
-                    else:
-                        journal["accepted"] = True
-                        write_json(self.repo.in_flight, journal)
-                        observed = self.fetch()
-                        if not is_ancestor(self.repo.main, tip, observed, strict=True):
-                            why = self.hold_rewound_candidates(affected)
-                            self.repo.in_flight.unlink(missing_ok=True)
-                            raise Stop(why)
+                        self.begin_deployment(base, tip, observed, previous_manifest)
                     self.pushed = tip
                     self.result["landed"] += [r["branch"] for r in merged]
                     self.save()
                     self.repo.unresolved_maps.unlink(missing_ok=True)
                     self.repo.in_flight.unlink(missing_ok=True)
                     self.say(f"pushed {names(merged)}: main is {tip[:9]}")
-                    if fleet:
-                        self.fetch()
                     return True
                 stale = any(line.split("\t") == ["!", f"{tip}:refs/heads/main", "[rejected] (stale info)"]
                             for line in push.stdout.splitlines())
@@ -1285,6 +1303,32 @@ class Landing:
         path.write_text(result.stdout, encoding="utf-8")
         return path
 
+    def admit_deployment(self, deployment, source, verifier, restoring):
+        base, tip = deployment["base"], deployment["tip"]
+        trc = _pinned_receipt_lib("test-receipt-check", verifier)
+        needs_review = trc.touches_always_review(verifier, base, tip)
+        same_tip_restore = restoring and base == tip == deployment["restore_base"]
+        prior_receipt = bool(deployment.get("earlier_receipt_pending") or deployment.get("verify_base"))
+        need_full = (needs_review or bool(deployment.get("external_successor") or deployment.get("earlier_receipt_pending"))
+                     or (restoring and (tip != deployment["restore_base"] or prior_receipt)))
+        if same_tip_restore and not prior_receipt:
+            # A rejected first push never introduced a remote change. The
+            # pre-push map and full pinned byte check below govern restoration.
+            receipt, reason = trc.NONE_NEEDED, ""
+        else:
+            receipt, reason = trc.scan(state_dir(), self.repo.slug, source, base, tip, need_full)
+        if not receipt:
+            self.result["notes"].append(f"deployment verification pending: no test receipt for {tip[:9]} ({reason})")
+            return False
+        if deployment.get("external_successor") and needs_review:
+            reviewed, _ = _pinned_receipt_lib("review-receipt-check", verifier).scan_covering(
+                state_dir(), self.repo.slug, tip, base, source)
+            if not reviewed:
+                self.result["notes"].append(f"deployment verification pending: no review receipt for {tip[:9]}")
+                return False
+        deployment["test_receipt"] = str(receipt)
+        return True
+
     def deploy(self) -> None:
         main = self.repo.main
         pending = self.result.get("deployment") or {}
@@ -1341,35 +1385,6 @@ class Landing:
             if not is_ancestor(main, base, tip):
                 self.result["notes"].append(f"deployment verification pending: {base[:9]} is not an ancestor of {tip[:9]}")
                 return
-            trc = _lib("test-receipt-check")
-            needs_review = trc.touches_always_review(main, base, tip)
-            same_tip_restore = restoring and base == tip == deployment["restore_base"]
-            prior_receipt = bool(deployment.get("earlier_receipt_pending") or deployment.get("verify_base"))
-            need_full = (needs_review or bool(deployment.get("external_successor") or deployment.get("earlier_receipt_pending"))
-                         or (restoring and (tip != deployment["restore_base"] or prior_receipt)))
-            if same_tip_restore and not prior_receipt:
-                # A rejected first push never introduced a remote change. The
-                # pre-push map and full pinned byte check below govern restoration.
-                receipt, reason = trc.NONE_NEEDED, ""
-            else:
-                receipt, reason = trc.scan(state_dir(), self.repo.slug, main, base, tip, need_full)
-            if not receipt:
-                self.result["notes"].append(f"deployment verification pending: no test receipt for {tip[:9]} ({reason})")
-                return
-            if deployment.get("external_successor") and needs_review:
-                reviewed, _ = _lib("review-receipt-check").scan_covering(
-                    state_dir(), self.repo.slug, tip, base, main)
-                if not reviewed:
-                    self.result["notes"].append(f"deployment verification pending: no review receipt for {tip[:9]}")
-                    return
-            deployment["test_receipt"] = str(receipt)
-            if not restoring and git(main, "rev-parse", "HEAD").stdout.strip() != tip:
-                update = git(main, "merge", "--ff-only", tip, lock_fd=self.lock_fd, **self.recovery_guard)
-                if update.returncode != 0 or git(main, "rev-parse", "HEAD").stdout.strip() != tip:
-                    self.result["notes"].append(
-                        f"deployment verification pending: could not fast-forward to {tip[:9]} "
-                        f"({(update.stderr or update.stdout).strip()[-600:]})")
-                    return
             phase = "deployment"
             try:
                 if restoring:
@@ -1397,9 +1412,6 @@ class Landing:
                     verify_source = source
                     deploy_cwd = main
                     command = ["bash", str(dogfood), "--quiet", f"--deploy-tip={tip}"]
-                    if not restoring:
-                        expected = self.snapshot_expected_manifest(updater, Path(tmp) / "expected-map.tsv", tip)
-                        map_check = ["--require-deploy-map", "--expected-manifest", str(expected)]
                     if restoring:
                         rejected = deployment["rejected_tip"]
                         journal_base = deployment["restore_base"]
@@ -1417,6 +1429,16 @@ class Landing:
                                 or not (verifier / "ops/scripts/manage/verify-landed.py").is_file()):
                             raise Stop("legacy recovery cannot pin its verification entrypoint")
                         verify_source = verifier
+                    if not self.admit_deployment(deployment, source, verify_source, restoring):
+                        return
+                    if not restoring:
+                        if git(main, "rev-parse", "HEAD").stdout.strip() != tip:
+                            update = git(main, "merge", "--ff-only", tip, lock_fd=self.lock_fd, **guard_options)
+                            if update.returncode != 0 or git(main, "rev-parse", "HEAD").stdout.strip() != tip:
+                                raise Stop(f"could not fast-forward to {tip[:9]} ({update.stderr.strip()[-600:]})")
+                        expected = self.snapshot_expected_manifest(updater, Path(tmp) / "expected-map.tsv", tip)
+                        map_check = ["--require-deploy-map", "--expected-manifest", str(expected)]
+                    if restoring:
                         rollback_map = deployment.get("rollback_manifest")
                         if not rollback_map or not Path(rollback_map).is_file():
                             raise Stop("recovery needs the exact rollback deployment map")

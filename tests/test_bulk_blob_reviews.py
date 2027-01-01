@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 import sqlite3
+import time
 import subprocess
 import sys
 from pathlib import Path
@@ -785,6 +786,79 @@ def test_explicit_rereview_can_recover_an_unrecorded_blocker_without_changing_th
 
     assert mod._review_bulk_gate(lock, dict(cycle), require_full=True, budget_s=200, rereview=True) is None
     assert calls == [set(blobs)]
+    assert "close_refused" not in lock
+
+
+
+def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_byte_limit(batch, monkeypatch):
+    mod, template, blobs, diffs = batch
+    repo = Path("/tmp")
+    paths = ["f00.py", "f01.py", "f02.py"]
+    for path in paths:
+        diffs[path] += "+" + "x" * 400 + "\n"
+    assert not _judge(batch, lambda prompt: json.dumps({"files": _response(mod, prompt)}))["remaining"]
+    connect = sqlite3.connect
+    lock = {"task_id": "recovery"}
+    monkeypatch.setattr(mod, "_write_lock", lambda *_: None)
+    monkeypatch.setattr(mod, "_lock_repo", lambda _: repo)
+    monkeypatch.setattr(mod, "_bulk_review_checkout_gate", lambda *a, **k: None)
+    monkeypatch.setattr(mod, "_check_focused_review_range", lambda *a: None)
+    monkeypatch.setattr(mod, "_agent_author", lambda _: "worker")
+    monkeypatch.setattr(mod, "_review_template_text", lambda _: template)
+    monkeypatch.setattr(mod, "_complexity", lambda *_: {"paths": ["app.py"], "files": 1, "lines": 5})
+    monkeypatch.setattr(mod, "_reviewer_backend", lambda: "llm")
+    monkeypatch.setattr(mod, "_reviewer_label", lambda *_: "fixture")
+    expected_groups = [paths[:2], paths[1:]]
+
+    def fail_writer(database, *args, **kwargs):
+        if kwargs.get("timeout", 0) > 0:
+            raise sqlite3.OperationalError("fixture writer temporarily failed")
+        return connect(database, *args, **kwargs)
+
+    for scope in expected_groups:
+        with monkeypatch.context() as failed_write:
+            def block_and_fail(prompt, timeout):
+                replies = _response(mod, prompt)
+                replies[0].update(verdict="FINDINGS", findings=[_finding("high", target=scope[0])])
+                failed_write.setattr(mod.sqlite3, "connect", fail_writer)
+                return json.dumps({"files": replies})
+
+            failed = mod._complete_blob_reviews(repo, template, {"head_sha": "test-head", "force_review": set(scope)},
+                                                block_and_fail, cap=2, reviewer_label="test:reviewer", bulk=True)
+        assert failed["unrecorded_blobs"] == {scope[0]: blobs[scope[0]]}
+        mod._mark_close_refused(1, "BULK_BLOCKER_WRITE_FAILED", json.dumps(failed["blocking"]), lock,
+                                unrecorded_blobs=failed["unrecorded_blobs"],
+                                unrecorded_context=failed["unrecorded_context"])
+
+    sizes = {path: mod._bulk_file(repo, "test-base", "test-head", path, blobs[path], time.monotonic() + 10)[1]
+             for path in paths}
+    byte_limit = max(sum(sizes[p] for p in group) for group in expected_groups) + 150
+    assert byte_limit < sum(sizes.values())
+    monkeypatch.setattr(mod, "BULK_REVIEW_INPUT_BYTES", byte_limit)
+    calls = []
+
+    def reviewer(prompt, **kwargs):
+        replies = _response(mod, prompt)
+        calls.append([file["path"] for file in replies])
+        return json.dumps({"files": replies})
+
+    monkeypatch.setattr(mod, "_call_reviewer", reviewer)
+    with mod._db() as writer:
+        writer.execute(
+            "INSERT INTO loop_cycles (id, task_id, cycle_num, completeness, quality, progress, composite, "
+            "decision, outcome_note) VALUES (1, 'recovery', 1, 0, 0, 0, 0, 'LOOP', 'prior review note')"
+        )
+    mod._record_review(1, "bulk", "fixture", "FINDINGS", "[]", "original review")
+    monkeypatch.setattr(mod, "_verify_lock_for_task", lambda *_: (lock, None))
+    monkeypatch.setattr(mod, "_read_lock", lambda _: lock)
+    monkeypatch.setattr(mod, "_session_repo_path", lambda _: repo)
+    monkeypatch.setattr(mod, "_focused_review_gate",
+                        lambda _, cycle: cycle.update(_focused_review_range=("test-base", "test-head")))
+    args = {"task_id": "recovery", "note": "New evidence for both original blocking batches."}
+    assert mod._rereview_change(args).is_error
+    assert lock["close_refused"]["unrecorded_blobs"] == {paths[1]: blobs[paths[1]]}
+    assert "passed bulk re-review" in mod._rereview_change(args).content[0].text
+    assert calls == expected_groups
     assert "close_refused" not in lock
 
 

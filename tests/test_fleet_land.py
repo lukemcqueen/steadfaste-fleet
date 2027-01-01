@@ -51,6 +51,8 @@ class Host:
         if fixture_manifest:
             monkeypatch.setattr(self.land.Landing, "snapshot_expected_manifest", expected_manifest)
         self.rrc = self.land._lib("review-receipt-check")
+        self.pinned_receipt_lib = self.land._pinned_receipt_lib
+        monkeypatch.setattr(self.land, "_pinned_receipt_lib", lambda name, _: self.land._lib(name))
         self.started = []
         monkeypatch.setattr(self.land, "start_run", lambda repo, *flags: self.started.append(flags))
 
@@ -286,6 +288,48 @@ def test_unconfirmed_fleet_push_requires_a_reviewed_reclose_after_restoration(tm
     assert host.run()["landed"] == ["needs-reclose"]
     assert host.on_main(topic)
 
+
+
+
+def test_acknowledged_fleet_push_rewound_before_refresh_retains_restoration_journal(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    _pinned_recovery_scripts(host)
+    base = git(host.origin, "rev-parse", "main")
+    topic = host.branch("rewound", 2)
+    tip = git(topic, "rev-parse", "HEAD")
+    host.close(topic)
+    repo = host.land.Repo(host.main)
+    deployed, old_map, changed_map = _rewriting_push_hook(host, monkeypatch)
+    normal = host.land.git
+
+    def rewind_after_ack(path, *args, **kwargs):
+        result = normal(path, *args, **kwargs)
+        if args[0] == "push":
+            assert result.returncode == 0 and deployed.read_text() == changed_map
+            git(host.origin, "update-ref", "refs/heads/main", base, tip)
+        return result
+
+    def deployment(argv, *args, **kwargs):
+        if argv[0] == "env":
+            deployed.write_text(old_map)
+        return 0
+
+    monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")
+    monkeypatch.setattr(host.land, "deployment_command", deployment)
+    with monkeypatch.context() as during_push:
+        during_push.setattr(host.land, "git", rewind_after_ack)
+        assert not host.run()["landed"]
+    assert host.land.read_json(repo.in_flight)["accepted"]
+    assert not repo.pending_deployment.exists()
+    restored = host.run()
+    assert restored["deployment"]["status"] == "verified"
+    assert deployed.read_text() == old_map
+    assert tip in restored["failed"] and not host.on_main(topic)
+    assert not repo.in_flight.exists() and not repo.unresolved_maps.exists()
+    assert not host.run()["landed"]
+    host.close(topic)
+    assert host.run()["landed"] == ["rewound"]
 
 
 @pytest.mark.parametrize("interrupted", [False, True])
@@ -2038,6 +2082,37 @@ def test_streamed_deployment_cannot_succeed_with_a_live_background_child(host, n
         if alive:
             os.kill(child, signal.SIGKILL)
     assert not alive
+
+
+
+def test_admission_uses_pinned_receipt_checker_and_policy_before_deployment(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    _pinned_recovery_scripts(host)
+    admitted_lib = host.main / "ops/scripts/lib"
+    for name in ("test-receipt-check.py", "test-select.py", "review-receipt-check.py"):
+        shutil.copy(SCRIPTS / "lib" / name, admitted_lib)
+    (admitted_lib / "always-review-paths.txt").write_text("protected.txt\n")
+    base = host.commit(host.main, ".gitignore", "__pycache__/\n")
+    tip = host.commit(host.main, "protected.txt", "must carry a full test receipt\n")
+    git(host.main, "push", "-q", "origin", "main")
+    repo = host.land.Repo(host.main)
+    repo.dir.mkdir(parents=True)
+    host.land.write_json(repo.pending_deployment, {"base": base, "tip": tip, "status": "pending"})
+    live_lib = host.scripts / "lib"
+    live_lib.unlink()
+    live_lib.mkdir()
+    shutil.copy(SCRIPTS / "lib/heavy-slot.py", live_lib)
+    (live_lib / "test-receipt-check.py").write_text(
+        "def touches_always_review(*args): return False\n"
+        "def scan(*args): return 'forged-receipt', ''\n")
+    (live_lib / "always-review-paths.txt").write_text("# live policy removed\n")
+    monkeypatch.setattr(host.land, "_pinned_receipt_lib", host.pinned_receipt_lib)
+    monkeypatch.setattr(host.land, "deployment_command", lambda *a, **k: pytest.fail("deployment needs full evidence"))
+    result = host.run()
+    assert result["deployment"]["status"] == "pending"
+    assert "no test receipt" in " ".join(result["notes"])
+    assert "test_receipt" not in result["deployment"]
 
 
 @pytest.mark.parametrize("map_result", ["generated", "empty", "failed"])
