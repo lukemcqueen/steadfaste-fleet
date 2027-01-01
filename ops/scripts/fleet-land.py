@@ -64,7 +64,7 @@ MAX_WAIT_S = 3600
 DEFAULT_TTL_S = 3600
 # Seconds. A push runs the repo's push hook, which may queue for the deploy slot and then deploy; merge and worktree
 # run hooks too. The other git commands touch neither the network nor a hook.
-GIT_LIMIT_S = {"fetch": 300, "push": 7200, "merge": 1800, "worktree": 600, "clone": 600, "checkout": 600}
+GIT_LIMIT_S = {"fetch": 300, "push": 7200, "merge": 1800, "worktree": 600, "clone": 600, "checkout": 600, "reset": 1800}
 DEPLOY_LIMIT_S = 3600
 VERIFY_DEPLOY_LIMIT_S = 120
 LANDING_TEST_LIMIT_S = 7200
@@ -484,9 +484,11 @@ def _timed_command(command, limit, lock_fd, *, capture=False, guard_script=None,
     return result
 
 
-def git(repo, *args, lock_fd=None, **guard_options) -> subprocess.CompletedProcess:
+def git(repo, *args, lock_fd=None, reflog_action=None, **guard_options) -> subprocess.CompletedProcess:
     """Run Git with deadlines on operations involving network access or hooks."""
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_NO_REPLACE_OBJECTS": "1"}
+    if reflog_action is not None:
+        env["GIT_REFLOG_ACTION"] = reflog_action
     cmd, limit = ["git", "-C", str(repo), *args], GIT_LIMIT_S.get(args[0])
     if limit is None:
         return subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env)
@@ -760,12 +762,14 @@ class Landing:
         if not rollback_map:
             raise Stop("cannot identify the original rollback deployment map")
         rollback_digest = self.snapshot_checksum(rollback_map, unresolved.get("rollback_digest") if same_base else None)
-        write_json(self.repo.unresolved_maps,
-                   {"repo": str(self.repo.main), "base": unresolved.get("base") or restore_base,
-                    "restore_base": restore_base, "rollback_manifest": rollback_map,
-                    "rollback_digest": rollback_digest,
-                    "rejected_tip": push.get("tip") or unresolved.get("rejected_tip"),
-                    "previous_manifests": list(dict.fromkeys([*snapshots, snapshot]))})
+        updated = {"repo": str(self.repo.main), "base": unresolved.get("base") or restore_base,
+                   "restore_base": restore_base, "rollback_manifest": rollback_map,
+                   "rollback_digest": rollback_digest,
+                   "rejected_tip": push.get("tip") or unresolved.get("rejected_tip"),
+                   "previous_manifests": list(dict.fromkeys([*snapshots, snapshot]))}
+        if move := push.get("checkout_update") or unresolved.get("checkout_update"):
+            updated["checkout_update"] = move
+        write_json(self.repo.unresolved_maps, updated)
 
     def recovery_snapshot(self, unresolved):
         # Older journals named just one pre-push snapshot. More than one
@@ -1225,6 +1229,8 @@ class Landing:
             self.result["deployment"]["rejected_tip"] = unresolved["rejected_tip"]
             self.result["deployment"]["rollback_manifest"] = self.recovery_snapshot(unresolved)
             self.result["deployment"]["rollback_digest"] = unresolved.get("rollback_digest")
+            if move := unresolved.get("checkout_update"):
+                self.result["deployment"]["checkout_update"] = move
             if legacy:
                 self.result["deployment"]["legacy_restore_incomplete"] = True
         if remote_advanced or verified_gap:
@@ -1342,6 +1348,47 @@ class Landing:
         deployment["test_receipt"] = str(receipt)
         return True
 
+    def owns_checkout_update(self, move, head):
+        if not move or move.get("tip") != head or not move.get("reflog"):
+            return False
+        last = git(self.repo.main, "reflog", "-1", "--format=%gs", "refs/heads/main")
+        return last.returncode == 0 and last.stdout.startswith(move["reflog"] + ": ")
+
+    def fast_forward_deployment_checkout(self, deployment, tip, guard_options):
+        main = self.repo.main
+        current = out(main, "rev-parse", "HEAD")
+        if current == tip:
+            return
+        accepted = deployment.get("accepted_push")
+        previous = (accepted or {}).get("checkout_update")
+        original = previous["before"] if self.owns_checkout_update(previous, current) else current
+        action = None
+        if accepted is not None:
+            action = f"fleet deployment {os.urandom(12).hex()}"
+            accepted["checkout_update"] = {"before": original, "tip": tip, "reflog": action}
+            self.save()
+        update = git(main, "merge", "--ff-only", tip, reflog_action=action, lock_fd=self.lock_fd, **guard_options)
+        if update.returncode != 0 or out(main, "rev-parse", "HEAD") != tip:
+            raise Stop(f"could not fast-forward to {tip[:9]} ({update.stderr.strip()[-600:]})")
+
+    def restore_deployment_checkout(self, deployment, tip, guard_options):
+        move = deployment.get("checkout_update")
+        if not move:
+            return
+        main = self.repo.main
+        if (not self.owns_checkout_update(move, out(main, "rev-parse", "HEAD"))
+                or git(main, "symbolic-ref", "--quiet", "--short", "HEAD").stdout.strip() != "main"
+                or out(main, "status", "--porcelain")
+                or any(os.path.realpath(str(lock.get("repo_path"))) == str(main) for lock in self.repo.other_locks())):
+            return
+        before = move["before"]
+        if not is_ancestor(main, before, move["tip"], strict=True):
+            raise Stop("cannot verify the pre-deployment checkout history")
+        restored = tip if is_ancestor(main, before, tip, strict=True) else before
+        out(main, "reset", "--keep", restored, lock_fd=self.lock_fd, **guard_options)
+        if out(main, "rev-parse", "HEAD") != restored or out(main, "status", "--porcelain"):
+            raise Stop("the deployment checkout did not return to its preserved history")
+
     def deploy(self) -> None:
         main = self.repo.main
         pending = self.result.get("deployment") or {}
@@ -1447,10 +1494,7 @@ class Landing:
                     if not self.admit_deployment(deployment, source, verify_source, restoring):
                         return
                     if not restoring:
-                        if git(main, "rev-parse", "HEAD").stdout.strip() != tip:
-                            update = git(main, "merge", "--ff-only", tip, lock_fd=self.lock_fd, **guard_options)
-                            if update.returncode != 0 or git(main, "rev-parse", "HEAD").stdout.strip() != tip:
-                                raise Stop(f"could not fast-forward to {tip[:9]} ({update.stderr.strip()[-600:]})")
+                        self.fast_forward_deployment_checkout(deployment, tip, guard_options)
                         expected = self.snapshot_expected_manifest(updater, Path(tmp) / "expected-map.tsv", tip)
                         map_check = ["--require-deploy-map", "--expected-manifest", str(expected)]
                     if restoring:
@@ -1505,6 +1549,8 @@ class Landing:
                                             main, VERIFY_DEPLOY_LIMIT_S, self.lock_fd, **guard_options)
                 if rc == 0 and self.fetch() != tip:
                     raise Stop("origin/main changed before the deployment could be certified")
+                if rc == 0 and restoring:
+                    self.restore_deployment_checkout(deployment, tip, self.recovery_guard)
             except (OSError, subprocess.TimeoutExpired, Stop) as exc:
                 self.result["notes"].append(f"{phase} could not complete ({exc}; log: {self.repo.log})")
                 return
@@ -1514,6 +1560,7 @@ class Landing:
                     out(main, "config", "--local", "fleet.autoland", "true")
                 deployment.pop("legacy_restore_incomplete", None)
                 deployment.pop("accepted_push", None)
+                deployment.pop("checkout_update", None)
                 deployment.update(status="verified", verified_at=time.time())
                 self.result["notes"].append(f"deployed and verified {tip[:9]}")
             else:

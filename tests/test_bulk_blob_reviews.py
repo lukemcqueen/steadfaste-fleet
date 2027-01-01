@@ -875,6 +875,70 @@ def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_by
     assert "close_refused" not in lock
 
 
+
+def test_rereview_resolves_transitive_durable_blocker_contexts(batch, monkeypatch):
+    mod, template, blobs, diffs = batch
+    repo = Path("/tmp")
+    paths = ["f00.py", "f01.py", "f02.py"]
+    for path in paths:
+        diffs[path] += "+" + "x" * 400 + "\n"
+    assert not _judge(batch, lambda prompt: json.dumps({"files": _response(mod, prompt)}))["remaining"]
+    scopes = [paths[:2], paths[1:]]
+    for scope in scopes:
+        def blocking(prompt, timeout):
+            replies = _response(mod, prompt)
+            path = scope[0]
+            replies[0].update(verdict="FINDINGS", findings=[
+                _finding("high", finding_id=f"fixture-{path}", target=path, evidence=f"diff for {path}")
+            ])
+            return json.dumps({"files": replies})
+
+        judged = mod._complete_blob_reviews(repo, template, {"head_sha": "test-head", "force_review": set(scope)},
+                                            blocking, cap=2, reviewer_label="fixture", bulk=True)
+        assert judged["verdicts"][scope[0]] == "FINDINGS" and not judged["write_failed"]
+
+    sizes = [mod._bulk_file(repo, "test-base", "test-head", path, blobs[path], time.monotonic() + 10)[1]
+             for path in paths]
+    byte_limit = max(sum(sizes[:2]), sum(sizes[1:])) + 150
+    assert byte_limit < sum(sizes)
+    monkeypatch.setattr(mod, "BULK_REVIEW_INPUT_BYTES", byte_limit)
+    lock = {"task_id": "recovery"}
+    monkeypatch.setattr(mod, "_verify_lock_for_task", lambda *_: (lock, None))
+    monkeypatch.setattr(mod, "_read_lock", lambda _: lock)
+    monkeypatch.setattr(mod, "_session_repo_path", lambda _: repo)
+    monkeypatch.setattr(mod, "_focused_review_gate",
+                        lambda _, cycle: cycle.update(_focused_review_range=("test-base", "test-head")))
+    monkeypatch.setattr(mod, "_write_lock", lambda *_: None)
+    monkeypatch.setattr(mod, "_lock_repo", lambda _: repo)
+    monkeypatch.setattr(mod, "_bulk_review_checkout_gate", lambda *a, **k: None)
+    monkeypatch.setattr(mod, "_check_focused_review_range", lambda *a: None)
+    monkeypatch.setattr(mod, "_agent_author", lambda _: "worker")
+    monkeypatch.setattr(mod, "_review_template_text", lambda _: template)
+    monkeypatch.setattr(mod, "_complexity", lambda *_: {"paths": ["app.py"], "files": 1, "lines": 5})
+    monkeypatch.setattr(mod, "_reviewer_backend", lambda: "llm")
+    monkeypatch.setattr(mod, "_reviewer_label", lambda *_: "fixture")
+    with mod._db() as writer:
+        writer.execute(
+            "INSERT INTO loop_cycles (id, task_id, cycle_num, completeness, quality, progress, composite, "
+            "decision, outcome_note) VALUES (1, 'recovery', 1, 0, 0, 0, 0, 'LOOP', 'prior review note')"
+        )
+    mod._record_review(1, "bulk", "fixture", "FINDINGS", "[]", "original review")
+    calls = []
+
+    def reviewer(prompt, **kwargs):
+        replies = _response(mod, prompt)
+        calls.append([file["path"] for file in replies])
+        return json.dumps({"files": replies})
+
+    monkeypatch.setattr(mod, "_call_reviewer", reviewer)
+    blocked = mod._rereview_change({"task_id": "recovery", "note": "Corrected both original review findings."})
+    assert "blocking finding" in blocked.content[0].text and calls == [scopes[1]]
+    assert "fixture-f00.py" in blocked.content[0].text
+    completed = mod._rereview_change({"task_id": "recovery", "note": "Second scope now has a recorded CLEAN verdict."})
+    assert "passed bulk re-review" in completed.content[0].text
+    assert calls == [scopes[1], scopes[0]]
+
+
 def test_checkout_validation_cannot_extend_the_shared_bulk_review_window(batch, monkeypatch):
     mod = batch[0]
     now = 100.0

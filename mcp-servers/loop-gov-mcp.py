@@ -2980,6 +2980,25 @@ def _bulk_blocker_siblings(rows, paths):
     return siblings
 
 
+
+def _next_bulk_blocker_scope(rows, paths, available):
+    """Resolve a durable blocker whose original scope is ready to replace."""
+    scopes = set()
+    pending = set(paths)
+    visited = set()
+    while pending:
+        path = pending.pop()
+        visited.add(path)
+        scope = frozenset(_bulk_blocker_siblings(rows, (path,)) & available)
+        if scope:
+            scopes.add(scope)
+            pending.update(scope - visited)
+    terminal = [scope for scope in scopes if not (_bulk_blocker_siblings(rows, scope) & available) - scope]
+    if scopes and not terminal:
+        raise ValueError("The durable blocking review scopes form a cycle and cannot be replaced independently.")
+    return min(terminal, key=lambda scope: tuple(sorted(scope)), default=frozenset())
+
+
 _BULK_SCAN_LIMIT = (
     "The exact cached-patch scan ran out of preparation time. "
     "If this persists with the full close window, reduce the landing range to smaller, "
@@ -3046,16 +3065,14 @@ def _bulk_snapshot(repo, base, head, blobs, rules_rev, conn, *, deadline, max_ca
     # A stored path can lose coverage when a sibling it was reviewed alongside changes.
     # Re-render only those candidates whose exact bytes were not retained in the first pass.
     siblings = set()
-    if recheck_blockers and max_candidates:
-        for path in sorted(rows):
-            siblings = _bulk_blocker_siblings(rows, (path,))
-            if siblings:
-                break
+    if recheck_blockers and max_candidates and not force_review:
+        siblings = _next_bulk_blocker_scope(rows, rows.keys(), blobs.keys())
     candidates = []
-    for path in sorted(keys, key=lambda path: (path not in force_review, path not in siblings, path not in staged, path)):
+    scope = force_review or siblings
+    for path in sorted(keys, key=lambda path: (path not in scope, path not in staged, path)):
         if len(candidates) >= max_candidates:
             break
-        if force_review and path not in force_review:
+        if scope and path not in scope:
             continue
         if path not in siblings and path not in force_review and (path in peers or path in rows):
             continue
@@ -3126,17 +3143,12 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
             peer_paths=ctx.get("peer_paths", ()), recheck_blockers=ctx.get("recheck_blockers", False),
             required_models=required_models, force_review=force_review)
         original_force = force_review
-        for path in sorted(original_force):
-            blockers = _bulk_blocker_siblings(rows, (path,))
-            if blockers - original_force:
-                # Resolve one already-durable finding with its own exact sibling
-                # context before replaying an overlapping unwritten batch.
-                force_review = frozenset(blockers & blobs.keys())
-                keys, rows, candidates, refused, prior = _bulk_snapshot(
-                    repo, base, head, blobs, ctx["rules_rev"], conn, deadline=deadline, max_candidates=cap,
-                    peer_paths=ctx.get("peer_paths", ()), recheck_blockers=True,
-                    required_models=required_models, force_review=force_review)
-                break
+        if (_bulk_blocker_siblings(rows, original_force) & blobs.keys()) - original_force:
+            force_review = _next_bulk_blocker_scope(rows, original_force, blobs.keys())
+            keys, rows, candidates, refused, prior = _bulk_snapshot(
+                repo, base, head, blobs, ctx["rules_rev"], conn, deadline=deadline, max_candidates=cap,
+                peer_paths=ctx.get("peer_paths", ()), recheck_blockers=True,
+                required_models=required_models, force_review=force_review)
         if candidates and cap > 0:
             try:
                 # The transport owns timeout and cleanup. Wait for it here instead of

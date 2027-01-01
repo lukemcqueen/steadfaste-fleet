@@ -378,6 +378,63 @@ def test_fleet_recovers_when_an_acknowledged_push_rewinds_after_journal_removal(
     assert dependent_tip in restored["failed"] and not host.on_main(dependent)
 
 
+
+@pytest.mark.parametrize("unpublished_local", [False, True])
+def test_fleet_rewind_restores_an_owned_checkout_after_interrupted_verification(tmp_path, monkeypatch, unpublished_local):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    _pinned_recovery_scripts(host)
+    base = git(host.origin, "rev-parse", "main")
+    before = host.commit(host.main, "local.txt", "preserve local history\n") if unpublished_local else base
+    topic = host.branch("accepted", file="accepted.txt")
+    if unpublished_local:
+        git(topic, "merge", "--no-ff", "-m", "include permanent checkout", before)
+        host.receipt(topic, git(topic, "rev-parse", "HEAD"))
+    tip = git(topic, "rev-parse", "HEAD")
+    host.close(topic)
+    repo = host.land.Repo(host.main)
+    live, old_map, changed_map = _rewriting_push_hook(host, monkeypatch)
+    hook = host.hooks / "pre-push"
+    monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")
+
+    def interrupted(argv, *args, **kwargs):
+        if argv[0] == sys.executable:
+            assert git(host.main, "rev-parse", "HEAD") == tip
+            raise KeyboardInterrupt()
+        return 0
+
+    with monkeypatch.context() as transient:
+        transient.setattr(host.land, "deployment_command", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            host.run()
+    pending = host.land.read_json(repo.pending_deployment)
+    move = pending["accepted_push"]["checkout_update"]
+    assert move["before"] == before and move["tip"] == tip
+    assert host.land.Landing(repo).owns_checkout_update(move, tip)
+    assert live.read_text() == changed_map
+    git(host.origin, "update-ref", "refs/heads/main", base, tip)
+
+    def deployment(argv, *args, **kwargs):
+        if argv[0] == "env":
+            live.write_text(old_map)
+        return 0
+
+    monkeypatch.setattr(host.land, "deployment_command", deployment)
+    host.run()
+    restored = host.run()
+    assert restored["deployment"]["status"] == "verified" and live.read_text() == old_map
+    assert git(host.main, "rev-parse", "HEAD") == before
+    if unpublished_local:
+        assert (host.main / "local.txt").read_text() == "preserve local history\n"
+        return
+    hook.unlink()
+    successor = host.branch("successor", file="successor.txt")
+    host.close(successor)
+    landed = host.run()
+    assert landed["landed"] == ["successor"] and landed["deployment"]["status"] == "verified"
+    assert git(host.main, "rev-parse", "HEAD") == git(successor, "rev-parse", "HEAD")
+
+
 @pytest.mark.parametrize("interrupted", [False, True])
 def test_unconfirmed_combined_fleet_push_holds_a_dependent_of_one_topic(tmp_path, monkeypatch, interrupted):
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -2594,8 +2651,11 @@ def test_landing_records_exact_deployment_evidence_and_sweep_retries_pending(tmp
     result = host.run()
     assert not landing_repo.in_flight.exists()
     assert result["landed"] == ["one"]
+    move = result["deployment"]["accepted_push"]["checkout_update"]
+    assert move["before"] == base and move["tip"] == expected_tip
+    assert host.land.Landing(landing_repo).owns_checkout_update(move, expected_tip)
     expected = {"base": base, "tip": expected_tip, "status": "pending",
-                "accepted_push": {**in_flight, "accepted": True},
+                "accepted_push": {**in_flight, "accepted": True, "checkout_update": move},
                 "test_receipt": str(test_receipt), "verification_exit": 2,
                 "previous_manifests": [str(snapshot), host.land.Landing(landing_repo).snapshot_deploy_manifest(expected_tip)]}
     assert result["deployment"] == expected
