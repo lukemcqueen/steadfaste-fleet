@@ -1538,20 +1538,31 @@ def test_rejected_hook_mutation_restores_the_previous_range(tmp_path, monkeypatc
 
 
 
-def test_rejected_push_after_an_external_advance_requires_the_intervening_receipt(tmp_path, monkeypatch):
+@pytest.mark.parametrize("outcome", ["accepted", "rejected", "rewound"])
+def test_restore_or_deploy_after_external_advance_requires_the_intervening_receipt(tmp_path, monkeypatch, outcome):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
     _pinned_recovery_scripts(host)
     repo = host.land.Repo(host.main)
     repo.dir.mkdir(parents=True)
     verified = git(host.main, "rev-parse", "HEAD")
+    if outcome == "rewound":
+        git(host.main, "reset", "--hard", f"{verified}^")
     advanced = host.commit(host.main, "external.txt", "advanced without a deployment receipt\n")
-    git(host.main, "push", "-q", "origin", "main")
-    topic = host.branch("rejected", file="unlanded.txt", reviewed=False)
+    if outcome == "rewound":
+        git(host.origin, "update-ref", "refs/heads/main", advanced, verified)
+        git(host.main, "fetch", "-q", "origin", "main")
+    else:
+        git(host.main, "push", "-q", "origin", "main")
+    topic = host.branch("candidate", file="candidate.txt")
     attempted = git(topic, "rev-parse", "HEAD")
     snapshot = host.land.Landing(repo).snapshot_deploy_manifest(attempted)
     host.land.write_json(repo.last, {"deployment": {"tip": verified, "base": verified, "status": "verified"}})
-    host.land.write_json(repo.in_flight, {"tip": attempted, "base": advanced, "previous_manifest": snapshot})
+    if outcome == "accepted":
+        host.close(topic)
+    else:
+        host.land.write_json(repo.in_flight, {"tip": attempted, "base": advanced, "previous_manifest": snapshot})
+    monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")
     receipt = tmp_path / "external-test-receipt"
     real_lib = host.land._lib
     checked = []
@@ -1569,14 +1580,20 @@ def test_rejected_push_after_an_external_advance_requires_the_intervening_receip
     with monkeypatch.context() as before_receipt:
         before_receipt.setattr(host.land, "deployment_command", lambda *a, **k: pytest.fail("deployment needs a receipt"))
         result = host.run()
+    if outcome == "rewound":
+        assert "is outside current history" in " ".join(result["notes"])
+        assert repo.unresolved_maps.exists()
+        assert not checked and not host.on_main(topic)
+        return
     assert result["deployment"]["status"] == "pending"
     assert "no test receipt" in " ".join(result["notes"])
     receipt.touch()
     monkeypatch.setattr(host.land, "deployment_command", lambda *a, **k: 0)
     result = host.run()
     assert result["deployment"]["status"] == "verified"
-    assert checked == [(verified, advanced, True), (verified, advanced, True)]
-    assert not host.on_main(topic)
+    expected_tip = attempted if outcome == "accepted" else advanced
+    assert checked == [(verified, expected_tip, True), (verified, expected_tip, True)]
+    assert host.on_main(topic) == (outcome == "accepted")
 
 
 @pytest.mark.parametrize("advance_origin", [False, True, "restricted mapping"])

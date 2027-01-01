@@ -84,6 +84,19 @@ def _outstanding_deploy_paths(repo, base, tip):
         return None
 
 
+def _source_modes(repo, tip):
+    """Read all source modes at the pinned commit in one Git invocation."""
+    rc, records = _git_bytes(repo, "ls-tree", "-rz", "--full-tree", tip)
+    if rc != 0:
+        return None
+    modes = {}
+    for record in records.split(b"\0"):
+        if record:
+            metadata, name = record.split(b"\t", 1)
+            modes[name] = metadata.split(b" ", 1)[0]
+    return modes
+
+
 def _verify_removed_destination(name, destination, unverified):
     try:
         Path(destination).lstat()
@@ -358,17 +371,23 @@ def main() -> int:
                     if not _verify_removed_destination(name, destination, unverified):
                         failed = True
                 checked = set()
-                for name, destination in sorted(mapping):
+                source_modes = _source_modes(repo, tip) if mapping else {}
+                if source_modes is None:
+                    unverified.append("deployed tree: cannot read the pinned Git tree")
+                    print(f"{_CANNOT}: cannot read the pinned Git tree.")
+                for name, destination in sorted(mapping) if source_modes is not None else ():
+                    source_mode = source_modes.get(os.fsencode(name))
+                    if source_mode not in (b"100644", b"100755"):
+                        reason = "a deleted source" if deploy_changes.get(name) == "D" else "no regular source at the pinned tip"
+                        print(f"{_FAIL} deployed: the active mapping for {name} references {reason}")
+                        failed = True
+                        continue
                     # New, moved and reassigned destinations need verification even
                     # when their current sources did not change in Git.
                     if (not args.verify_all_deployed and name not in deploy_changes
                             and all((name, destination) in old_map for old_map in previous)):
                         continue
                     checked.add(name)
-                    if deploy_changes.get(name) == "D":
-                        print(f"{_FAIL} deployed: the active mapping for {name} references a deleted source")
-                        failed = True
-                        continue
                     path = Path(destination)
                     try:
                         installed_mode = path.lstat().st_mode
@@ -378,12 +397,10 @@ def main() -> int:
                         print(f"{_FAIL} deployed: {name} is not a regular file at {destination}")
                         failed = True
                         continue
-                    mode_rc, entry = _git_bytes(repo, "--literal-pathspecs", "ls-tree", "-z", tip, "--", name)
-                    source_mode = entry.split(b" ", 1)[0]
                     rc, body = _git_bytes(repo, "cat-file", "blob", f"{tip}:{name}")
                     repo_hash = hashlib.sha256(body).hexdigest() if rc == 0 else None
                     deployed_hash = _deployed_hash(destination) if installed_mode is not None else None
-                    if mode_rc or source_mode not in (b"100644", b"100755") or repo_hash is None or deployed_hash is None:
+                    if repo_hash is None or deployed_hash is None:
                         unverified.append(f"deployed tree: {name} unreadable on one side")
                         print(f"{_CANNOT}: {name} — repo={repo_hash} deployed={deployed_hash} "
                               f"({destination})")

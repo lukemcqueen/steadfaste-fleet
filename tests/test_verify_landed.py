@@ -539,6 +539,26 @@ def test_governed_deployment_rejects_an_omitted_registered_destination(tmp_path)
     assert result.returncode == 1 and "does not match" in result.stdout
 
 
+
+def test_matching_maps_cannot_keep_a_source_deleted_before_the_range(tmp_path):
+    repo, source, _, deployed, manifest, receipt_dir = _fixture(tmp_path)
+    source.unlink()
+    assert _git(repo, "commit", "-qam", "delete source before the range").returncode == 0
+    base = _tip(repo)
+    (repo / "docs.txt").write_text("unrelated documentation\n")
+    assert _git(repo, "add", "docs.txt").returncode == 0
+    assert _git(repo, "commit", "-qm", "documentation only").returncode == 0
+    assert _git(repo, "push", "-q", "origin", "main").returncode == 0
+    deployed.unlink()
+    previous = manifest.with_name("previous.tsv")
+    previous.write_bytes(manifest.read_bytes())
+    args = _args(repo, base, manifest, receipt_dir, ("--expected-manifest", str(previous),
+                                                      "--previous-manifest", str(previous)))
+    result = _run(*args)
+    assert result.returncode == 1, result.stdout
+    assert "references no regular source at the pinned tip" in result.stdout
+
+
 def test_deployment_verification_rejects_a_symlink_with_matching_bytes(tmp_path):
     repo, source, base, deployed, manifest, receipt_dir = _fixture(tmp_path)
     deployed.unlink()

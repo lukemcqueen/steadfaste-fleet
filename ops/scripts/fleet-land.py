@@ -746,6 +746,14 @@ class Landing:
                 prior.get("rollback_manifest") == self.recovery_snapshot(unresolved) and
                 prior.get("rollback_digest") == unresolved.get("rollback_digest"))
 
+    def verified_deployment_gap(self, previous, base, tip):
+        verified = previous.get("tip") if previous.get("status") == "verified" else None
+        if not verified or verified in (base, tip):
+            return None
+        if not is_ancestor(self.repo.main, verified, base, strict=True):
+            raise Stop(f"previously verified deployment {verified[:9]} is outside current history; reconcile before deploying")
+        return verified
+
     def begin_deployment(self, base, tip, remote_tip, previous_manifest=None):
         earlier = self.result.get("deployment") or self.previous.get("deployment") or {}
         if earlier.get("status") == "pending" and earlier.get("tip") not in (None, tip):
@@ -757,9 +765,13 @@ class Landing:
         unresolved = read_json(self.repo.unresolved_maps)
         snapshots = []
         previously_pending = earlier.get("status") in {"pending", "superseded"}
+        if verified_gap := self.verified_deployment_gap(earlier, base, tip):
+            deployment.update(base=verified_gap, external_successor=True, earlier_receipt_pending=True)
         if previously_pending and earlier.get("base"):
             deployment["verify_base"] = earlier.get("verify_base") or earlier["base"]
             snapshots.extend(self.deployment_manifests(earlier))
+            if earlier.get("earlier_receipt_pending"):
+                deployment["earlier_receipt_pending"] = True
             if earlier.get("external_successor"):
                 # Keep the unresolved range through both receipt checks and deployment verification.
                 deployment.update(base=earlier["base"], external_successor=True)
@@ -1124,9 +1136,9 @@ class Landing:
                 verified_tip = earlier["tip"]
                 if verified_tip in (restore_base, tip):
                     earlier_base = earlier.get("base")
-                elif is_ancestor(self.repo.main, verified_tip, restore_base, strict=True):
-                    earlier_base = verified_tip
-                    verified_gap = True
+                else:
+                    earlier_base = self.verified_deployment_gap(earlier, restore_base, tip)
+                    verified_gap = bool(earlier_base)
             if earlier_base and earlier_base != base:
                 base = out(self.repo.main, "merge-base", base, earlier_base)
         except Stop as exc:
@@ -1293,7 +1305,7 @@ class Landing:
             needs_review = trc.touches_always_review(main, base, tip)
             same_tip_restore = restoring and base == tip == deployment["restore_base"]
             prior_receipt = bool(deployment.get("earlier_receipt_pending") or deployment.get("verify_base"))
-            need_full = needs_review or (restoring and (tip != deployment["restore_base"] or prior_receipt))
+            need_full = needs_review or prior_receipt or (restoring and tip != deployment["restore_base"])
             if same_tip_restore and not prior_receipt:
                 # A rejected first push never introduced a remote change. The
                 # pre-push map and full pinned byte check below govern restoration.
