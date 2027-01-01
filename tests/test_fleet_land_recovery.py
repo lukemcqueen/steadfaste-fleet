@@ -36,7 +36,8 @@ def test_guarded_fast_forward_will_not_move_an_operator_branch(tmp_path, monkeyp
     assert git(host.main, "rev-parse", "operator") == base
 
 
-def test_always_review_requires_an_exact_combined_receipt_before_push_and_deployment(tmp_path, monkeypatch):
+@pytest.mark.parametrize("external", [True, False])
+def test_always_review_requires_an_exact_combined_receipt_before_push_and_deployment(tmp_path, monkeypatch, external):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
     _pinned_recovery_scripts(host)
@@ -61,23 +62,34 @@ def test_always_review_requires_an_exact_combined_receipt_before_push_and_deploy
     assert "no review receipt for exact landing range" in " ".join(host.run()["notes"])
     assert git(host.origin, "rev-parse", "main") == base and ran == []
 
-    combined = host.tmp / "combined"
-    git(host.main, "worktree", "add", "-q", "-b", "combined", str(combined), base)
-    git(combined, "merge", "-q", "--ff-only", "first")
-    git(combined, "merge", "-qm", "Combine reviewed branches", "second")
-    tip = git(combined, "rev-parse", "HEAD")
-    assert host.rrc.scan_covering(host.state, repo.slug, tip, base, combined)[0]
-    # A real externally accepted push can have recursive coverage from its two parents only.
-    git(combined, "push", "-q", "origin", "HEAD:main")
-    host.land.write_json(repo.pending_deployment, {"base": base, "tip": tip, "status": "pending"})
-    pending = host.run()
-    assert pending["deployment"]["status"] == "pending"
-    assert "no review receipt for exact range" in " ".join(pending["notes"]) and ran == []
+    pending_review = host.land.read_json(repo.pending_combined_review)
+    tip = pending_review["tip"]
+    assert pending_review["base"] == base
+    assert git(host.main, "rev-parse", host.land.COMBINED_REVIEW_REF) == tip
+    assert host.rrc.scan_covering(host.state, repo.slug, tip, base, host.main)[0]
+    if external:
+        # An externally accepted push can have recursive coverage from its two parents only.
+        git(host.main, "push", "-q", "origin", f"{tip}:main")
+        host.land.write_json(repo.pending_deployment, {"base": base, "tip": tip, "status": "pending"})
+        pending = host.run()
+        assert pending["deployment"]["status"] == "pending"
+        assert "no review receipt for exact range" in " ".join(pending["notes"]) and ran == []
+    else:
+        # A fresh worker must reuse the existing commit even before the review arrives.
+        monkeypatch.setattr(host.land.Landing, "merge", lambda *_a: pytest.fail("regenerated held merge"))
+        assert "no review receipt for exact landing range" in " ".join(host.run()["notes"])
+        assert host.land.read_json(repo.pending_combined_review) == pending_review
     (host.state / f".reviewed-{repo.slug}-{tip}.json").write_text(json.dumps({
         "verdict": "CLEAN", "tip_sha": tip, "base_sha": base,
-        "reviewed_blobs": host.rrc.range_blobs(combined, base, tip),
+        "reviewed_blobs": host.rrc.range_blobs(host.main, base, tip),
     }))
+    if not external:
+        combined = host.tmp / "combined"
+        git(host.main, "worktree", "add", "-q", "-b", "combined", str(combined), tip)
+        host.close(combined)
     assert host.run()["deployment"]["status"] == "verified" and ran
+    assert git(host.origin, "rev-parse", "main") == tip
+    assert not repo.pending_combined_review.exists()
 
 
 @pytest.mark.parametrize("external_advance", [True, False])

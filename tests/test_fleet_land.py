@@ -984,6 +984,32 @@ def test_push_with_external_advances_checks_the_entire_unverified_range(tmp_path
     assert commands[-1][commands[-1].index("--tip") + 1] == tip
 
 
+def test_ordinary_repository_deploy_preserves_an_operator_branch_during_guard_startup(host, monkeypatch):
+    main = host.main
+    base = git(main, "rev-parse", "HEAD")
+    topic = host.branch("candidate", file="candidate.txt")
+    tip = git(topic, "rev-parse", "HEAD")
+    git(topic, "push", "-q", "origin", "HEAD:main")
+    landing = host.land.Landing(host.land.Repo(main))
+    timed = host.land._timed_command
+
+    def switch_before_guard(command, *args, **kwargs):
+        if command[2:4] == ["_move-checkout", str(main)] and command[4] == "merge":
+            git(main, "switch", "-q", "-c", "operator")
+        return timed(command, *args, **kwargs)
+
+    with monkeypatch.context() as concurrent:
+        concurrent.setattr(host.land, "_timed_command", switch_before_guard)
+        landing.deploy()
+    assert "guarded checkout changed before fast-forwarding" in " ".join(landing.result["notes"])
+    assert git(main, "rev-parse", "main") == base == git(main, "rev-parse", "operator")
+    assert git(main, "branch", "--show-current") == "operator"
+    git(main, "switch", "-q", "main")
+    landing.deploy()
+    assert git(main, "rev-parse", "main") == tip
+    assert git(main, "rev-parse", "operator") == base
+
+
 @pytest.mark.parametrize("operation", ["push", "deploy", "candidate-worktree", "deployment-worktree"])
 def test_active_job_keeps_landing_lock_until_its_deadline_after_worker_dies(tmp_path, monkeypatch, operation):
     if operation == "deployment-worktree":
@@ -1003,6 +1029,10 @@ def test_active_job_keeps_landing_lock_until_its_deadline_after_worker_dies(tmp_
         hook.write_text(f'#!/bin/bash\nprintf "%s" "$PPID" > "{pid_file}"\nsleep 20\n')
         hook.chmod(0o755)
     elif operation.endswith("worktree"):
+        if operation == "candidate-worktree":
+            candidate = host.branch("guarded", file="guarded.txt")
+            host.close(candidate)
+            host.started.clear()
         hook = host.hooks / "post-checkout"
         hook.write_text(f'#!/bin/bash\nprintf "%s" "$PPID" > "{pid_file}"\nsleep 20\n')
         hook.chmod(0o755)
@@ -1019,7 +1049,7 @@ with open(sys.argv[2], "w") as lock:
         repo = land["Repo"](Path.cwd())
         landing = land["Landing"](repo, lock.fileno())
         if sys.argv[4] == "candidate-worktree":
-            landing.attempt([])
+            landing.attempt(repo.records())
         else:
             real_lib = land["_lib"]
             def lib(name):

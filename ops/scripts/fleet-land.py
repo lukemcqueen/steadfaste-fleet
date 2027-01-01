@@ -70,6 +70,7 @@ VERIFY_DEPLOY_LIMIT_S = 120
 LANDING_TEST_LIMIT_S = 7200
 RECOVERY_PAUSE = "legacy-recovery-pending"
 RECOVERY_REFS = "refs/fleet/landing-recovery/"
+COMBINED_REVIEW_REF = "refs/fleet/landing-combined-review"
 DEPLOY_SNAPSHOT_NAME = re.compile(r"manifest-before-([0-9a-f]{40}|[0-9a-f]{64})-([0-9a-f]{64})\.tsv")
 LANDING_JOB_ID = "FLEET_LANDING_JOB_ID"
 GONE = "the commit that was closed is no longer on this branch (rebased, amended or deleted); close it again"
@@ -560,6 +561,7 @@ class Repo:
         self.in_flight = self.dir / "pushing.json"
         self.unresolved_maps = self.dir / "unresolved-deploy-maps.json"
         self.pending_deployment = self.dir / "pending-deployment.json"
+        self.pending_combined_review = self.dir / "combined-review.json"
         self.log = self.dir / "land.log"
 
     def enabled(self) -> bool:
@@ -1085,6 +1087,29 @@ class Landing:
         # should not consume the ready records before the follow-up fetch reconciles it.
         self.save(prune=False)
 
+    def pending_combined_candidate(self, base, reviewed):
+        pending = read_json(self.repo.pending_combined_review)
+        tip = pending.get("tip")
+        if not tip or pending.get("base") != base:
+            return base, None
+        # Closing a branch directly at the retained tip may add its own queue record.
+        cohort = sorted((r["branch"], r["tip"]) for r in reviewed if r["tip"] != tip)
+        if [list(entry) for entry in cohort] != pending.get("cohort"):
+            return base, None
+        actual = git(self.repo.main, "rev-parse", "--verify", "--quiet", COMBINED_REVIEW_REF)
+        if actual.returncode or actual.stdout.strip() != tip or not is_ancestor(self.repo.main, base, tip, strict=True):
+            return base, None
+        merged = [r for r in reviewed if is_ancestor(self.repo.main, r["tip"], tip, strict=True)]
+        return (tip, merged) if merged else (base, None)
+
+    def retain_combined_review(self, base, tip, reviewed):
+        out(self.repo.main, "update-ref", COMBINED_REVIEW_REF, tip)
+        write_json(self.repo.pending_combined_review, {
+            "base": base,
+            "tip": tip,
+            "cohort": sorted((r["branch"], r["tip"]) for r in reviewed if r["tip"] != tip),
+        })
+
     def attempt(self, records: list, *, cohort=None, cohort_base=None) -> bool:
         """Land the selected records, keeping the queue snapshot through a fallback."""
         affected = records if cohort is None else cohort
@@ -1099,9 +1124,11 @@ class Landing:
                 return False
             with self.linked_worktree_workspace("fleet-land.") as where:
                 tree = where / self.repo.slug
-                out(self.repo.main, "worktree", "add", "-q", "--detach", str(tree), base,
+                start, merged = self.pending_combined_candidate(base, reviewed)
+                out(self.repo.main, "worktree", "add", "-q", "--detach", str(tree), start,
                     lock_fd=self.lock_fd, **self.recovery_guard)
-                merged = self.merge(tree, reviewed)
+                if merged is None:
+                    merged = self.merge(tree, reviewed)
                 tip = out(tree, "rev-parse", "HEAD")
                 if tip == base:
                     return True
@@ -1110,8 +1137,10 @@ class Landing:
                     self.verify_previous_deployment_before_push(base, tip, merged)
                     if (_lib("test-receipt-check").touches_always_review(tree, base, tip)
                             and not self.exact_deployment_review(tree, tree, base, tip)):
-                        raise Stop(f"no review receipt for exact landing range {base[:9]}..{tip[:9]}; "
-                                   "close the combined branch before landing it")
+                        self.retain_combined_review(base, tip, reviewed)
+                        raise Stop(f"no review receipt for exact landing range {base}..{tip}; "
+                                   f"create a named landing branch at {COMBINED_REVIEW_REF} and close it "
+                                   "to review the retained commit")
                 self.say(f"trying {names(merged)} on main {base[:9]}")
                 why = self.tests(tree, base)
                 if why:
@@ -1698,14 +1727,21 @@ class Landing:
             if not is_ancestor(main, "main", MAIN):
                 self.result["notes"].append(f"{main} was not updated: it has commits that are not on origin")
                 return
-            r = git(main, "merge", "--ff-only", MAIN, lock_fd=self.lock_fd)
-            self.result["notes"].append(f"{main} updated" if r.returncode == 0 else
-                                        f"{main} was not updated: {r.stderr.strip()}")
+            try:
+                self.fast_forward_deployment_checkout({}, out(main, "rev-parse", MAIN), self.recovery_guard)
+            except Stop as exc:
+                self.result["notes"].append(f"{main} was not updated: {exc}")
+            else:
+                self.result["notes"].append(f"{main} updated")
 
     def release_recovery_refs(self):
         if self.repo.in_flight.exists() or self.repo.unresolved_maps.exists() or self.repo.pending_deployment.exists():
             return
         try:
+            reviewed = read_json(self.repo.pending_combined_review)
+            if (tip := reviewed.get("tip")) and is_ancestor(self.repo.main, tip, MAIN, strict=True):
+                out(self.repo.main, "update-ref", "-d", COMBINED_REVIEW_REF, tip)
+                self.repo.pending_combined_review.unlink(missing_ok=True)
             refs = out(self.repo.main, "for-each-ref", "--format=%(refname)", RECOVERY_REFS)
             for name in refs.splitlines():
                 if name.startswith(RECOVERY_REFS):
