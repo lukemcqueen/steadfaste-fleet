@@ -246,6 +246,29 @@ def test_a_concurrent_blocking_write_is_not_replaced_by_a_stale_clean_reply(batc
         conn.close()
 
 
+def test_bulk_receipt_requires_a_known_scope_and_current_clean_verdict(batch, monkeypatch, tmp_path):
+    mod, template, blobs, _ = batch
+    lock = {"repo_path": "/tmp", "repo_slug": "tmp"}
+    monkeypatch.setattr(mod, "_review_template_text", lambda _: template)
+    checker_spec = importlib.util.spec_from_file_location(
+        "live_bulk_receipt_check", SERVER.parent.parent / mod._REVIEW_RECEIPT_CHECK_REL)
+    checker = importlib.util.module_from_spec(checker_spec)
+    checker_spec.loader.exec_module(checker)
+    result = _judge(batch, lambda prompt: json.dumps({"files": _response(mod, prompt)}))
+    assert mod._write_review_receipt(state=lock, bulk_coverage=result["bulk_coverage"]) is None
+    receipt_path, = tmp_path.glob(".reviewed-*.json")
+    receipt = json.loads(receipt_path.read_text())
+    args = ("test-head", "test-base", blobs)
+    assert checker.authorises(receipt, *args)
+    assert not checker.authorises({**receipt, "review_scope": "unknown"}, *args)
+    unscoped = {key: value for key, value in receipt.items() if key != "review_scope"}
+    assert not checker.authorises(unscoped, *args)
+    assert checker.authorises({key: value for key, value in unscoped.items() if key != "bulk_verdicts"}, *args)
+    with mod._db() as db:
+        db.execute("UPDATE bulk_path_reviews SET verdict = 'FINDINGS' WHERE path = ?", ("f00.py",))
+    assert not checker.authorises(receipt, *args)
+
+
 def test_a_blocking_reply_survives_a_concurrent_clean_insert(batch, monkeypatch, tmp_path):
     mod, _, blobs, diffs = batch
     target = "f00.py"

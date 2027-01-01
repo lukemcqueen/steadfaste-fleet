@@ -114,9 +114,9 @@ def _bulk_versions_current(evidence, blobs):
             conn.execute("BEGIN")
             for path, sha in blobs.items():
                 row = conn.execute(
-                    "SELECT write_id FROM bulk_path_reviews WHERE repo_key=? AND path=? AND blob_sha=?"
+                    "SELECT write_id, verdict FROM bulk_path_reviews WHERE repo_key=? AND path=? AND blob_sha=?"
                     " AND diff_hash=? AND rules_rev=?", (repo_key, path, sha, diffs[path], rules_rev)).fetchone()
-                if row is None or not versions[path] or row[0] != versions[path]:
+                if not versions[path] or row != (versions[path], "CLEAN"):
                     return False
             return True
     except (OSError, ValueError, sqlite3.Error):
@@ -151,6 +151,8 @@ def authorises(receipt, tip, base, queried_blobs=None):
         return (exact and _covered(receipt.get("reviewed_blobs"), queried_blobs)
                 and set(receipt["reviewed_blobs"]) == set(queried_blobs)
                 and _bulk_versions_current(receipt.get("bulk_verdicts"), queried_blobs))
+    if "review_scope" in receipt or "bulk_verdicts" in receipt:
+        return False
     if exact:
         return True
     # Content coverage — only when the caller could resolve the range's blobs.

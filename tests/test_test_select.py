@@ -162,6 +162,7 @@ def test_map_glob_covers_a_file_and_always_tests_ride_along(repo):
     r = _select(repo, "src/lonely.py")
     assert r["verdict"] == "targeted"
     assert r["test_files"] == ["tests/test_contract.py", "tests/test_other1.py"]
+    assert r["review_test_files"] == ["tests/test_other1.py"]
 
 
 def test_always_tests_do_not_run_when_nothing_changed(repo):
