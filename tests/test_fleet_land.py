@@ -931,6 +931,11 @@ def test_push_with_external_advances_checks_the_entire_unverified_range(tmp_path
     git(host.main, "push", "-q", "origin", "main")
     topic = host.branch("topic", file="topic.txt")
     host.close(topic)
+    candidate_tip = git(topic, "rev-parse", "HEAD")
+    (host.state / f".reviewed-{repo.slug}-{candidate_tip}.json").write_text(json.dumps({
+        "verdict": "CLEAN", "base_sha": initial, "tip_sha": candidate_tip,
+        "reviewed_blobs": host.rrc.range_blobs(topic, initial, candidate_tip),
+    }))
     real_git, real_lib = host.land.git, host.land._lib
     after_push = []
     checks, commands = [], []
@@ -964,7 +969,7 @@ def test_push_with_external_advances_checks_the_entire_unverified_range(tmp_path
             authorises = mod.authorises
 
             def review_receipt(receipt, tip, base, blobs=None):
-                if tip in after_push:
+                if base == initial and (tip == candidate_tip or tip in after_push):
                     checks.append(("review", base, tip))
                 return authorises(receipt, tip, base, blobs)
 
@@ -985,7 +990,9 @@ def test_push_with_external_advances_checks_the_entire_unverified_range(tmp_path
     assert transition.attempt(repo.records())
     deployment = host.run()["deployment"]
     [tip] = after_push
-    assert checks == [("test", initial, tip), ("review", initial, tip)]
+    assert checks == [("review", initial, candidate_tip)] * 2 + [
+        ("test", initial, tip), ("review", initial, tip),
+    ]
     assert deployment["status"] == "verified" and deployment["tip"] == tip
     assert f"--deploy-tip={tip}" in commands[0]
     assert commands[-1][commands[-1].index("--tip") + 1] == tip

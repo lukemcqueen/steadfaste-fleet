@@ -989,11 +989,11 @@ class Landing:
             self.left_out(rec, f"{why}. Merge {MAIN} into it, then close again")
         return merged
 
-    def tests(self, tree: Path, base: str) -> str:
+    def tests(self, tree: Path, base: str, require_full=False) -> str:
         """'' when the result is tested, else why it is not. Raises Stop when the tests gave no answer."""
         fleet = self.repo.main == Path.home().resolve() / "steadfaste-fleet"
         trc = _pinned_receipt_lib("test-receipt-check", tree) if fleet else _lib("test-receipt-check")
-        need_full = trc.touches_always_review(tree, base, "HEAD")
+        need_full = require_full or trc.touches_always_review(tree, base, "HEAD")
         if trc.scan(state_dir(), self.repo.slug, tree, base, "HEAD", need_full)[0]:
             self.say("tests: a receipt covers this result already")
             return ""
@@ -1149,20 +1149,21 @@ class Landing:
                 if tip == base:
                     return True
                 fleet = self.repo.main == Path.home().resolve() / "steadfaste-fleet"
-                review_base, needs_exact_review = base, False
+                review_base, needs_exact_review, require_full = base, False, False
                 if fleet:
                     self.verify_previous_deployment_before_push(base, tip, merged)
                     plan = self.plan_deployment(base, tip, tip)
                     review_base = self.deployment_review_base(plan)
                     policy = _pinned_receipt_lib("test-receipt-check", tree)
                     needs_exact_review = policy.touches_always_review(tree, review_base, tip)
+                    require_full = self.deployment_needs_full_tests(plan, needs_exact_review)
                     if needs_exact_review and not self.exact_deployment_review(tree, tree, review_base, tip):
                         self.retain_combined_review(base, tip, reviewed)
                         raise Stop(f"no review receipt for exact landing range {review_base}..{tip}; "
                                    f"create a named landing branch at {COMBINED_REVIEW_REF} and close it "
                                    "to review the retained commit")
                 self.say(f"trying {names(merged)} on main {base[:9]}")
-                why = self.tests(tree, review_base)
+                why = self.tests(tree, review_base, True) if require_full else self.tests(tree, review_base)
                 if why:
                     if len(merged) == 1:
                         self.fail(merged[0], why)
@@ -1461,6 +1462,11 @@ class Landing:
         checker = _pinned_receipt_lib("review-receipt-check", verifier)
         return checker.authorises(receipt, tip, base, checker.range_blobs(source, base, tip))
 
+    def deployment_needs_full_tests(self, deployment, needs_review, *, restoring=False):
+        prior_receipt = bool(deployment.get("earlier_receipt_pending") or deployment.get("verify_base"))
+        return (needs_review or bool(deployment.get("external_successor")) or prior_receipt
+                or (restoring and deployment["tip"] != deployment["restore_base"]))
+
     def admit_deployment(self, deployment, source, verifier, restoring, *, registry_changed=False):
         base, tip = deployment["base"], deployment["tip"]
         trc = _pinned_receipt_lib("test-receipt-check", verifier)
@@ -1468,14 +1474,13 @@ class Landing:
         needs_review = registry_changed or trc.touches_always_review(verifier, review_base, tip)
         same_tip_restore = restoring and base == tip == deployment["restore_base"]
         prior_receipt = bool(deployment.get("earlier_receipt_pending") or deployment.get("verify_base"))
-        need_full = (needs_review or bool(deployment.get("external_successor") or deployment.get("earlier_receipt_pending"))
-                     or (restoring and (tip != deployment["restore_base"] or prior_receipt)))
+        need_full = self.deployment_needs_full_tests(deployment, needs_review, restoring=restoring)
         if same_tip_restore and not prior_receipt:
             # A rejected first push never introduced a remote change. The
             # pre-push map and full pinned byte check below govern restoration.
             receipt, reason = trc.NONE_NEEDED, ""
         else:
-            receipt, reason = trc.scan(state_dir(), self.repo.slug, source, base, tip, need_full)
+            receipt, reason = trc.scan(state_dir(), self.repo.slug, source, review_base, tip, need_full)
         if not receipt:
             self.result["notes"].append(f"deployment verification pending: no test receipt for {tip[:9]} ({reason})")
             return False

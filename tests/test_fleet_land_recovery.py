@@ -110,7 +110,7 @@ def test_candidate_push_cannot_skip_protected_changes_since_last_verified_deploy
     hook.write_text(f'#!/bin/bash\ntouch "{hook_marker}"\n')
     hook.chmod(0o755)
     tested = []
-    monkeypatch.setattr(host.land.Landing, "tests", lambda _, __, base: tested.append(base) or "")
+    monkeypatch.setattr(host.land.Landing, "tests", lambda _, __, base, full: tested.append((base, full)) or "")
     worker = host.land.Landing(repo)
     records = repo.records()
     with pytest.raises(host.land.Stop, match=f"{verified}\\.\\.{tip}"):
@@ -123,8 +123,8 @@ def test_candidate_push_cannot_skip_protected_changes_since_last_verified_deploy
     })
     receipt.write_text(evidence)
     with monkeypatch.context() as removed:
-        def lose_review(_landing, _tree, base):
-            assert base == verified
+        def lose_review(_landing, _tree, base, full):
+            assert base == verified and full
             receipt.unlink()
             return ""
 
@@ -133,8 +133,87 @@ def test_candidate_push_cannot_skip_protected_changes_since_last_verified_deploy
             worker.attempt(records)
     assert not hook_marker.exists()
     receipt.write_text(evidence)
-    assert worker.attempt(records) and tested == [verified]
+    assert worker.attempt(records) and tested == [(verified, True)]
     assert hook_marker.exists() and git(host.origin, "rev-parse", "main") == tip
+
+
+def test_deployment_cannot_use_test_receipt_that_omits_an_earlier_range(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    _pinned_recovery_scripts(host)
+    repo = host.land.Repo(host.main)
+    repo.dir.mkdir(parents=True)
+    first = git(host.main, "rev-parse", "HEAD")
+    newer = host.commit(host.main, "earlier.txt", "not covered by the newer receipt\n")
+    tip = host.commit(host.main, "next.txt", "covered by the newer receipt\n")
+    git(host.main, "push", "-q", "origin", "main")
+    host.land.write_json(repo.pending_deployment, {"base": newer, "verify_base": first, "tip": tip,
+                                                  "status": "pending", "earlier_receipt_pending": True})
+    scans = []
+    actual = host.land._lib
+
+    def library(name):
+        module = actual(name)
+        if name == "test-receipt-check":
+            def scan(_state, _slug, _source, base, end, need_full):
+                scans.append((base, end, need_full))
+                return (tmp_path / "narrow-receipt", "") if base == newer else (None, "earlier tests missing")
+            module.scan = scan
+        return module
+
+    monkeypatch.setattr(host.land, "_lib", library)
+    monkeypatch.setattr(host.land, "deployment_command", lambda *_a, **_k: pytest.fail("narrow receipt admitted"))
+    assert "earlier tests missing" in " ".join(host.run()["notes"])
+    assert scans == [(first, tip, True)]
+
+
+def test_ordinary_external_advance_requires_full_tests_before_any_push_hook(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    _pinned_recovery_scripts(host)
+    repo = host.land.Repo(host.main)
+    repo.dir.mkdir(parents=True)
+    verified = git(host.origin, "rev-parse", "main")
+    host.land.write_json(repo.last, {"deployment": {"base": verified, "tip": verified, "status": "verified"}})
+    advanced = host.commit(host.main, "external.txt", "ordinary unverified change\n")
+    git(host.main, "push", "-q", "origin", "main")
+    candidate = host.branch("candidate", file="ordinary.txt")
+    tip = git(candidate, "rev-parse", "HEAD")
+    host.close(candidate)
+    hook_marker = tmp_path / "deployment-hook"
+    hook = host.hooks / "pre-push"
+    hook.write_text(f'#!/bin/bash\ntouch "{hook_marker}"\n')
+    hook.chmod(0o755)
+    full_available = False
+    scanned = []
+    actual_lib, actual_run = host.land._lib, host.land._timed_command
+
+    def library(name):
+        module = actual_lib(name)
+        if name == "test-receipt-check":
+            def scan(_state, _slug, _source, base, _end, need_full):
+                scanned.append((base, need_full))
+                return (tmp_path / "test-receipt", "") if full_available or not need_full else (None, "targeted only")
+            module.scan = scan
+        return module
+
+    def timed(command, *args, **kwargs):
+        if command[0] == "bash" and command[1].endswith("fleet-test.sh"):
+            assert command[2:] == ["--full", "--alone", "--base", verified]
+            return subprocess.CompletedProcess(command, 2)
+        return actual_run(command, *args, **kwargs)
+
+    monkeypatch.setattr(host.land, "_lib", library)
+    monkeypatch.setattr(host.land, "_timed_command", timed)
+    worker = host.land.Landing(repo)
+    records = repo.records()
+    with pytest.raises(host.land.Stop, match="the tests gave no answer"):
+        worker.attempt(records)
+    assert not hook_marker.exists() and git(host.origin, "rev-parse", "main") == advanced
+    full_available = True
+    assert worker.attempt(records)
+    assert hook_marker.exists() and git(host.origin, "rev-parse", "main") == tip
+    assert scanned == [(verified, True), (verified, True)]
 
 
 @pytest.mark.parametrize("external", [True, False])
