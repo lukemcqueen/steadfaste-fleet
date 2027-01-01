@@ -287,6 +287,54 @@ def test_unconfirmed_fleet_push_requires_a_reviewed_reclose_after_restoration(tm
     assert host.on_main(topic)
 
 
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_unconfirmed_combined_fleet_push_holds_a_dependent_of_one_topic(tmp_path, monkeypatch, interrupted):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    _pinned_recovery_scripts(host)
+    base = git(host.origin, "rev-parse", "main")
+    first, second = host.branch("first", 1), host.branch("second", 10)
+    first_tip = git(first, "rev-parse", "HEAD")
+    host.close(first)
+    host.close(second)
+    dependent = host.tmp / "wt-dependent"
+    git(host.main, "worktree", "add", "-q", "-b", "dependent", str(dependent), first_tip)
+    dependent_tip = host.commit(dependent, "dependent.txt", "depends on one constituent of the merge\n")
+    host.receipt(dependent, dependent_tip)
+    real_git = host.land.git
+
+    def lose_reply(path, *args, **kwargs):
+        result = real_git(path, *args, **kwargs)
+        if args[0] != "push":
+            return result
+        combined = git(host.origin, "rev-parse", "main")
+        assert result.returncode == 0 and combined != first_tip
+        assert host.land.is_ancestor(host.main, first_tip, combined)
+        assert not host.land.is_ancestor(host.main, combined, dependent_tip)
+        host.close(dependent)
+        git(host.origin, "update-ref", "refs/heads/main", base, combined)
+        if interrupted:
+            raise KeyboardInterrupt()
+        return subprocess.CompletedProcess(args, 128, "", "fixture lost the push response")
+
+    monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")
+    monkeypatch.setattr(host.land, "deployment_command", lambda *a, **k: 0)
+    with monkeypatch.context() as transient:
+        transient.setattr(host.land, "git", lose_reply)
+        if interrupted:
+            with pytest.raises(KeyboardInterrupt):
+                host.run()
+        else:
+            host.run()
+    result = host.run()
+    assert result["deployment"]["status"] == "verified"
+    assert "close again" in result["failed"][dependent_tip]
+    host.started.clear()
+    assert host.land.sweep() == 0 and not host.started
+    assert not host.on_main(dependent) and git(host.origin, "rev-parse", "main") == base
+
+
 def test_candidate_commands_keep_the_pinned_supervisor_after_live_replacement(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
@@ -853,6 +901,8 @@ def test_repeated_tip_after_remote_rewind_requires_new_deployment_verification(t
     topic = host.branch("repeated", file="accepted.txt")
     tip = git(topic, "rev-parse", "HEAD")
     host.close(topic)
+    repo = host.land.Repo(host.main)
+    original_close = host.land.read_json(repo.record_path("repeated"))
     verification = []
     verified_maps = []
     verification_status = 0
@@ -876,6 +926,11 @@ def test_repeated_tip_after_remote_rewind_requires_new_deployment_verification(t
 
     git(host.origin, "update-ref", "refs/heads/main", base, tip)
     git(host.main, "fetch", "-q", "origin", "main")
+    host.land.write_json(repo.record_path("repeated"), original_close)
+    held = host.run()
+    assert "is outside current history" in " ".join(held["notes"])
+    assert git(host.origin, "rev-parse", "main") == base
+    assert len(verification) == 1
     live, previous_map, hook_map = _rewriting_push_hook(host, monkeypatch)
     host.close(topic)
     verification_status = 7

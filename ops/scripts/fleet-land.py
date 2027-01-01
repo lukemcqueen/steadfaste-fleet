@@ -625,8 +625,9 @@ def record(repo: Repo, cycle: str, task: str, hold: str) -> str:
     if is_ancestor(repo.path, tip, MAIN):
         return ""
     repo.dir.mkdir(parents=True, exist_ok=True)
+    observed_main = git(repo.path, "rev-parse", "--verify", MAIN).stdout.strip()
     write_json(path, {"branch": branch, "tip": tip, "cycle": cycle, "task": task,
-                      "repo": str(repo.main), "at": time.time()})
+                      "repo": str(repo.main), "observed_main": observed_main, "at": time.time()})
     status = f"python3 {Path(__file__).resolve()} status --repo {repo.main}"
     if paused:
         return f"{branch} at {tip[:9]} is recorded. Landing resumes after recovery verifies. Status: {status}"
@@ -765,13 +766,25 @@ class Landing:
                 prior.get("rollback_manifest") == self.recovery_snapshot(unresolved) and
                 prior.get("rollback_digest") == unresolved.get("rollback_digest"))
 
-    def verified_deployment_gap(self, previous, base, tip):
+    def verified_deployment_gap(self, previous, base, tip=None):
         verified = previous.get("tip") if previous.get("status") == "verified" else None
         if not verified or verified in (base, tip):
             return None
         if not is_ancestor(self.repo.main, verified, base, strict=True):
             raise Stop(f"previously verified deployment {verified[:9]} is outside current history; reconcile before deploying")
         return verified
+
+    def verify_previous_deployment_before_push(self, base, tip, merged):
+        earlier = self.result.get("deployment") or self.previous.get("deployment") or {}
+        if earlier.get("status") != "verified":
+            return
+        verified_at = earlier.get("verified_at")
+        if (earlier.get("tip") == tip and verified_at
+                and all(r.get("observed_main") == base and r.get("at", 0) > verified_at for r in merged)):
+            # The exact previously verified tip was reclosed after verification
+            # against this same remote base. A retained pre-rewind close is insufficient.
+            return
+        self.verified_deployment_gap(earlier, base)
 
     def begin_deployment(self, base, tip, remote_tip, previous_manifest=None, *, restoring=False):
         earlier = self.result.get("deployment") or self.previous.get("deployment") or {}
@@ -967,7 +980,9 @@ class Landing:
             why = "origin/main rewound or diverged during landing; reconcile with current main and close again"
         ready = self.repo.records()
         if attempted_tip:
-            ready = [r for r in ready if is_ancestor(self.repo.main, attempted_tip, r["tip"], strict=True)]
+            roots = {attempted_tip, *(r["tip"] for r in records)}
+            ready = [r for r in ready if any(is_ancestor(self.repo.main, root, r["tip"], strict=True)
+                                           for root in sorted(roots))]
         for rec in {r["tip"]: r for r in [*records, *ready]}.values():
             self.fail(rec, why)
         self.save()
@@ -1007,8 +1022,7 @@ class Landing:
                     return True
                 fleet = self.repo.main == Path.home().resolve() / "steadfaste-fleet"
                 if fleet:
-                    earlier = self.result.get("deployment") or self.previous.get("deployment") or {}
-                    self.verified_deployment_gap(earlier, base, tip)
+                    self.verify_previous_deployment_before_push(base, tip, merged)
                 self.say(f"trying {names(merged)} on main {base[:9]}")
                 why = self.tests(tree, base)
                 if why:
@@ -1466,7 +1480,7 @@ class Landing:
                 if recovery_args and self.repo.recovery_paused():
                     out(main, "config", "--local", "fleet.autoland", "true")
                 deployment.pop("legacy_restore_incomplete", None)
-                deployment["status"] = "verified"
+                deployment.update(status="verified", verified_at=time.time())
                 self.result["notes"].append(f"deployed and verified {tip[:9]}")
             else:
                 self.result["notes"].append(f"deployment verification failed for {tip[:9]} (exit {rc}; log: {self.repo.log})")
