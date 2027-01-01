@@ -1094,7 +1094,8 @@ def test_historical_rejection_needs_an_identifiable_single_snapshot(tmp_path, mo
         assert repo.unresolved_maps.is_file() and not commands
 
 
-def test_recovery_fetch_failure_retains_prior_verified_receipt_base(tmp_path, monkeypatch):
+@pytest.mark.parametrize("prior_status", ["verified", "pending"])
+def test_recovery_fetch_failure_retains_prior_deployment_record(tmp_path, monkeypatch, prior_status):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
     prior_base = git(host.main, "rev-parse", "HEAD")
@@ -1102,8 +1103,11 @@ def test_recovery_fetch_failure_retains_prior_verified_receipt_base(tmp_path, mo
     repo = host.land.Repo(host.main)
     repo.dir.mkdir(parents=True)
     current = git(host.main, "rev-parse", "origin/main")
-    verified = {"base": prior_base, "tip": current, "status": "verified", "test_receipt": "prior-receipt"}
-    host.land.write_json(repo.last, {"main": current, "deployment": verified})
+    prior = {"base": prior_base, "tip": current, "status": prior_status, "test_receipt": "prior-receipt"}
+    host.land.write_json(repo.last, {"main": current, "deployment": prior})
+    if prior_status == "pending":
+        host.land.write_json(repo.pending_deployment, prior)
+    prior_pending_bytes = repo.pending_deployment.read_bytes() if repo.pending_deployment.exists() else None
     abandoned = host.branch("abandoned", file="abandoned.txt", reviewed=False)
     rejected = git(abandoned, "rev-parse", "HEAD")
     snapshot = host.land.Landing(repo).snapshot_deploy_manifest(rejected)
@@ -1117,7 +1121,8 @@ def test_recovery_fetch_failure_retains_prior_verified_receipt_base(tmp_path, mo
         transient.setattr(host.land, "deployment_command", lambda *a, **k: pytest.fail("fetch must succeed"))
         result = host.run()
     assert "temporary fetch failure" in " ".join(result["notes"])
-    assert result["deployment"] == verified and repo.unresolved_maps.is_file()
+    assert result["deployment"] == prior and repo.unresolved_maps.is_file()
+    assert (repo.pending_deployment.read_bytes() if repo.pending_deployment.exists() else None) == prior_pending_bytes
 
     real_lib = host.land._lib
     tested_ranges = []

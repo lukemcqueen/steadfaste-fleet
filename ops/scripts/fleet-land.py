@@ -1387,7 +1387,8 @@ class Landing:
         if (unresolved and not recovery_started and not self.repo.in_flight.is_file()
                 and not self.resumes_recovery(current, unresolved)):
             self.recover_rejected_deployment(unresolved)
-        elif not self.pushed and prior.get("status") in {"pending", "superseded"} and prior.get("base") and prior.get("tip"):
+        elif (not recovery_started and not self.pushed and prior.get("status") in {"pending", "superseded"}
+              and prior.get("base") and prior.get("tip")):
             self.result["deployment"] = dict(prior)
             self.result["landed"] = list(self.previous.get("landed") or [])
             self.pushed = prior["tip"]
