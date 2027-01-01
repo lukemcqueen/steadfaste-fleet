@@ -583,11 +583,10 @@ def test_review_and_receipt_share_non_main_published_base(tmp_path, monkeypatch,
     lock = {"repo_path": str(repo), "repo_slug": SLUG}
     args = {"repo_path": str(repo)}
     cycle = {}
-    # The gate must reach test-evidence validation for the exact published range.
-    block = mcp._focused_review_gate(lock, cycle)
-    assert "passing focused tests are required" in _block_text(block)
-    assert mcp._push_base(repo, prefer_main=True) == base
-    assert mcp._write_review_receipt(1, args, state=lock, focused_range=(base, tip)) is None
+    assert mcp._focused_review_gate(lock, cycle) is None
+    assert cycle["_focused_review_range"] == (base, tip)
+    assert mcp._write_review_receipt(1, args, state=lock,
+                                     focused_range=cycle["_focused_review_range"]) is None
     receipt, = state.glob(".reviewed-*.json")
     assert json.loads(receipt.read_text())["base_sha"] == base
 
