@@ -118,9 +118,10 @@ class TestEndChangeRequiresScoredCycle:
 
         def focused_review(_lock, cycle):
             cycle["_focused_review_range"] = ("a" * 40, tip)
+            cycle["_focused_review_ref"] = "refs/heads/main"
 
-        def record(_lock, _cycle, _note, *, expect_tip, queue_only=False):
-            assert expect_tip == tip
+        def record(_lock, _cycle, _note, *, expect_tip, expect_ref, queue_only=False):
+            assert expect_tip == tip and expect_ref == "refs/heads/main"
             assert lock.exists() == queue_only
             return next(acks) if queue_only else f"queued {tip}"
 
@@ -146,7 +147,8 @@ class TestEndChangeRequiresScoredCycle:
         assert not lock.exists()
 
     @pytest.mark.parametrize("note", ["Tests passed", "Tests passed\nHold landing: wait for the operator"])
-    def test_ordinary_close_cannot_queue_a_commit_made_after_release(self, isolated, monkeypatch, note):
+    @pytest.mark.parametrize("advance_branch", [False, True])
+    def test_ordinary_close_cannot_queue_a_commit_made_after_release(self, isolated, monkeypatch, note, advance_branch):
         args = {"session_id": "sess_ordinary", "task_id": "task-ordinary"}
         repo = isolated / "steadfaste-fleet"
 
@@ -160,14 +162,19 @@ class TestEndChangeRequiresScoredCycle:
         tip = git("rev-parse", "HEAD")
         mcp._begin_change({**args, "description": "test exact ordinary handoff"})
         release = mcp._release_lock
+        reviewed_ref = git("symbolic-ref", "HEAD")
 
         def advance_after_release(close_args):
             release(close_args)
-            git("-c", "user.name=t", "-c", "user.email=t@example.com",
-                "commit", "-q", "--allow-empty", "-m", "next session's change")
+            if advance_branch:
+                git("switch", "-qc", "next-session")
+            else:
+                git("-c", "user.name=t", "-c", "user.email=t@example.com",
+                    "commit", "-q", "--allow-empty", "-m", "next session's change")
 
         def focused_review(_lock, cycle):
             cycle["_focused_review_range"] = (base, tip)
+            cycle["_focused_review_ref"] = reviewed_ref
 
         monkeypatch.delenv("FLEET_NO_HARNESS_CLEANUP", raising=False)
         monkeypatch.setenv("STEADFASTE_STATE_DIR", str(isolated / "state"))
@@ -180,8 +187,9 @@ class TestEndChangeRequiresScoredCycle:
         monkeypatch.setattr(mcp, "_write_review_receipt", lambda *_, **__: None)
         monkeypatch.setattr(mcp, "_release_lock", advance_after_release)
         result = mcp._end_change({**args, "note": note, "completeness": 10, "quality": 9, "progress": 9})
-        assert "reviewed tip no longer matches the source branch" in result.content[0].text
-        assert git("rev-parse", "HEAD") != tip
+        mismatch = "reviewed source branch" if advance_branch else "reviewed tip"
+        assert f"{mismatch} no longer matches" in result.content[0].text
+        assert (git("rev-parse", "HEAD") == tip) == advance_branch
         assert not list((isolated / "state" / "land-ready").glob("*/branch-*.json"))
 
     def test_empty_range_close_still_applies_an_exact_hold(self, isolated, monkeypatch):

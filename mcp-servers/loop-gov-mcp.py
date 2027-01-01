@@ -10049,7 +10049,7 @@ def _run_cleanup(repo: Optional[Path]) -> str:
 _HOLD_LANDING = re.compile(r"^[\s>*_`-]*Hold landing[ \t*_`]*:[ \t*_`]*(.*?)[ \t*_`]*$", re.M | re.I)
 
 
-def _record_landing(lock: dict, cycle_id: int, note: str, *, expect_tip: str = "", queue_only: bool = False) -> str:
+def _record_landing(lock: dict, cycle_id: int, note: str, *, expect_tip: str = "", expect_ref: str = "", queue_only: bool = False) -> str:
     """Queue the closed branch for the repository release worker. Peer sessions can keep working.
 
     A caller delegating promotion tests requests an exact acknowledgement before releasing its lock.
@@ -10067,6 +10067,7 @@ def _record_landing(lock: dict, cycle_id: int, note: str, *, expect_tip: str = "
         r = subprocess.run([sys.executable, str(script), "record", "--repo", str(repo),
                             "--cycle", str(cycle_id), "--task", str(lock.get("task_id") or ""),
                             *(["--expect-tip", expect_tip] if expect_tip else []),
+                            *(["--expect-ref", expect_ref] if expect_ref else []),
                             *(["--queue-only"] if queue_only else []),
                             *([f"--hold={hold[1] or 'no reason given'}"] if hold else [])],
                            capture_output=True, text=True, errors="replace", timeout=CLEANUP_TIMEOUT_S)
@@ -10331,7 +10332,8 @@ def _end_change(args: dict) -> CallToolResult:
     close_note = str(args.get("note") or "")
     repo = _lock_repo(lock)
     focused_range = cycle_data.get("_focused_review_range")
-    delegated_tests = _landing_owns_release_tests(repo, close_note, focused_range)
+    focused_ref = cycle_data.get("_focused_review_ref", "")
+    delegated_tests = bool(focused_ref) and _landing_owns_release_tests(repo, close_note, focused_range)
     if delegated_tests:
         _tests_refuse, _tests_text = False, "Focused tests passed. The repository release worker checks promotion tests."
     else:
@@ -10349,7 +10351,7 @@ def _end_change(args: dict) -> CallToolResult:
 
     if delegated_tests:
         tip = focused_range[1]
-        ack = _record_landing(lock, row["id"], close_note, expect_tip=tip, queue_only=True)
+        ack = _record_landing(lock, row["id"], close_note, expect_tip=tip, expect_ref=focused_ref, queue_only=True)
         if ack != f"queued {tip}":
             detail = f" {ack[-800:]}" if ack else ""
             return CallToolResult(content=[TextContent(type="text", text=(
@@ -10378,7 +10380,9 @@ def _end_change(args: dict) -> CallToolResult:
         receipt_options["focused_range"] = focused_range
     if receipt_options:
         receipt_options["deadline"] = cycle_data["_review_deadline"]
-    receipt_fail = _write_review_receipt(task_id, args, state=lock, **receipt_options)
+    receipt_fail = (_RECEIPT_NO_OP + "local history has no published baseline"
+                    if cycle_data.get("_local_only_review") else
+                    _write_review_receipt(task_id, args, state=lock, **receipt_options))
     if (bulk_coverage is not None or focused_range is not None) and (
             receipt_fail and not receipt_fail.startswith(_RECEIPT_NO_OP)):
         return CallToolResult(content=[TextContent(type="text", text=(
@@ -10395,9 +10399,9 @@ def _end_change(args: dict) -> CallToolResult:
     receipt_note = _receipt_close_note(receipt_fail)
     landing_note = ""
     hold = _HOLD_LANDING.search(close_note)
-    if focused_range and (receipt_fail is None or (hold and receipt_fail.startswith(_RECEIPT_NO_OP))):
+    if focused_ref and focused_range and (receipt_fail is None or (hold and receipt_fail.startswith(_RECEIPT_NO_OP))):
         if focused_range[0] != focused_range[1] or hold:
-            recorded = _record_landing(lock, row["id"], close_note, expect_tip=focused_range[1])
+            recorded = _record_landing(lock, row["id"], close_note, expect_tip=focused_range[1], expect_ref=focused_ref)
             landing_note = f"\n\n🛬 Landing: {recorded}" if recorded else ""
     try:
         cleanup_note = _run_cleanup(_lock_repo(lock))
@@ -10442,6 +10446,10 @@ def _focused_review_gate(lock: dict, cycle: dict) -> CallToolResult | None:
     try:
         head = _git_capture(repo, "rev-parse", "HEAD", timeout=_bulk_git_timeout(deadline, 5)).strip()
         base = _push_base(repo, head=head, prefer_main=True, deadline=deadline) if head else ""
+        ref = _git_capture(repo, "symbolic-ref", "--quiet", "HEAD",
+                           timeout=_bulk_git_timeout(deadline), allow_status=(1,)).strip()
+        published = _git_capture(repo, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/main",
+                                 timeout=_bulk_git_timeout(deadline), allow_status=(1,)).strip()
     except TimeoutError:
         return CallToolResult(content=[TextContent(
             type="text", text="Cannot start code review: the review window was spent before focused verification.")],
@@ -10449,7 +10457,12 @@ def _focused_review_gate(lock: dict, cycle: dict) -> CallToolResult | None:
     except ValueError as exc:
         return CallToolResult(content=[TextContent(type="text", text=f"Cannot start code review: {exc}.")],
                               isError=True)
-    if head and head == base:
+    if head and not published and not _git_capture(repo, "remote", timeout=_bulk_git_timeout(deadline)).strip():
+        # Permit local bookkeeping without granting any publication evidence.
+        cycle["_local_only_review"] = True
+        return None
+    if head and head == base and published:
+        cycle["_focused_review_ref"] = ref
         cycle["_focused_review_range"] = (base, head)
         return None  # There is no committed push range to test.
     detail = "the Fleet test-receipt checker or committed review range is unavailable"
@@ -10461,6 +10474,7 @@ def _focused_review_gate(lock: dict, cycle: dict) -> CallToolResult | None:
                 [sys.executable, str(check), "review-gate", "--repo", str(repo), "--base", base, "--tip", head],
                 capture_output=True, text=True, timeout=_bulk_git_timeout(deadline, 30), env=env)
             if result.returncode == 0:
+                cycle["_focused_review_ref"] = ref
                 cycle["_focused_review_range"] = (base, head)
                 return None
             detail = (result.stdout or result.stderr).strip()[-400:] or "the checker did not verify a receipt"

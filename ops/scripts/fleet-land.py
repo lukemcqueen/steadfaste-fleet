@@ -633,11 +633,13 @@ def start_run(repo: Repo, *flags) -> None:
                          cwd=str(repo.main), stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
 
 
-def record(repo: Repo, cycle: str, task: str, hold: str, expect_tip: str = "", queue_only: bool = False) -> str:
+def record(repo: Repo, cycle: str, task: str, hold: str, expect_tip: str = "", queue_only: bool = False, expect_ref: str = "") -> str:
     paused = repo.recovery_paused()
     if not repo.enabled() and not paused:
         return ""
     ref = git(repo.path, "symbolic-ref", "--quiet", "HEAD").stdout.strip()
+    if expect_ref and ref != expect_ref:
+        raise Stop("reviewed source branch no longer matches the checkout")
     if not ref.startswith("refs/heads/") or ref.startswith("refs/heads/ci/"):
         return "not recorded for landing: select a named source branch outside ci/"
     branch = ref.removeprefix("refs/heads/")
@@ -2108,6 +2110,7 @@ def main(argv=None) -> int:
     p.add_argument("--task", default="")
     p.add_argument("--hold", default="")
     p.add_argument("--expect-tip", default="")
+    p.add_argument("--expect-ref", default="")
     p.add_argument("--queue-only", action="store_true")
     p.add_argument("--if-idle", action="store_true")
     a = p.parse_args(argv)
@@ -2117,7 +2120,7 @@ def main(argv=None) -> int:
         repo = Repo(a.repo)
         if a.what == "run":
             return run(repo, a.if_idle)
-        text = status(repo) if a.what == "status" else record(repo, a.cycle, a.task, a.hold, a.expect_tip, a.queue_only)
+        text = status(repo) if a.what == "status" else record(repo, a.cycle, a.task, a.hold, a.expect_tip, a.queue_only, a.expect_ref)
     except Stop as stop:
         print(f"fleet-land: {stop}", file=sys.stderr)
         return 1

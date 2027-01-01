@@ -734,6 +734,12 @@ def _copy_with_close(tmp_path, enforce):
     return lib / LIB.name
 
 
+def test_local_initial_commit_cannot_admit_a_publication(repo, gov):
+    cycle = {}
+    assert gov._focused_review_gate({"repo_path": str(repo), "repo_slug": repo.name}, cycle) is None
+    assert cycle == {"_local_only_review": True}
+
+
 @pytest.mark.parametrize("empty_url", [False, True])
 def test_initial_publication_requires_a_tracked_review_base(repo, gov, tmp_path, empty_url):
     remote = tmp_path / "origin.git"
