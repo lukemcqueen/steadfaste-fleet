@@ -408,6 +408,31 @@ def test_unavailable_sibling_patch_cannot_clear_an_exact_blocker(batch, monkeypa
             "SELECT verdict FROM bulk_path_reviews WHERE path='f00.py'").fetchone()["verdict"] == "FINDINGS"
 
 
+@pytest.mark.parametrize("unwritten", [False, True])
+def test_replacement_waits_for_an_active_peer_that_owns_a_sibling(batch, monkeypatch, unwritten):
+    mod, template, blobs, _ = batch
+    scope = {"f00.py", "f01.py"}
+    if not unwritten:
+        def original(prompt, timeout):
+            files = _response(mod, prompt)
+            files[0].update(verdict="FINDINGS", findings=[_finding("high")])
+            return json.dumps({"files": files})
+
+        assert mod._complete_blob_reviews(
+            Path("/tmp"), template, {"head_sha": "test-head", "force_review": scope},
+            original, cap=2, reviewer_label="fixture", bulk=True)["blocking"]
+    monkeypatch.setattr(mod, "_session_push_blobs",
+                        lambda *_, **__: ("test-base", blobs, [], {"f01.py"}, []))
+    ctx = {"head_sha": "test-head", "recheck_blockers": True}
+    if unwritten:
+        ctx["force_review"] = scope
+    held = mod._complete_blob_reviews(
+        Path("/tmp"), template, ctx, lambda *_: pytest.fail("reviewed an active peer's sibling"),
+        cap=2, reviewer_label="fixture", bulk=True)
+    assert "active peer owners: f01.py" in held["oversized"]
+    assert held["calls"] == 0 and "f00.py" in held["remaining_paths"]
+
+
 def test_ordinary_scan_does_not_rebuy_coverage_when_a_sibling_is_unreadable(batch, monkeypatch):
     mod = batch[0]
     assert not _judge(batch, lambda prompt: json.dumps({"files": _response(mod, prompt)}))["remaining"]

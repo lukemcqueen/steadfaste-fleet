@@ -1649,6 +1649,38 @@ def test_conflict_fallback_does_not_retry_a_candidate_held_for_standalone_failur
     assert checks == [*prior_checks, first_tip] and host.on_main(first)
 
 
+def test_interrupted_singleton_fallback_keeps_unattempted_independent_branch_eligible(host, monkeypatch):
+    first = host.branch("first", file="first.txt")
+    independent = host.branch("independent", file="independent.txt")
+    first_tip = git(first, "rev-parse", "HEAD")
+    host.close(first)
+    host.close(independent)
+    repo = host.land.Repo(host.main)
+    ordinary_git = host.land.git
+
+    def test_landing(_landing, checkout, _base):
+        if (checkout / "first.txt").exists() and (checkout / "independent.txt").exists():
+            return "split these changes after the combined check"
+        return ""
+
+    def interrupt(path, *args, **kwargs):
+        if args[:2] == ("push", "origin"):
+            assert args[2] == f"{first_tip}:refs/heads/main"
+            raise KeyboardInterrupt()
+        return ordinary_git(path, *args, **kwargs)
+
+    monkeypatch.setattr(host.land.Landing, "tests", test_landing)
+    with monkeypatch.context() as stopped:
+        stopped.setattr(host.land, "git", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            host.run()
+    journal = host.land.read_json(repo.in_flight)
+    assert journal["candidates"] == [{"branch": "first", "tip": first_tip}]
+    result = host.run()
+    assert first_tip in result["failed"] and not host.on_main(first)
+    assert result["landed"] == ["independent"] and host.on_main(independent)
+
+
 def test_a_failed_conflict_abort_stops_landing_before_the_next_candidate(host, monkeypatch):
     first = host.branch("first", 1)
     clash = host.branch("clash", 1)

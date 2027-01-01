@@ -1115,7 +1115,7 @@ class Landing:
                     raise Stop(f"the landing candidate {tip[:9]} is not a fast-forward from {base[:9]}")
                 journal = {"base": base, "tip": tip, "branches": [r["branch"] for r in merged],
                            "repo": str(self.repo.main),
-                           "candidates": [{"branch": r["branch"], "tip": r["tip"]} for r in affected]}
+                           "candidates": [{"branch": r["branch"], "tip": r["tip"]} for r in merged]}
                 if fleet:
                     journal["previous_manifest"] = self.snapshot_deploy_manifest(tip)
                 # A detached combined merge may have no branch of its own.
@@ -1166,14 +1166,15 @@ class Landing:
                     self.keep_unresolved_deploy_map(journal)
                     if not stale:
                         reason = "the remote did not confirm whether the push landed; reconcile with current main and close again"
-                        self.hold_rewound_candidates(affected, reason, attempted_tip=tip)
+                        self.hold_rewound_candidates(merged, reason, attempted_tip=tip)
                 elif not is_ancestor(self.repo.main, base, now, strict=True):
                     why = self.hold_rewound_candidates(affected)
                     self.repo.in_flight.unlink(missing_ok=True)
                     raise Stop(why)
                 elif not stale:
                     why = self.hold_rewound_candidates(
-                        affected, "the remote did not confirm whether the push landed; reconcile with current main and close again")
+                        merged, "the remote did not confirm whether the push landed; reconcile with current main and close again",
+                        attempted_tip=tip)
                     self.repo.in_flight.unlink(missing_ok=True)
                     raise Stop(f"{why}: {(push.stdout + push.stderr).strip()[-1000:]}")
                 self.repo.in_flight.unlink(missing_ok=True)
@@ -1207,7 +1208,7 @@ class Landing:
                     self.result["notes"].append(self.hold_rewound_candidates(candidates))
                 elif not push.get("accepted"):
                     reason = "an interrupted push has an unconfirmed outcome; reconcile with current main and close again"
-                    self.result["notes"].append(self.hold_rewound_candidates(candidates, reason))
+                    self.result["notes"].append(self.hold_rewound_candidates(candidates, reason, attempted_tip=tip))
             self.repo.in_flight.unlink(missing_ok=True)
             self.result["notes"].append(f"interrupted push of {tip[:9]} did not reach main; checking the queue")
             return

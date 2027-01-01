@@ -3098,6 +3098,9 @@ def _bulk_snapshot(repo, base, head, blobs, rules_rev, conn, *, deadline, max_ca
         siblings = _next_bulk_blocker_scope(rows, rows.keys(), blobs.keys())
     candidates = []
     scope = force_review or siblings
+    if blocked_peers := scope & peers:
+        raise ValueError("Original blocking review paths still have active peer owners: "
+                         + ", ".join(sorted(blocked_peers)) + ".")
     unscanned = blobs.keys() - keys.keys()
     for path in sorted(keys, key=lambda path: (path not in scope, path not in staged, path)):
         if len(candidates) >= max_candidates:
