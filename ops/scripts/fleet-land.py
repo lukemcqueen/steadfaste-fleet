@@ -942,13 +942,13 @@ class Landing:
             deployment["carried_rejection"] = True
         unresolved_base = unresolved.get("base")
         if unresolved_base and not (
-            is_ancestor(self.repo.main, deployment["base"], unresolved_base)
-            and is_ancestor(self.repo.main, unresolved_base, tip)
+            is_ancestor(self.repo.main, deployment["base"], unresolved_base, strict=True)
+            and is_ancestor(self.repo.main, unresolved_base, tip, strict=True)
         ):
             # The newer push receipt cannot cover an advance after the rejected push.
             deployment.update(base=unresolved_base, external_successor=True)
             verify_base = deployment.get("verify_base")
-            if verify_base and is_ancestor(self.repo.main, unresolved_base, verify_base):
+            if verify_base and is_ancestor(self.repo.main, unresolved_base, verify_base, strict=True):
                 del deployment["verify_base"]
         snapshots.extend(self.deployment_manifests(unresolved))
         if previous_manifest:
@@ -1278,16 +1278,11 @@ class Landing:
                 continue
             visited.add(candidate)
             path = self.repo.dir / f"combined-cohort-{candidate}.json"
-            if path.exists():
-                cohort = self.retained_cohort(path, candidate)
-            elif candidate == pending.get("tip") and pending.get("version") == 2:
-                cohort = pending["cohort"]
-                if not self.combined_sources(cohort, candidate):
-                    continue
-            else:
-                continue
-            if not cohort:
-                raise Stop(f"retained cohort evidence for {candidate[:9]} is missing")
+            cohort = self.retained_cohort(path, candidate) if path.exists() else []
+            if candidate == pending.get("tip") and pending.get("version") == 2:
+                current = pending["cohort"]
+                if cohort or self.combined_sources(current, candidate):
+                    cohort = [*cohort, *current]
             sources.update(tuple(entry) for entry in cohort)
             candidates.update(sha for _, sha in cohort if sha not in visited)
         if not sources:

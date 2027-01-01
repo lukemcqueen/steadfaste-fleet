@@ -1,6 +1,7 @@
 """Git fixtures for the release worker's retained source cohorts."""
 
 import json
+import subprocess
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -442,3 +443,50 @@ def test_incomplete_pending_cohort_is_not_treated_as_single_source(tmp_path, mon
         landing.attempt(ready, publish_only=publish_only)
     assert not git(host.origin, "for-each-ref", "refs/heads/ci/")
     assert git(host.origin, "rev-parse", "main") == base
+
+
+@pytest.mark.parametrize("publish_only", [False, True])
+def test_pending_provenance_supplements_a_partial_saved_cohort(tmp_path, monkeypatch, publish_only):
+    host = Host(tmp_path, monkeypatch, publish=True)
+    one = host.branch("one", file="first.py")
+    base, tip = git(host.origin, "rev-parse", "main"), git(one, "rev-parse", "HEAD")
+    for name in ("two", "three"):
+        tree = host.tmp / name
+        git(host.main, "worktree", "add", "-qb", name, str(tree), tip)
+        host.close(tree)
+    host.close(one)
+    landing = host.land.Landing(host.land.Repo(host.main))
+    landing.retain_combined_review(base, tip, landing.candidates())
+    path = landing.repo.dir / f"combined-cohort-{tip}.json"
+    partial = host.land.read_json(path)
+    partial["cohort"] = [source for source in partial["cohort"] if source[0] != "three"]
+    host.land.write_json(path, partial)
+    host.close(host.tmp / "three", hold="withdraw the source recorded by the pending record")
+    with pytest.raises(host.land.Stop, match="includes withdrawn source work"):
+        landing.attempt(landing.candidates(), publish_only=publish_only)
+    assert not git(host.origin, "for-each-ref", "refs/heads/ci/")
+    assert git(host.origin, "rev-parse", "main") == base
+
+
+def test_deployment_range_planning_does_not_narrow_on_git_error(tmp_path, monkeypatch):
+    host = Host(tmp_path, monkeypatch, publish=True)
+    first = git(host.main, "rev-parse", "HEAD")
+    second = host.commit(host.main, "later.py", "the unresolved push base")
+    tip = host.commit(host.main, "newer.py", "a newer candidate")
+    repo = host.land.Repo(host.main)
+    repo.dir.mkdir(parents=True)
+    host.land.write_json(repo.unresolved_maps, {"base": second})
+    landing = host.land.Landing(repo)
+    pending = {"status": "pending", "base": first, "tip": first, "external_successor": True}
+    landing.result["deployment"] = pending
+    actual = host.land.git
+
+    def broken(tree, *args, **kwargs):
+        if args == ("merge-base", "--is-ancestor", first, second):
+            return subprocess.CompletedProcess(args, 128, "", "ancestry unavailable")
+        return actual(tree, *args, **kwargs)
+
+    monkeypatch.setattr(host.land, "git", broken)
+    with pytest.raises(host.land.Stop, match="ancestry unavailable"):
+        landing.plan_deployment(second, tip, tip)
+    assert landing.result["deployment"] == pending
