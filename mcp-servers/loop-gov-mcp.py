@@ -2677,7 +2677,6 @@ def _peer_session_range_paths(repo: Path, base: str, my_session_id: str, *, acti
     history = _git_capture(repo, "log", "--format=%x00%x00%H %P", "--topo-order", "--diff-merges=combined",
                            "--no-renames", "--name-only", "-z", f"{base}..{head}", preserve_newlines=True,
                            timeout=_bulk_git_timeout(deadline), **strict)
-    # Three NULs separate commits. A combined diff prefixes its first path with a NUL.
     for record in re.split(r"\0{3,}", history.lstrip("\0")):
         header, _, names = record.partition("\0")
         if not header:
@@ -2698,7 +2697,6 @@ def _peer_session_range_paths(repo: Path, base: str, my_session_id: str, *, acti
         commits = path_commits[path]
         if has_merge:
             # The default path simplification follows a TREESAME parent through a merge.
-            # Select an exact-file change, since Git’s literal pathspec also matches descendants.
             lineage = _git_capture(repo, "--literal-pathspecs", "log", "--format=%H", "--topo-order",
                                    f"{base}..{head}", "--", path, timeout=_bulk_git_timeout(deadline), **strict)
             sha = next((commit for commit in lineage.splitlines() if commit in commits), "")
@@ -3261,6 +3259,8 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
                 failed = [blobs[entry["path"]] for entry, _ in candidates]
                 if isinstance(exc, CodexReviewError):
                     codex_error = str(exc)
+                elif isinstance(exc, ValueError) and not write_failed:
+                    refused.append(str(exc))
                 log.warning("bulk review failed: %s", exc)
             if not transient_failure:
                 rows = {}
@@ -8528,7 +8528,15 @@ def _invalidate_range_blob_verdicts(repo: Optional[Path], base: str, *, rules_re
     return cleared
 
 
+def _blocking_range_verdict(review):
+    return bool(review and review.get("verdict") == "FINDINGS"
+                and review.get("reviewer_id") not in {"bulk", "per-blob"}
+                and _blocking_findings(review.get("findings_json") or "[]")[0])
+
+
 def _requires_bulk_review(cycle_id, review, *markers) -> bool:
+    if _blocking_range_verdict(review):
+        return False
     return (review or {}).get("reviewer_id") in {"bulk", "per-blob"} or any(
         marker.get("cycle_id") == cycle_id and (marker.get("unrecorded_blobs") or marker.get("verdict") in {
             "REVIEW_INCOMPLETE", "REVIEWER_UNAVAILABLE", "REVIEW_PENDING", "REVIEW_WINDOW_SPENT",
@@ -8767,16 +8775,21 @@ def _rereview_change(args: dict) -> CallToolResult:
 
     previous_marker = dict((_read_lock(args) or {}).get("close_refused") or {})
     local_only = bool(cycle.get("_local_only_review"))
-    existing_bulk = not local_only and (pending_write_recovery or old_verdict == "CLEAN"
+    range_blocked = _blocking_range_verdict(dict(rev))
+    existing_bulk = not (local_only or range_blocked) and (pending_write_recovery or old_verdict == "CLEAN"
                                         or dict(rev).get("reviewer_id") in {"bulk", "per-blob"})
     if existing_bulk:
         cycle["_persist_review_note"] = persist_note
         block = None
     else:
-        if not local_only:
+        if not (local_only or range_blocked):
             persist_note()
         block = _adversarial_review_gate(lock, cycle, force=True, medium_gate=False)
-        if local_only and block is None:
+        if block is None and range_blocked and _blocking_range_verdict(_stored_review(cycle_id)):
+            return CallToolResult(content=[TextContent(
+                type="text", text="The blocking range verdict is still active. Retry the range review."
+            )], isError=True)
+        if (local_only or range_blocked) and block is None:
             persist_note()
     if block is not None:
         # The gate already recorded the fresh verdict; report it plainly.
@@ -10255,6 +10268,10 @@ def _end_change(args: dict) -> CallToolResult:
         lock, cycle_data, session_repo=cycle_data["_review_caller_repo"])
     if review_block is not None:
         return review_block
+    if _blocking_range_verdict(previous_review) and _blocking_range_verdict(_stored_review(cycle_data["id"])):
+        return CallToolResult(content=[TextContent(
+            type="text", text="The blocking range verdict is still active. Retry the range review."
+        )], isError=True)
 
     # Step 3b: complete per-blob coverage for the push range.
     #

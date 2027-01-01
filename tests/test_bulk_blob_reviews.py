@@ -1716,6 +1716,23 @@ def test_checkout_validation_cannot_extend_the_shared_bulk_review_window(batch, 
     assert block.is_error and "shared review window" in block.content[0].text
 
 
+def test_replacement_scope_dispatch_error_is_actionable(batch, monkeypatch):
+    mod, template, blobs, _ = batch
+    monkeypatch.setattr(mod, "_lock_repo", lambda _: Path("/tmp"))
+    monkeypatch.setattr(mod, "_review_template_text", lambda _: template)
+    monkeypatch.setattr(mod, "_agent_author", lambda _: "worker")
+    monkeypatch.setattr(mod, "_reviewer_backend", lambda: "llm")
+    monkeypatch.setattr(mod, "_reviewer_label", lambda _: "fixture")
+    message = "The original blocking review context could not fit in one exact batch."
+
+    def refused(*args, **kwargs):
+        raise ValueError(message)
+
+    monkeypatch.setattr(mod, "_bulk_blob_reviews", refused)
+    block = mod._complete_push_range_blobs({}, {"id": 1}, require_full=True, cx={"lines": 1})
+    assert message in block.content[0].text
+
+
 def test_complete_cached_coverage_cannot_hide_preparation_refusal(batch, monkeypatch):
     mod, template, blobs, _ = batch
     monkeypatch.setattr(mod, "_lock_repo", lambda _: Path("/tmp"))

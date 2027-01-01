@@ -335,6 +335,36 @@ def test_missing_aggregate_cannot_hide_an_unwritten_findings_marker(gov, monkeyp
     assert mod._read_lock(None)["close_refused"]["unrecorded_blobs"] == pending
 
 
+def test_timed_out_range_rereview_cannot_be_resolved_by_cached_paths(gov, monkeypatch):
+    mod, state = gov
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], text=True).strip()
+
+    base, tip = git("rev-parse", "HEAD^"), git("rev-parse", "HEAD")
+    git("config", "remote.origin.url", ".")
+    git("update-ref", "refs/remotes/origin/main", base)
+    cycle_id = _latest_cycle(mod)["id"]
+    finding = {"finding_id": "range-blocker", "severity": "high", "target": "work.txt"}
+    mod._record_review(cycle_id, "range", "fixture", "FINDINGS", json.dumps([finding]), "original blocker")
+    monkeypatch.setattr(mod, "_focused_review_gate",
+                        lambda _, cycle: cycle.update(_focused_review_range=(base, tip)))
+    monkeypatch.setattr(mod, "_review_skip_needed", lambda _: (False, "B"))
+    monkeypatch.setattr(mod, "_review_template_text", lambda _: mod.REVIEW_MARKER)
+    monkeypatch.setattr(mod, "_review_bulk_gate", lambda *_, **__: pytest.fail("a cache would launder the range blocker"))
+
+    def timeout(*args, **kwargs):
+        raise mod.CodexReviewTimeout("fixture timeout")
+
+    monkeypatch.setattr(mod, "_call_reviewer", timeout)
+    result = mod._rereview_change({"task_id": "oc-1", "note": "new evidence"})
+    assert "blocking range verdict is still active" in result.content[0].text
+    result = mod._end_change({"task_id": "oc-1", "note": "new evidence", "completeness": 8,
+                              "quality": 8, "progress": 8})
+    assert "blocking range verdict is still active" in result.content[0].text
+    assert _locks(state) and mod._stored_review(cycle_id)["verdict"] == "FINDINGS"
+
+
 def test_bulk_continuation_requires_the_stored_range_medium_disposition(gov, monkeypatch):
     mod, state = gov
     range_calls = []
