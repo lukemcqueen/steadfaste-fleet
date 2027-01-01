@@ -357,12 +357,18 @@ def test_timed_out_range_rereview_cannot_be_resolved_by_cached_paths(gov, monkey
         raise mod.CodexReviewTimeout("fixture timeout")
 
     monkeypatch.setattr(mod, "_call_reviewer", timeout)
-    result = mod._rereview_change({"task_id": "oc-1", "note": "new evidence"})
+    note = "Fixed: range-blocker — verified correction to work.txt"
+    result = mod._rereview_change({"task_id": "oc-1", "note": note})
     assert "blocking range verdict is still active" in result.content[0].text
-    result = mod._end_change({"task_id": "oc-1", "note": "new evidence", "completeness": 8,
+    result = mod._end_change({"task_id": "oc-1", "note": note, "completeness": 8,
                               "quality": 8, "progress": 8})
     assert "blocking range verdict is still active" in result.content[0].text
     assert _locks(state) and mod._stored_review(cycle_id)["verdict"] == "FINDINGS"
+
+    monkeypatch.setattr(mod, "_call_reviewer", lambda *_, **__: json.dumps({"verdict": "CLEAN", "findings": []}))
+    result = mod._rereview_change({"task_id": "oc-1", "note": note})
+    assert "re-reviewed and CLEAN" in result.content[0].text
+    assert mod._stored_review(cycle_id)["verdict"] == "CLEAN"
 
 
 def test_bulk_continuation_requires_the_stored_range_medium_disposition(gov, monkeypatch):

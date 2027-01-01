@@ -3964,7 +3964,8 @@ def _write_review_receipt(cycle_id=None, args: dict | None = None,
 def _clear_close_refused(cycle_id=None, state: dict | None = None) -> None:
     try:
         lock_state = state if state is not None else _read_lock(None)
-        if lock_state and lock_state.pop("close_refused", None) is not None:
+        marker = (lock_state or {}).get("close_refused") or {}
+        if lock_state and not marker.get("unrecorded_blobs") and lock_state.pop("close_refused", None) is not None:
             _write_lock(lock_state, None)
             log.info("close no longer refused — marker cleared from the lock")
     except Exception as e:
@@ -8696,7 +8697,9 @@ def _rereview_change(args: dict) -> CallToolResult:
         continuing_bulk = continuation.get("note") == note_digest and bool(
             continuation.get("blockers") or continuation.get("remaining") or pending_write_recovery
         )
-        if new_note == (old_note or "").strip() and not continuing_bulk:
+        timed_out = (marker.get("cycle_id") == cycle_id and marker.get("verdict") == "RANGE_REVIEW_TIMEOUT"
+                     and _blocking_range_verdict(dict(rev)))
+        if new_note == (old_note or "").strip() and not (continuing_bulk or timed_out):
             return CallToolResult(content=[TextContent(type="text", text=(
                 f"❌ Refused: the note is unchanged from what was reviewed on cycle "
                 f"#{cycle_id}. Re-review exists for a FIXED change — describe what "
