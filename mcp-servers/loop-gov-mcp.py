@@ -2811,13 +2811,11 @@ from fleet_lib.review_patch import (  # noqa: E402
     bulk_seconds_left as _bulk_seconds_left,
     unwritten_blocker_state as _unwritten_blocker_state,
     next_bulk_blocker_scope, published_review_base, read_bounded_review_patch, remember_unwritten_blockers,
-    retire_unwritten_group, unwritten_groups, unwritten_versions,
+    retire_unwritten_group, unwritten_groups, unwritten_versions, validate_review_reply,
 )
 
 
 def _bulk_blob_reply(text: str, wave: list[tuple[str, str]]) -> dict[str, dict]:
-    from fleet_lib.review_patch import validate_review_reply
-
     return validate_review_reply(load_review_json(text), wave, BLOCKING_SEVERITIES)
 
 
@@ -9485,9 +9483,9 @@ def _review_committed_range(lock: dict, cycle: dict, force: bool,
             raise ValueError("the complete review range contains a non-text Git diff")
         limit = DIFF_CHAR_BUDGET_DOCS if _range_is_docs_only(diff_text) else DIFF_CHAR_BUDGET
         if replacement and tested and _reviewer_backend() == "codex":
-            limit = max(limit, BULK_REVIEW_FILE_BYTES)
+            limit = BULK_REVIEW_FILE_BYTES
         if len(diff_text.encode()) > limit:
-            raise ValueError(f"the complete tested range exceeds the {limit:,}-byte review budget")
+            raise ValueError(f"the complete tested range exceeds {limit:,} review bytes")
     else:
         diff_text = _bound_diff(diff_text)
 
