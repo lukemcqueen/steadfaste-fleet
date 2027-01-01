@@ -795,7 +795,8 @@ def test_durable_bulk_blocker_is_retained_if_aggregate_recording_was_interrupted
 
 
 @pytest.mark.parametrize("backend", ["llm", "agent", "claude", "codex"])
-def test_contradictory_clean_range_verdict_blocks_every_backend(gov, monkeypatch, backend):
+@pytest.mark.parametrize("shape", ["contradictory", "object", "duplicate-findings", "duplicate-verdict"])
+def test_unsafe_clean_range_verdict_blocks_every_backend(gov, monkeypatch, backend, shape):
     mod, state = gov
     base = subprocess.check_output(["git", "rev-parse", "HEAD^"], text=True).strip()
     tip = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
@@ -810,7 +811,12 @@ def test_contradictory_clean_range_verdict_blocks_every_backend(gov, monkeypatch
     monkeypatch.setattr(mod, "_triage_findings", lambda *_, **__: [])
     finding = {"finding_id": "ADV-contradiction", "severity": "critical", "target": "work.txt",
                "technique": "unverified-claim", "evidence": "+y", "recommendation": "correct the change"}
-    reply = json.dumps({"verdict": "CLEAN", "findings": [finding]})
+    reply = {
+        "contradictory": json.dumps({"verdict": "CLEAN", "findings": [finding]}),
+        "object": json.dumps({"verdict": "CLEAN", "findings": finding}),
+        "duplicate-findings": '{"verdict":"CLEAN","findings":' + json.dumps([finding]) + ',"findings":[]}',
+        "duplicate-verdict": '{"verdict":"FINDINGS","verdict":"CLEAN","findings":[]}',
+    }[shape]
     backend_call = {"llm": "_call_reviewer_llm", "agent": "_call_reviewer_agent",
                     "claude": "_call_reviewer_claude", "codex": "_call_codex_close"}
     if backend == "codex":
@@ -818,8 +824,13 @@ def test_contradictory_clean_range_verdict_blocks_every_backend(gov, monkeypatch
     monkeypatch.setattr(mod, backend_call[backend], lambda *_, **__: reply)
     args = {"task_id": "oc-1", "note": "verified tests", "completeness": 8, "quality": 8, "progress": 8}
     result = mod._end_change(args)
-    assert "Self-adversarial review FAILED" in result.content[0].text
-    assert mod._stored_review(_latest_cycle(mod)["id"])["verdict"] == "FINDINGS"
+    stored = mod._stored_review(_latest_cycle(mod)["id"])
+    if shape == "contradictory":
+        assert "Self-adversarial review FAILED" in result.content[0].text
+        assert stored["verdict"] == "FINDINGS"
+    else:
+        assert "NO VERDICT" in result.content[0].text and stored is None
+        assert _locks(state)
     assert not list(state.glob(".reviewed-*.json"))
 
 

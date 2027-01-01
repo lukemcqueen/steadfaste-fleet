@@ -7390,11 +7390,10 @@ def _extract_verdict(text: str):
     codex = isinstance(text, CodexReviewText)
     if start != -1 and end > start:
         try:
-            load = load_review_json if codex else json.loads
-            obj = load(text[start:end + 1])
+            obj = load_review_json(text[start:end + 1])
             findings = obj.get("findings", [])
             if not isinstance(findings, list):
-                findings = []
+                return "UNJUDGED", "[]"
             verdict = obj.get("verdict")
             if codex and (verdict not in ("CLEAN", "APPROVE", "FINDINGS")
                           or not _valid_review_findings(obj.get("findings"))
