@@ -446,7 +446,8 @@ def test_rollback_to_current_main_checks_the_earliest_pending_receipt_range(tmp_
     assert result["deployment"]["status"] == "pending" and repo.unresolved_maps.exists()
 
 
-def test_external_successors_keep_the_unverified_receipt_range(tmp_path, monkeypatch):
+@pytest.mark.parametrize("earlier_verify_base", [False, True])
+def test_external_successors_keep_the_unverified_receipt_range(tmp_path, monkeypatch, earlier_verify_base):
     monkeypatch.setenv("HOME", str(tmp_path))
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
     repo = host.land.Repo(host.main)
@@ -459,8 +460,10 @@ def test_external_successors_keep_the_unverified_receipt_range(tmp_path, monkeyp
     previous.write_text("initial deployed map\n")
     pending_tip = host.commit(host.main, "pending.txt", "previous deployment never verified\n")
     git(host.main, "push", "-q", "origin", "main")
-    host.land.write_json(repo.pending_deployment, {"tip": pending_tip, "base": initial, "status": "pending",
-                                                   "previous_manifests": [str(previous)]})
+    pending = {"tip": pending_tip, "base": initial, "status": "pending", "previous_manifests": [str(previous)]}
+    if earlier_verify_base:
+        pending.update(base=pending_tip, verify_base=initial)
+    host.land.write_json(repo.pending_deployment, pending)
     checks = []
     reviewed = []
     accepted = False
@@ -2317,18 +2320,25 @@ def test_push_does_not_reintroduce_a_concurrently_rewound_main(tmp_path, monkeyp
         git(host.origin, "update-ref", "refs/heads/main", rewind, tested_base)
         return ""
 
-    monkeypatch.setattr(host.land.Landing, "tests", tests)
     repo = host.land.Repo(host.main)
-    message = "recovery must verify before retry" if fleet_repo else "rewound or diverged"
-    with pytest.raises(host.land.Stop, match=message):
-        host.land.Landing(repo).attempt(repo.records())
+    with monkeypatch.context() as transient:
+        transient.setattr(host.land.Landing, "tests", tests)
+        first = host.run()
     assert calls == [tested_base]
     assert git(host.origin, "rev-parse", "main") == rewind
     assert not host.on_main(topic) and not repo.pending_deployment.exists()
     if fleet_repo:
         assert host.land.read_json(repo.unresolved_maps)["restore_base"] == tested_base
     else:
+        tip = git(topic, "rev-parse", "HEAD")
+        assert "rewound or diverged" in first["failed"][tip]
         assert not repo.unresolved_maps.exists()
+        host.started.clear()
+        assert host.land.sweep() == 0 and not host.started
+        host.run()
+        assert not host.runs()
+        assert not host.on_main(topic)
+        assert git(host.origin, "rev-parse", "main") == rewind
 
 
 def test_no_answer_from_the_tests_pushes_nothing_and_keeps_the_record(host):

@@ -990,7 +990,12 @@ class Landing:
                 if journal is not None:
                     raise Stop("the push was refused after origin/main changed; deployment recovery must verify before retry")
                 if not is_ancestor(self.repo.main, base, now):
-                    raise Stop("origin/main rewound or diverged during landing; the tested range must be reconciled")
+                    why = "origin/main rewound or diverged during landing; reconcile with current main and close again"
+                    for rec in merged:
+                        self.failed[rec["tip"]] = why
+                        self.left_out(rec, why)
+                    self.save()
+                    raise Stop(why)
                 self.say("main advanced while this was tested: starting again")
         raise Stop(f"main moved {MAX_ROUNDS} times while this was tested")
 
@@ -1187,7 +1192,14 @@ class Landing:
                 if not is_ancestor(main, tip, remote_tip):
                     self.result["notes"].append(f"deployment verification pending: {tip[:9]} is not in current main")
                     return
-                self.begin_deployment(tip, remote_tip, remote_tip, self.snapshot_deploy_manifest(remote_tip))
+                try:
+                    verify_base = deployment.get("verify_base")
+                    if verify_base and verify_base != base:
+                        base = out(main, "merge-base", base, verify_base)
+                    self.begin_deployment(tip, remote_tip, remote_tip, self.snapshot_deploy_manifest(remote_tip))
+                except Stop as exc:
+                    self.result["notes"].append(f"deployment verification pending: could not retain its prior receipt range ({exc})")
+                    return
                 deployment = self.result["deployment"]
                 deployment["base"] = base
                 deployment["external_successor"] = True
