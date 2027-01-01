@@ -729,6 +729,71 @@ def test_worktree_cleanup_must_complete_before_certification(tmp_path, monkeypat
         assert "origin/main changed before the deployment could be certified" in notes
 
 
+def test_failed_candidate_removal_holds_accepted_deployment_until_retry(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    _pinned_recovery_scripts(host)
+    topic = host.branch("accepted", file="accepted.txt")
+    host.close(topic)
+    real_git = host.land.git
+    verification_calls = []
+
+    def fail_candidate_removal(tree, *args, **kwargs):
+        if args[:2] == ("worktree", "remove") and Path(args[-1]).parent.name.startswith("fleet-land."):
+            return subprocess.CompletedProcess(args, 128, "", "fixture candidate cleanup failure")
+        return real_git(tree, *args, **kwargs)
+
+    def deploy(argv, *args, **kwargs):
+        verification_calls.append(argv)
+        return 0
+
+    monkeypatch.setattr(host.land.Landing, "tests", lambda *args: "")
+    monkeypatch.setattr(host.land, "deployment_command", deploy)
+    monkeypatch.setattr(host.land, "git", fail_candidate_removal)
+    result = host.run()
+    assert host.on_main(topic)
+    assert result["deployment"]["status"] == "pending" and not verification_calls
+    assert "fixture candidate cleanup failure" in " ".join(result["notes"])
+    path = Path(result["deployment"]["candidate_cleanup"])
+    assert path.is_dir()
+    retry = host.run()
+    assert retry["deployment"]["status"] == "pending" and not verification_calls
+    assert path.is_dir()
+    monkeypatch.setattr(host.land, "git", real_git)
+    verified = host.run()
+    assert verified["deployment"]["status"] == "verified"
+    assert not path.exists() and verification_calls
+
+
+def test_legacy_clone_staging_survives_an_unresolved_guard(host, monkeypatch):
+    monkeypatch.setenv("HOME", str(host.tmp))
+    deploy_state = host.tmp / ".steadfaste-fleet" / "state"
+    deploy_state.mkdir(parents=True)
+    (deploy_state / "source-dir").write_text(str(host.main))
+    repo = host.land.Repo(host.main)
+    repo.dir.mkdir(parents=True)
+    real_out = host.land.out
+    tip = git(host.main, "rev-parse", "HEAD")
+    stages = []
+
+    def interrupted_out(tree, *args, **kwargs):
+        if args[0] == "clone":
+            clone = Path(args[-1])
+            clone.mkdir()
+            (clone / "in-use").touch()
+            stages.append(clone)
+            host.land._arm_process_hold(kwargs["lock_fd"])
+            raise host.land.Stop("fixture clone guard failure")
+        return real_out(tree, *args, **kwargs)
+
+    monkeypatch.setattr(host.land, "out", interrupted_out)
+    with (repo.dir / "run.lock").open("a+") as lock:
+        with pytest.raises(host.land.Stop, match="fixture clone guard failure"):
+            host.land.Landing(repo, lock.fileno()).legacy_recovery_checkout(tip)
+        assert host.land._process_hold_pending(lock)
+        assert (stages[0] / "in-use").is_file()
+
+
 @pytest.mark.parametrize("interrupted", [False, True])
 def test_pending_accepted_deployment_does_not_let_a_ready_branch_push(tmp_path, monkeypatch, interrupted):
     monkeypatch.setenv("HOME", str(tmp_path))

@@ -78,6 +78,10 @@ class Stop(Exception):
     """This landing ends here; the text is the reason."""
 
 
+class CandidateCleanupFailed(Stop):
+    """A candidate worktree is still pending cleanup."""
+
+
 def _lib(name: str):
     path = HERE / "lib" / f"{name}.py"
     if not path.is_file():          # the receipt checker is read from the checkout, as write-gate.py does
@@ -259,8 +263,8 @@ def _process_hold_armed(lock_fd):
 
 
 @contextmanager
-def _deployment_workspace(lock_fd):
-    where = Path(tempfile.mkdtemp(prefix="fleet-land-deploy."))
+def _guarded_workspace(lock_fd, *, prefix, directory=None):
+    where = Path(tempfile.mkdtemp(prefix=prefix, dir=directory))
     try:
         yield where
     finally:
@@ -824,6 +828,27 @@ class Landing:
             return f"the tests fail on it together with main (log: {self.repo.log})"
         raise Stop(f"the tests gave no answer (exit {rc}); tried again at the next close or hourly check")
 
+    def remove_candidate_worktree(self, tree: Path):
+        where = tree.parent
+        if (not tree.is_absolute() or tree.name != self.repo.slug
+                or where.parent.resolve() != Path(tempfile.gettempdir()).resolve()
+                or not where.name.startswith("fleet-land.") or where.is_symlink() or tree.is_symlink()):
+            raise CandidateCleanupFailed(f"cannot identify the temporary landing worktree at {tree}")
+        listing = git(self.repo.main, "worktree", "list", "--porcelain", "-z")
+        if listing.returncode != 0:
+            raise CandidateCleanupFailed(f"could not read the landing worktree registration: {listing.stderr.strip()[-400:]}")
+        registered = f"worktree {tree.resolve()}" in listing.stdout.split("\x00")
+        if registered or tree.exists():
+            removal = git(self.repo.main, "worktree", "remove", "--force", str(tree), lock_fd=self.lock_fd)
+            if removal.returncode != 0:
+                detail = (removal.stderr or removal.stdout).strip()[-400:]
+                raise CandidateCleanupFailed(f"could not remove landing worktree {tree}: {detail}")
+        try:
+            if where.exists():
+                where.rmdir()
+        except OSError as exc:
+            raise CandidateCleanupFailed(f"could not clean the landing directory {where}: {exc}") from exc
+
     def attempt(self, records: list) -> bool:
         """Land these together. False when their tests fail."""
         for _ in range(MAX_ROUNDS):
@@ -866,6 +891,7 @@ class Landing:
                     if journal is not None:
                         previous_manifest = self.push_snapshot(journal)
                         self.begin_deployment(base, tip, now, previous_manifest)
+                        self.result["deployment"]["candidate_cleanup"] = str(tree)
                     self.pushed = tip
                     self.result["landed"] += [r["branch"] for r in merged]
                     if self.repo.in_flight.is_file():
@@ -885,8 +911,11 @@ class Landing:
                 self.say("main moved while this was tested: starting again")
             finally:
                 if not _process_hold_armed(self.lock_fd):
-                    git(self.repo.main, "worktree", "remove", "--force", str(tree), lock_fd=self.lock_fd)
-                    shutil.rmtree(where, ignore_errors=True)
+                    self.remove_candidate_worktree(tree)
+                    deployment = self.result.get("deployment") or {}
+                    if deployment.get("candidate_cleanup") == str(tree):
+                        deployment.pop("candidate_cleanup")
+                        self.save()
         raise Stop(f"main moved {MAX_ROUNDS} times while this was tested")
 
     def reconcile_push(self, remote_tip: str) -> None:
@@ -981,8 +1010,8 @@ class Landing:
         if source.is_symlink():
             raise Stop("legacy recovery checkout must be a real directory")
         if not source.exists():
-            with tempfile.TemporaryDirectory(prefix="clone.", dir=root) as staging:
-                clone = Path(staging) / "source"
+            with _guarded_workspace(self.lock_fd, prefix="clone.", directory=root) as staging:
+                clone = staging / "source"
                 out(main, "clone", "--quiet", "--no-checkout", "--", str(main), str(clone),
                     lock_fd=self.lock_fd, **self.recovery_guard)
                 out(clone, "checkout", "-B", "main", tip, lock_fd=self.lock_fd, **self.recovery_guard)
@@ -1045,7 +1074,17 @@ class Landing:
             if deployment["status"] == "verified":
                 return
             try:
+                candidate_cleanup = deployment.get("candidate_cleanup")
+                if candidate_cleanup is not None:
+                    if not isinstance(candidate_cleanup, str) or not candidate_cleanup:
+                        raise CandidateCleanupFailed("invalid pending landing worktree path")
+                    self.remove_candidate_worktree(Path(candidate_cleanup))
+                    deployment.pop("candidate_cleanup")
+                    self.save()
                 remote_tip = self.fetch()
+            except CandidateCleanupFailed as exc:
+                self.result["notes"].append(f"deployment verification pending: {exc}")
+                return
             except Stop as exc:
                 self.result["notes"].append(f"deployment verification pending: could not refresh origin/main ({exc})")
                 return
@@ -1102,7 +1141,7 @@ class Landing:
             try:
                 for path in self.deployment_manifests(deployment):
                     self.snapshot_checksum(path)
-                with _deployment_workspace(self.lock_fd) as tmp:
+                with _guarded_workspace(self.lock_fd, prefix="fleet-land-deploy.") as tmp:
                     source = tmp / self.repo.slug
                     verifier = tmp / "verifier"
                     guard_options = self.recovery_guard
@@ -1268,6 +1307,9 @@ class Landing:
         except Stop as stop:
             self.say(str(stop))
             self.result["notes"].append(str(stop))
+            if isinstance(stop, CandidateCleanupFailed):
+                self.save()
+                return
         unresolved = read_json(self.repo.unresolved_maps)
         current = self.result.get("deployment") or prior
         if (unresolved and not recovery_started and not self.repo.in_flight.is_file()
