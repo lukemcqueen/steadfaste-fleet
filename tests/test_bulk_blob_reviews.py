@@ -923,11 +923,17 @@ def test_unrecorded_blocking_batches_can_be_recovered_independently_under_the_by
         return
     if variant == "failed rewrite":
         with monkeypatch.context() as unavailable:
+            def fail_next_writer(database, *args, **kwargs):
+                if kwargs.get("timeout", 0) > 0:
+                    unavailable.setattr(mod.sqlite3, "connect", connect)
+                    raise sqlite3.OperationalError("fixture rejected the new blocking transaction")
+                return connect(database, *args, **kwargs)
+
             def block_and_fail_again(prompt, **kwargs):
                 replies = _response(mod, prompt)
                 calls.append([file["path"] for file in replies])
                 replies[0].update(verdict="FINDINGS", findings=[_finding("high", "fresh-blocker")])
-                unavailable.setattr(mod.sqlite3, "connect", fail_writer)
+                unavailable.setattr(mod.sqlite3, "connect", fail_next_writer)
                 return json.dumps({"files": replies})
 
             unavailable.setattr(mod, "_call_reviewer", block_and_fail_again)
