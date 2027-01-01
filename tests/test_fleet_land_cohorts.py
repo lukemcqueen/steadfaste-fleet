@@ -1,5 +1,8 @@
 """Git fixtures for the release worker's retained source cohorts."""
 
+import json
+from contextlib import contextmanager
+
 import pytest
 
 from test_fleet_land import Host, git
@@ -249,5 +252,57 @@ def test_fleet_receipt_withdrawn_after_tests_prevents_promotion(tmp_path, monkey
     result = host.run()
     assert "test receipt coverage changed before promoting" in " ".join(result["notes"])
     assert not host.runs()
+    assert result["candidate"]["tip"] == tip
+    assert git(host.origin, "rev-parse", "main") == base
+
+
+def test_fleet_full_receipt_replaced_during_reservation_lock_blocks_promotion(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet", publish=True)
+    topic = host.branch("topic", file="conftest.py")
+    base, tip = git(host.origin, "rev-parse", "main"), git(topic, "rev-parse", "HEAD")
+    host.close(topic)
+    receipt = host.test_receipt(topic)
+    lock = host.land.Repo.queue_lock
+    tried = host.land.Landing.tests
+    tested = False
+    checks = []
+    pinned = host.land._pinned_receipt_lib
+
+    def policy(name, tree):
+        lib = pinned(name, tree)
+        if name == "test-receipt-check":
+            scan = lib.scan
+
+            def observe(state, slug, repo, start, head, full=False):
+                checks.append(full)
+                return scan(state, slug, repo, start, head, full)
+
+            lib.scan = observe
+        return lib
+
+    def test_then_wait(*args, **kwargs):
+        nonlocal tested
+        result = tried(*args, **kwargs)
+        tested = True
+        return result
+
+    @contextmanager
+    def replace_while_waiting(repo):
+        nonlocal tested
+        if tested:
+            data = json.loads(receipt.read_text())
+            data["kind"] = "targeted"
+            receipt.write_text(json.dumps(data))
+            tested = False
+        with lock(repo) as fd:
+            yield fd
+
+    monkeypatch.setattr(host.land, "_pinned_receipt_lib", policy)
+    monkeypatch.setattr(host.land.Landing, "tests", test_then_wait)
+    monkeypatch.setattr(host.land.Repo, "queue_lock", replace_while_waiting)
+    result = host.run()
+    assert "test receipt coverage changed before promoting" in " ".join(result["notes"])
+    assert checks == [True, True] and not host.runs()
     assert result["candidate"]["tip"] == tip
     assert git(host.origin, "rev-parse", "main") == base

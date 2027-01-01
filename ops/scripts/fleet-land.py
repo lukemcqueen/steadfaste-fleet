@@ -1362,7 +1362,8 @@ class Landing:
                     plan = self.plan_deployment(base, tip, tip)
                     review_base = self.deployment_review_base(plan)
                     needs_exact_review = policy.touches_always_review(tree, review_base, tip)
-                    require_full = self.deployment_needs_full_tests(plan, needs_exact_review)
+                    require_full = self.needs_full_tests(
+                        tree, review_base, self.deployment_needs_full_tests(plan, needs_exact_review))
                     if needs_exact_review and not self.exact_deployment_review(tree, tree, review_base, tip):
                         self.retain_combined_review(base, tip, merged)
                         raise Stop(f"no review receipt for exact landing range {review_base}..{tip}; "
@@ -1392,13 +1393,13 @@ class Landing:
                     journal["previous_manifest"] = self.snapshot_deploy_manifest(tip)
                 elif self.ordinary_promotion:
                     journal["ordinary_base"] = self.result["deployment"]["base"]
-                if needs_exact_review and not self.exact_deployment_review(tree, tree, review_base, tip):
-                    self.retain_combined_review(base, tip, merged)
-                    raise Stop(f"review coverage changed while testing exact landing range {review_base}..{tip}")
-                if fleet and not policy.scan(state_dir(), self.repo.slug, tree, review_base, tip, require_full)[0]:
-                    raise Stop(f"test receipt coverage changed before promoting {review_base}..{tip}")
                 with self.repo.queue_lock():
                     reserved = self.check_candidate_queue(base, tip, merged, "while testing")
+                    if needs_exact_review and not self.exact_deployment_review(tree, tree, review_base, tip):
+                        self.retain_combined_review(base, tip, merged)
+                        raise Stop(f"review coverage changed while testing exact landing range {review_base}..{tip}")
+                    if fleet and not policy.scan(state_dir(), self.repo.slug, tree, review_base, tip, require_full)[0]:
+                        raise Stop(f"test receipt coverage changed before promoting {review_base}..{tip}")
                     journal["candidates"] = [{"branch": r["branch"], "tip": r["tip"]} for r in reserved]
                     # A detached combined merge may have no branch of its own.
                     out(self.repo.main, "update-ref", RECOVERY_REFS + tip, tip)
