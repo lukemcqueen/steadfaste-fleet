@@ -309,8 +309,13 @@ def test_pinned_recovery_holds_the_next_push_until_receipts_and_verification_pas
 
     if earlier_status in ("pending", "verified"):
         host.land.write_json(repo.pending_deployment, {"status": earlier_status, "base": base, "tip": rollback_base})
+    intermediate = None
+    if earlier_status == "verified-successor":
+        intermediate = host.commit(host.main, "intermediate.py", "VALUE = 1\n")
     external = host.commit(host.main, "external.py", "VALUE = 2\n")
     git(host.main, "push", "origin", "main")
+    if intermediate:
+        host.land.write_json(repo.pending_deployment, {"status": "verified", "base": intermediate, "tip": external})
     queued = host.branch("queued", file="queued.py")
     host.close(queued)
 
