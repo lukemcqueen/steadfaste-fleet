@@ -10476,10 +10476,10 @@ def _landing_owns_release_tests(repo, note, focused_range):
         return False
     try:
         enabled = _git_capture(repo, "config", "--type=bool", "--get", "fleet.autoland", timeout=5)
-        branch = _git_capture(repo, "symbolic-ref", "--quiet", "--short", "HEAD", timeout=5)
+        ref = _git_capture(repo, "symbolic-ref", "--quiet", "HEAD", timeout=5).strip()
     except (ValueError, OSError, subprocess.SubprocessError):
         return False
-    return enabled.strip() == "true" and bool(branch.strip()) and not branch.strip().startswith("ci/")
+    return enabled.strip() == "true" and ref.startswith("refs/heads/") and not ref.startswith("refs/heads/ci/")
 
 
 def _test_receipt_gate(repo: Optional[Path], note: str) -> tuple[bool, str]:

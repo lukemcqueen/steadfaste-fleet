@@ -1651,6 +1651,10 @@ def test_exact_ready_record_survives_worker_start_failure(host, monkeypatch):
     tree = host.branch("one", 1)
     repo = host.land.Repo(tree)
     tip = git(tree, "rev-parse", "HEAD")
+    git(tree, "switch", "-qc", "ci/fleet-landing/staged")
+    git(tree, "tag", "ci/fleet-landing/staged")
+    assert "not recorded" in host.land.record(repo, "7", "task", "", expect_tip=tip)
+    git(tree, "switch", "one")
     with pytest.raises(host.land.Stop, match="reviewed tip"):
         host.land.record(repo, "7", "task", "", expect_tip=git(tree, "rev-parse", "HEAD^"))
     assert repo.records() == []

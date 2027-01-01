@@ -747,6 +747,8 @@ def test_only_a_reviewed_source_branch_in_an_enabled_queue_defers_release_tests(
     assert not gov._landing_owns_release_tests(repo, "done", None)
     assert not gov._landing_owns_release_tests(repo, "Hold landing: retain for investigation", focused_range)
     _git(repo, "switch", "-qc", "ci/fleet-landing/must-not-promote")
+    _git(repo, "tag", "ci/fleet-landing/must-not-promote")
+    assert _git(repo, "symbolic-ref", "--short", "HEAD") == "heads/ci/fleet-landing/must-not-promote"
     assert not gov._landing_owns_release_tests(repo, "done", focused_range)
     _git(repo, "switch", "-q", "--detach", tip)
     assert not gov._landing_owns_release_tests(repo, "done", focused_range)

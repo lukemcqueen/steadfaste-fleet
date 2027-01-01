@@ -639,15 +639,16 @@ def record(repo: Repo, cycle: str, task: str, hold: str, expect_tip: str = "") -
     paused = repo.recovery_paused()
     if not repo.enabled() and not paused:
         return ""
-    branch = git(repo.path, "symbolic-ref", "--quiet", "--short", "HEAD").stdout.strip()
-    if not branch or branch.startswith("ci/"):
+    ref = git(repo.path, "symbolic-ref", "--quiet", "HEAD").stdout.strip()
+    if not ref.startswith("refs/heads/") or ref.startswith("refs/heads/ci/"):
         return "not recorded for landing: select a named source branch outside ci/"
+    branch = ref.removeprefix("refs/heads/")
     path = repo.record_path(branch)
     if hold:
         path.unlink(missing_ok=True)
         return f"{branch} is held back ({hold}): it lands after a later close without `Hold landing:`"
     tip = out(repo.path, "rev-parse", "HEAD")
-    if expect_tip and (tip != expect_tip or out(repo.path, "rev-parse", f"refs/heads/{branch}") != tip):
+    if expect_tip and (tip != expect_tip or out(repo.path, "rev-parse", ref) != tip):
         raise Stop("reviewed tip no longer matches the source branch")
     if is_ancestor(repo.path, tip, MAIN):
         return ""
