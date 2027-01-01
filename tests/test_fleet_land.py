@@ -2168,6 +2168,7 @@ def test_ordinary_runner_binds_base_and_requires_receipt_when_tracking_moves(hos
 
 def test_hosted_full_suffix_uses_selected_base_even_after_tracking_moves(tmp_path, monkeypatch):
     host = Host(tmp_path, monkeypatch, publish=True)
+    (host.main / ".github/workflows").mkdir(parents=True)
     host.commit(host.main, ".github/workflows/ci-self-hosted.yml", "on: push\n")
     git(host.main, "push", "-q", "origin", "main")
     topic = host.branch("one", file="conftest.py")
