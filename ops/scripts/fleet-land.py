@@ -151,7 +151,7 @@ def _start_guarded_job(command, lock_fd, queue_fd, lease_fd):
             if actual != hold["repo_common"]:
                 raise JobNotStarted("the release command changed repositories before launch")
             hold["staging"] = queue_fd is not None
-            write_json(_job_lease_path(lock_fd, staging=hold["staging"]).with_suffix(".json"),
+            write_json(_job_lease_path(actual, staging=hold["staging"]).with_suffix(".json"),
                        _lease_identity(hold, lease_fd))
             hold["protocol"] = "inherited-v1"
             env[LANDING_JOB_ID] = hold["job_id"]
@@ -201,10 +201,12 @@ def _lock_identity(fd):
     return f"{info.st_dev}:{info.st_ino}"
 
 
-def _job_lease_path(lock_fd, *, staging=False):
-    # A withdrawal must wait for publication only, never for a test or deploy.
+def _job_lease_path(repo_common, *, staging=False):
+    # Every worktree shares this identity. A replaced run.lock must never
+    # redirect a contender to a different, unlocked publication lease.
     scope = "staging" if staging else "job"
-    return state_dir() / "land-ready" / f".{scope}-{_lock_identity(lock_fd)}.lock"
+    key = hashlib.sha256(os.fsencode(repo_common)).hexdigest()
+    return state_dir() / "land-ready" / f".{scope}-{key}.lock"
 
 
 def _lease_identity(hold, lease_fd):
@@ -264,12 +266,12 @@ def _process_hold_pending(lock):
     if evidence.get("protocol") == "inherited-v1":
         if not isinstance(evidence.get("staging"), bool):
             return True
-        lease = _job_lease_path(lock.fileno(), staging=evidence["staging"])
         if (evidence.get("lock") != _lock_identity(lock.fileno())
                 or not isinstance(evidence.get("repo_common"), str) or not evidence["repo_common"]
                 or not isinstance(evidence.get("job_id"), str)
                 or not re.fullmatch(r"[0-9a-f]{32}", evidence["job_id"])):
             return True
+        lease = _job_lease_path(evidence["repo_common"], staging=evidence["staging"])
         try:
             with lease.open("rb") as probe:
                 expected = _lease_identity(evidence, probe.fileno())
@@ -318,11 +320,12 @@ def _stop_job(proc, probe):
 
 @contextmanager
 def _job_lease(lock_fd, *, staging=False):
-    if lock_fd is None:
+    hold = json.loads(os.pread(lock_fd, 4096, 0)) if lock_fd is not None else {}
+    if not hold.get("repo_common"):
         with tempfile.NamedTemporaryFile() as temporary:
             yield Path(temporary.name)
         return
-    path = _job_lease_path(lock_fd, staging=staging)
+    path = _job_lease_path(hold["repo_common"], staging=staging)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.touch(exist_ok=True)
     yield path
@@ -513,27 +516,25 @@ class Repo:
     def wait_for_staging(self):
         """Check the publication lease independently of the mutable worker record."""
         run_lock = self.dir / "run.lock"
-        if not run_lock.exists():
+        staging = _job_lease_path(self.common, staging=True)
+        launch_path = staging.with_suffix(".json")
+        hold = read_json(run_lock)
+        if not (staging.exists() or launch_path.exists() or hold.get("staging") is True):
             return
-        with run_lock.open("rb") as run:
-            staging = _job_lease_path(run.fileno(), staging=True)
-            launch_path = staging.with_suffix(".json")
-            hold = read_json(run_lock)
-            if not (staging.exists() or launch_path.exists() or hold.get("staging") is True):
-                return
-            launch = read_json(launch_path)
-            try:
-                with staging.open("rb") as probe:
-                    if (launch.get("repo_common") != self.common or not launch.get("job_id")
-                            or launch.get("lease") != _lock_identity(probe.fileno())):
-                        raise Stop("the staging lease cannot be verified")
-                    if hold and (hold.get("staging") is not False or hold.get("job_id") == launch["job_id"]):
+        launch = read_json(launch_path)
+        try:
+            with staging.open("rb") as probe:
+                if (launch.get("repo_common") != self.common or not launch.get("job_id")
+                        or launch.get("lease") != _lock_identity(probe.fileno())):
+                    raise Stop("the staging lease cannot be verified")
+                if hold and (hold.get("staging") is not False or hold.get("job_id") == launch["job_id"]):
+                    with run_lock.open("rb") as run:
                         if (hold.get("staging") is not True or hold.get("lock") != _lock_identity(run.fileno())
                                 or launch != _lease_identity(hold, probe.fileno())):
                             raise Stop("the staging lease disagrees with the release record")
-                    fcntl.flock(probe, fcntl.LOCK_EX)
-            except OSError as exc:
-                raise Stop("the staging lease is unavailable") from exc
+                fcntl.flock(probe, fcntl.LOCK_EX)
+        except OSError as exc:
+            raise Stop("the staging lease is unavailable") from exc
 
     @contextmanager
     def queue_lock(self):
@@ -2159,7 +2160,7 @@ def run(repo: Repo, if_idle: bool) -> int:
             fcntl.flock(lock, fcntl.LOCK_EX | (fcntl.LOCK_NB if if_idle else 0))
         except OSError:
             return 0
-        if _process_hold_pending(lock):
+        if _repository_job_active(repo) or _process_hold_pending(lock):
             print("fleet-land: recovery held because the previous release record is incomplete or still locked")
             return 0
         landing = Landing(repo, lock.fileno())
@@ -2188,22 +2189,32 @@ def deployment_merge(repo: Repo) -> bool:
     return False
 
 
+def _repository_job_active(repo: Repo) -> bool:
+    for staging in (False, True):
+        lease = _job_lease_path(repo.common, staging=staging)
+        if lease.exists() or lease.with_suffix(".json").exists():
+            try:
+                with lease.open("rb") as probe:
+                    launch = read_json(lease.with_suffix(".json"))
+                    if (launch.get("repo_common") != repo.common or not launch.get("job_id")
+                            or launch.get("lease") != _lock_identity(probe.fileno())
+                            or not _lease_released(probe)):
+                        return True
+            except OSError:
+                return True
+    return False
+
+
 def landing_running(repo: Repo) -> bool:
     path = repo.dir / "run.lock"
     try:
         with path.open("rb") as lock:
             fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            for staging in (False, True):
-                lease = _job_lease_path(lock.fileno(), staging=staging)
-                if lease.exists():
-                    with lease.open("rb") as probe:
-                        if not _lease_released(probe):
-                            return True
     except FileNotFoundError:
-        return False
+        pass
     except (BlockingIOError, PermissionError):
         return True
-    return False
+    return _repository_job_active(repo)
 
 
 def sweep() -> int:

@@ -1274,7 +1274,7 @@ for _ in range(300):
         assert host.land.landing_running(repo)
         with path.open("a+") as lock:
             if replace_lease:
-                lease = host.land._job_lease_path(lock.fileno())
+                lease = host.land._job_lease_path(repo.common)
                 lease.rename(lease.with_suffix(".original"))
                 lease.touch()
             assert host.land._process_hold_pending(lock)
@@ -1468,7 +1468,7 @@ def test_a_hold_copied_from_another_repository_cannot_authorize_recovery(host, m
     with (repo.dir / "run.lock").open("a+") as original:
         fcntl.flock(original, fcntl.LOCK_EX)
         host.land._arm_process_hold(original.fileno(), repo.common)
-        with host.land._job_lease_path(original.fileno()).open("a+") as lease:
+        with host.land._job_lease_path(repo.common).open("a+") as lease:
             proc = host.land._start_guarded_job([sys.executable, "-c", "pass"], original.fileno(), None, lease.fileno())
             proc.communicate(timeout=3)
             assert proc.returncode == 0
@@ -1564,7 +1564,8 @@ for _ in range(300):
         fcntl.flock(queue, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
-@pytest.mark.parametrize("damage", ["none", "missing-lease", "missing-flag", "invalid-flag", "false-flag"])
+@pytest.mark.parametrize("damage", ["none", "missing-lease", "missing-flag", "invalid-flag", "false-flag",
+                                   "missing-run", "replaced-run"])
 def test_staging_queue_waits_for_stdin_only_child_after_supervisors_die(host, damage):
     """Kill the worker and guard while a real staging reservation is still held by a helper."""
     topic = host.branch("staged", 1)
@@ -1606,10 +1607,18 @@ with (repo.dir / "run.lock").open("a+") as lock, repo.queue_lock() as queue_fd:
             os.kill(int(guard.read_text()), signal.SIGKILL)
             command = [sys.executable, script, "record", "--repo", str(topic), "--task", "hold",
                        "--cycle", "8", "--hold", "withdraw"]
-            if damage != "none":
+            if damage in {"missing-run", "replaced-run"}:
+                run_lock = repo.dir / "run.lock"
+                run_lock.rename(run_lock.with_suffix(".original"))
+                if damage == "replaced-run":
+                    run_lock.touch()
+                assert host.land.landing_running(repo)
+                assert host.land.run(repo, True) == 0
+                assert not repo.last.exists()
+            elif damage != "none":
                 with (repo.dir / "run.lock").open("a+") as lock:
                     if damage == "missing-lease":
-                        lease = host.land._job_lease_path(lock.fileno(), staging=True)
+                        lease = host.land._job_lease_path(repo.common, staging=True)
                         lease.rename(lease.with_suffix(".original"))
                     else:
                         evidence = host.land.read_json(repo.dir / "run.lock")
