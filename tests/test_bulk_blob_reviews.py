@@ -1919,7 +1919,7 @@ def test_complete_cached_coverage_cannot_hide_preparation_refusal(batch, monkeyp
 
 
 @pytest.mark.parametrize("case", ["finish", "timeout", "changed", "model", "replay", "block", "race", "repair",
-                                  "resolved_model"])
+                                  "resolved_model", "switched_model"])
 def test_large_patch_close_resumes_only_exact_sections(batch, monkeypatch, case):
     mod, template, blobs, diffs = batch
     path = "f00.py"
@@ -1958,6 +1958,8 @@ def test_large_patch_close_resumes_only_exact_sections(batch, monkeypatch, case)
         text = json.dumps({"files": [reply]})
         if case == "resolved_model":
             return mod.CodexReviewText(text, "test:resolved")
+        if case == "switched_model" and len(requests) > 1:
+            return mod.CodexReviewText(text, "test:new")
         return text
 
     monkeypatch.setattr(mod, "_call_reviewer", reviewer)
@@ -1977,6 +1979,10 @@ def test_large_patch_close_resumes_only_exact_sections(batch, monkeypatch, case)
     if case == "model":
         model = "test:other"
     assert close() is not None
+    if case == "switched_model":
+        assert close() is not None
+        assert [entry["part"] for entry in requests] == [1, 2, 1]
+        del requests[:2]
     if case in ("model", "changed"):
         assert requests[-1]["part"] == 1
         return

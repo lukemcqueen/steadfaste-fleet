@@ -3100,16 +3100,20 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
                     row = replies[path]
                     if required_models and (actual_model or reviewer_label) not in required_models:
                         raise ValueError("Review section requires the designated deep reviewer")
-                    if section["part"] > 1:
-                        if (actual_model or reviewer_label) != prior[path]["reviewer_model"]:
-                            raise ValueError("Reviewer changed during section review")
+                    completed = section["part"]
+                    if completed > 1 and (actual_model or reviewer_label) != prior[path]["reviewer_model"]:
+                        # A changed model cannot finish the previous model's prefix. Reset
+                        # progress through the same checked write, preserving any blocker.
+                        completed = 0
+                        refused.append(f"{path!r}: reviewer changed. Restarting at section one.")
+                    elif completed > 1:
                         row["findings_json"] = json.dumps(
                             json.loads(prior[path]["findings_json"]) + json.loads(row["findings_json"]))
-                    if row["verdict"] == "CLEAN" and section["part"] < section["parts"]:
+                    if row["verdict"] == "CLEAN" and completed < section["parts"]:
                         row["verdict"] = "PARTIAL"
                         row["part_state"] = json.dumps({
                             "range": [base, head], "limit": BULK_REVIEW_FILE_BYTES,
-                            "requested": reviewer_label, "done": section["part"], "total": section["parts"],
+                            "requested": reviewer_label, "done": completed, "total": section["parts"],
                         })
                 if not required_scope.issubset(replies):
                     raise ValueError("No durable replacement was returned for the original blocking review context.")
