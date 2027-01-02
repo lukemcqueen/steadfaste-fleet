@@ -240,6 +240,9 @@ def test_unfinished_legacy_record_cannot_hold_a_free_release(tmp_path, monkeypat
     with path.open("a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         assert land.landing_running(repo)
+        with pytest.raises(land.Stop, match="staging"):
+            host.close(topic, "withdraw")
+        assert repo.record_path("staged").exists()
     assert "held back" in host.close(topic, "withdraw")
     assert land.run(repo, True) == 0
     assert not path.read_bytes()

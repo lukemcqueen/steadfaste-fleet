@@ -604,14 +604,19 @@ class Repo:
         try:
             with run_lock.open("rb") as run:
                 hold = _read_hold(run.fileno())
+                if hold and hold.get("legacy"):
+                    # Legacy jobs have no separate staging lease. The queue
+                    # lock already serializes publication. Only discard this
+                    # marker after confirming the release lock is free too.
+                    try:
+                        fcntl.flock(run, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    except BlockingIOError as exc:
+                        raise Stop("staging cannot proceed while the release lock is held") from exc
+                    hold = {}
         except FileNotFoundError:
             hold = {}
         if hold is None:
             raise Stop("cannot verify the staging lease because the release record is damaged")
-        # The queue lock serializes legacy staging. Only a current lease
-        # can outlive that lock and still own a publication.
-        if hold.get("legacy"):
-            hold = {}
         if not (staging.exists() or launch_path.exists() or hold.get("staging") is True):
             return
         launch = _read_launch(launch_path, self.common)
