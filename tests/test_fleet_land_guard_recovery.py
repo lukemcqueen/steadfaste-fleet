@@ -58,6 +58,20 @@ def test_live_orphan_with_unreadable_checkout_remains_unresolved(land, monkeypat
     assert ambiguous == {123} and unresolved == {(123, 105)}
 
 
+@pytest.mark.parametrize("initial", [None, (105, 1)])
+@pytest.mark.parametrize("alive", [True, False])
+def test_missing_process_evidence_requires_a_live_pid(land, monkeypatch, initial, alive):
+    identities = iter((initial, None))
+    monkeypatch.setattr(land, "_darwin_process_repo", lambda _: None)
+    monkeypatch.setattr(land, "_darwin_launchd_jobs", lambda: set())
+    unresolved = set()
+    ambiguous = land._darwin_ambiguous_orphans(
+        [(123, 1, 123, False)], (lambda _: next(identities, None), lambda _: True if initial else None),
+        lambda _: None, set(), {100}, set(), lambda _: alive, set(), unresolved, repo_common="/this/.git")
+    assert ambiguous == ({123} if alive else set())
+    assert unresolved == ({(123, 105 if initial else None)} if alive else set())
+
+
 def test_foreign_process_exiting_during_lookup_does_not_hold_the_release(land, monkeypatch):
     # A short-lived worker in a different checkout can exit between the
     # initial process table and the cwd lookup. Its PID is not job evidence.
@@ -71,7 +85,7 @@ def test_foreign_process_exiting_during_lookup_does_not_hold_the_release(land, m
     unresolved = {(124, 106)}
     ambiguous = land._darwin_ambiguous_orphans(
         [(123, 1, 123, False), (124, 1, 124, False), (125, 1, 125, False)], (ids.get, lambda _: True),
-        lambda _: None, set(), {100}, set(), lambda pid: pid != 125, set(), unresolved,
+        lambda _: None, set(), {100}, set(), lambda pid: pid == 124, set(), unresolved,
         repo_common="/this/.git")
     assert ambiguous == {124}
     assert unresolved == {(124, 106)}
