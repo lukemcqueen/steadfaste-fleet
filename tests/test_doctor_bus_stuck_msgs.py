@@ -1,0 +1,83 @@
+"""A message being handled right now is not a stuck message.
+
+"Bus stuck msgs" failed on one look at the queue, so a message between the handler's read
+and its archive made the doctor FAIL and could block a push (2026-12-31).
+"""
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "ops" / "scripts" / "manage"))
+sys.path.insert(0, str(REPO / "ops" / "scripts"))
+
+from fleet_doctor import checks  # noqa: E402
+from lib import fleet_bus  # noqa: E402
+
+
+class Results:
+    def __init__(self):
+        self.rows = {}
+
+    def add(self, name, status, detail="", fix=""):
+        self.rows[name] = (status, detail)
+
+
+@pytest.fixture
+def run_check(monkeypatch):
+    """Run the real bus check against a scripted queue; returns (status, seconds slept)."""
+    def run(looks):
+        sent, slept, seen = {}, [], iter(looks)
+        last = looks[-1]
+
+        def send(queue, msg):
+            sent.update(msg)
+            return {"msg_id": "1"}
+
+        def info(queue):
+            result = next(seen, last)
+            if isinstance(result, Exception):
+                raise result
+            return result
+
+        fakes = {
+            "bus_health": lambda *a, **k: {"status": "ok"},
+            "bus_send": send,
+            "bus_read": lambda *a, **k: {"msg_id": "1", "body": dict(sent)},
+            "bus_archive": lambda *a, **k: True,
+        }
+        for name, fake in fakes.items():
+            monkeypatch.setattr(fleet_bus, name, fake)
+        monkeypatch.setattr(checks, "_bus_queue_info", info)
+        monkeypatch.setattr(checks.time, "sleep", slept.append)
+        res = Results()
+        checks._check_bus_e2e(res)
+        return res.rows["Bus stuck msgs"][0], sum(slept)
+    return run
+
+
+BUSY = {"depth": 0, "processing": 1}
+IDLE = {"depth": 0, "processing": 0}
+
+
+def test_a_message_in_flight_is_not_stuck(run_check):
+    assert run_check([BUSY, BUSY, IDLE])[0] == "PASS"
+
+
+def test_known_bad_a_message_that_stays_is_stuck(run_check):
+    status, waited = run_check([BUSY])
+    assert status == "FAIL"
+    assert waited == checks.STUCK_MSG_SETTLE_S
+
+
+def test_an_idle_queue_is_not_waited_for(run_check):
+    assert run_check([IDLE]) == ("PASS", 0)
+
+
+def test_pending_messages_still_warn(run_check):
+    assert run_check([BUSY, {"depth": 2, "processing": 0}])[0] == "WARN"
+
+
+def test_a_bus_that_stops_answering_is_not_a_pass(run_check):
+    assert run_check([BUSY, OSError("down")])[0] == "SKIP"
