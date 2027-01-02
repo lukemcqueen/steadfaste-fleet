@@ -20,7 +20,12 @@ def _decision(command, detector_path=DETECTOR_PATH):
     HOOK.handle({"tool_name": "Bash", "tool_input": {"command": command}}, out,
                 detector_path=detector_path)
     text = out.getvalue()
-    return json.loads(text)["hookSpecificOutput"]["permissionDecisionReason"] if text else None
+    if not text:
+        return None
+    result = json.loads(text)["hookSpecificOutput"]
+    assert result["hookEventName"] == "PreToolUse"
+    assert result["permissionDecision"] == "deny"
+    return result["permissionDecisionReason"]
 
 
 @pytest.mark.parametrize("command", [
@@ -47,6 +52,11 @@ def _decision(command, detector_path=DETECTOR_PATH):
     "podman --connection prod volume rm x",
     "docker compose down -v=true",
     "docker compose -p run down -v",
+    "docker --context compose compose down -v",
+    "docker --host compose compose --profile run rm -v db",
+    "sudo -u worker docker --context compose compose down --volumes",
+    "docker volume ls -q | xargs -n 1 docker volume rm",
+    "env REGION=test docker compose down -v",
     "docker compose --profile exec --project-name run rm -v db",
     "docker-compose -f run --project-directory exec down --volumes",
     "bash -c 'docker\tvolume\trm\tx'",
@@ -75,6 +85,10 @@ def test_volume_deletion_is_refused(command):
     "docker-compose --profile rm exec app rm -rv build",
     "docker-compose run --rm -v data:/data web ls",
     "echo 'docker volume rm x' | grep volume",
+    "echo docker volume rm x",
+    "printf '%s ' docker volume prune",
+    "grep docker volume rm x",
+    "docker --context compose compose run -v ./src:/app app rm build",
     "docker run -v data:/data alpine ls",
     "git commit -m 'refuse docker volume rm'",
     "rg 'docker volume prune' docs",

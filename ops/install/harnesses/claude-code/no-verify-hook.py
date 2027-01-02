@@ -91,36 +91,57 @@ def _removes_volumes(flag: str) -> bool:
     return name == "--volumes" or bool(re.fullmatch(r"-[a-z]*v[a-z]*", name))
 
 
-def _compose_verb(tool: str, args: list) -> Optional[str]:
-    """Read the Compose subcommand before interpreting any container arguments."""
-    if tool != "docker-compose":
-        if "compose" not in args:
-            return None
-        args = args[args.index("compose") + 1:]
-    options = iter(args)
-    for arg in options:
-        if arg in ("-p", "--project-name", "-f", "--file", "--project-directory",
-                   "--env-file", "--profile", "--ansi", "--parallel", "--progress"):
-            next(options, None)
-        elif not arg.startswith("-"):
-            return arg
-    return None
+_DOCKER_OPTIONS = {"--config", "-c", "--context", "-H", "--host", "-l", "--log-level",
+                   "--tlscacert", "--tlscert", "--tlskey", "--connection", "--url",
+                   "--identity", "--log-format", "--root", "--runroot", "--runtime"}
+_COMPOSE_OPTIONS = {"-p", "--project-name", "-f", "--file", "--project-directory",
+                    "--env-file", "--profile", "--ansi", "--parallel", "--progress"}
+_WRAPPER_OPTIONS = {
+    "sudo": {"-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-C", "-D", "-r", "-t", "-U", "-T"},
+    "doas": {"-u", "-C"},
+    "xargs": {"-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a", "-i", "--replace",
+              "--max-args", "--max-procs", "--max-lines", "--delimiter", "--arg-file"},
+    "env": {"-u", "--unset", "-C", "--chdir", "-P"},
+    "command": set(), "exec": set(), "nohup": set(), "nice": {"-n", "--adjustment"},
+}
+
+
+def _after_options(args: list, takes_value: set) -> list:
+    """Skip leading options and their separate values, preserving the command tail."""
+    i = 0
+    while i < len(args) and args[i].startswith("-"):
+        if args[i] == "--":
+            return args[i + 1:]
+        i += 2 if args[i] in takes_value else 1
+    return args[i:]
+
+
+def _command_words(values: list) -> list:
+    """Unwrap command prefixes only. Arguments to echo, printf and grep are data."""
+    while values:
+        head = values[0].rsplit("/", 1)[-1]
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", values[0]) or head in ("!", "{", "if", "then", "do", "else"):
+            values = values[1:]
+        elif head in _WRAPPER_OPTIONS:
+            values = _after_options(values[1:], _WRAPPER_OPTIONS[head])
+        else:
+            break
+    return values
 
 
 def _docker_verdict(tool: str, args: list) -> Optional[str]:
-    # The subcommand is matched wherever it sits among the non-option words, so no list of
-    # value-taking global options has to be complete.
-    words = [a for a in args if not a.startswith("-")]
-    flags = [a for a in args if a.startswith("-")]
-    pairs = set(zip(words, words[1:]))
-    for verb in ("rm", "remove", "prune"):
-        if ("volume", verb) in pairs:
-            return f"{tool} volume {verb} deletes volume data"
-    removes = any(_removes_volumes(f) for f in flags)
-    if ("system", "prune") in pairs and any(
-            f.startswith("--volumes") and _removes_volumes(f) for f in flags):
+    command = args if tool == "docker-compose" else _after_options(args, _DOCKER_OPTIONS)
+    if command[:1] == ["volume"]:
+        action = _after_options(command[1:], set())
+        if action and action[0] in ("rm", "remove", "prune"):
+            return f"{tool} volume {action[0]} deletes volume data"
+    if command[:2] == ["system", "prune"] and any(
+            f.startswith("--volumes") and _removes_volumes(f) for f in command[2:]):
         return f"{tool} system prune with volumes deletes volume data"
-    if removes and _compose_verb(tool, args) in ("down", "rm"):
+    if tool != "docker-compose" and command[:1] != ["compose"]:
+        return None
+    compose = _after_options(command if tool == "docker-compose" else command[1:], _COMPOSE_OPTIONS)
+    if compose and compose[0] in ("down", "rm") and any(_removes_volumes(f) for f in compose[1:]):
         return f"{tool} compose down/rm with -v deletes volume data"
     return None
 
@@ -129,15 +150,14 @@ def find_volume_delete(command: str, lex: Any, depth: int = 0) -> Optional[str]:
     if depth > 8:
         return "command nests too deeply to verify"
     for seg in lex(command):
-        values = [w.value for w in seg.words]
-        names = [v.rsplit("/", 1)[-1] for v in values]
+        values = _command_words([w.value for w in seg.words])
+        name = values[0].rsplit("/", 1)[-1] if values else ""
         nested = [inner for w in seg.words for inner in w.subst]
-        for i, name in enumerate(names):
-            if name in ("docker", "podman", "docker-compose"):
-                reason = _docker_verdict(name, values[i + 1:])
-                if reason:
-                    return reason
-        if _SHELLS.intersection(names):  # their strings and heredocs are commands
+        if name in ("docker", "podman", "docker-compose"):
+            reason = _docker_verdict(name, values[1:])
+            if reason:
+                return reason
+        if name in _SHELLS:  # their strings and heredocs are commands
             source: Any = seg
             while source is not None:  # text piped into the shell is run by it too
                 nested += [w.value for w in source.words if re.search(r"\s", w.value)]
