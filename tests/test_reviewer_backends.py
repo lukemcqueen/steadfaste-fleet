@@ -74,6 +74,8 @@ def _raises(fn, *a, **kw) -> str:
 def test_review_route_follows_the_active_agent(monkeypatch):
     mcp = _load()
     from fleet_lib import claude_reviewer, codex_reviewer
+    monkeypatch.delenv("FLEET_SESSION_KEY", raising=False)
+    monkeypatch.setenv("FLEET_SESSION_HARNESS", "pi")
     monkeypatch.setenv("ADVERSARIAL_REVIEW_BACKEND", "claude")
     monkeypatch.setenv("CODEX_SESSION_ID", "coding-session")
     assert mcp._active_harness() == "codex"
@@ -94,6 +96,7 @@ def test_review_route_follows_the_active_agent(monkeypatch):
     assert mcp._active_harness() == "opencode"
     assert mcp._reviewer_backend() == "llm"
     monkeypatch.delenv("OPENCODE_RUN_ID")
+    monkeypatch.delenv("FLEET_SESSION_HARNESS")
     monkeypatch.setattr(mcp, "_touch_heartbeat", lambda args: None)
     monkeypatch.setattr(mcp, "_end_change", lambda args: mcp._reviewer_backend())
 

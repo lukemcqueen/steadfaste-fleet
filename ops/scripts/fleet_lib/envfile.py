@@ -113,22 +113,20 @@ def env_value(name: str, env: dict | None = None, paths: list | None = None) -> 
 def active_harness(env: dict | None = None, *, client: str = "") -> str:
     """Identify the coding client for routing and diagnostics, never for lock ownership."""
     source = os.environ if env is None else env
-    name = (client or source.get("FLEET_SESSION_HARNESS", "")).strip().lower().replace("_", "-").replace(" ", "-")
+    name = client.strip().lower().replace("_", "-").replace(" ", "-")
+    if not name:
+        # The shell can inherit its parent's harness setting. A live session
+        # from the current coding client is more specific than that setting.
+        for key, harness in (("CODEX_SESSION_ID", "codex"), ("CLAUDE_CODE_SESSION_ID", "claude-code"),
+                             ("PI_SESSION_ID", "pi"), ("OPENCODE_RUN_ID", "opencode")):
+            if source.get(key, "").strip():
+                return harness
+        name = source.get("FLEET_SESSION_HARNESS", "").strip().lower().replace("_", "-").replace(" ", "-")
     if name in {"codex", "codex-cli", "codex-cli-rs", "codex-desktop", "codex-app-server"}:
         return "codex"
     if name in {"claude", "claude-code", "claude-cli", "claude-code-cli"}:
         return "claude-code"
-    if name:
-        return name
-    if source.get("CODEX_SESSION_ID", "").strip():
-        return "codex"
-    if source.get("CLAUDE_CODE_SESSION_ID", "").strip():
-        return "claude-code"
-    if source.get("PI_SESSION_ID", "").strip():
-        return "pi"
-    if source.get("OPENCODE_RUN_ID", "").strip():
-        return "opencode"
-    return ""
+    return name
 
 
 def review_backend(env: dict | None = None, *, client: str = "") -> str:
