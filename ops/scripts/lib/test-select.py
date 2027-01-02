@@ -182,12 +182,11 @@ def _loads(text: str, path: str) -> bool:
                 or re.search(rf"^[^\n#]*{_LOADERS}[^\n]*(?<![\w-]){name}(?![\w-])", text, re.M))
 
 
-def _names_exactly(text: str, path: str, same_name: list[str]) -> bool:
-    """`text` names THIS file and no other file with its basename. `same_name`: every repo file with that
-    basename, `path` included. A path token in the text counts when exactly one of those files fits it (the token
-    may be a suffix of the repo path, or the repo path with a prefix such as an absolute directory), and that one
-    is `path`. `parent.stem` and `from parent import stem` count when no other file shares parent and basename."""
-    name = path.rsplit("/", 1)[-1]
+def _exact_paths(text: str, name: str, same_name: list[str]) -> set[str]:
+    """Resolve each path token to a unique suffix or longest prefixed path, once per basename."""
+    matches = set()
+    if name not in text:
+        return matches
     for m in re.finditer(r"[\w./-]*(?<![\w-])" + re.escape(name) + r"(?![\w-])", text):
         token = m.group(0)
         while token.startswith("./"):
@@ -198,8 +197,16 @@ def _names_exactly(text: str, path: str, same_name: list[str]) -> bool:
         if not fits:                                                               # ...or a longer, prefixed path
             longer = [f for f in same_name if token.endswith("/" + f)]
             fits = [f for f in longer if len(f) == max(map(len, longer))]
-        if fits == [path]:
-            return True
+        if len(fits) == 1:
+            matches.add(fits[0])
+    return matches
+
+
+def _names_exactly(text: str, path: str, same_name: list[str], matches: set[str] | None = None) -> bool:
+    """A qualified Python import also counts when only one file shares the parent and basename."""
+    name = path.rsplit("/", 1)[-1]
+    if path in (matches if matches is not None else _exact_paths(text, name, same_name)):
+        return True
     if "/" not in path:
         return False
     parent = path.rsplit("/", 2)[-2]
@@ -315,22 +322,30 @@ def select(repo: Path, changed: list[str], files: list[str] | None = None,
         if reason not in reasons:
             reasons.append(reason)
 
-    def shared(path: str) -> bool:
-        return len(same_name(path)) > 1
+    # A deleted path changes the ambiguity group, and Python imports still
+    # need a path-specific parent check.
+    candidates: dict[str, dict[str, str]] = {}
+    exact_paths: dict[tuple[str, str], set[str]] = {}
+    present = set(files)
 
-    def same_name(path: str) -> list[str]:
-        others = by_basename.get(path.rsplit("/", 1)[-1], [])
-        return others if path in others else others + [path]      # a deleted file is still one of them
-
-    def names(text: str, path: str) -> tuple[bool, bool]:
+    def names(source: str, text: str, path: str) -> tuple[bool, bool]:
         """(text names `path`, and it is certain which file is meant). With a/utils.py and b/utils.py a bare
         `utils.py` or `import utils` still selects the test, but does not prove that b/utils.py is covered."""
-        if _key(path) not in text:      # no pattern below can match without it; skips the regexes for most files
-            return False, False
-        if _names_exactly(text, path, same_name(path)):
+        name = path.rsplit("/", 1)[-1]
+        group = by_basename.get(name, [])
+        if path not in present:
+            group = group + [path]  # A deleted file is still one of them.
+        shared = len(group) > 1
+        matches = None
+        if shared and path in present:
+            key = (source, name)
+            if key not in exact_paths:
+                exact_paths[key] = _exact_paths(text, name, group)
+            matches = exact_paths[key]
+        if _names_exactly(text, path, group, matches):
             return True, True
-        if _names(text, path, shared(path)):
-            return True, not shared(path)
+        if _names(text, path, shared):
+            return True, not shared
         return False, False
 
     ref_cache: dict[str, list[tuple[str, bool]]] = {}
@@ -342,12 +357,40 @@ def select(repo: Path, changed: list[str], files: list[str] | None = None,
 
     def _referencing(path: str) -> list[tuple[str, bool]]:
         out = []
+        key = _key(path)
         for t, text in test_text.items():
-            if t != path:
-                hit, exact = names(text, path)
+            if t != path and key in text:
+                hit, exact = names(t, text, path)
                 if hit:
                     out.append((t, exact))
         return out
+
+    # A corpus can change thousands of files with keys like 001.json through
+    # 150.json. Search for their common suffix once per source, then check
+    # the complete literal at each occurrence, including overlapping hits.
+    groups: dict[tuple[int, str], set[str]] = {}
+    for path in changed:
+        if is_code(path) and path not in test_set and not is_infra(path):
+            key = _key(path)
+            groups.setdefault((len(key), key[-4:]), set()).add(key)
+
+    def source_candidates(key: str) -> dict[str, str]:
+        if key not in candidates:
+            width, suffix = len(key), key[-4:]
+            keys = groups[width, suffix]
+            if len(keys) == 1:
+                candidates[key] = {src: text for src, text in sources().items() if key in text}
+            else:
+                for item in keys:
+                    candidates[item] = {}
+                for src, text in sources().items():
+                    pos = text.find(suffix)
+                    while pos != -1:
+                        end = pos + len(suffix)
+                        if end >= width and (item := text[end - width:end]) in keys:
+                            candidates[item][src] = text
+                        pos = text.find(suffix, pos + 1)
+        return candidates[key]
 
     for path in changed:
         if is_infra(path):
@@ -365,10 +408,10 @@ def select(repo: Path, changed: list[str], files: list[str] | None = None,
         if is_code(path) and path not in test_set:
             # one hop: a code file (Python or not, imported or loaded by path) that names the changed file is a
             # consumer, and the tests that name the consumer run too
-            for src, text in sources().items():
+            for src, text in source_candidates(_key(path)).items():
                 if src == path:
                     continue
-                hit, link_exact = names(text, path)
+                hit, link_exact = names(src, text, path)
                 if hit:
                     refs = referencing(src)
                     if len(refs) > HUB_TESTS and not _loads(text, path):

@@ -842,6 +842,49 @@ def test_always_only_targeted_receipt_cannot_authorise_a_full_required_review(re
     assert found is None and "an exact-tree full receipt is required" in reason
 
 
+@pytest.mark.parametrize("output", ["", "bad\n", "HEAD:other missing\n", "0" * 40 + "\nextra\n"])
+def test_batch_lookup_refuses_unverified_deletions(repo, monkeypatch, output):
+    monkeypatch.setattr(rc, "_git", lambda *args, **kwargs: output)
+    with pytest.raises(ValueError):
+        rc._blobs(repo, "HEAD", ["deleted.json"])
+
+
+def test_batch_lookup_distinguishes_deleted_and_present_objects(repo):
+    paths = ["src/a.py", "gone.json", "src/b.py"]
+    assert rc._blobs(repo, "HEAD", paths) == {
+        p: _git(repo, "rev-parse", f"HEAD:{p}") if p != "gone.json" else rc.DELETED for p in paths}
+
+
+def test_large_review_range_checks_content_and_applicability(repo, tmp_path, monkeypatch):
+    base = _git(repo, "rev-parse", "HEAD")
+    chapters = {f"books/{i}/001.json": "{}" for i in range(1200)}
+    _write(repo, {**chapters, "tests/test_a.py": TEST_A + "\nP = '001.json'\n"})
+    tip = _commit(repo, "add chapters and change their test")
+    snapshot = rc.snapshot(repo)
+    state = tmp_path / "receipts"
+    receipt = rc.write_receipt(repo, snapshot, snapshot, {
+        "kind": "targeted", "exit_status": 0, "counts": {"pass": 1, "fail": 0},
+        "files_passed": ["tests/test_a.py"], "files_run_fully": ["tests/test_a.py"],
+    }, state)
+    calls = []
+    original = subprocess.run
+
+    def count(cmd, *args, **kwargs):
+        if cmd[0] == "git":
+            calls.append(cmd)
+        return original(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", count)
+    assert rc.scan(state, rc.repo_slug(repo), repo, base, tip, review=True)[0] == receipt
+    assert len(calls) < 30
+    data = json.loads(receipt.read_text())
+    assert not rc.covers(dict(data, files_passed=["tests/test_b.py"]), repo, base, tip, review=True)[0]
+    assert not rc.covers(dict(data, dirty={"books/17/001.json": "deleted"}), repo, base, tip, review=True)[0]
+    _write(repo, {"books/17/001.json": '{"changed":true}'})
+    newer = _commit(repo, "change a chapter after the test")
+    assert rc.scan(state, rc.repo_slug(repo), repo, base, newer, review=True)[0] is None
+
+
 def test_only_a_reviewed_source_branch_in_an_enabled_queue_defers_release_tests(repo, gov, monkeypatch):
     monkeypatch.setattr(gov, "_cleanup_script", lambda _: REPO / "ops/scripts/fleet-land.py")
     monkeypatch.delenv("FLEET_NO_HARNESS_CLEANUP", raising=False)

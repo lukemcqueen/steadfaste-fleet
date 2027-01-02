@@ -45,6 +45,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -161,10 +162,33 @@ def _selector():
     return mod
 
 
-def _blob(repo, rev, path):
-    out = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", f"{rev}:{path}"],
-                         capture_output=True, text=True, timeout=30)
-    return out.stdout.strip() or DELETED
+def _blobs(repo, rev, paths):
+    """Read exact object IDs in one Git process. A failed or truncated query cannot prove deletion."""
+    paths = list(paths)
+    if not paths:
+        return {}
+    requests = [f"{rev}:{path}" for path in paths]
+    if any("\n" in item or "\r" in item for item in requests):
+        raise ValueError("invalid Git batch request")
+    output = _git(repo, "cat-file", "--batch-check=%(objectname)", stdin="\n".join(requests) + "\n")
+    rows = output.split("\n")
+    if len(rows) != len(paths) + 1 or rows[-1]:
+        raise ValueError("incomplete Git batch response")
+    blobs = {}
+    for path, request, row in zip(paths, requests, rows):
+        if row == f"{request} missing":
+            blobs[path] = DELETED
+        elif re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", row):
+            blobs[path] = row
+        else:
+            raise ValueError("invalid Git batch response")
+    return blobs
+
+
+def _tested_blobs(repo, rng, head, dirty):
+    paths = rng["paths"]
+    committed = rng["blobs"] if head == rng["tip"] else _blobs(repo, head, (p for p in paths if p not in dirty))
+    return {p: dirty[p] if p in dirty else committed[p] for p in paths}
 
 
 def range_paths(repo, base, tip) -> list[str]:
@@ -186,13 +210,15 @@ _RANGE: dict = {}
 def _range(repo, base, tip) -> dict:
     """What every receipt of a scan is compared with, worked out once: the range's paths, their blobs at the tip,
     the tip's tree and the selector's answer (the selector reads the whole repo, so it must not run per receipt)."""
-    key = (str(repo), _git(repo, "rev-parse", base).strip(), _git(repo, "rev-parse", tip).strip())
+    key = (str(repo), _git(repo, "rev-parse", "--verify", "--end-of-options", base).strip(),
+           _git(repo, "rev-parse", "--verify", "--end-of-options", tip).strip())
     if key not in _RANGE:
-        paths = range_paths(repo, base, tip)
+        _, base_id, tip_id = key
+        paths = range_paths(repo, base_id, tip_id)
         sel = _selector()
         _RANGE.clear()
-        _RANGE[key] = {"paths": paths, "blobs": {p: _blob(repo, tip, p) for p in paths}, "sel": sel,
-                       "tree": _git(repo, "rev-parse", f"{tip}^{{tree}}").strip(),
+        _RANGE[key] = {"paths": paths, "blobs": _blobs(repo, tip_id, paths), "sel": sel, "tip": tip_id,
+                       "tree": _git(repo, "rev-parse", f"{tip_id}^{{tree}}").strip(),
                        "verdict": sel.select(repo, paths) if paths else None}
     return _RANGE[key]
 
@@ -225,16 +251,17 @@ def _covers(receipt, repo, base, tip, need_full, *, review=False):
         return False, "the gate asked for a full run of this exact tree"
     head, dirty = receipt.get("head"), receipt.get("dirty") or {}
     _git(repo, "cat-file", "-e", f"{head}^{{commit}}")          # the tested commit must still exist to compare with
+    tested = _tested_blobs(repo, rng, head, dirty)
     for p in paths:
-        tested = dirty[p] if p in dirty else _blob(repo, head, p)
-        if tested != rng["blobs"][p]:
+        if tested[p] != rng["blobs"][p]:
             return False, f"{p} is not the content the run tested"
     # The run also saw content OUTSIDE the range: every uncommitted path, and what the tested commit itself changed
     # since its base. Where the tip does not hold such a path in that form (a helper never committed, a fix left
     # in the tree, a commit dropped or reverted after the run), the tests passed on content the tip lacks, unless
     # no test reads that path at all. With no recorded base (or one that is the tested commit itself, as on a
     # main with no remote), every path that differs from the tip is judged.
-    strays = {p for p in dirty if p not in rng["blobs"] and dirty[p] != _blob(repo, tip, p)}
+    outside = _blobs(repo, rng["tip"], dirty.keys() - rng["blobs"].keys())
+    strays = {p for p, blob in outside.items() if dirty[p] != blob}
     differs = set(range_paths(repo, head, tip)) - set(rng["blobs"]) - set(dirty)
     if differs and receipt.get("base") and _git(repo, "rev-parse", receipt["base"]).strip() != head:
         differs &= set(range_paths(repo, receipt["base"], head))
@@ -345,8 +372,7 @@ def staged(repo, state: Path | None = None) -> dict:
             try:
                 rec = json.loads(f.read_text())
                 dirty, counts = rec.get("dirty") or {}, rec.get("counts") or {}
-                same = rec.get("valid") is True and all(
-                    (dirty[p] if p in dirty else _blob(repo, rec["head"], p)) == rng["blobs"][p] for p in rng["paths"])
+                same = rec.get("valid") is True and _tested_blobs(repo, rng, rec["head"], dirty) == rng["blobs"]
                 ran = int(counts.get("pass", 0)) + int(counts.get("fail", 0))
                 if same and rec.get("exit_status") != 0 and ran:
                     return {"pass_pct": int(counts.get("pass", 0)) * 100 // ran, "measured": True,
