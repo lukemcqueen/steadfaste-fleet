@@ -322,7 +322,7 @@ def _darwin_ambiguous_orphans(rows, lookup, marker, known, related, baseline, li
         if inherited is True:
             return True
         other = _darwin_process_repo(pid)
-        return (other == repo_common or (other is None and same_user(pid) is not False)) and live(pid)
+        return (other == repo_common or (not other and same_user(pid) is not False)) and live(pid)
 
     for pid, ppid, _, zombie in rows:
         if zombie or (pid not in known and ppid != 1 and pid in baseline):
@@ -375,7 +375,7 @@ def _darwin_ambiguous_orphans(rows, lookup, marker, known, related, baseline, li
                     continue
                 if current != (uid, parent_uid):
                     continue
-                if other is not None:
+                if other:
                     # Keep earlier evidence even if a child moved elsewhere.
                     # A new orphan in an independently resolved checkout does
                     # not acquire a reservation in this repository.

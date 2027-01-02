@@ -85,9 +85,10 @@ def test_live_orphan_with_unreadable_checkout_remains_unresolved(land, monkeypat
 
 @pytest.mark.parametrize("initial", [None, (105, 1)])
 @pytest.mark.parametrize("alive", [True, False])
-def test_missing_process_evidence_requires_a_live_pid(land, monkeypatch, initial, alive):
-    identities = iter((initial, None))
-    monkeypatch.setattr(land, "_darwin_process_repo", lambda _: None)
+@pytest.mark.parametrize("checkout", [None, ""])
+def test_missing_process_evidence_requires_a_live_pid(land, monkeypatch, initial, alive, checkout):
+    identities = iter((initial, initial if checkout == "" and alive else None))
+    monkeypatch.setattr(land, "_darwin_process_repo", lambda _: checkout)
     monkeypatch.setattr(land, "_darwin_launchd_jobs", lambda: set())
     unresolved = set()
     ambiguous = land._darwin_ambiguous_orphans(
