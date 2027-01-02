@@ -170,7 +170,8 @@ def test_inline_block_defines_functions_only():
 def test_remote_absent_src_is_cloned_and_its_installer_takes_the_local_path(
         fleet_env, source_template):
     fleet_env.stub_doctor()
-    r = remote(fleet_env, extra_env={"FLEET_TEST_CLONE_URL": str(source_template),
+    # A plain path uses Git's local hardlink shortcut and ignores --depth.
+    r = remote(fleet_env, extra_env={"FLEET_TEST_CLONE_URL": source_template.as_uri(),
                                      "FLEET_TEST_FAIL_AT": "fleet-update-early"})
     src = fleet_env.home / "steadfaste-fleet"
     assert (src / ".git").is_dir(), r.stderr[-2000:]
@@ -315,12 +316,12 @@ def test_remote_to_local_under_bash32_with_a_bash4_present(fleet_env, source_tem
     assert BASH4, "a bash >= 4 must exist for fleet-update.sh"
     fleet_env.stub_doctor()
     r = remote(fleet_env, interp=BASH32,
-               extra_env={"FLEET_TEST_CLONE_URL": str(source_template),
+               extra_env={"FLEET_TEST_CLONE_URL": source_template.as_uri(),
                           "FLEET_TEST_FAIL_AT": "fleet-update-early",
                           "FLEET_BASH4_CANDIDATES": BASH4})
     out = r.stdout + r.stderr
     assert "unbound variable" not in out and "syntax error" not in out, out[-3000:]
-    assert (fleet_env.home / "steadfaste-fleet/.git").is_dir()
+    assert (fleet_env.home / "steadfaste-fleet/.git").is_dir(), r.stderr[-2000:]
     assert "simulated failure" in r.stderr and "deploy (fleet-update.sh --no-wire" in out
 
 
