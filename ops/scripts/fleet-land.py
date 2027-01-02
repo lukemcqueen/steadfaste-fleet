@@ -152,7 +152,7 @@ def _start_guarded_job(command, lock_fd, queue_fd, lease_fd):
                 raise JobNotStarted("the release command changed repositories before launch")
             hold["staging"] = queue_fd is not None
             write_json(_job_lease_path(lock_fd, staging=hold["staging"]).with_suffix(".json"),
-                       {"repo_common": actual, "job_id": hold["job_id"], "lease": _lock_identity(lease_fd)})
+                       _lease_identity(hold, lease_fd))
             hold["protocol"] = "inherited-v1"
             env[LANDING_JOB_ID] = hold["job_id"]
         # Only this checkout move can hand its refresh to the pending pinned deploy.
@@ -205,6 +205,11 @@ def _job_lease_path(lock_fd, *, staging=False):
     # A withdrawal must wait for publication only, never for a test or deploy.
     scope = "staging" if staging else "job"
     return state_dir() / "land-ready" / f".{scope}-{_lock_identity(lock_fd)}.lock"
+
+
+def _lease_identity(hold, lease_fd):
+    return {"repo_common": hold.get("repo_common"), "job_id": hold.get("job_id"),
+            "lease": _lock_identity(lease_fd)}
 
 
 def _arm_process_hold(lock_fd, repo_common=""):
@@ -267,8 +272,7 @@ def _process_hold_pending(lock):
             return True
         try:
             with lease.open("rb") as probe:
-                expected = {"repo_common": evidence["repo_common"], "job_id": evidence["job_id"],
-                            "lease": _lock_identity(probe.fileno())}
+                expected = _lease_identity(evidence, probe.fileno())
                 if read_json(lease.with_suffix(".json")) != expected or not _lease_released(probe):
                     return True
         except OSError:
@@ -514,14 +518,18 @@ class Repo:
             # A helper can inherit only stdin after its supervisors die.
             # Serialize with that publication before processing a withdrawal.
             run_lock = self.dir / "run.lock"
-            if run_lock.exists():
+            hold = read_json(run_lock)
+            if hold.get("staging") is True:
                 with run_lock.open("rb") as run:
                     staging = _job_lease_path(run.fileno(), staging=True)
-                    if staging.exists():
+                    try:
                         with staging.open("rb") as probe:
-                            fcntl.flock(probe, fcntl.LOCK_EX)
-                            if read_json(staging.with_suffix(".json")).get("lease") != _lock_identity(probe.fileno()):
+                            if (hold.get("lock") != _lock_identity(run.fileno())
+                                    or read_json(staging.with_suffix(".json")) != _lease_identity(hold, probe.fileno())):
                                 raise Stop("the staging lease cannot be verified")
+                            fcntl.flock(probe, fcntl.LOCK_EX)
+                    except OSError as exc:
+                        raise Stop("the staging lease is unavailable") from exc
             yield lock.fileno()
 
     def remove_record(self, record):
