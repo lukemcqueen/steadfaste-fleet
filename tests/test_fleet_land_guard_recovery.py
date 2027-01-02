@@ -173,8 +173,8 @@ def test_damaged_preparation_cannot_dispatch(tmp_path, monkeypatch, damage):
         assert host.land.read_json(path) == evidence
 
 
-@pytest.mark.parametrize("staging", [False, True])
-def test_legacy_supervisor_cannot_authorize_same_boot_recovery(tmp_path, monkeypatch, staging):
+@pytest.mark.parametrize("staging, rewrite", [(False, False), (True, False), (True, True), (False, True)])
+def test_legacy_supervisor_cannot_authorize_same_boot_recovery(tmp_path, monkeypatch, staging, rewrite):
     host = Host(tmp_path, monkeypatch)
     repo = host.land.Repo(host.main)
     repo.dir.mkdir(parents=True)
@@ -184,7 +184,12 @@ def test_legacy_supervisor_cannot_authorize_same_boot_recovery(tmp_path, monkeyp
     host.close(topic)
     # The old Linux launch path passed no lease to the guarded command and
     # published no activation record. Simulate supervisor loss after dispatch.
-    legacy.write_text("""import os, subprocess, sys
+    legacy.write_text("""import json, os, subprocess, sys
+if os.environ.get("FIXTURE_REWRITE"):
+    fd = int(sys.argv[4].split("=")[1])
+    hold = json.loads(os.pread(fd, 4096, 0))
+    os.ftruncate(fd, 0)
+    os.write(fd, json.dumps({"boot": hold["boot"], "darwin_root": 100}).encode())
 subprocess.Popen(sys.argv[5:], stdin=subprocess.DEVNULL, close_fds=True,
                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 os._exit(1)
@@ -198,6 +203,14 @@ for _ in range(150):
     time.sleep(0.02)
 """, str(ready), str(release)]
     try:
+        if rewrite:
+            monkeypatch.setenv("FIXTURE_REWRITE", "1")
+        if not staging:
+            with path.open("a+") as lock, repo.queue_lock() as queue_fd:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                result = host.land._timed_command(["git", "-C", str(host.main), "rev-parse", "HEAD"],
+                                                  5, lock.fileno(), queue_fd=queue_fd, capture=True)
+                assert result.returncode == 0
         with path.open("a+") as lock, repo.queue_lock() as queue_fd:
             fcntl.flock(lock, fcntl.LOCK_EX)
             with pytest.raises(host.land.Stop, match="landing recovery held"):

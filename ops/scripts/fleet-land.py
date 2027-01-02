@@ -217,10 +217,6 @@ def _arm_process_hold(lock_fd, repo_common="", *, staging=False):
     # Bind recovery to this particular lock inode before dispatch. Old supervisors
     # used generation IDs without inherited ownership, so keep those holds distinct.
     evidence = {"boot": _boot_identity()}
-    if staging:
-        # Legacy guards inherit queue.lock themselves but may lose it on
-        # supervisor death. The reservation outlives that descriptor.
-        evidence["staging"] = True
     if repo_common:
         evidence.update(repo_common=repo_common, job_id=os.urandom(16).hex(), lock=_lock_identity(lock_fd),
                         staging=staging, protocol="preparing-v1")
@@ -445,11 +441,29 @@ def _forward_job_output(proc, probe, limit, capture):
                 time.sleep(min(0.05, left))
 
 
+def _legacy_staging_path(repo_common):
+    return _job_lease_path(repo_common, staging=True).with_suffix(".legacy.json")
+
+
+def _legacy_staging_pending(repo_common):
+    path = _legacy_staging_path(repo_common)
+    if not path.exists():
+        return False
+    reservation = read_json(path)
+    if reservation.get("repo_common") != repo_common or not reservation.get("boot"):
+        return True
+    if reservation.get("state") == "finished":
+        return False
+    boot = _boot_identity()
+    return not boot or reservation["boot"] == boot
+
+
 def _timed_command(command, limit, lock_fd, *, capture=False, guard_script=None, queue_fd=None, **kwargs):
     # The detached guard keeps the worker's locks if the worker dies.
     guard = [sys.executable, str(guard_script or __file__), "_guard",
              str(limit), "capture" if capture else "stream"]
     compatible = False
+    legacy_staging = None
     if lock_fd is not None:
         if _process_hold_armed(lock_fd):
             raise Stop("landing recovery held for an unfinished release job")
@@ -457,8 +471,17 @@ def _timed_command(command, limit, lock_fd, *, capture=False, guard_script=None,
         # when the worker that invokes it understands the new protocol.
         declaration = f'GUARD_PROTOCOL = "{GUARD_PROTOCOL}"'.encode()
         compatible = declaration in Path(guard[1]).read_bytes().splitlines()
-        repo_common = _job_repo(command, kwargs.get("cwd") or os.getcwd()) if compatible else ""
-        _arm_process_hold(lock_fd, repo_common, staging=queue_fd is not None)
+        repo_common = _job_repo(command, kwargs.get("cwd") or os.getcwd())
+        if not compatible and queue_fd is not None:
+            if not repo_common or _legacy_staging_pending(repo_common):
+                raise Stop("cannot establish the legacy staging reservation")
+            legacy_staging = _legacy_staging_path(repo_common)
+            legacy_staging.parent.mkdir(parents=True, exist_ok=True)
+            # Older supervisors can replace run.lock's contents. The worker
+            # owns this independent reservation until it observes completion.
+            reservation = {"repo_common": repo_common, "boot": _boot_identity(), "state": "pending"}
+            write_json(legacy_staging, reservation)
+        _arm_process_hold(lock_fd, repo_common if compatible else "", staging=queue_fd is not None)
         guard.append(f"--lock-fd={lock_fd}")
     if compatible and queue_fd is not None:
         guard.append(f"--queue-fd={queue_fd}")
@@ -470,6 +493,8 @@ def _timed_command(command, limit, lock_fd, *, capture=False, guard_script=None,
     except JobNotStarted as exc:
         if lock_fd is not None:
             _clear_process_hold(lock_fd)
+        if legacy_staging is not None:
+            write_json(legacy_staging, {**reservation, "state": "finished"})
         raise Stop(f"could not start the landing guard: {exc}") from exc
     with worker:
         stdout, stderr = worker.communicate()
@@ -478,6 +503,8 @@ def _timed_command(command, limit, lock_fd, *, capture=False, guard_script=None,
         diagnostic = (result.stderr or "").strip().splitlines()[-1:] if capture else []
         context = f", {diagnostic[0][-240:]}" if diagnostic else ""
         raise Stop(f"landing recovery held after guard exit {result.returncode}{context}")
+    if legacy_staging is not None:
+        write_json(legacy_staging, {**reservation, "state": "finished"})
     return result
 
 
@@ -572,12 +599,16 @@ class Repo:
 
     def wait_for_staging(self):
         """Check the publication lease independently of the mutable worker record."""
+        if _legacy_staging_pending(self.common):
+            raise Stop("a legacy staging reservation is still unresolved")
         run_lock = self.dir / "run.lock"
         staging = _job_lease_path(self.common, staging=True)
         launch_path = staging.with_suffix(".json")
         hold = read_json(run_lock)
-        if hold.get("staging") is True and hold.get("protocol") not in {"preparing-v1", "inherited-v1"}:
-            raise Stop("a legacy staging reservation is still unresolved")
+        # An ordinary legacy job has no scope flag or job ID. Its reservation
+        # is independent of the last completed modern staging lease.
+        if hold and set(hold) <= {"boot", "darwin_root"} and hold.get("boot"):
+            hold = {}
         if not (staging.exists() or launch_path.exists() or hold.get("staging") is True):
             return
         launch = read_json(launch_path)
@@ -2258,6 +2289,8 @@ def deployment_merge(repo: Repo) -> bool:
 
 
 def _repository_job_active(repo: Repo) -> bool:
+    if _legacy_staging_pending(repo.common):
+        return True
     for staging in (False, True):
         lease = _job_lease_path(repo.common, staging=staging)
         if lease.exists() or lease.with_suffix(".json").exists():
