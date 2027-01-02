@@ -1564,8 +1564,8 @@ for _ in range(300):
         fcntl.flock(queue, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
-@pytest.mark.parametrize("missing_lease", [False, True])
-def test_staging_queue_waits_for_stdin_only_child_after_supervisors_die(host, missing_lease):
+@pytest.mark.parametrize("damage", ["none", "missing-lease", "missing-flag", "invalid-flag", "false-flag"])
+def test_staging_queue_waits_for_stdin_only_child_after_supervisors_die(host, damage):
     """Kill the worker and guard while a real staging reservation is still held by a helper."""
     topic = host.branch("staged", 1)
     host.close(topic)
@@ -1606,10 +1606,18 @@ with (repo.dir / "run.lock").open("a+") as lock, repo.queue_lock() as queue_fd:
             os.kill(int(guard.read_text()), signal.SIGKILL)
             command = [sys.executable, script, "record", "--repo", str(topic), "--task", "hold",
                        "--cycle", "8", "--hold", "withdraw"]
-            if missing_lease:
-                with (repo.dir / "run.lock").open("rb") as lock:
-                    lease = host.land._job_lease_path(lock.fileno(), staging=True)
-                    lease.rename(lease.with_suffix(".original"))
+            if damage != "none":
+                with (repo.dir / "run.lock").open("a+") as lock:
+                    if damage == "missing-lease":
+                        lease = host.land._job_lease_path(lock.fileno(), staging=True)
+                        lease.rename(lease.with_suffix(".original"))
+                    else:
+                        evidence = host.land.read_json(repo.dir / "run.lock")
+                        if damage == "missing-flag":
+                            del evidence["staging"]
+                        else:
+                            evidence["staging"] = "true" if damage == "invalid-flag" else False
+                        host.land._write_process_hold(lock.fileno(), evidence)
                 result = subprocess.run(command, capture_output=True, text=True, timeout=4)
                 assert result.returncode == 1 and "staging lease" in result.stderr
                 assert repo.record_path("staged").exists()

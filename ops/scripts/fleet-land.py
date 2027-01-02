@@ -510,26 +510,37 @@ class Repo:
     def record_path(self, branch: str) -> Path:
         return self.dir / f"branch-{hashlib.sha256(branch.encode()).hexdigest()[:16]}.json"
 
+    def wait_for_staging(self):
+        """Check the publication lease independently of the mutable worker record."""
+        run_lock = self.dir / "run.lock"
+        if not run_lock.exists():
+            return
+        with run_lock.open("rb") as run:
+            staging = _job_lease_path(run.fileno(), staging=True)
+            launch_path = staging.with_suffix(".json")
+            hold = read_json(run_lock)
+            if not (staging.exists() or launch_path.exists() or hold.get("staging") is True):
+                return
+            launch = read_json(launch_path)
+            try:
+                with staging.open("rb") as probe:
+                    if (launch.get("repo_common") != self.common or not launch.get("job_id")
+                            or launch.get("lease") != _lock_identity(probe.fileno())):
+                        raise Stop("the staging lease cannot be verified")
+                    if hold and (hold.get("staging") is not False or hold.get("job_id") == launch["job_id"]):
+                        if (hold.get("staging") is not True or hold.get("lock") != _lock_identity(run.fileno())
+                                or launch != _lease_identity(hold, probe.fileno())):
+                            raise Stop("the staging lease disagrees with the release record")
+                    fcntl.flock(probe, fcntl.LOCK_EX)
+            except OSError as exc:
+                raise Stop("the staging lease is unavailable") from exc
+
     @contextmanager
     def queue_lock(self):
         self.dir.mkdir(parents=True, exist_ok=True)
         with (self.dir / "queue.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            # A helper can inherit only stdin after its supervisors die.
-            # Serialize with that publication before processing a withdrawal.
-            run_lock = self.dir / "run.lock"
-            hold = read_json(run_lock)
-            if hold.get("staging") is True:
-                with run_lock.open("rb") as run:
-                    staging = _job_lease_path(run.fileno(), staging=True)
-                    try:
-                        with staging.open("rb") as probe:
-                            if (hold.get("lock") != _lock_identity(run.fileno())
-                                    or read_json(staging.with_suffix(".json")) != _lease_identity(hold, probe.fileno())):
-                                raise Stop("the staging lease cannot be verified")
-                            fcntl.flock(probe, fcntl.LOCK_EX)
-                    except OSError as exc:
-                        raise Stop("the staging lease is unavailable") from exc
+            self.wait_for_staging()
             yield lock.fileno()
 
     def remove_record(self, record):
