@@ -829,6 +829,12 @@ def test_legacy_clone_staging_survives_an_unresolved_guard(host, monkeypatch):
             assert host.land._process_hold_pending(lock)
             assert (stages[0] / "in-use").is_file()
         assert not host.land._process_hold_pending(lock)
+        monkeypatch.setattr(host.land, "out", real_out)
+        restored = host.land.Landing(repo, lock.fileno()).legacy_recovery_checkout(tip)
+        assert restored == Path(repo.common) / "fleet-legacy-recovery" / tip
+        assert git(restored, "rev-parse", "HEAD") == tip
+        assert git(restored, "status", "--porcelain") == ""
+        assert git(host.main, "rev-parse", "HEAD") == tip
 
 
 @pytest.mark.parametrize("interrupted", [False, True])
