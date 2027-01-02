@@ -135,9 +135,8 @@ def test_check_is_preflight_only_and_never_runs_brew(fleet_env):
     fleet_env.stub("brew")
     before = fleet_env.snapshot()
     r = fleet_env.run(["bash", clone / QS_REL, "--check"],
-                      extra_env={"FLEET_ASSUME_YES": "1",
-                                 "FLEET_BASH4_CANDIDATES": str(fleet_env.tmp / "none")})
-    assert r.returncode == 1 and "bash >= 4 is required" in r.stderr
+                      extra_env={"FLEET_ASSUME_YES": "1"})
+    assert r.returncode == 0, (r.stdout, r.stderr)
     assert fleet_env.calls_of("brew") == []
     assert fleet_env.snapshot() == before
 
@@ -153,8 +152,7 @@ def test_full_local_install_under_bash32(fleet_env):
     assert v.stdout.strip() == "3.2"
     clone = _clone(fleet_env)
     fleet_env.stub("claude")
-    r = fleet_env.run([BASH32, clone / QS_REL], timeout=600,
-                      extra_env={"FLEET_BASH4_CANDIDATES": BASH4 or ""})
+    r = fleet_env.run([BASH32, clone / QS_REL], timeout=600)
     assert r.returncode == 0, (r.stdout[-3000:], r.stderr[-3000:])
     assert "install complete" in r.stdout
     assert r.stderr.count("unbound variable") == 0

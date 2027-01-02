@@ -3794,7 +3794,7 @@ def _check_required_tools(res):
     "curl": "bus HTTP client, doctor HTTP checks, health pings",
   }
   # jq is intentionally NOT required — scripts must use python3 for JSON.
-  # bash >= 4 is checked by fleet-update.sh itself.
+  # fleet-update.sh checks for Bash 3.2 or newer.
   for tool, used_by in tools.items():
     if shutil.which(tool):
       res.add(f"Tool ({tool})", "PASS", f"found — {used_by}")

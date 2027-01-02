@@ -21,7 +21,7 @@ set -euo pipefail
 # macOS runs the helper without sudo, where the arg token also works.
 
 # ── Options — parsed FIRST (plan U1) ─────────────────────────
-# Before the bash-4 re-exec and before any resolution or side effect: --help
+# Before the version check and before any resolution or side effect: --help
 # answers on a stock bash 3.2 host, and an unknown option is refused (exit 2)
 # instead of being silently taken for a full deploy. Bash 3.2 code.
 DRY_RUN=false
@@ -77,39 +77,11 @@ done
 READ_ONLY=false
 if $DRY_RUN || $STATUS_ONLY || $PRINT_DEPLOY_MAP; then READ_ONLY=true; fi
 
-# ── Bash version check — macOS ships bash 3.2 (no -A, no **) ──
-# Re-exec under the first bash >= 4 of the candidate list (Homebrew arm64,
-# Homebrew x86_64, MacPorts). The block is an INLINED copy of prereqs.inc.sh's
-# fleet_bash4_candidates + its FLEET_TEST seam gating (this runs before any
-# helper can be sourced); tests/install_paths pins the two to the same verdicts.
-# >>> fleet-inline:bash4-reexec
-_fu_bash4_candidates() {
-  local _def="/opt/homebrew/bin/bash:/usr/local/bin/bash:/opt/local/bin/bash"
-  if [[ -n "${FLEET_BASH4_CANDIDATES:-}" ]]; then
-    if [[ "${FLEET_TEST:-}" == "1" ]]; then
-      printf '%s\n' "$FLEET_BASH4_CANDIDATES"
-      return 0
-    fi
-    echo "warning: ignoring FLEET_BASH4_CANDIDATES (FLEET_TEST is not 1)" >&2
-  fi
-  printf '%s\n' "$_def"
-}
-if [[ -z "${BASH_VERSINFO[*]:-}" || "${BASH_VERSINFO[0]:-0}" -lt 4 ]]; then
-  _fu_rest="$(_fu_bash4_candidates)"
-  while [[ -n "$_fu_rest" ]]; do
-    _fu_b="${_fu_rest%%:*}"
-    if [[ "$_fu_rest" == *:* ]]; then _fu_rest="${_fu_rest#*:}"; else _fu_rest=""; fi
-    if [[ -n "$_fu_b" && -x "$_fu_b" && ! -d "$_fu_b" ]] \
-       && "$_fu_b" -c '[ "${BASH_VERSINFO[0]:-0}" -ge 4 ]' </dev/null >/dev/null 2>&1; then
-      exec "$_fu_b" "$0" "$@"
-    fi
-  done
-  echo "ERROR: fleet-update.sh requires bash >= 4.0 (found bash ${BASH_VERSION:-unknown})."
-  echo "       On macOS: brew install bash"
-  echo "       On Linux: install bash via your package manager"
+# Use the current interpreter, including the stock macOS shell.
+if (( BASH_VERSINFO[0] < 3 || (BASH_VERSINFO[0] == 3 && BASH_VERSINFO[1] < 2) )); then
+  echo "ERROR: fleet-update.sh requires Bash 3.2 or newer (found ${BASH_VERSION})." >&2
   exit 1
 fi
-# <<< fleet-inline:bash4-reexec
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
 BOLD='\033[1m'; CYAN='\033[0;36m'; RESET='\033[0m'
@@ -967,10 +939,6 @@ register "ops/install/hooks/post-merge"   "${FLEET_DEPLOY_HOME}/hooks/post-merge
 # compares content — so an identical-content file was never re-copied and a
 # stale 444 mode stuck. Enforcing post-unlock, unconditionally, fixes mode
 # drift even when content hasn't changed.)
-declare -A MODE_OVERRIDES=(
-  ["${FLEET_DEPLOY_HOME}/hooks/post-merge"]="700"
-)
-
 # Deploy scripts (nginx security pipeline) — now deployed to /usr/local/sbin/
 # by deploy_system_scripts() below. Old register entries removed.
 
@@ -1908,16 +1876,11 @@ check_each_mapped_file() {
   # Runs after the enforcement unlock + copy so a mode change propagates even
   # when needs_update() skipped the copy (content identical). A stale mode on
   # an immutable file would otherwise stick forever (Titus 2026-08-03).
-  local _mode_dest _mode_val
+  local _mode_dest="${FLEET_DEPLOY_HOME}/hooks/post-merge"
   $DRY_RUN && return 0
-  for _mode_dest in "${!MODE_OVERRIDES[@]}"; do
-    _mode_val="${MODE_OVERRIDES[$_mode_dest]}"
-    if [[ -f "$_mode_dest" ]]; then
-      if ! chmod "$_mode_val" "$_mode_dest" 2>/dev/null; then
-        warn "  mode override failed for ${_mode_dest/$HOME/~} (chmod $_mode_val)"
-      fi
-    fi
-  done
+  if [[ -f "$_mode_dest" ]] && ! chmod 700 "$_mode_dest" 2>/dev/null; then
+    warn "  mode override failed for ${_mode_dest/$HOME/~} (chmod 700)"
+  fi
 }
 
 # ── Orchestrator status (host-derived, ONE definition) ──────────────────────
@@ -2175,8 +2138,8 @@ sync_skills() {
   local synced=0 skipped=0 removed=0 preserved=0
   mkdir -p "$skill_dest"
 
-  # Track source paths for stale-detection
-  declare -A source_dirs=()
+  # Bash 3.2 with nounset requires a guard when expanding an empty array.
+  local -a source_dirs=()
 
   # ── Pass 1: Root-level skills/ (canonical global skills) ──
   local root_skills="${REPO_DIR}/skills"
@@ -2185,7 +2148,7 @@ sync_skills() {
       local rel_path="${skill_file#$root_skills/}"
       local dest="${skill_dest}/${rel_path}"
       mkdir -p "$(dirname "$dest")"
-      source_dirs["$(dirname "$rel_path")"]=1
+      source_dirs+=("${rel_path%/SKILL.md}")
 
       # Name-collision detection: warn if categorized skill shares name with Hermes default
       local skill_name
@@ -2302,7 +2265,7 @@ sync_skills() {
       local rel_path="${skill_file#$override_skills/}"
       local dest="${skill_dest}/${rel_path}"
       mkdir -p "$(dirname "$dest")"
-      source_dirs["$(dirname "$rel_path")"]=1
+      source_dirs+=("${rel_path%/SKILL.md}")
 
       if needs_update "$skill_file" "$dest"; then
         # Truncation guard (same as Pass 1): never overwrite a FULL deployed
@@ -2377,21 +2340,18 @@ sync_skills() {
   # defaults worth keeping.
   local hermes_agent_skills="${FLEET_DEPLOY_HOME}/../.hermes/hermes-agent"
   [[ -d "$HOME/.hermes/hermes-agent" ]] && hermes_agent_skills="$HOME/.hermes/hermes-agent"
-  declare -A hermes_skill_names=()
+  local -a hermes_skill_names=()
   local _hdir
   for _hdir in "${hermes_agent_skills}/skills" "${hermes_agent_skills}/optional-skills"; do
     if [[ -d "$_hdir" ]]; then
       while IFS= read -r -d '' _hfile; do
         local _hrel="${_hfile#$_hdir/}"
         local _hname="${_hrel%/SKILL.md}"
-        hermes_skill_names["$(basename "$_hname")"]=1
+        hermes_skill_names+=("${_hname##*/}")
       done < <(find "$_hdir" -name "SKILL.md" -type f -print0 2>/dev/null)
     fi
   done
-  declare -A repo_skill_names=()
-  for _sk in "${!source_dirs[@]}"; do
-    repo_skill_names["${_sk##*/}"]=1
-  done
+  local _sk _moved
   while IFS= read -r -d '' deployed_skill; do
     local rel="${deployed_skill#$skill_dest/}"
     local dirname="${rel%/SKILL.md}"
@@ -2412,12 +2372,19 @@ sync_skills() {
     if [[ "$_skill_name" == local-* ]]; then
       continue
     fi
-    # If the skill exists in the repo under a DIFFERENT category, this is
-    # a stale duplicate of a repo skill (moved/renamed category) — remove.
-    if [[ -n "${source_dirs[$dirname]:-}" ]]; then
+    # Check the exact path first. Only scan the indexed source list for
+    # unmatched deployed skills. Quote names so glob characters stay literal.
+    if [[ -f "$root_skills/$rel" || -f "$override_skills/$rel" ]]; then
       continue
     fi
-    if [[ -n "${repo_skill_names[$_skill_name]:-}" ]]; then
+    _moved=false
+    for _sk in ${source_dirs[@]+"${source_dirs[@]}"}; do
+      if [[ "${_sk##*/}" == "$_skill_name" ]]; then
+        _moved=true
+        break
+      fi
+    done
+    if $_moved; then
       # Repo owns this skill under a different category — the deployed copy
       # at this path is a stale duplicate of a repo skill. The repo is the
       # source of truth and re-deploys the current path, so removing the
@@ -2428,9 +2395,9 @@ sync_skills() {
     fi
     # Name not in repo: Hermes-default check (metadata.hermes frontmatter
     # or name present in hermes-agent dirs) — keep those.
-    if [[ -n "${hermes_skill_names[$_skill_name]:-}" ]]; then
-      continue
-    fi
+    for _sk in ${hermes_skill_names[@]+"${hermes_skill_names[@]}"}; do
+      [[ "$_sk" == "$_skill_name" ]] && continue 2
+    done
     if grep -q '^metadata:$' "$deployed_skill" 2>/dev/null && \
        grep -A1 '^metadata:$' "$deployed_skill" 2>/dev/null | grep -q 'hermes:'; then
       continue

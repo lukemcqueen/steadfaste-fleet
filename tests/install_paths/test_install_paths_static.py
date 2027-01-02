@@ -9,11 +9,10 @@ import pytest
 
 from fleet_fixture import BASH32, REPO
 
-SEAMS = ("FLEET_TEST_FAIL_AT", "FLEET_BASH4_CANDIDATES", "FLEET_TTY", "FLEET_SCAN_ROOTS",
+SEAMS = ("FLEET_TEST_FAIL_AT", "FLEET_TTY", "FLEET_SCAN_ROOTS",
          "FLEET_TEST_CLONE_URL")
 # The ONLY places a seam variable may be read directly.
 ALLOWED_BLOCKS = {
-    "ops/scripts/fleet-update.sh": "fleet-inline:bash4-reexec",
     "ops/install/install.sh": "fleet-inline:pre-clone",
 }
 TOUCHED_SH = [
@@ -26,7 +25,7 @@ TOUCHED_SH = [
     "ops/scripts/install/install-pi-integration.sh", "ops/scripts/install/install-score-hook.sh",
     "ops/scripts/install/install-fleet-update-cron.sh", "ops/scripts/install-crons.sh",
     # phase B
-    "ops/install/install.sh", "ops/install/quick-start.sh",
+    "ops/install/install.sh", "ops/install/quick-start.sh", "ops/scripts/fleet-update.sh",
     "ops/scripts/install/local-install.inc.sh", "ops/scripts/install/uninstall.sh",
 ]
 BASH4_ONLY = [r"declare\s+-A", r"local\s+-A", r"\bmapfile\b", r"\breadarray\b",
@@ -78,9 +77,6 @@ def test_fleet_py_reads_no_seams():
 
 
 def test_the_inline_block_markers_exist_once():
-    src = (REPO / "ops/scripts/fleet-update.sh").read_text()
-    assert src.count("# >>> fleet-inline:bash4-reexec") == 1
-    assert src.count("# <<< fleet-inline:bash4-reexec") == 1
     inst = (REPO / "ops/install/install.sh").read_text()
     assert inst.count("# >>> fleet-inline:pre-clone") == 1
     assert inst.count("# <<< fleet-inline:pre-clone") == 1
@@ -95,7 +91,7 @@ def test_touched_shell_is_bash32_clean(rel):
     assert hits == [], f"{rel}: bash-4-only construct(s) {hits}"
 
 
-@pytest.mark.parametrize("rel", TOUCHED_SH + ["ops/scripts/fleet-update.sh"])
+@pytest.mark.parametrize("rel", TOUCHED_SH)
 def test_parses_under_both_bashes(rel):
     for interp in ("bash", BASH32):
         if not interp:

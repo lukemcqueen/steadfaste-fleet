@@ -97,7 +97,7 @@ def _run(tmp, repo):
     script.write_text("REPO_DIR=%s\nFLEET_DEPLOY_HOME=%s\n%s\nsync_skills\n"
                       % (repo, tmp / "deploy", _block()), encoding="utf-8")
     env = {**os.environ, "HOME": str(tmp / "home")}
-    return subprocess.run(["bash", str(script)], cwd=str(tmp),
+    return subprocess.run(["/bin/bash", str(script)], cwd=str(tmp),
                           capture_output=True, text=True, env=env)
 
 
@@ -128,7 +128,8 @@ def test_the_directory_shapes_that_already_worked_still_work():
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         repo, _skill, _files = _fixture(tmp)
-        _run(tmp, repo)
+        result = _run(tmp, repo)
+        assert result.returncode == 0, result.stderr
         got = _deployed(tmp)
         assert "security/demo-skill/references/deep.md" in got, got
         assert "security/demo-skill/scripts/tool.py" in got, got
@@ -140,10 +141,33 @@ def test_python_bytecode_at_the_skill_root_is_not_deployed():
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         repo, _skill, _files = _fixture(tmp)
-        _run(tmp, repo)
+        result = _run(tmp, repo)
+        assert result.returncode == 0, result.stderr
         got = _deployed(tmp)
         assert not [g for g in got if g.endswith(".pyc")], f"bytecode deployed: {got}"
         print("  .pyc excluded ✓")
+
+
+def test_stock_bash_preserves_local_and_hermes_skills_and_removes_only_moved_duplicates(tmp_path):
+    repo, skill, _ = _fixture(tmp_path)
+    dest = tmp_path / "deploy/skills"
+    hermes = tmp_path / "home/.hermes/hermes-agent/skills/base/legacy skill [a]/SKILL.md"
+    hermes.parent.mkdir(parents=True)
+    hermes.write_text("Hermes default")
+    for rel in ("old/demo-skill", "old/local-demo-skill", "old/demo-skill-extra",
+                "old/legacy skill [a]", ".archive/demo-skill", "demo-skill"):
+        target = dest / rel / "SKILL.md"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("fixture")
+    result = _run(tmp_path, repo)
+    assert result.returncode == 0, result.stderr
+    assert not (dest / "old/demo-skill").exists()
+    assert "Deployed-only skill 'legacy skill [a]'" not in result.stdout
+    assert "Deployed-only skill 'demo-skill-extra'" in result.stdout
+    assert (dest / "security/demo-skill/SKILL.md").read_bytes() == (skill / "SKILL.md").read_bytes()
+    for rel in ("old/local-demo-skill", "old/demo-skill-extra", "old/legacy skill [a]",
+                ".archive/demo-skill", "demo-skill"):
+        assert (dest / rel / "SKILL.md").is_file()
 
 
 def test_the_block_walks_each_skill_dir_for_root_files():

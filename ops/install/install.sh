@@ -154,9 +154,7 @@ _fleet_remote_install() {
   [[ "$a" == "--check" ]] && check=true
  done
  printf "📡 Remote install — steadfaste-fleet installs from a git clone\n"
- # 1) preflight BEFORE any clone (report-only; bash >= 4 is left to the clone's
- #    own installer, which may offer brew — a host failing only that keeps the
- #    clone, and a rerun reaches step 4).
+ # 1) Check git and Python before cloning. The clone checks Bash 3.2 or newer.
  if $check; then
   local prc=0
   _ic_check_git || prc=1

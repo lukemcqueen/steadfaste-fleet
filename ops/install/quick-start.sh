@@ -6,7 +6,7 @@
 #    git clone https://github.com/lukemcqueen/steadfaste-fleet.git ~/steadfaste-fleet
 #    bash ~/steadfaste-fleet/ops/install/quick-start.sh [--check]
 #
-#  preflight (git, python3 >= 3.11, bash >= 4) → record this clone as the source
+#  preflight (git, python3 >= 3.11, bash >= 3.2) → record this clone as the source
 #  dir → deploy to ~/.steadfaste-fleet (fleet-update.sh --no-wire) → `fleet
 #  install` (every harness present on this host, git hooks, the daily update
 #  job) → `fleet doctor`. Agent identity comes from the same os-config.sh

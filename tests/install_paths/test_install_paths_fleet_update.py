@@ -13,7 +13,7 @@ import shlex
 
 import pytest
 
-from fleet_fixture import BASH32, BASH4, REPO, needs_bash32, needs_bash4
+from fleet_fixture import BASH32, BASH4, REPO
 
 FLEET_UPDATE = REPO / "ops" / "scripts" / "fleet-update.sh"
 SRC = FLEET_UPDATE.read_text()
@@ -32,8 +32,7 @@ def _interps():
 def test_help_exits_0_before_resolution(fleet_env, interp):
     before = fleet_env.snapshot()
     r = fleet_env.run([interp, FLEET_UPDATE, "--help"],
-                      extra_env={"FLEET_REPO": str(fleet_env.home / "invalid"),
-                                 "FLEET_BASH4_CANDIDATES": str(fleet_env.tmp / "none")})
+                      extra_env={"FLEET_REPO": str(fleet_env.home / "invalid")})
     assert r.returncode == 0, r.stderr
     assert "Usage: bash fleet-update.sh" in r.stdout and "--no-wire" in r.stdout
     assert fleet_env.snapshot() == before
@@ -43,18 +42,17 @@ def test_help_exits_0_before_resolution(fleet_env, interp):
 @pytest.mark.parametrize("bad", ["--bogus", "--dryrun", "extra"])
 def test_unknown_option_is_usage_exit_2(fleet_env, interp, bad):
     before = fleet_env.snapshot()
-    r = fleet_env.run([interp, FLEET_UPDATE, "--status", bad],
-                      extra_env={"FLEET_BASH4_CANDIDATES": str(fleet_env.tmp / "none")})
+    r = fleet_env.run([interp, FLEET_UPDATE, "--status", bad])
     assert r.returncode == 2
     assert f"unknown option: {bad}" in r.stderr and "Usage" in r.stderr
     assert fleet_env.snapshot() == before
 
 
-@needs_bash4
-def test_invalid_fleet_repo_is_fatal_and_writes_nothing(fleet_env):
+@pytest.mark.parametrize("interp", _interps())
+def test_invalid_fleet_repo_is_fatal_and_writes_nothing(fleet_env, interp):
     clone = fleet_env.make_clone(fleet_env.home / "steadfaste-fleet", full=True)
     before = fleet_env.snapshot()
-    r = fleet_env.run([BASH4, clone / "ops/scripts/fleet-update.sh"],
+    r = fleet_env.run([interp, clone / "ops/scripts/fleet-update.sh"],
                       extra_env={"FLEET_REPO": str(fleet_env.home / "x")})
     assert r.returncode == 1
     assert "is not a steadfaste-fleet clone" in r.stderr and "unset FLEET_REPO" in r.stderr
@@ -75,9 +73,9 @@ def _upgrade_fixture(env):
     return clone
 
 
-@needs_bash4
+@pytest.mark.parametrize("interp", _interps())
 @pytest.mark.parametrize("entry_point", ["update", "dogfood"])
-def test_automated_sync_never_rebases_the_permanent_checkout(fleet_env, entry_point):
+def test_automated_sync_never_rebases_the_permanent_checkout(fleet_env, interp, entry_point):
     clone = _upgrade_fixture(fleet_env)
     origin = fleet_env.tmp / "origin.git"
 
@@ -125,9 +123,9 @@ def test_automated_sync_never_rebases_the_permanent_checkout(fleet_env, entry_po
                             check=False)
     assert missing.returncode == 1, missing.stderr
     if entry_point == "update":
-        command = [BASH4, clone / "ops/scripts/fleet-update.sh", "--delta"]
+        command = [interp, clone / "ops/scripts/fleet-update.sh", "--delta"]
     else:
-        command = [BASH4, clone / "ops/scripts/fleet-dogfood.sh"]
+        command = [interp, clone / "ops/scripts/fleet-dogfood.sh"]
     result = fleet_env.run(command, extra_env={"FLEET_REPO": str(clone)}, timeout=120)
     assert result.returncode == 1, result.stdout + result.stderr
     assert not marker.exists(), result.stdout + result.stderr
@@ -138,12 +136,12 @@ def test_automated_sync_never_rebases_the_permanent_checkout(fleet_env, entry_po
     assert (fleet_env.deploy / "templates/adversarial-reviewer-prompt.md").read_text() == "DRIFTED reviewer template\n"
 
 
-@needs_bash4
+@pytest.mark.parametrize("interp", _interps())
 @pytest.mark.parametrize("mode", ["--status", "--dry-run", "--dry-run --delta", "--print-deploy-map"])
-def test_read_only_modes_write_nothing(fleet_env, mode):
+def test_read_only_modes_write_nothing(fleet_env, interp, mode):
     clone = _upgrade_fixture(fleet_env)
     before = fleet_env.snapshot()
-    r = fleet_env.run([BASH4, clone / "ops/scripts/fleet-update.sh", *mode.split()],
+    r = fleet_env.run([interp, clone / "ops/scripts/fleet-update.sh", *mode.split()],
                       extra_env={"FLEET_REPO": str(clone)}, timeout=600)
     assert r.returncode == 0, (r.stdout[-3000:], r.stderr[-3000:])
     after = fleet_env.snapshot()
@@ -159,8 +157,8 @@ def test_read_only_modes_write_nothing(fleet_env, mode):
         assert any(source == "ops/scripts/fleet-update.sh" for source, _ in rows)
 
 
-@needs_bash4
-def test_plan_reads_the_exact_detached_registry_without_writing(fleet_env):
+@pytest.mark.parametrize("interp", _interps())
+def test_plan_reads_the_exact_detached_registry_without_writing(fleet_env, interp):
     clone = _upgrade_fixture(fleet_env)
     updater = clone / "ops/scripts/fleet-update.sh"
     original = updater.read_text()
@@ -183,7 +181,7 @@ def test_plan_reads_the_exact_detached_registry_without_writing(fleet_env):
     assert result.returncode == 0, result.stderr
     registry_with("canonical-only")
     before = fleet_env.snapshot()
-    planned = fleet_env.run([BASH4, detached / "ops/scripts/fleet-update.sh", f"--pinned-tip={tip}",
+    planned = fleet_env.run([interp, detached / "ops/scripts/fleet-update.sh", f"--pinned-tip={tip}",
                              "--print-deploy-map"], extra_env={"FLEET_REPO": str(clone)})
     assert planned.returncode == 0, planned.stderr
     sources = {line.split("\t", 1)[0] for line in planned.stdout.splitlines() if "\t" in line}
@@ -192,10 +190,10 @@ def test_plan_reads_the_exact_detached_registry_without_writing(fleet_env):
     assert fleet_env.snapshot() == before
 
 
-@needs_bash4
-def test_write_run_records_source_and_sentinel_before_any_deploy(fleet_env):
+@pytest.mark.parametrize("interp", _interps())
+def test_write_run_records_source_and_sentinel_before_any_deploy(fleet_env, interp):
     clone = fleet_env.make_clone(fleet_env.home / "steadfaste-fleet", full=True)
-    r = fleet_env.run([BASH4, clone / "ops/scripts/fleet-update.sh"],
+    r = fleet_env.run([interp, clone / "ops/scripts/fleet-update.sh"],
                       extra_env={"FLEET_TEST_FAIL_AT": "fleet-update-early"}, timeout=300)
     assert r.returncode == 1 and "simulated failure" in r.stderr
     st = fleet_env.deploy / "state"
@@ -208,24 +206,24 @@ def test_write_run_records_source_and_sentinel_before_any_deploy(fleet_env):
     assert not (clone / ".env").exists(), "consolidate-env must not run before the fail point"
 
 
-@needs_bash4
-def test_record_present_baseline_absent_is_healed_by_a_write_run(fleet_env):
+@pytest.mark.parametrize("interp", _interps())
+def test_record_present_baseline_absent_is_healed_by_a_write_run(fleet_env, interp):
     x = fleet_env.make_clone(fleet_env.home / "steadfaste-fleet", full=True)
     y = fleet_env.make_clone(fleet_env.home / "y")
     st = fleet_env.deploy / "state"
     st.mkdir(parents=True)
     (st / "source-dir").write_text(f"{x}\n")
-    r = fleet_env.run([BASH4, x / "ops/scripts/fleet-update.sh"], timeout=300,
+    r = fleet_env.run([interp, x / "ops/scripts/fleet-update.sh"], timeout=300,
                       extra_env={"FLEET_TEST_FAIL_AT": "fleet-update-early", "FLEET_REPO": str(y)})
     assert "simulated failure" in r.stderr, r.stderr
     assert (st / "source-dir").read_text().strip() == str(x)
     assert (st / "source-dir.install").read_text().strip() == str(x), "baseline copies the record"
 
 
-@needs_bash4
-def test_repo_dir_invalid_is_ignored_with_a_warning(fleet_env):
+@pytest.mark.parametrize("interp", _interps())
+def test_repo_dir_invalid_is_ignored_with_a_warning(fleet_env, interp):
     clone = fleet_env.make_clone(fleet_env.home / "steadfaste-fleet", full=True)
-    r = fleet_env.run([BASH4, clone / "ops/scripts/fleet-update.sh", "--status"], timeout=300,
+    r = fleet_env.run([interp, clone / "ops/scripts/fleet-update.sh", "--status"], timeout=300,
                       extra_env={"REPO_DIR": str(fleet_env.home / "nope")})
     assert r.returncode == 0, r.stderr[-2000:]
     assert "ignoring REPO_DIR" in r.stderr
@@ -271,9 +269,9 @@ def test_no_wire_skips_pins_and_hooks():
     assert "pin_repos_with_own_hooks" in block and "install_precommit_hook" in block
 
 
-def test_options_are_parsed_before_the_reexec_and_any_side_effect():
+def test_options_are_parsed_before_the_version_check_and_any_side_effect():
     parse = SRC.index('for arg in "$@"; do')
-    assert parse < SRC.index("# >>> fleet-inline:bash4-reexec")
+    assert parse < SRC.index("BASH_VERSINFO[0]")
     assert parse < SRC.index("fleet_resolve_source_dir update")
     assert parse < SRC.index("consolidate-env.sh")
     assert SRC.count('for arg in "$@"; do') == 1, "one option parser"

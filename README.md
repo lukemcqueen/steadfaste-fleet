@@ -102,7 +102,7 @@ Day to day, use the `fleet` CLI (deployed at `~/.steadfaste-fleet/scripts/fleet`
 | `fleet uninstall [harness…\|--all [--purge]]` | Unwire one harness, everything, or also remove services and the deploy dir; `--dry-run` shows what it would do |
 | `fleet doctor` | Verify the install; fix anything it reports |
 
-- **macOS:** the deploy needs bash 4 or newer; `--check` on either installer reports what is missing without changing anything.
+- **macOS:** installation and updates support the system Bash 3.2 or newer; `--check` on either installer reports what is missing without changing anything.
 - **Reconnect after `fleet uninstall`:** run `fleet install` once; it restores the hooks, the update job and every harness you did not opt out of.
 
 Read the [Security Guide](docs/SECURITY.md) before exposing any service. Details: [Setup Reference](docs/setup-reference.md).

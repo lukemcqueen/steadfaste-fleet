@@ -12,7 +12,6 @@ PATHS = INSTALL / "paths.inc.sh"
 FIX_TEXT = "rerun ops/install/install.sh (or quick-start.sh) from your clone, or fix or remove"
 SEAMS = {
     "FLEET_TEST_FAIL_AT": "",
-    "FLEET_BASH4_CANDIDATES": "/opt/homebrew/bin/bash:/usr/local/bin/bash:/opt/local/bin/bash",
     "FLEET_TTY": "/dev/tty",
     "FLEET_SCAN_ROOTS": "/home:/opt:/srv:/var/www:/var/repo:/Users",
     "FLEET_TEST_CLONE_URL": "https://github.com/lukemcqueen/steadfaste-fleet.git",

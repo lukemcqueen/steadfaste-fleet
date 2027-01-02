@@ -47,7 +47,6 @@ fleet_deploy_dir() {
 _fleet_seam_default() {
   case "$1" in
     FLEET_TEST_FAIL_AT)     printf '%s' "" ;;
-    FLEET_BASH4_CANDIDATES) printf '%s' "/opt/homebrew/bin/bash:/usr/local/bin/bash:/opt/local/bin/bash" ;;
     FLEET_TTY)              printf '%s' "/dev/tty" ;;
     FLEET_SCAN_ROOTS)       printf '%s' "/home:/opt:/srv:/var/www:/var/repo:/Users" ;;
     FLEET_TEST_CLONE_URL)   printf '%s' "https://github.com/lukemcqueen/steadfaste-fleet.git" ;;

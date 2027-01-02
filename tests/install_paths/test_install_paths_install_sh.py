@@ -170,7 +170,7 @@ def test_inline_block_defines_functions_only():
 def test_remote_absent_src_is_cloned_and_its_installer_takes_the_local_path(
         fleet_env, source_template):
     fleet_env.stub_doctor()
-    r = remote(fleet_env, extra_env={"FLEET_TEST_CLONE_URL": str(source_template),
+    r = remote(fleet_env, extra_env={"FLEET_TEST_CLONE_URL": source_template.as_uri(),
                                      "FLEET_TEST_FAIL_AT": "fleet-update-early"})
     src = fleet_env.home / "steadfaste-fleet"
     assert (src / ".git").is_dir(), r.stderr[-2000:]
@@ -310,17 +310,15 @@ def test_remote_predating_clone_aborts_unmodified(fleet_env):
 
 
 @needs_bash32
-def test_remote_to_local_under_bash32_with_a_bash4_present(fleet_env, source_template):
-    """I1 → I2 entirely under /bin/bash 3.2 (the fleet-update.sh re-exec needs bash 4)."""
-    assert BASH4, "a bash >= 4 must exist for fleet-update.sh"
+def test_remote_to_local_under_bash32(fleet_env, source_template):
+    """I1 → I2 entirely under /bin/bash 3.2."""
     fleet_env.stub_doctor()
     r = remote(fleet_env, interp=BASH32,
-               extra_env={"FLEET_TEST_CLONE_URL": str(source_template),
-                          "FLEET_TEST_FAIL_AT": "fleet-update-early",
-                          "FLEET_BASH4_CANDIDATES": BASH4})
+               extra_env={"FLEET_TEST_CLONE_URL": source_template.as_uri(),
+                          "FLEET_TEST_FAIL_AT": "fleet-update-early"})
     out = r.stdout + r.stderr
     assert "unbound variable" not in out and "syntax error" not in out, out[-3000:]
-    assert (fleet_env.home / "steadfaste-fleet/.git").is_dir()
+    assert (fleet_env.home / "steadfaste-fleet/.git").is_dir(), r.stderr[-2000:]
     assert "simulated failure" in r.stderr and "deploy (fleet-update.sh --no-wire" in out
 
 
@@ -377,9 +375,8 @@ def test_install_sh_check_reports_without_prompting_or_brew(fleet_env):
     fleet_env.stub("brew")
     before = fleet_env.snapshot()
     r = fleet_env.run(["bash", clone / "ops/install/install.sh", "--check"],
-                      extra_env={"FLEET_ASSUME_YES": "1",
-                                 "FLEET_BASH4_CANDIDATES": str(fleet_env.tmp / "none")})
-    assert r.returncode == 1 and "bash >= 4 is required" in r.stderr
+                      extra_env={"FLEET_ASSUME_YES": "1"})
+    assert r.returncode == 0, (r.stdout, r.stderr)
     assert fleet_env.calls_of("brew") == []
     assert fleet_env.snapshot() == before
 
