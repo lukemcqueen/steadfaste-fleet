@@ -792,6 +792,9 @@ def test_rejected_combined_merge_retains_its_pinned_recovery_commit_through_gc(t
 
 
 def test_legacy_clone_staging_survives_an_unresolved_guard(host, monkeypatch):
+    import fcntl
+    from contextlib import ExitStack
+
     monkeypatch.setenv("HOME", str(host.tmp))
     deploy_state = host.tmp / ".steadfaste-fleet" / "state"
     deploy_state.mkdir(parents=True)
@@ -808,16 +811,24 @@ def test_legacy_clone_staging_survives_an_unresolved_guard(host, monkeypatch):
             clone.mkdir()
             (clone / "in-use").touch()
             stages.append(clone)
-            host.land._arm_process_hold(kwargs["lock_fd"])
+            # Simulate a supervisor that died after handing a live lease to
+            # its clone. Only that lease should keep recovery suspended.
+            fd = kwargs["lock_fd"]
+            host.land._arm_process_hold(fd, repo.common)
+            lease = stack.enter_context(host.land._job_lease(fd))
+            owner = stack.enter_context(lease.open("rb"))
+            fcntl.flock(owner, fcntl.LOCK_EX)
             raise host.land.Stop("fixture clone guard failure")
         return real_out(tree, *args, **kwargs)
 
     monkeypatch.setattr(host.land, "out", interrupted_out)
     with (repo.dir / "run.lock").open("a+") as lock:
-        with pytest.raises(host.land.Stop, match="fixture clone guard failure"):
-            host.land.Landing(repo, lock.fileno()).legacy_recovery_checkout(tip)
-        assert host.land._process_hold_pending(lock)
-        assert (stages[0] / "in-use").is_file()
+        with ExitStack() as stack:
+            with pytest.raises(host.land.Stop, match="fixture clone guard failure"):
+                host.land.Landing(repo, lock.fileno()).legacy_recovery_checkout(tip)
+            assert host.land._process_hold_pending(lock)
+            assert (stages[0] / "in-use").is_file()
+        assert not host.land._process_hold_pending(lock)
 
 
 @pytest.mark.parametrize("interrupted", [False, True])
