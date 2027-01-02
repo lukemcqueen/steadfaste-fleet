@@ -257,7 +257,8 @@ def find_volume_delete(command: str, lex: Any, depth: int = 0) -> Optional[str]:
                     nested.append(_shell_whitespace(text) if options.rfind("e") > options.rfind("E") else text)
                 elif producer and producer[0].rsplit("/", 1)[-1] == "printf":
                     nested.append(_printf_text(producer[1:]))
-                nested += [w.value for w in source.words if re.search(r"\s", w.value)]
+                else:
+                    nested += [w.value for w in source.words if re.search(r"\s", w.value)]
                 nested += list(source.heredocs)
                 source = source.piped_from
         for inner in nested:
