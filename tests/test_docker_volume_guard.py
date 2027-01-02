@@ -65,6 +65,10 @@ def _decision(command, detector_path=DETECTOR_PATH):
     "sudo -u worker docker --context compose compose down --volumes",
     "docker volume ls -q | xargs -n 1 docker volume rm",
     "env REGION=test docker compose down -v",
+    "env -S 'docker volume rm x'",
+    "env --split-string='docker volume --context prod rm x'",
+    "env -S 'docker volume' rm x",
+    "env -S'docker compose down -v'",
     "docker compose --profile exec --project-name run rm -v db",
     "docker-compose -f run --project-directory exec down --volumes",
     "bash -c 'docker\tvolume\trm\tx'",
@@ -94,6 +98,8 @@ def test_volume_deletion_is_refused(command):
     "docker-compose run --rm -v data:/data web ls",
     "echo 'docker volume rm x' | grep volume",
     "echo docker volume rm x",
+    "env -S 'echo docker volume rm x'",
+    "printf '%s' 'env -S docker volume rm x'",
     "printf '%s ' docker volume prune",
     "grep docker volume rm x",
     "ssh host echo docker volume rm x",
@@ -113,3 +119,18 @@ def test_missing_lexer_still_refuses(tmp_path):
     assert _decision("docker volume rm x", tmp_path / "absent.py")
     assert _decision("docker compose down -v", tmp_path / "absent.py")
     assert _decision("docker volume ls", tmp_path / "absent.py") is None
+
+
+@pytest.mark.parametrize("command", [
+    "docker volume --context prod rm x",
+    "docker system --context prod prune --volumes",
+    "docker compose --context prod down -v",
+])
+def test_degraded_lexer_catches_persistent_options(command, tmp_path, monkeypatch):
+    assert _decision(command, tmp_path / "absent.py")
+
+    def broken_lexer(_command):
+        raise ValueError("lexer failure")
+
+    monkeypatch.setattr(HOOK, "load_detector", lambda path: type("Detector", (), {"lex": broken_lexer}))
+    assert _decision(command)

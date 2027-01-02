@@ -4,6 +4,8 @@
 and its archive made the doctor FAIL and could block a push (2026-12-31).
 """
 import sys
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -27,7 +29,7 @@ class Results:
 @pytest.fixture
 def run_check(monkeypatch):
     """Run the real bus check against a scripted queue; returns (status, seconds slept)."""
-    def run(looks):
+    def run(looks, latency=0):
         sent, slept, seen = {}, [], iter(looks)
         last = looks[-1]
 
@@ -35,7 +37,9 @@ def run_check(monkeypatch):
             sent.update(msg)
             return {"msg_id": "1"}
 
-        def info(queue):
+        def info(queue, deadline):
+            assert sum(slept) < deadline
+            slept.append(min(latency, deadline - sum(slept)))
             result = next(seen, last)
             if isinstance(result, Exception):
                 raise result
@@ -51,6 +55,7 @@ def run_check(monkeypatch):
             monkeypatch.setattr(fleet_bus, name, fake)
         monkeypatch.setattr(checks, "_bus_queue_info", info)
         monkeypatch.setattr(checks.time, "sleep", slept.append)
+        monkeypatch.setattr(checks.time, "monotonic", lambda: sum(slept))
         res = Results()
         checks._check_bus_e2e(res)
         return res.rows["Bus stuck msgs"][0], sum(slept)
@@ -73,9 +78,30 @@ def test_persistent_processing_counts_warn_after_the_settle_window(run_check):
 
 def test_continuous_turnover_does_not_block_a_push(run_check):
     # A different message can be active on every poll with no empty interval.
-    polls = checks.STUCK_MSG_SETTLE_S // checks.STUCK_MSG_POLL_S + 1
+    polls = checks.STUCK_MSG_SETTLE_S // checks.STUCK_MSG_POLL_S
     looks = [dict(BUSY, processing=1 + i % 2) for i in range(polls)]
     assert run_check(looks) == ("WARN", checks.STUCK_MSG_SETTLE_S)
+
+
+def test_slow_responses_count_against_the_same_deadline(run_check):
+    assert run_check([BUSY, BUSY, BUSY, IDLE], latency=7) == ("WARN", 20)
+
+
+def test_authentication_retry_uses_remaining_time(monkeypatch):
+    elapsed = []
+    monkeypatch.setattr(checks.time, "monotonic", lambda: sum(elapsed))
+    monkeypatch.setattr(fleet_bus, "FLEET_BUS_TOKEN", "fixture")
+    monkeypatch.setattr(fleet_bus, "FLEET_BUS_AUTH", "fixture")
+    monkeypatch.setattr(fleet_bus, "BUS_URL", "http://localhost")
+
+    def rejected(request, timeout):
+        elapsed.append(timeout)
+        raise urllib.error.HTTPError(request.full_url, 401, "unauthorized", {}, None)
+
+    monkeypatch.setattr(urllib.request, "urlopen", rejected)
+    with pytest.raises(urllib.error.HTTPError):
+        checks._bus_queue_info("inbox", 10)
+    assert elapsed == [8, 2]
 
 
 def test_an_idle_queue_is_not_waited_for(run_check):

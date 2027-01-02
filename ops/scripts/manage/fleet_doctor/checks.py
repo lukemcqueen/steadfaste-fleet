@@ -3249,7 +3249,7 @@ STUCK_MSG_SETTLE_S = 20
 STUCK_MSG_POLL_S = 2
 
 
-def _bus_queue_info(queue):
+def _bus_queue_info(queue, deadline):
   """The bus's own row for a queue: {name, depth, processing, dlq, parent, created}."""
   import base64
   import urllib.error
@@ -3268,22 +3268,29 @@ def _bus_queue_info(queue):
     if creds:
       req.add_header("Authorization", f"{scheme} {creds}")
     try:
-      return json.loads(urllib.request.urlopen(req, timeout=8).read().decode())
+      remaining = deadline - time.monotonic()
+      if remaining <= 0:
+        raise TimeoutError("Queue observation window expired")
+      with urllib.request.urlopen(req, timeout=min(8, remaining)) as response:
+        return json.loads(response.read().decode())
     except urllib.error.HTTPError as e:
       if e.code not in (401, 403) or scheme == attempts[-1][0]:
         raise
   raise RuntimeError("no auth scheme accepted by bus")
 
 
-def _settled_queue_counts(get_info, sleep=None):
-  """(pending, processing), looking again until nothing is in 'processing' or time is up."""
-  sleep = sleep or time.sleep
-  info = get_info()
-  for _ in range(STUCK_MSG_SETTLE_S // STUCK_MSG_POLL_S):
-    if not info.get("processing", 0):
+def _settled_queue_counts(get_info):
+  """Share one monotonic budget across all polls, sleeps and authentication attempts."""
+  deadline = time.monotonic() + STUCK_MSG_SETTLE_S
+  info = get_info(deadline)
+  while info.get("processing", 0):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
       break
-    sleep(STUCK_MSG_POLL_S)
-    info = get_info()
+    time.sleep(min(STUCK_MSG_POLL_S, remaining))
+    if time.monotonic() >= deadline:
+      break
+    info = get_info(deadline)
   return info.get("depth", 0), info.get("processing", 0)
 
 
@@ -3428,11 +3435,11 @@ def _check_bus_e2e(res):
   # One look is not enough: a healthy message is in 'processing' too, between the
   # handler's read and its archive (it blocked a push that way, 2026-12-31).
   try:
-    pending_count, processing_count = _settled_queue_counts(lambda: _bus_queue_info(queue))
+    pending_count, processing_count = _settled_queue_counts(lambda deadline: _bus_queue_info(queue, deadline))
     if processing_count > 0:
       # Counts alone cannot distinguish a stuck message from healthy turnover.
       res.add("Bus stuck msgs", "WARN",
-          f"{queue} stayed busy for {STUCK_MSG_SETTLE_S}s. "
+          f"{queue} stayed busy during the {STUCK_MSG_SETTLE_S}s check. "
           f"{processing_count} message(s) processing at the last check.",
           "Check individual message ages and handler logs for stalled delivery")
     elif pending_count > 0:

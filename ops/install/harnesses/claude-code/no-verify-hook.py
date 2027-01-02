@@ -82,7 +82,7 @@ _SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "su"}
 _SSH_OPTIONS = {"-B", "-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", "-L",
                 "-l", "-m", "-O", "-o", "-p", "-Q", "-R", "-S", "-W", "-w"}
 VOLUME_FALLBACK = re.compile(
-    r"(?:docker|podman)[\s\S]*?(?:\bvolume\s+(?:rm|remove|prune)\b|--volumes\b"
+    r"(?:docker|podman)[\s\S]*?(?:\bvolume\b[^;&|\n]*?\b(?:rm|remove|prune)\b|--volumes\b"
     r"|\b(?:down|rm)\b[^;&|\n]*\s-[a-z]*v)")
 
 
@@ -103,7 +103,7 @@ _WRAPPER_OPTIONS = {
     "doas": {"-u", "-C"},
     "xargs": {"-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a", "-i", "--replace",
               "--max-args", "--max-procs", "--max-lines", "--delimiter", "--arg-file"},
-    "env": {"-u", "--unset", "-C", "--chdir", "-P"},
+    "env": {"-u", "--unset", "-C", "--chdir", "-P", "-S", "--split-string"},
     "timeout": {"-s", "--signal", "-k", "--kill-after"},
     "gtimeout": {"-s", "--signal", "-k", "--kill-after"},
     "command": set(), "exec": set(), "nohup": set(), "nice": {"-n", "--adjustment"},
@@ -120,13 +120,24 @@ def _after_options(args: list, takes_value: set) -> list:
     return args[i:]
 
 
-def _command_words(values: list) -> list:
+def _command_words(values: list, nested: list) -> list:
     """Unwrap command prefixes only. Arguments to echo, printf and grep are data."""
     while values:
         head = values[0].rsplit("/", 1)[-1]
         if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", values[0]) or head in ("!", "{", "if", "then", "do", "else"):
             values = values[1:]
         elif head in _WRAPPER_OPTIONS:
+            if head == "env":
+                for index, arg in enumerate(values[1:], 1):
+                    if arg in ("-S", "--split-string"):
+                        nested.append(" ".join(values[index + 1:]))
+                        return []
+                    if arg.startswith(("--split-string=", "-S")):
+                        split = arg.partition("=")[2] if arg.startswith("--") else arg[2:]
+                        nested.append(" ".join([split, *values[index + 1:]]))
+                        return []
+                    if not arg.startswith("-") and "=" not in arg:
+                        break
             values = _after_options(values[1:], _WRAPPER_OPTIONS[head])
             if head in ("timeout", "gtimeout"):
                 values = values[1:]  # duration
@@ -158,9 +169,9 @@ def find_volume_delete(command: str, lex: Any, depth: int = 0) -> Optional[str]:
     if depth > 8:
         return "command nests too deeply to verify"
     for seg in lex(command):
-        values = _command_words([w.value for w in seg.words])
-        name = values[0].rsplit("/", 1)[-1] if values else ""
         nested = [inner for w in seg.words for inner in w.subst]
+        values = _command_words([w.value for w in seg.words], nested)
+        name = values[0].rsplit("/", 1)[-1] if values else ""
         if name in ("docker", "podman", "docker-compose"):
             reason = _docker_verdict(name, values[1:])
             if reason:
