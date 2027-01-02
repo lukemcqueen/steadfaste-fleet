@@ -564,6 +564,38 @@ def test_an_absolute_or_prefixed_path_still_names_the_file(repo):
     assert ts.select(repo, ["a/utils.py"])["verdict"] == "full-required"
 
 
+def test_grouped_keys_match_only_complete_literals_and_keep_deleted_paths(repo):
+    paths = ["a/001.json", "b/002.json", "old/001.json"]
+    files = paths[:2] + ["reader.py", "tests/test_reader.py"]
+    _write(repo, {"reader.py": "P = 'a/001.json'; Q = '002.jsonx'", "tests/test_reader.py": "import reader"})
+    result = ts.select(repo, paths, files=files, durations={})
+    assert result["tests"] == [{"file": "tests/test_reader.py", "reasons": [
+        "names reader.py, which uses a/001.json", "names reader.py, which uses old/001.json"]}]
+    assert [r.split(":")[0] for r in result["full_reasons"][:-1]] == paths[1:]
+
+
+def test_repeated_chapters_share_source_search_but_not_coverage(repo, monkeypatch):
+    chapters = [f"books/{i}/001.json" for i in range(1200)]
+    files = chapters + ["reader.py", "tests/test_reader.py", "tests/test_exact.py"]
+    _write(repo, {"reader.py": "P = '001.json'", "tests/test_reader.py": "import reader",
+                  "tests/test_exact.py": "P = '/checkout/books/17/001.json'"})
+    # A bare name selects the reader's tests for every chapter. Only the exact
+    # path proves coverage. Count searches instead of relying on a wall clock.
+    searches = []
+    original = ts._exact_paths
+
+    def count(text, name, group):
+        searches.append(name)
+        return original(text, name, group)
+
+    monkeypatch.setattr(ts, "_exact_paths", count)
+    result = ts.select(repo, chapters, files=files, durations={})
+    assert result["test_files"] == ["tests/test_exact.py", "tests/test_reader.py"]
+    assert result["full_reasons"][:-1] == [
+        f"{p}: no test names it and ops/test-map.txt has no entry for it" for p in chapters if p != chapters[17]]
+    assert searches.count("001.json") == 2
+
+
 def test_summary_only_changes_the_human_report():
     result = {
         "changed": ["a.py"], "verdict": "full-required", "full_reasons": ["reason"],
