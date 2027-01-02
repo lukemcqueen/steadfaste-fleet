@@ -236,8 +236,8 @@ if [[ ${#pytest_args[@]} -eq 0 && -f tests/plugins/fleet_pytest_progress.py && -
   if [[ "$workers" -gt 1 ]]; then
     pytest_args=(-n "$workers" --dist loadfile)
     if [[ -f ops/scripts/fleet-land.py ]]; then
-      # Large batches left two workers running all the slow landing cases.
-      pytest_args=(-n "$workers" --dist load --maxschedchunk=4)
+      # Idle workers can take slow recovery cases from a busy worker's queue.
+      pytest_args=(-n "$workers" --dist worksteal)
     fi
   fi
 fi

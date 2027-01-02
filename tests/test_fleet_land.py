@@ -3179,19 +3179,17 @@ def test_the_hourly_check_can_take_over_ready_work_with_a_live_peer(host):
 @pytest.mark.parametrize('stale_process', [False, True])
 def test_two_landers_at_once_push_once(host, stale_process):
     if stale_process and sys.platform != 'darwin':
-        pytest.skip('uses the actual Darwin guard and birth-fenced census')
+        pytest.skip('uses the Darwin job classifier')
     topic = host.branch("one", 1)
     host.close(topic)
     host.runner("sleep 1")
     script = host.scripts / 'fleet-land.py'
     if stale_process:
-        # Inject one stale kernel-table row into the detached worktree guard.
-        # The real orphan classifier and later real fenced census must settle it.
+        # A stale row with no job or checkout evidence must never make this
+        # release wait for a host-wide census while other repos run.
         hook = '''if sys.argv[1:2] == ['_guard'] and 'worktree' in sys.argv and 'add' in sys.argv:
     load = _lib
     read_identity = _darwin_process_identity
-    read_repo = _darwin_process_repo
-    certify = _darwin_job_gone
     phantom_pid = 2_000_000_000
     state = Path(os.environ['STEADFASTE_STATE_DIR'])
 
@@ -3219,14 +3217,11 @@ def test_two_landers_at_once_push_once(host, stale_process):
         return identity, lambda pid: pid == phantom_pid or same_user(pid)
 
     def fixture_census(generation):
-        result = certify(generation)
-        if result and (state / 'transient-process-observed').is_file():
-            (state / 'transient-process-census-passed').touch()
-        return result
+        (state / 'unexpected-host-census').touch()
+        return False
 
     _lib = fixture_library
     _darwin_process_identity = fixture_identity
-    _darwin_process_repo = lambda pid: common_dir(sys.argv[sys.argv.index('-C') + 1]) if pid == phantom_pid else read_repo(pid)
     _darwin_job_gone = fixture_census
 
 '''
@@ -3241,7 +3236,7 @@ def test_two_landers_at_once_push_once(host, stale_process):
     assert host.on_main(topic)
     if stale_process:
         assert (host.state / 'transient-process-observed').is_file()
-        assert (host.state / 'transient-process-census-passed').is_file()
+        assert not (host.state / 'unexpected-host-census').exists()
 
 
 def test_known_bad_changes_that_pass_alone_and_fail_together(host):

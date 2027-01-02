@@ -44,6 +44,25 @@ def test_guard_scopes_unmarked_orphans_to_the_shared_git_directory(land, monkeyp
     assert unresolved == {(124, 106), (128, None), (129, None)}
 
 
+def test_foreign_process_exiting_during_lookup_does_not_hold_the_release(land, monkeypatch):
+    # A short-lived worker in a different checkout can exit between the
+    # initial process table and the cwd lookup. Its PID is not job evidence.
+    ids = {123: (105, 1), 124: (106, 1)}
+
+    def lookup_repo(pid):
+        ids.pop(pid, None)
+        return None
+
+    monkeypatch.setattr(land, "_darwin_process_repo", lookup_repo)
+    unresolved = {(124, 106)}
+    ambiguous = land._darwin_ambiguous_orphans(
+        [(123, 1, 123, False), (124, 1, 124, False)], (ids.get, lambda _: True),
+        lambda _: None, set(), {100}, set(), lambda _: True, set(), unresolved,
+        repo_common="/this/.git")
+    assert ambiguous == {124}
+    assert unresolved == {(124, 106)}
+
+
 def test_a_different_landing_job_does_not_hold_this_release(land, monkeypatch):
     rows = [(123, 1, 123, False), (124, 1, 124, False)]
     ids = {123: (105, 1), 124: (106, 1)}
