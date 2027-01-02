@@ -28,8 +28,9 @@ fi
 
 # A guarded landing runs the pinned update and verifies it after the fast-forward.
 # Ordinary pulls, stale tokens and unavailable helpers all take the normal path.
-if [[ -n "${FLEET_DEPLOYMENT_MERGE:-}" ]] &&
-   python3 "${HOME}/.steadfaste-fleet/scripts/fleet-land.py" deployment-merge --repo "$REPO_ROOT"; then
+LANDING_WORKER="${HOME}/.steadfaste-fleet/scripts/fleet-land.py"
+if [[ -n "${FLEET_DEPLOYMENT_MERGE:-}" && -r "$LANDING_WORKER" ]] &&
+   python3 "$LANDING_WORKER" deployment-merge --repo "$REPO_ROOT"; then
   echo "━━━ post-merge: pinned Fleet deployment will update and verify this commit ━━━"
   exit 0
 fi

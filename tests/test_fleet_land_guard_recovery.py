@@ -40,8 +40,8 @@ def test_guard_scopes_unmarked_orphans_to_the_shared_git_directory(land, monkeyp
     ambiguous = land._darwin_ambiguous_orphans(
         rows, (ids.get, lambda _: True), lambda pid: pid in {129, 130}, known, {100}, set(), lambda _: True,
         set(), unresolved, repo_common="/this/.git")
-    assert ambiguous == {124, 126, 128, 129} and known == {125, 130}
-    assert unresolved == {(124, 106), (126, 108), (128, None), (129, None)}
+    assert ambiguous == {124, 126, 127, 128, 129} and known == {125, 130}
+    assert unresolved == {(124, 106), (126, 108), (127, None), (128, None), (129, None)}
 
 
 def test_live_orphan_with_unreadable_checkout_remains_unresolved(land, monkeypatch):
@@ -70,8 +70,8 @@ def test_foreign_process_exiting_during_lookup_does_not_hold_the_release(land, m
     monkeypatch.setattr(land, "_darwin_process_repo", lookup_repo)
     unresolved = {(124, 106)}
     ambiguous = land._darwin_ambiguous_orphans(
-        [(123, 1, 123, False), (124, 1, 124, False)], (ids.get, lambda _: True),
-        lambda _: None, set(), {100}, set(), lambda _: True, set(), unresolved,
+        [(123, 1, 123, False), (124, 1, 124, False), (125, 1, 125, False)], (ids.get, lambda _: True),
+        lambda _: None, set(), {100}, set(), lambda pid: pid != 125, set(), unresolved,
         repo_common="/this/.git")
     assert ambiguous == {124}
     assert unresolved == {(124, 106)}

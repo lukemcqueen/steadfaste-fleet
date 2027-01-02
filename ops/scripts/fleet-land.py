@@ -304,10 +304,17 @@ def _darwin_ambiguous_orphans(rows, lookup, marker, known, related, baseline, li
         unresolved.add((pid, generation))
 
     def belongs_to_release(pid):
-        # A missing process identity alone cannot reserve this repository.
-        # Preserve a previous observation and any positive job or checkout match.
-        return (not repo_common or any(seen == pid for seen, _ in unresolved)
-                or marker(pid) is True or _darwin_process_repo(pid) == repo_common)
+        # A live process with neither readable identity nor checkout remains
+        # unresolved. Recheck after the lookup to discard a vanished PID.
+        if not repo_common or any(seen == pid for seen, _ in unresolved):
+            return True
+        inherited = marker(pid)
+        if inherited == "other-job":
+            return False
+        if inherited is True:
+            return True
+        other = _darwin_process_repo(pid)
+        return other == repo_common or (other is None and live(pid))
 
     for pid, ppid, _, zombie in rows:
         if zombie or (pid not in known and ppid != 1 and pid in baseline):

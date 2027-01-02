@@ -21,24 +21,38 @@ def test_only_live_deployment_merge_defers_the_second_update(tmp_path, monkeypat
     hook.chmod(0o755)
     installed = tmp_path / ".steadfaste-fleet/scripts"
     installed.mkdir(parents=True)
-    (installed / "fleet-land.py").symlink_to(host.scripts / "fleet-land.py")
+    helper = installed / "fleet-land.py"
+    helper.symlink_to(host.scripts / "fleet-land.py")
+    _pinned_recovery_scripts(host, include_policy=True)
     updater = host.main / "ops/scripts/fleet-update.sh"
-    updater.parent.mkdir(parents=True)
     runs = tmp_path / "updates"
-    base = host.commit(host.main, "ops/scripts/fleet-update.sh", f'echo update >> "{runs}"\n')
+    updater.write_text(f'# fleet-pinned-deploy-v1\necho "update $*" >> "{runs}"\n')
+    (updater.parent / "fleet-dogfood.sh").write_text(
+        'bash "$(dirname "$0")/fleet-update.sh" --pinned-tip="${2#--deploy-tip=}"\n')
+    (updater.parent / "manage/verify-landed.py").write_text(
+        f"import sys\nwith open({str(runs)!r}, 'a') as log:\n"
+        "    print('verify', sys.argv[sys.argv.index('--tip') + 1], file=log)\n")
+    host.commit(host.main, "fixture.txt", "instrument pinned deployment\n")
     git(host.main, "push", "origin", "main")
-    tip = git(host.branch("topic"), "rev-parse", "HEAD")
-    host.land.write_json(repo.pending_deployment, {"status": "pending", "base": base, "tip": tip})
+    topic = host.branch("topic")
+    tip = git(topic, "rev-parse", "HEAD")
+    host.test_receipt(topic)
+    host.close(topic)
+    result = host.run()
+    assert result["deployment"]["status"] == "verified"
+    assert runs.read_text().splitlines() == [f"update --pinned-tip={tip}", f"verify {tip}"]
+    assert git(host.main, "rev-parse", "HEAD") == tip
+
+    # Exercise the real hook with no token, a stale token and a missing helper.
     with (repo.dir / "run.lock").open("a+") as lock:
         host.land.fcntl.flock(lock, host.land.fcntl.LOCK_EX)
-        worker = host.land.Landing(repo, lock.fileno())
-        worker.fast_forward_deployment_checkout(worker.previous["deployment"], tip, {})
-        assert not runs.exists()
-        # The same journal and even an unrelated holder do not identify a new merge.
-        monkeypatch.setenv("FLEET_DEPLOYMENT_MERGE", "stale")
-        git(host.main, "reset", "--hard", base)
-        git(host.main, "merge", "--ff-only", tip)
-        assert runs.read_text() == "update\n"
+        for mode in ("ordinary", "stale", "missing"):
+            if mode != "ordinary":
+                monkeypatch.setenv("FLEET_DEPLOYMENT_MERGE", "stale")
+            if mode == "missing":
+                helper.unlink()
+            git(host.main, "merge", "--ff-only", host.commit(topic, mode + ".txt", mode))
+        assert runs.read_text().splitlines()[2:] == ["update "] * 3
 
 
 def test_guarded_fast_forward_will_not_move_an_operator_branch(tmp_path, monkeypatch):
@@ -143,7 +157,15 @@ def test_candidate_push_cannot_skip_protected_changes_since_last_verified_deploy
     monkeypatch.setattr(host.land.Landing, "tests", lambda _, __, base, full: tested.append((base, full)) or "")
     worker = host.land.Landing(repo)
     records = repo.records()
-    assert host.land.Landing(host.land.Repo(candidate)).review_gap(advanced, tip) == verified
+    candidate_repo = host.land.Repo(candidate)
+    assert host.land.Landing(candidate_repo).review_gap(advanced, tip) == verified
+    assert host.land.Landing(candidate_repo).review_gap(verified, tip) == ""
+    host.land.write_json(repo.last, {"deployment": {"status": "pending", "base": verified, "tip": advanced}})
+    with pytest.raises(host.land.Stop, match="deployment recovery is pending"):
+        host.land.Landing(candidate_repo).review_gap(advanced, tip)
+    host.land.write_json(repo.last, {"deployment": {"base": verified, "tip": advanced, "status": "verified"}})
+    assert host.land.Landing(candidate_repo).review_gap(advanced, tip) == ""
+    host.land.write_json(repo.last, {"deployment": {"base": verified, "tip": verified, "status": "verified"}})
     with pytest.raises(host.land.Stop, match=f"{verified}\\.\\.{tip}"):
         worker.attempt(records)
     assert git(host.origin, "rev-parse", "main") == advanced and not hook_marker.exists()

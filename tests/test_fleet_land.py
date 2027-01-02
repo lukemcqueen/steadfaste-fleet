@@ -3190,6 +3190,7 @@ def test_two_landers_at_once_push_once(host, stale_process):
         hook = '''if sys.argv[1:2] == ['_guard'] and 'worktree' in sys.argv and 'add' in sys.argv:
     load = _lib
     read_identity = _darwin_process_identity
+    read_repo = _darwin_process_repo
     phantom_pid = 2_000_000_000
     state = Path(os.environ['STEADFASTE_STATE_DIR'])
 
@@ -3222,6 +3223,7 @@ def test_two_landers_at_once_push_once(host, stale_process):
 
     _lib = fixture_library
     _darwin_process_identity = fixture_identity
+    _darwin_process_repo = lambda pid: '/other/.git' if pid == phantom_pid else read_repo(pid)
     _darwin_job_gone = fixture_census
 
 '''
