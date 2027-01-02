@@ -142,6 +142,73 @@ def test_interrupted_dispatch_recovers_without_running_the_job(tmp_path, monkeyp
     assert not host.land.landing_running(repo)
 
 
+@pytest.mark.parametrize("damage", ["no-repo", "no-job", "no-identity", "no-protocol", "bad-lock", "bad-scope"])
+def test_damaged_preparation_cannot_dispatch(tmp_path, monkeypatch, damage):
+    host = Host(tmp_path, monkeypatch)
+    repo = host.land.Repo(host.main)
+    repo.dir.mkdir(parents=True)
+    path = repo.dir / "run.lock"
+    ready = tmp_path / "executed"
+    cmd = [sys.executable, "-c", "import sys; open(sys.argv[1], 'w').close()", str(ready)]
+    with path.open("a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        host.land._arm_process_hold(lock.fileno(), repo.common)
+        evidence = host.land.read_json(path)
+        if damage in {"no-repo", "no-identity"}:
+            del evidence["repo_common"]
+        if damage in {"no-job", "no-identity"}:
+            del evidence["job_id"]
+        if damage == "no-protocol":
+            del evidence["protocol"]
+        if damage == "bad-lock":
+            evidence["lock"] = "wrong-inode"
+        if damage == "bad-scope":
+            evidence["staging"] = 0
+        host.land._write_process_hold(lock.fileno(), evidence)
+        guard = [sys.executable, str(host.scripts / "fleet-land.py"), "_guard", "3", "capture",
+                 f"--lock-fd={lock.fileno()}", *cmd]
+        result = subprocess.run(guard, cwd=host.main, pass_fds=(lock.fileno(),), capture_output=True, timeout=5)
+        assert result.returncode != 0
+        assert not ready.exists()
+        assert host.land.read_json(path) == evidence
+
+
+def test_legacy_supervisor_cannot_authorize_same_boot_recovery(tmp_path, monkeypatch):
+    host = Host(tmp_path, monkeypatch)
+    repo = host.land.Repo(host.main)
+    repo.dir.mkdir(parents=True)
+    path = repo.dir / "run.lock"
+    legacy = tmp_path / "legacy-guard.py"
+    # The old Linux launch path passed no lease to the guarded command and
+    # published no activation record. Simulate supervisor loss after dispatch.
+    legacy.write_text("""import os, subprocess, sys
+subprocess.Popen(sys.argv[5:], stdin=subprocess.DEVNULL, close_fds=True,
+                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+os._exit(1)
+""")
+    ready, release = tmp_path / "ready", tmp_path / "release"
+    command = [sys.executable, "-c", """import sys, time
+from pathlib import Path
+Path(sys.argv[1]).touch()
+for _ in range(150):
+    if Path(sys.argv[2]).exists(): break
+    time.sleep(0.02)
+""", str(ready), str(release)]
+    try:
+        with path.open("a+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with pytest.raises(host.land.Stop, match="landing recovery held"):
+                host.land._timed_command(command, 5, lock.fileno(), cwd=host.main, guard_script=legacy)
+        deadline = time.monotonic() + 2
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert ready.exists()
+        with path.open("a+") as lock:
+            assert host.land._process_hold_pending(lock)
+    finally:
+        release.touch()
+
+
 def test_launcher_cannot_execute_when_the_hold_fsync_fails(tmp_path, monkeypatch):
     host = Host(tmp_path, monkeypatch)
     ready = tmp_path / "executed"

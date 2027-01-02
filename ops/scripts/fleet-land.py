@@ -75,6 +75,9 @@ COMBINED_REVIEW_REF = "refs/fleet/landing-combined-review"
 CANDIDATE_BRANCH = "ci/fleet-landing/"
 DEPLOY_SNAPSHOT_NAME = re.compile(r"manifest-before-([0-9a-f]{40}|[0-9a-f]{64})-([0-9a-f]{64})\.tsv")
 LANDING_JOB_ID = "FLEET_LANDING_JOB_ID"
+# Pinned recovery workers predating this declaration cannot attest that
+# their children inherited a lease. Preserve their original boot-only hold.
+GUARD_PROTOCOL = "fleet-inherited-lease-v1"
 DEPLOYMENT_MERGE = "FLEET_DEPLOYMENT_MERGE"
 GONE = "the commit that was closed is no longer on this branch (rebased, amended or deleted); close it again"
 TESTS_FAILED = (1, 11)          # ci-offload: failed, or stopped at the suite's own limit. Anything else says nothing.
@@ -143,19 +146,14 @@ def _start_guarded_job(command, lock_fd, queue_fd, lease_fd):
     env.pop(DEPLOYMENT_MERGE, None)
     env.pop(LANDING_JOB_ID, None)
     if lock_fd is not None:
-        hold = json.loads(os.pread(lock_fd, 4096, 0))
-        if hold.get("job_id"):
-            # Only the supervisor that actually passes the descriptors can
-            # certify this protocol. An older pinned guard leaves a legacy hold.
-            actual = _job_repo(command, os.getcwd())
-            if actual != hold["repo_common"]:
-                raise JobNotStarted("the release command changed repositories before launch")
-            if hold.get("staging") is not (queue_fd is not None):
-                raise JobNotStarted("the release job changed scope before launch")
-            write_json(_job_lease_path(actual, staging=hold["staging"]).with_suffix(".json"),
-                       _lease_identity(hold, lease_fd))
-            hold["protocol"] = "inherited-v1"
-            env[LANDING_JOB_ID] = hold["job_id"]
+        hold = _guard_preparation(lock_fd, queue_fd is not None)
+        actual = _job_repo(command, os.getcwd())
+        if actual != hold["repo_common"]:
+            raise JobNotStarted("the release command changed repositories before launch")
+        write_json(_job_lease_path(actual, staging=hold["staging"]).with_suffix(".json"),
+                   _lease_identity(hold, lease_fd))
+        hold["protocol"] = "inherited-v1"
+        env[LANDING_JOB_ID] = hold["job_id"]
         # Only this checkout move can hand its refresh to the pending pinned deploy.
         if command[2:3] == ["_move-checkout"] and command[4:5] == ["merge"]:
             token = os.urandom(16).hex()
@@ -279,6 +277,8 @@ def _process_hold_pending(lock):
     current_boot = _boot_identity()
     if not current_boot:
         return True
+    if "darwin_root" in evidence and evidence.get("protocol"):
+        return True
     if evidence.get("protocol") in {"inherited-v1", "preparing-v1"}:
         if not isinstance(evidence.get("staging"), bool):
             return True
@@ -354,16 +354,27 @@ def _lease_matches(launch, probe):
             or launch.get("lease") == _lock_identity(probe.fileno()))
 
 
+def _guard_preparation(lock_fd, staging):
+    hold = json.loads(os.pread(lock_fd, 4096, 0))
+    common = hold.get("repo_common")
+    if (hold.get("protocol") != "preparing-v1" or hold.get("staging") is not staging
+            or hold.get("lock") != _lock_identity(lock_fd)
+            or not isinstance(common, str) or not common or not _valid_launch(hold, common)):
+        raise Stop("the release preparation is incomplete")
+    path = _job_lease_path(common, staging=staging)
+    if read_json(path.with_suffix(".json")) != _preparation(hold):
+        raise Stop("the release preparation changed before dispatch")
+    return hold
+
+
 @contextmanager
 def _job_lease(lock_fd, *, staging=False):
-    hold = json.loads(os.pread(lock_fd, 4096, 0)) if lock_fd is not None else {}
-    if not hold.get("repo_common"):
+    if lock_fd is None:
         with tempfile.NamedTemporaryFile() as temporary:
             yield Path(temporary.name)
         return
+    hold = _guard_preparation(lock_fd, staging)
     path = _job_lease_path(hold["repo_common"], staging=staging)
-    if hold.get("staging") is not staging or read_json(path.with_suffix(".json")) != _preparation(hold):
-        raise Stop("the release preparation changed before dispatch")
     path.touch(exist_ok=True)
     yield path
 
@@ -437,7 +448,11 @@ def _timed_command(command, limit, lock_fd, *, capture=False, guard_script=None,
     if lock_fd is not None:
         if _process_hold_armed(lock_fd):
             raise Stop("landing recovery held for an unfinished release job")
-        repo_common = _job_repo(command, kwargs.get("cwd") or os.getcwd())
+        # An older supervisor cannot vouch for inherited descriptors, even
+        # when the worker that invokes it understands the new protocol.
+        declaration = f'GUARD_PROTOCOL = "{GUARD_PROTOCOL}"'.encode()
+        compatible = declaration in Path(guard[1]).read_bytes().splitlines()
+        repo_common = _job_repo(command, kwargs.get("cwd") or os.getcwd()) if compatible else ""
         _arm_process_hold(lock_fd, repo_common, staging=queue_fd is not None)
         guard.append(f"--lock-fd={lock_fd}")
     if queue_fd is not None:
@@ -2382,7 +2397,11 @@ def main(argv=None) -> int:
                 return 2
         if not command:
             return 2
-        return _guard_command(command, limit, argv[2] == "capture", lock_fd, queue_fd)
+        try:
+            return _guard_command(command, limit, argv[2] == "capture", lock_fd, queue_fd)
+        except (Stop, OSError, ValueError) as exc:
+            print(f"fleet-land: {exc}", file=sys.stderr)
+            return 125
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("what", choices=["record", "run", "sweep", "status", "deployment-merge", "review-gap"])
     p.add_argument("--base", default="")
