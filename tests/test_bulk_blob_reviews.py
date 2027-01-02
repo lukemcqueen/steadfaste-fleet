@@ -1918,7 +1918,8 @@ def test_complete_cached_coverage_cannot_hide_preparation_refusal(batch, monkeyp
     assert "preparation failed" in result.content[0].text and "active peer" in result.content[0].text
 
 
-@pytest.mark.parametrize("case", ["finish", "timeout", "changed", "model", "replay", "block", "race", "repair"])
+@pytest.mark.parametrize("case", ["finish", "timeout", "changed", "model", "replay", "block", "race", "repair",
+                                  "resolved_model"])
 def test_large_patch_close_resumes_only_exact_sections(batch, monkeypatch, case):
     mod, template, blobs, diffs = batch
     path = "f00.py"
@@ -1954,7 +1955,10 @@ def test_large_patch_close_resumes_only_exact_sections(batch, monkeypatch, case)
                 with mod._db() as conn:
                     conn.execute("UPDATE bulk_path_reviews SET write_id='other', verdict='FINDINGS', findings_json=?",
                                  (json.dumps([_finding("high")]),))
-        return json.dumps({"files": [reply]})
+        text = json.dumps({"files": [reply]})
+        if case == "resolved_model":
+            return mod.CodexReviewText(text, "test:resolved")
+        return text
 
     monkeypatch.setattr(mod, "_call_reviewer", reviewer)
     lock = {"repo_path": "/tmp", "repo_slug": "tmp"}

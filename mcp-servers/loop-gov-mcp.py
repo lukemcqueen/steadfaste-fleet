@@ -2934,13 +2934,16 @@ def _bulk_snapshot(repo, base, head, blobs, rules_rev, conn, *, deadline, max_ca
                              or not _bulk_context_matches(path, saved["batch_context"], keys, (base, head)))):
                     state = json.loads(saved.get("part_state") or "null")
                     previous = 0
-                    if (saved.get("verdict") == "PARTIAL" and saved["reviewer_model"] == reviewer_label
-                            and isinstance(state, list) and len(state) == 5
-                            and state[:3] == [base, head, BULK_REVIEW_FILE_BYTES]
-                            and type(state[3]) is int and type(state[4]) is int and 0 < state[3] < state[4]):
-                        previous = state[3]
+                    # The requested route is known before dispatch. The resolved model
+                    # is verified against the stored verdict after the next reply.
+                    if (saved.get("verdict") == "PARTIAL" and isinstance(state, dict)
+                            and state.get("range") == [base, head] and state.get("limit") == BULK_REVIEW_FILE_BYTES
+                            and state.get("requested") == reviewer_label
+                            and type(state.get("done")) is int and type(state.get("total")) is int
+                            and 0 < state["done"] < state["total"]):
+                        previous = state["done"]
                     next_section = review_part(entry, key[3], BULK_REVIEW_FILE_BYTES, previous, prepare_until)
-                    if previous and next_section[0]["parts"] != state[4]:
+                    if previous and next_section[0]["parts"] != state["total"]:
                         raise ValueError("Saved review section count changed")
                     section = next_section
                 del entry
@@ -3104,8 +3107,10 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
                             json.loads(prior[path]["findings_json"]) + json.loads(row["findings_json"]))
                     if row["verdict"] == "CLEAN" and section["part"] < section["parts"]:
                         row["verdict"] = "PARTIAL"
-                        row["part_state"] = json.dumps([base, head, BULK_REVIEW_FILE_BYTES,
-                                                        section["part"], section["parts"]])
+                        row["part_state"] = json.dumps({
+                            "range": [base, head], "limit": BULK_REVIEW_FILE_BYTES,
+                            "requested": reviewer_label, "done": section["part"], "total": section["parts"],
+                        })
                 if not required_scope.issubset(replies):
                     raise ValueError("No durable replacement was returned for the original blocking review context.")
                 objects = _range_objects(repo, base, head, timeout=min(15, _bulk_seconds_left(deadline)))
@@ -3577,7 +3582,7 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
                 _push_range_blobs(repo) or {}, rules_rev=_rules_rev(template)))
         partial = {path: json.loads(row["part_state"]) for path, row in pb.get("bulk_rows", {}).items()
                    if row["verdict"] == "PARTIAL" and row.get("part_state")}
-        paths_line = "".join(f"  {path}: {state[3]}/{state[4]} sections reviewed\n"
+        paths_line = "".join(f"  {path}: {state['done']}/{state['total']} sections reviewed\n"
                              for path, state in partial.items())
         remaining_paths = [path for path in remaining_paths if path not in partial]
         paths_line += ("  never judged — still need a verdict:\n" + _path_list(remaining_paths)
