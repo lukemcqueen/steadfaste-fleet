@@ -89,6 +89,42 @@ def test_shim_tool_accepts_the_sdk_camelcase_kwarg():
     assert "NOMCP_OK" in r.stdout, f"{r.stdout[-300:]}\n{r.stderr[-500:]}"
 
 
+def test_shim_calltoolresult_accepts_both_kwarg_spellings():
+    """The no-SDK shim must accept BOTH the SDK spelling `isError` (used by the
+    handlers' refusal/success paths) and its own original `is_error`. A shim that
+    only understood `is_error` raised
+        TypeError: CallToolResult.__init__() got an unexpected keyword argument
+        'isError'
+    exactly on `loop-gov end_change` and every other refusal path when the CLI ran
+    under a host python without the mcp SDK.
+
+    Exercised for REAL, in a subprocess where `mcp` cannot be imported: on a
+    machine that HAS the SDK the shim is never defined, so asserting on the
+    imported module here would test nothing (same rule as the inputSchema shim
+    test above).
+    """
+    script = (
+        "import importlib.util, sys\n"
+        "sys.modules['mcp'] = None\n"
+        "sys.modules['mcp.server'] = None\n"
+        "sys.modules['mcp.server.stdio'] = None\n"
+        "sys.modules['mcp.types'] = None\n"
+        "spec = importlib.util.spec_from_file_location('gov_nomcp', sys.argv[1])\n"
+        "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n"
+        "assert m.MCP_AVAILABLE is False, 'guard did not engage'\n"
+        "camel = m.CallToolResult(content=[m.TextContent(type='text', text='n')], isError=True)\n"
+        "assert camel.model_dump()['isError'] is True, camel.model_dump()\n"
+        "snake = m.CallToolResult(content=[m.TextContent(type='text', text='n')], is_error=True)\n"
+        "assert snake.model_dump()['isError'] is True, snake.model_dump()\n"
+        "ok = m.CallToolResult(content=[m.TextContent(type='text', text='n')])\n"
+        "assert ok.model_dump()['isError'] is False, ok.model_dump()\n"
+        "print('NOMCP_CTR_OK')\n"
+    )
+    r = subprocess.run([sys.executable, "-c", script, str(SERVER)],
+                       capture_output=True, text=True, timeout=180)
+    assert "NOMCP_CTR_OK" in r.stdout, f"{r.stdout[-300:]}\n{r.stderr[-500:]}"
+
+
 # ── The generic CLI ─────────────────────────────────────────────
 
 def test_cli_lists_and_manifests_the_surface():

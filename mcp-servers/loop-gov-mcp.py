@@ -278,9 +278,18 @@ except (ImportError, TypeError) as _sdk_err:  # pragma: no cover — no SDK, or 
             return {"type": self.type, "text": self.text}
 
     class CallToolResult:  # type: ignore[no-redef]
-        def __init__(self, content: list | None = None, is_error: bool = False):
+        def __init__(self, content: list | None = None, isError: bool = False,
+                     is_error: bool | None = None):
             self.content = content or []
-            self.is_error = is_error
+            # Accept BOTH spellings: the SDK camelCase `isError` (the SDK field
+            # name, used by the handlers' refusal/success paths) and the shim's
+            # original snake_case `is_error`. A shim that only understood
+            # `is_error` crashed the CLI adapter on any no-SDK host python with
+            #   TypeError: CallToolResult.__init__() got an unexpected keyword
+            #   argument 'isError'
+            # on end_change and every other refusal/success construction path.
+            # isError wins; is_error is the fallback when isError is not set.
+            self.is_error = isError or bool(is_error)
 
         def model_dump(self) -> dict:
             return {
