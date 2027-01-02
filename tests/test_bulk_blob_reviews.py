@@ -106,7 +106,8 @@ def _judge(batch, responder, repo=Path("/tmp"), *, recheck_blockers=False):
                                       reviewer_label="test:reviewer", bulk=True)
 
 
-@pytest.mark.parametrize("failure", ["429", "empty", "malformed", "bad-envelope", "reset", "url-reset"])
+@pytest.mark.parametrize("failure", ["429", "empty", "malformed", "bad-envelope", "reset", "url-reset",
+                                     "timeout", "url-timeout"])
 def test_bulk_retries_identical_request_and_reuses_accepted_rows(batch, monkeypatch, caplog, failure):
     from io import BytesIO
     from urllib.error import HTTPError, URLError
@@ -128,6 +129,10 @@ def test_bulk_retries_identical_request_and_reuses_accepted_rows(batch, monkeypa
                 raise ConnectionResetError("private")
             if failure == "url-reset":
                 raise URLError(ConnectionResetError("private"))
+            if failure == "timeout":
+                raise TimeoutError("private")
+            if failure == "url-timeout":
+                raise URLError(TimeoutError("private"))
             if failure == "bad-envelope":
                 monkeypatch.setattr(mod, "_reviewer_api_key", lambda: "private")
                 monkeypatch.setattr(mod.urllib.request, "urlopen", lambda *a, **k: BytesIO(b"private"))
@@ -159,14 +164,16 @@ def test_bulk_refuses_exhausted_and_out_of_window_retries(batch, monkeypatch):
     result = _judge(batch, lambda _: "")
     assert result["remaining_paths"] == sorted(blobs) and not result["calls"]
     assert waits == [1, 2]
-    waits.clear()
+    from urllib.error import URLError
+    for error in (ConnectionResetError("private"), TimeoutError("private"), URLError(TimeoutError("private"))):
+        waits.clear()
 
-    def disconnected(_prompt):
-        raise ConnectionResetError("private")
+        def disconnected(_prompt):
+            raise error
 
-    result = _judge(batch, disconnected)
-    assert result["remaining_paths"] == sorted(blobs) and not result["calls"]
-    assert waits == [1, 2]
+        result = _judge(batch, disconnected)
+        assert result["remaining_paths"] == sorted(blobs) and not result["calls"]
+        assert waits == [1, 2]
 
 
 @pytest.mark.parametrize("exhausted", [False, True])
@@ -2132,9 +2139,9 @@ def test_large_patch_close_resumes_only_exact_sections(batch, monkeypatch, case)
         requests.append(entry)
         reply, = _response(mod, prompt)
         reply["part_id"] = entry["part_id"]
+        if case == "timeout" and entry["part"] == 2 and len(requests) <= 4:
+            raise TimeoutError()
         if len(requests) == 2:
-            if case == "timeout":
-                raise TimeoutError()
             if case == "replay":
                 reply["part_id"] = requests[0]["part_id"]
             if case in ("block", "repair"):
@@ -2187,6 +2194,9 @@ def test_large_patch_close_resumes_only_exact_sections(batch, monkeypatch, case)
         return
     if case in ("timeout", "replay"):
         assert close() is not None
+        if case == "timeout":
+            assert requests[1:4] == [requests[1]] * 3
+            del requests[2:4]
         assert requests.pop() == requests[-1]
     for _ in range(requests[0]["parts"]):
         if close() is None:
