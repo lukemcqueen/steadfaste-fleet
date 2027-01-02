@@ -114,6 +114,8 @@ def test_every_repo_invocation_of_fleet_update_uses_a_known_flag():
     parser = fu[fu.index('for arg in "$@"; do'):]
     parser = parser[:parser.index("done")]
     known = set(re.findall(r"^\s*(--[a-z][a-z-]*)(?:\|-h)?\)", parser, re.M)) | {"--help"}
+    # Value-bearing options use shell case patterns such as --pinned-tip=*.
+    with_value = set(re.findall(r"^\s*(--[a-z][a-z-]*)=\*\)", parser, re.M))
     assert {"--no-wire", "--dry-run", "--status", "--delta"} <= known
     files = subprocess.run(["git", "-C", str(REPO), "ls-files", "ops", "tests", "AGENTS.md",
                             "README.md", "docs/runbooks"], capture_output=True, text=True,
@@ -129,6 +131,6 @@ def test_every_repo_invocation_of_fleet_update_uses_a_known_flag():
             continue
         for m in re.finditer(r"fleet-update\.sh[\"']?((?:\s+--[a-z][a-z-]*)+)", text):
             for flag in m.group(1).split():
-                if flag not in known:
+                if flag not in known and not (flag in with_value and text.startswith("=", m.end())):
                     bad.append(f"{rel}: {flag}")
     assert bad == [], bad

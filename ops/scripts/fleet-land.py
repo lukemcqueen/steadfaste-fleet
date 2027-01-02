@@ -314,7 +314,7 @@ def _darwin_ambiguous_orphans(rows, lookup, marker, known, related, baseline, li
         if inherited is True:
             return True
         other = _darwin_process_repo(pid)
-        return other == repo_common or (other is None and live(pid))
+        return other == repo_common or (other is None and same_user(pid) is True and live(pid))
 
     for pid, ppid, _, zombie in rows:
         if zombie or (pid not in known and ppid != 1 and pid in baseline):
