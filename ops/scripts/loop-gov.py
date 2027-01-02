@@ -51,6 +51,7 @@ import os
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 SERVER_NAME = "loop-gov-mcp.py"
@@ -297,7 +298,7 @@ def is_refusal(payload: dict, text: str) -> bool:
 
 def review_preflight(mod, repo: Path) -> int:
     """Forecast the exact per-file review budget without dispatching a reviewer."""
-    deadline = time.monotonic() + 4
+    deadline = time.monotonic() + 30
     limit = mod.BULK_REVIEW_FILE_BYTES
     refused = False
     try:
@@ -309,17 +310,31 @@ def review_preflight(mod, repo: Path) -> int:
             objects = mod._range_objects(repo, base, head, timeout=mod._bulk_git_timeout(deadline))
             if objects is None:
                 raise ValueError("could not enumerate the committed review range")
-            for path, change in objects.items():
+            def inspect(item):
+                path, change = item
+                mod._bulk_seconds_left(deadline)
                 try:
-                    _, packed_size = mod._bulk_file(repo, base, head, path, change[3], deadline)
+                    entry, packed_size = mod._bulk_material(
+                        repo, base, head, path, change[3], deadline, sections=True)
+                    if not packed_size:
+                        section, _ = mod.review_part(
+                            entry, mod._bulk_diff_identity(entry["diff"]), limit, 0, deadline)
+                        return (f"{path!r} requires {section['parts']} review sections "
+                                f"at {limit:,} bytes each. Blocking groups still require one complete batch.", False)
                 except ValueError as exc:
-                    print(f"review preflight: {exc}", file=sys.stderr)
-                    refused = True
-                    continue
+                    return str(exc), True
                 size = packed_size - 2
                 if 100 * size >= 85 * limit:
-                    print(f"review preflight: {path!r} uses {size:,}/{limit:,} bytes, "
-                          f"{limit - size:,} bytes remain. Split the patch before close.", file=sys.stderr)
+                    return (f"{path!r} uses {size:,}/{limit:,} bytes, "
+                            f"{limit - size:,} bytes remain before section review.", False)
+                return "", False
+
+            # The range is pinned. Bound simultaneous Git processes and report in path order.
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                for message, blocked in pool.map(inspect, objects.items()):
+                    if message:
+                        print(f"review preflight: {message}", file=sys.stderr)
+                    refused |= blocked
     except (OSError, ValueError, TimeoutError, subprocess.SubprocessError) as exc:
         print(f"review preflight incomplete: {exc}", file=sys.stderr)
         return 3

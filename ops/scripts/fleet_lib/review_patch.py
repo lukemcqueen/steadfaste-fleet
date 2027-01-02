@@ -15,7 +15,7 @@ class ReviewPatchTooLarge(ValueError):
 
 def review_entry_size_error(path, limit, *, entry_bytes=None):
     measured = f" ({entry_bytes} bytes)" if entry_bytes is not None else ""
-    return ValueError(f"The review entry for {path!r} exceeds the individual file limit "
+    return ReviewPatchTooLarge(f"The review entry for {path!r} exceeds the individual file limit "
                       f"of {limit} bytes{measured}. Reduce the replacement patch "
                       "or revert unrelated changes to the target branch, then rerun focused tests.")
 
@@ -236,7 +236,7 @@ def bulk_recorded_rows(conn, keys, deadline):
     for path, key in keys.items():
         bulk_seconds_left(deadline)
         recorded = conn.execute(
-            "SELECT verdict, findings_json, reviewer_model, batch_context, write_id FROM bulk_path_reviews"
+            "SELECT verdict, findings_json, reviewer_model, batch_context, write_id, part_state FROM bulk_path_reviews"
             " WHERE repo_key=? AND path=? AND blob_sha=? AND diff_hash=? AND rules_rev=?", key).fetchone()
         if recorded:
             rows[path] = dict(recorded)
@@ -260,10 +260,49 @@ def build_review_entry(repo, base, head, path, sha, deadline, limit, *, deleted,
     if "\0" in diff or diff.lstrip("\n").startswith("-\t-\t"):
         raise ValueError(f"A binary diff for {path!r} cannot be reviewed as text.")
     entry = {"path": path, "blob_sha": sha, "diff": diff}
+    if limit is None:
+        return entry, 0
     entry_bytes = len(json.dumps(entry, ensure_ascii=False).encode())
     if entry_bytes > limit:
         raise review_entry_size_error(path, limit, entry_bytes=entry_bytes)
     return entry, entry_bytes + 2
+
+
+def review_part(entry, identity, limit, previous, deadline):
+    """Return one exact UTF-8 section. Only the selected section survives preparation."""
+    diff = entry["diff"]
+    header = {**entry, "diff": "", "part": len(diff), "parts": len(diff), "part_id": "0" * 64}
+    capacity = limit - len(json.dumps(header, ensure_ascii=False).encode())
+    if capacity < 8:
+        raise review_entry_size_error(entry["path"], limit)
+    start = index = 0
+    selected = None
+    while start < len(diff):
+        bulk_seconds_left(deadline)
+        end = min(start + capacity, len(diff))
+        if len(json.dumps(diff[start:end], ensure_ascii=False).encode()) - 2 > capacity:
+            low, high = start, end
+            while low + 1 < high:
+                mid = (low + high) // 2
+                if len(json.dumps(diff[start:mid], ensure_ascii=False).encode()) - 2 <= capacity:
+                    low = mid
+                else:
+                    high = mid
+            end = low
+        if end < len(diff):
+            boundary = diff.rfind("\n", start + (end - start) // 2, end)
+            if boundary >= 0:
+                end = boundary + 1
+        index += 1
+        if index == previous + 1:
+            selected = diff[start:end]
+        start = end
+    if selected is None:
+        raise ValueError("Invalid saved review section count")
+    part = previous + 1
+    part_id = hashlib.sha256(f"{identity}:{limit}:{part}:{index}".encode()).hexdigest()
+    section = {**entry, "diff": selected, "part": part, "parts": index, "part_id": part_id}
+    return section, len(json.dumps(section, ensure_ascii=False).encode()) + 2
 
 
 def read_bounded_review_patch(repo, path, args, deadline, limit):

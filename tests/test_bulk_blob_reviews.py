@@ -1918,6 +1918,86 @@ def test_complete_cached_coverage_cannot_hide_preparation_refusal(batch, monkeyp
     assert "preparation failed" in result.content[0].text and "active peer" in result.content[0].text
 
 
+@pytest.mark.parametrize("case", ["finish", "timeout", "changed", "model", "replay", "block", "race", "repair"])
+def test_large_patch_close_resumes_only_exact_sections(batch, monkeypatch, case):
+    mod, template, blobs, diffs = batch
+    path = "f00.py"
+    blobs.clear()
+    blobs[path] = "a" * 40
+    diffs[path] = "+\"안녕\"\n" * 80000
+    monkeypatch.setattr(mod, "_lock_repo", lambda _: Path("/tmp"))
+    monkeypatch.setattr(mod, "_review_template_text", lambda _: template)
+    monkeypatch.setattr(mod, "_agent_author", lambda _: "worker")
+    monkeypatch.setattr(mod, "_reviewer_backend", lambda: "llm")
+    model = "test:reviewer"
+    monkeypatch.setattr(mod, "_reviewer_label", lambda _: model)
+    monkeypatch.setattr(mod, "_mark_close_refused", lambda *a, **kw: None)
+    monkeypatch.setattr(mod, "_record_review", lambda *a, **kw: None)
+    monkeypatch.setattr(mod, "_stored_review", lambda _: None)
+    requests = []
+
+    def reviewer(prompt, **kwargs):
+        material = json.loads(prompt.rpartition(mod.REVIEW_MARKER)[2])
+        entry, = material["files"]
+        assert len(json.dumps(entry, ensure_ascii=False).encode()) <= mod.BULK_REVIEW_FILE_BYTES
+        requests.append(entry)
+        reply, = _response(mod, prompt)
+        reply["part_id"] = entry["part_id"]
+        if len(requests) == 2:
+            if case == "timeout":
+                raise TimeoutError()
+            if case == "replay":
+                reply["part_id"] = requests[0]["part_id"]
+            if case in ("block", "repair"):
+                reply.update(verdict="FINDINGS", findings=[_finding("high")])
+            if case == "race":
+                with mod._db() as conn:
+                    conn.execute("UPDATE bulk_path_reviews SET write_id='other', verdict='FINDINGS', findings_json=?",
+                                 (json.dumps([_finding("high")]),))
+        return json.dumps({"files": [reply]})
+
+    monkeypatch.setattr(mod, "_call_reviewer", reviewer)
+    lock = {"repo_path": "/tmp", "repo_slug": "tmp"}
+    cycle = {"id": 1}
+
+    def close():
+        return mod._complete_push_range_blobs(lock, cycle, cx={"lines": 1}, require_full=True,
+                                              cap=mod.CLOSE_BLOBS_PER_WINDOW)
+
+    assert close() is not None
+    assert len(requests) == 1 and requests[0]["part"] == 1
+    assert "uncovered exact path verdicts" in mod._write_review_receipt(
+        state=lock, bulk_coverage=cycle["_bulk_coverage"])
+    if case == "changed":
+        diffs[path] += "+changed\n"
+    if case == "model":
+        model = "test:other"
+    assert close() is not None
+    if case in ("model", "changed"):
+        assert requests[-1]["part"] == 1
+        return
+    if case == "repair":
+        diffs[path] += "+corrected\n"
+        blobs[path] = "b" * 40
+        requests.clear()
+        cycle["_recheck_bulk_blockers"] = True
+        assert close() is not None and requests[0]["part"] == 1
+        return
+    if case in ("block", "race"):
+        assert close() is not None and len(requests) == 2
+        assert not cycle["_bulk_coverage"][3]
+        return
+    if case in ("timeout", "replay"):
+        assert close() is not None
+        assert requests.pop() == requests[-1]
+    for _ in range(requests[0]["parts"]):
+        if close() is None:
+            break
+    assert [entry["part"] for entry in requests] == list(range(1, requests[0]["parts"] + 1))
+    assert "".join(entry["diff"] for entry in requests) == diffs[path]
+    assert mod._write_review_receipt(state=lock, bulk_coverage=cycle["_bulk_coverage"]) is None
+
+
 def test_close_reviews_fourteen_files_in_one_request_and_keeps_receipt_coverage(batch, monkeypatch):
     mod, template, blobs, _ = batch
     monkeypatch.setattr(mod, "_lock_repo", lambda _: Path("/tmp"))

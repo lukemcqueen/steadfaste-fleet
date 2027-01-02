@@ -757,7 +757,7 @@ def _copy_with_close(tmp_path, enforce):
 
 @pytest.mark.parametrize("size,expected,status", [
     (150_000, "bytes remain", 0),
-    (170_000, "exceeds the individual file limit", 1),
+    (170_000, "requires 2 review sections", 0),
 ])
 def test_review_preflight_uses_the_exact_entry_budget(repo, size, expected, status):
     base = _git(repo, "rev-parse", "HEAD")

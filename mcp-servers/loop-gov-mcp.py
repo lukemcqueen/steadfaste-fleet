@@ -1365,6 +1365,7 @@ CLOSE_BLOBS_PER_WINDOW = 16                  # paths in one batch, not model cal
 BULK_REVIEW_EVIDENCE_BYTES = 8192
 BULK_REVIEW_INPUT_BYTES = 256 * 1024          # encoded review material, before fixed instructions
 BULK_REVIEW_FILE_BYTES = 160 * 1024           # one encoded file entry, including its path and SHA
+BULK_PATCH_BYTES = 64 * 1024 * 1024          # local text capture only, never a reviewer input
 BULK_REVIEW_INSTRUCTIONS = (
     "## Bulk review mode\n"
     "Review every file in this single batch. The single-file window and reply format above "
@@ -2763,6 +2764,21 @@ def _bulk_file(repo: Path, base: str, head: str, path: str, sha: str,
                               deleted=sha == BLOB_DELETED, read_patch=_bulk_patch)
 
 
+def _bulk_material(repo, base, head, path, sha, deadline, *, sections):
+    try:
+        return _bulk_file(repo, base, head, path, sha, deadline)
+    except ReviewPatchTooLarge as exc:
+        if not sections:
+            raise
+        # Raw overflow needs a larger local read. Encoded overflow already fits the raw cap.
+        read = _bulk_patch
+        if exc.__cause__ is not None:
+            def read(repo, path, args, deadline):
+                return read_bounded_review_patch(repo, path, args, deadline, BULK_PATCH_BYTES)
+        return build_review_entry(repo, base, head, path, sha, deadline, None,
+                                  deleted=sha == BLOB_DELETED, read_patch=read)
+
+
 def _bulk_reverted_siblings(repo, base, head, paths, deadline):
     return bulk_reverted_siblings(base, head, paths, lambda ref, path: _git_capture(
         repo, "--literal-pathspecs", "ls-tree", "-z", ref, "--", path,
@@ -2791,17 +2807,32 @@ def _bulk_blob_reviews(template: str, ctx: dict, candidates, run_reviewer,
     files, oversized = pack_review_entries(metadata, candidates, max_files, BULK_REVIEW_INPUT_BYTES, required_paths)
     if not files:
         return {}, oversized, ""
+    section = files[0] if "part_id" in files[0] else None
+    instructions_for_part = (
+        "\nThis is one section of a larger patch. Judge only this section. "
+        "Include its exact part_id in the file verdict." if section else ""
+    )
     prompt = (
-        f"{instructions}\n{BULK_REVIEW_INSTRUCTIONS}\n\n{REVIEW_MARKER}\n"
+        f"{instructions}\n{BULK_REVIEW_INSTRUCTIONS}{instructions_for_part}\n\n{REVIEW_MARKER}\n"
         + json.dumps({**metadata, "files": files}, ensure_ascii=False)
     )
     submitted = [(file["path"], file["blob_sha"]) for file in files]
     text = run_reviewer(prompt, [path for path, _ in submitted])
-    return _bulk_blob_reply(text, submitted), oversized, getattr(text, "reviewer_model", "")
+    if section:
+        reply = load_review_json(text)
+        if (not isinstance(reply, dict) or not isinstance(reply.get("files"), list)
+                or len(reply["files"]) != 1 or not isinstance(reply["files"][0], dict)
+                or reply["files"][0].pop("part_id", None) != section["part_id"]):
+            raise ValueError("Missing or mismatched review section identity")
+        rows = validate_review_reply(reply, submitted, BLOCKING_SEVERITIES)
+    else:
+        rows = _bulk_blob_reply(text, submitted)
+    return rows, oversized, getattr(text, "reviewer_model", "")
 
 
 from fleet_lib.review_patch import valid_review_findings as _valid_review_findings  # noqa: E402
 from fleet_lib.review_patch import (  # noqa: E402
+    ReviewPatchTooLarge, review_entry_size_error, review_part,
     build_review_entry, bulk_blocker_siblings, bulk_matching_rows, bulk_reverted_siblings, extract_range_reply,
     bulk_context_matches as _bulk_context_matches,
     bulk_diff_identity as _bulk_diff_identity,
@@ -2850,7 +2881,8 @@ _BULK_SCAN_LIMIT = (
 
 
 def _bulk_snapshot(repo, base, head, blobs, rules_rev, conn, *, deadline, max_candidates=0,
-                   peer_paths=(), recheck_blockers=False, required_models=(), force_review=frozenset()):
+                   peer_paths=(), recheck_blockers=False, required_models=(), force_review=frozenset(),
+                   sections=False, reviewer_label=""):
     """Hash the actual patches and keep bounded payloads for paths needing a verdict."""
     repo_key = _bulk_repo_key(repo, deadline)
     if not repo_key or not rules_rev:
@@ -2860,6 +2892,8 @@ def _bulk_snapshot(repo, base, head, blobs, rules_rev, conn, *, deadline, max_ca
                               for path, sha in blobs.items()):
         raise ValueError("Cannot pin the bulk review paths and blob identities to the Git range.")
     keys, prior, staged, refused = {}, {}, {}, []
+    section = None
+    large_paths = set()
     hinted = set()
     if max_candidates:
         requested_model, standard_model = required_models or ("", "")
@@ -2884,11 +2918,34 @@ def _bulk_snapshot(repo, base, head, blobs, rules_rev, conn, *, deadline, max_ca
         sha = blobs[path]
         try:
             _bulk_seconds_left(prepare_until)
-            entry, size = _bulk_file(repo, base, head, path, sha, prepare_until)
+            entry, size = _bulk_material(repo, base, head, path, sha, prepare_until, sections=sections)
             key = (repo_key, path, sha, _bulk_diff_identity(entry["diff"]), rules_rev)
             keys[path] = key
             prior.update(_bulk_recorded_rows(conn, {path: key}, deadline))
-            if path not in peers and len(staged) < max_candidates:
+            saved = prior.get(path, {})
+            if not size:
+                large_paths.add(path)
+                # A section gets its own batch. An existing blocker must still be
+                # replaced with its complete original group, never by a prefix.
+                if (max_candidates and section is None and not staged and path not in peers
+                        and not _blocking_findings(saved.get("findings_json", "[]"))[0]
+                        and (not saved or saved["verdict"] == "PARTIAL"
+                             or not _bulk_model_matches(saved, required_models)
+                             or not _bulk_context_matches(path, saved["batch_context"], keys, (base, head)))):
+                    state = json.loads(saved.get("part_state") or "null")
+                    previous = 0
+                    if (saved.get("verdict") == "PARTIAL" and saved["reviewer_model"] == reviewer_label
+                            and isinstance(state, list) and len(state) == 5
+                            and state[:3] == [base, head, BULK_REVIEW_FILE_BYTES]
+                            and type(state[3]) is int and type(state[4]) is int and 0 < state[3] < state[4]):
+                        previous = state[3]
+                    next_section = review_part(entry, key[3], BULK_REVIEW_FILE_BYTES, previous, prepare_until)
+                    if previous and next_section[0]["parts"] != state[4]:
+                        raise ValueError("Saved review section count changed")
+                    section = next_section
+                del entry
+                continue
+            if section is None and path not in peers and len(staged) < max_candidates:
                 if (path not in prior or not _bulk_model_matches(prior[path], required_models)
                         or (recheck_blockers and not _bulk_covered_paths({path: prior[path]}))):
                     staged[path] = (entry, size)
@@ -2907,14 +2964,20 @@ def _bulk_snapshot(repo, base, head, blobs, rules_rev, conn, *, deadline, max_ca
         siblings = _next_bulk_blocker_scope(rows, rows.keys(), blobs.keys())
     candidates = []
     scope = force_review or siblings
+    if scope & large_paths:
+        raise ValueError("No review was sent. The original blocking review requires one complete batch. "
+                         + " ".join(str(review_entry_size_error(path, BULK_REVIEW_FILE_BYTES))
+                                    for path in sorted(scope & large_paths)))
+    if section is not None and not scope:
+        return keys, rows, [section], refused, prior, frozenset()
     unscanned = blobs.keys() - keys.keys()
     for path in sorted(keys, key=lambda path: (path not in scope, path not in staged, path)):
         if len(candidates) >= max_candidates:
             break
-        if scope and path not in scope:
+        if path in large_paths or (scope and path not in scope):
             continue
         if path not in siblings and path not in force_review:
-            if path in peers or path in rows:
+            if path in peers or (path in rows and rows[path]["verdict"] != "PARTIAL"):
                 continue
             saved = prior.get(path)
             if unscanned and saved and _bulk_covered_paths({path: saved}) and unscanned.intersection(
@@ -2992,7 +3055,9 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
         keys, rows, candidates, refused, prior, required_scope = _bulk_snapshot(
             repo, base, head, blobs, ctx["rules_rev"], conn, deadline=deadline, max_candidates=cap,
             peer_paths=ctx.get("peer_paths", ()), recheck_blockers=ctx.get("recheck_blockers", False),
-            required_models=required_models, force_review=force_review)
+            required_models=required_models, force_review=force_review,
+            sections=ctx.get("sections", False),
+            reviewer_label=reviewer_label)
         if (_bulk_blocker_siblings(rows, original_force) & blobs.keys()) - original_force:
             force_review = _next_bulk_blocker_scope(rows, original_force, blobs.keys())
             keys, rows, candidates, refused, prior, required_scope = _bulk_snapshot(
@@ -3026,6 +3091,21 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
                     template, {**ctx, "reverted_siblings": reverted}, candidates, dispatch, cap,
                     required_paths=required_scope)
                 refused.extend(oversized)
+                if replies and "part_id" in candidates[0][0]:
+                    section = candidates[0][0]
+                    path = section["path"]
+                    row = replies[path]
+                    if required_models and (actual_model or reviewer_label) not in required_models:
+                        raise ValueError("Review section requires the designated deep reviewer")
+                    if section["part"] > 1:
+                        if (actual_model or reviewer_label) != prior[path]["reviewer_model"]:
+                            raise ValueError("Reviewer changed during section review")
+                        row["findings_json"] = json.dumps(
+                            json.loads(prior[path]["findings_json"]) + json.loads(row["findings_json"]))
+                    if row["verdict"] == "CLEAN" and section["part"] < section["parts"]:
+                        row["verdict"] = "PARTIAL"
+                        row["part_state"] = json.dumps([base, head, BULK_REVIEW_FILE_BYTES,
+                                                        section["part"], section["parts"]])
                 if not required_scope.issubset(replies):
                     raise ValueError("No durable replacement was returned for the original blocking review context.")
                 objects = _range_objects(repo, base, head, timeout=min(15, _bulk_seconds_left(deadline)))
@@ -3043,20 +3123,21 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
                     writer.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
                     write_sql = (
                         "INSERT INTO bulk_path_reviews (repo_key, path, blob_sha, diff_hash,"
-                        " rules_rev, verdict, findings_json, reviewer_model, ts, batch_context, write_id)"
-                        " VALUES (?,?,?,?,?,?,?,?,?,?,?)"
+                        " rules_rev, verdict, findings_json, reviewer_model, ts, batch_context, write_id, part_state)"
+                        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
                         " ON CONFLICT(repo_key, path, blob_sha, diff_hash, rules_rev) DO UPDATE SET"
                         " verdict=excluded.verdict, findings_json=excluded.findings_json,"
                         " reviewer_model=excluded.reviewer_model, ts=excluded.ts,"
-                        " batch_context=excluded.batch_context, write_id=excluded.write_id"
+                        " batch_context=excluded.batch_context, write_id=excluded.write_id, part_state=excluded.part_state"
                         # Retain a validated blocker even if another session wrote
                         # CLEAN after our snapshot. A stale CLEAN never wins the race.
                         " WHERE bulk_path_reviews.write_id IS ?"
-                        " OR (excluded.verdict='FINDINGS' AND bulk_path_reviews.verdict='CLEAN')")
+                        " OR (excluded.verdict='FINDINGS' AND bulk_path_reviews.verdict IN ('CLEAN','PARTIAL'))")
                     for path, row in replies.items():
                         written = writer.execute(
                             write_sql, (*keys[path], row["verdict"], row["findings_json"], actual_model or reviewer_label,
-                                        _now_iso(), context, str(uuid.uuid4()), prior.get(path, {}).get("write_id")))
+                                        _now_iso(), context, str(uuid.uuid4()), row.get("part_state"),
+                                        prior.get(path, {}).get("write_id")))
                         if written.rowcount != 1 and (path in required_scope or _blocking_findings(row["findings_json"])[0]):
                             raise ValueError("A concurrent review prevented recording a required verdict.")
                     guard = ctx.get("persist_publication_blocker")
@@ -3108,7 +3189,7 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
     return {
         "verdicts": {path: row["verdict"] for path, row in rows.items()},
         "remaining": [blobs[p] for p in remaining], "remaining_paths": remaining,
-        "already_judged_paths": [p for p in remaining if p in rows],
+        "already_judged_paths": [p for p in remaining if p in rows and rows[p]["verdict"] != "PARTIAL"],
         "calls": len(replies), "failed": failed, "oversized": " ".join(refused),
         "cached_scan_limited": _BULK_SCAN_LIMIT in refused and not replies,
         "blocking": [finding for row in rows.values()
@@ -3181,6 +3262,7 @@ def _complete_blob_reviews(repo: Path, template: str, ctx: dict, run_reviewer,
     if bulk:
         if review_batch is not None:
             ctx["review_depth"] = _codex_review_depth(ctx.get("complexity"), paths=list(blobs))
+            reviewer_label = codex_reviewer_label(depth=ctx["review_depth"])
         result = _review_bulk(repo, base, ctx["head_sha"], blobs, template, ctx, run_reviewer,
                               cap, deadline, reviewer_label, review_batch=review_batch)
     else:
@@ -3240,6 +3322,7 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
     cx = cx or _complexity(repo, lock.get("started_at", ""),
                            lock.get("dirty_at_start"), lock.get("session_id", ""))
     ctx = {
+        "sections": True,
         "sid": lock.get("session_id", ""),
         "author": author,
         "cycle_id": cycle.get("id", 0),
@@ -3492,7 +3575,12 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
         else:
             clean_count = len(_blobs_with_covered_verdict(
                 _push_range_blobs(repo) or {}, rules_rev=_rules_rev(template)))
-        paths_line = ("  never judged — still need a verdict:\n" + _path_list(remaining_paths)
+        partial = {path: json.loads(row["part_state"]) for path, row in pb.get("bulk_rows", {}).items()
+                   if row["verdict"] == "PARTIAL" and row.get("part_state")}
+        paths_line = "".join(f"  {path}: {state[3]}/{state[4]} sections reviewed\n"
+                             for path, state in partial.items())
+        remaining_paths = [path for path in remaining_paths if path not in partial]
+        paths_line += ("  never judged — still need a verdict:\n" + _path_list(remaining_paths)
                       ) if remaining_paths else ""
         peer_line = ("  waiting for exact verdicts from the owning session(s):\n"
                      + _path_list(sorted(peer_pending))) if peer_pending else ""
@@ -3502,7 +3590,7 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
         return CallToolResult(content=[TextContent(type="text", text=(
             f"⏳ Cannot close yet: {len(remaining)} blob(s) of the push range are not covered by a "
             "review verdict.\n\n"
-            f"  reviewed this pass : {pb.get('calls')} blob(s)\n"
+            f"  reviewed this pass : {pb.get('calls')} {'section(s)' if partial else 'blob(s)'}\n"
             f"  CLEAN in the range : {clean_count} blob(s)\n"
             f"{no_work_line}"
             f"{failed_line}"
@@ -3512,7 +3600,7 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
             f"{judged_paths_line}\n"
             "Verdicts are keyed by path and exact blob content, so closing again continues from here "
             "instead of redoing what is already judged "
-            f"{_blob_budget_sentence(len(remaining))}"
+            f"{_blob_budget_sentence(0 if partial else len(remaining))}"
         ))], isError=bool((lock.get("close_refused") or {}).get("unrecorded_blobs")))
     return None
 
@@ -3731,8 +3819,8 @@ def _write_review_receipt(cycle_id=None, args: dict | None = None,
             patch_deadline = time.monotonic() + timeout if deadline is None else deadline
             try:
                 changed = any(
-                    _bulk_diff_identity(_bulk_file(repo_path, base, head, path, reviewed_blobs[path],
-                                                   patch_deadline)[0]["diff"]) != reviewed_diffs.get(path)
+                    _bulk_diff_identity(_bulk_material(repo_path, base, head, path, reviewed_blobs[path],
+                                                       patch_deadline, sections=True)[0]["diff"]) != reviewed_diffs.get(path)
                     for path in files
                 )
                 _bulk_seconds_left(patch_deadline)
@@ -4644,6 +4732,7 @@ def _init_schema(conn: sqlite3.Connection) -> None:
     for col, ddl in (
         ("batch_context", "ALTER TABLE bulk_path_reviews ADD COLUMN batch_context TEXT"),
         ("write_id", "ALTER TABLE bulk_path_reviews ADD COLUMN write_id TEXT"),
+        ("part_state", "ALTER TABLE bulk_path_reviews ADD COLUMN part_state TEXT"),
     ):
         if col not in {row[1] for row in conn.execute("PRAGMA table_info(bulk_path_reviews)")}:
             try:
