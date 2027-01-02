@@ -198,6 +198,28 @@ def _printf_text(args: list) -> str:
     return "".join(output)
 
 
+def _shell_command(name: str, args: list) -> Optional[str]:
+    """Return only the inline script. None means a shell reading standard input."""
+    if name == "su":
+        for index, arg in enumerate(args):
+            if arg in ("-c", "--command"):
+                return args[index + 1] if index + 1 < len(args) else ""
+            if arg.startswith("--command="):
+                return arg.partition("=")[2]
+        return None
+    options = iter(args)
+    for arg in options:
+        if arg in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file"):
+            next(options, None)
+        elif arg == "--":
+            return "" if next(options, None) is not None else None
+        elif re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", arg):
+            return next(options, "")
+        elif not arg.startswith(("-", "+")):
+            return ""  # Script file. Its positional arguments are data.
+    return None
+
+
 def find_volume_delete(command: str, lex: Any, depth: int = 0) -> Optional[str]:
     if depth > 8:
         return "command nests too deeply to verify"
@@ -217,8 +239,13 @@ def find_volume_delete(command: str, lex: Any, depth: int = 0) -> Optional[str]:
             nested.append(" ".join(values[1:]))
         elif name == "watch":
             nested.append(" ".join(_after_options(values[1:], {"-n", "--interval"})))
-        elif name in _SHELLS:  # their strings and heredocs are commands
-            source: Any = seg
+        elif name in _SHELLS:
+            script = _shell_command(name, values[1:])
+            if script is not None:
+                nested.append(script)
+            else:
+                nested.extend(seg.heredocs)
+            source: Any = seg.piped_from if script is None else None
             while source is not None:  # text piped into the shell is run by it too
                 producer = _command_words([w.value for w in source.words], nested)
                 if producer and producer[0].rsplit("/", 1)[-1] == "echo":
