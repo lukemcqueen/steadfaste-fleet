@@ -244,8 +244,9 @@ def _fleet_test(repo, *args, state=None):
                           timeout=110)
 
 
-def test_fleet_full_run_uses_workers_without_narrowing_the_suite(repo):
+def test_fleet_full_run_uses_workers_without_narrowing_the_suite(repo, monkeypatch):
     pytest.importorskip("xdist")
+    monkeypatch.setenv("STEADFASTE_HEAVY_SLOT_DIR", str(repo.parent / "slots"))
     _write(repo, {"pytest.ini": "[pytest]\ntestpaths = tests\naddopts = -p fleet_pytest_progress\n"
                                 "pythonpath = tests/plugins\n",
                   "tests/plugins/fleet_pytest_progress.py": ""})
@@ -253,7 +254,8 @@ def test_fleet_full_run_uses_workers_without_narrowing_the_suite(repo):
     _git(repo, "commit", "-qm", "fleet suite")
     result = _fleet_test(repo, "--full", "--alone")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "workers" in result.stdout and "10 passed" in result.stdout
+    assert "10 passed" in result.stdout
+    assert ("workers" in result.stdout) == ((os.cpu_count() or 1) > 2)
     targeted = _fleet_test(repo, "--full", "--alone", "--", "tests/test_alpha.py")
     assert targeted.returncode == 0 and "1 passed" in targeted.stdout
     assert "workers" not in targeted.stdout

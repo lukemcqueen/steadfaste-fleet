@@ -134,7 +134,8 @@ def parallel_test_workers() -> int:
     """Budget a new full suite around the other long jobs already holding slots."""
     cpus = os.cpu_count() or 1
     workers = min(8, max(1, cpus - 2))
-    return max(1, cpus - workers) if holders("long") else workers
+    available = cpus - workers * len(holders("long"))
+    return max(1, min(workers, available))
 
 
 def lane_cap(lane: str) -> float:

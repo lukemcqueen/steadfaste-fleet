@@ -181,6 +181,12 @@ def test_full_suites_share_the_worker_budget(hs, monkeypatch):
     assert hs.parallel_test_workers() == 8
     monkeypatch.setattr(hs, "holders", lambda lane: [{"slot": "long-0"}])
     assert hs.parallel_test_workers() == 2
+    monkeypatch.setattr(hs.os, "cpu_count", lambda: 32)
+    assert hs.parallel_test_workers() == 8
+    monkeypatch.setattr(hs, "holders", lambda lane: [{"slot": f"long-{i}"} for i in range(3)])
+    assert hs.parallel_test_workers() == 8
+    monkeypatch.setattr(hs.os, "cpu_count", lambda: 28)
+    assert hs.parallel_test_workers() == 4
     monkeypatch.setattr(hs.os, "cpu_count", lambda: 2)
     assert hs.parallel_test_workers() == 1
 

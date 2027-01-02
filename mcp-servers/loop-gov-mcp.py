@@ -3774,6 +3774,7 @@ def _exact_bulk_evidence(repo_path, base, head, coverage, deadline):
 def _write_review_receipt(cycle_id=None, args: dict | None = None,
                           state: dict | None = None, *, bulk_coverage: tuple | None = None,
                           deployment_coverage: tuple | None = None,
+                          for_landing: bool = False,
                           deadline: float | None = None,
                           focused_range: tuple[str, str] | None = None) -> Optional[str]:
     """Write a SHA-bound CLEAN review receipt for the range about to be pushed.
@@ -3879,6 +3880,7 @@ def _write_review_receipt(cycle_id=None, args: dict | None = None,
         }
         if bulk_coverage is not None:
             receipt.update(evidence)
+        wider = None
         if deployment_coverage is not None:
             wider = (deployment_coverage[0], head)
             if not bulk_coverage or not focused_range or _deployment_review_range(repo_path, focused_range, deadline) != wider:
@@ -3923,7 +3925,9 @@ def _write_review_receipt(cycle_id=None, args: dict | None = None,
                 return _receipt_bail("the review receipt expired before publication")
             try:
                 _check_focused_review_range(repo_path, focused_range, deadline)
-                if deployment_coverage is not None and _deployment_review_range(repo_path, focused_range, deadline) != wider:
+                # A new deployment gap can appear while a push-only receipt is being written.
+                if (for_landing or deployment_coverage is not None) and (
+                        _deployment_review_range(repo_path, focused_range, deadline) != wider):
                     return _receipt_bail("the deployment review range changed before publication")
                 tmp.replace(path)
             finally:
@@ -10434,6 +10438,8 @@ def _end_change(args: dict) -> CallToolResult:
         receipt_options["bulk_coverage"] = bulk_coverage
     if wider:
         receipt_options["deployment_coverage"] = cycle_data["_deployment_coverage"]
+    if delegated_tests:
+        receipt_options["for_landing"] = True
     if focused_range is not None:
         receipt_options["focused_range"] = focused_range
     if receipt_options:

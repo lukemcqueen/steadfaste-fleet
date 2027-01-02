@@ -2066,6 +2066,10 @@ def test_close_reviews_only_new_deployment_paths_and_publishes_both_ranges(batch
     assert not checker.authorises(record, wider[1], wider[0], record["reviewed_blobs"])
     assert not checker.authorises(dict(record, deployment_review={}), push[1], push[0], record["reviewed_blobs"])
     previous = receipt.read_bytes()
+    # The deployment base changed between close planning and publication.
+    assert "deployment review range changed" in mod._write_review_receipt(
+        state=lock, focused_range=push, bulk_coverage=cycle["_bulk_coverage"], for_landing=True)
+    assert receipt.read_bytes() == previous
     diffs[upstream] += "+unreviewed\n"
     assert "Git diff inputs changed" in mod._write_review_receipt(**options)
     assert receipt.read_bytes() == previous

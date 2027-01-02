@@ -352,9 +352,10 @@ def _darwin_ambiguous_orphans(rows, lookup, marker, known, related, baseline, li
             other = _darwin_process_repo(pid)
             # A process may exit during the lookup. Keep a positive match,
             # but never turn a vanished unrelated PID into a recovery hold.
-            if other != repo_common:
-                if identity(pid) == (uid, parent_uid):
-                    foreign.add(uid)
+            if other != repo_common and identity(pid) != (uid, parent_uid):
+                continue
+            if other is not None and other != repo_common:
+                foreign.add(uid)
                 continue
         if parent_uid == 1:
             if launchd_jobs is None:

@@ -40,8 +40,22 @@ def test_guard_scopes_unmarked_orphans_to_the_shared_git_directory(land, monkeyp
     ambiguous = land._darwin_ambiguous_orphans(
         rows, (ids.get, lambda _: True), lambda pid: pid in {129, 130}, known, {100}, set(), lambda _: True,
         set(), unresolved, repo_common="/this/.git")
-    assert ambiguous == {124, 128, 129} and known == {125, 130}
-    assert unresolved == {(124, 106), (128, None), (129, None)}
+    assert ambiguous == {124, 126, 128, 129} and known == {125, 130}
+    assert unresolved == {(124, 106), (126, 108), (128, None), (129, None)}
+
+
+def test_live_orphan_with_unreadable_checkout_remains_unresolved(land, monkeypatch):
+    def timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired(args[0], 2)
+
+    monkeypatch.setattr(land.subprocess, "run", timeout)
+    monkeypatch.setattr(land, "_darwin_launchd_jobs", lambda: set())
+    unresolved = set()
+    ambiguous = land._darwin_ambiguous_orphans(
+        [(123, 1, 123, False)], (lambda _: (105, 1), lambda _: True),
+        lambda _: False, set(), {100}, set(), lambda _: True, set(), unresolved,
+        repo_common="/this/.git")
+    assert ambiguous == {123} and unresolved == {(123, 105)}
 
 
 def test_foreign_process_exiting_during_lookup_does_not_hold_the_release(land, monkeypatch):
