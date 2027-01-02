@@ -122,7 +122,7 @@ def active_harness(env: dict | None = None, *, client: str = "") -> str:
             if source.get(key, "").strip():
                 return harness
         name = source.get("FLEET_SESSION_HARNESS", "").strip().lower().replace("_", "-").replace(" ", "-")
-    if name in {"codex", "codex-cli", "codex-cli-rs", "codex-desktop", "codex-app-server"}:
+    if name in {"codex", "codex-cli", "codex-cli-rs", "codex-desktop", "codex-app-server", "codex-mcp-client"}:
         return "codex"
     if name in {"claude", "claude-code", "claude-cli", "claude-code-cli"}:
         return "claude-code"

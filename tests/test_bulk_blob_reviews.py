@@ -106,6 +106,201 @@ def _judge(batch, responder, repo=Path("/tmp"), *, recheck_blockers=False):
                                       reviewer_label="test:reviewer", bulk=True)
 
 
+@pytest.mark.parametrize("failure", ["429", "empty", "malformed", "bad-envelope", "reset", "url-reset",
+                                     "timeout", "url-timeout"])
+def test_bulk_retries_identical_request_and_reuses_accepted_rows(batch, monkeypatch, caplog, failure):
+    from io import BytesIO
+    from urllib.error import HTTPError, URLError
+
+    mod, _, blobs, diffs = batch
+    for number in range(len(blobs), 16):
+        path = f"f{number:02}.py"
+        blobs[path] = f"{number + 1:040x}"
+        diffs[path] = "+related change\n"
+    requests, waits = [], []
+    monkeypatch.setattr(mod.time, "sleep", waits.append)
+
+    def transport(prompt):
+        requests.append(prompt)
+        if len(requests) == 1:
+            if failure == "429":
+                raise HTTPError("https://example.invalid", 429, "private", {"Retry-After": "7"}, None)
+            if failure == "reset":
+                raise ConnectionResetError("private")
+            if failure == "url-reset":
+                raise URLError(ConnectionResetError("private"))
+            if failure == "timeout":
+                raise TimeoutError("private")
+            if failure == "url-timeout":
+                raise URLError(TimeoutError("private"))
+            if failure == "bad-envelope":
+                monkeypatch.setattr(mod, "_reviewer_api_key", lambda: "private")
+                monkeypatch.setattr(mod.urllib.request, "urlopen", lambda *a, **k: BytesIO(b"private"))
+                return mod._call_reviewer_llm(prompt, model="fixture", timeout=10)
+            return "" if failure == "empty" else "{private"
+        return json.dumps({"files": _response(mod, prompt)})
+
+    assert not _judge(batch, transport)["remaining"]
+    assert len(requests) == 2 and requests[0] == requests[1]
+    assert len(_response(mod, requests[0])) == 16
+    assert waits == [7 if failure == "429" else 1]
+    assert "private" not in caplog.text
+    assert not _judge(batch, lambda _: pytest.fail("accepted batch was sent again"))["remaining"]
+
+
+def test_bulk_refuses_exhausted_and_out_of_window_retries(batch, monkeypatch):
+    from urllib.error import HTTPError
+
+    mod, _, blobs, _ = batch
+    waits, requests = [], []
+    monkeypatch.setattr(mod.time, "sleep", waits.append)
+
+    def rate_limited(prompt):
+        requests.append(prompt)
+        raise HTTPError("https://example.invalid", 429, "private", {"Retry-After": "3600"}, None)
+
+    assert _judge(batch, rate_limited)["remaining_paths"] == sorted(blobs)
+    assert len(requests) == 1 and not waits
+    result = _judge(batch, lambda _: "")
+    assert result["remaining_paths"] == sorted(blobs) and not result["calls"]
+    assert waits == [1, 2]
+    from urllib.error import URLError
+    for error in (ConnectionResetError("private"), TimeoutError("private"), URLError(TimeoutError("private"))):
+        waits.clear()
+
+        def disconnected(_prompt):
+            raise error
+
+        result = _judge(batch, disconnected)
+        assert result["remaining_paths"] == sorted(blobs) and not result["calls"]
+        assert waits == [1, 2]
+
+
+@pytest.mark.parametrize("exhausted", [False, True])
+def test_codex_transient_retries_and_resumes_exact_batch(batch, monkeypatch, exhausted):
+    from fleet_lib import codex_reviewer
+    from fleet_lib.codex_rpc import CodexRPCTransient
+
+    mod, template, blobs, _ = batch
+    attempts, waits = [], []
+    monkeypatch.setattr(mod.time, "sleep", waits.append)
+    monkeypatch.setattr(codex_reviewer, "_setting", lambda name, env, default="": default)
+
+    def transport(_command, prompt, *, model, timeout, env):
+        attempts.append((model, prompt))
+        if len(attempts) == 1 or exhausted:
+            raise CodexRPCTransient("Codex reviewer HTTP 429")
+        return json.dumps({"files": _response(mod, prompt)}), {}
+
+    monkeypatch.setattr(codex_reviewer, "run_isolated_review", transport)
+
+    def review(prompt, timeout):
+        return mod._call_codex_close(prompt, "deep", timeout)
+
+    def close():
+        return mod._complete_blob_reviews(Path("/tmp"), template, {"head_sha": "test-head"},
+                                          review, cap=16, bulk=True, reviewer_label="fixture")
+
+    result = close()
+    assert waits == ([1, 2] if exhausted else [1])
+    assert len(attempts) == len(waits) + 1 and len(set(attempts)) == 1
+    assert attempts[0][0] == codex_reviewer.ASTRA_MODEL
+    if exhausted:
+        assert not result["bulk_rows"] and result["remaining_paths"] == sorted(blobs)
+    else:
+        assert not result["remaining"]
+        assert close()["bulk_coverage"] == result["bulk_coverage"]
+        assert len(attempts) == 2
+
+
+@pytest.mark.skipif(os.getenv("FLEET_LIVE_CODEX_REVIEW") != "1", reason="requires a live Codex subscription")
+@pytest.mark.timeout(240)
+@pytest.mark.parametrize("batch", [True], indirect=True)
+def test_live_codex_bulk_review(batch, tmp_path):
+    """Opt-in synthetic Git range through the real isolated Codex reviewer and temporary ledger."""
+    mod, _, _, _ = batch
+
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(tmp_path), *args], text=True).strip()
+
+    git("init", "-q")
+    git("commit", "-q", "--allow-empty", "-m", "base")
+    base = git("rev-parse", "HEAD")
+    for n in range(16):
+        (tmp_path / f"reference-{n:02}.md").write_text(f"# Reference {n + 1}\n\nExample number {n + 1}.\n")
+    git("add", "--", "reference-*.md")
+    git("commit", "-qm", "fixture")
+    head = git("rev-parse", "HEAD")
+    blobs = {path: obj[3] for path, obj in mod._range_objects(tmp_path, base, head).items()}
+    template = mod._review_template_text(tmp_path)
+    assert template and len(blobs) == 16
+    label = mod.codex_reviewer_label(depth="deep")
+    ctx = {"rules_rev": mod._bulk_rules_rev(template), "review_depth": "deep", "sections": True}
+
+    def review(prompt, timeout):
+        return mod._call_codex_close(prompt, "deep", timeout)
+
+    def close():
+        return mod._review_bulk(tmp_path, base, head, blobs, template, ctx, review,
+                                16, time.monotonic() + 220, label)
+
+    first = close()
+    assert first["calls"] == 16 and not first["remaining"]
+    assert first["bulk_coverage"][3] == blobs
+    assert {row["reviewer_model"] for row in first["bulk_rows"].values()} == {label}
+    second = close()
+    assert second["calls"] == 0 and second["bulk_coverage"] == first["bulk_coverage"]
+    with mod._db() as conn:
+        calls = conn.execute("SELECT reviewer_model FROM review_calls").fetchall()
+    assert [row[0] for row in calls] == [label]
+    print(f"model={label} exact={len(blobs)} reused={len(second['bulk_rows'])} calls={len(calls)}")
+
+
+@pytest.mark.parametrize("batch", [True], indirect=True)
+def test_audit_sized_patch_resumes_at_exact_section_after_transport_failure(batch, tmp_path, monkeypatch):
+    mod, template, _, _ = batch
+
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(tmp_path), *args], text=True).strip()
+
+    git("init", "-q")
+    git("commit", "-q", "--allow-empty", "-m", "base")
+    base = git("rev-parse", "HEAD")
+    path = "audit.txt"
+    line = ('{"entry":"العربية","value":"' + "x" * 213 + '"}\n').encode()
+    (tmp_path / path).write_bytes(line * (28 * 1024 * 1024 // len(line)))
+    git("add", path)
+    git("commit", "-q", "-m", "audit")
+    head = git("rev-parse", "HEAD")
+    blobs = {path: git("rev-parse", f"HEAD:{path}")}
+    requests = []
+    monkeypatch.setattr(mod.time, "sleep", lambda _: None)
+
+    def review(prompt, timeout):
+        entry, = json.loads(prompt.rpartition(mod.REVIEW_MARKER)[2])["files"]
+        requests.append(entry)
+        if len(requests) in (2, 3, 4):
+            return ""
+        verdict, = _response(mod, prompt)
+        verdict["part_id"] = entry["part_id"]
+        return json.dumps({"files": [verdict]})
+
+    def close():
+        ctx = {"sections": True, "rules_rev": mod._bulk_rules_rev(template)}
+        return mod._review_bulk(tmp_path, base, head, blobs, template, ctx, review,
+                                16, time.monotonic() + 60, "fixture")
+
+    first = close()
+    assert first["verdicts"] == {path: "PARTIAL"}
+    assert requests[0]["parts"] > 170
+    assert not close()["calls"]
+    assert close()["verdicts"] == {path: "PARTIAL"}
+    assert [entry["part"] for entry in requests] == [1, 2, 2, 2, 2]
+    assert all(entry == requests[1] for entry in requests[1:])
+    assert requests[0]["part_id"] != requests[1]["part_id"]
+    assert all(entry["blob_sha"] == blobs[path] for entry in requests)
+
+
 def test_an_accepted_path_does_not_cover_a_later_path_with_the_same_blob(batch):
     mod, _, blobs, diffs = batch
     requests = []
@@ -1944,9 +2139,9 @@ def test_large_patch_close_resumes_only_exact_sections(batch, monkeypatch, case)
         requests.append(entry)
         reply, = _response(mod, prompt)
         reply["part_id"] = entry["part_id"]
+        if case == "timeout" and entry["part"] == 2 and len(requests) <= 4:
+            raise TimeoutError()
         if len(requests) == 2:
-            if case == "timeout":
-                raise TimeoutError()
             if case == "replay":
                 reply["part_id"] = requests[0]["part_id"]
             if case in ("block", "repair"):
@@ -1999,6 +2194,9 @@ def test_large_patch_close_resumes_only_exact_sections(batch, monkeypatch, case)
         return
     if case in ("timeout", "replay"):
         assert close() is not None
+        if case == "timeout":
+            assert requests[1:4] == [requests[1]] * 3
+            del requests[2:4]
         assert requests.pop() == requests[-1]
     for _ in range(requests[0]["parts"]):
         if close() is None:
@@ -2197,18 +2395,22 @@ def test_a_routine_cached_batch_cannot_satisfy_a_later_deep_requirement(batch, m
 
 
 @pytest.mark.parametrize("invalid", [
-    "missing", "mismatched", "duplicate", "abstain", "duplicate-files", "duplicate-findings",
+    "missing", "mismatched", "wrong-path", "duplicate", "abstain", "duplicate-files", "duplicate-findings",
     "unsupported-label", "advisory-only-findings", "incomplete-finding", "duplicate-finding-id",
 ])
 def test_an_incomplete_batch_credits_no_files(batch, invalid):
     mod, template, blobs, _ = batch
+    attempts = []
 
     def responder(prompt):
+        attempts.append(1)
         files = _response(mod, prompt)
         if invalid == "missing":
             files.pop()
         elif invalid == "mismatched":
             files[-1]["blob_sha"] = "f" * 40
+        elif invalid == "wrong-path":
+            files[-1]["path"] = "unsubmitted.py"
         elif invalid == "abstain":
             files[-1]["verdict"] = "ABSTAIN"
         elif invalid == "unsupported-label":
@@ -2230,6 +2432,7 @@ def test_an_incomplete_batch_credits_no_files(batch, invalid):
         return json.dumps({"files": files})
 
     result = _judge(batch, responder)
+    assert attempts == [1]
     assert result["calls"] == 0
     assert set(result["remaining"]) == set(blobs.values())
     assert not result["bulk_rows"]
