@@ -452,7 +452,8 @@ def _legacy_reservation_path(repo_common, *, staging):
 def _legacy_reservation(repo_common, *, staging):
     reservation = read_json(_legacy_reservation_path(repo_common, staging=staging))
     recorded = reservation.get("boot")
-    if (reservation.keys() != {"repo_common", "boot", "state"} or reservation.get("repo_common") != repo_common
+    if (reservation.keys() != {"repo_common", "boot", "state", "staging"}
+            or reservation.get("repo_common") != repo_common or reservation.get("staging") is not staging
             or not isinstance(recorded, str)
             or not re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", recorded)
             or reservation.get("state") not in ("pending", "finished")):
@@ -495,7 +496,8 @@ def _timed_command(command, limit, lock_fd, *, capture=False, guard_script=None,
             legacy_path.parent.mkdir(parents=True, exist_ok=True)
             # Older supervisors can replace run.lock's contents. The worker
             # owns this independent reservation until it observes completion.
-            reservation = {"repo_common": repo_common, "boot": _boot_identity(), "state": "pending"}
+            reservation = {"repo_common": repo_common, "boot": _boot_identity(), "state": "pending",
+                           "staging": staging}
             write_json(legacy_path, reservation)
         _arm_process_hold(lock_fd, repo_common if compatible else "", staging=queue_fd is not None)
         guard.append(f"--lock-fd={lock_fd}")
