@@ -292,6 +292,14 @@ def _darwin_process_repo(pid):
     return None
 
 
+def _live_process(process_tools, pid):
+    """Recheck a suspect PID. A signal-zero probe also succeeds for zombies."""
+    if not process_tools._probe(pid):
+        return False
+    fresh = process_tools._proc_table()
+    return fresh is None or any(p == pid and not zombie for p, _, _, zombie in fresh)
+
+
 def _darwin_ambiguous_orphans(rows, lookup, marker, known, related, baseline, live, foreign, unresolved,
                               *, repo_common=""):
     identity, same_user = lookup
@@ -314,7 +322,7 @@ def _darwin_ambiguous_orphans(rows, lookup, marker, known, related, baseline, li
         if inherited is True:
             return True
         other = _darwin_process_repo(pid)
-        return other == repo_common or (other is None and same_user(pid) is not False and live(pid))
+        return (other == repo_common or (other is None and same_user(pid) is not False)) and live(pid)
 
     for pid, ppid, _, zombie in rows:
         if zombie or (pid not in known and ppid != 1 and pid in baseline):
@@ -357,8 +365,8 @@ def _darwin_ambiguous_orphans(rows, lookup, marker, known, related, baseline, li
             continue
         if repo_common and (pid, uid) not in unresolved:
             other = _darwin_process_repo(pid)
-            # A process may exit during the lookup. Keep a positive match,
-            # but never turn a vanished unrelated PID into a recovery hold.
+            # A detached child can change directories and lose its environment.
+            # Only a different job marker or independent lineage proves it foreign.
             if other != repo_common:
                 current = identity(pid)
                 if current is None:
@@ -367,9 +375,6 @@ def _darwin_ambiguous_orphans(rows, lookup, marker, known, related, baseline, li
                     continue
                 if current != (uid, parent_uid):
                     continue
-            if other is not None and other != repo_common:
-                foreign.add(uid)
-                continue
         if parent_uid == 1:
             if launchd_jobs is None:
                 launchd_jobs = _darwin_launchd_jobs()
@@ -588,15 +593,8 @@ def _guard_command(command, limit, capture, lock_fd=None):
 
     def ambiguous_orphans(rows):
         # Direct lineage and the inherited job marker take precedence over cwd.
-        # A signal-zero probe also succeeds for zombies. Check only the
-        # suspect PID against a fresh table when identity becomes unreadable.
-        def live(pid):
-            if not process_tools._probe(pid):
-                return False
-            fresh = process_tools._proc_table()
-            return fresh is None or any(p == pid and not zombie for p, _, _, zombie in fresh)
-
-        args = (rows, *darwin, known, related, baseline, live, foreign, unresolved_lineage)
+        args = (rows, *darwin, known, related, baseline, lambda pid: _live_process(process_tools, pid),
+                foreign, unresolved_lineage)
         return _darwin_ambiguous_orphans(*args, **({"repo_common": repo_common} if repo_common else {}))
     try:
         with selectors.DefaultSelector() as streams, proc.stdout, proc.stderr:

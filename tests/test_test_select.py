@@ -247,18 +247,40 @@ def _fleet_test(repo, *args, state=None):
 def test_fleet_full_run_uses_workers_without_narrowing_the_suite(repo, monkeypatch):
     pytest.importorskip("xdist")
     monkeypatch.setenv("STEADFASTE_HEAVY_SLOT_DIR", str(repo.parent / "slots"))
+    monkeypatch.delenv("STEADFASTE_HEAVY_SLOT_HELD", raising=False)
+    monkeypatch.delenv("STEADFASTE_PROGRESS_ACTIVE", raising=False)
+    state = repo.parent / "state"
     _write(repo, {"pytest.ini": "[pytest]\ntestpaths = tests\naddopts = -p fleet_pytest_progress\n"
                                 "pythonpath = tests/plugins\n",
-                  "tests/plugins/fleet_pytest_progress.py": ""})
+                  "tests/plugins/fleet_pytest_progress.py": (REPO / "tests/plugins/fleet_pytest_progress.py").read_text(),
+                  "ops/scripts/fleet-land.py": "# Fleet suite fixture\n"})
+    lib = repo / "ops/scripts/lib"
+    lib.mkdir()
+    for name in ("heavy-slot.py", "test-receipt-check.py", "test-select.py", "always-review-paths.txt"):
+        (lib / name).symlink_to(LIB.parent / name)
     _git(repo, "add", ".")
     _git(repo, "commit", "-qm", "fleet suite")
-    result = _fleet_test(repo, "--full", "--alone")
+    result = _fleet_test(repo, "--full", "--alone", state=state)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "10 passed" in result.stdout
     assert ("workers" in result.stdout) == ((os.cpu_count() or 1) > 2)
-    targeted = _fleet_test(repo, "--full", "--alone", "--", "tests/test_alpha.py")
+    receipts = state / "test-receipts" / repo.name
+    receipt, = receipts.glob("*.json")
+    record = json.loads(receipt.read_text())
+    assert record["head"] == _git(repo, "rev-parse", "HEAD").strip()
+    assert record["kind"] == "full" and record["valid"] and record["counts"]["pass"] == 10
+    assert record["files_run_fully"] == sorted(p.relative_to(repo).as_posix() for p in (repo / "tests").glob("test_*.py"))
+    targeted = _fleet_test(repo, "--full", "--alone", "--", "tests/test_alpha.py", state=state)
     assert targeted.returncode == 0 and "1 passed" in targeted.stdout
     assert "workers" not in targeted.stdout
+    _write(repo, {"tests/test_other1.py": "def test_failed():\n    assert False\n"})
+    _git(repo, "commit", "-qam", "known failing case")
+    failed = _fleet_test(repo, "--full", "--alone", state=state)
+    assert failed.returncode == 1 and "1 failed" in failed.stdout
+    current = _git(repo, "rev-parse", "HEAD").strip()
+    records = [json.loads(path.read_text()) for path in receipts.glob("*.json")]
+    failure, = [item for item in records if item["head"] == current]
+    assert failure["counts"]["fail"] == 1 and failure["exit_status"] == 1
 
 
 @pytest.mark.parametrize("dry", [False, True])

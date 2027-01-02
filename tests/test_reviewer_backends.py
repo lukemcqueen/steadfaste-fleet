@@ -106,10 +106,27 @@ def test_review_route_follows_the_active_agent(monkeypatch):
         return await mcp.call_tool(ctx, SimpleNamespace(name="end_change", arguments={}))
 
     async def concurrent():
-        return await asyncio.gather(route("codex_cli_rs"), route("claude-code"), route("opencode"))
+        return await asyncio.gather(route("codex_cli_rs"), route("claude-code"), route("opencode"),
+                                    route("unrecognized-client"))
 
-    assert asyncio.run(concurrent()) == ["codex", "claude", "llm"]
+    assert asyncio.run(concurrent()) == ["codex", "claude", "llm", "llm"]
     assert mcp._reviewer_backend() == "codex"
+
+
+def test_explicit_reviewer_environment_and_mcp_precedence():
+    _load()
+    from fleet_lib.envfile import active_harness, review_backend
+
+    standalone = {"ADVERSARIAL_REVIEW_BACKEND": "codex"}
+    assert review_backend(standalone) == "codex"
+    assert review_backend({**standalone, "FLEET_SESSION_KEY": "shared"}) == "llm"
+    assert review_backend({**standalone, "FLEET_SESSION_HARNESS": "hermes"}) == "llm"
+    inherited = {"CODEX_SESSION_ID": "parent", "CLAUDE_CODE_SESSION_ID": "child", "PI_SESSION_ID": "nested"}
+    assert active_harness(inherited, client="claude-code") == "claude-code"
+    assert review_backend(inherited, client="claude-code") == "claude"
+    assert review_backend(inherited, client="pi") == "llm"
+    assert review_backend(inherited, client="unknown") == "llm"
+    assert review_backend(inherited, client="codex-desktop") == "codex"
 
 
 def test_backends():

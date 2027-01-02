@@ -3,6 +3,7 @@ import struct
 import subprocess
 import sys
 from contextlib import contextmanager
+from types import SimpleNamespace
 
 import pytest
 
@@ -28,6 +29,28 @@ def test_recovery_requires_positive_process_ancestry(land, processes, expected):
     assert land._darwin_generation_excluded(100, processes) is expected
 
 
+@pytest.mark.parametrize("rows, expected", [
+    ([(123, 1, 123, True)], False), ([], False), ([(123, 1, 123, False)], True), (None, True),
+])
+def test_live_probe_rechecks_the_process_table(land, rows, expected):
+    tools = SimpleNamespace(_probe=lambda _: True, _proc_table=lambda: rows)
+    assert land._live_process(tools, 123) is expected
+
+
+@pytest.mark.parametrize("cwd", ["/this/.git", "", "/other/.git"])
+def test_orphan_lookup_rechecks_liveness_and_preserves_lost_lineage(land, monkeypatch, cwd):
+    monkeypatch.setattr(land, "_darwin_process_repo", lambda _: cwd)
+    monkeypatch.setattr(land, "_darwin_launchd_jobs", lambda: set())
+    unresolved = set()
+    checks = iter((True, False))
+    ambiguous = land._darwin_ambiguous_orphans(
+        [(123, 1, 123, False), (124, 1, 124, False)],
+        (lambda pid: (106, 105) if pid == 124 else None, lambda _: True), lambda _: None,
+        set(), {100}, set(), lambda pid: next(checks) if pid == 123 else True, set(), unresolved,
+        repo_common="/this/.git")
+    assert ambiguous == {124} and unresolved == {(124, 106)}
+
+
 def test_guard_scopes_unmarked_orphans_to_the_shared_git_directory(land, monkeypatch):
     rows = [(pid, 1, pid, False) for pid in range(123, 131)]
     ids = {123: (105, 1), 124: (106, 1), 125: (107, 100), 126: (108, 1), 130: (109, 1)}
@@ -38,7 +61,8 @@ def test_guard_scopes_unmarked_orphans_to_the_shared_git_directory(land, monkeyp
     }[pid])
     known, unresolved = set(), set()
     ambiguous = land._darwin_ambiguous_orphans(
-        rows, (ids.get, lambda _: True), lambda pid: pid in {129, 130}, known, {100}, set(), lambda _: True,
+        rows, (ids.get, lambda _: True), lambda pid: "other-job" if pid == 123 else pid in {129, 130},
+        known, {100}, set(), lambda _: True,
         set(), unresolved, repo_common="/this/.git")
     assert ambiguous == {124, 126, 127, 128, 129} and known == {125, 130}
     assert unresolved == {(124, 106), (126, 108), (127, None), (128, None), (129, None)}
