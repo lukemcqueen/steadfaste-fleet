@@ -5551,7 +5551,7 @@ def _begin_change(args: dict) -> CallToolResult:
     before the next task starts (2026-12-17). The sweep never blocks the call."""
     # A Codex MCP child can lack the shell's unique session ID. Detect that
     # before the sweep or heartbeat can touch a shared per-repo session.
-    if _REVIEW_CLIENT.get() and _reviewer_backend() == "codex" and not _injected_session_id(args):
+    if _REVIEW_CLIENT.get() and _active_harness() == "codex" and not _injected_session_id(args):
         if not _sanitise_session_component(_env_session_id()[1]):
             repo = _session_repo_path(args)
             if repo is None:
@@ -5759,10 +5759,7 @@ def _begin_change_inner(args: dict) -> CallToolResult:
 
         pending_msg = (
             f"\n📝 Pending cycle #{cycle_id} created in loop-governance DB.\n"
-            f"   After your change, call:\n"
-            f"     1. mcp__review__feedback_accept(cycle_id={cycle_id}"
-            f", task_id='{task_id}', note='...')\n"
-            f"     2. mcp__loop_governance__end_change(task_id='{task_id}')\n"
+            f"   Close in this same session with end_change, evidence and all three scores.\n"
             f"\n   [CYCLE_ID={cycle_id}]"
         )
     except Exception as e:
@@ -5807,6 +5804,7 @@ def _begin_change_inner(args: dict) -> CallToolResult:
         "dirty_at_start": (_dirty_snapshot(_snap_repo) if _snap_repo else {}),
         "started_at": now_iso,
         "agent": os.environ.get("AGENT_NAME", "unknown"),
+        "harness": _active_harness(),
         "session_id": session_id,
         # Claude keeps this server through `/clear` while its shell gets a new
         # session id; the commit gates then find this lock by the owning process.
@@ -6952,6 +6950,11 @@ def _reviewer_api_key() -> str:
 
 
 _REVIEW_CLIENT = ContextVar("review_client", default="")
+
+
+def _active_harness() -> str:
+    from fleet_lib.envfile import active_harness
+    return active_harness(client=_REVIEW_CLIENT.get())
 
 
 def _reviewer_backend() -> str:
@@ -10751,13 +10754,14 @@ def _session_identity(args: dict | None = None) -> CallToolResult:
         note = (note + " " if note else "") + (
             "no covering lock for this repo — effective_session_id is this caller's own id. "
             "Nothing is held.")
-    if shared and _REVIEW_CLIENT.get() and _reviewer_backend() == "codex":
+    if shared and _REVIEW_CLIENT.get() and _active_harness() == "codex":
         note += (" For new cycles, use loop-gov.py in the Codex shell for both begin_change and "
                  "end_change. The shell supplies CODEX_SESSION_ID. Keep existing cycles on their original transport.")
 
     return CallToolResult(content=[TextContent(type="text", text=json.dumps({
         "session_id": own,
         "identity_source": id_source,
+        "harness": _active_harness(),
         "shared_identity": shared,
         "repo_path": resolved,
         "repo_slug": _derive_slug(args),

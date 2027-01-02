@@ -76,18 +76,22 @@ def test_review_route_follows_the_active_agent(monkeypatch):
     from fleet_lib import claude_reviewer, codex_reviewer
     monkeypatch.setenv("ADVERSARIAL_REVIEW_BACKEND", "claude")
     monkeypatch.setenv("CODEX_SESSION_ID", "coding-session")
+    assert mcp._active_harness() == "codex"
     assert mcp._reviewer_backend() == "codex"
     assert codex_reviewer.is_codex_backend() and not claude_reviewer.is_claude_backend()
     monkeypatch.delenv("CODEX_SESSION_ID")
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "coding-session")
+    assert mcp._active_harness() == "claude-code"
     monkeypatch.setenv("ADVERSARIAL_REVIEW_BACKEND", "codex")
     assert mcp._reviewer_backend() == "claude"
     assert claude_reviewer.is_claude_backend() and not codex_reviewer.is_codex_backend()
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID")
     monkeypatch.setenv("PI_SESSION_ID", "coding-session")
+    assert mcp._active_harness() == "pi"
     assert mcp._reviewer_backend() == "llm"
     monkeypatch.delenv("PI_SESSION_ID")
     monkeypatch.setenv("OPENCODE_RUN_ID", "coding-session")
+    assert mcp._active_harness() == "opencode"
     assert mcp._reviewer_backend() == "llm"
     monkeypatch.delenv("OPENCODE_RUN_ID")
     monkeypatch.setattr(mcp, "_touch_heartbeat", lambda args: None)

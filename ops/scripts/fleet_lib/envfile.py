@@ -110,21 +110,36 @@ def env_value(name: str, env: dict | None = None, paths: list | None = None) -> 
     return env_file_value(name, env=source, paths=paths)
 
 
-def review_backend(env: dict | None = None, *, client: str = "") -> str:
-    """Route by the live caller. Standalone jobs without a caller use configured policy."""
+def active_harness(env: dict | None = None, *, client: str = "") -> str:
+    """Identify the coding client for routing and diagnostics, never for lock ownership."""
     source = os.environ if env is None else env
-    name = client.strip().lower().replace("_", "-").replace(" ", "-")
+    name = (client or source.get("FLEET_SESSION_HARNESS", "")).strip().lower().replace("_", "-").replace(" ", "-")
     if name in {"codex", "codex-cli", "codex-cli-rs", "codex-desktop", "codex-app-server"}:
         return "codex"
     if name in {"claude", "claude-code", "claude-cli", "claude-code-cli"}:
-        return "claude"
+        return "claude-code"
     if name:
-        return "llm"
+        return name
     if source.get("CODEX_SESSION_ID", "").strip():
         return "codex"
     if source.get("CLAUDE_CODE_SESSION_ID", "").strip():
+        return "claude-code"
+    if source.get("PI_SESSION_ID", "").strip():
+        return "pi"
+    if source.get("OPENCODE_RUN_ID", "").strip():
+        return "opencode"
+    return ""
+
+
+def review_backend(env: dict | None = None, *, client: str = "") -> str:
+    """Standalone jobs without a coding client retain the configured backend."""
+    source = os.environ if env is None else env
+    harness = active_harness(source, client=client)
+    if harness == "codex":
+        return "codex"
+    if harness == "claude-code":
         return "claude"
-    if any(source.get(key, "").strip() for key in ("PI_SESSION_ID", "OPENCODE_RUN_ID", "FLEET_SESSION_KEY")):
+    if harness or source.get("FLEET_SESSION_KEY", "").strip():
         return "llm"
     configured = (env_value("ADVERSARIAL_REVIEW_BACKEND") if env is None
                   else source.get("ADVERSARIAL_REVIEW_BACKEND", ""))
