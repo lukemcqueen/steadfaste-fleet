@@ -424,6 +424,10 @@ def _forward_job_output(proc, probe, limit, capture):
                 raise OSError("Fleet could not forward its subprocess output")
             if (proc.poll() is not None and not streams.get_map()
                     and not any(writer.is_alive() for writer in writers) and _lease_released(probe)):
+                # A writer may have reported an error between the first
+                # event check and its final exit.
+                if output_failed.is_set():
+                    raise OSError("Fleet could not forward its subprocess output")
                 return
             left = deadline - time.monotonic()
             if left <= 0:
@@ -445,22 +449,28 @@ def _legacy_reservation_path(repo_common, *, staging):
     return _job_lease_path(repo_common, staging=staging).with_suffix(".legacy.json")
 
 
+def _legacy_reservation(repo_common, *, staging):
+    reservation = read_json(_legacy_reservation_path(repo_common, staging=staging))
+    recorded = reservation.get("boot")
+    if (reservation.keys() != {"repo_common", "boot", "state"} or reservation.get("repo_common") != repo_common
+            or not isinstance(recorded, str)
+            or not re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", recorded)
+            or reservation.get("state") not in ("pending", "finished")):
+        return {}
+    return reservation
+
+
 def _legacy_reservation_pending(repo_common, *, staging):
     path = _legacy_reservation_path(repo_common, staging=staging)
     if not path.exists():
         return False
-    reservation = read_json(path)
-    recorded = reservation.get("boot")
-    if (reservation.keys() != {"repo_common", "boot", "state"} or reservation.get("repo_common") != repo_common
-            or not isinstance(recorded, str)
-            or not re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", recorded)):
+    reservation = _legacy_reservation(repo_common, staging=staging)
+    if not reservation:
         return True
-    if reservation.get("state") == "finished":
+    if reservation["state"] == "finished":
         return False
-    if reservation.get("state") != "pending":
-        return True
     boot = _boot_identity()
-    return not boot or recorded.lower() == boot.lower()
+    return not boot or reservation["boot"].lower() == boot.lower()
 
 
 def _timed_command(command, limit, lock_fd, *, capture=False, guard_script=None, queue_fd=None, **kwargs):
@@ -614,6 +624,9 @@ class Repo:
         # An ordinary legacy job has no scope flag or job ID. Its reservation
         # is independent of the last completed modern staging lease.
         if hold and set(hold) <= {"boot", "darwin_root"} and hold.get("boot"):
+            ordinary = _legacy_reservation(self.common, staging=False)
+            if ordinary.get("state") != "pending" or ordinary.get("boot") != hold["boot"]:
+                raise Stop("cannot exclude an unresolved legacy staging job")
             hold = {}
         if not (staging.exists() or launch_path.exists() or hold.get("staging") is True):
             return
@@ -2322,6 +2335,13 @@ def landing_running(repo: Repo) -> bool:
     try:
         with path.open("rb") as lock:
             fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            # Legacy supervisors can exit with an untracked child. An
+            # outstanding hold still matters if its reservation disappeared.
+            hold = read_json(path)
+            if hold and "protocol" not in hold:
+                boot = _boot_identity()
+                if not boot or hold.get("boot") == boot:
+                    return True
     except FileNotFoundError:
         pass
     except (BlockingIOError, PermissionError):

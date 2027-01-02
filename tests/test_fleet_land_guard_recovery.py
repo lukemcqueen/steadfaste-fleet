@@ -176,7 +176,7 @@ def test_damaged_preparation_cannot_dispatch(tmp_path, monkeypatch, damage):
 @pytest.mark.parametrize("staging, rewrite, damage", [
     (False, False, None), (True, False, None), (True, True, None), (False, True, None),
     (False, False, "missing"), (False, True, "replaced"), (True, True, "bool-boot"),
-    (True, True, "bad-boot"), (True, True, "missing-boot"),
+    (True, True, "bad-boot"), (True, True, "missing-boot"), (True, True, "missing-reservation"),
 ])
 def test_legacy_supervisor_cannot_authorize_same_boot_recovery(tmp_path, monkeypatch, staging, rewrite, damage):
     host = Host(tmp_path, monkeypatch)
@@ -230,6 +230,9 @@ for _ in range(150):
             path.rename(path.with_suffix(".original"))
             if damage == "replaced":
                 path.touch()
+        elif damage == "missing-reservation":
+            reservation = host.land._legacy_reservation_path(repo.common, staging=True)
+            reservation.rename(reservation.with_suffix(".original"))
         elif damage:
             reservation = host.land._job_lease_path(repo.common, staging=True).with_suffix(".legacy.json")
             record = host.land.read_json(reservation)
@@ -249,6 +252,25 @@ for _ in range(150):
             assert "held back" in host.close(topic, "withdraw")
     finally:
         release.touch()
+
+
+def test_output_failure_during_final_completion_cannot_report_success(tmp_path, monkeypatch):
+    import threading
+    from types import SimpleNamespace
+
+    host = Host(tmp_path, monkeypatch)
+    failure = threading.Event()
+    monkeypatch.setattr(host.land, "threading", SimpleNamespace(Event=lambda: failure, Thread=threading.Thread))
+    released = host.land._lease_released
+
+    def late_failure(probe):
+        # This check runs only after the root exited and both writers finished.
+        failure.set()
+        return released(probe)
+
+    monkeypatch.setattr(host.land, "_lease_released", late_failure)
+    assert host.land._guard_command([sys.executable, "-c", "pass"], 3, True) == 125
+    assert failure.is_set()
 
 
 def test_launcher_cannot_execute_when_the_hold_fsync_fails(tmp_path, monkeypatch):
