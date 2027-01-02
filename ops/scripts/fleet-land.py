@@ -596,6 +596,9 @@ class Repo:
     def record_path(self, branch: str) -> Path:
         return self.dir / f"branch-{hashlib.sha256(branch.encode()).hexdigest()[:16]}.json"
 
+    def legacy_staging(self):
+        return _job_lease_path(self.common, staging=True).with_suffix(".legacy.json")
+
     def wait_for_staging(self):
         """Check the publication lease independently of the mutable worker record."""
         run_lock = self.dir / "run.lock"
@@ -604,15 +607,17 @@ class Repo:
         try:
             with run_lock.open("rb") as run:
                 hold = _read_hold(run.fileno())
-                if hold and hold.get("legacy"):
-                    # Legacy jobs have no separate staging lease. The queue
-                    # lock already serializes publication. Only discard this
-                    # marker after confirming the release lock is free too.
+                # The old staging reservation was independent of run.lock.
+                # It can survive a truncated worker record, so check the
+                # lock itself before treating either historical marker as stale.
+                if hold is not None and (hold.get("legacy") or
+                                         _read_metadata(self.legacy_staging()).get("state") == "pending"):
                     try:
                         fcntl.flock(run, fcntl.LOCK_SH | fcntl.LOCK_NB)
                     except BlockingIOError as exc:
                         raise Stop("staging cannot proceed while the release lock is held") from exc
-                    hold = {}
+                    if hold.get("legacy"):
+                        hold = {}
         except FileNotFoundError:
             hold = {}
         if hold is None:
@@ -2268,6 +2273,12 @@ def run(repo: Repo, if_idle: bool) -> int:
         if _repository_job_active(repo) or _process_hold_pending(lock):
             print("fleet-land: recovery held because the previous release record is incomplete or still locked")
             return 0
+        # This worker now owns the release lock and both leases are free.
+        # Retire any historical reservation before taking its own queue lock.
+        previous = repo.legacy_staging()
+        reservation = _read_metadata(previous)
+        if reservation.get("state") == "pending":
+            write_json(previous, {**reservation, "state": "retired"})
         landing = Landing(repo, lock.fileno())
         try:
             landing.main()

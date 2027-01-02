@@ -224,7 +224,7 @@ def test_old_supervisor_uses_current_inherited_lease(tmp_path, monkeypatch, stag
 
 
 @pytest.mark.parametrize("staging", [False, True])
-@pytest.mark.parametrize("payload", ['{"boot":"old"}', '{"boot":"old","darwin_root":100}'])
+@pytest.mark.parametrize("payload", ["", '{"boot":"old"}', '{"boot":"old","darwin_root":100}'])
 def test_unfinished_legacy_record_cannot_hold_a_free_release(tmp_path, monkeypatch, staging, payload):
     host = Host(tmp_path, monkeypatch)
     topic = host.branch("staged", 1)
@@ -240,9 +240,10 @@ def test_unfinished_legacy_record_cannot_hold_a_free_release(tmp_path, monkeypat
     with path.open("a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         assert land.landing_running(repo)
-        with pytest.raises(land.Stop, match="staging"):
-            host.close(topic, "withdraw")
-        assert repo.record_path("staged").exists()
+        if payload or staging:
+            with pytest.raises(land.Stop, match="staging"):
+                host.close(topic, "withdraw")
+            assert repo.record_path("staged").exists()
     assert "held back" in host.close(topic, "withdraw")
     assert land.run(repo, True) == 0
     assert not path.read_bytes()
