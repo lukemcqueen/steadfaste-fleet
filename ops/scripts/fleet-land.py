@@ -217,6 +217,10 @@ def _arm_process_hold(lock_fd, repo_common="", *, staging=False):
     # Bind recovery to this particular lock inode before dispatch. Old supervisors
     # used generation IDs without inherited ownership, so keep those holds distinct.
     evidence = {"boot": _boot_identity()}
+    if staging:
+        # Legacy guards inherit queue.lock themselves but may lose it on
+        # supervisor death. The reservation outlives that descriptor.
+        evidence["staging"] = True
     if repo_common:
         evidence.update(repo_common=repo_common, job_id=os.urandom(16).hex(), lock=_lock_identity(lock_fd),
                         staging=staging, protocol="preparing-v1")
@@ -445,6 +449,7 @@ def _timed_command(command, limit, lock_fd, *, capture=False, guard_script=None,
     # The detached guard keeps the worker's locks if the worker dies.
     guard = [sys.executable, str(guard_script or __file__), "_guard",
              str(limit), "capture" if capture else "stream"]
+    compatible = False
     if lock_fd is not None:
         if _process_hold_armed(lock_fd):
             raise Stop("landing recovery held for an unfinished release job")
@@ -455,7 +460,7 @@ def _timed_command(command, limit, lock_fd, *, capture=False, guard_script=None,
         repo_common = _job_repo(command, kwargs.get("cwd") or os.getcwd()) if compatible else ""
         _arm_process_hold(lock_fd, repo_common, staging=queue_fd is not None)
         guard.append(f"--lock-fd={lock_fd}")
-    if queue_fd is not None:
+    if compatible and queue_fd is not None:
         guard.append(f"--queue-fd={queue_fd}")
     streams = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE} if capture else {}
     pass_fds = tuple(fd for fd in (lock_fd, queue_fd) if fd is not None)
@@ -571,6 +576,8 @@ class Repo:
         staging = _job_lease_path(self.common, staging=True)
         launch_path = staging.with_suffix(".json")
         hold = read_json(run_lock)
+        if hold.get("staging") is True and hold.get("protocol") not in {"preparing-v1", "inherited-v1"}:
+            raise Stop("a legacy staging reservation is still unresolved")
         if not (staging.exists() or launch_path.exists() or hold.get("staging") is True):
             return
         launch = read_json(launch_path)

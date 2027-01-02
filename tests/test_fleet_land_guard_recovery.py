@@ -173,12 +173,15 @@ def test_damaged_preparation_cannot_dispatch(tmp_path, monkeypatch, damage):
         assert host.land.read_json(path) == evidence
 
 
-def test_legacy_supervisor_cannot_authorize_same_boot_recovery(tmp_path, monkeypatch):
+@pytest.mark.parametrize("staging", [False, True])
+def test_legacy_supervisor_cannot_authorize_same_boot_recovery(tmp_path, monkeypatch, staging):
     host = Host(tmp_path, monkeypatch)
     repo = host.land.Repo(host.main)
     repo.dir.mkdir(parents=True)
     path = repo.dir / "run.lock"
     legacy = tmp_path / "legacy-guard.py"
+    topic = host.branch("staged", 1)
+    host.close(topic)
     # The old Linux launch path passed no lease to the guarded command and
     # published no activation record. Simulate supervisor loss after dispatch.
     legacy.write_text("""import os, subprocess, sys
@@ -195,16 +198,23 @@ for _ in range(150):
     time.sleep(0.02)
 """, str(ready), str(release)]
     try:
-        with path.open("a+") as lock:
+        with path.open("a+") as lock, repo.queue_lock() as queue_fd:
             fcntl.flock(lock, fcntl.LOCK_EX)
             with pytest.raises(host.land.Stop, match="landing recovery held"):
-                host.land._timed_command(command, 5, lock.fileno(), cwd=host.main, guard_script=legacy)
+                host.land._timed_command(command, 5, lock.fileno(), cwd=host.main, guard_script=legacy,
+                                         queue_fd=queue_fd if staging else None)
         deadline = time.monotonic() + 2
         while not ready.exists() and time.monotonic() < deadline:
             time.sleep(0.01)
         assert ready.exists()
         with path.open("a+") as lock:
             assert host.land._process_hold_pending(lock)
+        if staging:
+            with pytest.raises(host.land.Stop, match="staging"):
+                host.close(topic, "withdraw")
+            assert repo.record_path("staged").exists()
+        else:
+            assert "held back" in host.close(topic, "withdraw")
     finally:
         release.touch()
 
