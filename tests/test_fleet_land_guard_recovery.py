@@ -93,10 +93,53 @@ def test_first_lease_creation_interrupted_before_dispatch_is_recoverable(tmp_pat
     if staging:
         with repo.queue_lock():
             pass
+        topic = host.branch("staged", 1)
+        host.close(topic)
+        original = host.land._spawn_job
+
+        def withdraw_before_launch(*args, **kwargs):
+            assert "held back" in host.close(topic, "withdraw")
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(host.land, "_spawn_job", withdraw_before_launch)
     with path.open("a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         result = host.land.git(host.main, "ls-remote", str(host.origin), lock_fd=lock.fileno())
         assert result.returncode == 0
+
+
+@pytest.mark.parametrize("staging", [False, True])
+@pytest.mark.parametrize("boundary", ["before-guard", "between-writes"])
+def test_interrupted_dispatch_recovers_without_running_the_job(tmp_path, monkeypatch, staging, boundary):
+    host = Host(tmp_path, monkeypatch)
+    repo = host.land.Repo(host.main)
+    repo.dir.mkdir(parents=True)
+    path = repo.dir / "run.lock"
+    ready = tmp_path / "executed"
+    command = [sys.executable, "-c", "import sys; open(sys.argv[1], 'w').close()", str(ready)]
+    with path.open("a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if boundary == "before-guard":
+            # A completed earlier command already owns an established lease.
+            prior = host.land.git(host.main, "ls-remote", str(host.origin), lock_fd=lock.fileno())
+            assert prior.returncode == 0
+        host.land._arm_process_hold(lock.fileno(), repo.common, staging=staging)
+        if boundary == "between-writes":
+            monkeypatch.chdir(host.main)
+            with host.land._job_lease(lock.fileno(), staging=staging) as lease, lease.open("rb") as owner:
+                fcntl.flock(owner, fcntl.LOCK_EX)
+                def interrupt(*_):
+                    raise InterruptedError
+
+                with monkeypatch.context() as crash:
+                    crash.setattr(host.land, "_write_process_hold", interrupt)
+                    with pytest.raises(InterruptedError):
+                        host.land._start_guarded_job(command, lock.fileno(), lock.fileno() if staging else None,
+                                                     owner.fileno())
+    assert not ready.exists()
+    assert host.land.run(repo, True) == 0
+    assert not path.read_bytes()
+    assert not host.land.landing_running(repo)
 
 
 def test_launcher_cannot_execute_when_the_hold_fsync_fails(tmp_path, monkeypatch):

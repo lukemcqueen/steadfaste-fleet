@@ -221,7 +221,21 @@ def _arm_process_hold(lock_fd, repo_common="", *, staging=False):
     evidence = {"boot": _boot_identity()}
     if repo_common:
         evidence.update(repo_common=repo_common, job_id=os.urandom(16).hex(), lock=_lock_identity(lock_fd),
-                        staging=staging)
+                        staging=staging, protocol="preparing-v1")
+        lease = _job_lease_path(repo_common, staging=staging)
+        lease.parent.mkdir(parents=True, exist_ok=True)
+        record = lease.with_suffix(".json")
+        if lease.exists() or record.exists():
+            prior = read_json(record)
+            if not _valid_launch(prior, repo_common):
+                raise Stop("the previous release lease cannot be verified")
+            if lease.exists():
+                with lease.open("rb") as probe:
+                    if not _lease_matches(prior, probe) or not _lease_released(probe):
+                        raise Stop("the previous release lease is still held or has changed")
+            elif not prior.get("preparing"):
+                raise Stop("the previous release lease is missing")
+        write_json(record, _preparation(evidence))
     _write_process_hold(lock_fd, evidence)
 
 
@@ -275,20 +289,18 @@ def _process_hold_pending(lock):
             return True
         lease = _job_lease_path(evidence["repo_common"], staging=evidence["staging"])
         launch = read_json(lease.with_suffix(".json"))
-        if evidence["protocol"] == "preparing-v1":
-            if launch != _preparation(evidence):
+        # A guard can die on either side of the launch record's atomic
+        # replacement. Both records must name this exact job and scope.
+        prepared = evidence["protocol"] == "preparing-v1" and launch == _preparation(evidence)
+        if not prepared or lease.exists():
+            try:
+                with lease.open("rb") as probe:
+                    if not prepared and launch != _lease_identity(evidence, probe.fileno()):
+                        return True
+                    if not _lease_released(probe):
+                        return True
+            except OSError:
                 return True
-            if not lease.exists():
-                _clear_process_hold(lock.fileno())
-                return False
-        try:
-            with lease.open("rb") as probe:
-                if evidence["protocol"] == "inherited-v1" and launch != _lease_identity(evidence, probe.fileno()):
-                    return True
-                if not _lease_released(probe):
-                    return True
-        except OSError:
-            return True
     elif current_boot == recorded_boot:
         return True
     # The normal landing path now reconciles journals and remote refs.
@@ -332,6 +344,16 @@ def _preparation(hold):
     return {"repo_common": hold["repo_common"], "job_id": hold["job_id"], "preparing": True}
 
 
+def _valid_launch(launch, repo_common):
+    return (launch.get("repo_common") == repo_common and isinstance(launch.get("job_id"), str)
+            and bool(re.fullmatch(r"[0-9a-f]{32}", launch["job_id"])))
+
+
+def _lease_matches(launch, probe):
+    return ((launch.get("preparing") is True and launch == _preparation(launch))
+            or launch.get("lease") == _lock_identity(probe.fileno()))
+
+
 @contextmanager
 def _job_lease(lock_fd, *, staging=False):
     hold = json.loads(os.pread(lock_fd, 4096, 0)) if lock_fd is not None else {}
@@ -340,16 +362,9 @@ def _job_lease(lock_fd, *, staging=False):
             yield Path(temporary.name)
         return
     path = _job_lease_path(hold["repo_common"], staging=staging)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    record = path.with_suffix(".json")
-    if not path.exists() or read_json(record).get("preparing") is True:
-        # Write the intent before creating the first inode. Only this guard
-        # can certify preparation, and it replaces the record before dispatch.
-        if record.exists() and read_json(record).get("preparing") is not True:
-            raise Stop("the recorded release lease is missing")
-        write_json(record, _preparation(hold))
-        _write_process_hold(lock_fd, {**hold, "protocol": "preparing-v1"})
-        path.touch(exist_ok=True)
+    if hold.get("staging") is not staging or read_json(path.with_suffix(".json")) != _preparation(hold):
+        raise Stop("the release preparation changed before dispatch")
+    path.touch(exist_ok=True)
     yield path
 
 
@@ -544,7 +559,9 @@ class Repo:
         if not (staging.exists() or launch_path.exists() or hold.get("staging") is True):
             return
         launch = read_json(launch_path)
-        if launch.get("preparing") is True and not hold:
+        if (launch.get("preparing") is True and _valid_launch(launch, self.common)
+                and launch == _preparation(launch)
+                and (not hold or (hold.get("staging") is False and hold.get("job_id") != launch["job_id"]))):
             # A previous guard stopped before publication. A surviving
             # lease still has to be free before using the reservation.
             if staging.exists():
@@ -2223,14 +2240,14 @@ def _repository_job_active(repo: Repo) -> bool:
         lease = _job_lease_path(repo.common, staging=staging)
         if lease.exists() or lease.with_suffix(".json").exists():
             launch = read_json(lease.with_suffix(".json"))
-            if launch.get("repo_common") != repo.common or not launch.get("job_id"):
+            if not _valid_launch(launch, repo.common):
                 return True
             preparing = launch.get("preparing") is True and launch == _preparation(launch)
             if preparing and not lease.exists():
                 continue
             try:
                 with lease.open("rb") as probe:
-                    if not preparing and launch.get("lease") != _lock_identity(probe.fileno()):
+                    if not _lease_matches(launch, probe):
                         return True
                     if not _lease_released(probe):
                         return True
