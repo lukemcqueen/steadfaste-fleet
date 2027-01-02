@@ -78,7 +78,9 @@ def judge(command: str, cwd: str, detector: Any = None,
         return None
 
 
-_SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "eval", "ssh", "su", "watch"}
+_SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "su"}
+_SSH_OPTIONS = {"-B", "-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", "-L",
+                "-l", "-m", "-O", "-o", "-p", "-Q", "-R", "-S", "-W", "-w"}
 VOLUME_FALLBACK = re.compile(
     r"(?:docker|podman)[\s\S]*?(?:\bvolume\s+(?:rm|remove|prune)\b|--volumes\b"
     r"|\b(?:down|rm)\b[^;&|\n]*\s-[a-z]*v)")
@@ -102,6 +104,8 @@ _WRAPPER_OPTIONS = {
     "xargs": {"-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a", "-i", "--replace",
               "--max-args", "--max-procs", "--max-lines", "--delimiter", "--arg-file"},
     "env": {"-u", "--unset", "-C", "--chdir", "-P"},
+    "timeout": {"-s", "--signal", "-k", "--kill-after"},
+    "gtimeout": {"-s", "--signal", "-k", "--kill-after"},
     "command": set(), "exec": set(), "nohup": set(), "nice": {"-n", "--adjustment"},
 }
 
@@ -124,6 +128,8 @@ def _command_words(values: list) -> list:
             values = values[1:]
         elif head in _WRAPPER_OPTIONS:
             values = _after_options(values[1:], _WRAPPER_OPTIONS[head])
+            if head in ("timeout", "gtimeout"):
+                values = values[1:]  # duration
         else:
             break
     return values
@@ -131,16 +137,18 @@ def _command_words(values: list) -> list:
 
 def _docker_verdict(tool: str, args: list) -> Optional[str]:
     command = args if tool == "docker-compose" else _after_options(args, _DOCKER_OPTIONS)
-    if command[:1] == ["volume"]:
-        action = _after_options(command[1:], set())
-        if action and action[0] in ("rm", "remove", "prune"):
+    if tool != "docker-compose":
+        # Docker's persistent options are accepted on either side of the group.
+        action = _after_options(command[1:], _DOCKER_OPTIONS)
+        if command[:1] == ["volume"] and action and action[0] in ("rm", "remove", "prune"):
             return f"{tool} volume {action[0]} deletes volume data"
-    if command[:2] == ["system", "prune"] and any(
-            f.startswith("--volumes") and _removes_volumes(f) for f in command[2:]):
-        return f"{tool} system prune with volumes deletes volume data"
-    if tool != "docker-compose" and command[:1] != ["compose"]:
-        return None
-    compose = _after_options(command if tool == "docker-compose" else command[1:], _COMPOSE_OPTIONS)
+        if command[:1] == ["system"] and action[:1] == ["prune"] and any(
+                f.startswith("--volumes") and _removes_volumes(f) for f in action[1:]):
+            return f"{tool} system prune with volumes deletes volume data"
+        if command[:1] != ["compose"]:
+            return None
+        command = command[1:]
+    compose = _after_options(command, _COMPOSE_OPTIONS | _DOCKER_OPTIONS)
     if compose and compose[0] in ("down", "rm") and any(_removes_volumes(f) for f in compose[1:]):
         return f"{tool} compose down/rm with -v deletes volume data"
     return None
@@ -157,7 +165,15 @@ def find_volume_delete(command: str, lex: Any, depth: int = 0) -> Optional[str]:
             reason = _docker_verdict(name, values[1:])
             if reason:
                 return reason
-        if name in _SHELLS:  # their strings and heredocs are commands
+        # These interpreters concatenate their arguments before running a shell.
+        if name == "ssh":
+            remote = _after_options(values[1:], _SSH_OPTIONS)
+            nested.append(" ".join(remote[1:]))  # skip destination
+        elif name == "eval":
+            nested.append(" ".join(values[1:]))
+        elif name == "watch":
+            nested.append(" ".join(_after_options(values[1:], {"-n", "--interval"})))
+        elif name in _SHELLS:  # their strings and heredocs are commands
             source: Any = seg
             while source is not None:  # text piped into the shell is run by it too
                 nested += [w.value for w in source.words if re.search(r"\s", w.value)]
