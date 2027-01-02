@@ -178,6 +178,7 @@ def test_damaged_preparation_cannot_dispatch(tmp_path, monkeypatch, damage):
     (False, False, "missing"), (False, True, "replaced"), (True, True, "bool-boot"),
     (True, True, "bad-boot"), (True, True, "missing-boot"), (True, True, "missing-reservation"),
     (True, True, "moved-reservation"),
+    (True, True, "missing-both"), (True, True, "extra-field"), (True, True, "invalid-hold"),
 ])
 def test_legacy_supervisor_cannot_authorize_same_boot_recovery(tmp_path, monkeypatch, staging, rewrite, damage):
     host = Host(tmp_path, monkeypatch)
@@ -231,11 +232,20 @@ for _ in range(150):
             path.rename(path.with_suffix(".original"))
             if damage == "replaced":
                 path.touch()
-        elif damage in {"missing-reservation", "moved-reservation"}:
+        elif damage in {"missing-reservation", "moved-reservation", "missing-both", "extra-field", "invalid-hold"}:
             reservation = host.land._legacy_reservation_path(repo.common, staging=True)
             destination = (host.land._legacy_reservation_path(repo.common, staging=False)
                            if damage == "moved-reservation" else reservation.with_suffix(".original"))
             reservation.rename(destination)
+            if damage in {"missing-both", "extra-field", "invalid-hold"}:
+                hold = host.land.read_json(path)
+                if damage == "missing-both":
+                    del hold["boot"]
+                elif damage == "extra-field":
+                    hold["other"] = "unexpected"
+                else:
+                    hold["boot"] = "invalid"
+                host.land.write_json(path, hold)
         elif damage:
             reservation = host.land._job_lease_path(repo.common, staging=True).with_suffix(".legacy.json")
             record = host.land.read_json(reservation)
@@ -255,6 +265,25 @@ for _ in range(150):
             assert "held back" in host.close(topic, "withdraw")
     finally:
         release.touch()
+
+
+@pytest.mark.parametrize("current_boot", ["22222222-2222-4222-8222-222222222222", None, "invalid"])
+def test_legacy_withdrawal_after_verified_boot_change(tmp_path, monkeypatch, current_boot):
+    host = Host(tmp_path, monkeypatch)
+    topic = host.branch("staged", 1)
+    host.close(topic)
+    repo = host.land.Repo(host.main)
+    previous = "11111111-1111-4111-8111-111111111111"
+    host.land.write_json(repo.dir / "run.lock", {"boot": previous, "darwin_root": 100})
+    host.land.write_json(host.land._legacy_reservation_path(repo.common, staging=True),
+                         {"boot": previous, "repo_common": repo.common, "staging": True, "state": "pending"})
+    monkeypatch.setattr(host.land, "_boot_identity", lambda: current_boot)
+    if current_boot and current_boot != "invalid":
+        assert "held back" in host.close(topic, "withdraw")
+    else:
+        with pytest.raises(host.land.Stop, match="staging"):
+            host.close(topic, "withdraw")
+        assert repo.record_path("staged").exists()
 
 
 def test_output_failure_during_final_completion_cannot_report_success(tmp_path, monkeypatch):

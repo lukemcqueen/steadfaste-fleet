@@ -252,41 +252,57 @@ def _clear_process_hold(lock_fd):
     os.fsync(lock_fd)
 
 
+def _valid_boot(value):
+    return isinstance(value, str) and bool(re.fullmatch(
+        r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", value))
+
+
+def _previous_boot(recorded):
+    current = _boot_identity()
+    return _valid_boot(recorded) and _valid_boot(current) and recorded.lower() != current.lower()
+
+
+def _read_hold(lock):
+    """Distinguish an empty lock from damaged or ambiguous release metadata."""
+    lock.seek(0)
+    data = lock.read()
+    if not data:
+        return {}
+    try:
+        fields = json.loads(data, object_pairs_hook=list)
+        if not isinstance(fields, list) or not all(isinstance(field, tuple) for field in fields):
+            return None
+        evidence = dict(fields)
+        if len(evidence) != len(fields) or not _valid_boot(evidence["boot"]):
+            return None
+    except (KeyError, TypeError, ValueError):
+        return None
+    if set(evidence) <= {"boot", "darwin_root"}:
+        if "darwin_root" in evidence and (type(evidence["darwin_root"]) is not int or evidence["darwin_root"] <= 1):
+            return None
+        return evidence
+    fields = {"boot", "protocol", "repo_common", "job_id", "lock", "staging"}
+    if (not fields <= evidence.keys() or set(evidence) - fields - {"deployment_merge"}
+            or evidence["protocol"] not in ("inherited-v1", "preparing-v1")
+            or type(evidence["staging"]) is not bool or evidence["lock"] != _lock_identity(lock.fileno())
+            or not isinstance(evidence["repo_common"], str) or not evidence["repo_common"]
+            or not _valid_launch(evidence, evidence["repo_common"])):
+        return None
+    return evidence
+
+
 def _process_hold_pending(lock):
     # Read only after acquiring the repository lock on an independent open.
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         return True
-    lock.seek(0)
-    try:
-        data = lock.read()
-        if not data:
-            return False
-        fields = json.loads(data, object_pairs_hook=list)
-        if not isinstance(fields, list) or not all(isinstance(field, tuple) for field in fields):
-            return True
-        evidence = dict(fields)
-        if len(evidence) != len(fields):
-            return True
-        recorded_boot = evidence["boot"]
-    except (KeyError, TypeError, ValueError):
+    evidence = _read_hold(lock)
+    if evidence is None:
         return True
-    if not isinstance(recorded_boot, str) or not recorded_boot:
-        return True
-    current_boot = _boot_identity()
-    if not current_boot:
-        return True
-    if "darwin_root" in evidence and evidence.get("protocol"):
-        return True
-    if evidence.get("protocol") in {"inherited-v1", "preparing-v1"}:
-        if not isinstance(evidence.get("staging"), bool):
-            return True
-        if (evidence.get("lock") != _lock_identity(lock.fileno())
-                or not isinstance(evidence.get("repo_common"), str) or not evidence["repo_common"]
-                or not isinstance(evidence.get("job_id"), str)
-                or not re.fullmatch(r"[0-9a-f]{32}", evidence["job_id"])):
-            return True
+    if not evidence:
+        return False
+    if "protocol" in evidence:
         lease = _job_lease_path(evidence["repo_common"], staging=evidence["staging"])
         launch = read_json(lease.with_suffix(".json"))
         # A guard can die on either side of the launch record's atomic
@@ -301,7 +317,7 @@ def _process_hold_pending(lock):
                         return True
             except OSError:
                 return True
-    elif current_boot == recorded_boot:
+    elif not _previous_boot(evidence["boot"]):
         return True
     # The normal landing path now reconciles journals and remote refs.
     _clear_process_hold(lock.fileno())
@@ -454,8 +470,7 @@ def _legacy_reservation(repo_common, *, staging):
     recorded = reservation.get("boot")
     if (reservation.keys() != {"repo_common", "boot", "state", "staging"}
             or reservation.get("repo_common") != repo_common or reservation.get("staging") is not staging
-            or not isinstance(recorded, str)
-            or not re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", recorded)
+            or not _valid_boot(recorded)
             or reservation.get("state") not in ("pending", "finished")):
         return {}
     return reservation
@@ -470,8 +485,7 @@ def _legacy_reservation_pending(repo_common, *, staging):
         return True
     if reservation["state"] == "finished":
         return False
-    boot = _boot_identity()
-    return not boot or reservation["boot"].lower() == boot.lower()
+    return not _previous_boot(reservation["boot"])
 
 
 def _timed_command(command, limit, lock_fd, *, capture=False, guard_script=None, queue_fd=None, **kwargs):
@@ -622,10 +636,18 @@ class Repo:
         run_lock = self.dir / "run.lock"
         staging = _job_lease_path(self.common, staging=True)
         launch_path = staging.with_suffix(".json")
-        hold = read_json(run_lock)
+        try:
+            with run_lock.open("rb") as run:
+                hold = _read_hold(run)
+        except FileNotFoundError:
+            hold = {}
+        if hold is None:
+            raise Stop("cannot verify the staging lease because the release record is damaged")
         # An ordinary legacy job has no scope flag or job ID. Its reservation
         # is independent of the last completed modern staging lease.
-        if hold and set(hold) <= {"boot", "darwin_root"} and hold.get("boot"):
+        if hold and "protocol" not in hold and _previous_boot(hold["boot"]):
+            hold = {}
+        if hold and "protocol" not in hold:
             ordinary = _legacy_reservation(self.common, staging=False)
             if ordinary.get("state") != "pending" or ordinary.get("boot") != hold["boot"]:
                 raise Stop("cannot exclude an unresolved legacy staging job")
@@ -2339,11 +2361,9 @@ def landing_running(repo: Repo) -> bool:
             fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
             # Legacy supervisors can exit with an untracked child. An
             # outstanding hold still matters if its reservation disappeared.
-            hold = read_json(path)
-            if hold and "protocol" not in hold:
-                boot = _boot_identity()
-                if not boot or hold.get("boot") == boot:
-                    return True
+            hold = _read_hold(lock)
+            if hold is None or (hold and "protocol" not in hold and not _previous_boot(hold["boot"])):
+                return True
     except FileNotFoundError:
         pass
     except (BlockingIOError, PermissionError):
