@@ -151,7 +151,7 @@ def _start_guarded_job(command, lock_fd, queue_fd, lease_fd):
             if actual != hold["repo_common"]:
                 raise JobNotStarted("the release command changed repositories before launch")
             write_json(_job_lease_path(lock_fd).with_suffix(".json"),
-                       {"repo_common": actual, "job_id": hold["job_id"]})
+                       {"repo_common": actual, "job_id": hold["job_id"], "lease": _lock_identity(lease_fd)})
             hold["protocol"] = "inherited-v1"
             env[LANDING_JOB_ID] = hold["job_id"]
         # Only this checkout move can hand its refresh to the pending pinned deploy.
@@ -260,13 +260,13 @@ def _process_hold_pending(lock):
         if (evidence.get("lock") != _lock_identity(lock.fileno())
                 or not isinstance(evidence.get("repo_common"), str) or not evidence["repo_common"]
                 or not isinstance(evidence.get("job_id"), str)
-                or not re.fullmatch(r"[0-9a-f]{32}", evidence["job_id"])
-                or read_json(lease.with_suffix(".json")) != {
-                    "repo_common": evidence["repo_common"], "job_id": evidence["job_id"]}):
+                or not re.fullmatch(r"[0-9a-f]{32}", evidence["job_id"])):
             return True
         try:
             with lease.open("rb") as probe:
-                if not _lease_released(probe):
+                expected = {"repo_common": evidence["repo_common"], "job_id": evidence["job_id"],
+                            "lease": _lock_identity(probe.fileno())}
+                if read_json(lease.with_suffix(".json")) != expected or not _lease_released(probe):
                     return True
         except OSError:
             return True
@@ -331,6 +331,8 @@ def _guard_command(command, limit, capture, lock_fd=None, queue_fd=None):
     # The worker already owns run.lock. Give this command an independent
     # lease so the guard can detect a surviving fork even after output EOF.
     with _job_lease(lock_fd) as path, path.open("rb") as lease, path.open("rb") as probe:
+        if not os.path.sameopenfile(lease.fileno(), probe.fileno()):
+            raise Stop("the job lease was replaced during launch")
         fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
         try:
             proc = _start_guarded_job(command, lock_fd, queue_fd, lease.fileno())

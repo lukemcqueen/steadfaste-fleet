@@ -1244,8 +1244,8 @@ with open(sys.argv[2], "a+") as lock:
                 pass
 
 
-@pytest.mark.parametrize("new_session", [False, True])
-def test_streamed_deployment_cannot_succeed_with_a_live_background_child(host, new_session):
+@pytest.mark.parametrize("new_session, replace_lease", [(False, False), (True, False), (True, True)])
+def test_streamed_deployment_cannot_succeed_with_a_live_background_child(host, new_session, replace_lease):
     """Python closes extra descriptors. The child still inherits the empty stdin lease."""
     import fcntl
 
@@ -1273,6 +1273,10 @@ for _ in range(300):
         assert ready.exists()
         assert host.land.landing_running(repo)
         with path.open("a+") as lock:
+            if replace_lease:
+                lease = host.land._job_lease_path(lock.fileno())
+                lease.rename(lease.with_suffix(".original"))
+                lease.touch()
             assert host.land._process_hold_pending(lock)
     finally:
         release.touch()
@@ -1280,7 +1284,7 @@ for _ in range(300):
     while host.land.landing_running(repo) and time.monotonic() < deadline:
         time.sleep(0.01)
     with path.open("a+") as lock:
-        assert not host.land._process_hold_pending(lock)
+        assert host.land._process_hold_pending(lock) is replace_lease
 
 
 
