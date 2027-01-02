@@ -150,7 +150,8 @@ def _start_guarded_job(command, lock_fd, queue_fd, lease_fd):
             actual = _job_repo(command, os.getcwd())
             if actual != hold["repo_common"]:
                 raise JobNotStarted("the release command changed repositories before launch")
-            write_json(_job_lease_path(lock_fd).with_suffix(".json"),
+            hold["staging"] = queue_fd is not None
+            write_json(_job_lease_path(lock_fd, staging=hold["staging"]).with_suffix(".json"),
                        {"repo_common": actual, "job_id": hold["job_id"], "lease": _lock_identity(lease_fd)})
             hold["protocol"] = "inherited-v1"
             env[LANDING_JOB_ID] = hold["job_id"]
@@ -200,10 +201,10 @@ def _lock_identity(fd):
     return f"{info.st_dev}:{info.st_ino}"
 
 
-def _job_lease_path(lock_fd):
-    # A stable sibling in the release state, keyed to the actual repository
-    # lock. Recovery can check the same lease even after the guard has died.
-    return state_dir() / "land-ready" / f".job-{_lock_identity(lock_fd)}.lock"
+def _job_lease_path(lock_fd, *, staging=False):
+    # A withdrawal must wait for publication only, never for a test or deploy.
+    scope = "staging" if staging else "job"
+    return state_dir() / "land-ready" / f".{scope}-{_lock_identity(lock_fd)}.lock"
 
 
 def _arm_process_hold(lock_fd, repo_common=""):
@@ -256,7 +257,9 @@ def _process_hold_pending(lock):
     if not current_boot:
         return True
     if evidence.get("protocol") == "inherited-v1":
-        lease = _job_lease_path(lock.fileno())
+        if not isinstance(evidence.get("staging"), bool):
+            return True
+        lease = _job_lease_path(lock.fileno(), staging=evidence["staging"])
         if (evidence.get("lock") != _lock_identity(lock.fileno())
                 or not isinstance(evidence.get("repo_common"), str) or not evidence["repo_common"]
                 or not isinstance(evidence.get("job_id"), str)
@@ -310,12 +313,12 @@ def _stop_job(proc, probe):
 
 
 @contextmanager
-def _job_lease(lock_fd):
+def _job_lease(lock_fd, *, staging=False):
     if lock_fd is None:
         with tempfile.NamedTemporaryFile() as temporary:
             yield Path(temporary.name)
         return
-    path = _job_lease_path(lock_fd)
+    path = _job_lease_path(lock_fd, staging=staging)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.touch(exist_ok=True)
     yield path
@@ -330,7 +333,7 @@ def _guard_command(command, limit, capture, lock_fd=None, queue_fd=None):
 
     # The worker already owns run.lock. Give this command an independent
     # lease so the guard can detect a surviving fork even after output EOF.
-    with _job_lease(lock_fd) as path, path.open("rb") as lease, path.open("rb") as probe:
+    with _job_lease(lock_fd, staging=queue_fd is not None) as path, path.open("rb") as lease, path.open("rb") as probe:
         if not os.path.sameopenfile(lease.fileno(), probe.fileno()):
             raise Stop("the job lease was replaced during launch")
         fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -508,6 +511,17 @@ class Repo:
         self.dir.mkdir(parents=True, exist_ok=True)
         with (self.dir / "queue.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
+            # A helper can inherit only stdin after its supervisors die.
+            # Serialize with that publication before processing a withdrawal.
+            run_lock = self.dir / "run.lock"
+            if run_lock.exists():
+                with run_lock.open("rb") as run:
+                    staging = _job_lease_path(run.fileno(), staging=True)
+                    if staging.exists():
+                        with staging.open("rb") as probe:
+                            fcntl.flock(probe, fcntl.LOCK_EX)
+                            if read_json(staging.with_suffix(".json")).get("lease") != _lock_identity(probe.fileno()):
+                                raise Stop("the staging lease cannot be verified")
             yield lock.fileno()
 
     def remove_record(self, record):
@@ -2160,10 +2174,12 @@ def landing_running(repo: Repo) -> bool:
     try:
         with path.open("rb") as lock:
             fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            lease = _job_lease_path(lock.fileno())
-            if lease.exists():
-                with lease.open("rb") as probe:
-                    return not _lease_released(probe)
+            for staging in (False, True):
+                lease = _job_lease_path(lock.fileno(), staging=staging)
+                if lease.exists():
+                    with lease.open("rb") as probe:
+                        if not _lease_released(probe):
+                            return True
     except FileNotFoundError:
         return False
     except (BlockingIOError, PermissionError):

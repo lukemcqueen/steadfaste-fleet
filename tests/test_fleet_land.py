@@ -1536,7 +1536,8 @@ for _ in range(300):
     with path.open("a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         host.land._arm_process_hold(lock.fileno(), repo.common)
-        with repo.queue_lock() as queue_fd, host.land._job_lease_path(lock.fileno()).open("a+") as lease:
+        with repo.queue_lock() as queue_fd, host.land._job_lease(lock.fileno(), staging=True) as lease_path, \
+                lease_path.open("rb") as lease:
             fcntl.flock(lease, fcntl.LOCK_EX)
             worker = host.land._start_guarded_job(command, lock.fileno(), queue_fd, lease.fileno())
             worker.communicate(timeout=3)
@@ -1561,6 +1562,63 @@ for _ in range(300):
         assert not host.land._process_hold_pending(lock)
     with (repo.dir / "queue.lock").open("a") as queue:
         fcntl.flock(queue, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def test_staging_queue_waits_for_stdin_only_child_after_supervisors_die(host):
+    """Kill the worker and guard while a real staging reservation is still held by a helper."""
+    topic = host.branch("staged", 1)
+    host.close(topic)
+    repo = host.land.Repo(host.main)
+    ready, release = host.tmp / "ready", host.tmp / "release"
+    script = str(host.scripts / "fleet-land.py")
+    helper = """import sys, time
+from pathlib import Path
+Path(sys.argv[1]).touch()
+for _ in range(500):
+    if Path(sys.argv[2]).exists(): break
+    time.sleep(0.02)
+"""
+    root = """import os, subprocess, sys
+from pathlib import Path
+subprocess.Popen([sys.executable, "-c", *sys.argv[1:]], close_fds=True,
+                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+Path(sys.argv[2] + ".guard").write_text(str(os.getppid()))
+"""
+    driver = """import fcntl, runpy, sys
+from pathlib import Path
+land = runpy.run_path(sys.argv[1])
+repo = land["Repo"](Path.cwd())
+with (repo.dir / "run.lock").open("a+") as lock, repo.queue_lock() as queue_fd:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    land["_timed_command"]([sys.executable, "-c", *sys.argv[2:]], 12, lock.fileno(), queue_fd=queue_fd)
+"""
+    with subprocess.Popen([sys.executable, "-c", driver, script, root, helper, str(ready), str(release)],
+                          cwd=host.main, stderr=subprocess.DEVNULL) as worker:
+        try:
+            guard = host.tmp / "ready.guard"
+            deadline = time.monotonic() + 4
+            while not (guard.exists() and ready.exists()) and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert guard.exists() and ready.exists()
+            worker.kill()
+            worker.wait(3)
+            os.kill(int(guard.read_text()), signal.SIGKILL)
+            command = [sys.executable, script, "record", "--repo", str(topic), "--task", "hold",
+                       "--cycle", "8", "--hold", "withdraw"]
+            with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as hold:
+                try:
+                    with pytest.raises(subprocess.TimeoutExpired):
+                        hold.wait(0.5)
+                    assert repo.record_path("staged").exists()
+                finally:
+                    release.touch()
+                assert "held back" in hold.communicate(timeout=4)[0]
+                assert hold.returncode == 0
+            assert not repo.record_path("staged").exists()
+        finally:
+            release.touch()
+            if worker.poll() is None:
+                worker.kill()
 
 
 def test_landing_can_retry_after_a_missing_guarded_executable(host):
