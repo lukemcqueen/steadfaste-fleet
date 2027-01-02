@@ -179,8 +179,10 @@ git diff --cached --name-only                                     # only YOUR fi
 7. **Do not race a peer's in-flight work.** If another session is mid-update on shared
    state, `git pull --rebase` cannot pass its dirty tree ("cannot pull with rebase: You
    have unstaged changes") and a deploy will fight it. Work in your own worktree
-   and close your cycle: where `fleet.autoland` is on, the last session to close lands
-   everyone's finished work (`fleet-land.py`), so there is nothing to wait for. Never resolve it by stashing, checking out or resetting
+   and close your cycle. With `fleet.autoland` enabled, `fleet-land.py` can publish and test
+   reviewed commits while another worktree is active. A busy permanent checkout can delay
+   deployment. Check `fleet-land.py status --repo <repo>` for the release state.
+   Never resolve it by stashing, checking out or resetting
    their tree: prove the overlap FIRST — their paths from `git status --short` against
    the incoming paths from `git diff --name-only <old-head>..origin/main` — and only then
    `git merge --ff-only`, which is safe when the sets are disjoint and leaves their

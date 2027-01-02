@@ -418,13 +418,18 @@ pass for that commit: review, push and deploy the combined commit once. If the c
 not pass, the waiting run queues again and runs alone. Exit 7 is a conflict, with nothing kept.
 `--combine` never pushes. Rules and limits: `ops/scripts/lib/full-run-queue.py`.
 
-**The last session to finish lands everyone's finished work (operator 2026-12-30).** Do not wait for
-another session before you close. `end_change` records your reviewed commit; when no other session holds a
-lock on the repo, `fleet-land.py` merges all recorded commits, tests the result once, pushes and deploys.
-While another session works, yours is done: the last one to close lands both (after 1 h at most, the hourly
-job does). To keep a branch back, put `Hold landing: <reason>` in the close note. A conflict or a failed
-test leaves that branch out and says so: merge main into it and close again. State:
-`fleet-land.py status --repo <repo>`. On only where git config `fleet.autoland` is true (this repo).
+**The repository release worker lands reviewed work.** Where `fleet.autoland` is true, close your
+cycle as soon as your work is ready. `end_change` records the reviewed commit and starts
+`fleet-land.py`. One worker owns the release lock. A session in another worktree can keep
+working while the worker combines eligible commits, publishes a non-deploying candidate under
+`ci/fleet-landing/` and checks the combined result before pushing main. A locked or dirty
+permanent checkout can delay deployment. The hourly sweep retries interrupted work.
+
+The worker uses the repository lock and inherited job leases to track active work. Once the
+locks are free, it reconciles the push journal with the remote and checks any pending deployment.
+An unfinished legacy record alone does not hold the release. Use `fleet-land.py status --repo <repo>`
+to check progress. To keep a branch back, put `Hold landing: <reason>` in the close note. Resolve
+conflicts or test failures on the affected branch and close it again.
 
 **The gates run no tests; they read the receipt your run left.** Every pytest run writes a
 test receipt (`~/.steadfaste-fleet/state/test-receipts/<repo>/`). The commit hook scores the
@@ -458,7 +463,7 @@ For ANY non-trivial task (a feature, a pipeline, a harness wiring, or a change t
 Your change runs in more places than your session. Name all three before calling it done:
 
 1. **macOS** — fleet hosts run **bash 3.2** + BSD userland. Run `python3 tests/test_shell_portability.py`. Hard bans: heredoc inside `$( )` (breaks 3.2 parsing outright — take it out of the substitution, never delete the apostrophe), `grep -P`, `declare -A`, `mapfile`, `${var,,}`, `sed -i` (no suffix), `date -d`, `readlink -f`, bare `sha256sum`, bare `timeout`. Never "fix" a 3.2 refusal by deleting the offending character.
-2. **Two sessions in ONE repo** — one host = one git identity, so `git log --author` cannot tell sessions apart. Never blanket-stage (`git add -A`), revert, reset, or deploy beside a peer's uncommitted work; never edit a peer's open work; close your own cycle and the last session to close lands both. Attribute commits with the `FLEET-Session:` trailer; a commit with NO trailer is in-scope (fail closed).
+2. **Two sessions in ONE repo** — one host = one git identity, so `git log --author` cannot tell sessions apart. Never blanket-stage (`git add -A`), revert, reset, or deploy beside a peer's uncommitted work; never edit a peer's open work; close your own cycle and let the release worker handle eligible commits. Attribute commits with the `FLEET-Session:` trailer; a commit with NO trailer is in-scope (fail closed).
 3. **Repos that are not steadfaste-fleet** — `core.hooksPath` is global, so your hook runs in every repo, client projects included. Scope fleet-only gates to the steadfaste-fleet repo, resolve tools repo-local FIRST then `$HOME/.steadfaste-fleet/scripts/`, and keep a shared hook's degradation paths ending in `exit 0` unless it is a genuine universal gate.
 
 ## Loop Governance
