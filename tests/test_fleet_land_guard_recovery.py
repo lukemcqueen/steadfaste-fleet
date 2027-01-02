@@ -50,6 +50,55 @@ def test_recovery_requires_the_launch_identity_even_with_a_free_lease(tmp_path, 
     assert host.land.read_json(path)[field] == changed[field]
 
 
+def test_ordinary_startup_does_not_hold_withdrawal_after_staging(tmp_path, monkeypatch):
+    host = Host(tmp_path, monkeypatch)
+    repo = host.land.Repo(host.main)
+    topic = host.branch("staged", 1)
+    host.close(topic)
+    with (repo.dir / "run.lock").open("a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with repo.queue_lock() as queue_fd:
+            result = host.land._timed_command(["git", "-C", str(host.main), "rev-parse", "HEAD"], 5,
+                                              lock.fileno(), queue_fd=queue_fd, capture=True)
+            assert result.returncode == 0
+        original = host.land._spawn_job
+
+        def withdraw_before_launch(*args, **kwargs):
+            assert "held back" in host.close(topic, "withdraw")
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(host.land, "_spawn_job", withdraw_before_launch)
+        result = host.land._timed_command(["git", "-C", str(host.main), "rev-parse", "HEAD"], 5,
+                                          lock.fileno(), capture=True)
+        assert result.returncode == 0
+    assert not repo.record_path("staged").exists()
+
+
+@pytest.mark.parametrize("staging", [False, True])
+def test_first_lease_creation_interrupted_before_dispatch_is_recoverable(tmp_path, monkeypatch, staging):
+    host = Host(tmp_path, monkeypatch)
+    repo = host.land.Repo(host.main)
+    repo.dir.mkdir(parents=True)
+    path = repo.dir / "run.lock"
+    with path.open("a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        host.land._arm_process_hold(lock.fileno(), repo.common, staging=staging)
+        with host.land._job_lease(lock.fileno(), staging=staging) as lease:
+            assert lease.exists()
+            # Simulate supervisor loss immediately after the first lease is created,
+            # before _start_guarded_job can dispatch or publish a launch record.
+    assert not host.land.landing_running(repo)
+    assert host.land.run(repo, True) == 0
+    assert not path.read_bytes()
+    if staging:
+        with repo.queue_lock():
+            pass
+    with path.open("a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        result = host.land.git(host.main, "ls-remote", str(host.origin), lock_fd=lock.fileno())
+        assert result.returncode == 0
+
+
 def test_launcher_cannot_execute_when_the_hold_fsync_fails(tmp_path, monkeypatch):
     host = Host(tmp_path, monkeypatch)
     ready = tmp_path / "executed"

@@ -1533,11 +1533,10 @@ for _ in range(300):
     time.sleep(0.02)
 """
     command = [sys.executable, "-c", code, str(ready), str(release)]
-    with path.open("a+") as lock:
+    with path.open("a+") as lock, repo.queue_lock() as queue_fd:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        host.land._arm_process_hold(lock.fileno(), repo.common)
-        with repo.queue_lock() as queue_fd, host.land._job_lease(lock.fileno(), staging=True) as lease_path, \
-                lease_path.open("rb") as lease:
+        host.land._arm_process_hold(lock.fileno(), repo.common, staging=True)
+        with host.land._job_lease(lock.fileno(), staging=True) as lease_path, lease_path.open("rb") as lease:
             fcntl.flock(lease, fcntl.LOCK_EX)
             worker = host.land._start_guarded_job(command, lock.fileno(), queue_fd, lease.fileno())
             worker.communicate(timeout=3)

@@ -150,7 +150,8 @@ def _start_guarded_job(command, lock_fd, queue_fd, lease_fd):
             actual = _job_repo(command, os.getcwd())
             if actual != hold["repo_common"]:
                 raise JobNotStarted("the release command changed repositories before launch")
-            hold["staging"] = queue_fd is not None
+            if hold.get("staging") is not (queue_fd is not None):
+                raise JobNotStarted("the release job changed scope before launch")
             write_json(_job_lease_path(actual, staging=hold["staging"]).with_suffix(".json"),
                        _lease_identity(hold, lease_fd))
             hold["protocol"] = "inherited-v1"
@@ -214,12 +215,13 @@ def _lease_identity(hold, lease_fd):
             "lease": _lock_identity(lease_fd)}
 
 
-def _arm_process_hold(lock_fd, repo_common=""):
+def _arm_process_hold(lock_fd, repo_common="", *, staging=False):
     # Bind recovery to this particular lock inode before dispatch. Old supervisors
     # used generation IDs without inherited ownership, so keep those holds distinct.
     evidence = {"boot": _boot_identity()}
     if repo_common:
-        evidence.update(repo_common=repo_common, job_id=os.urandom(16).hex(), lock=_lock_identity(lock_fd))
+        evidence.update(repo_common=repo_common, job_id=os.urandom(16).hex(), lock=_lock_identity(lock_fd),
+                        staging=staging)
     _write_process_hold(lock_fd, evidence)
 
 
@@ -263,7 +265,7 @@ def _process_hold_pending(lock):
     current_boot = _boot_identity()
     if not current_boot:
         return True
-    if evidence.get("protocol") == "inherited-v1":
+    if evidence.get("protocol") in {"inherited-v1", "preparing-v1"}:
         if not isinstance(evidence.get("staging"), bool):
             return True
         if (evidence.get("lock") != _lock_identity(lock.fileno())
@@ -272,10 +274,18 @@ def _process_hold_pending(lock):
                 or not re.fullmatch(r"[0-9a-f]{32}", evidence["job_id"])):
             return True
         lease = _job_lease_path(evidence["repo_common"], staging=evidence["staging"])
+        launch = read_json(lease.with_suffix(".json"))
+        if evidence["protocol"] == "preparing-v1":
+            if launch != _preparation(evidence):
+                return True
+            if not lease.exists():
+                _clear_process_hold(lock.fileno())
+                return False
         try:
             with lease.open("rb") as probe:
-                expected = _lease_identity(evidence, probe.fileno())
-                if read_json(lease.with_suffix(".json")) != expected or not _lease_released(probe):
+                if evidence["protocol"] == "inherited-v1" and launch != _lease_identity(evidence, probe.fileno()):
+                    return True
+                if not _lease_released(probe):
                     return True
         except OSError:
             return True
@@ -318,6 +328,10 @@ def _stop_job(proc, probe):
     return proc.poll() is not None and _lease_released(probe)
 
 
+def _preparation(hold):
+    return {"repo_common": hold["repo_common"], "job_id": hold["job_id"], "preparing": True}
+
+
 @contextmanager
 def _job_lease(lock_fd, *, staging=False):
     hold = json.loads(os.pread(lock_fd, 4096, 0)) if lock_fd is not None else {}
@@ -327,7 +341,15 @@ def _job_lease(lock_fd, *, staging=False):
         return
     path = _job_lease_path(hold["repo_common"], staging=staging)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.touch(exist_ok=True)
+    record = path.with_suffix(".json")
+    if not path.exists() or read_json(record).get("preparing") is True:
+        # Write the intent before creating the first inode. Only this guard
+        # can certify preparation, and it replaces the record before dispatch.
+        if record.exists() and read_json(record).get("preparing") is not True:
+            raise Stop("the recorded release lease is missing")
+        write_json(record, _preparation(hold))
+        _write_process_hold(lock_fd, {**hold, "protocol": "preparing-v1"})
+        path.touch(exist_ok=True)
     yield path
 
 
@@ -401,7 +423,7 @@ def _timed_command(command, limit, lock_fd, *, capture=False, guard_script=None,
         if _process_hold_armed(lock_fd):
             raise Stop("landing recovery held for an unfinished release job")
         repo_common = _job_repo(command, kwargs.get("cwd") or os.getcwd())
-        _arm_process_hold(lock_fd, repo_common)
+        _arm_process_hold(lock_fd, repo_common, staging=queue_fd is not None)
         guard.append(f"--lock-fd={lock_fd}")
     if queue_fd is not None:
         guard.append(f"--queue-fd={queue_fd}")
@@ -522,6 +544,13 @@ class Repo:
         if not (staging.exists() or launch_path.exists() or hold.get("staging") is True):
             return
         launch = read_json(launch_path)
+        if launch.get("preparing") is True and not hold:
+            # A previous guard stopped before publication. A surviving
+            # lease still has to be free before using the reservation.
+            if staging.exists():
+                with staging.open("rb") as probe:
+                    fcntl.flock(probe, fcntl.LOCK_EX)
+            return
         try:
             with staging.open("rb") as probe:
                 if (launch.get("repo_common") != self.common or not launch.get("job_id")
@@ -2193,12 +2222,17 @@ def _repository_job_active(repo: Repo) -> bool:
     for staging in (False, True):
         lease = _job_lease_path(repo.common, staging=staging)
         if lease.exists() or lease.with_suffix(".json").exists():
+            launch = read_json(lease.with_suffix(".json"))
+            if launch.get("repo_common") != repo.common or not launch.get("job_id"):
+                return True
+            preparing = launch.get("preparing") is True and launch == _preparation(launch)
+            if preparing and not lease.exists():
+                continue
             try:
                 with lease.open("rb") as probe:
-                    launch = read_json(lease.with_suffix(".json"))
-                    if (launch.get("repo_common") != repo.common or not launch.get("job_id")
-                            or launch.get("lease") != _lock_identity(probe.fileno())
-                            or not _lease_released(probe)):
+                    if not preparing and launch.get("lease") != _lock_identity(probe.fileno()):
+                        return True
+                    if not _lease_released(probe):
                         return True
             except OSError:
                 return True
