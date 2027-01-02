@@ -280,7 +280,7 @@ def _darwin_launchd_jobs():
 
 
 def _darwin_process_repo(pid):
-    """Return the shared Git directory, an empty string outside Git, or None if unreadable."""
+    """Read a suspect's current checkout only when its job identity is missing."""
     try:
         result = subprocess.run(["/usr/sbin/lsof", "-nP", "-a", "-p", str(pid), "-d", "cwd", "-Fn"],
                                 capture_output=True, text=True, timeout=2)
@@ -311,18 +311,22 @@ def _darwin_ambiguous_orphans(rows, lookup, marker, known, related, baseline, li
         ambiguous.add(pid)
         unresolved.add((pid, generation))
 
-    def belongs_to_release(pid):
-        # A live process with neither readable identity nor checkout remains
-        # unresolved. Recheck after the lookup to discard a vanished PID.
-        if not repo_common or any(seen == pid for seen, _ in unresolved):
-            return True
-        inherited = marker(pid)
-        if inherited == "other-job":
-            return False
-        if inherited is True:
-            return True
-        other = _darwin_process_repo(pid)
-        return (other == repo_common or (not other and same_user(pid) is not False)) and live(pid)
+    def observe(pid, generation, inherited):
+        if repo_common and inherited is not True and not any(seen == pid for seen, _ in unresolved):
+            if inherited == "other-job" and generation is None:
+                return
+            other = _darwin_process_repo(pid)
+            current = identity(pid)
+            if generation is not None and current is not None and current[0] != generation:
+                return
+            if not live(pid):
+                return
+            if other and other != repo_common:
+                # A live orphan can have changed checkout before the first
+                # sample. Wait for it, but do not assign it to either job.
+                ambiguous.add(pid)
+                return
+        flag(pid, generation)
 
     for pid, ppid, _, zombie in rows:
         if zombie or (pid not in known and ppid != 1 and pid in baseline):
@@ -330,8 +334,8 @@ def _darwin_ambiguous_orphans(rows, lookup, marker, known, related, baseline, li
         original = identity(pid)
         if original is None:
             if (ppid == 1 and pid not in known and pid not in baseline and same_user(pid) is not False
-                    and live(pid) and belongs_to_release(pid)):
-                flag(pid, None)
+                    and live(pid)):
+                observe(pid, None, marker(pid))
             continue
         uid, parent_uid = original
         if pid in known:
@@ -349,8 +353,8 @@ def _darwin_ambiguous_orphans(rows, lookup, marker, known, related, baseline, li
             owner = same_user(pid)
             if owner is True:
                 orphans[pid] = original
-            elif owner is None and live(pid) and (parent_uid in related or belongs_to_release(pid)):
-                flag(pid, uid)
+            elif owner is None and live(pid):
+                observe(pid, uid, True if parent_uid in related else marker(pid))
     launchd_jobs = None
     for pid, (uid, parent_uid) in orphans.items():
         inherited = True if parent_uid in related else marker(pid)
@@ -363,24 +367,6 @@ def _darwin_ambiguous_orphans(rows, lookup, marker, known, related, baseline, li
             related.add(uid)
             unresolved.discard((pid, uid))
             continue
-        if repo_common and (pid, uid) not in unresolved:
-            other = _darwin_process_repo(pid)
-            # A detached child can change directories and lose its environment.
-            # Keep unknown environments and previously observed lineage fenced.
-            if other != repo_common:
-                current = identity(pid)
-                if current is None:
-                    if live(pid):
-                        flag(pid, uid)
-                    continue
-                if current != (uid, parent_uid):
-                    continue
-                if other:
-                    # Keep earlier evidence even if a child moved elsewhere.
-                    # A new orphan in an independently resolved checkout does
-                    # not acquire a reservation in this repository.
-                    foreign.add(uid)
-                    continue
         if parent_uid == 1:
             if launchd_jobs is None:
                 launchd_jobs = _darwin_launchd_jobs()
@@ -388,7 +374,7 @@ def _darwin_ambiguous_orphans(rows, lookup, marker, known, related, baseline, li
                 foreign.add(uid)
                 unresolved.discard((pid, uid))
                 continue
-        flag(pid, uid)
+        observe(pid, uid, inherited)
     return ambiguous
 
 
@@ -598,7 +584,7 @@ def _guard_command(command, limit, capture, lock_fd=None):
             repo_common = json.loads(os.pread(lock_fd, 4096, 0)).get("repo_common", "")
 
     def ambiguous_orphans(rows):
-        # Direct lineage and the inherited job marker take precedence over cwd.
+        # Direct lineage and the inherited job marker survive checkout changes.
         args = (rows, *darwin, known, related, baseline, lambda pid: _live_process(process_tools, pid),
                 foreign, unresolved_lineage)
         return _darwin_ambiguous_orphans(*args, **({"repo_common": repo_common} if repo_common else {}))
@@ -674,7 +660,7 @@ def _guard_command(command, limit, capture, lock_fd=None):
             else:
                 ambiguous = ambiguous_orphans(rows)
             if stopped and not known and (darwin is not None or _linux_children_reaped()):
-                if not unresolved_lineage:
+                if not unresolved_lineage and not ambiguous:
                     return confirmed(124 if isinstance(exc, subprocess.TimeoutExpired) else 125)
                 break
         if unresolved_lineage:

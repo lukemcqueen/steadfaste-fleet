@@ -52,17 +52,14 @@ def test_orphan_lookup_rechecks_liveness_and_preserves_lost_lineage(land, monkey
     assert ambiguous == {124} and unresolved == {(124, 106)}
 
 
-def test_guard_scopes_unmarked_orphans_to_the_shared_git_directory(land, monkeypatch):
+def test_guard_scopes_orphans_by_job_and_original_parent(land, monkeypatch):
+    monkeypatch.setattr(land, "_darwin_process_repo", lambda pid: "/other/.git" if pid in (123, 125) else "/this/.git")
     rows = [(pid, 1, pid, False) for pid in range(123, 131)]
     ids = {123: (105, 1), 124: (106, 1), 125: (107, 100), 126: (108, 1), 130: (109, 1)}
     monkeypatch.setattr(land, "_darwin_launchd_jobs", lambda: set())
-    monkeypatch.setattr(land, "_darwin_process_repo", lambda pid: {
-        123: "/other/.git", 124: "/this/.git", 125: "/other/.git", 126: None,
-        127: None, 128: "/this/.git", 129: None, 130: None,
-    }[pid])
     known, unresolved = set(), set()
     ambiguous = land._darwin_ambiguous_orphans(
-        rows, (ids.get, lambda _: True), lambda pid: pid in {129, 130},
+        rows, (ids.get, lambda _: True), lambda pid: "other-job" if pid == 123 else pid in {129, 130},
         known, {100}, set(), lambda _: True,
         set(), unresolved, repo_common="/this/.git")
     assert ambiguous == {124, 126, 127, 128, 129} and known == {125, 130}
@@ -108,13 +105,25 @@ def test_foreign_process_exiting_during_lookup_does_not_hold_the_release(land, m
         return None
 
     monkeypatch.setattr(land, "_darwin_process_repo", lookup_repo)
+    monkeypatch.setattr(land, "_darwin_launchd_jobs", lambda: set())
     unresolved = {(124, 106)}
     ambiguous = land._darwin_ambiguous_orphans(
-        [(123, 1, 123, False), (124, 1, 124, False), (125, 1, 125, False)], (ids.get, lambda _: True),
+        [(123, 1, 123, False), (124, 1, 124, False), (125, 1, 125, False)],
+        (ids.get, lambda _: True),
         lambda _: None, set(), {100}, set(), lambda pid: pid == 124, set(), unresolved,
         repo_common="/this/.git")
     assert ambiguous == {124}
     assert unresolved == {(124, 106)}
+
+
+@pytest.mark.parametrize("identity", [None, (105, 104)])
+def test_a_different_checkout_cannot_exclude_a_live_unmarked_child(land, monkeypatch, identity):
+    monkeypatch.setattr(land, "_darwin_process_repo", lambda _: "/other/.git")
+    foreign, unresolved = set(), set()
+    ambiguous = land._darwin_ambiguous_orphans(
+        [(123, 1, 123, False)], (lambda _: identity, lambda _: True), lambda _: None,
+        set(), {100}, set(), lambda _: True, foreign, unresolved, repo_common="/this/.git")
+    assert ambiguous == {123} and not foreign
 
 
 def test_a_different_landing_job_does_not_hold_this_release(land, monkeypatch):

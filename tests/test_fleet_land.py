@@ -1425,13 +1425,17 @@ def test_captured_output_writer_error_fails_and_stops_the_job(host):
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Darwin orphan ambiguity is distinct from Linux subreaping")
 @pytest.mark.parametrize("orphan", [
-    "marked", "scrubbed", "identity-unavailable", "owner-unavailable", "lost-lineage", "identified-service",
+    "marked", "scrubbed", "moved-repo", "identity-unavailable", "owner-unavailable", "lost-lineage", "identified-service",
 ])
 def test_darwin_guard_accounts_for_an_orphan_whose_parent_already_exited(host, orphan):
     ready = host.tmp / "orphan-ready"
     lock_file = host.tmp / "run.lock"
     late_child = host.tmp / "late-orphan"
     late_spawn = host.tmp / "observed-orphan"
+    if orphan == "moved-repo":
+        # Move into a second Git repo before the first post-launch census.
+        # The fixture's origin is a separate bare repository.
+        assert host.land.common_dir(host.origin) != host.land.common_dir(host.main)
     child = ("import os,sys\n"
              "if os.fork(): os._exit(0)\nif os.fork(): os._exit(0)\nos.setsid()\n"
              "fd=os.open(os.devnull,os.O_WRONLY)\nos.dup2(fd,1)\nos.dup2(fd,2)\nos.close(fd)\n"
@@ -1442,7 +1446,8 @@ def test_darwin_guard_accounts_for_an_orphan_whose_parent_already_exited(host, o
              "code+='    if os.fork(): os._exit(0)\\n    os.setsid()\\n'\n"
              "code+='    Path(sys.argv[4]).write_text(str(os.getpid()))\\n'\n"
              "code+='time.sleep(30)\\n'\n"
-             "env={} if sys.argv[2] in ('scrubbed','lost-lineage','identified-service') else os.environ\n"
+             "if sys.argv[2]=='moved-repo': os.chdir(os.path.join(os.path.dirname(sys.argv[1]),'origin.git'))\n"
+             "env={} if sys.argv[2] in ('scrubbed','moved-repo','lost-lineage','identified-service') else os.environ\n"
              "os.execve(sys.executable,[sys.executable,'-c',code,*sys.argv[1:]],env)\n")
     driver = ("import importlib.util,sys,time\nfrom pathlib import Path\n"
               "spec=importlib.util.spec_from_file_location('land_guard',sys.argv[1])\n"
@@ -3190,7 +3195,6 @@ def test_two_landers_at_once_push_once(host, stale_process):
         hook = '''if sys.argv[1:2] == ['_guard'] and 'worktree' in sys.argv and 'add' in sys.argv:
     load = _lib
     read_identity = _darwin_process_identity
-    read_repo = _darwin_process_repo
     phantom_pid = 2_000_000_000
     state = Path(os.environ['STEADFASTE_STATE_DIR'])
 
@@ -3223,7 +3227,6 @@ def test_two_landers_at_once_push_once(host, stale_process):
 
     _lib = fixture_library
     _darwin_process_identity = fixture_identity
-    _darwin_process_repo = lambda pid: '/other/.git' if pid == phantom_pid else read_repo(pid)
     _darwin_job_gone = fixture_census
 
 '''
