@@ -5423,7 +5423,6 @@ async def _call_tool_inner(ctx, params=None) -> CallToolResult:
             # Every governed call is now a heartbeat. That is not extra evidence: it is the same
             # activity the gate already inspects to decide the call is governed, so liveness stops
             # depending on a ping nobody sends.
-            _touch_heartbeat(args)
             # The MCP client identity belongs to this request. Concurrent callers
             # share a server, and Codex does not forward its shell session ID.
             session = getattr(ctx, "session", None)
@@ -5431,6 +5430,8 @@ async def _call_tool_inner(ctx, params=None) -> CallToolResult:
             info = getattr(params, "client_info", None) or getattr(params, "clientInfo", None)
             token = _REVIEW_CLIENT.set(getattr(info, "name", ""))
             try:
+                if name != "begin_change":
+                    _touch_heartbeat(args)
                 return await asyncio.to_thread(handler, args)
             finally:
                 _REVIEW_CLIENT.reset(token)
@@ -5487,6 +5488,7 @@ def _active_lock_refusal_text(existing: dict, shared_hint: bool = False) -> str:
             "heartbeat, so it never goes stale while you are working.")
     shared_note = ""
     if shared_hint:
+        how_out = "Only the session that opened this lock should close it."
         shared_note = (
             "\n\n⚠️ This lock carries YOUR resolved session id, but this session resolved a "
             "SHARED (per-repo fallback) id — so the lock is NOT provably yours: another "
@@ -5547,6 +5549,28 @@ def _create_pending_cycle(task_id: str, session_id: str, outcome: str,
 def _begin_change(args: dict) -> CallToolResult:
     """begin_change, preceded by the cleanup sweep: the previous task's leftovers go
     before the next task starts (2026-12-17). The sweep never blocks the call."""
+    # A Codex MCP child can lack the shell's unique session ID. Detect that
+    # before the sweep or heartbeat can touch a shared per-repo session.
+    if _REVIEW_CLIENT.get() and _reviewer_backend() == "codex" and not _injected_session_id(args):
+        if not _sanitise_session_component(_env_session_id()[1]):
+            repo = _session_repo_path(args)
+            if repo is None:
+                return CallToolResult(content=[TextContent(type="text", text="Specify the checkout in repo_path.")])
+            covering = json.loads(_check_repo_lock({"repo_path": str(repo)}).content[0].text)
+            if covering.get("covered") is not False or covering.get("repo_path") != str(repo.resolve()):
+                return CallToolResult(content=[TextContent(type="text", text=(
+                    "This checkout already has a lock. Check its owner before opening another cycle."
+                ))])
+            request = {"task_id": args.get("task_id"), "description": args.get("description"),
+                       "repo_path": str(repo)}
+            command = f"python3 {shlex.quote(str(HOME / '.steadfaste-fleet/scripts/loop-gov.py'))}"
+            return CallToolResult(content=[TextContent(type="text", text=(
+                "Codex MCP has only a shared repo identity. Use the Codex shell with CODEX_SESSION_ID "
+                "for both begin_change and end_change. No lock was opened.\n"
+                f"{command} begin_change {shlex.quote(json.dumps(request))}"
+            ))], isError=True)
+    if _REVIEW_CLIENT.get():
+        _touch_heartbeat(args)
     note = ""
     try:
         note = _run_cleanup(_session_repo_path(args))
@@ -10727,6 +10751,9 @@ def _session_identity(args: dict | None = None) -> CallToolResult:
         note = (note + " " if note else "") + (
             "no covering lock for this repo — effective_session_id is this caller's own id. "
             "Nothing is held.")
+    if shared and _REVIEW_CLIENT.get() and _reviewer_backend() == "codex":
+        note += (" For new cycles, use loop-gov.py in the Codex shell for both begin_change and "
+                 "end_change. The shell supplies CODEX_SESSION_ID. Keep existing cycles on their original transport.")
 
     return CallToolResult(content=[TextContent(type="text", text=json.dumps({
         "session_id": own,

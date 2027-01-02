@@ -70,6 +70,21 @@ def test_injected_id_is_unique(monkeypatch):
     assert shared is False
 
 
+def test_codex_mcp_without_a_session_uses_the_shell_before_opening_a_lock(tmp_path, monkeypatch):
+    m = _mcp()
+    monkeypatch.setattr(m, "GOVERNANCE_STATE_DIR", tmp_path)
+    monkeypatch.setattr(m, "_run_cleanup", lambda _: "")
+    monkeypatch.setattr(m, "_begin_change_inner", lambda _: "opened")
+    m._REVIEW_CLIENT.set("codex_cli_rs")
+    args = {"task_id": "test", "description": "check ownership", "repo_path": str(REPO)}
+    response = m._begin_change(args)
+    assert "loop-gov.py begin_change" in response.content[0].text
+    assert not list(tmp_path.glob(".governance-*.json"))
+    monkeypatch.setenv("CODEX_SESSION_ID", "unique")
+    assert m._begin_change(args) == "opened"
+    assert m.get_session_id(args) == "sess_codex_session_unique"
+
+
 def test_env_id_is_unique(monkeypatch):
     m = _mcp()
     monkeypatch.setenv("PI_SESSION_ID", "01a1c490-2f30-")
