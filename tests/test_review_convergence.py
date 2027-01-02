@@ -465,6 +465,17 @@ def test_plan_review_high_documented_passes(gov, line):
     assert gov._plan_review_gate(_plan_cycle(gov, "plan-x", [HIGH], note=line)) is None
 
 
+def test_disposed_plan_finding_still_requires_an_independent_range_review(gov):
+    cycle = _plan_cycle(gov, "plan-x", [HIGH], note="Fixed: ADV-7-1 — corrected the implementation")
+    assert gov._plan_review_gate(cycle) is None
+    review = gov._stored_review(cycle["id"])
+    assert not gov._blocking_range_verdict(review)
+    assert not gov._requires_bulk_review(cycle["id"], review)
+    assert gov._blocking_range_verdict({**review, "reviewer_id": "adv-review-abc123"})
+    assert gov._blocking_range_verdict({**review, "reviewer_id": "range-fixture"})
+    assert gov._blocking_range_verdict({**review, "fingerprint": "actual-code-review"})
+
+
 @pytest.mark.parametrize("line", ["ADV-7-1 not addressed", "see ADV-7-1", "Known limits: ADV-7-10 — other",
                                   "Fixed ADV-7-1"])
 def test_plan_review_note_must_use_the_disposition_form(gov, line):

@@ -8502,7 +8502,14 @@ def _blocking_review_verdict(review):
 
 
 def _blocking_range_verdict(review):
-    return _blocking_review_verdict(review) and review.get("reviewer_id") not in {"bulk", "per-blob"}
+    if not _blocking_review_verdict(review):
+        return False
+    reviewer = review.get("reviewer_id") or ""
+    # The plan gate handles these findings before the committed-range gate.
+    # A plan has no artifact fingerprint and cannot supply code coverage.
+    if reviewer.startswith("plan-") and not review.get("fingerprint"):
+        return False
+    return reviewer not in {"bulk", "per-blob"}
 
 
 def _requires_bulk_review(cycle_id, review, *markers) -> bool:
