@@ -16,7 +16,8 @@ The repo is a **layer model** (`src/` was retired; keep the separation):
 - Root stubs `config/ profiles/` are consolidation candidates (→ `ops/`).
 - Harness adapters: `ops/install/harnesses/` (registry.yaml = which harness gets which
   governance layer). Claude Code: `install-claude-governance.sh` wires MCP servers plus the
-  skill-load (PostToolUse/Read) and no-verify (PreToolUse/Bash) hooks; the tracked `.mcp.json`
+  skill-load (PostToolUse/Read) and no-verify (PreToolUse/Bash; also refuses typed Docker
+  volume deletion, operator 2026-12-24) hooks; the tracked `.mcp.json`
   is host-agnostic `bash -c` wrappers and the installer auto-disables foreign-path project
   `.mcp.json` files. Telegram coding-agent bots (one bot per agent, Claude Code first; pi via
   `fleet-gateway-pi.service`): `install-gateway-agent.sh` (`--check` refuses a backend whose CLI

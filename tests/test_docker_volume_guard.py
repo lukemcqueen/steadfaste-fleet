@@ -1,0 +1,83 @@
+"""The Claude Code Bash hook refuses typed Docker volume deletions (operator 2026-12-24)."""
+import importlib.util
+import io
+import json
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+HOOK_PATH = REPO / "ops" / "install" / "harnesses" / "claude-code" / "no-verify-hook.py"
+DETECTOR_PATH = REPO / "ops" / "scripts" / "lib" / "git-hook-bypass.py"
+
+_spec = importlib.util.spec_from_file_location("volume_hook", HOOK_PATH)
+HOOK = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(HOOK)
+
+
+def _decision(command, detector_path=DETECTOR_PATH):
+    out = io.StringIO()
+    HOOK.handle({"tool_name": "Bash", "tool_input": {"command": command}}, out,
+                detector_path=detector_path)
+    text = out.getvalue()
+    return json.loads(text)["hookSpecificOutput"]["permissionDecisionReason"] if text else None
+
+
+@pytest.mark.parametrize("command", [
+    "docker volume rm mweb_postgres01",
+    "docker volume remove a b",
+    "docker volume prune -af",
+    "docker --context desktop-linux volume rm x",
+    "/usr/local/bin/docker volume rm x",
+    "sudo docker volume rm x",
+    "docker system prune -af --volumes",
+    "docker compose down -v",
+    "docker compose -f docker-compose.mweb.yml -p mweb down --volumes",
+    "docker-compose down -v",
+    "docker compose rm -sfv db",
+    "cd somewhere && docker volume rm x",
+    "docker volume ls -q | xargs docker volume rm",
+    "bash -c 'docker volume rm x'",
+    "ssh host 'docker volume prune -f'",
+    "echo $(docker volume prune -f)",
+    "bash <<EOF\ndocker volume rm x\nEOF",
+    "echo 'docker volume rm x' | bash",
+    "printf 'docker volume prune -f' | tee log | sh",
+    "docker --tlscacert ca.pem volume rm x",
+    "podman --connection prod volume rm x",
+    "docker compose down -v=true",
+])
+def test_volume_deletion_is_refused(command):
+    reason = _decision(command)
+    assert reason and "DOCKER VOLUME DELETION REFUSED" in reason
+
+
+@pytest.mark.parametrize("command", [
+    "docker volume ls",
+    "docker volume inspect x",
+    "docker system df -v",
+    "docker system prune -f",
+    "docker image prune -a -f",
+    "docker builder prune -f",
+    "docker compose down",
+    "docker compose up -d -V",
+    "docker compose logs -f",
+    "docker compose down --volumes=false",
+    # -v and rm here belong to the container's command or a mount, not to compose.
+    "docker compose run -v ./src:/app web rm -r build",
+    "docker compose exec app rm -rv build",
+    "docker-compose run --rm -v data:/data web ls",
+    "echo 'docker volume rm x' | grep volume",
+    "docker run -v data:/data alpine ls",
+    "git commit -m 'refuse docker volume rm'",
+    "rg 'docker volume prune' docs",
+    "cat > notes.md <<EOF\ndocker volume rm x\nEOF",
+])
+def test_other_commands_pass(command):
+    assert _decision(command) is None
+
+
+def test_missing_lexer_still_refuses(tmp_path):
+    assert _decision("docker volume rm x", tmp_path / "absent.py")
+    assert _decision("docker compose down -v", tmp_path / "absent.py")
+    assert _decision("docker volume ls", tmp_path / "absent.py") is None
