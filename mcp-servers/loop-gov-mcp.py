@@ -8550,6 +8550,12 @@ def _deployment_review_range(repo, focused, deadline):
     if common != (HOME / "steadfaste-fleet" / ".git").resolve():
         return None
     base, tip = focused
+    # Only a candidate based on current main can land as reviewed. A combined
+    # candidate gets its own deployment range when Fleet assembles it.
+    upstream = _git_capture(repo, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/main",
+                            allow_status=(1,), timeout=_bulk_git_timeout(deadline, 15))
+    if upstream.strip() != base:
+        return None
     worker = _verified_landing_worker(repo, tip)
     if not worker:
         raise ValueError("the exact source release worker is missing or differs from the reviewed commit")

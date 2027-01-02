@@ -29,18 +29,19 @@ def test_recovery_requires_positive_process_ancestry(land, processes, expected):
 
 
 def test_guard_scopes_unmarked_orphans_to_the_shared_git_directory(land, monkeypatch):
-    rows = [(123, 1, 123, False), (124, 1, 124, False), (125, 1, 125, False)]
-    ids = {123: (105, 1), 124: (106, 1), 125: (107, 100)}
+    rows = [(pid, 1, pid, False) for pid in range(123, 131)]
+    ids = {123: (105, 1), 124: (106, 1), 125: (107, 100), 126: (108, 1), 130: (109, 1)}
     monkeypatch.setattr(land, "_darwin_launchd_jobs", lambda: set())
     monkeypatch.setattr(land, "_darwin_process_repo", lambda pid: {
-        123: "/other/.git", 124: "/this/.git", 125: "/other/.git"
+        123: "/other/.git", 124: "/this/.git", 125: "/other/.git", 126: None,
+        127: None, 128: "/this/.git", 129: None, 130: None,
     }[pid])
     known, unresolved = set(), set()
     ambiguous = land._darwin_ambiguous_orphans(
-        rows, (ids.get, lambda _: True), lambda _: False, known, {100}, set(), lambda _: True,
+        rows, (ids.get, lambda _: True), lambda pid: pid in {129, 130}, known, {100}, set(), lambda _: True,
         set(), unresolved, repo_common="/this/.git")
-    assert ambiguous == {124} and known == {125}
-    assert unresolved == {(124, 106)}
+    assert ambiguous == {124, 128, 129} and known == {125, 130}
+    assert unresolved == {(124, 106), (128, None), (129, None)}
 
 
 def test_a_different_landing_job_does_not_hold_this_release(land, monkeypatch):

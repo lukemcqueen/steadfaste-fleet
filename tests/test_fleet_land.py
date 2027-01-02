@@ -1466,9 +1466,9 @@ def test_darwin_guard_accounts_for_an_orphan_whose_parent_already_exited(host, o
               "if mode=='lost-lineage':\n"
               "    classify=module._darwin_ambiguous_orphans\n"
               "    observed,late=map(Path,sys.argv[5:7])\n"
-              "    def initial_only(*args):\n"
+              "    def initial_only(*args,**kwargs):\n"
               "        if observed.exists(): return set()\n"
-              "        uncertain=classify(*args)\n"
+              "        uncertain=classify(*args,**kwargs)\n"
               "        if uncertain:\n"
               "            observed.touch()\n            for _ in range(50):\n"
               "                if late.exists(): break\n                time.sleep(0.01)\n"
@@ -1480,9 +1480,14 @@ def test_darwin_guard_accounts_for_an_orphan_whose_parent_already_exited(host, o
               "        global calls\n        calls+=1\n"
               "        return {int(ready.read_text())} if calls>1 else set()\n"
               "    module._darwin_launchd_jobs=services\n"
-              "sys.exit(module._guard_command([sys.executable,'-c',*sys.argv[2:-1]],0.4,False,int(sys.argv[-1])))\n")
+              # The service fixture requires two observations. Allow for the
+              # second process lookup under load without changing job timeouts.
+              "limit=3 if mode=='identified-service' else 0.4\n"
+              "sys.exit(module._guard_command([sys.executable,'-c',*sys.argv[2:-1]],limit,False,int(sys.argv[-1])))\n")
     with lock_file.open("a+") as lock:
-        host.land._arm_process_hold(lock.fileno())
+        # Exercise the same checkout boundary as a release when xdist runs
+        # other orphan fixtures concurrently in independent repositories.
+        host.land._arm_process_hold(lock.fileno(), host.land.common_dir(host.main))
         result = subprocess.run([sys.executable, "-c", driver, str(host.scripts / "fleet-land.py"),
                                  child, str(ready), orphan, str(late_spawn), str(late_child), str(lock.fileno())],
                                 pass_fds=(lock.fileno(),), capture_output=True, cwd=host.main, timeout=8)
@@ -1535,9 +1540,11 @@ def test_darwin_guard_leaves_an_unrelated_orphan_alone(host, launch_before_guard
     argv = [sys.executable, str(host.scripts / "fleet-land.py"), "_guard", "2", "stream",
             sys.executable, "-c", job, str(ready)]
     launcher_argv = [sys.executable, "-c", foreign, str(ready), str(unrelated), "15" if launch_before_guard else "0.2"]
+    other = host.tmp / "another-repo"
+    subprocess.run(["git", "init", "-q", str(other)], check=True)
     try:
         if launch_before_guard:
-            with subprocess.Popen(launcher_argv, cwd=host.main, stdout=subprocess.DEVNULL) as launcher:
+            with subprocess.Popen(launcher_argv, cwd=other, stdout=subprocess.DEVNULL) as launcher:
                 result = subprocess.run(argv, cwd=host.main, timeout=5)
                 assert launcher.wait(timeout=3) == 0 and result.returncode == 0
         else:
@@ -1547,7 +1554,7 @@ def test_darwin_guard_leaves_an_unrelated_orphan_alone(host, launch_before_guard
                         break
                     time.sleep(0.01)
                 assert ready.exists()
-                subprocess.run(launcher_argv, cwd=host.main, check=True, timeout=3)
+                subprocess.run(launcher_argv, cwd=other, check=True, timeout=3)
                 assert guard.wait(timeout=5) == 0
         pid = int(unrelated.read_text())
         rows = host.land._lib("heavy-slot")._proc_table()
@@ -3183,6 +3190,7 @@ def test_two_landers_at_once_push_once(host, stale_process):
         hook = '''if sys.argv[1:2] == ['_guard'] and 'worktree' in sys.argv and 'add' in sys.argv:
     load = _lib
     read_identity = _darwin_process_identity
+    read_repo = _darwin_process_repo
     certify = _darwin_job_gone
     phantom_pid = 2_000_000_000
     state = Path(os.environ['STEADFASTE_STATE_DIR'])
@@ -3218,6 +3226,7 @@ def test_two_landers_at_once_push_once(host, stale_process):
 
     _lib = fixture_library
     _darwin_process_identity = fixture_identity
+    _darwin_process_repo = lambda pid: common_dir(sys.argv[sys.argv.index('-C') + 1]) if pid == phantom_pid else read_repo(pid)
     _darwin_job_gone = fixture_census
 
 '''

@@ -303,12 +303,19 @@ def _darwin_ambiguous_orphans(rows, lookup, marker, known, related, baseline, li
         ambiguous.add(pid)
         unresolved.add((pid, generation))
 
+    def belongs_to_release(pid):
+        # A missing process identity alone cannot reserve this repository.
+        # Preserve a previous observation and any positive job or checkout match.
+        return (not repo_common or any(seen == pid for seen, _ in unresolved)
+                or marker(pid) is True or _darwin_process_repo(pid) == repo_common)
+
     for pid, ppid, _, zombie in rows:
         if zombie or (pid not in known and ppid != 1 and pid in baseline):
             continue
         original = identity(pid)
         if original is None:
-            if ppid == 1 and pid not in known and pid not in baseline and same_user(pid) is not False and live(pid):
+            if (ppid == 1 and pid not in known and pid not in baseline and same_user(pid) is not False
+                    and live(pid) and belongs_to_release(pid)):
                 flag(pid, None)
             continue
         uid, parent_uid = original
@@ -327,7 +334,7 @@ def _darwin_ambiguous_orphans(rows, lookup, marker, known, related, baseline, li
             owner = same_user(pid)
             if owner is True:
                 orphans[pid] = original
-            elif owner is None and live(pid):
+            elif owner is None and live(pid) and (parent_uid in related or belongs_to_release(pid)):
                 flag(pid, uid)
     launchd_jobs = None
     for pid, (uid, parent_uid) in orphans.items():
@@ -343,9 +350,8 @@ def _darwin_ambiguous_orphans(rows, lookup, marker, known, related, baseline, li
             continue
         if repo_common:
             other = _darwin_process_repo(pid)
-            if other is not None and other != repo_common and identity(pid) == (uid, parent_uid):
+            if other != repo_common and (pid, uid) not in unresolved and identity(pid) == (uid, parent_uid):
                 foreign.add(uid)
-                unresolved.discard((pid, uid))
                 continue
         if parent_uid == 1:
             if launchd_jobs is None:
@@ -518,6 +524,14 @@ def _linux_children_reaped():
             return False
 
 
+def _job_repo(command, cwd):
+    if command[:2] == ["git", "-C"]:
+        cwd = command[2]
+    elif command[2:3] == ["_move-checkout"]:
+        cwd = command[3]
+    return common_dir(cwd)
+
+
 def _guard_command(command, limit, capture, lock_fd=None):
     """Keep the inherited landing lock until the job exits or its process tree stops."""
     def confirmed(status):
@@ -549,8 +563,11 @@ def _guard_command(command, limit, capture, lock_fd=None):
     root_generation = min(related) if darwin is not None else None
     next_census = 0.0
     repo_common = ""
-    if darwin is not None and lock_fd is not None:
-        repo_common = json.loads(os.pread(lock_fd, 4096, 0)).get("repo_common", "")
+    if darwin is not None:
+        if lock_fd is None:
+            repo_common = _job_repo(command, os.getcwd())
+        else:
+            repo_common = json.loads(os.pread(lock_fd, 4096, 0)).get("repo_common", "")
 
     def ambiguous_orphans(rows):
         # Direct lineage and the inherited job marker take precedence over cwd.
@@ -647,14 +664,7 @@ def _timed_command(command, limit, lock_fd, *, capture=False, guard_script=None,
     if lock_fd is not None:
         if _process_hold_armed(lock_fd):
             raise Stop("landing recovery held until Fleet can establish the previous job has stopped")
-        repo_common = ""
-        if sys.platform == "darwin":
-            where = kwargs.get("cwd") or os.getcwd()
-            if command[:2] == ["git", "-C"]:
-                where = command[2]
-            elif command[2:3] == ["_move-checkout"]:
-                where = command[3]
-            repo_common = common_dir(where)
+        repo_common = _job_repo(command, kwargs.get("cwd") or os.getcwd()) if sys.platform == "darwin" else ""
         _arm_process_hold(lock_fd, repo_common)
         guard.append(f"--lock-fd={lock_fd}")
     streams = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE} if capture else {}
@@ -1319,7 +1329,7 @@ class Landing:
             return True
         selector = Path(policy.__file__).with_name("test-select.py") if policy else HERE / "lib/test-select.py"
         sel = _timed_command([sys.executable, str(selector), "--repo", str(tree), "--base", base],
-                             30, self.lock_fd, capture=True, **self.recovery_guard)
+                             30, self.lock_fd, cwd=tree, capture=True, **self.recovery_guard)
         if sel.returncode not in (0, 3):
             raise Stop(f"could not select landing tests (exit {sel.returncode}): {sel.stderr.strip()[-400:]}")
         return sel.returncode == 3
