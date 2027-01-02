@@ -279,7 +279,21 @@ def _darwin_launchd_jobs():
     return pids
 
 
-def _darwin_ambiguous_orphans(rows, lookup, marker, known, related, baseline, live, foreign, unresolved):
+def _darwin_process_repo(pid):
+    """Return the shared Git directory, an empty string outside Git, or None if unreadable."""
+    try:
+        result = subprocess.run(["/usr/sbin/lsof", "-nP", "-a", "-p", str(pid), "-d", "cwd", "-Fn"],
+                                capture_output=True, text=True, timeout=2)
+        paths = [line[1:] for line in result.stdout.splitlines() if line.startswith("n/")]
+        if result.returncode == 0 and len(paths) == 1 and Path(paths[0]).is_dir():
+            return common_dir(paths[0])
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        pass
+    return None
+
+
+def _darwin_ambiguous_orphans(rows, lookup, marker, known, related, baseline, live, foreign, unresolved,
+                              *, repo_common=""):
     identity, same_user = lookup
     first = min(related)
     orphans = {}
@@ -327,6 +341,12 @@ def _darwin_ambiguous_orphans(rows, lookup, marker, known, related, baseline, li
             related.add(uid)
             unresolved.discard((pid, uid))
             continue
+        if repo_common:
+            other = _darwin_process_repo(pid)
+            if other is not None and other != repo_common and identity(pid) == (uid, parent_uid):
+                foreign.add(uid)
+                unresolved.discard((pid, uid))
+                continue
         if parent_uid == 1:
             if launchd_jobs is None:
                 launchd_jobs = _darwin_launchd_jobs()
@@ -434,10 +454,13 @@ def _guarded_workspace(lock_fd, *, prefix, directory=None):
             shutil.rmtree(where)
 
 
-def _arm_process_hold(lock_fd):
+def _arm_process_hold(lock_fd, repo_common=""):
     # Persist before dispatch. A killed guard or descendant with unproven
     # lineage can leave work running, even after every observed PID disappears.
-    _write_process_hold(lock_fd, {"boot": _boot_identity()})
+    evidence = {"boot": _boot_identity()}
+    if repo_common:
+        evidence["repo_common"] = repo_common
+    _write_process_hold(lock_fd, evidence)
 
 
 def _write_process_hold(lock_fd, evidence):
@@ -525,6 +548,14 @@ def _guard_command(command, limit, capture, lock_fd=None):
     foreign = set()
     root_generation = min(related) if darwin is not None else None
     next_census = 0.0
+    repo_common = ""
+    if darwin is not None and lock_fd is not None:
+        repo_common = json.loads(os.pread(lock_fd, 4096, 0)).get("repo_common", "")
+
+    def ambiguous_orphans(rows):
+        # Direct lineage and the inherited job marker take precedence over cwd.
+        args = (rows, *darwin, known, related, baseline, process_tools._probe, foreign, unresolved_lineage)
+        return _darwin_ambiguous_orphans(*args, **({"repo_common": repo_common} if repo_common else {}))
     try:
         with selectors.DefaultSelector() as streams, proc.stdout, proc.stderr:
             writers = []
@@ -548,7 +579,7 @@ def _guard_command(command, limit, capture, lock_fd=None):
                         known.update(pid for pid, ppid, _, zombie in rows if not zombie and ppid == os.getpid())
                         ambiguous = set()
                     else:
-                        ambiguous = _darwin_ambiguous_orphans(rows, *darwin, known, related, baseline, process_tools._probe, foreign, unresolved_lineage)
+                        ambiguous = ambiguous_orphans(rows)
                     known.intersection_update(pid for pid, _, _, zombie in rows if not zombie)
                     active = bool(known or ambiguous)
                     if root_status is not None and not any(pgid == group and not zombie for _, _, pgid, zombie in rows):
@@ -595,7 +626,7 @@ def _guard_command(command, limit, capture, lock_fd=None):
                 known.update(pid for pid, ppid, _, zombie in rows if not zombie and ppid == os.getpid())
                 ambiguous = set()
             else:
-                ambiguous = _darwin_ambiguous_orphans(rows, *darwin, known, related, baseline, process_tools._probe, foreign, unresolved_lineage)
+                ambiguous = ambiguous_orphans(rows)
             if stopped and not known and (darwin is not None or _linux_children_reaped()):
                 if not unresolved_lineage:
                     return confirmed(124 if isinstance(exc, subprocess.TimeoutExpired) else 125)
@@ -616,7 +647,15 @@ def _timed_command(command, limit, lock_fd, *, capture=False, guard_script=None,
     if lock_fd is not None:
         if _process_hold_armed(lock_fd):
             raise Stop("landing recovery held until Fleet can establish the previous job has stopped")
-        _arm_process_hold(lock_fd)
+        repo_common = ""
+        if sys.platform == "darwin":
+            where = kwargs.get("cwd") or os.getcwd()
+            if command[:2] == ["git", "-C"]:
+                where = command[2]
+            elif command[2:3] == ["_move-checkout"]:
+                where = command[3]
+            repo_common = common_dir(where)
+        _arm_process_hold(lock_fd, repo_common)
         guard.append(f"--lock-fd={lock_fd}")
     streams = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE} if capture else {}
     pass_fds = held_fds if lock_fd is None else (lock_fd, *held_fds)

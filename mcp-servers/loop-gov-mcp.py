@@ -8546,15 +8546,13 @@ def _bulk_review_checkout_gate(lock, cycle, *, require_full=False):
 
 def _deployment_review_range(repo, focused, deadline):
     """Use the worker's actual deployment plan, keeping the push range independently pinned."""
-    common = _git_common_dir(repo, timeout=_bulk_git_timeout(deadline, 5))
+    common = _git_common_dir(repo)
     if common != (HOME / "steadfaste-fleet" / ".git").resolve():
         return None
     base, tip = focused
-    # A source close can include a newer worker than the installed one.
-    # The worker independently rechecks the actual deployment range before push.
-    worker = Path(__file__).resolve().parents[1] / "ops/scripts/fleet-land.py"
-    if not worker.is_file():
-        worker = _cleanup_script("fleet-land.py")
+    worker = _verified_landing_worker(repo, tip)
+    if not worker:
+        raise ValueError("the exact source release worker is missing or differs from the reviewed commit")
     result = subprocess.run([sys.executable, str(worker), "review-gap", "--repo", str(repo),
                              "--base", base, "--expect-tip", tip], capture_output=True, text=True,
                             timeout=_bulk_git_timeout(deadline, 30))
@@ -8566,20 +8564,6 @@ def _deployment_review_range(repo, focused, deadline):
     if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", extra) or extra in (base, tip):
         raise ValueError("Invalid deployment review base")
     return extra, tip
-
-
-def _review_deployment_gap(lock, cycle, wider):
-    # The regular bulk cache includes the rendered diff and batch context. Changed
-    # upstream paths get fresh verdicts, even where the final blob is identical.
-    extra = dict(cycle, _deployment_base=wider[0])
-    extra.pop("_bulk_coverage", None)
-    extra.pop("_bulk_rows", None)
-    block = _review_bulk_gate(lock, extra, require_full=True,
-                              budget_s=max(0, cycle["_review_deadline"] - time.monotonic()))
-    if block is None:
-        cycle["_deployment_coverage"] = extra["_bulk_coverage"]
-        cycle["_deployment_rows"] = extra["_bulk_rows"]
-    return block
 
 
 def _review_bulk_gate(lock, cycle, *, require_full, budget_s, rereview=False):
@@ -8618,10 +8602,23 @@ def _review_bulk_gate(lock, cycle, *, require_full, budget_s, rereview=False):
         with _range_review_deadline(deadline):
             cx = _complexity(repo, lock.get("started_at", ""), lock.get("dirty_at_start"),
                              lock.get("session_id", ""), _review_window_base(repo, lock))
-    block = _complete_push_range_blobs(lock, cycle, require_full=require_full,
-                                       cap=CLOSE_BLOBS_PER_WINDOW, budget_s=budget_s, cx=cx)
-    if block is not None:
-        return block
+    # A deployment gap is another exact range within this same close. Reuse the
+    # normal path/diff cache and the original deadline, including on retry.
+    ranges = [cycle]
+    if wider := cycle.get("_deployment_range"):
+        ranges.append(dict(cycle, _deployment_base=wider[0]))
+    for scope in ranges:
+        scope.pop("_bulk_coverage", None)
+        scope.pop("_bulk_rows", None)
+        block = _complete_push_range_blobs(lock, scope, require_full=require_full,
+                                           cap=CLOSE_BLOBS_PER_WINDOW, budget_s=budget_s, cx=cx)
+        if block is not None:
+            return block
+        if scope is not cycle:
+            cycle["_deployment_coverage"] = scope["_bulk_coverage"]
+            cycle["_deployment_rows"] = scope["_bulk_rows"]
+        if deadline is not None:
+            budget_s = max(0, deadline - time.monotonic())
     if cycle.get("_unrecorded_group"):
         _, evidence = cycle["_unrecorded_group"]
         pending = unwritten_versions(lock.get("close_refused") or {})
@@ -10059,6 +10056,16 @@ def _run_cleanup(repo: Optional[Path]) -> str:
 _HOLD_LANDING = re.compile(r"^[\s>*_`-]*Hold landing[ \t*_`]*:[ \t*_`]*(.*?)[ \t*_`]*$", re.M | re.I)
 
 
+def _verified_landing_worker(repo, tip):
+    path = "ops/scripts/fleet-land.py"
+    script = repo / path
+    expected = _git_capture(repo, "rev-parse", "--verify", f"{tip}:{path}").strip()
+    if (not expected or script.is_symlink()
+            or _git_capture(repo, "hash-object", "--no-filters", "--", path).strip() != expected):
+        return None
+    return script
+
+
 def _record_landing(lock: dict, cycle_id: int, note: str, *, expect_tip: str = "", expect_ref: str = "", queue_only: bool = False) -> str:
     """Record the exact release handoff without waiting for promotion."""
     if os.environ.get("FLEET_NO_HARNESS_CLEANUP") == "1" or _EVAL is not None:
@@ -10068,11 +10075,8 @@ def _record_landing(lock: dict, cycle_id: int, note: str, *, expect_tip: str = "
     if expect_tip and common is None:
         return "could not establish the repository identity"
     if common and common == (HOME / "steadfaste-fleet/.git").resolve():
-        path = "ops/scripts/fleet-land.py"
-        script = repo / path
-        expected = _git_capture(repo, "rev-parse", "--verify", f"{expect_tip}:{path}").strip()
-        if (not expected or script.is_symlink()
-                or _git_capture(repo, "hash-object", "--no-filters", "--", path).strip() != expected):
+        script = _verified_landing_worker(repo, expect_tip)
+        if script is None:
             return "the exact source release worker is missing or differs from the reviewed commit"
     if script is None or not repo:
         return ""
@@ -10331,6 +10335,8 @@ def _end_change(args: dict) -> CallToolResult:
     # a series of small calls instead of one a reasoning model cannot finish. Wiring it
     # into the review gate's own exits was the bug: the exit that writes no receipt
     # skipped it entirely (measured — a receipt with an EMPTY reviewed_blobs).
+    if wider:
+        cycle_data["_deployment_range"] = wider
     blob_block = None if _eval_off or local_only else _review_bulk_gate(
         lock, cycle_data,
         # REVIEW_WINDOW_SPENT is INCLUDED: a starved pass judged nothing, so there is still no
@@ -10345,10 +10351,6 @@ def _end_change(args: dict) -> CallToolResult:
         budget_s=_close_budget_left(close_started))
     if blob_block is not None:
         return blob_block
-    if wider:
-        gap_block = _review_deployment_gap(lock, cycle_data, wider)
-        if gap_block is not None:
-            return gap_block
 
     # Step 3b': MEDIUM findings — document or fix (operator 2026-12-09, #471). After the
     # per-blob pass, so the cycle-level mediums and the CURRENT blob verdicts of this range

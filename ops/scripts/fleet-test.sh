@@ -227,12 +227,18 @@ if [[ "$in_place" == 0 ]]; then
 fi
 cd "$run_dir" || exit 2
 rm -f .pytest_cache/v/cache/lastfailed
-# Fleet has several long integration modules. Distribute individual tests, keeping
-# one controller, one slot and one exact-tree receipt for the complete suite.
-if [[ ${#pytest_args[@]} -eq 0 && -f ops/scripts/fleet-land.py && -f tests/plugins/fleet_pytest_progress.py ]]; then
-  workers=$("$PY" -c 'import os, xdist; print(min(8, os.cpu_count() or 1))' 2>/dev/null) || workers=1
+# Only suites that load Fleet's controller can account for parallel workers and
+# produce a full receipt. Keep targeted runs and explicit selections as supplied.
+if [[ ${#pytest_args[@]} -eq 0 && -f tests/plugins/fleet_pytest_progress.py && -f pytest.ini ]] &&
+   grep -Eq '(^|[[:space:]])-p[[:space:]]+fleet_pytest_progress([[:space:]]|$)' pytest.ini; then
+  workers=$("$PY" -c 'import runpy, sys, xdist; print(runpy.run_path(sys.argv[1])["parallel_test_workers"]())' \
+    "$HERE/lib/heavy-slot.py" 2>/dev/null) || workers=1
   if [[ "$workers" -gt 1 ]]; then
-    pytest_args=(-n "$workers" --dist load)
+    pytest_args=(-n "$workers" --dist loadfile)
+    if [[ -f ops/scripts/fleet-land.py ]]; then
+      # Large batches left two workers running all the slow landing cases.
+      pytest_args=(-n "$workers" --dist load --maxschedchunk=4)
+    fi
   fi
 fi
 FLEET_TEST_KIND=full FLEET_TEST_SOURCE_REPO="$REPO" ${runner[@]+"${runner[@]}"} "$PY" -m pytest ${pytest_args[@]+"${pytest_args[@]}"}

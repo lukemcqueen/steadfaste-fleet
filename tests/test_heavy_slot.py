@@ -175,6 +175,16 @@ def test_bad_caps_and_names_are_refused(hs, tmp_path):
     assert _run(tmp_path, "run", "--cap", "99999", "--", "true").returncode == 2
 
 
+def test_full_suites_share_the_worker_budget(hs, monkeypatch):
+    monkeypatch.setattr(hs.os, "cpu_count", lambda: 10)
+    monkeypatch.setattr(hs, "holders", lambda lane: [])
+    assert hs.parallel_test_workers() == 8
+    monkeypatch.setattr(hs, "holders", lambda lane: [{"slot": "long-0"}])
+    assert hs.parallel_test_workers() == 2
+    monkeypatch.setattr(hs.os, "cpu_count", lambda: 2)
+    assert hs.parallel_test_workers() == 1
+
+
 def test_default_lanes_run_jobs_in_parallel(hs, monkeypatch):
     for lane in ("QUICK", "LONG", "DEPLOY"):
         monkeypatch.delenv(f"STEADFASTE_{lane}_SLOTS")

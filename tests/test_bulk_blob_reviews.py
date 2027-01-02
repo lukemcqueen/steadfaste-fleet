@@ -2046,8 +2046,8 @@ def test_close_reviews_only_new_deployment_paths_and_publishes_both_ranges(batch
     monkeypatch.setattr(mod, "_call_reviewer", reviewer)
     cycle = {"id": 1, "_focused_review_range": push, "_review_caller_repo": repo,
              "_review_complexity": {"lines": 1}, "_review_deadline": time.monotonic() + 600}
+    cycle["_deployment_range"] = wider
     assert mod._review_bulk_gate(lock, cycle, require_full=True, budget_s=600) is None
-    assert mod._review_deployment_gap(lock, cycle, wider) is None
     assert requests == [set(blobs) - {upstream}, {upstream}]
     options = dict(state=lock, focused_range=push, bulk_coverage=cycle["_bulk_coverage"],
                    deployment_coverage=cycle["_deployment_coverage"])

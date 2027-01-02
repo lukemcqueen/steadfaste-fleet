@@ -130,6 +130,13 @@ def capacity(lane: str) -> int:
     return max(1, int(_env_num(f"STEADFASTE_{lane.upper()}_SLOTS", default)))   # the override is for tests
 
 
+def parallel_test_workers() -> int:
+    """Budget a new full suite around the other long jobs already holding slots."""
+    cpus = os.cpu_count() or 1
+    workers = min(8, max(1, cpus - 2))
+    return max(1, cpus - workers) if holders("long") else workers
+
+
 def lane_cap(lane: str) -> float:
     return _env_num(f"STEADFASTE_{lane.upper()}_CAP", DEFAULT_CAP[lane])       # the override is for tests
 

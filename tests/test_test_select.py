@@ -246,7 +246,9 @@ def _fleet_test(repo, *args, state=None):
 
 def test_fleet_full_run_uses_workers_without_narrowing_the_suite(repo):
     pytest.importorskip("xdist")
-    _write(repo, {"ops/scripts/fleet-land.py": "", "tests/plugins/fleet_pytest_progress.py": ""})
+    _write(repo, {"pytest.ini": "[pytest]\ntestpaths = tests\naddopts = -p fleet_pytest_progress\n"
+                                "pythonpath = tests/plugins\n",
+                  "tests/plugins/fleet_pytest_progress.py": ""})
     _git(repo, "add", ".")
     _git(repo, "commit", "-qm", "fleet suite")
     result = _fleet_test(repo, "--full", "--alone")
