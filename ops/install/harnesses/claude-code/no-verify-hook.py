@@ -177,7 +177,9 @@ def _printf_text(args: list) -> str:
         args = args[1:]
     if not args:
         return ""
-    fmt = args[0]
+    # Decode whitespace in the format only. Substituted %s values are literal.
+    escapes = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\"}
+    fmt = re.sub(r"\\([ntr\\])", lambda match: escapes[match[1]], args[0])
     slots = fmt.count("%s")
     if not slots:
         return fmt
@@ -213,7 +215,10 @@ def find_volume_delete(command: str, lex: Any, depth: int = 0) -> Optional[str]:
             while source is not None:  # text piped into the shell is run by it too
                 producer = _command_words([w.value for w in source.words], nested)
                 if producer and producer[0].rsplit("/", 1)[-1] == "echo":
-                    nested.append(" ".join(producer[1:]))
+                    start = 1
+                    while start < len(producer) and re.fullmatch(r"-[neE]+", producer[start]):
+                        start += 1
+                    nested.append(" ".join(producer[start:]))
                 elif producer and producer[0].rsplit("/", 1)[-1] == "printf":
                     nested.append(_printf_text(producer[1:]))
                 nested += [w.value for w in source.words if re.search(r"\s", w.value)]
