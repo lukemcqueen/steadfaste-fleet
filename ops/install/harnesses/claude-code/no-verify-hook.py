@@ -101,7 +101,8 @@ _COMPOSE_OPTIONS = {"-p", "--project-name", "-f", "--file", "--project-directory
 _WRAPPER_OPTIONS = {
     "sudo": {"-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-C", "-D", "-r", "-t", "-U", "-T"},
     "doas": {"-u", "-C"},
-    "xargs": {"-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a", "-i", "--replace",
+    # Bare GNU -i and --replace have optional attached values, never a separate operand.
+    "xargs": {"-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a",
               "--max-args", "--max-procs", "--max-lines", "--delimiter", "--arg-file"},
     "env": {"-u", "--unset", "-C", "--chdir", "-P", "-S", "--split-string"},
     "timeout": {"-s", "--signal", "-k", "--kill-after"},
@@ -193,8 +194,17 @@ def find_volume_delete(command: str, lex: Any, depth: int = 0) -> Optional[str]:
             source: Any = seg
             while source is not None:  # text piped into the shell is run by it too
                 producer = [w.value for w in source.words]
-                if producer and producer[0].rsplit("/", 1)[-1] in ("echo", "printf"):
+                if producer and producer[0].rsplit("/", 1)[-1] == "echo":
                     nested.append(" ".join(producer[1:]))
+                elif producer and producer[0].rsplit("/", 1)[-1] == "printf":
+                    # For a shell pipe, check the literal arguments without the
+                    # format word, including fragments joined by repeated %s.
+                    args = producer[1:]
+                    if args[:1] == ["--"]:
+                        args = args[1:]
+                    nested.extend((" ".join(args[1:]), "".join(args[1:])))
+                    if args and "%s" in args[0]:
+                        nested.append(args[0].replace("%s", " ".join(args[1:])))
                 nested += [w.value for w in source.words if re.search(r"\s", w.value)]
                 nested += list(source.heredocs)
                 source = source.piped_from
