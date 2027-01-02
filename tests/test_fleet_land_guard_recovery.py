@@ -37,9 +37,7 @@ def test_live_probe_rechecks_the_process_table(land, rows, expected):
     assert land._live_process(tools, 123) is expected
 
 
-@pytest.mark.parametrize("cwd", ["/this/.git", "", "/other/.git"])
-def test_orphan_lookup_rechecks_liveness_and_preserves_lost_lineage(land, monkeypatch, cwd):
-    monkeypatch.setattr(land, "_darwin_process_repo", lambda _: cwd)
+def test_orphan_lookup_rechecks_liveness_and_preserves_lost_lineage(land, monkeypatch):
     monkeypatch.setattr(land, "_darwin_launchd_jobs", lambda: set())
     # The same generation was seen in this checkout before changing directory.
     unresolved = {(124, 106)}
@@ -53,7 +51,6 @@ def test_orphan_lookup_rechecks_liveness_and_preserves_lost_lineage(land, monkey
 
 
 def test_guard_scopes_orphans_by_job_and_original_parent(land, monkeypatch):
-    monkeypatch.setattr(land, "_darwin_process_repo", lambda pid: "/other/.git" if pid in (123, 125) else "/this/.git")
     rows = [(pid, 1, pid, False) for pid in range(123, 131)]
     ids = {123: (105, 1), 124: (106, 1), 125: (107, 100), 126: (108, 1), 130: (109, 1)}
     monkeypatch.setattr(land, "_darwin_launchd_jobs", lambda: set())
@@ -66,15 +63,11 @@ def test_guard_scopes_orphans_by_job_and_original_parent(land, monkeypatch):
     assert unresolved == {(124, 106), (126, 108), (127, None), (128, None), (129, None)}
 
 
-def test_live_orphan_with_unreadable_checkout_remains_unresolved(land, monkeypatch):
-    def timeout(*args, **kwargs):
-        raise subprocess.TimeoutExpired(args[0], 2)
-
-    monkeypatch.setattr(land.subprocess, "run", timeout)
+def test_live_orphan_with_missing_intermediate_parent_remains_unresolved(land, monkeypatch):
     monkeypatch.setattr(land, "_darwin_launchd_jobs", lambda: set())
     unresolved = set()
     ambiguous = land._darwin_ambiguous_orphans(
-        [(123, 1, 123, False)], (lambda _: (105, 1), lambda _: True),
+        [(123, 1, 123, False)], (lambda _: (105, 104), lambda _: True),
         lambda _: False, set(), {100}, set(), lambda _: True, set(), unresolved,
         repo_common="/this/.git")
     assert ambiguous == {123} and unresolved == {(123, 105)}
@@ -82,10 +75,8 @@ def test_live_orphan_with_unreadable_checkout_remains_unresolved(land, monkeypat
 
 @pytest.mark.parametrize("initial", [None, (105, 1)])
 @pytest.mark.parametrize("alive", [True, False])
-@pytest.mark.parametrize("checkout", [None, ""])
-def test_missing_process_evidence_requires_a_live_pid(land, monkeypatch, initial, alive, checkout):
-    identities = iter((initial, initial if checkout == "" and alive else None))
-    monkeypatch.setattr(land, "_darwin_process_repo", lambda _: checkout)
+def test_missing_process_evidence_requires_a_live_pid(land, monkeypatch, initial, alive):
+    identities = iter((initial, None))
     monkeypatch.setattr(land, "_darwin_launchd_jobs", lambda: set())
     unresolved = set()
     ambiguous = land._darwin_ambiguous_orphans(
@@ -96,20 +87,15 @@ def test_missing_process_evidence_requires_a_live_pid(land, monkeypatch, initial
 
 
 def test_foreign_process_exiting_during_lookup_does_not_hold_the_release(land, monkeypatch):
-    # A short-lived worker in a different checkout can exit between the
-    # initial process table and the cwd lookup. Its PID is not job evidence.
+    # A short-lived worker can exit between the initial process table
+    # and the second identity lookup. Its PID is not job evidence.
     ids = {123: (105, 1), 124: (106, 1)}
 
-    def lookup_repo(pid):
-        ids.pop(pid, None)
-        return None
-
-    monkeypatch.setattr(land, "_darwin_process_repo", lookup_repo)
     monkeypatch.setattr(land, "_darwin_launchd_jobs", lambda: set())
     unresolved = {(124, 106)}
     ambiguous = land._darwin_ambiguous_orphans(
         [(123, 1, 123, False), (124, 1, 124, False), (125, 1, 125, False)],
-        (ids.get, lambda _: True),
+        (lambda pid: ids.pop(pid, None), lambda _: True),
         lambda _: None, set(), {100}, set(), lambda pid: pid == 124, set(), unresolved,
         repo_common="/this/.git")
     assert ambiguous == {124}
@@ -117,13 +103,17 @@ def test_foreign_process_exiting_during_lookup_does_not_hold_the_release(land, m
 
 
 @pytest.mark.parametrize("identity", [None, (105, 104)])
-def test_a_different_checkout_cannot_exclude_a_live_unmarked_child(land, monkeypatch, identity):
-    monkeypatch.setattr(land, "_darwin_process_repo", lambda _: "/other/.git")
+def test_live_unmarked_child_keeps_uncertainty_after_pid_disappears(land, monkeypatch, identity):
     foreign, unresolved = set(), set()
     ambiguous = land._darwin_ambiguous_orphans(
         [(123, 1, 123, False)], (lambda _: identity, lambda _: True), lambda _: None,
         set(), {100}, set(), lambda _: True, foreign, unresolved, repo_common="/this/.git")
     assert ambiguous == {123} and not foreign
+    assert unresolved == {(123, identity[0] if identity else None)}
+    assert not land._darwin_ambiguous_orphans(
+        [], (lambda _: None, lambda _: True), lambda _: None, set(), {100}, set(),
+        lambda _: False, foreign, unresolved, repo_common="/this/.git")
+    assert unresolved == {(123, identity[0] if identity else None)}
 
 
 def test_a_different_landing_job_does_not_hold_this_release(land, monkeypatch):

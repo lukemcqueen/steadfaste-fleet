@@ -1425,14 +1425,15 @@ def test_captured_output_writer_error_fails_and_stops_the_job(host):
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Darwin orphan ambiguity is distinct from Linux subreaping")
 @pytest.mark.parametrize("orphan", [
-    "marked", "scrubbed", "moved-repo", "identity-unavailable", "owner-unavailable", "lost-lineage", "identified-service",
+    "marked", "scrubbed", "moved-repo", "identity-unavailable", "owner-unavailable",
+    "lost-lineage", "moved-repo-lost-lineage", "identified-service",
 ])
 def test_darwin_guard_accounts_for_an_orphan_whose_parent_already_exited(host, orphan):
     ready = host.tmp / "orphan-ready"
     lock_file = host.tmp / "run.lock"
     late_child = host.tmp / "late-orphan"
     late_spawn = host.tmp / "observed-orphan"
-    if orphan == "moved-repo":
+    if orphan.startswith("moved-repo"):
         # Move into a second Git repo before the first post-launch census.
         # The fixture's origin is a separate bare repository.
         assert host.land.common_dir(host.origin) != host.land.common_dir(host.main)
@@ -1441,13 +1442,13 @@ def test_darwin_guard_accounts_for_an_orphan_whose_parent_already_exited(host, o
              "fd=os.open(os.devnull,os.O_WRONLY)\nos.dup2(fd,1)\nos.dup2(fd,2)\nos.close(fd)\n"
              "code='import os,sys,time\\nfrom pathlib import Path\\n'\n"
              "code+='Path(sys.argv[1]).write_text(str(os.getpid()))\\n'\n"
-             "code+='if sys.argv[2]==\"lost-lineage\":\\n'\n"
+             "code+='if sys.argv[2].endswith(\"lost-lineage\"):\\n'\n"
              "code+='    while not Path(sys.argv[3]).exists(): time.sleep(0.01)\\n'\n"
              "code+='    if os.fork(): os._exit(0)\\n    os.setsid()\\n'\n"
              "code+='    Path(sys.argv[4]).write_text(str(os.getpid()))\\n'\n"
              "code+='time.sleep(30)\\n'\n"
-             "if sys.argv[2]=='moved-repo': os.chdir(os.path.join(os.path.dirname(sys.argv[1]),'origin.git'))\n"
-             "env={} if sys.argv[2] in ('scrubbed','moved-repo','lost-lineage','identified-service') else os.environ\n"
+             "if sys.argv[2].startswith('moved-repo'): os.chdir(os.path.join(os.path.dirname(sys.argv[1]),'origin.git'))\n"
+             "env={} if sys.argv[2] in ('scrubbed','lost-lineage','identified-service') or sys.argv[2].startswith('moved-repo') else os.environ\n"
              "os.execve(sys.executable,[sys.executable,'-c',code,*sys.argv[1:]],env)\n")
     driver = ("import importlib.util,sys,time\nfrom pathlib import Path\n"
               "spec=importlib.util.spec_from_file_location('land_guard',sys.argv[1])\n"
@@ -1468,7 +1469,7 @@ def test_darwin_guard_accounts_for_an_orphan_whose_parent_already_exited(host, o
               "        return (identity if mode=='identity-unavailable' else same_user)(pid)\n"
               "    identity_lookup = (unavailable,same_user) if mode=='identity-unavailable' else (identity,unavailable)\n"
               "    module._darwin_process_identity=lambda: identity_lookup\n"
-              "if mode=='lost-lineage':\n"
+              "if mode.endswith('lost-lineage'):\n"
               "    classify=module._darwin_ambiguous_orphans\n"
               "    observed,late=map(Path,sys.argv[5:7])\n"
               "    def initial_only(*args,**kwargs):\n"
@@ -1496,13 +1497,16 @@ def test_darwin_guard_accounts_for_an_orphan_whose_parent_already_exited(host, o
         result = subprocess.run([sys.executable, "-c", driver, str(host.scripts / "fleet-land.py"),
                                  child, str(ready), orphan, str(late_spawn), str(late_child), str(lock.fileno())],
                                 pass_fds=(lock.fileno(),), capture_output=True, cwd=host.main, timeout=8)
-        pid = int((late_child if orphan == "lost-lineage" else ready).read_text())
+        pid = int((late_child if orphan.endswith("lost-lineage") else ready).read_text())
         try:
             expected = {"marked": 124, "identified-service": 0}.get(orphan, 125)
             assert result.returncode == expected, result.stdout + result.stderr
             rows = host.land._lib("heavy-slot")._proc_table()
             assert rows is not None
             assert any(p == pid and not zombie for p, _, _, zombie in rows) == (orphan != "marked")
+            if orphan.endswith("lost-lineage"):
+                first = int(ready.read_text())
+                assert not any(p == first and not zombie for p, _, _, zombie in rows)
             assert host.land._process_hold_pending(lock) == (orphan not in {"marked", "identified-service"})
         finally:
             if orphan != "marked":

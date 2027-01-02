@@ -279,19 +279,6 @@ def _darwin_launchd_jobs():
     return pids
 
 
-def _darwin_process_repo(pid):
-    """Read a suspect's current checkout only when its job identity is missing."""
-    try:
-        result = subprocess.run(["/usr/sbin/lsof", "-nP", "-a", "-p", str(pid), "-d", "cwd", "-Fn"],
-                                capture_output=True, text=True, timeout=2)
-        paths = [line[1:] for line in result.stdout.splitlines() if line.startswith("n/")]
-        if result.returncode == 0 and len(paths) == 1 and Path(paths[0]).is_dir():
-            return common_dir(paths[0])
-    except (OSError, subprocess.SubprocessError, UnicodeError):
-        pass
-    return None
-
-
 def _live_process(process_tools, pid):
     """Recheck a suspect PID. A signal-zero probe also succeeds for zombies."""
     if not process_tools._probe(pid):
@@ -307,26 +294,19 @@ def _darwin_ambiguous_orphans(rows, lookup, marker, known, related, baseline, li
     orphans = {}
     ambiguous = set()
 
-    def flag(pid, generation):
-        ambiguous.add(pid)
-        unresolved.add((pid, generation))
-
     def observe(pid, generation, inherited):
+        # A detached child can change checkout and lose its marker before
+        # the first sample. Retain uncertainty across subsequent PID loss.
+        if inherited == "other-job" and generation is None:
+            return
         if repo_common and inherited is not True and not any(seen == pid for seen, _ in unresolved):
-            if inherited == "other-job" and generation is None:
-                return
-            other = _darwin_process_repo(pid)
             current = identity(pid)
             if generation is not None and current is not None and current[0] != generation:
                 return
             if not live(pid):
                 return
-            if other and other != repo_common:
-                # A live orphan can have changed checkout before the first
-                # sample. Wait for it, but do not assign it to either job.
-                ambiguous.add(pid)
-                return
-        flag(pid, generation)
+        ambiguous.add(pid)
+        unresolved.add((pid, generation))
 
     for pid, ppid, _, zombie in rows:
         if zombie or (pid not in known and ppid != 1 and pid in baseline):
