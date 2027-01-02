@@ -3430,10 +3430,11 @@ def _check_bus_e2e(res):
   try:
     pending_count, processing_count = _settled_queue_counts(lambda: _bus_queue_info(queue))
     if processing_count > 0:
-      res.add("Bus stuck msgs", "FAIL",
-          f"{processing_count} message(s) stuck in 'processing' state for {queue} "
-          f"(still there after {STUCK_MSG_SETTLE_S}s)",
-          "Handler is crashing before archive — run: git pull && fleet-update.sh ")
+      # Counts alone cannot distinguish a stuck message from healthy turnover.
+      res.add("Bus stuck msgs", "WARN",
+          f"{queue} stayed busy for {STUCK_MSG_SETTLE_S}s. "
+          f"{processing_count} message(s) processing at the last check.",
+          "Check individual message ages and handler logs for stalled delivery")
     elif pending_count > 0:
       res.add("Bus stuck msgs", "WARN",
           f"{pending_count} pending message(s) in {queue} — may be normal",

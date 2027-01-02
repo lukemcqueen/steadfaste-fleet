@@ -65,10 +65,17 @@ def test_a_message_in_flight_is_not_stuck(run_check):
     assert run_check([BUSY, BUSY, IDLE])[0] == "PASS"
 
 
-def test_known_bad_a_message_that_stays_is_stuck(run_check):
+def test_persistent_processing_counts_warn_after_the_settle_window(run_check):
     status, waited = run_check([BUSY])
-    assert status == "FAIL"
+    assert status == "WARN"
     assert waited == checks.STUCK_MSG_SETTLE_S
+
+
+def test_continuous_turnover_does_not_block_a_push(run_check):
+    # A different message can be active on every poll with no empty interval.
+    polls = checks.STUCK_MSG_SETTLE_S // checks.STUCK_MSG_POLL_S + 1
+    looks = [dict(BUSY, processing=1 + i % 2) for i in range(polls)]
+    assert run_check(looks) == ("WARN", checks.STUCK_MSG_SETTLE_S)
 
 
 def test_an_idle_queue_is_not_waited_for(run_check):

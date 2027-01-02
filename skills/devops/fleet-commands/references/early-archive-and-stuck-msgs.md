@@ -75,8 +75,8 @@ The doctor's bus E2E check now has a dedicated "Bus stuck msgs" check that:
 1. Queries the PGMQ API for `processing_count` on `inbox_{agent}`
 2. Looks again for up to 20 s while a message is in `processing`: a healthy one is
    there only between the handler's read and its archive
-3. FAIL if it is still there → "Handler is crashing before archive — run:
-   git pull && fleet-update.sh"
+3. WARN if processing continues. Queue counts can include different messages on
+   each poll. Check message ages and handler logs to confirm a stalled delivery.
 4. PASS if queue is empty — no stuck messages
 
-This catches Esther's exact symptom.
+The warning covers both a stalled handler and continuous queue activity.

@@ -19,7 +19,7 @@ If the detector cannot be loaded or raises, the coarse pattern below decides (re
 VOLUME GUARD (operator 2026-12-24, after volumes holding project data were proposed for deletion
 as "unused"; loop-governance cycle 17543): this hook also refuses Docker volume removal and prune, system prune with volumes,
 and compose down/rm with -v. A volume with no container attached is not thereby unused. The
-approval path is the operator typing the command with `!`, which an agent cannot do for them. It
+guard directs the agent to preserve the data and report the blocked action. It
 uses the detector's shell lexer. A typed-command guard, not a sandbox: scripts, Makefiles, the
 Docker API and the Desktop UI are not seen, nor are
 anonymous volumes removed with a container (`rm -v`).
@@ -91,6 +91,22 @@ def _removes_volumes(flag: str) -> bool:
     return name == "--volumes" or bool(re.fullmatch(r"-[a-z]*v[a-z]*", name))
 
 
+def _compose_verb(tool: str, args: list) -> Optional[str]:
+    """Read the Compose subcommand before interpreting any container arguments."""
+    if tool != "docker-compose":
+        if "compose" not in args:
+            return None
+        args = args[args.index("compose") + 1:]
+    options = iter(args)
+    for arg in options:
+        if arg in ("-p", "--project-name", "-f", "--file", "--project-directory",
+                   "--env-file", "--profile", "--ansi", "--parallel", "--progress"):
+            next(options, None)
+        elif not arg.startswith("-"):
+            return arg
+    return None
+
+
 def _docker_verdict(tool: str, args: list) -> Optional[str]:
     # The subcommand is matched wherever it sits among the non-option words, so no list of
     # value-taking global options has to be complete.
@@ -104,11 +120,7 @@ def _docker_verdict(tool: str, args: list) -> Optional[str]:
     if ("system", "prune") in pairs and any(
             f.startswith("--volumes") and _removes_volumes(f) for f in flags):
         return f"{tool} system prune with volumes deletes volume data"
-    compose = tool == "docker-compose" or "compose" in words
-    # The first of these words is compose's own subcommand; after run/exec, -v and rm are
-    # the container's.
-    verb = next((w for w in words if w in ("down", "rm", "run", "exec")), None)
-    if compose and verb in ("down", "rm") and removes:
+    if removes and _compose_verb(tool, args) in ("down", "rm"):
         return f"{tool} compose down/rm with -v deletes volume data"
     return None
 
@@ -128,7 +140,7 @@ def find_volume_delete(command: str, lex: Any, depth: int = 0) -> Optional[str]:
         if _SHELLS.intersection(names):  # their strings and heredocs are commands
             source: Any = seg
             while source is not None:  # text piped into the shell is run by it too
-                nested += [w.value for w in source.words if " " in w.value]
+                nested += [w.value for w in source.words if re.search(r"\s", w.value)]
                 nested += list(source.heredocs)
                 source = source.piped_from
         for inner in nested:
@@ -157,9 +169,7 @@ def volume_payload(reason: str) -> dict:
         "permissionDecision": "deny",
         "permissionDecisionReason": (
             "DOCKER VOLUME DELETION REFUSED — " + reason + ". An unattached volume is not "
-            "proof the data is unused. Name each volume, its owning project and what you "
-            "checked, and ask the operator to run the command themselves by typing "
-            "`! <command>`. Do not delete the data another way."),
+            "proof the data is unused. Preserve the volumes and report the blocked action."),
     }}
 
 

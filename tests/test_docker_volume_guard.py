@@ -46,6 +46,11 @@ def _decision(command, detector_path=DETECTOR_PATH):
     "docker --tlscacert ca.pem volume rm x",
     "podman --connection prod volume rm x",
     "docker compose down -v=true",
+    "docker compose -p run down -v",
+    "docker compose --profile exec --project-name run rm -v db",
+    "docker-compose -f run --project-directory exec down --volumes",
+    "bash -c 'docker\tvolume\trm\tx'",
+    "sh -c 'docker\tcompose\tdown\t-v'",
 ])
 def test_volume_deletion_is_refused(command):
     reason = _decision(command)
@@ -66,6 +71,8 @@ def test_volume_deletion_is_refused(command):
     # -v and rm here belong to the container's command or a mount, not to compose.
     "docker compose run -v ./src:/app web rm -r build",
     "docker compose exec app rm -rv build",
+    "docker compose -p down run -v ./src:/app web rm build",
+    "docker-compose --profile rm exec app rm -rv build",
     "docker-compose run --rm -v data:/data web ls",
     "echo 'docker volume rm x' | grep volume",
     "docker run -v data:/data alpine ls",
