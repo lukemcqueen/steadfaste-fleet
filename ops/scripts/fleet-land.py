@@ -366,7 +366,7 @@ def _darwin_ambiguous_orphans(rows, lookup, marker, known, related, baseline, li
         if repo_common and (pid, uid) not in unresolved:
             other = _darwin_process_repo(pid)
             # A detached child can change directories and lose its environment.
-            # Only a different job marker or independent lineage proves it foreign.
+            # Keep unknown environments and previously observed lineage fenced.
             if other != repo_common:
                 current = identity(pid)
                 if current is None:
@@ -374,6 +374,12 @@ def _darwin_ambiguous_orphans(rows, lookup, marker, known, related, baseline, li
                         flag(pid, uid)
                     continue
                 if current != (uid, parent_uid):
+                    continue
+                if other is not None:
+                    # Keep earlier evidence even if a child moved elsewhere.
+                    # A new orphan in an independently resolved checkout does
+                    # not acquire a reservation in this repository.
+                    foreign.add(uid)
                     continue
         if parent_uid == 1:
             if launchd_jobs is None:

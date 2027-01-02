@@ -41,7 +41,8 @@ def test_live_probe_rechecks_the_process_table(land, rows, expected):
 def test_orphan_lookup_rechecks_liveness_and_preserves_lost_lineage(land, monkeypatch, cwd):
     monkeypatch.setattr(land, "_darwin_process_repo", lambda _: cwd)
     monkeypatch.setattr(land, "_darwin_launchd_jobs", lambda: set())
-    unresolved = set()
+    # The same generation was seen in this checkout before changing directory.
+    unresolved = {(124, 106)}
     checks = iter((True, False))
     ambiguous = land._darwin_ambiguous_orphans(
         [(123, 1, 123, False), (124, 1, 124, False)],
@@ -61,7 +62,7 @@ def test_guard_scopes_unmarked_orphans_to_the_shared_git_directory(land, monkeyp
     }[pid])
     known, unresolved = set(), set()
     ambiguous = land._darwin_ambiguous_orphans(
-        rows, (ids.get, lambda _: True), lambda pid: "other-job" if pid == 123 else pid in {129, 130},
+        rows, (ids.get, lambda _: True), lambda pid: pid in {129, 130},
         known, {100}, set(), lambda _: True,
         set(), unresolved, repo_common="/this/.git")
     assert ambiguous == {124, 126, 127, 128, 129} and known == {125, 130}
