@@ -108,3 +108,24 @@ def env_value(name: str, env: dict | None = None, paths: list | None = None) -> 
     if direct:
         return direct
     return env_file_value(name, env=source, paths=paths)
+
+
+def review_backend(env: dict | None = None, *, client: str = "") -> str:
+    """Route by the live caller. Standalone jobs without a caller use configured policy."""
+    source = os.environ if env is None else env
+    name = client.strip().lower().replace("_", "-").replace(" ", "-")
+    if name in {"codex", "codex-cli", "codex-cli-rs", "codex-desktop", "codex-app-server"}:
+        return "codex"
+    if name in {"claude", "claude-code", "claude-cli", "claude-code-cli"}:
+        return "claude"
+    if name:
+        return "llm"
+    if source.get("CODEX_SESSION_ID", "").strip():
+        return "codex"
+    if source.get("CLAUDE_CODE_SESSION_ID", "").strip():
+        return "claude"
+    if any(source.get(key, "").strip() for key in ("PI_SESSION_ID", "OPENCODE_RUN_ID", "FLEET_SESSION_KEY")):
+        return "llm"
+    configured = (env_value("ADVERSARIAL_REVIEW_BACKEND") if env is None
+                  else source.get("ADVERSARIAL_REVIEW_BACKEND", ""))
+    return configured.strip().lower() or "llm"

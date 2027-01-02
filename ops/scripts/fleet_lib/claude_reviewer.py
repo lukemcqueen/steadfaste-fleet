@@ -95,7 +95,8 @@ def _setting(name: str, env: Optional[dict], default: str) -> str:
 
 
 def is_claude_backend(env: Optional[dict] = None) -> bool:
-    return _setting("ADVERSARIAL_REVIEW_BACKEND", env, "llm").lower() == "claude"
+    from fleet_lib.envfile import review_backend
+    return review_backend(env) == "claude"
 
 
 def reviewer_model(env: Optional[dict] = None) -> str:

@@ -5424,7 +5424,16 @@ async def _call_tool_inner(ctx, params=None) -> CallToolResult:
             # activity the gate already inspects to decide the call is governed, so liveness stops
             # depending on a ping nobody sends.
             _touch_heartbeat(args)
-            return await asyncio.to_thread(handler, args)
+            # The MCP client identity belongs to this request. Concurrent callers
+            # share a server, and Codex does not forward its shell session ID.
+            session = getattr(ctx, "session", None)
+            params = getattr(session, "client_params", None)
+            info = getattr(params, "client_info", None) or getattr(params, "clientInfo", None)
+            token = _REVIEW_CLIENT.set(getattr(info, "name", ""))
+            try:
+                return await asyncio.to_thread(handler, args)
+            finally:
+                _REVIEW_CLIENT.reset(token)
         return CallToolResult(content=[TextContent(type="text", text="Unknown tool: " + name)])
     except Exception as e:
         _msg = str(e)
@@ -6918,9 +6927,15 @@ def _reviewer_api_key() -> str:
     return _env_value("OPENROUTER_API_KEY")
 
 
+_REVIEW_CLIENT = ContextVar("review_client", default="")
+
+
 def _reviewer_backend() -> str:
-    """Which reviewer backend runs the close-gate review. Default `llm`."""
-    return (_env_value("ADVERSARIAL_REVIEW_BACKEND", "llm") or "llm").strip().lower()
+    """Keep isolated evaluation runs on their explicitly selected backend."""
+    if _EVAL is not None:
+        return _env_value("ADVERSARIAL_REVIEW_BACKEND", "llm").lower()
+    from fleet_lib.envfile import review_backend
+    return review_backend(client=_REVIEW_CLIENT.get())
 
 
 def _reviewer_model() -> str:

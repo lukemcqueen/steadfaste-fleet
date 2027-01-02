@@ -16,7 +16,7 @@ from collections.abc import Callable
 
 from fleet_lib.claude_reviewer import ReviewerError
 from fleet_lib.codex_rpc import CodexRPCDeadline, run_isolated_review
-from fleet_lib.envfile import env_value
+from fleet_lib.envfile import env_value, review_backend
 
 DEFAULT_TIMEOUT = 900
 SOL_MODEL = "gpt-6.2-sol"
@@ -42,7 +42,7 @@ def _setting(name: str, env: dict | None, default: str = "") -> str:
 
 
 def is_codex_backend(env: dict | None = None) -> bool:
-    return _setting("ADVERSARIAL_REVIEW_BACKEND", env).lower() == "codex"
+    return review_backend(env) == "codex"
 
 
 def _route(depth: str, env: dict | None) -> tuple[str, str]:

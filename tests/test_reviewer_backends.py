@@ -16,6 +16,8 @@ Hermetic: a fake agent CLI in TMPDIR, no network, no credentials.
 Run: python3 tests/test_reviewer_backends.py
 """
 import importlib.util
+import asyncio
+from types import SimpleNamespace
 import json
 import os
 import stat
@@ -67,6 +69,40 @@ def _raises(fn, *a, **kw) -> str:
         return ""
     except Exception as e:
         return f"{type(e).__name__}: {e}"
+
+
+def test_review_route_follows_the_active_agent(monkeypatch):
+    mcp = _load()
+    from fleet_lib import claude_reviewer, codex_reviewer
+    monkeypatch.setenv("ADVERSARIAL_REVIEW_BACKEND", "claude")
+    monkeypatch.setenv("CODEX_SESSION_ID", "coding-session")
+    assert mcp._reviewer_backend() == "codex"
+    assert codex_reviewer.is_codex_backend() and not claude_reviewer.is_claude_backend()
+    monkeypatch.delenv("CODEX_SESSION_ID")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "coding-session")
+    monkeypatch.setenv("ADVERSARIAL_REVIEW_BACKEND", "codex")
+    assert mcp._reviewer_backend() == "claude"
+    assert claude_reviewer.is_claude_backend() and not codex_reviewer.is_codex_backend()
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID")
+    monkeypatch.setenv("PI_SESSION_ID", "coding-session")
+    assert mcp._reviewer_backend() == "llm"
+    monkeypatch.delenv("PI_SESSION_ID")
+    monkeypatch.setenv("OPENCODE_RUN_ID", "coding-session")
+    assert mcp._reviewer_backend() == "llm"
+    monkeypatch.delenv("OPENCODE_RUN_ID")
+    monkeypatch.setattr(mcp, "_touch_heartbeat", lambda args: None)
+    monkeypatch.setattr(mcp, "_end_change", lambda args: mcp._reviewer_backend())
+
+    async def route(name):
+        client = SimpleNamespace(client_info=SimpleNamespace(name=name))
+        ctx = SimpleNamespace(session=SimpleNamespace(client_params=client))
+        return await mcp.call_tool(ctx, SimpleNamespace(name="end_change", arguments={}))
+
+    async def concurrent():
+        return await asyncio.gather(route("codex_cli_rs"), route("claude-code"), route("opencode"))
+
+    assert asyncio.run(concurrent()) == ["codex", "claude", "llm"]
+    assert mcp._reviewer_backend() == "codex"
 
 
 def test_backends():
