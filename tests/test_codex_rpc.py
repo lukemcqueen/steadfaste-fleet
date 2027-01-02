@@ -65,6 +65,21 @@ class FakeConnection:
 
 
 class TestExchange(unittest.TestCase):
+    def test_terminal_http_429_is_distinct_from_model_rerouting_and_redacts_provider_text(self):
+        error = {"message": PROMPT, "codexErrorInfo": {"httpConnectionFailed": {"httpStatusCode": 429}}}
+        rpc = FakeConnection(event=notice("error", error=error, willRetry=False))
+        with self.assertRaisesRegex(ReviewerError, "HTTP 429") as failure:
+            codex_rpc._exchange(rpc, PROMPT, MODEL)
+        self.assertNotIn(PROMPT, str(failure.exception))
+
+    def test_empty_final_answer_is_retryable_only_after_a_matching_completed_turn(self):
+        rpc = FakeConnection()
+        blank = {**ITEM, "text": ""}
+        rpc.events[0] = notice("item/completed", item=blank)
+        rpc.events[-1] = notice("turn/completed", turn={**TURN_RECEIPT, "items": [blank]})
+        with self.assertRaisesRegex(ReviewerError, "empty final answer"):
+            codex_rpc._exchange(rpc, PROMPT, MODEL)
+
     def test_refuses_to_send_prompt_if_start_does_not_prove_isolation_and_identity(self):
         for started in (
             {**STARTED, "isolatedDynamicTools": False}, {**STARTED, "model": "gpt-other"},

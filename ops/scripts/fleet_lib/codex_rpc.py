@@ -27,6 +27,10 @@ class CodexRPCDeadline(ReviewerError):
     """The isolated app-server exceeded its I/O deadline."""
 
 
+class CodexRPCTransient(ReviewerError):
+    """A terminal transport failure or a completed turn with an empty answer."""
+
+
 class _Stdio:
     def __init__(self, process: subprocess.Popen, deadline: float):
         self.stdin = process.stdin.fileno()
@@ -194,7 +198,7 @@ def _review_turn(rpc, thread_id, prompt):
         raise ReviewerError("Codex app-server returned an invalid reviewer start snapshot")
     for item in items:
         _item_type(item)
-    final_answer = ""
+    final_answer = None
     usage = None
     pending = iter(rpc.notifications)
     while True:
@@ -203,6 +207,16 @@ def _review_turn(rpc, thread_id, prompt):
         params = message.get("params", {})
         if not isinstance(method, str) or not isinstance(params, dict):
             raise ReviewerError("Codex app-server returned an invalid notification")
+        if method == "error" and params.get("threadId") == thread_id and params.get("turnId") == turn_id:
+            error = params.get("error")
+            info = error.get("codexErrorInfo") if isinstance(error, dict) else None
+            if isinstance(info, dict) and any(isinstance(value, dict) and value.get("httpStatusCode") == 429
+                                              for value in info.values()):
+                # The app-server owns any retry it has already scheduled.
+                if params.get("willRetry") is True:
+                    continue
+                if params.get("willRetry") is False:
+                    raise CodexRPCTransient("Codex reviewer HTTP 429")
         if method in {"error", "model/rerouted"}:
             raise ReviewerError("Codex app-server reported a reviewer error or rerouted model")
         if method in {"item/started", "item/completed", "thread/tokenUsage/updated", "turn/completed"}:
@@ -215,7 +229,7 @@ def _review_turn(rpc, thread_id, prompt):
             kind = _item_type(item)
             if method == "item/completed" and kind == "agentMessage" and item.get("phase") == "final_answer":
                 answer = item.get("text")
-                if final_answer or not isinstance(answer, str) or not answer.strip():
+                if final_answer is not None or not isinstance(answer, str):
                     raise ReviewerError("Codex reviewer returned an empty or ambiguous final answer")
                 final_answer = answer
         elif method == "thread/tokenUsage/updated":
@@ -231,7 +245,7 @@ def _review_turn(rpc, thread_id, prompt):
                     completed_answers.append(item.get("text"))
             if completed_answers and completed_answers != [final_answer]:
                 raise ReviewerError("Codex reviewer returned inconsistent final answers")
-            if not final_answer or usage is None:
+            if final_answer is None or usage is None:
                 raise ReviewerError("Codex reviewer did not return a complete answer and measured usage")
             # Completion is the protocol boundary. Check the current receive
             # batch as well, without waiting for possible subsequent events.
@@ -240,6 +254,8 @@ def _review_turn(rpc, thread_id, prompt):
                 if (not isinstance(method, str) or method.startswith(("item/", "turn/", "mcpServer/"))
                         or method in {"error", "model/rerouted", "thread/tokenUsage/updated"}):
                     raise ReviewerError("Codex app-server reported unexpected activity after review completion")
+            if not final_answer.strip():
+                raise CodexRPCTransient("Codex reviewer returned an empty final answer")
             return final_answer, usage
         elif method.startswith(("item/", "mcpServer/")) and method not in _TEXT_DELTAS:
             raise ReviewerError("Codex app-server returned an unsupported reviewer activity notification")

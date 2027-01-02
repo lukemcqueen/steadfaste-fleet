@@ -106,10 +106,10 @@ def test_review_route_follows_the_active_agent(monkeypatch):
         return await mcp.call_tool(ctx, SimpleNamespace(name="end_change", arguments={}))
 
     async def concurrent():
-        return await asyncio.gather(route("codex_cli_rs"), route("claude-code"), route("opencode"),
+        return await asyncio.gather(route("codex-mcp-client"), route("codex_cli_rs"), route("claude-code"), route("opencode"),
                                     route("unrecognized-client"))
 
-    assert asyncio.run(concurrent()) == ["codex", "claude", "llm", "llm"]
+    assert asyncio.run(concurrent()) == ["codex", "codex", "claude", "llm", "llm"]
     assert mcp._reviewer_backend() == "codex"
 
 

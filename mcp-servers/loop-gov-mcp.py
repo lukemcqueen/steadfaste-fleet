@@ -40,6 +40,7 @@ import uuid
 from contextlib import ExitStack, closing, contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -2790,8 +2791,52 @@ def _bulk_rules_rev(template: str) -> str:
     return _rules_rev(template + "\n" + BULK_REVIEW_INSTRUCTIONS)
 
 
+def _retry_delay(headers, default):
+    """Honor both Retry-After formats. An unusable provider deadline must not be shortened."""
+    value = headers.get("Retry-After") if headers else None
+    if value is None:
+        return default
+    value = value.strip()
+    try:
+        if value.isascii() and value.isdecimal():
+            return max(default, int(value))
+        when = parsedate_to_datetime(value)
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        return max(default, (when - datetime.now(timezone.utc)).total_seconds())
+    except (ValueError, OverflowError):
+        raise ValueError("Invalid reviewer Retry-After header") from None
+
+
+def _bulk_review_reply(run_reviewer, prompt, paths, deadline):
+    """Retry only transport failures and undecodable answers before any verdict is credited."""
+    for attempt in range(1, 4):
+        try:
+            text = run_reviewer(prompt, paths)
+            if not isinstance(text, str) or not text.strip():
+                raise _EmptyReviewReply("Empty reviewer answer")
+            return load_review_json(text), getattr(text, "reviewer_model", "")
+        except urllib.error.HTTPError as exc:
+            reason = f"HTTP {exc.code}"
+            exc.close()
+            if exc.code not in (429, 502, 503, 504):
+                raise ValueError(f"Reviewer refused the request ({reason})") from None
+            delay = _retry_delay(exc.headers, attempt)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            reason, delay = "malformed JSON", attempt
+        except CodexReviewTransient as exc:
+            reason, delay = str(exc), attempt
+        except _EmptyReviewReply:
+            reason, delay = "empty response", attempt
+        if attempt == 3 or deadline is None or delay >= _bulk_seconds_left(deadline):
+            raise ValueError(f"Bulk reviewer {reason} after {attempt} attempt(s). Retry after {delay:g}s.") from None
+        log.warning("bulk review retry: attempt=%d files=%d reason=%s wait_s=%.3f",
+                    attempt, len(paths), reason, delay)
+        time.sleep(delay)
+
+
 def _bulk_blob_reviews(template: str, ctx: dict, candidates, run_reviewer,
-                       max_files: int, *, required_paths=frozenset()) -> tuple[dict, list[str], str]:
+                       max_files: int, *, required_paths=frozenset(), deadline=None) -> tuple[dict, list[str], str]:
     lines = template.splitlines()
     if lines.count(REVIEW_MARKER) != 1:
         raise ValueError("reviewer template must have one standalone material marker")
@@ -2818,17 +2863,13 @@ def _bulk_blob_reviews(template: str, ctx: dict, candidates, run_reviewer,
         + json.dumps({**metadata, "files": files}, ensure_ascii=False)
     )
     submitted = [(file["path"], file["blob_sha"]) for file in files]
-    text = run_reviewer(prompt, [path for path, _ in submitted])
+    reply, model = _bulk_review_reply(run_reviewer, prompt, [path for path, _ in submitted], deadline)
     if section:
-        reply = load_review_json(text)
         if (not isinstance(reply, dict) or not isinstance(reply.get("files"), list)
                 or len(reply["files"]) != 1 or not isinstance(reply["files"][0], dict)
                 or reply["files"][0].pop("part_id", None) != section["part_id"]):
             raise ValueError("Missing or mismatched review section identity")
-        rows = validate_review_reply(reply, submitted, BLOCKING_SEVERITIES)
-    else:
-        rows = _bulk_blob_reply(text, submitted)
-    return rows, oversized, getattr(text, "reviewer_model", "")
+    return validate_review_reply(reply, submitted, BLOCKING_SEVERITIES), oversized, model
 
 
 from fleet_lib.review_patch import valid_review_findings as _valid_review_findings  # noqa: E402
@@ -2847,8 +2888,8 @@ from fleet_lib.review_patch import (  # noqa: E402
 )
 
 
-def _bulk_blob_reply(text: str, wave: list[tuple[str, str]]) -> dict[str, dict]:
-    return validate_review_reply(load_review_json(text), wave, BLOCKING_SEVERITIES)
+class _EmptyReviewReply(RuntimeError):
+    """The transport returned no usable answer."""
 
 
 def _bulk_model_matches(row, required_models):
@@ -3093,7 +3134,7 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
                 reverted = _bulk_reverted_siblings(repo, base, head, original_siblings - blobs.keys(), deadline)
                 replies, oversized, actual_model = _bulk_blob_reviews(
                     template, {**ctx, "reverted_siblings": reverted}, candidates, dispatch, cap,
-                    required_paths=required_scope)
+                    required_paths=required_scope, deadline=deadline)
                 refused.extend(oversized)
                 if replies and "part_id" in candidates[0][0]:
                     section = candidates[0][0]
@@ -3169,7 +3210,8 @@ def _review_bulk(repo, base, head, blobs, template, ctx, run_reviewer, cap, dead
                     codex_error = str(exc)
                 elif isinstance(exc, ValueError) and not write_failed:
                     refused.append(str(exc))
-                log.warning("bulk review failed: %s", exc)
+                log.warning("bulk review failed: cycle=%s backend=%s model=%s error=%s",
+                            ctx.get("cycle_id"), _reviewer_backend(), reviewer_label, type(exc).__name__)
             if not transient_failure:
                 rows = {}
                 rows = _bulk_matching_rows(_bulk_recorded_rows(conn, keys, deadline), keys, required_models,
@@ -6002,7 +6044,8 @@ from fleet_lib.claude_reviewer import (  # noqa: E402
 )
 from fleet_lib.codex_reviewer import (  # noqa: E402
     ASTRA_MODEL as CODEX_DEEP_MODEL,
-    CodexReviewError, CodexReviewText, CodexReviewTimeout, call_codex_reviewer, codex_reviewer_label, load_review_json,
+    CodexReviewError, CodexReviewText, CodexReviewTimeout, CodexReviewTransient,
+    call_codex_reviewer, codex_reviewer_label, load_review_json,
 )
 from fleet_lib.models import (  # noqa: E402
     REVIEWER_MODEL_DEFAULT as REVIEWER_MODEL_DEFAULT,
@@ -7336,6 +7379,8 @@ def _call_reviewer_llm(prompt: str, *, model: Optional[str] = None,
         else:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 data = json.loads(resp.read())
+    if not isinstance(data, dict) or data.get("error") or data.get("model", model) != model:
+        raise RuntimeError("Reviewer returned an error or an unexpected model")
     # Ledger-accurate review cost (2026-11-10): record the provider's OWN usage for
     # this call BEFORE the content check, so the refused (empty-content) path is
     # also measured — it is the expensive no-verdict spend the ledger exists to
@@ -7343,7 +7388,10 @@ def _call_reviewer_llm(prompt: str, *, model: Optional[str] = None,
     _record_review_call("close", model, data.get("usage"))
     _eval_log({"event": "review_call", "dur_s": round(time.monotonic() - _t_call, 3)})
     choices = data.get("choices") or []
-    content = ((choices[0].get("message") or {}) if choices else {}).get("content")
+    if not isinstance(choices, list) or (choices and not isinstance(choices[0], dict)):
+        raise RuntimeError("Reviewer returned a malformed choices list")
+    message = choices[0].get("message") if choices else None
+    content = message.get("content") if isinstance(message, dict) else None
     if not isinstance(content, str) or not content.strip():
         # FAIL CLOSED AT THE LEAF, not only in the gate (2026-10-14). A reasoning model
         # that spends its output budget thinking answers 200 with `content: null`; this
@@ -7357,7 +7405,7 @@ def _call_reviewer_llm(prompt: str, *, model: Optional[str] = None,
         _usage = data.get("usage") or {}
         _rtok = ((_usage.get("completion_tokens_details") or {})
                  .get("reasoning_tokens"))
-        raise RuntimeError(
+        raise _EmptyReviewReply(
             f"reviewer returned NO usable content (finish_reason={finish}, "
             f"max_tokens={_reviewer_max_tokens()}, reasoning_tokens={_rtok}) — the "
             "thinking budget consumed the whole reply. Lower REVIEWER_REASONING_EFFORT, "
