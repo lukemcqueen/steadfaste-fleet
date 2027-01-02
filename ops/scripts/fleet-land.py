@@ -75,9 +75,8 @@ COMBINED_REVIEW_REF = "refs/fleet/landing-combined-review"
 CANDIDATE_BRANCH = "ci/fleet-landing/"
 DEPLOY_SNAPSHOT_NAME = re.compile(r"manifest-before-([0-9a-f]{40}|[0-9a-f]{64})-([0-9a-f]{64})\.tsv")
 LANDING_JOB_ID = "FLEET_LANDING_JOB_ID"
-# Pinned recovery workers predating this declaration cannot attest that
-# their children inherited a lease. Preserve their original boot-only hold.
-GUARD_PROTOCOL = "fleet-inherited-lease-v1"
+# Older pinned guards cannot provide the current inherited lease protocol.
+GUARD_PROTOCOL = "fleet-inherited-lease-v2"
 DEPLOYMENT_MERGE = "FLEET_DEPLOYMENT_MERGE"
 GONE = "the commit that was closed is no longer on this branch (rebased, amended or deleted); close it again"
 TESTS_FAILED = (1, 11)          # ci-offload: failed, or stopped at the suite's own limit. Anything else says nothing.
@@ -169,18 +168,6 @@ def _start_guarded_job(command, lock_fd, queue_fd, lease_fd):
                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=descriptors)
 
 
-def _boot_identity():
-    try:
-        if sys.platform == "darwin":
-            return subprocess.check_output(["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"],
-                                           stderr=subprocess.DEVNULL, text=True, timeout=3).strip() or None
-        if sys.platform.startswith("linux"):
-            return Path("/proc/sys/kernel/random/boot_id").read_text().strip() or None
-    except (OSError, subprocess.SubprocessError, UnicodeError):
-        pass
-    return None
-
-
 def _process_hold_armed(lock_fd):
     return lock_fd is not None and os.fstat(lock_fd).st_size > 0
 
@@ -216,9 +203,9 @@ def _lease_identity(hold, lease_fd):
 def _arm_process_hold(lock_fd, repo_common="", *, staging=False):
     # Bind recovery to this particular lock inode before dispatch. Old supervisors
     # used generation IDs without inherited ownership, so keep those holds distinct.
-    evidence = {"boot": _boot_identity()}
+    evidence = {"legacy": True}
     if repo_common:
-        evidence.update(repo_common=repo_common, job_id=os.urandom(16).hex(), lock=_lock_identity(lock_fd),
+        evidence = dict(repo_common=repo_common, job_id=os.urandom(16).hex(), lock=_lock_identity(lock_fd),
                         staging=staging, protocol="preparing-v1")
         lease = _job_lease_path(repo_common, staging=staging)
         lease.parent.mkdir(parents=True, exist_ok=True)
@@ -252,16 +239,6 @@ def _clear_process_hold(lock_fd):
     os.fsync(lock_fd)
 
 
-def _valid_boot(value):
-    return isinstance(value, str) and bool(re.fullmatch(
-        r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", value))
-
-
-def _previous_boot(recorded):
-    current = _boot_identity()
-    return _valid_boot(recorded) and _valid_boot(current) and recorded.lower() != current.lower()
-
-
 def _metadata(data):
     """Reject duplicate keys and non-object records before checking their schema."""
     try:
@@ -287,13 +264,16 @@ def _read_hold(fd):
     if not data:
         return {}
     evidence = _metadata(data)
-    if len(data) > 4096 or not _valid_boot(evidence.get("boot")):
+    if len(data) > 4096:
         return None
-    if set(evidence) <= {"boot", "darwin_root"}:
-        if "darwin_root" in evidence and (type(evidence["darwin_root"]) is not int or evidence["darwin_root"] <= 1):
-            return None
+    # Old lease records may contain extra historical metadata. An unscoped
+    # legacy record cannot establish ownership, regardless of its contents.
+    if "boot" in evidence and set(evidence) <= {"boot", "darwin_root"}:
+        return {"legacy": True}
+    if evidence.keys() == {"legacy"} and evidence["legacy"] is True:
         return evidence
-    fields = {"boot", "protocol", "repo_common", "job_id", "lock", "staging"}
+    evidence.pop("boot", None)
+    fields = {"protocol", "repo_common", "job_id", "lock", "staging"}
     if (not fields <= evidence.keys() or set(evidence) - fields - {"deployment_merge"}
             or evidence["protocol"] not in ("inherited-v1", "preparing-v1")
             or type(evidence["staging"]) is not bool or evidence["lock"] != _lock_identity(fd)
@@ -332,9 +312,8 @@ def _process_hold_pending(lock):
                         return True
             except OSError:
                 return True
-    elif not _previous_boot(evidence["boot"]):
-        return True
-    # The normal landing path now reconciles journals and remote refs.
+    # A legacy marker carries no lease. Once the repository lock is free,
+    # reconcile the remote and journals just as for a completed leased job.
     _clear_process_hold(lock.fileno())
     return False
 
@@ -489,61 +468,25 @@ def _forward_job_output(proc, probe, limit, capture):
                 time.sleep(min(0.05, left))
 
 
-def _legacy_reservation_path(repo_common, *, staging):
-    return _job_lease_path(repo_common, staging=staging).with_suffix(".legacy.json")
-
-
-def _legacy_reservation(repo_common, *, staging):
-    reservation = _read_metadata(_legacy_reservation_path(repo_common, staging=staging))
-    recorded = reservation.get("boot")
-    if (reservation.keys() != {"repo_common", "boot", "state", "staging"}
-            or reservation.get("repo_common") != repo_common or reservation.get("staging") is not staging
-            or not _valid_boot(recorded)
-            or reservation.get("state") not in ("pending", "finished")):
-        return {}
-    return reservation
-
-
-def _legacy_reservation_pending(repo_common, *, staging):
-    path = _legacy_reservation_path(repo_common, staging=staging)
-    if not path.exists():
-        return False
-    reservation = _legacy_reservation(repo_common, staging=staging)
-    if not reservation:
-        return True
-    if reservation["state"] == "finished":
-        return False
-    return not _previous_boot(reservation["boot"])
-
-
 def _timed_command(command, limit, lock_fd, *, capture=False, guard_script=None, queue_fd=None, **kwargs):
     # The detached guard keeps the worker's locks if the worker dies.
-    guard = [sys.executable, str(guard_script or __file__), "_guard",
-             str(limit), "capture" if capture else "stream"]
-    compatible = False
-    legacy_path = None
+    # Run older pinned commands under the current lease-aware guard. The
+    # pinned command and its checkout/deployment checks stay unchanged.
+    script = Path(guard_script or __file__)
+    if guard_script:
+        declaration = f'GUARD_PROTOCOL = "{GUARD_PROTOCOL}"'.encode()
+        if declaration not in script.read_bytes().splitlines():
+            script = Path(__file__)
+    guard = [sys.executable, str(script), "_guard", str(limit), "capture" if capture else "stream"]
     if lock_fd is not None:
         if _process_hold_armed(lock_fd):
             raise Stop("landing recovery held for an unfinished release job")
-        # An older supervisor cannot vouch for inherited descriptors, even
-        # when the worker that invokes it understands the new protocol.
-        declaration = f'GUARD_PROTOCOL = "{GUARD_PROTOCOL}"'.encode()
-        compatible = declaration in Path(guard[1]).read_bytes().splitlines()
         repo_common = _job_repo(command, kwargs.get("cwd") or os.getcwd())
-        if not compatible:
-            staging = queue_fd is not None
-            if not repo_common or _legacy_reservation_pending(repo_common, staging=staging):
-                raise Stop("cannot establish the legacy release reservation")
-            legacy_path = _legacy_reservation_path(repo_common, staging=staging)
-            legacy_path.parent.mkdir(parents=True, exist_ok=True)
-            # Older supervisors can replace run.lock's contents. The worker
-            # owns this independent reservation until it observes completion.
-            reservation = {"repo_common": repo_common, "boot": _boot_identity(), "state": "pending",
-                           "staging": staging}
-            write_json(legacy_path, reservation)
-        _arm_process_hold(lock_fd, repo_common if compatible else "", staging=queue_fd is not None)
+        if not repo_common:
+            raise Stop("could not start the landing guard: cannot establish the release repository")
+        _arm_process_hold(lock_fd, repo_common, staging=queue_fd is not None)
         guard.append(f"--lock-fd={lock_fd}")
-    if compatible and queue_fd is not None:
+    if queue_fd is not None:
         guard.append(f"--queue-fd={queue_fd}")
     streams = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE} if capture else {}
     pass_fds = tuple(fd for fd in (lock_fd, queue_fd) if fd is not None)
@@ -553,8 +496,6 @@ def _timed_command(command, limit, lock_fd, *, capture=False, guard_script=None,
     except JobNotStarted as exc:
         if lock_fd is not None:
             _clear_process_hold(lock_fd)
-        if legacy_path is not None:
-            write_json(legacy_path, {**reservation, "state": "finished"})
         raise Stop(f"could not start the landing guard: {exc}") from exc
     with worker:
         stdout, stderr = worker.communicate()
@@ -563,8 +504,6 @@ def _timed_command(command, limit, lock_fd, *, capture=False, guard_script=None,
         diagnostic = (result.stderr or "").strip().splitlines()[-1:] if capture else []
         context = f", {diagnostic[0][-240:]}" if diagnostic else ""
         raise Stop(f"landing recovery held after guard exit {result.returncode}{context}")
-    if legacy_path is not None:
-        write_json(legacy_path, {**reservation, "state": "finished"})
     return result
 
 
@@ -659,8 +598,6 @@ class Repo:
 
     def wait_for_staging(self):
         """Check the publication lease independently of the mutable worker record."""
-        if _legacy_reservation_pending(self.common, staging=True):
-            raise Stop("a legacy staging reservation is still unresolved")
         run_lock = self.dir / "run.lock"
         staging = _job_lease_path(self.common, staging=True)
         launch_path = staging.with_suffix(".json")
@@ -671,14 +608,9 @@ class Repo:
             hold = {}
         if hold is None:
             raise Stop("cannot verify the staging lease because the release record is damaged")
-        # An ordinary legacy job has no scope flag or job ID. Its reservation
-        # is independent of the last completed modern staging lease.
-        if hold and "protocol" not in hold and _previous_boot(hold["boot"]):
-            hold = {}
-        if hold and "protocol" not in hold:
-            ordinary = _legacy_reservation(self.common, staging=False)
-            if ordinary.get("state") != "pending" or ordinary.get("boot") != hold["boot"]:
-                raise Stop("cannot exclude an unresolved legacy staging job")
+        # The queue lock serializes legacy staging. Only a current lease
+        # can outlive that lock and still own a publication.
+        if hold.get("legacy"):
             hold = {}
         if not (staging.exists() or launch_path.exists() or hold.get("staging") is True):
             return
@@ -2353,14 +2285,12 @@ def deployment_merge(repo: Repo) -> bool:
             fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
         except BlockingIOError:
             hold = _read_hold(lock.fileno())
-            return bool(hold and hold.get("deployment_merge") == token and hold["boot"] == _boot_identity())
+            return bool(hold and hold.get("deployment_merge") == token)
     return False
 
 
 def _repository_job_active(repo: Repo) -> bool:
     for staging in (False, True):
-        if _legacy_reservation_pending(repo.common, staging=staging):
-            return True
         lease = _job_lease_path(repo.common, staging=staging)
         if lease.exists() or lease.with_suffix(".json").exists():
             launch = _read_launch(lease.with_suffix(".json"), repo.common)
@@ -2384,10 +2314,7 @@ def landing_running(repo: Repo) -> bool:
     try:
         with path.open("rb") as lock:
             fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            # Legacy supervisors can exit with an untracked child. An
-            # outstanding hold still matters if its reservation disappeared.
-            hold = _read_hold(lock.fileno())
-            if hold is None or (hold and "protocol" not in hold and not _previous_boot(hold["boot"])):
+            if _read_hold(lock.fileno()) is None:
                 return True
     except FileNotFoundError:
         pass

@@ -11,13 +11,11 @@ from test_fleet_land import Host, git
 
 
 @pytest.mark.parametrize("payload", [
-    '{"boot":"same-boot"}', '{"boot":"same-boot","darwin_root":8141161}',
     '{"boot":"same-boot","boot":"another-boot"}', '{',
     '{"boot":"same-boot","protocol":"inherited-v1","job_id":"invalid"}',
 ])
-def test_legacy_and_ambiguous_holds_survive_same_boot(tmp_path, monkeypatch, payload):
+def test_damaged_holds_cannot_authorize_recovery(tmp_path, monkeypatch, payload):
     land = Host(tmp_path, monkeypatch).land
-    monkeypatch.setattr(land, "_boot_identity", lambda: "same-boot")
     path = tmp_path / "run.lock"
     path.write_text(payload)
     with path.open("a+") as lock:
@@ -143,7 +141,7 @@ def test_interrupted_dispatch_recovers_without_running_the_job(tmp_path, monkeyp
 
 
 @pytest.mark.parametrize("damage", ["no-repo", "no-job", "no-identity", "no-protocol", "bad-lock", "bad-scope",
-                                    "no-boot", "bad-boot", "duplicate", "extra"])
+                                    "duplicate", "extra"])
 def test_damaged_preparation_cannot_dispatch(tmp_path, monkeypatch, damage):
     host = Host(tmp_path, monkeypatch)
     repo = host.land.Repo(host.main)
@@ -165,15 +163,12 @@ def test_damaged_preparation_cannot_dispatch(tmp_path, monkeypatch, damage):
             evidence["lock"] = "wrong-inode"
         if damage == "bad-scope":
             evidence["staging"] = 0
-        if damage == "no-boot":
-            del evidence["boot"]
-        if damage == "bad-boot":
-            evidence["boot"] = "invalid"
+        assert "boot" not in evidence
         if damage == "extra":
             evidence["extra"] = True
         host.land._write_process_hold(lock.fileno(), evidence)
         if damage == "duplicate":
-            path.write_text(path.read_text().replace("{", '{"boot":null,', 1))
+            path.write_text(path.read_text().replace("{", '{"staging":null,', 1))
         original = path.read_bytes()
         guard = [sys.executable, str(host.scripts / "fleet-land.py"), "_guard", "3", "capture",
                  f"--lock-fd={lock.fileno()}", *cmd]
@@ -209,117 +204,63 @@ def test_damaged_staging_launch_blocks_withdrawal_without_worker_record(tmp_path
     assert repo.record_path("staged").exists()
 
 
-@pytest.mark.parametrize("staging, rewrite, damage", [
-    (False, False, None), (True, False, None), (True, True, None), (False, True, None),
-    (False, False, "missing"), (False, True, "replaced"), (True, True, "bool-boot"),
-    (True, True, "bad-boot"), (True, True, "missing-boot"), (True, True, "missing-reservation"),
-    (True, True, "moved-reservation"),
-    (True, True, "missing-both"), (True, True, "extra-field"), (True, True, "invalid-hold"),
-])
-def test_legacy_supervisor_cannot_authorize_same_boot_recovery(tmp_path, monkeypatch, staging, rewrite, damage):
+@pytest.mark.parametrize("staging", [False, True])
+def test_old_supervisor_uses_current_inherited_lease(tmp_path, monkeypatch, staging):
     host = Host(tmp_path, monkeypatch)
-    repo = host.land.Repo(host.main)
-    repo.dir.mkdir(parents=True)
-    path = repo.dir / "run.lock"
+    land = host.land
+    repo = land.Repo(host.main)
     legacy = tmp_path / "legacy-guard.py"
-    topic = host.branch("staged", 1)
-    host.close(topic)
-    # The old Linux launch path passed no lease to the guarded command and
-    # published no activation record. Simulate supervisor loss after dispatch.
-    legacy.write_text("""import json, os, subprocess, sys
-if os.environ.get("FIXTURE_REWRITE"):
-    fd = int(sys.argv[4].split("=")[1])
-    hold = json.loads(os.pread(fd, 4096, 0))
-    os.ftruncate(fd, 0)
-    os.write(fd, json.dumps({"boot": hold["boot"], "darwin_root": 100}).encode())
-subprocess.Popen(sys.argv[5:], stdin=subprocess.DEVNULL, close_fds=True,
-                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-os._exit(1)
-""")
-    ready, release = tmp_path / "ready", tmp_path / "release"
-    command = [sys.executable, "-c", """import sys, time
-from pathlib import Path
-Path(sys.argv[1]).touch()
-for _ in range(150):
-    if Path(sys.argv[2]).exists(): break
-    time.sleep(0.02)
-""", str(ready), str(release)]
-    try:
-        if rewrite:
-            monkeypatch.setenv("FIXTURE_REWRITE", "1")
-        if not staging:
-            with path.open("a+") as lock, repo.queue_lock() as queue_fd:
-                fcntl.flock(lock, fcntl.LOCK_EX)
-                result = host.land._timed_command(["git", "-C", str(host.main), "rev-parse", "HEAD"],
-                                                  5, lock.fileno(), queue_fd=queue_fd, capture=True)
-                assert result.returncode == 0
-        with path.open("a+") as lock, repo.queue_lock() as queue_fd:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            with pytest.raises(host.land.Stop, match="landing recovery held"):
-                host.land._timed_command(command, 5, lock.fileno(), cwd=host.main, guard_script=legacy,
-                                         queue_fd=queue_fd if staging else None)
-        deadline = time.monotonic() + 2
-        while not ready.exists() and time.monotonic() < deadline:
-            time.sleep(0.01)
-        assert ready.exists()
-        with path.open("a+") as lock:
-            assert host.land._process_hold_pending(lock)
-        if damage in {"missing", "replaced"}:
-            path.rename(path.with_suffix(".original"))
-            if damage == "replaced":
-                path.touch()
-        elif damage in {"missing-reservation", "moved-reservation", "missing-both", "extra-field", "invalid-hold"}:
-            reservation = host.land._legacy_reservation_path(repo.common, staging=True)
-            destination = (host.land._legacy_reservation_path(repo.common, staging=False)
-                           if damage == "moved-reservation" else reservation.with_suffix(".original"))
-            reservation.rename(destination)
-            if damage in {"missing-both", "extra-field", "invalid-hold"}:
-                hold = host.land.read_json(path)
-                if damage == "missing-both":
-                    del hold["boot"]
-                elif damage == "extra-field":
-                    hold["other"] = "unexpected"
-                else:
-                    hold["boot"] = "invalid"
-                host.land.write_json(path, hold)
-        elif damage:
-            reservation = host.land._job_lease_path(repo.common, staging=True).with_suffix(".legacy.json")
-            record = host.land.read_json(reservation)
-            if damage == "missing-boot":
-                del record["boot"]
-            else:
-                record["boot"] = True if damage == "bool-boot" else "invalid"
-            host.land.write_json(reservation, record)
-        assert host.land.landing_running(repo)
-        assert host.land.run(repo, True) == 0
-        assert not repo.last.exists()
-        if staging:
-            with pytest.raises(host.land.Stop, match="staging"):
-                host.close(topic, "withdraw")
-            assert repo.record_path("staged").exists()
-        else:
-            assert "held back" in host.close(topic, "withdraw")
-    finally:
-        release.touch()
+    legacy.write_text("raise AssertionError('legacy guard must not run')\n")
+    with repo.queue_lock() as queue_fd, (repo.dir / "run.lock").open("a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        result = land._timed_command(["git", "-C", str(host.main), "rev-parse", "HEAD"], 5,
+                                     lock.fileno(), guard_script=legacy, capture=True,
+                                     queue_fd=queue_fd if staging else None)
+        assert result.returncode == 0
+        assert result.stdout.strip() == git(host.main, "rev-parse", "HEAD")
+        assert not os.fstat(lock.fileno()).st_size
+        lease = land._job_lease_path(repo.common, staging=staging)
+        assert lease.exists() and land._read_launch(lease.with_suffix(".json"), repo.common)
 
 
-@pytest.mark.parametrize("current_boot", ["22222222-2222-4222-8222-222222222222", None, "invalid"])
-def test_legacy_withdrawal_after_verified_boot_change(tmp_path, monkeypatch, current_boot):
+@pytest.mark.parametrize("staging", [False, True])
+@pytest.mark.parametrize("payload", ['{"boot":"old"}', '{"boot":"old","darwin_root":100}'])
+def test_unfinished_legacy_record_cannot_hold_a_free_release(tmp_path, monkeypatch, staging, payload):
     host = Host(tmp_path, monkeypatch)
     topic = host.branch("staged", 1)
     host.close(topic)
-    repo = host.land.Repo(host.main)
-    previous = "11111111-1111-4111-8111-111111111111"
-    host.land.write_json(repo.dir / "run.lock", {"boot": previous, "darwin_root": 100})
-    host.land.write_json(host.land._legacy_reservation_path(repo.common, staging=True),
-                         {"boot": previous, "repo_common": repo.common, "staging": True, "state": "pending"})
-    monkeypatch.setattr(host.land, "_boot_identity", lambda: current_boot)
-    if current_boot and current_boot != "invalid":
-        assert "held back" in host.close(topic, "withdraw")
-    else:
-        with pytest.raises(host.land.Stop, match="staging"):
-            host.close(topic, "withdraw")
-        assert repo.record_path("staged").exists()
+    land = host.land
+    repo = land.Repo(host.main)
+    path = repo.dir / "run.lock"
+    path.write_text(payload)
+    reservation = land._job_lease_path(repo.common, staging=staging).with_suffix(".legacy.json")
+    land.write_json(reservation, {"boot": "old", "repo_common": repo.common, "staging": staging,
+                                  "state": "pending"})
+    assert not land.landing_running(repo)
+    with path.open("a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        assert land.landing_running(repo)
+    assert "held back" in host.close(topic, "withdraw")
+    assert land.run(repo, True) == 0
+    assert not path.read_bytes()
+    assert repo.last.exists()
+
+
+@pytest.mark.parametrize("historical", [False, True])
+def test_free_inherited_lease_recovers_without_boot_identity(tmp_path, monkeypatch, historical):
+    host = Host(tmp_path, monkeypatch)
+    land = host.land
+    repo = land.Repo(host.main)
+    repo.dir.mkdir(parents=True)
+    with (repo.dir / "run.lock").open("a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        land._arm_process_hold(lock.fileno(), repo.common)
+        hold = land.read_json(repo.dir / "run.lock")
+        assert "boot" not in hold
+        if historical:
+            land._write_process_hold(lock.fileno(), {**hold, "boot": "old metadata"})
+        assert not land._process_hold_pending(lock)
+        assert not os.fstat(lock.fileno()).st_size
 
 
 def test_output_failure_during_final_completion_cannot_report_success(tmp_path, monkeypatch):
