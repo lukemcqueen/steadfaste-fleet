@@ -331,6 +331,23 @@ def test_check_repo_lock_exit_code_end_to_end(tmp_path, monkeypatch, capsys):
         assert rc == want, out
 
 
+def test_installed_cli_checks_locks_without_importing_the_draft(tmp_path, monkeypatch):
+    mod = _load(CLI, "installed_lock_cli")
+    root = tmp_path / ".steadfaste-fleet"
+    installed = root / "tools/loop-governance/loop-gov-mcp.py"
+    installed.parent.mkdir(parents=True)
+    installed.write_text("def check(): return True\n")
+    draft = tmp_path / "steadfaste-fleet/mcp-servers/loop-gov-mcp.py"
+    draft.parent.mkdir(parents=True)
+    draft.write_text("    broken\n")
+    monkeypatch.setattr(mod, "__file__", str(root / "scripts/loop-gov.py"))
+    monkeypatch.setattr(mod.Path, "home", lambda: tmp_path)
+    assert mod.load_governance().check()
+    installed.unlink()
+    with pytest.raises(SystemExit, match="3"):
+        mod.load_governance()
+
+
 def test_cli_usage_errors_are_distinct():
     assert cli("no_such_tool", "{}").returncode == 2
     assert cli("check_lock", "{not json").returncode == 2

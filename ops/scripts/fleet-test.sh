@@ -227,6 +227,14 @@ if [[ "$in_place" == 0 ]]; then
 fi
 cd "$run_dir" || exit 2
 rm -f .pytest_cache/v/cache/lastfailed
+# Fleet has several long integration modules. Distribute individual tests, keeping
+# one controller, one slot and one exact-tree receipt for the complete suite.
+if [[ ${#pytest_args[@]} -eq 0 && -f ops/scripts/fleet-land.py && -f tests/plugins/fleet_pytest_progress.py ]]; then
+  workers=$("$PY" -c 'import os, xdist; print(min(8, os.cpu_count() or 1))' 2>/dev/null) || workers=1
+  if [[ "$workers" -gt 1 ]]; then
+    pytest_args=(-n "$workers" --dist load)
+  fi
+fi
 FLEET_TEST_KIND=full FLEET_TEST_SOURCE_REPO="$REPO" ${runner[@]+"${runner[@]}"} "$PY" -m pytest ${pytest_args[@]+"${pytest_args[@]}"}
 rc=$?
 if [[ "$REPO" == "$land" && ${#combine[@]} -eq 0 ]]; then

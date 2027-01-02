@@ -58,8 +58,11 @@ SERVER_NAME = "loop-gov-mcp.py"
 
 
 def _server_path() -> Path | None:
-    """Find the governance server module. Repo layout first, then deployed."""
+    """The installed gate must never import an unfinished checkout to verify a lock."""
     here = Path(__file__).resolve()
+    if here.parent.name == "scripts" and here.parents[1].name == ".steadfaste-fleet":
+        installed = here.parents[1] / "tools" / "loop-governance" / SERVER_NAME
+        return installed if installed.is_file() else None
     candidates = [
         here.parents[2] / "mcp-servers" / SERVER_NAME,             # repo (ops/scripts/)
         Path.home() / ".steadfaste-fleet" / "scripts" / SERVER_NAME,  # deployed

@@ -11,6 +11,36 @@ import pytest
 from test_fleet_land import Host, SCRIPTS, _pinned_recovery_scripts, _rewriting_push_hook, git
 
 
+def test_only_live_deployment_merge_defers_the_second_update(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
+    repo = host.land.Repo(host.main)
+    repo.dir.mkdir(parents=True)
+    hook = host.hooks / "post-merge"
+    shutil.copy(SCRIPTS.parent / "install/hooks/post-merge", hook)
+    hook.chmod(0o755)
+    installed = tmp_path / ".steadfaste-fleet/scripts"
+    installed.mkdir(parents=True)
+    (installed / "fleet-land.py").symlink_to(host.scripts / "fleet-land.py")
+    updater = host.main / "ops/scripts/fleet-update.sh"
+    updater.parent.mkdir(parents=True)
+    runs = tmp_path / "updates"
+    base = host.commit(host.main, "ops/scripts/fleet-update.sh", f'echo update >> "{runs}"\n')
+    git(host.main, "push", "origin", "main")
+    tip = git(host.branch("topic"), "rev-parse", "HEAD")
+    host.land.write_json(repo.pending_deployment, {"status": "pending", "base": base, "tip": tip})
+    with (repo.dir / "run.lock").open("a+") as lock:
+        host.land.fcntl.flock(lock, host.land.fcntl.LOCK_EX)
+        worker = host.land.Landing(repo, lock.fileno())
+        worker.fast_forward_deployment_checkout(worker.previous["deployment"], tip, {})
+        assert not runs.exists()
+        # The same journal and even an unrelated holder do not identify a new merge.
+        monkeypatch.setenv("FLEET_DEPLOYMENT_MERGE", "stale")
+        git(host.main, "reset", "--hard", base)
+        git(host.main, "merge", "--ff-only", tip)
+        assert runs.read_text() == "update\n"
+
+
 def test_guarded_fast_forward_will_not_move_an_operator_branch(tmp_path, monkeypatch):
     host = Host(tmp_path, monkeypatch, name="steadfaste-fleet")
     base = git(host.main, "rev-parse", "HEAD")
@@ -113,6 +143,7 @@ def test_candidate_push_cannot_skip_protected_changes_since_last_verified_deploy
     monkeypatch.setattr(host.land.Landing, "tests", lambda _, __, base, full: tested.append((base, full)) or "")
     worker = host.land.Landing(repo)
     records = repo.records()
+    assert host.land.Landing(host.land.Repo(candidate)).review_gap(advanced, tip) == verified
     with pytest.raises(host.land.Stop, match=f"{verified}\\.\\.{tip}"):
         worker.attempt(records)
     assert git(host.origin, "rev-parse", "main") == advanced and not hook_marker.exists()

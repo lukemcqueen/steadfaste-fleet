@@ -244,6 +244,19 @@ def _fleet_test(repo, *args, state=None):
                           timeout=110)
 
 
+def test_fleet_full_run_uses_workers_without_narrowing_the_suite(repo):
+    pytest.importorskip("xdist")
+    _write(repo, {"ops/scripts/fleet-land.py": "", "tests/plugins/fleet_pytest_progress.py": ""})
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "fleet suite")
+    result = _fleet_test(repo, "--full", "--alone")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "workers" in result.stdout and "10 passed" in result.stdout
+    targeted = _fleet_test(repo, "--full", "--alone", "--", "tests/test_alpha.py")
+    assert targeted.returncode == 0 and "1 passed" in targeted.stdout
+    assert "workers" not in targeted.stdout
+
+
 @pytest.mark.parametrize("dry", [False, True])
 @pytest.mark.parametrize(("status", "payload"), [
     (2, '{"verdict":"targeted","review_test_files":[],"test_files":[],"suite_files":0}'),

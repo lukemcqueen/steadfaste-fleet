@@ -144,6 +144,22 @@ def authorises(receipt, tip, base, queried_blobs=None):
     # range: got True, want False).
     if tip == base:
         return False
+    if "deployment_review" in receipt:
+        # Both exact ranges are published together. A superseded verdict in either
+        # invalidates the whole release.
+        extra = receipt["deployment_review"]
+        if not isinstance(extra, dict) or "deployment_review" in extra:
+            return False
+        for scope in (receipt, extra):
+            if (scope.get("verdict") != "CLEAN" or scope.get("review_scope") != "path-and-diff"
+                    or scope.get("tip_sha") != tip or not scope.get("base_sha")
+                    or not isinstance(scope.get("reviewed_blobs"), dict)
+                    or not _bulk_versions_current(scope.get("bulk_verdicts"), scope["reviewed_blobs"])):
+                return False
+        if receipt["base_sha"] == extra["base_sha"]:
+            return False
+        if extra["base_sha"] == base:
+            receipt = extra
     exact = str(receipt.get("tip_sha") or "") == tip and str(receipt.get("base_sha") or "") == base
     if receipt.get("review_scope") == "path-and-diff":
         # A different base or tip can change the reviewed diff even for an identical blob.

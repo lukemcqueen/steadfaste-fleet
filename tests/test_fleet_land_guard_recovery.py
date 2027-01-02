@@ -28,6 +28,17 @@ def test_recovery_requires_positive_process_ancestry(land, processes, expected):
     assert land._darwin_generation_excluded(100, processes) is expected
 
 
+def test_a_different_landing_job_does_not_hold_this_release(land, monkeypatch):
+    rows = [(123, 1, 123, False), (124, 1, 124, False)]
+    ids = {123: (105, 1), 124: (106, 1)}
+    foreign, unresolved = set(), set()
+    monkeypatch.setattr(land, "_darwin_launchd_jobs", lambda: set())
+    ambiguous = land._darwin_ambiguous_orphans(
+        rows, (ids.get, lambda _: True), lambda pid: "other-job" if pid == 123 else None,
+        set(), {100}, set(), lambda _: True, foreign, unresolved)
+    assert ambiguous == {124} and foreign == {105} and unresolved == {(124, 106)}
+
+
 @pytest.mark.parametrize('certified', [True, False])
 @pytest.mark.skipif(sys.platform != 'darwin', reason='uses the real Darwin guarded launcher')
 def test_exited_guard_can_recheck_a_stale_orphan_report(land, tmp_path, monkeypatch, certified):

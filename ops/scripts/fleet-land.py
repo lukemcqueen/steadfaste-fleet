@@ -72,6 +72,7 @@ COMBINED_REVIEW_REF = "refs/fleet/landing-combined-review"
 CANDIDATE_BRANCH = "ci/fleet-landing/"
 DEPLOY_SNAPSHOT_NAME = re.compile(r"manifest-before-([0-9a-f]{40}|[0-9a-f]{64})-([0-9a-f]{64})\.tsv")
 LANDING_JOB_ID = "FLEET_LANDING_JOB_ID"
+DEPLOYMENT_MERGE = "FLEET_DEPLOYMENT_MERGE"
 GONE = "the commit that was closed is no longer on this branch (rebased, amended or deleted); close it again"
 TESTS_FAILED = (1, 11)          # ci-offload: failed, or stopped at the suite's own limit. Anything else says nothing.
 
@@ -254,7 +255,11 @@ def _darwin_job_marker(job_id):
             if b"=" not in value:
                 break
             values.append(value)
-        return marker in values if values else None
+        if marker in values:
+            return True
+        if any(re.fullmatch(rb"FLEET_LANDING_JOB_ID=[0-9a-f]{32}", value) for value in values):
+            return "other-job"
+        return False if values else None
 
     return belongs_to_job
 
@@ -313,7 +318,11 @@ def _darwin_ambiguous_orphans(rows, lookup, marker, known, related, baseline, li
     launchd_jobs = None
     for pid, (uid, parent_uid) in orphans.items():
         inherited = True if parent_uid in related else marker(pid)
-        if inherited:
+        if inherited == "other-job" and identity(pid) == (uid, parent_uid):
+            foreign.add(uid)
+            unresolved.discard((pid, uid))
+            continue
+        if inherited is True:
             known.add(pid)
             related.add(uid)
             unresolved.discard((pid, uid))
@@ -343,6 +352,17 @@ def _spawn_job(command, **options):
 def _start_guarded_job(command, lock_fd=None):
     options = {"stdin": subprocess.DEVNULL, "start_new_session": True,
                "stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
+    # Only this checkout move can hand off its refresh to the pending pinned deploy.
+    # The token expires when the guard clears its hold, including on normal failure.
+    env = dict(os.environ)
+    env.pop(DEPLOYMENT_MERGE, None)
+    if lock_fd is not None and command[2:3] == ["_move-checkout"] and command[4:5] == ["merge"]:
+        token = os.urandom(16).hex()
+        hold = json.loads(os.pread(lock_fd, 1024, 0))
+        hold["deployment_merge"] = token
+        _write_process_hold(lock_fd, hold)
+        env[DEPLOYMENT_MERGE] = token
+    options["env"] = env
     if sys.platform.startswith("linux"):
         # Adopt escaped descendants after their parent exits, even across sessions.
         if ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD_SUBREAPER
@@ -358,7 +378,7 @@ def _start_guarded_job(command, lock_fd=None):
         reader, writer = os.pipe()
     except OSError as exc:
         raise JobNotStarted(str(exc)) from exc
-    options["env"] = {**os.environ, LANDING_JOB_ID: job_id}
+    env[LANDING_JOB_ID] = job_id
     try:
         # Hold exec until the guard has obtained the child's stable operating-system ID.
         launcher = ("import os,sys\nfd=int(sys.argv[1])\nready=os.read(fd,1)\nos.close(fd)\n"
@@ -375,7 +395,7 @@ def _start_guarded_job(command, lock_fd=None):
         if lock_fd is not None:
             try:
                 previous = json.loads(os.pread(lock_fd, 1024, 0))
-                _write_process_hold(lock_fd, {"boot": previous["boot"], "darwin_root": root[0]})
+                _write_process_hold(lock_fd, {**previous, "darwin_root": root[0]})
             except (OSError, KeyError, TypeError, ValueError) as exc:
                 # No bytes have gone to the gate pipe. Reap the inert launcher first.
                 proc.terminate()
@@ -1102,6 +1122,23 @@ class Landing:
         if (earlier := deployment.get("verify_base")) and earlier != base:
             return out(self.repo.main, "merge-base", earlier, base)
         return base
+
+    def review_gap(self, base, tip):
+        """Tell close which additional range this worker would require for promotion."""
+        if not self.is_fleet() or not self.repo.enabled() or base == tip:
+            return ""
+        if (out(self.repo.path, "rev-parse", "HEAD") != tip or
+                out(self.repo.main, "rev-parse", MAIN) != base):
+            return ""  # A branch behind main needs a separate combined candidate.
+        if self.repo.in_flight.exists() or self.repo.unresolved_maps.exists() or self.deployment_pending():
+            raise Stop("deployment recovery is pending; cannot determine the next deployment range")
+        review_base = self.deployment_review_base(self.plan_deployment(base, tip, tip))
+        if review_base == base:
+            return ""
+        if not is_ancestor(self.repo.main, review_base, base, strict=True):
+            raise Stop("deployment review base is outside the published history")
+        policy = _pinned_receipt_lib("test-receipt-check", self.repo.path)
+        return review_base if policy.touches_always_review(self.repo.path, review_base, tip) else ""
 
     def snapshot_deploy_manifest(self, tip):
         default = Path.home() / ".steadfaste-fleet"
@@ -1847,7 +1884,9 @@ class Landing:
 
     def exact_deployment_review(self, verifier, source, base, tip):
         receipt = read_json(state_dir() / f".reviewed-{self.repo.slug}-{tip}.json")
-        if receipt.get("tip_sha") != tip or receipt.get("base_sha") != base:
+        extra = receipt.get("deployment_review")
+        if receipt.get("tip_sha") != tip or (receipt.get("base_sha") != base
+                and (not isinstance(extra, dict) or extra.get("base_sha") != base)):
             return False
         checker = _pinned_receipt_lib("review-receipt-check", verifier)
         return checker.authorises(receipt, tip, base, checker.range_blobs(source, base, tip))
@@ -2322,6 +2361,23 @@ def run(repo: Repo, if_idle: bool) -> int:
     return 0
 
 
+def deployment_merge(repo: Repo) -> bool:
+    """The post-merge hook can defer only to this live, pinned deployment."""
+    token = os.environ.get(DEPLOYMENT_MERGE)
+    if not token or repo.main != Path.home().resolve() / "steadfaste-fleet" or repo.path != repo.main:
+        return False
+    pending = read_json(repo.pending_deployment)
+    if pending.get("status") != "pending" or pending.get("tip") != out(repo.main, "rev-parse", "HEAD"):
+        return False
+    with (repo.dir / "run.lock").open("rb") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            hold = json.load(lock)
+            return hold.get("deployment_merge") == token and hold.get("boot") == _boot_identity()
+    return False
+
+
 def landing_running(repo: Repo) -> bool:
     path = repo.dir / "run.lock"
     try:
@@ -2443,7 +2499,8 @@ def main(argv=None) -> int:
             return 2
         return _guard_command(command, limit, argv[2] == "capture", lock_fd)
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("what", choices=["record", "run", "sweep", "status"])
+    p.add_argument("what", choices=["record", "run", "sweep", "status", "deployment-merge", "review-gap"])
+    p.add_argument("--base", default="")
     p.add_argument("--repo", default=".")
     p.add_argument("--cycle", default="?")
     p.add_argument("--task", default="")
@@ -2457,6 +2514,13 @@ def main(argv=None) -> int:
         return sweep()
     try:
         repo = Repo(a.repo)
+        if a.what == "review-gap":
+            gap = Landing(repo).review_gap(a.base, a.expect_tip)
+            if gap:
+                print(gap)
+            return 0
+        if a.what == "deployment-merge":
+            return 0 if deployment_merge(repo) else 1
         if a.what == "run":
             return run(repo, a.if_idle)
         text = status(repo) if a.what == "status" else record(repo, a.cycle, a.task, a.hold, a.expect_tip, a.queue_only, a.expect_ref)

@@ -2008,6 +2008,73 @@ def test_large_patch_close_resumes_only_exact_sections(batch, monkeypatch, case)
     assert mod._write_review_receipt(state=lock, bulk_coverage=cycle["_bulk_coverage"]) is None
 
 
+def test_close_reviews_only_new_deployment_paths_and_publishes_both_ranges(batch, monkeypatch, tmp_path):
+    mod, template, blobs, diffs = batch
+    repo = Path("/tmp")
+    lock = {"repo_path": str(repo), "repo_slug": "tmp"}
+    push, wider = ("test-base", "test-head"), ("deployed", "test-head")
+    upstream = "upstream.txt"
+    blobs[upstream] = "a" * 40
+    diffs[upstream] = "+upstream change\n"
+    monkeypatch.setattr(mod, "_lock_repo", lambda _: repo)
+    monkeypatch.setattr(mod, "_session_repo_path", lambda _: repo)
+    monkeypatch.setattr(mod, "_review_template_text", lambda _: template)
+    monkeypatch.setattr(mod, "_agent_author", lambda _: "worker")
+    monkeypatch.setattr(mod, "_reviewer_backend", lambda: "llm")
+    monkeypatch.setattr(mod, "_reviewer_label", lambda _: "test:reviewer")
+    monkeypatch.setattr(mod, "_deployment_review_range", lambda *_: wider)
+    original = mod._range_objects
+
+    def objects(repo, base, head, **kwargs):
+        values = original(repo, base, head, **kwargs)
+        if base == push[0]:
+            values.pop(upstream)
+        return values
+
+    monkeypatch.setattr(mod, "_range_objects", objects)
+    monkeypatch.setattr(mod, "_session_push_blobs", lambda *a, **kw: (
+        kw.get("review_base") or push[0],
+        {p: blobs[p] for p in objects(repo, kw.get("review_base") or push[0], push[1])}, [], set(), []))
+    monkeypatch.setattr(mod, "_bulk_patch", lambda _repo, path, args, deadline: diffs[path])
+    requests = []
+
+    def reviewer(prompt, **kwargs):
+        files = _response(mod, prompt)
+        requests.append({file["path"] for file in files})
+        return json.dumps({"files": files})
+
+    monkeypatch.setattr(mod, "_call_reviewer", reviewer)
+    cycle = {"id": 1, "_focused_review_range": push, "_review_caller_repo": repo,
+             "_review_complexity": {"lines": 1}, "_review_deadline": time.monotonic() + 600}
+    assert mod._review_bulk_gate(lock, cycle, require_full=True, budget_s=600) is None
+    assert mod._review_deployment_gap(lock, cycle, wider) is None
+    assert requests == [set(blobs) - {upstream}, {upstream}]
+    options = dict(state=lock, focused_range=push, bulk_coverage=cycle["_bulk_coverage"],
+                   deployment_coverage=cycle["_deployment_coverage"])
+    assert mod._write_review_receipt(**options) is None
+    receipt, = tmp_path.glob(".reviewed-*.json")
+    record = json.loads(receipt.read_text())
+    assert set(record["reviewed_blobs"]) == set(blobs) - {upstream}
+    assert record["deployment_review"]["reviewed_blobs"] == blobs
+    checker_path = SERVER.parents[1] / "ops/scripts/lib/review-receipt-check.py"
+    spec = importlib.util.spec_from_file_location("review_receipt", checker_path)
+    checker = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(checker)
+    assert checker.authorises(record, push[1], push[0], record["reviewed_blobs"])
+    assert checker.authorises(record, wider[1], wider[0], blobs)
+    assert not checker.authorises(record, push[1], push[0], blobs)
+    assert not checker.authorises(record, wider[1], wider[0], record["reviewed_blobs"])
+    assert not checker.authorises(dict(record, deployment_review={}), push[1], push[0], record["reviewed_blobs"])
+    previous = receipt.read_bytes()
+    diffs[upstream] += "+unreviewed\n"
+    assert "Git diff inputs changed" in mod._write_review_receipt(**options)
+    assert receipt.read_bytes() == previous
+    with sqlite3.connect(mod.LOOP_DB) as conn:
+        conn.execute("UPDATE bulk_path_reviews SET verdict='FINDINGS' WHERE path=?", (upstream,))
+    assert not checker.authorises(record, push[1], push[0], record["reviewed_blobs"])
+    assert not checker.authorises(record, wider[1], wider[0], blobs)
+
+
 def test_close_reviews_fourteen_files_in_one_request_and_keeps_receipt_coverage(batch, monkeypatch):
     mod, template, blobs, _ = batch
     monkeypatch.setattr(mod, "_lock_repo", lambda _: Path("/tmp"))

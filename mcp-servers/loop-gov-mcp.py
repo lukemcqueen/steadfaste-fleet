@@ -2700,13 +2700,14 @@ def _split_deleted_blobs(blobs: dict):
     return reviewable, deleted
 
 
-def _session_push_blobs(repo: Path, sid: str, *, active_peers_only=False, head="HEAD", deadline=None) -> tuple:
+def _session_push_blobs(repo: Path, sid: str, *, active_peers_only=False, head="HEAD", deadline=None,
+                        review_base=None) -> tuple:
     """``(base, {path: sha}, deleted, peers, dropped)`` — the blobs of the push range that THIS
     session answers for: deletions split off, peer-session paths dropped. ONE resolution, shared
     by the per-blob pass and the close's known-limits check (#471), so the two cannot disagree
     about which blobs the range holds."""
     if active_peers_only:
-        base = _push_base(repo, head=head, deadline=deadline, prefer_main=True)
+        base = review_base or _push_base(repo, head=head, deadline=deadline, prefer_main=True)
         if not base or not head:
             raise ValueError("Cannot pin the exact push range.")
         objects = _range_objects(repo, base, head, timeout=_bulk_git_timeout(deadline))
@@ -3243,8 +3244,10 @@ def _complete_blob_reviews(repo: Path, template: str, ctx: dict, run_reviewer,
     if bulk and deadline is None:
         deadline = time.monotonic() + budget_s
     base, blobs, deleted, peers, dropped = _session_push_blobs(repo, sid, active_peers_only=bulk,
+                                                            review_base=ctx.get("deployment_base"),
                                                             head=ctx.get("head_sha", "HEAD"), deadline=deadline)
-    if bulk and ctx.get("focused_range") and (base, ctx.get("head_sha")) != ctx["focused_range"]:
+    if bulk and ctx.get("focused_range") and not ctx.get("deployment_base") and (
+            base, ctx.get("head_sha")) != ctx["focused_range"]:
         raise ValueError("The tested review range changed. Run focused tests for the new range.")
     if bulk:
         blobs.update(dict.fromkeys(deleted, BLOB_DELETED))
@@ -3408,6 +3411,7 @@ def _complete_push_range_blobs(lock: dict, cycle: dict, cx: Optional[dict] = Non
         ctx["head_sha"] = _git_capture(repo, "rev-parse", "HEAD",
                                        timeout=_bulk_git_timeout(deadline, 5)).strip()
         ctx["focused_range"] = cycle.get("_focused_review_range")
+        ctx["deployment_base"] = cycle.get("_deployment_base")
         if ctx["focused_range"] and ctx["head_sha"] != ctx["focused_range"][1]:
             raise ValueError("The tested review tip changed. Run focused tests for the new range.")
         pb = _complete_blob_reviews(
@@ -3730,8 +3734,46 @@ def _receipt_bail(reason: str, no_op: bool = False) -> str:
     return reason
 
 
+def _exact_bulk_evidence(repo_path, base, head, coverage, deadline):
+    timeout = min(15, _bulk_seconds_left(deadline)) if deadline is not None else 15
+    objects = _range_objects(repo_path, base, head, timeout=timeout)
+    files = sorted(objects) if objects is not None else []
+    reviewed_base, reviewed_head, reviewed_rules, reviewed_blobs, reviewed_diffs, versions = coverage
+    if (base, head) != (reviewed_base, reviewed_head):
+        raise ValueError("the tip or base changed after bulk review")
+    if reviewed_rules != _bulk_rules_rev(_review_template_text(repo_path)):
+        raise ValueError("the rules changed after bulk review")
+    uncovered = sorted(set(files) - set(reviewed_blobs))
+    if uncovered:
+        raise ValueError("uncovered exact path verdicts: " + ", ".join(uncovered[:12]))
+    if set(reviewed_blobs) != set(files):
+        raise ValueError("reviewed paths do not match the exact bulk review range")
+    if any(objects[path][3] != sha for path, sha in reviewed_blobs.items()):
+        raise ValueError("reviewed blob identities do not match the exact bulk review range")
+    patch_deadline = time.monotonic() + timeout if deadline is None else deadline
+    try:
+        changed = any(
+            _bulk_diff_identity(_bulk_material(repo_path, base, head, path, reviewed_blobs[path],
+                                               patch_deadline, sections=True)[0]["diff"]) != reviewed_diffs.get(path)
+            for path in files
+        )
+        _bulk_seconds_left(patch_deadline)
+    except (TimeoutError, subprocess.TimeoutExpired):
+        raise ValueError("exact patch revalidation exceeded the close window. "
+                             "If it persists, use smaller independently governed ranges")
+    if changed:
+        raise ValueError("Git diff inputs changed after bulk review")
+    return {
+        "base_sha": base, "tip_sha": head, "verdict": "CLEAN", "review_scope": "path-and-diff",
+        "reviewed_blobs": reviewed_blobs, "reviewed_files": files[:500],
+        "bulk_verdicts": {"database": str(LOOP_DB.resolve()), "repo_key": _bulk_repo_key(repo_path, deadline),
+                          "rules_rev": reviewed_rules, "diffs": reviewed_diffs, "versions": versions},
+    }
+
+
 def _write_review_receipt(cycle_id=None, args: dict | None = None,
                           state: dict | None = None, *, bulk_coverage: tuple | None = None,
+                          deployment_coverage: tuple | None = None,
                           deadline: float | None = None,
                           focused_range: tuple[str, str] | None = None) -> Optional[str]:
     """Write a SHA-bound CLEAN review receipt for the range about to be pushed.
@@ -3813,31 +3855,8 @@ def _write_review_receipt(cycle_id=None, args: dict | None = None,
                     no_op=True)
             return _receipt_bail(f"range {base[:12]}..{head[:12]} lists no files")
         if bulk_coverage is not None:
-            reviewed_base, reviewed_head, reviewed_rules, reviewed_blobs, reviewed_diffs, versions = bulk_coverage
-            if (base, head) != (reviewed_base, reviewed_head):
-                return _receipt_bail("the tip or base changed after bulk review")
-            if reviewed_rules != _bulk_rules_rev(_review_template_text(repo_path)):
-                return _receipt_bail("the rules changed after bulk review")
-            uncovered = sorted(set(files) - set(reviewed_blobs))
-            if uncovered:
-                return _receipt_bail("uncovered exact path verdicts: " + ", ".join(uncovered[:12]))
-            if set(reviewed_blobs) != set(files):
-                return _receipt_bail("reviewed paths do not match the exact bulk review range")
-            if any(objects[path][3] != sha for path, sha in reviewed_blobs.items()):
-                return _receipt_bail("reviewed blob identities do not match the exact bulk review range")
-            patch_deadline = time.monotonic() + timeout if deadline is None else deadline
-            try:
-                changed = any(
-                    _bulk_diff_identity(_bulk_material(repo_path, base, head, path, reviewed_blobs[path],
-                                                       patch_deadline, sections=True)[0]["diff"]) != reviewed_diffs.get(path)
-                    for path in files
-                )
-                _bulk_seconds_left(patch_deadline)
-            except (TimeoutError, subprocess.TimeoutExpired):
-                return _receipt_bail("exact patch revalidation exceeded the close window. "
-                                     "If it persists, use smaller independently governed ranges")
-            if changed:
-                return _receipt_bail("Git diff inputs changed after bulk review")
+            evidence = _exact_bulk_evidence(repo_path, base, head, bulk_coverage, deadline)
+            reviewed_blobs = evidence["reviewed_blobs"]
         else:
             with _range_review_deadline(deadline):
                 reviewed_blobs = _receipt_blobs(
@@ -3859,12 +3878,12 @@ def _write_review_receipt(cycle_id=None, args: dict | None = None,
             "reviewed_at": _now_iso(),
         }
         if bulk_coverage is not None:
-            repo_key = _bulk_repo_key(repo_path, deadline)
-            receipt["review_scope"] = "path-and-diff"
-            receipt["bulk_verdicts"] = {
-                "database": str(LOOP_DB.resolve()), "repo_key": repo_key,
-                "rules_rev": reviewed_rules, "diffs": reviewed_diffs, "versions": versions,
-            }
+            receipt.update(evidence)
+        if deployment_coverage is not None:
+            wider = (deployment_coverage[0], head)
+            if not bulk_coverage or not focused_range or _deployment_review_range(repo_path, focused_range, deadline) != wider:
+                return _receipt_bail("the deployment review range changed")
+            receipt["deployment_review"] = _exact_bulk_evidence(repo_path, *wider, deployment_coverage, deadline)
         GOVERNANCE_STATE_DIR.mkdir(parents=True, exist_ok=True)
         path = GOVERNANCE_STATE_DIR / (REVIEW_RECEIPT_PREFIX + slug + "-" + head + ".json")
         tmp = path.with_suffix(f".{uuid.uuid4().hex}.tmp")
@@ -3878,15 +3897,19 @@ def _write_review_receipt(cycle_id=None, args: dict | None = None,
                 stack.enter_context(current)
                 current.execute("BEGIN IMMEDIATE")
                 current.set_progress_handler(lambda: int(time.monotonic() >= receipt_deadline), 1000)
-                keys = {name: (repo_key, name, reviewed_blobs[name], reviewed_diffs[name], reviewed_rules)
-                        for name in files}
-                rows = _bulk_matching_rows(_bulk_recorded_rows(current, keys, receipt_deadline), keys,
-                                           review_range=(base, head))
-                if _bulk_covered_paths(rows) != set(files):
-                    return _receipt_bail("current stored verdicts do not cover every exact bulk path")
-                if {name: row["write_id"] for name, row in rows.items()} != versions:
-                    return _receipt_bail("stored bulk verdicts changed after the findings check")
-                _bulk_seconds_left(receipt_deadline)
+                for scope in (receipt, receipt.get("deployment_review")):
+                    if not scope:
+                        continue
+                    proof = scope["bulk_verdicts"]
+                    keys = {name: (proof["repo_key"], name, sha, proof["diffs"][name], proof["rules_rev"])
+                            for name, sha in scope["reviewed_blobs"].items()}
+                    rows = _bulk_matching_rows(_bulk_recorded_rows(current, keys, receipt_deadline), keys,
+                                               review_range=(scope["base_sha"], head))
+                    if _bulk_covered_paths(rows) != set(keys):
+                        return _receipt_bail("current stored verdicts do not cover every exact bulk path")
+                    if {name: row["write_id"] for name, row in rows.items()} != proof["versions"]:
+                        return _receipt_bail("stored bulk verdicts changed after the findings check")
+                    _bulk_seconds_left(receipt_deadline)
             tmp.write_text(payload)
             if focused_range is not None:
                 checkout = {"_focused_review_range": focused_range, "_review_caller_repo": _session_repo_path(args),
@@ -3900,6 +3923,8 @@ def _write_review_receipt(cycle_id=None, args: dict | None = None,
                 return _receipt_bail("the review receipt expired before publication")
             try:
                 _check_focused_review_range(repo_path, focused_range, deadline)
+                if deployment_coverage is not None and _deployment_review_range(repo_path, focused_range, deadline) != wider:
+                    return _receipt_bail("the deployment review range changed before publication")
                 tmp.replace(path)
             finally:
                 tmp.unlink(missing_ok=True)
@@ -8519,6 +8544,44 @@ def _bulk_review_checkout_gate(lock, cycle, *, require_full=False):
                           isError=True)
 
 
+def _deployment_review_range(repo, focused, deadline):
+    """Use the worker's actual deployment plan, keeping the push range independently pinned."""
+    common = _git_common_dir(repo, timeout=_bulk_git_timeout(deadline, 5))
+    if common != (HOME / "steadfaste-fleet" / ".git").resolve():
+        return None
+    base, tip = focused
+    # A source close can include a newer worker than the installed one.
+    # The worker independently rechecks the actual deployment range before push.
+    worker = Path(__file__).resolve().parents[1] / "ops/scripts/fleet-land.py"
+    if not worker.is_file():
+        worker = _cleanup_script("fleet-land.py")
+    result = subprocess.run([sys.executable, str(worker), "review-gap", "--repo", str(repo),
+                             "--base", base, "--expect-tip", tip], capture_output=True, text=True,
+                            timeout=_bulk_git_timeout(deadline, 30))
+    if result.returncode:
+        raise ValueError(result.stderr.strip()[-300:] or "cannot determine deployment review range")
+    extra = result.stdout.strip()
+    if not extra:
+        return None
+    if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", extra) or extra in (base, tip):
+        raise ValueError("Invalid deployment review base")
+    return extra, tip
+
+
+def _review_deployment_gap(lock, cycle, wider):
+    # The regular bulk cache includes the rendered diff and batch context. Changed
+    # upstream paths get fresh verdicts, even where the final blob is identical.
+    extra = dict(cycle, _deployment_base=wider[0])
+    extra.pop("_bulk_coverage", None)
+    extra.pop("_bulk_rows", None)
+    block = _review_bulk_gate(lock, extra, require_full=True,
+                              budget_s=max(0, cycle["_review_deadline"] - time.monotonic()))
+    if block is None:
+        cycle["_deployment_coverage"] = extra["_bulk_coverage"]
+        cycle["_deployment_rows"] = extra["_bulk_rows"]
+    return block
+
+
 def _review_bulk_gate(lock, cycle, *, require_full, budget_s, rereview=False):
     checkout_block = _bulk_review_checkout_gate(lock, cycle, require_full=require_full)
     if checkout_block is not None:
@@ -10247,6 +10310,20 @@ def _end_change(args: dict) -> CallToolResult:
     if review_block is not None:
         return review_block
     # Step 3b: complete per-blob coverage for the push range.
+    close_note = str(args.get("note") or "")
+    repo = _lock_repo(lock)
+    focused_range = cycle_data.get("_focused_review_range")
+    focused_ref = cycle_data.get("_focused_review_ref", "")
+    hold = _HOLD_LANDING.search(close_note)
+    delegated_tests = _landing_owns_release_tests(repo, close_note, focused_range, focused_ref)
+    wider = None
+    if delegated_tests:
+        try:
+            wider = _deployment_review_range(repo, focused_range, cycle_data["_review_deadline"])
+        except (OSError, ValueError, TimeoutError, subprocess.SubprocessError) as exc:
+            return CallToolResult(content=[TextContent(type="text", text=(
+                f"Cannot verify the deployment review range: {exc}. The lock is still held."
+            ))], isError=True)
     #
     # ONE call site, on the single path every permitted close takes. The receipt may
     # name only JUDGED blobs, so this is what makes the receipt's coverage real — and
@@ -10261,13 +10338,17 @@ def _end_change(args: dict) -> CallToolResult:
         # Dropping it here would let the early "not an always-review range" exit skip the pass
         # entirely on the retry — the close would then succeed with no per-blob coverage at all,
         # which is the opposite of what the engine-condition refusal is for.
-        require_full=_requires_bulk_review(
+        require_full=bool(wider) or _requires_bulk_review(
             cycle_data.get("id"), previous_review, previous_marker,
             (_read_lock(args) or {}).get("close_refused") or {}),
         # What is LEFT of this close's window, and at most one blob call within it.
         budget_s=_close_budget_left(close_started))
     if blob_block is not None:
         return blob_block
+    if wider:
+        gap_block = _review_deployment_gap(lock, cycle_data, wider)
+        if gap_block is not None:
+            return gap_block
 
     # Step 3b': MEDIUM findings — document or fix (operator 2026-12-09, #471). After the
     # per-blob pass, so the cycle-level mediums and the CURRENT blob verdicts of this range
@@ -10276,7 +10357,9 @@ def _end_change(args: dict) -> CallToolResult:
     cycle_data = cycle_data or {}
     _mediums = _merge_mediums(cycle_data.get("_mediums") or [],
                               _range_medium_findings(lock, cycle_data.get("id"),
-                                                     cycle_data.get("_bulk_rows")))
+                                                     cycle_data.get("_bulk_rows")),
+                              _range_medium_findings(lock, cycle_data.get("id"), cycle_data["_deployment_rows"])
+                              if wider else [])
     medium_block = _medium_gate(_mediums, cycle_data)
     if medium_block is not None:
         return medium_block
@@ -10284,12 +10367,6 @@ def _end_change(args: dict) -> CallToolResult:
 
     # Step 3b'': does a test receipt cover the range? A refusal (enforce mode only) HOLDS the lock:
     # run the tests it names and close again; the reviews above are cached and do not run twice.
-    close_note = str(args.get("note") or "")
-    repo = _lock_repo(lock)
-    focused_range = cycle_data.get("_focused_review_range")
-    focused_ref = cycle_data.get("_focused_review_ref", "")
-    hold = _HOLD_LANDING.search(close_note)
-    delegated_tests = _landing_owns_release_tests(repo, close_note, focused_range, focused_ref)
     if delegated_tests:
         _tests_refuse, _tests_text = False, "Focused tests passed. The repository release worker checks promotion tests."
     else:
@@ -10347,6 +10424,8 @@ def _end_change(args: dict) -> CallToolResult:
     receipt_options = {}
     if bulk_coverage is not None:
         receipt_options["bulk_coverage"] = bulk_coverage
+    if wider:
+        receipt_options["deployment_coverage"] = cycle_data["_deployment_coverage"]
     if focused_range is not None:
         receipt_options["focused_range"] = focused_range
     if receipt_options:
