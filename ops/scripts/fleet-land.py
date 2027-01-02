@@ -30,13 +30,16 @@ pushes with every hook. Never a force push, never a hook skipped, never another 
 Then the main checkout: steadfaste-fleet is deployed with fleet-dogfood.sh, another repo is fast-forwarded. A checkout
 that is not on main, has changes, or is locked by a session is left alone, and the result says so.
 
+Release jobs run synchronously. Hooks and helpers must wait for their work or retain the
+inherited job descriptors. A background daemon that discards those descriptors is outside
+the release contract. The repository lock follows the command even if its supervisor dies.
+
 Limits: two changes that merge cleanly and contradict each other are found only by the tests. A crash leaves the
 records, so the next run does the work again.
 """
 from __future__ import annotations
 
 import argparse
-import ctypes
 import fcntl
 import hashlib
 import importlib.util
@@ -47,7 +50,7 @@ import re
 import shutil
 import selectors
 import subprocess
-import struct
+import signal
 import sys
 import tempfile
 import threading
@@ -124,240 +127,6 @@ def _forward_output(fd, pending, failed, capture):
             fd = None  # Continue draining if the consumer disconnected.
 
 
-def _darwin_proc_info():
-    proc_info = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidinfo
-    proc_info.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int)
-    proc_info.restype = ctypes.c_int
-    return proc_info
-
-
-def _darwin_process_identity():
-    proc_info = _darwin_proc_info()
-
-    def identity(pid):
-        # PROC_PIDUNIQIDENTIFIERINFO stores the original parent ID across reparenting.
-        data = ctypes.create_string_buffer(56)
-        if proc_info(pid, 17, 0, data, len(data)) == len(data):
-            return struct.unpack_from("=QQ", data, 16)
-        return None
-
-    def same_user(pid):
-        # PROC_PIDT_SHORTBSDINFO supplies process ownership without reading its environment.
-        data = ctypes.create_string_buffer(64)
-        if proc_info(pid, 13, 0, data, len(data)) == len(data):
-            return struct.unpack_from("=I", data, 36)[0] == os.geteuid()
-        return None
-
-    return identity, same_user
-
-
-def _darwin_generation_excluded(root_generation, processes):
-    """Can every process be excluded from the old job by its original parent?"""
-    if (not processes or max(row[0] for row in processes) <= root_generation
-            or len({row[0] for row in processes}) != len(processes)):
-        return False
-    outside = {}
-    for generation, parent, version, original_parent_version in sorted(processes):
-        if generation == root_generation:
-            return False
-        if generation > root_generation and (
-            parent <= 1 or original_parent_version == 0 or outside.get(parent) != original_parent_version
-        ):
-            return False
-        outside[generation] = version
-    return True
-
-
-def _darwin_pid_snapshot():
-    list_pids = ctypes.CDLL("/usr/lib/libproc.dylib").proc_listpids
-    list_pids.argtypes = (ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p, ctypes.c_int)
-    list_pids.restype = ctypes.c_int
-    hinted = list_pids(1, 0, None, 0)  # PROC_ALL_PIDS, length in bytes
-    if hinted <= 0:
-        return None
-    size = ctypes.sizeof(ctypes.c_int)
-    buf = (ctypes.c_int * (hinted // size + 64))()
-    received = list_pids(1, 0, buf, ctypes.sizeof(buf))
-    if received <= 0 or received >= ctypes.sizeof(buf) or received % size:
-        return None
-    return [pid for pid in buf[:received // size] if pid > 0]
-
-
-@contextmanager
-def _darwin_birth_witness(proc_info):
-    # cat remains alive until its input is closed, including during the identity lookup.
-    with subprocess.Popen(["/bin/cat"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                          stderr=subprocess.DEVNULL) as witness:
-        try:
-            data = ctypes.create_string_buffer(56)
-            if proc_info(witness.pid, 17, 0, data, len(data)) != len(data):
-                yield None
-            else:
-                yield witness.pid, struct.unpack_from("=Q", data, 16)[0]
-        finally:
-            witness.stdin.close()
-
-
-def _darwin_fenced_census(proc_info):
-    # XNU assigns consecutive generations at fork and retains them at exec.
-    # If anything else forked during enumeration, refuse this snapshot.
-    with _darwin_birth_witness(proc_info) as first:
-        pids = _darwin_pid_snapshot()
-        if first is None or not pids or first[0] not in pids or os.getpid() not in pids:
-            return None
-        data = ctypes.create_string_buffer(56)
-        processes = []
-        for pid in pids:
-            if proc_info(pid, 17, 1, data, len(data)) != len(data):
-                return None
-            processes.append(struct.unpack_from("=QQii", data, 16))
-        with _darwin_birth_witness(proc_info) as last:
-            if last is None or last[1] != first[1] + 1:
-                return None
-            if max(row[0] for row in processes) != first[1]:
-                return None
-        return processes
-
-
-def _darwin_job_gone(root_generation):
-    try:
-        proc_info = _darwin_proc_info()
-        for _ in range(3):
-            processes = _darwin_fenced_census(proc_info)
-            if processes is not None:
-                return _darwin_generation_excluded(root_generation, processes)
-    except (OSError, AttributeError, subprocess.SubprocessError):
-        pass
-    return False
-
-
-def _darwin_job_marker(job_id):
-    sysctl = ctypes.CDLL(None).sysctl
-    sysctl.argtypes = (ctypes.POINTER(ctypes.c_int), ctypes.c_uint, ctypes.c_void_p,
-                       ctypes.POINTER(ctypes.c_size_t), ctypes.c_void_p, ctypes.c_size_t)
-    sysctl.restype = ctypes.c_int
-    marker = f"{LANDING_JOB_ID}={job_id}".encode()
-    data = ctypes.create_string_buffer(os.sysconf("SC_ARG_MAX"))
-
-    def belongs_to_job(pid):
-        # KERN_PROCARGS2 provides the environment, when macOS permits inspecting it.
-        mib = (ctypes.c_int * 3)(1, 49, pid)
-        length = ctypes.c_size_t(len(data))
-        if sysctl(mib, 3, data, ctypes.byref(length), None, 0) or length.value < 4:
-            return None
-        argc, = struct.unpack_from("=i", data, 0)
-        _, separator, tail = data.raw[4:length.value].partition(b"\0")
-        if not separator or argc < 1:
-            return None
-        env = tail.lstrip(b"\0").split(b"\0")[argc:]
-        values = []
-        for value in env:
-            if b"=" not in value:
-                break
-            values.append(value)
-        if marker in values:
-            return True
-        if any(re.fullmatch(rb"FLEET_LANDING_JOB_ID=[0-9a-f]{32}", value) for value in values):
-            return "other-job"
-        return False if values else None
-
-    return belongs_to_job
-
-
-def _darwin_launchd_jobs():
-    """Return PIDs of positively identified services in our launchd domain."""
-    try:
-        rows = subprocess.check_output(["/bin/launchctl", "list"], stderr=subprocess.DEVNULL,
-                                       text=True, timeout=3).splitlines()
-    except (OSError, subprocess.SubprocessError, UnicodeError):
-        return set()
-    pids = set()
-    for row in rows:
-        fields = row.split(maxsplit=2)
-        if len(fields) == 3 and fields[0].isdigit():
-            pids.add(int(fields[0]))
-    return pids
-
-
-def _live_process(process_tools, pid):
-    """Recheck a suspect PID. A signal-zero probe also succeeds for zombies."""
-    if not process_tools._probe(pid):
-        return False
-    fresh = process_tools._proc_table()
-    return fresh is None or any(p == pid and not zombie for p, _, _, zombie in fresh)
-
-
-def _darwin_ambiguous_orphans(rows, lookup, marker, known, related, baseline, live, foreign, unresolved,
-                              *, repo_common=""):
-    identity, same_user = lookup
-    first = min(related)
-    orphans = {}
-    ambiguous = set()
-
-    def observe(pid, generation, inherited):
-        # A detached child can change checkout and lose its marker before
-        # the first sample. Retain uncertainty across subsequent PID loss.
-        if inherited == "other-job" and generation is None:
-            return
-        if repo_common and inherited is not True and not any(seen == pid for seen, _ in unresolved):
-            current = identity(pid)
-            if generation is not None and current is not None and current[0] != generation:
-                return
-            if not live(pid):
-                return
-        ambiguous.add(pid)
-        unresolved.add((pid, generation))
-
-    for pid, ppid, _, zombie in rows:
-        if zombie or (pid not in known and ppid != 1 and pid in baseline):
-            continue
-        original = identity(pid)
-        if original is None:
-            if (ppid == 1 and pid not in known and pid not in baseline and same_user(pid) is not False
-                    and live(pid)):
-                observe(pid, None, marker(pid))
-            continue
-        uid, parent_uid = original
-        if pid in known:
-            related.add(uid)
-            unresolved.discard((pid, uid))
-        elif uid in foreign or parent_uid in foreign:
-            foreign.add(uid)
-            unresolved.discard((pid, uid))
-        elif ppid != 1 and 1 < parent_uid < first:
-            # Remember positively foreign launchers while their pre-existing parent is visible.
-            foreign.add(uid)
-        elif ppid == 1 and uid >= first and (parent_uid == 1 or parent_uid >= first):
-            # Darwin can replace the recorded parent with launchd when an
-            # already reparented orphan execs. Its own identity is unchanged.
-            owner = same_user(pid)
-            if owner is True:
-                orphans[pid] = original
-            elif owner is None and live(pid):
-                observe(pid, uid, True if parent_uid in related else marker(pid))
-    launchd_jobs = None
-    for pid, (uid, parent_uid) in orphans.items():
-        inherited = True if parent_uid in related else marker(pid)
-        if inherited == "other-job" and identity(pid) == (uid, parent_uid):
-            foreign.add(uid)
-            unresolved.discard((pid, uid))
-            continue
-        if inherited is True:
-            known.add(pid)
-            related.add(uid)
-            unresolved.discard((pid, uid))
-            continue
-        if parent_uid == 1:
-            if launchd_jobs is None:
-                launchd_jobs = _darwin_launchd_jobs()
-            if pid in launchd_jobs and identity(pid) == (uid, parent_uid):
-                foreign.add(uid)
-                unresolved.discard((pid, uid))
-                continue
-        observe(pid, uid, inherited)
-    return ambiguous
-
-
 class JobNotStarted(Exception):
     """The guarded command was never dispatched."""
 
@@ -369,63 +138,35 @@ def _spawn_job(command, **options):
         raise JobNotStarted(str(exc)) from exc
 
 
-def _start_guarded_job(command, lock_fd=None):
-    options = {"stdin": subprocess.DEVNULL, "start_new_session": True,
-               "stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
-    # Only this checkout move can hand off its refresh to the pending pinned deploy.
-    # The token expires when the guard clears its hold, including on normal failure.
+def _start_guarded_job(command, lock_fd, queue_fd, lease_fd):
     env = dict(os.environ)
     env.pop(DEPLOYMENT_MERGE, None)
-    if lock_fd is not None and command[2:3] == ["_move-checkout"] and command[4:5] == ["merge"]:
-        token = os.urandom(16).hex()
-        hold = json.loads(os.pread(lock_fd, 1024, 0))
-        hold["deployment_merge"] = token
+    env.pop(LANDING_JOB_ID, None)
+    if lock_fd is not None:
+        hold = json.loads(os.pread(lock_fd, 4096, 0))
+        if hold.get("job_id"):
+            # Only the supervisor that actually passes the descriptors can
+            # certify this protocol. An older pinned guard leaves a legacy hold.
+            actual = _job_repo(command, os.getcwd())
+            if actual != hold["repo_common"]:
+                raise JobNotStarted("the release command changed repositories before launch")
+            write_json(_job_lease_path(lock_fd).with_suffix(".json"),
+                       {"repo_common": actual, "job_id": hold["job_id"]})
+            hold["protocol"] = "inherited-v1"
+            env[LANDING_JOB_ID] = hold["job_id"]
+        # Only this checkout move can hand its refresh to the pending pinned deploy.
+        if command[2:3] == ["_move-checkout"] and command[4:5] == ["merge"]:
+            token = os.urandom(16).hex()
+            hold["deployment_merge"] = token
+            env[DEPLOYMENT_MERGE] = token
         _write_process_hold(lock_fd, hold)
-        env[DEPLOYMENT_MERGE] = token
-    options["env"] = env
-    if sys.platform.startswith("linux"):
-        # Adopt escaped descendants after their parent exits, even across sessions.
-        if ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD_SUBREAPER
-            raise JobNotStarted("could not enable Fleet job subreaping")
-        return _spawn_job(command, **options), None, set()
-    if sys.platform != "darwin":
-        raise JobNotStarted("Fleet cannot verify detached job ownership on this platform")
-
-    try:
-        lookup = _darwin_process_identity()
-        job_id = os.urandom(16).hex()
-        marker = _darwin_job_marker(job_id)
-        reader, writer = os.pipe()
-    except OSError as exc:
-        raise JobNotStarted(str(exc)) from exc
-    env[LANDING_JOB_ID] = job_id
-    try:
-        # Hold exec until the guard has obtained the child's stable operating-system ID.
-        launcher = ("import os,sys\nfd=int(sys.argv[1])\nready=os.read(fd,1)\nos.close(fd)\n"
-                    "if not ready: sys.exit(125)\n"
-                    "try:\n    os.execvp(sys.argv[2], sys.argv[2:])\n"
-                    "except OSError as exc:\n    print(exc, file=sys.stderr)\n    sys.exit(125)\n")
-        proc = _spawn_job([sys.executable, "-c", launcher, str(reader), *command],
-                          pass_fds=(reader,), **options)
-        root = lookup[0](proc.pid)
-        if root is None or root[0] <= 1:
-            proc.terminate()
-            proc.wait(timeout=5)
-            raise JobNotStarted("could not establish the Fleet job's original process identity")
-        if lock_fd is not None:
-            try:
-                previous = json.loads(os.pread(lock_fd, 1024, 0))
-                _write_process_hold(lock_fd, {**previous, "darwin_root": root[0]})
-            except (OSError, KeyError, TypeError, ValueError) as exc:
-                # No bytes have gone to the gate pipe. Reap the inert launcher first.
-                proc.terminate()
-                proc.wait(timeout=5)
-                raise JobNotStarted("could not persist the Fleet job's process identity") from exc
-        os.write(writer, b"1")
-        return proc, (lookup, marker), {root[0]}
-    finally:
-        os.close(reader)
-        os.close(writer)
+    # A worker or guard crash cannot release the repository or staging reservation
+    # while the command is still running. The command also owns its own lease.
+    # An empty, read-only stdin gives the command EOF and survives ordinary
+    # close_fds launches even when a helper redirects both output streams.
+    descriptors = tuple(fd for fd in (lock_fd, queue_fd, lease_fd) if fd is not None)
+    return _spawn_job(command, stdin=lease_fd, start_new_session=True, env=env,
+                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=descriptors)
 
 
 def _boot_identity():
@@ -454,12 +195,23 @@ def _guarded_workspace(lock_fd, *, prefix, directory=None):
             shutil.rmtree(where)
 
 
+def _lock_identity(fd):
+    info = os.fstat(fd)
+    return f"{info.st_dev}:{info.st_ino}"
+
+
+def _job_lease_path(lock_fd):
+    # A stable sibling in the release state, keyed to the actual repository
+    # lock. Recovery can check the same lease even after the guard has died.
+    return state_dir() / "land-ready" / f".job-{_lock_identity(lock_fd)}.lock"
+
+
 def _arm_process_hold(lock_fd, repo_common=""):
-    # Persist before dispatch. A killed guard or descendant with unproven
-    # lineage can leave work running, even after every observed PID disappears.
+    # Bind recovery to this particular lock inode before dispatch. Old supervisors
+    # used generation IDs without inherited ownership, so keep those holds distinct.
     evidence = {"boot": _boot_identity()}
     if repo_common:
-        evidence["repo_common"] = repo_common
+        evidence.update(repo_common=repo_common, job_id=os.urandom(16).hex(), lock=_lock_identity(lock_fd))
     _write_process_hold(lock_fd, evidence)
 
 
@@ -479,6 +231,11 @@ def _clear_process_hold(lock_fd):
 
 
 def _process_hold_pending(lock):
+    # Read only after acquiring the repository lock on an independent open.
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
     lock.seek(0)
     try:
         data = lock.read()
@@ -498,24 +255,26 @@ def _process_hold_pending(lock):
     current_boot = _boot_identity()
     if not current_boot:
         return True
-    if current_boot == recorded_boot:
-        generation = evidence.get("darwin_root")
-        if (sys.platform != "darwin" or type(generation) is not int or generation <= 1
-                or not _darwin_job_gone(generation)):
+    if evidence.get("protocol") == "inherited-v1":
+        lease = _job_lease_path(lock.fileno())
+        if (evidence.get("lock") != _lock_identity(lock.fileno())
+                or not isinstance(evidence.get("repo_common"), str) or not evidence["repo_common"]
+                or not isinstance(evidence.get("job_id"), str)
+                or not re.fullmatch(r"[0-9a-f]{32}", evidence["job_id"])
+                or read_json(lease.with_suffix(".json")) != {
+                    "repo_common": evidence["repo_common"], "job_id": evidence["job_id"]}):
             return True
-    # The exclusive lock is held and neither proof can leave an old job running.
+        try:
+            with lease.open("rb") as probe:
+                if not _lease_released(probe):
+                    return True
+        except OSError:
+            return True
+    elif current_boot == recorded_boot:
+        return True
+    # The normal landing path now reconciles journals and remote refs.
     _clear_process_hold(lock.fileno())
     return False
-
-
-def _linux_children_reaped():
-    while True:
-        try:
-            child, _ = os.waitpid(-1, os.WNOHANG)
-        except ChildProcessError:
-            return True
-        if child == 0:
-            return False
 
 
 def _job_repo(command, cwd):
@@ -526,144 +285,116 @@ def _job_repo(command, cwd):
     return common_dir(cwd)
 
 
-def _guard_command(command, limit, capture, lock_fd=None):
-    """Keep the inherited landing lock until the job exits or its process tree stops."""
+def _lease_released(probe):
+    try:
+        fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
+
+
+def _stop_job(proc, probe):
+    # The only group we may signal is the one we started, while its leader
+    # is still ours. An escaped helper keeps its lease until it finishes.
+    for sig, grace in ((signal.SIGTERM, 15), (signal.SIGKILL, 2)):
+        if proc.poll() is not None:
+            break
+        try:
+            os.killpg(proc.pid, sig)
+            proc.wait(timeout=grace)
+        except ProcessLookupError:
+            break
+        except subprocess.TimeoutExpired:
+            continue
+    return proc.poll() is not None and _lease_released(probe)
+
+
+@contextmanager
+def _job_lease(lock_fd):
+    if lock_fd is None:
+        with tempfile.NamedTemporaryFile() as temporary:
+            yield Path(temporary.name)
+        return
+    path = _job_lease_path(lock_fd)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.touch(exist_ok=True)
+    yield path
+
+
+def _guard_command(command, limit, capture, lock_fd=None, queue_fd=None):
+    """Wait for the synchronous job and its inherited descriptors, not the host."""
     def confirmed(status):
         if lock_fd is not None:
             _clear_process_hold(lock_fd)
         return status
 
-    process_tools = _lib("heavy-slot")
-    baseline = set()
-    if sys.platform == "darwin":
-        rows = process_tools._proc_table()
-        if rows is None:
+    # The worker already owns run.lock. Give this command an independent
+    # lease so the guard can detect a surviving fork even after output EOF.
+    with _job_lease(lock_fd) as path, path.open("rb") as lease, path.open("rb") as probe:
+        fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            proc = _start_guarded_job(command, lock_fd, queue_fd, lease.fileno())
+        except JobNotStarted as exc:
+            print(f"fleet-land: guarded job was not started: {exc}", file=sys.stderr)
             return confirmed(125)
-        baseline = {pid for pid, _, _, zombie in rows if not zombie}
-    try:
-        proc, darwin, related = _start_guarded_job(command, lock_fd)
-    except JobNotStarted as exc:
-        print(f"fleet-land: guarded job was not started: {exc}", file=sys.stderr)
-        return confirmed(125)
-    except (OSError, subprocess.SubprocessError) as exc:
-        print(f"fleet-land: cannot start guarded job: {exc}", file=sys.stderr)
-        return 125
+        lease.close()
+        try:
+            _forward_job_output(proc, probe, limit, capture)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            if _stop_job(proc, probe):
+                return confirmed(124 if isinstance(exc, subprocess.TimeoutExpired) else 125)
+            print("fleet-land: release job still owns its lease", file=sys.stderr)
+            return 125
+        return confirmed(proc.returncode if proc.returncode >= 0 else 128 - proc.returncode)
+
+
+def _forward_job_output(proc, probe, limit, capture):
     deadline = time.monotonic() + limit
-    known = {proc.pid}
-    group = proc.pid
     output_failed = threading.Event()
-    unresolved_lineage = set()
-    foreign = set()
-    root_generation = min(related) if darwin is not None else None
-    next_census = 0.0
-    repo_common = ""
-    if darwin is not None:
-        if lock_fd is None:
-            repo_common = _job_repo(command, os.getcwd())
-        else:
-            repo_common = json.loads(os.pread(lock_fd, 4096, 0)).get("repo_common", "")
-
-    def ambiguous_orphans(rows):
-        # Direct lineage and the inherited job marker survive checkout changes.
-        args = (rows, *darwin, known, related, baseline, lambda pid: _live_process(process_tools, pid),
-                foreign, unresolved_lineage)
-        return _darwin_ambiguous_orphans(*args, **({"repo_common": repo_common} if repo_common else {}))
-    try:
-        with selectors.DefaultSelector() as streams, proc.stdout, proc.stderr:
-            writers = []
-            for stream, fd in ((proc.stdout, sys.stdout.fileno()), (proc.stderr, sys.stderr.fileno())):
-                pending = queue.Queue(maxsize=16)
-                writer = threading.Thread(target=_forward_output, args=(fd, pending, output_failed, capture), daemon=True)
-                writer.start()
-                writers.append(writer)
-                streams.register(stream, selectors.EVENT_READ, pending)
-            while True:
-                if output_failed.is_set():
-                    raise OSError("Fleet could not forward its subprocess output")
-                # Reap first so this census can see an adopted child of the exited root.
-                root_status = proc.poll()
-                rows = process_tools._proc_table()
-                if rows is None:
-                    active = True  # A failed process census cannot certify quiescence.
-                else:
-                    process_tools._remember_descendants(rows, proc.pid, group, known)
-                    if darwin is None:
-                        known.update(pid for pid, ppid, _, zombie in rows if not zombie and ppid == os.getpid())
-                        ambiguous = set()
-                    else:
-                        ambiguous = ambiguous_orphans(rows)
-                    known.intersection_update(pid for pid, _, _, zombie in rows if not zombie)
-                    active = bool(known or ambiguous)
-                    if root_status is not None and not any(pgid == group and not zombie for _, _, pgid, zombie in rows):
-                        group = None
-                if (root_status is not None and not known and unresolved_lineage
-                        and not streams.get_map() and not any(writer.is_alive() for writer in writers)):
-                    if time.monotonic() >= next_census:
-                        if root_generation is not None and _darwin_job_gone(root_generation):
-                            break
-                        next_census = time.monotonic() + 1
-                    if not active:
-                        raise OSError("Fleet lost an orphan whose lineage was unresolved")
-                if (root_status is not None and not active and not streams.get_map()
-                        and not any(writer.is_alive() for writer in writers)
-                        and (darwin is not None or _linux_children_reaped())):
-                    break
-                left = deadline - time.monotonic()
-                if left <= 0:
-                    raise subprocess.TimeoutExpired(command, limit)
-                backpressured = False
-                for key, _ in streams.select(min(0.1, left)):
-                    if key.data.full():
-                        backpressured = True
-                        continue
-                    data = os.read(key.fd, 65536)
-                    if not data:
-                        streams.unregister(key.fileobj)
-                    key.data.put_nowait(data or None)
-                if backpressured:
-                    time.sleep(min(0.05, left))
-        if output_failed.is_set():
-            return confirmed(125)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        # TERM gives the deploy a chance to relock. Use the same process tree
-        # cleanup as heavy-slot so separately grouped hooks are stopped too.
-        for _ in range(2):
-            stopped = process_tools._stop_tree(proc.pid, 15, include_root=proc.poll() is None,
-                                               group=group, reap=proc.poll, initial_known=known)
-            rows = process_tools._proc_table()
-            if rows is None:
-                continue
-            known.intersection_update(pid for pid, _, _, zombie in rows if not zombie)
-            if darwin is None:
-                known.update(pid for pid, ppid, _, zombie in rows if not zombie and ppid == os.getpid())
-                ambiguous = set()
-            else:
-                ambiguous = ambiguous_orphans(rows)
-            if stopped and not known and (darwin is not None or _linux_children_reaped()):
-                if not unresolved_lineage and not ambiguous:
-                    return confirmed(124 if isinstance(exc, subprocess.TimeoutExpired) else 125)
-                break
-        if unresolved_lineage:
-            print("fleet-land: guarded job has unresolved detached process lineage", file=sys.stderr)
-        else:
-            print("fleet-land: could not confirm the guarded command stopped", file=sys.stderr)
-        return 125  # The durable hold survives even if the still-unaccounted-for processes change.
-    return confirmed(proc.returncode if proc.returncode >= 0 else 128 - proc.returncode)
+    with selectors.DefaultSelector() as streams, proc.stdout, proc.stderr:
+        writers = []
+        for stream, fd in ((proc.stdout, sys.stdout.fileno()), (proc.stderr, sys.stderr.fileno())):
+            pending = queue.Queue(maxsize=16)
+            writer = threading.Thread(target=_forward_output, args=(fd, pending, output_failed, capture), daemon=True)
+            writer.start()
+            writers.append(writer)
+            streams.register(stream, selectors.EVENT_READ, pending)
+        while True:
+            if output_failed.is_set():
+                raise OSError("Fleet could not forward its subprocess output")
+            if (proc.poll() is not None and not streams.get_map()
+                    and not any(writer.is_alive() for writer in writers) and _lease_released(probe)):
+                return
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise subprocess.TimeoutExpired(proc.args, limit)
+            backpressured = False
+            for key, _ in streams.select(min(0.1, left)):
+                if key.data.full():
+                    backpressured = True
+                    continue
+                data = os.read(key.fd, 65536)
+                if not data:
+                    streams.unregister(key.fileobj)
+                key.data.put_nowait(data or None)
+            if backpressured:
+                time.sleep(min(0.05, left))
 
 
-def _timed_command(command, limit, lock_fd, *, capture=False, guard_script=None, held_fds=(), **kwargs):
+def _timed_command(command, limit, lock_fd, *, capture=False, guard_script=None, queue_fd=None, **kwargs):
     # The detached guard keeps the worker's locks if the worker dies.
-    # The guarded job does not inherit these descriptors.
     guard = [sys.executable, str(guard_script or __file__), "_guard",
              str(limit), "capture" if capture else "stream"]
     if lock_fd is not None:
         if _process_hold_armed(lock_fd):
-            raise Stop("landing recovery held until Fleet can establish the previous job has stopped")
-        repo_common = _job_repo(command, kwargs.get("cwd") or os.getcwd()) if sys.platform == "darwin" else ""
+            raise Stop("landing recovery held for an unfinished release job")
+        repo_common = _job_repo(command, kwargs.get("cwd") or os.getcwd())
         _arm_process_hold(lock_fd, repo_common)
         guard.append(f"--lock-fd={lock_fd}")
+    if queue_fd is not None:
+        guard.append(f"--queue-fd={queue_fd}")
     streams = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE} if capture else {}
-    pass_fds = held_fds if lock_fd is None else (lock_fd, *held_fds)
+    pass_fds = tuple(fd for fd in (lock_fd, queue_fd) if fd is not None)
     try:
         worker = _spawn_job([*guard, *command], stdin=subprocess.DEVNULL, start_new_session=True,
                             pass_fds=pass_fds, text=True, **streams, **kwargs)
@@ -1307,7 +1038,7 @@ class Landing:
             if not observed:
                 # Serialize staging with holds. Bound the time a slow remote can occupy the queue.
                 result = git(tree, "push", "origin", f"{tip}:{ref}", f"--force-with-lease={ref}:",
-                             lock_fd=self.lock_fd, limit_s=60, held_fds=(queue_fd,), **self.recovery_guard)
+                             lock_fd=self.lock_fd, limit_s=60, queue_fd=queue_fd, **self.recovery_guard)
         if not observed:
             # A race may have created the same ref. The actual remote commit is the authority.
             observed = out(tree, "ls-remote", "--refs", "origin", ref, lock_fd=self.lock_fd, **self.recovery_guard)
@@ -2394,7 +2125,7 @@ def run(repo: Repo, if_idle: bool) -> int:
         except OSError:
             return 0
         if _process_hold_pending(lock):
-            print("fleet-land: recovery held until Fleet can establish the previous job has stopped")
+            print("fleet-land: recovery held because the previous release record is incomplete or still locked")
             return 0
         landing = Landing(repo, lock.fileno())
         try:
@@ -2427,6 +2158,10 @@ def landing_running(repo: Repo) -> bool:
     try:
         with path.open("rb") as lock:
             fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            lease = _job_lease_path(lock.fileno())
+            if lease.exists():
+                with lease.open("rb") as probe:
+                    return not _lease_released(probe)
     except FileNotFoundError:
         return False
     except (BlockingIOError, PermissionError):
@@ -2470,15 +2205,16 @@ def status(repo: Repo) -> str:
     lines = []
     if paused:
         lines.append("automatic landing is paused until legacy recovery verifies")
-    if landing_running(repo):
+    active = landing_running(repo)
+    if active:
         lines.append(f"repository release worker is active (log: {repo.log})")
     published = read_json(repo.published_candidate)
     if published.get("branch") and published.get("tip"):
         lines.append(f"published candidate {published['branch']} at {published['tip'][:9]}")
     lock_path = repo.dir / "run.lock"
     try:
-        if lock_path.stat().st_size:
-            lines.append("recovery held while a previous job's process ownership is unresolved")
+        if not active and lock_path.stat().st_size:
+            lines.append("interrupted release recorded; the next worker will check the repository journal")
     except FileNotFoundError:
         pass
     waiting = repo.records()
@@ -2539,9 +2275,15 @@ def main(argv=None) -> int:
             except ValueError:
                 return 2
             command = command[1:]
+        queue_fd = None
+        if command and command[0].startswith("--queue-fd="):
+            try:
+                queue_fd = int(command.pop(0).split("=", 1)[1])
+            except ValueError:
+                return 2
         if not command:
             return 2
-        return _guard_command(command, limit, argv[2] == "capture", lock_fd)
+        return _guard_command(command, limit, argv[2] == "capture", lock_fd, queue_fd)
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("what", choices=["record", "run", "sweep", "status", "deployment-merge", "review-gap"])
     p.add_argument("--base", default="")

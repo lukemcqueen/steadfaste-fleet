@@ -1101,68 +1101,34 @@ def test_push_with_external_advances_checks_the_entire_unverified_range(tmp_path
 
 
 @pytest.mark.parametrize("handoff", [False, True])
-def test_process_census_after_reaping_root_preserves_hold_for_adopted_child(host, monkeypatch, capfd, handoff):
-    from io import BytesIO
-
-    events = []
-
-    class Streams:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_):
-            return False
-
-        def register(self, *_):
-            pass
-
-        def get_map(self):
-            return {}
-
-        def select(self, _):
-            return []
-
-    with (host.tmp / "held.lock").open("a+") as hold:
-        fd = hold.fileno()
-        host.land._arm_process_hold(fd)
-
-        def poll():
-            events.append("root reaped")
-            return 0
-
-        def census():
-            assert host.land._process_hold_armed(fd)
-            if not events:
-                return []
-            if "child observed" not in events:
-                events.append("child observed")
-                return [(8002, os.getpid(), 8002, False)]
-            events.append("child gone")
-            return []
-
-        def waitpid(pid, flags):
-            assert (pid, flags) == (-1, os.WNOHANG)
-            assert host.land._process_hold_armed(fd)
-            if handoff and "replacement still alive" not in events:
-                events.append("replacement still alive")
-                return 0, 0
-            raise ChildProcessError
-
-        proc = SimpleNamespace(pid=8001, poll=poll, returncode=0, stdout=BytesIO(), stderr=BytesIO())
-        process_tools = SimpleNamespace(_proc_table=census, _remember_descendants=lambda *_: None)
-        monkeypatch.setattr(host.land.sys, "platform", "linux")
-        monkeypatch.setattr(host.land.os, "waitpid", waitpid)
-        monkeypatch.setattr(host.land, "_start_guarded_job", lambda *_: (proc, None, set()))
-        monkeypatch.setattr(host.land, "_lib", lambda _: process_tools)
-        monkeypatch.setattr(host.land.selectors, "DefaultSelector", Streams)
-        monkeypatch.setattr(host.land.threading, "Thread", lambda **_: SimpleNamespace(
-            start=lambda: None, is_alive=lambda: False))
-        assert host.land._guard_command(["fixture"], 1, True, fd) == 0
-        expected = ["root reaped", "child observed", "root reaped", "child gone"]
-        if handoff:
-            expected += ["replacement still alive", "root reaped", "child gone"]
-        assert events == expected
-        assert not host.land._process_hold_armed(fd)
+def test_guard_waits_for_the_last_inherited_job_lease(host, handoff):
+    """The root exits first. A child can hand the lease to a second generation."""
+    started = host.tmp / "child-ready"
+    release = host.tmp / "release"
+    code = """import os, sys, time
+from pathlib import Path
+if os.fork(): os._exit(0)
+os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+os.dup2(1, 2)
+if sys.argv[3] == "True" and os.fork(): os._exit(0)
+Path(sys.argv[1]).touch()
+for _ in range(200):
+    if Path(sys.argv[2]).exists(): break
+    time.sleep(0.01)
+"""
+    guard = [sys.executable, str(host.scripts / "fleet-land.py"), "_guard", "5", "stream"]
+    with subprocess.Popen([*guard, sys.executable, "-c", code, str(started), str(release), str(handoff)],
+                          cwd=host.main) as worker:
+        try:
+            deadline = time.monotonic() + 2
+            while not started.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert started.exists()
+            with pytest.raises(subprocess.TimeoutExpired):
+                worker.wait(0.15)
+        finally:
+            release.touch()
+        assert worker.wait(3) == 0
 
 
 def test_ordinary_repository_deploy_preserves_an_operator_branch_during_guard_startup(host, monkeypatch):
@@ -1280,22 +1246,41 @@ with open(sys.argv[2], "a+") as lock:
 
 @pytest.mark.parametrize("new_session", [False, True])
 def test_streamed_deployment_cannot_succeed_with_a_live_background_child(host, new_session):
-    pid_file = host.tmp / "background-pid"
-    command = [sys.executable, "-c", "import subprocess, sys, time; from pathlib import Path; "
-               f"child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], "
-               f"start_new_session={new_session!r}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
-               "Path(sys.argv[1]).write_text(str(child.pid))", str(pid_file)]
+    """Python closes extra descriptors. The child still inherits the empty stdin lease."""
+    import fcntl
+
+    repo = host.land.Repo(host.main)
+    repo.dir.mkdir(parents=True)
+    path = repo.dir / "run.lock"
+    ready, release = host.tmp / "ready", host.tmp / "release"
+    helper = """import sys, time
+from pathlib import Path
+assert not sys.stdin.read()
+Path(sys.argv[1]).touch()
+for _ in range(300):
+    if Path(sys.argv[2]).exists(): break
+    time.sleep(0.02)
+"""
+    command = [sys.executable, "-c", "import subprocess, sys; "
+               f"subprocess.Popen([sys.executable, '-c', *sys.argv[1:]], start_new_session={new_session!r}, "
+               "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)",
+               helper, str(ready), str(release)]
     try:
-        with pytest.raises(subprocess.TimeoutExpired):
-            host.land.deployment_command(command, host.main, 1)
+        with path.open("a+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with pytest.raises(host.land.Stop, match="landing recovery held"):
+                host.land.deployment_command(command, host.main, 1, lock.fileno())
+        assert ready.exists()
+        assert host.land.landing_running(repo)
+        with path.open("a+") as lock:
+            assert host.land._process_hold_pending(lock)
     finally:
-        child = int(pid_file.read_text())
-        procs = host.land._lib("heavy-slot")._proc_table()
-        assert procs is not None
-        alive = any(pid == child and not zombie for pid, _, _, zombie in procs)
-        if alive:
-            os.kill(child, signal.SIGKILL)
-    assert not alive
+        release.touch()
+    deadline = time.monotonic() + 3
+    while host.land.landing_running(repo) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    with path.open("a+") as lock:
+        assert not host.land._process_hold_pending(lock)
 
 
 
@@ -1423,211 +1408,155 @@ def test_captured_output_writer_error_fails_and_stops_the_job(host):
     assert not alive
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="Darwin orphan ambiguity is distinct from Linux subreaping")
-@pytest.mark.parametrize("orphan", [
-    "marked", "scrubbed", "moved-repo", "identity-unavailable", "owner-unavailable",
-    "lost-lineage", "moved-repo-lost-lineage", "identified-service",
-])
-def test_darwin_guard_accounts_for_an_orphan_whose_parent_already_exited(host, orphan):
-    ready = host.tmp / "orphan-ready"
-    lock_file = host.tmp / "run.lock"
-    late_child = host.tmp / "late-orphan"
-    late_spawn = host.tmp / "observed-orphan"
-    if orphan.startswith("moved-repo"):
-        # Move into a second Git repo before the first post-launch census.
-        # The fixture's origin is a separate bare repository.
-        assert host.land.common_dir(host.origin) != host.land.common_dir(host.main)
-    child = ("import os,sys\n"
-             "if os.fork(): os._exit(0)\nif os.fork(): os._exit(0)\nos.setsid()\n"
-             "fd=os.open(os.devnull,os.O_WRONLY)\nos.dup2(fd,1)\nos.dup2(fd,2)\nos.close(fd)\n"
-             "code='import os,sys,time\\nfrom pathlib import Path\\n'\n"
-             "code+='Path(sys.argv[1]).write_text(str(os.getpid()))\\n'\n"
-             "code+='if sys.argv[2].endswith(\"lost-lineage\"):\\n'\n"
-             "code+='    while not Path(sys.argv[3]).exists(): time.sleep(0.01)\\n'\n"
-             "code+='    if os.fork(): os._exit(0)\\n    os.setsid()\\n'\n"
-             "code+='    Path(sys.argv[4]).write_text(str(os.getpid()))\\n'\n"
-             "code+='time.sleep(30)\\n'\n"
-             "if sys.argv[2].startswith('moved-repo'): os.chdir(os.path.join(os.path.dirname(sys.argv[1]),'origin.git'))\n"
-             "env={} if sys.argv[2] in ('scrubbed','lost-lineage','identified-service') or sys.argv[2].startswith('moved-repo') else os.environ\n"
-             "os.execve(sys.executable,[sys.executable,'-c',code,*sys.argv[1:]],env)\n")
-    driver = ("import importlib.util,sys,time\nfrom pathlib import Path\n"
-              "spec=importlib.util.spec_from_file_location('land_guard',sys.argv[1])\n"
-              "module=importlib.util.module_from_spec(spec)\nspec.loader.exec_module(module)\n"
-              "load=module._lib\nready=Path(sys.argv[3])\nmode=sys.argv[4]\n"
-              "def library(name):\n"
-              "    proc=load(name)\n    census=proc._proc_table\n    first=True\n"
-              "    def delayed():\n        nonlocal first\n"
-              "        if not first:\n            for _ in range(50):\n"
-              "                if ready.is_file(): break\n                time.sleep(0.02)\n"
-              "        first=False\n        return census()\n"
-              "    proc._proc_table=delayed\n    return proc\n"
-              "module._lib=library\n"
-              "if mode in ('identity-unavailable','owner-unavailable'):\n"
-              "    identity,same_user=module._darwin_process_identity()\n"
-              "    def unavailable(pid):\n"
-              "        if ready.is_file() and str(pid)==ready.read_text(): return None\n"
-              "        return (identity if mode=='identity-unavailable' else same_user)(pid)\n"
-              "    identity_lookup = (unavailable,same_user) if mode=='identity-unavailable' else (identity,unavailable)\n"
-              "    module._darwin_process_identity=lambda: identity_lookup\n"
-              "if mode.endswith('lost-lineage'):\n"
-              "    classify=module._darwin_ambiguous_orphans\n"
-              "    observed,late=map(Path,sys.argv[5:7])\n"
-              "    def initial_only(*args,**kwargs):\n"
-              "        if observed.exists(): return set()\n"
-              "        uncertain=classify(*args,**kwargs)\n"
-              "        if uncertain:\n"
-              "            observed.touch()\n            for _ in range(50):\n"
-              "                if late.exists(): break\n                time.sleep(0.01)\n"
-              "        return uncertain\n"
-              "    module._darwin_ambiguous_orphans=initial_only\n"
-              "if mode=='identified-service':\n"
-              "    calls=0\n"
-              "    def services():\n"
-              "        global calls\n        calls+=1\n"
-              "        return {int(ready.read_text())} if calls>1 else set()\n"
-              "    module._darwin_launchd_jobs=services\n"
-              # The service fixture requires two observations. Allow for the
-              # second process lookup under load without changing job timeouts.
-              "limit=3 if mode=='identified-service' else 0.4\n"
-              "sys.exit(module._guard_command([sys.executable,'-c',*sys.argv[2:-1]],limit,False,int(sys.argv[-1])))\n")
-    with lock_file.open("a+") as lock:
-        # Exercise the same checkout boundary as a release when xdist runs
-        # other orphan fixtures concurrently in independent repositories.
-        host.land._arm_process_hold(lock.fileno(), host.land.common_dir(host.main))
-        result = subprocess.run([sys.executable, "-c", driver, str(host.scripts / "fleet-land.py"),
-                                 child, str(ready), orphan, str(late_spawn), str(late_child), str(lock.fileno())],
-                                pass_fds=(lock.fileno(),), capture_output=True, cwd=host.main, timeout=8)
-        pid = int((late_child if orphan.endswith("lost-lineage") else ready).read_text())
-        try:
-            expected = {"marked": 124, "identified-service": 0}.get(orphan, 125)
-            assert result.returncode == expected, result.stdout + result.stderr
-            rows = host.land._lib("heavy-slot")._proc_table()
-            assert rows is not None
-            assert any(p == pid and not zombie for p, _, _, zombie in rows) == (orphan != "marked")
-            if orphan.endswith("lost-lineage"):
-                first = int(ready.read_text())
-                assert not any(p == first and not zombie for p, _, _, zombie in rows)
-            assert host.land._process_hold_pending(lock) == (orphan not in {"marked", "identified-service"})
-        finally:
-            if orphan != "marked":
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+@pytest.mark.parametrize("detached", [False, True])
+def test_guard_times_out_without_releasing_a_live_job(host, detached):
+    """A foreground command is terminated. A detached lease stays busy until its owner finishes."""
+    import fcntl
 
-
-def test_darwin_guard_distinguishes_launchd_services_from_reparented_orphans(host, monkeypatch):
-    # Both processes appear to have launchd as their original parent after exec.
-    identities = {123: (105, 1), 124: (106, 1)}
-    rows = [(123, 1, 123, False), (124, 1, 124, False)]
-
-    def listed_jobs(command, **kwargs):
-        assert command == ["/bin/launchctl", "list"]
-        return "PID\tStatus\tLabel\n-\t0\tfleet.inactive\n123\t0\tfleet.external\n"
-
-    monkeypatch.setattr(host.land.subprocess, "check_output", listed_jobs)
-    known = set()
-    unrelated = host.land._darwin_ambiguous_orphans(
-        rows, (identities.get, lambda _: True), lambda _: False, known, {100}, set(), lambda _: True, set(), set())
-    assert unrelated == {124}
-    assert not known
-
-
-@pytest.mark.skipif(sys.platform != "darwin", reason="Darwin marker isolation is distinct from Linux subreaping")
-@pytest.mark.parametrize("launch_before_guard", [True, False])
-def test_darwin_guard_leaves_an_unrelated_orphan_alone(host, launch_before_guard):
-    ready = host.tmp / "guarded-job-started"
-    unrelated = host.tmp / "unrelated-orphan-pid"
-    job = ("import sys,time\nfrom pathlib import Path\nPath(sys.argv[1]).touch()\ntime.sleep(1.3)\n")
-    foreign = ("import os,sys,time\nfrom pathlib import Path\n"
-               "ready=Path(sys.argv[1])\n"
-               "for _ in range(100):\n    if ready.exists(): break\n    time.sleep(0.02)\n"
-               "if not ready.exists(): sys.exit(1)\n"
-               "time.sleep(0.45)\n"
-               "if os.fork(): os._exit(0)\nos.setsid()\n"
-               "Path(sys.argv[2]).write_text(str(os.getpid()))\ntime.sleep(float(sys.argv[3]))\n")
-    argv = [sys.executable, str(host.scripts / "fleet-land.py"), "_guard", "2", "stream",
-            sys.executable, "-c", job, str(ready)]
-    launcher_argv = [sys.executable, "-c", foreign, str(ready), str(unrelated), "15" if launch_before_guard else "0.2"]
-    other = host.tmp / "another-repo"
-    subprocess.run(["git", "init", "-q", str(other)], check=True)
+    repo = host.land.Repo(host.main)
+    repo.dir.mkdir(parents=True)
+    lock_path = repo.dir / "run.lock"
+    ready, release = host.tmp / "ready", host.tmp / "release"
+    code = """import os, sys, time
+from pathlib import Path
+if sys.argv[3] == "True":
+    if os.fork(): os._exit(0)
+    os.setsid()
+    os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+    os.dup2(1, 2)
+Path(sys.argv[1]).touch()
+for _ in range(400):
+    if Path(sys.argv[2]).exists(): break
+    time.sleep(0.02)
+"""
+    cmd = [sys.executable, "-c", code, str(ready), str(release), str(detached)]
     try:
-        if launch_before_guard:
-            with subprocess.Popen(launcher_argv, cwd=other, stdout=subprocess.DEVNULL) as launcher:
-                result = subprocess.run(argv, cwd=host.main, timeout=5)
-                assert launcher.wait(timeout=3) == 0 and result.returncode == 0
-        else:
-            with subprocess.Popen(argv, cwd=host.main) as guard:
-                for _ in range(100):
-                    if ready.exists():
-                        break
-                    time.sleep(0.01)
-                assert ready.exists()
-                subprocess.run(launcher_argv, cwd=other, check=True, timeout=3)
-                assert guard.wait(timeout=5) == 0
-        pid = int(unrelated.read_text())
-        rows = host.land._lib("heavy-slot")._proc_table()
-        assert any(p == pid and not zombie for p, _, _, zombie in rows) == launch_before_guard
+        with lock_path.open("a+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if detached:
+                with pytest.raises(host.land.Stop, match="landing recovery held"):
+                    host.land._timed_command(cmd, 1, lock.fileno(), cwd=host.main, capture=True)
+            else:
+                result = host.land._timed_command(cmd, 1, lock.fileno(), cwd=host.main, capture=True)
+                assert result.returncode == 124
+        assert ready.exists()
+        assert host.land.landing_running(repo) is detached
+        if detached:
+            assert host.land.run(repo, True) == 0
+            assert not repo.last.exists()
     finally:
-        if unrelated.is_file():
-            try:
-                os.kill(int(unrelated.read_text()), signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+        release.touch()
+    deadline = time.monotonic() + 3
+    while host.land.landing_running(repo) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    with lock_path.open("a+") as lock:
+        assert not host.land._process_hold_pending(lock)
+
+
+def test_a_hold_copied_from_another_repository_cannot_authorize_recovery(host, monkeypatch):
+    import fcntl
+
+    monkeypatch.chdir(host.main)
+    repo = host.land.Repo(host.main)
+    other = host.land.Repo(host.origin)
+    for target in (repo, other):
+        target.dir.mkdir(parents=True)
+    with (repo.dir / "run.lock").open("a+") as original:
+        fcntl.flock(original, fcntl.LOCK_EX)
+        host.land._arm_process_hold(original.fileno(), repo.common)
+        with host.land._job_lease_path(original.fileno()).open("a+") as lease:
+            proc = host.land._start_guarded_job([sys.executable, "-c", "pass"], original.fileno(), None, lease.fileno())
+            proc.communicate(timeout=3)
+            assert proc.returncode == 0
+        record = (repo.dir / "run.lock").read_bytes()
+        (other.dir / "run.lock").write_bytes(record)
+    with (other.dir / "run.lock").open("a+") as copy:
+        assert host.land._process_hold_pending(copy)
+    assert (other.dir / "run.lock").read_bytes() == record
+    with (repo.dir / "run.lock").open("a+") as lock:
+        assert not host.land._process_hold_pending(lock)
+
+
+@pytest.mark.parametrize("launch_before_guard", [True, False])
+def test_unrelated_detached_job_does_not_hold_a_release(host, launch_before_guard):
+    """An unrelated orphan stays alive through the entire release in a different repo."""
+    started, release = host.tmp / "foreign-started", host.tmp / "foreign-release"
+    foreign = """import os, sys, time
+from pathlib import Path
+if os.fork(): os._exit(0)
+os.setsid()
+Path(sys.argv[1]).touch()
+for _ in range(500):
+    if Path(sys.argv[2]).exists(): break
+    time.sleep(0.02)
+"""
+    launch = [sys.executable, "-c", foreign, str(started), str(release)]
+    guard = [sys.executable, str(host.scripts / "fleet-land.py"), "_guard", "4", "stream",
+             sys.executable, "-c", "import time; time.sleep(0.5)"]
+    if launch_before_guard:
+        subprocess.run(launch, cwd=host.origin, check=True)
+    try:
+        with subprocess.Popen(guard, cwd=host.main) as worker:
+            if not launch_before_guard:
+                subprocess.run(launch, cwd=host.origin, check=True)
+            deadline = time.monotonic() + 2
+            while not started.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert started.exists()
+            assert worker.wait(4) == 0
+    finally:
+        release.touch()
 
 
 def test_landing_holds_after_repeated_job_cleanup_failure(host, monkeypatch):
-    pid_file = host.tmp / "stuck-worker.pid"
-    late_child = host.tmp / "late-child.pid"
-    spawn = host.tmp / "spawn-child"
-    child = ("import os,sys,time\nfrom pathlib import Path\n"
-             "Path(sys.argv[1]).write_text(str(os.getpid()))\n"
-             "for _ in range(300):\n"
-             "    if Path(sys.argv[2]).exists(): break\n    time.sleep(0.02)\n"
-             "if os.fork(): os._exit(0)\n"
-             "os.setsid()\n"
-             "fd=os.open(os.devnull,os.O_WRONLY)\nos.dup2(fd,1)\nos.dup2(fd,2)\nos.close(fd)\n"
-             "Path(sys.argv[3]).write_text(str(os.getpid()))\ntime.sleep(30)\n")
-    driver = ("import importlib.util,sys\n"
-              "spec=importlib.util.spec_from_file_location('land_guard',sys.argv[1])\n"
-              "module=importlib.util.module_from_spec(spec)\nspec.loader.exec_module(module)\n"
-              "load=module._lib\n"
-              "def library(name):\n"
-              "    proc=load(name)\n    proc._stop_tree=lambda *args,**kwargs: False\n    return proc\n"
-              "module._lib=library\n"
-              "sys.exit(module._guard_command([sys.executable,'-c',*sys.argv[2:-1]],0.5,False,int(sys.argv[-1])))\n")
+    """The surviving helper retains both release and staging reservations."""
+    import fcntl
+
+    monkeypatch.chdir(host.main)
     repo = host.land.Repo(host.main)
-    repo.dir.mkdir(parents=True, exist_ok=True)
-    with (repo.dir / "run.lock").open("a+") as lock:
-        host.land._arm_process_hold(lock.fileno())
-        try:
-            result = subprocess.run([sys.executable, "-c", driver, str(host.scripts / "fleet-land.py"),
-                                     child, str(pid_file), str(spawn), str(late_child), str(lock.fileno())],
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                    pass_fds=(lock.fileno(),), cwd=host.main, timeout=6)
-            assert result.returncode == 125
+    repo.dir.mkdir(parents=True)
+    path = repo.dir / "run.lock"
+    ready, release = host.tmp / "ready", host.tmp / "release"
+    code = """import os, sys, time
+from pathlib import Path
+if os.fork(): os._exit(0)
+os.setsid()
+os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+os.dup2(1, 2)
+Path(sys.argv[1]).touch()
+for _ in range(300):
+    if Path(sys.argv[2]).exists(): break
+    time.sleep(0.02)
+"""
+    command = [sys.executable, "-c", code, str(ready), str(release)]
+    with path.open("a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        host.land._arm_process_hold(lock.fileno(), repo.common)
+        with repo.queue_lock() as queue_fd, host.land._job_lease_path(lock.fileno()).open("a+") as lease:
+            fcntl.flock(lease, fcntl.LOCK_EX)
+            worker = host.land._start_guarded_job(command, lock.fileno(), queue_fd, lease.fileno())
+            worker.communicate(timeout=3)
+            assert worker.returncode == 0
+    try:
+        deadline = time.monotonic() + 2
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert ready.exists()
+        assert host.land.run(repo, True) == 0
+        assert not repo.last.exists()
+        with path.open("a+") as lock:
             assert host.land._process_hold_pending(lock)
-            spawn.touch()
-            for _ in range(50):
-                if late_child.exists():
-                    break
-                time.sleep(0.02)
-            assert late_child.exists()
-            pid = int(pid_file.read_text())
-            rows = host.land._lib("heavy-slot")._proc_table()
-            assert not any(p == pid and not zombie for p, _, _, zombie in rows)
-            assert host.land.run(repo, False) == 0
-            assert host.land._process_hold_pending(lock)
-            assert not repo.last.exists()
-        finally:
-            for path in (late_child, pid_file):
-                if path.is_file():
-                    try:
-                        os.kill(int(path.read_text()), signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-        monkeypatch.setattr(host.land, "_boot_identity", lambda: "next-boot")
+        with (repo.dir / "queue.lock").open("a") as queue, pytest.raises(BlockingIOError):
+            fcntl.flock(queue, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    finally:
+        release.touch()
+    deadline = time.monotonic() + 3
+    while host.land.landing_running(repo) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    with path.open("a+") as lock:
         assert not host.land._process_hold_pending(lock)
+    with (repo.dir / "queue.lock").open("a") as queue:
+        fcntl.flock(queue, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
 def test_landing_can_retry_after_a_missing_guarded_executable(host):
@@ -1653,14 +1582,18 @@ def test_landing_can_retry_after_outer_guard_launch_fails(host):
 
 
 def test_landing_guard_crash_retains_the_hold_armed_by_the_caller(host):
+    """After both supervisors die, only the actual command can hold this repo."""
     ready = host.tmp / "guard-and-child"
-    lock_path = host.tmp / "run.lock"
+    repo = host.land.Repo(host.main)
+    repo.dir.mkdir(parents=True)
+    lock_path = repo.dir / "run.lock"
     child = ("import os,sys,time\nfrom pathlib import Path\n"
              "Path(sys.argv[1]).write_text(f'{os.getppid()} {os.getpid()}')\ntime.sleep(30)\n")
     driver = ("import importlib.util,sys\n"
               "spec=importlib.util.spec_from_file_location('land_guard',sys.argv[1])\n"
               "module=importlib.util.module_from_spec(spec)\nspec.loader.exec_module(module)\n"
-              "with open(sys.argv[4],'a+') as lock:\n"
+              "import fcntl\nwith open(sys.argv[4],'a+') as lock:\n"
+              "    fcntl.flock(lock, fcntl.LOCK_EX)\n"
               "    try:\n"
               "        module._timed_command([sys.executable,'-c',*sys.argv[2:4]],15,lock.fileno())\n"
               "    except module.Stop as exc:\n        print(exc)\n    else:\n        sys.exit(1)\n")
@@ -1679,9 +1612,19 @@ def test_landing_guard_crash_retains_the_hold_armed_by_the_caller(host):
             os.kill(guard, signal.SIGKILL)
             assert caller.wait(timeout=5) == 0
             assert "landing recovery held" in caller.stdout.read()
+            assert host.land.landing_running(repo)
             with lock_path.open("a+") as lock:
                 assert host.land._process_hold_pending(lock)
-            assert any(p == pid and not zombie for p, _, _, zombie in host.land._lib("heavy-slot")._proc_table())
+            assert host.land.run(repo, True) == 0
+            assert not repo.last.exists()
+            os.kill(pid, signal.SIGKILL)
+            pid = None
+            deadline = time.monotonic() + 3
+            while host.land.landing_running(repo) and time.monotonic() < deadline:
+                time.sleep(0.01)
+            with lock_path.open("a+") as lock:
+                assert not host.land._process_hold_pending(lock)
+            assert not host.land.landing_running(repo)
         finally:
             if pid is not None:
                 try:
@@ -3185,67 +3128,26 @@ def test_the_hourly_check_can_take_over_ready_work_with_a_live_peer(host):
     assert not host.on_main(two)
 
 
-@pytest.mark.parametrize('stale_process', [False, True])
-def test_two_landers_at_once_push_once(host, stale_process):
-    if stale_process and sys.platform != 'darwin':
-        pytest.skip('uses the Darwin job classifier')
+@pytest.mark.parametrize("foreign_lock", [False, True])
+def test_two_landers_at_once_push_once(host, foreign_lock):
     topic = host.branch("one", 1)
     host.close(topic)
     host.runner("sleep 1")
-    script = host.scripts / 'fleet-land.py'
-    if stale_process:
-        # A stale row with no job or checkout evidence must never make this
-        # release wait for a host-wide census while other repos run.
-        hook = '''if sys.argv[1:2] == ['_guard'] and 'worktree' in sys.argv and 'add' in sys.argv:
-    load = _lib
-    read_identity = _darwin_process_identity
-    phantom_pid = 2_000_000_000
-    state = Path(os.environ['STEADFASTE_STATE_DIR'])
+    script = host.scripts / "fleet-land.py"
+    other = host.land.Repo(host.origin)
+    other.dir.mkdir(parents=True)
+    with (other.dir / "run.lock").open("a+") as lock:
+        if foreign_lock:
+            import fcntl
 
-    def fixture_library(name):
-        module = load(name)
-        if name == 'heavy-slot':
-            read_table, probe = module._proc_table, module._probe
-            sample = 0
-
-            def table():
-                nonlocal sample
-                sample += 1
-                rows = read_table()
-                if rows is not None and sample == 2:
-                    rows.append((phantom_pid, 1, phantom_pid, False))
-                    (state / 'transient-process-observed').touch()
-                return rows
-
-            module._proc_table = table
-            module._probe = lambda pid: pid == phantom_pid or probe(pid)
-        return module
-
-    def fixture_identity():
-        identity, same_user = read_identity()
-        return identity, lambda pid: pid == phantom_pid or same_user(pid)
-
-    def fixture_census(generation):
-        (state / 'unexpected-host-census').touch()
-        return False
-
-    _lib = fixture_library
-    _darwin_process_identity = fixture_identity
-    _darwin_job_gone = fixture_census
-
-'''
-        code = script.read_text()
-        invocation = 'if __name__ == "__main__":'
-        assert code.count(invocation) == 1
-        script.write_text(code.replace(invocation, hook + invocation))
-    cmd = [sys.executable, str(script), "run", "--repo", str(host.main)]
-    both = [subprocess.Popen(cmd, env=os.environ.copy(), stdout=subprocess.DEVNULL) for _ in range(2)]
-    assert [p.wait(60) for p in both] == [0, 0]
-    assert len(host.runs()) == 1
-    assert host.on_main(topic)
-    if stale_process:
-        assert (host.state / 'transient-process-observed').is_file()
-        assert not (host.state / 'unexpected-host-census').exists()
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            host.land._arm_process_hold(lock.fileno(), other.common)
+        cmd = [sys.executable, str(script), "run", "--repo", str(host.main)]
+        both = [subprocess.Popen(cmd, stdout=subprocess.DEVNULL) for _ in range(2)]
+        assert [p.wait(60) for p in both] == [0, 0]
+        assert len(host.runs()) == 1
+        assert host.on_main(topic)
+        assert host.land.landing_running(other) is foreign_lock
 
 
 def test_known_bad_changes_that_pass_alone_and_fail_together(host):
