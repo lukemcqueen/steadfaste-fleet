@@ -142,7 +142,8 @@ def test_interrupted_dispatch_recovers_without_running_the_job(tmp_path, monkeyp
     assert not host.land.landing_running(repo)
 
 
-@pytest.mark.parametrize("damage", ["no-repo", "no-job", "no-identity", "no-protocol", "bad-lock", "bad-scope"])
+@pytest.mark.parametrize("damage", ["no-repo", "no-job", "no-identity", "no-protocol", "bad-lock", "bad-scope",
+                                    "no-boot", "bad-boot", "duplicate", "extra"])
 def test_damaged_preparation_cannot_dispatch(tmp_path, monkeypatch, damage):
     host = Host(tmp_path, monkeypatch)
     repo = host.land.Repo(host.main)
@@ -164,13 +165,48 @@ def test_damaged_preparation_cannot_dispatch(tmp_path, monkeypatch, damage):
             evidence["lock"] = "wrong-inode"
         if damage == "bad-scope":
             evidence["staging"] = 0
+        if damage == "no-boot":
+            del evidence["boot"]
+        if damage == "bad-boot":
+            evidence["boot"] = "invalid"
+        if damage == "extra":
+            evidence["extra"] = True
         host.land._write_process_hold(lock.fileno(), evidence)
+        if damage == "duplicate":
+            path.write_text(path.read_text().replace("{", '{"boot":null,', 1))
+        original = path.read_bytes()
         guard = [sys.executable, str(host.scripts / "fleet-land.py"), "_guard", "3", "capture",
                  f"--lock-fd={lock.fileno()}", *cmd]
         result = subprocess.run(guard, cwd=host.main, pass_fds=(lock.fileno(),), capture_output=True, timeout=5)
         assert result.returncode != 0
         assert not ready.exists()
-        assert host.land.read_json(path) == evidence
+        assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("damage", ["boolean", "malformed", "extra", "duplicate"])
+def test_damaged_staging_launch_blocks_withdrawal_without_worker_record(tmp_path, monkeypatch, damage):
+    host = Host(tmp_path, monkeypatch)
+    topic = host.branch("staged", 1)
+    host.close(topic)
+    repo = host.land.Repo(host.main)
+    lease = host.land._job_lease_path(repo.common, staging=True)
+    lease.parent.mkdir(parents=True, exist_ok=True)
+    launch = lease.with_suffix(".json")
+    with lease.open("wb") as owner:
+        record = {"repo_common": repo.common, "job_id": os.urandom(16).hex(),
+                  "lease": host.land._lock_identity(owner.fileno())}
+    if damage == "boolean":
+        record["job_id"] = True
+    if damage == "malformed":
+        record["job_id"] = "invalid"
+    if damage == "extra":
+        record["extra"] = True
+    host.land.write_json(launch, record)
+    if damage == "duplicate":
+        launch.write_text(launch.read_text().replace("{", '{"job_id":null,', 1))
+    with pytest.raises(host.land.Stop, match="staging"):
+        host.close(topic, "withdraw")
+    assert repo.record_path("staged").exists()
 
 
 @pytest.mark.parametrize("staging, rewrite, damage", [

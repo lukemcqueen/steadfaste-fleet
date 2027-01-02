@@ -224,8 +224,8 @@ def _arm_process_hold(lock_fd, repo_common="", *, staging=False):
         lease.parent.mkdir(parents=True, exist_ok=True)
         record = lease.with_suffix(".json")
         if lease.exists() or record.exists():
-            prior = read_json(record)
-            if not _valid_launch(prior, repo_common):
+            prior = _read_launch(record, repo_common)
+            if not prior:
                 raise Stop("the previous release lease cannot be verified")
             if lease.exists():
                 with lease.open("rb") as probe:
@@ -262,20 +262,32 @@ def _previous_boot(recorded):
     return _valid_boot(recorded) and _valid_boot(current) and recorded.lower() != current.lower()
 
 
-def _read_hold(lock):
-    """Distinguish an empty lock from damaged or ambiguous release metadata."""
-    lock.seek(0)
-    data = lock.read()
-    if not data:
-        return {}
+def _metadata(data):
+    """Reject duplicate keys and non-object records before checking their schema."""
     try:
         fields = json.loads(data, object_pairs_hook=list)
         if not isinstance(fields, list) or not all(isinstance(field, tuple) for field in fields):
-            return None
+            return {}
         evidence = dict(fields)
-        if len(evidence) != len(fields) or not _valid_boot(evidence["boot"]):
-            return None
-    except (KeyError, TypeError, ValueError):
+        return evidence if len(evidence) == len(fields) else {}
+    except (TypeError, ValueError, RecursionError):
+        return {}
+
+
+def _read_metadata(path):
+    try:
+        return _metadata(path.read_bytes())
+    except OSError:
+        return {}
+
+
+def _read_hold(fd):
+    """Distinguish an empty lock from damaged or ambiguous release metadata."""
+    data = os.pread(fd, 4097, 0)
+    if not data:
+        return {}
+    evidence = _metadata(data)
+    if len(data) > 4096 or not _valid_boot(evidence.get("boot")):
         return None
     if set(evidence) <= {"boot", "darwin_root"}:
         if "darwin_root" in evidence and (type(evidence["darwin_root"]) is not int or evidence["darwin_root"] <= 1):
@@ -284,9 +296,12 @@ def _read_hold(lock):
     fields = {"boot", "protocol", "repo_common", "job_id", "lock", "staging"}
     if (not fields <= evidence.keys() or set(evidence) - fields - {"deployment_merge"}
             or evidence["protocol"] not in ("inherited-v1", "preparing-v1")
-            or type(evidence["staging"]) is not bool or evidence["lock"] != _lock_identity(lock.fileno())
+            or type(evidence["staging"]) is not bool or evidence["lock"] != _lock_identity(fd)
             or not isinstance(evidence["repo_common"], str) or not evidence["repo_common"]
             or not _valid_launch(evidence, evidence["repo_common"])):
+        return None
+    if "deployment_merge" in evidence and (evidence["protocol"] != "inherited-v1" or evidence["staging"]
+            or not _valid_token(evidence["deployment_merge"])):
         return None
     return evidence
 
@@ -297,14 +312,14 @@ def _process_hold_pending(lock):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         return True
-    evidence = _read_hold(lock)
+    evidence = _read_hold(lock.fileno())
     if evidence is None:
         return True
     if not evidence:
         return False
     if "protocol" in evidence:
         lease = _job_lease_path(evidence["repo_common"], staging=evidence["staging"])
-        launch = read_json(lease.with_suffix(".json"))
+        launch = _read_launch(lease.with_suffix(".json"), evidence["repo_common"])
         # A guard can die on either side of the launch record's atomic
         # replacement. Both records must name this exact job and scope.
         prepared = evidence["protocol"] == "preparing-v1" and launch == _preparation(evidence)
@@ -360,9 +375,24 @@ def _preparation(hold):
     return {"repo_common": hold["repo_common"], "job_id": hold["job_id"], "preparing": True}
 
 
+def _valid_token(value):
+    return isinstance(value, str) and bool(re.fullmatch(r"[0-9a-f]{32}", value))
+
+
 def _valid_launch(launch, repo_common):
-    return (launch.get("repo_common") == repo_common and isinstance(launch.get("job_id"), str)
-            and bool(re.fullmatch(r"[0-9a-f]{32}", launch["job_id"])))
+    return launch.get("repo_common") == repo_common and _valid_token(launch.get("job_id"))
+
+
+def _read_launch(path, repo_common):
+    launch = _read_metadata(path)
+    if not _valid_launch(launch, repo_common):
+        return {}
+    if launch.get("preparing") is True and launch == _preparation(launch):
+        return launch
+    if (launch.keys() == {"repo_common", "job_id", "lease"} and isinstance(launch["lease"], str)
+            and re.fullmatch(r"[0-9]+:[0-9]+", launch["lease"])):
+        return launch
+    return {}
 
 
 def _lease_matches(launch, probe):
@@ -371,14 +401,12 @@ def _lease_matches(launch, probe):
 
 
 def _guard_preparation(lock_fd, staging):
-    hold = json.loads(os.pread(lock_fd, 4096, 0))
-    common = hold.get("repo_common")
-    if (hold.get("protocol") != "preparing-v1" or hold.get("staging") is not staging
-            or hold.get("lock") != _lock_identity(lock_fd)
-            or not isinstance(common, str) or not common or not _valid_launch(hold, common)):
+    hold = _read_hold(lock_fd)
+    if not hold or hold.get("protocol") != "preparing-v1" or hold["staging"] is not staging:
         raise Stop("the release preparation is incomplete")
+    common = hold["repo_common"]
     path = _job_lease_path(common, staging=staging)
-    if read_json(path.with_suffix(".json")) != _preparation(hold):
+    if _read_launch(path.with_suffix(".json"), common) != _preparation(hold):
         raise Stop("the release preparation changed before dispatch")
     return hold
 
@@ -466,7 +494,7 @@ def _legacy_reservation_path(repo_common, *, staging):
 
 
 def _legacy_reservation(repo_common, *, staging):
-    reservation = read_json(_legacy_reservation_path(repo_common, staging=staging))
+    reservation = _read_metadata(_legacy_reservation_path(repo_common, staging=staging))
     recorded = reservation.get("boot")
     if (reservation.keys() != {"repo_common", "boot", "state", "staging"}
             or reservation.get("repo_common") != repo_common or reservation.get("staging") is not staging
@@ -638,7 +666,7 @@ class Repo:
         launch_path = staging.with_suffix(".json")
         try:
             with run_lock.open("rb") as run:
-                hold = _read_hold(run)
+                hold = _read_hold(run.fileno())
         except FileNotFoundError:
             hold = {}
         if hold is None:
@@ -654,9 +682,8 @@ class Repo:
             hold = {}
         if not (staging.exists() or launch_path.exists() or hold.get("staging") is True):
             return
-        launch = read_json(launch_path)
-        if (launch.get("preparing") is True and _valid_launch(launch, self.common)
-                and launch == _preparation(launch)
+        launch = _read_launch(launch_path, self.common)
+        if (launch.get("preparing") is True
                 and (not hold or (hold.get("staging") is False and hold.get("job_id") != launch["job_id"]))):
             # A previous guard stopped before publication. A surviving
             # lease still has to be free before using the reservation.
@@ -666,8 +693,7 @@ class Repo:
             return
         try:
             with staging.open("rb") as probe:
-                if (launch.get("repo_common") != self.common or not launch.get("job_id")
-                        or launch.get("lease") != _lock_identity(probe.fileno())):
+                if launch.get("lease") != _lock_identity(probe.fileno()):
                     raise Stop("the staging lease cannot be verified")
                 if hold and (hold.get("staging") is not False or hold.get("job_id") == launch["job_id"]):
                     with run_lock.open("rb") as run:
@@ -2326,8 +2352,8 @@ def deployment_merge(repo: Repo) -> bool:
         try:
             fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
         except BlockingIOError:
-            hold = json.load(lock)
-            return hold.get("deployment_merge") == token and hold.get("boot") == _boot_identity()
+            hold = _read_hold(lock.fileno())
+            return bool(hold and hold.get("deployment_merge") == token and hold["boot"] == _boot_identity())
     return False
 
 
@@ -2337,11 +2363,10 @@ def _repository_job_active(repo: Repo) -> bool:
             return True
         lease = _job_lease_path(repo.common, staging=staging)
         if lease.exists() or lease.with_suffix(".json").exists():
-            launch = read_json(lease.with_suffix(".json"))
-            if not _valid_launch(launch, repo.common):
+            launch = _read_launch(lease.with_suffix(".json"), repo.common)
+            if not launch:
                 return True
-            preparing = launch.get("preparing") is True and launch == _preparation(launch)
-            if preparing and not lease.exists():
+            if launch.get("preparing") is True and not lease.exists():
                 continue
             try:
                 with lease.open("rb") as probe:
@@ -2361,7 +2386,7 @@ def landing_running(repo: Repo) -> bool:
             fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
             # Legacy supervisors can exit with an untracked child. An
             # outstanding hold still matters if its reservation disappeared.
-            hold = _read_hold(lock)
+            hold = _read_hold(lock.fileno())
             if hold is None or (hold and "protocol" not in hold and not _previous_boot(hold["boot"])):
                 return True
     except FileNotFoundError:
