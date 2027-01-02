@@ -173,8 +173,12 @@ def test_damaged_preparation_cannot_dispatch(tmp_path, monkeypatch, damage):
         assert host.land.read_json(path) == evidence
 
 
-@pytest.mark.parametrize("staging, rewrite", [(False, False), (True, False), (True, True), (False, True)])
-def test_legacy_supervisor_cannot_authorize_same_boot_recovery(tmp_path, monkeypatch, staging, rewrite):
+@pytest.mark.parametrize("staging, rewrite, damage", [
+    (False, False, None), (True, False, None), (True, True, None), (False, True, None),
+    (False, False, "missing"), (False, True, "replaced"), (True, True, "bool-boot"),
+    (True, True, "bad-boot"), (True, True, "missing-boot"),
+])
+def test_legacy_supervisor_cannot_authorize_same_boot_recovery(tmp_path, monkeypatch, staging, rewrite, damage):
     host = Host(tmp_path, monkeypatch)
     repo = host.land.Repo(host.main)
     repo.dir.mkdir(parents=True)
@@ -222,6 +226,21 @@ for _ in range(150):
         assert ready.exists()
         with path.open("a+") as lock:
             assert host.land._process_hold_pending(lock)
+        if damage in {"missing", "replaced"}:
+            path.rename(path.with_suffix(".original"))
+            if damage == "replaced":
+                path.touch()
+        elif damage:
+            reservation = host.land._job_lease_path(repo.common, staging=True).with_suffix(".legacy.json")
+            record = host.land.read_json(reservation)
+            if damage == "missing-boot":
+                del record["boot"]
+            else:
+                record["boot"] = True if damage == "bool-boot" else "invalid"
+            host.land.write_json(reservation, record)
+        assert host.land.landing_running(repo)
+        assert host.land.run(repo, True) == 0
+        assert not repo.last.exists()
         if staging:
             with pytest.raises(host.land.Stop, match="staging"):
                 host.close(topic, "withdraw")
