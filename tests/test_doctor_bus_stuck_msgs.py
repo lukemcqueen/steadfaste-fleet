@@ -39,7 +39,7 @@ def run_check(monkeypatch):
 
         def info(queue, deadline):
             assert sum(slept) < deadline
-            slept.append(min(latency, deadline - sum(slept)))
+            slept.append(latency)
             result = next(seen, last)
             if isinstance(result, Exception):
                 raise result
@@ -84,7 +84,30 @@ def test_continuous_turnover_does_not_block_a_push(run_check):
 
 
 def test_slow_responses_count_against_the_same_deadline(run_check):
-    assert run_check([BUSY, BUSY, BUSY, IDLE], latency=7) == ("WARN", 20)
+    assert run_check([BUSY, BUSY, IDLE], latency=8) == ("WARN", 20)
+
+
+def test_late_queue_body_is_rejected(monkeypatch):
+    elapsed = []
+    monkeypatch.setattr(checks.time, "monotonic", lambda: sum(elapsed))
+    monkeypatch.setattr(fleet_bus, "FLEET_BUS_TOKEN", "fixture")
+    monkeypatch.setattr(fleet_bus, "BUS_URL", "http://localhost")
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def read1(self, size):
+            elapsed.append(7)
+            return b'{"processing": 0}'
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda request, timeout: Response())
+    with pytest.raises(TimeoutError):
+        checks._bus_queue_info("inbox", 20)
+    assert elapsed == [7, 7, 7]
 
 
 def test_authentication_retry_uses_remaining_time(monkeypatch):

@@ -128,7 +128,11 @@ def _command_words(values: list, nested: list) -> list:
             values = values[1:]
         elif head in _WRAPPER_OPTIONS:
             if head == "env":
-                for index, arg in enumerate(values[1:], 1):
+                index = 1
+                while index < len(values):
+                    arg = values[index]
+                    if arg == "--":
+                        break
                     if arg in ("-S", "--split-string"):
                         nested.append(" ".join(values[index + 1:]))
                         return []
@@ -138,6 +142,7 @@ def _command_words(values: list, nested: list) -> list:
                         return []
                     if not arg.startswith("-") and "=" not in arg:
                         break
+                    index += 2 if arg in _WRAPPER_OPTIONS["env"] else 1
             values = _after_options(values[1:], _WRAPPER_OPTIONS[head])
             if head in ("timeout", "gtimeout"):
                 values = values[1:]  # duration
@@ -187,6 +192,9 @@ def find_volume_delete(command: str, lex: Any, depth: int = 0) -> Optional[str]:
         elif name in _SHELLS:  # their strings and heredocs are commands
             source: Any = seg
             while source is not None:  # text piped into the shell is run by it too
+                producer = [w.value for w in source.words]
+                if producer and producer[0].rsplit("/", 1)[-1] in ("echo", "printf"):
+                    nested.append(" ".join(producer[1:]))
                 nested += [w.value for w in source.words if re.search(r"\s", w.value)]
                 nested += list(source.heredocs)
                 source = source.piped_from

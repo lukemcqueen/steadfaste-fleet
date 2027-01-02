@@ -3272,7 +3272,17 @@ def _bus_queue_info(queue, deadline):
       if remaining <= 0:
         raise TimeoutError("Queue observation window expired")
       with urllib.request.urlopen(req, timeout=min(8, remaining)) as response:
-        return json.loads(response.read().decode())
+        body = bytearray()
+        while True:
+          if time.monotonic() >= deadline:
+            raise TimeoutError("Queue observation window expired")
+          chunk = response.read1(8192)
+          if not chunk:
+            break
+          body.extend(chunk)
+        if time.monotonic() >= deadline:
+          raise TimeoutError("Queue observation window expired")
+        return json.loads(body)
     except urllib.error.HTTPError as e:
       if e.code not in (401, 403) or scheme == attempts[-1][0]:
         raise
