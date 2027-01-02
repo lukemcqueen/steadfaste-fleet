@@ -2822,6 +2822,12 @@ def _bulk_review_reply(run_reviewer, prompt, paths, deadline):
             if exc.code not in (429, 502, 503, 504):
                 raise ValueError(f"Reviewer refused the request ({reason})") from None
             delay = _retry_delay(exc.headers, attempt)
+        except (urllib.error.URLError, ConnectionError) as exc:
+            # urllib wraps socket errors, but also reports permanent TLS and URL errors.
+            cause = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+            if not isinstance(cause, (ConnectionError, TimeoutError)):
+                raise ValueError("Reviewer transport failed") from None
+            reason, delay = "connection failure", attempt
         except (json.JSONDecodeError, UnicodeDecodeError):
             reason, delay = "malformed JSON", attempt
         except CodexReviewTransient as exc:
