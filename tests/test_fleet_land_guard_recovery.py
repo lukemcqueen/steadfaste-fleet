@@ -1,3 +1,4 @@
+import json
 import os
 import struct
 import subprocess
@@ -28,6 +29,134 @@ def test_recovery_requires_positive_process_ancestry(land, processes, expected):
     assert land._darwin_generation_excluded(100, processes) is expected
 
 
+def test_recovery_audits_before_resuming_the_existing_release(tmp_path, monkeypatch):
+    host = Host(tmp_path, monkeypatch)
+    land = host.land
+    repo = land.Repo(host.main)
+    repo.dir.mkdir(parents=True)
+    hold = {"boot": "current", "darwin_root": 100}
+    path = repo.dir / "run.lock"
+    path.write_text(json.dumps(hold))
+    land.write_json(repo.in_flight, {"base": "old", "tip": "new", "attempt_id": "attempt"})
+    monkeypatch.setattr(land.sys, "platform", "darwin")
+    monkeypatch.setattr(land, "_boot_identity", lambda: "current")
+    monkeypatch.setattr(land, "_darwin_job_gone", lambda _: {"method": "fenced-ancestry"})
+    resumed = []
+
+    def resume(worker):
+        assert not path.read_bytes()
+        audit, = repo.dir.glob("process-recovery-*.json")
+        record = json.loads(audit.read_text())
+        assert record["hold"] == hold
+        assert record["push"]["attempt_id"] == "attempt"
+        assert record["proof"]["method"] == "fenced-ancestry"
+        resumed.append(worker.repo)
+
+    monkeypatch.setattr(land.Landing, "main", resume)
+    assert land.run(repo, False) == 0
+    assert resumed == [repo]
+    assert land.read_json(repo.in_flight)["tip"] == "new"
+
+
+def test_failed_recovery_audit_keeps_the_marker(land, tmp_path, monkeypatch):
+    path = tmp_path / "run.lock"
+    original = '{"boot":"current","darwin_root":100}'
+    path.write_text(original)
+    monkeypatch.setattr(land.sys, "platform", "darwin")
+    monkeypatch.setattr(land, "_boot_identity", lambda: "current")
+    monkeypatch.setattr(land, "_darwin_job_gone", lambda _: {"method": "fenced-ancestry"})
+    monkeypatch.setattr(land.os, "fsync", lambda _: (_ for _ in ()).throw(OSError("disk full")))
+    with path.open("a+") as lock:
+        assert land._process_hold_pending(lock)
+    assert path.read_text() == original
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="uses an actual Darwin process generation")
+def test_recovered_push_is_reconciled_once_without_overwriting_live_work(tmp_path, monkeypatch):
+    host = Host(tmp_path, monkeypatch)
+    land = host.land
+    topic = host.branch("accepted", 1)
+    host.close(topic)
+    repo = land.Repo(host.main)
+    base = git(host.origin, "rev-parse", "main")
+    tip = git(topic, "rev-parse", "HEAD")
+    git(topic, "push", "-q", "origin", f"{tip}:refs/heads/main")
+    land.write_json(repo.in_flight, {"base": base, "tip": tip, "branches": ["accepted"],
+                                     "candidates": [{"branch": "accepted", "tip": tip}], "repo": str(host.main)})
+    dirty = host.main / "peer.txt"
+    dirty.write_text("peer work")
+    with subprocess.Popen(["/bin/cat"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL) as job:
+        generation, _ = land._darwin_process_identity()[0](job.pid)
+        with (repo.dir / "run.lock").open("a+") as lock:
+            land._write_process_hold(lock.fileno(), {"boot": land._boot_identity(), "darwin_root": generation})
+        assert land.run(repo, False) == 0
+        assert repo.in_flight.is_file() and not list(repo.dir.glob("process-recovery-*.json"))
+        job.stdin.close()
+    host.started.clear()
+    assert land.sweep() == 0 and host.started == [("--if-idle",)]
+    for _ in range(12):
+        assert land.run(repo, False) == 0
+        if repo.pending_deployment.is_file():
+            break
+    assert not repo.in_flight.exists()
+    assert dirty.read_text() == "peer work" and git(host.main, "rev-parse", "HEAD") == base
+    dirty.unlink()
+    assert host.run()["deployment"]["status"] == "verified"
+    assert git(host.main, "rev-parse", "HEAD") == tip
+    assert git(host.origin, "rev-parse", "main") == tip and not host.runs()
+    records = [json.loads(p.read_text()) for p in repo.dir.glob("process-recovery-*.json")]
+    assert sum(r["hold"]["darwin_root"] == generation and r["push"]["tip"] == tip for r in records) == 1
+
+
+@pytest.mark.parametrize("rows, expected", [
+    ([(1, 0, 1, 0), (120, 1, 300, 1)], True),
+    ([(1, 0, 1, 0), (100, 1, 200, 1), (120, 1, 300, 1)], False),
+    ([(1, 0, 1, 0), (120, 100, 300, 200)], False),
+    ([(1, 0, 1, 0), (120, 1, 300, 1), (130, 120, 400, 300)], False),
+    ([(1, 0, 1, 0), (120, 1, 300, 1), (140, 1, 500, 1)], False),
+])
+def test_system_helper_cannot_exempt_a_job_or_its_children(land, rows, expected):
+    assert land._darwin_generation_excluded(100, rows, {120}) is expected
+
+
+@pytest.mark.parametrize("witness, accepted", [
+    ((120, 1), True), ((121, 1), False), ((120, 100), False), (None, False),
+])
+@pytest.mark.parametrize("marked", [True, False, None])
+def test_signed_service_proof_requires_stable_identity(land, monkeypatch, witness, accepted, marked):
+    monkeypatch.setattr(land, "_darwin_proc_info", lambda: None)
+    monkeypatch.setattr(land, "_darwin_pid_snapshot", lambda: [42])
+    identities = iter([(120, 1), witness])
+    monkeypatch.setattr(land, "_darwin_process_identity", lambda: (lambda pid: next(identities), None))
+    monkeypatch.setattr(land, "_darwin_system_image", lambda pid: "/usr/sbin/distnoted")
+    monkeypatch.setattr(land, "_darwin_job_marker", lambda _: lambda pid: marked)
+    monkeypatch.setattr(land, "_darwin_signed_system_image", lambda path: True)
+    monkeypatch.setattr(land, "_darwin_fenced_census", lambda _: [(1, 0, 1, 0), (120, 1, 300, 1)])
+    assert bool(land._darwin_service_proof(100)) is (accepted and marked is False)
+
+
+@pytest.mark.parametrize("image, signed", [
+    ("/usr/sbin/distnoted", False), ("/tmp/distnoted", True), ("/usr/bin/python3", True),
+])
+def test_service_identity_rejects_unsigned_or_unlisted_images(land, monkeypatch, image, signed):
+    monkeypatch.setattr(land, "_darwin_pid_snapshot", lambda: [42])
+    monkeypatch.setattr(land, "_darwin_process_identity", lambda: (lambda pid: (120, 1), None))
+    monkeypatch.setattr(land, "_darwin_job_marker", lambda _: lambda pid: False)
+    monkeypatch.setattr(land, "_darwin_system_image", lambda pid: image)
+    monkeypatch.setattr(land, "_darwin_signed_system_image", lambda path: signed)
+    assert land._darwin_service_proof(100) is None
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="uses macOS image authentication")
+def test_system_image_authentication_uses_the_running_program(land):
+    with subprocess.Popen(["/bin/cat"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL) as child:
+        try:
+            assert land._darwin_system_image(child.pid) == "/bin/cat"
+            assert land._darwin_signed_system_image("/usr/sbin/distnoted")
+        finally:
+            child.stdin.close()
+
+
 @pytest.mark.parametrize('certified', [True, False])
 @pytest.mark.skipif(sys.platform != 'darwin', reason='uses the real Darwin guarded launcher')
 def test_exited_guard_can_recheck_a_stale_orphan_report(land, tmp_path, monkeypatch, certified):
@@ -40,7 +169,7 @@ def test_exited_guard_can_recheck_a_stale_orphan_report(land, tmp_path, monkeypa
 
     def fresh_census(root):
         lookups.append(root)
-        return certified
+        return {"method": "fenced-ancestry"} if certified else None
 
     monkeypatch.setattr(land, '_darwin_ambiguous_orphans', stale_report)
     monkeypatch.setattr(land, '_darwin_job_gone', fresh_census)
@@ -50,6 +179,7 @@ def test_exited_guard_can_recheck_a_stale_orphan_report(land, tmp_path, monkeypa
     assert result == (7 if certified else 125)
     assert lookups and lookups[0] > 1
     assert bool(path.read_bytes()) is not certified
+    assert bool(list(tmp_path.glob("process-recovery-*.json"))) is certified
 
 
 @pytest.mark.parametrize("scenario", ["stable", "forked", "missing", "unreadable"])
@@ -84,7 +214,7 @@ def test_same_boot_recovery_requires_versioned_evidence(land, tmp_path, monkeypa
 
     def census(root_generation):
         calls.append(root_generation)
-        return fresh_census
+        return {"method": "fenced-ancestry"} if fresh_census else None
 
     monkeypatch.setattr(land, "_darwin_job_gone", census)
     for payload in ('{"boot":"same-boot"}', '{"boot":"same-boot","darwin_root":true}',

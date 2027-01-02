@@ -150,7 +150,7 @@ def _darwin_process_identity():
     return identity, same_user
 
 
-def _darwin_generation_excluded(root_generation, processes):
+def _darwin_generation_excluded(root_generation, processes, system_helpers=()):
     """Can every process be excluded from the old job by its original parent?"""
     if (not processes or max(row[0] for row in processes) <= root_generation
             or len({row[0] for row in processes}) != len(processes)):
@@ -159,6 +159,12 @@ def _darwin_generation_excluded(root_generation, processes):
     for generation, parent, version, original_parent_version in sorted(processes):
         if generation == root_generation:
             return False
+        if generation > root_generation and generation in system_helpers:
+            # A signed helper can only account for itself. Its children need
+            # independent proof, even if their parent version matches.
+            if parent != 1 or not original_parent_version or outside.get(1) != original_parent_version:
+                return False
+            continue
         if generation > root_generation and (
             parent <= 1 or original_parent_version == 0 or outside.get(parent) != original_parent_version
         ):
@@ -218,13 +224,70 @@ def _darwin_fenced_census(proc_info):
         return processes
 
 
+_APPLE_HELPERS = frozenset({
+    "/usr/sbin/cfprefsd", "/usr/sbin/distnoted", "/usr/libexec/mdmclient",
+    "/System/Library/Frameworks/Contacts.framework/Support/contactsd",
+    "/System/Library/PrivateFrameworks/CoreParsec.framework/parsec-fbf",
+    "/System/Library/PrivateFrameworks/TrustEvaluationAgent.framework/Versions/A/Resources/trustevaluationagent",
+    "/System/Library/PrivateFrameworks/AppleNeuralEngine.framework/XPCServices/ANEStorageMaintainer.xpc/Contents/MacOS/ANEStorageMaintainer",
+    "/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared",
+})
+
+
+def _darwin_system_image(pid):
+    path_for = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidpath
+    buffer = ctypes.create_string_buffer(4096)
+    if path_for(pid, buffer, len(buffer)) > 0:
+        return os.fsdecode(buffer.value)
+    return None
+
+
+def _darwin_signed_system_image(path):
+    return subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "-R=anchor apple", path],
+                          capture_output=True, timeout=5).returncode == 0
+
+
+def _darwin_service_proof(root_generation):
+    """Prove the service's image and generation, never infer ownership from a PID or label."""
+    identity, _ = _darwin_process_identity()
+    marked = _darwin_job_marker(None)
+    witnesses = {}
+    signatures = {}
+    for pid in _darwin_pid_snapshot() or ():
+        original = identity(pid)
+        if not original or original[0] <= root_generation or original[1] != 1:
+            continue
+        path = _darwin_system_image(pid)
+        if path not in _APPLE_HELPERS or marked(pid) is not False:
+            continue
+        if path not in signatures:
+            signatures[path] = _darwin_signed_system_image(path)
+        if signatures[path]:
+            witnesses[original[0]] = (pid, path)
+    if not witnesses:
+        return None
+    rows = _darwin_fenced_census(_darwin_proc_info())
+    if not rows or not _darwin_generation_excluded(root_generation, rows, witnesses):
+        return None
+    services = []
+    for generation, (pid, path) in witnesses.items():
+        if _darwin_system_image(pid) != path or marked(pid) is not False or identity(pid) != (generation, 1):
+            return None
+        services.append({"generation": generation, "image": path})
+    return {"method": "fenced-apple-helpers", "processes": len(rows), "services": services}
+
+
 def _darwin_job_gone(root_generation):
     try:
         proc_info = _darwin_proc_info()
         for _ in range(3):
             processes = _darwin_fenced_census(proc_info)
             if processes is not None:
-                return _darwin_generation_excluded(root_generation, processes)
+                if _darwin_generation_excluded(root_generation, processes):
+                    return {"method": "fenced-ancestry", "processes": len(processes)}
+                if any(row[0] == root_generation for row in processes):
+                    return False
+                return _darwin_service_proof(root_generation)
     except (OSError, AttributeError, subprocess.SubprocessError):
         pass
     return False
@@ -235,7 +298,7 @@ def _darwin_job_marker(job_id):
     sysctl.argtypes = (ctypes.POINTER(ctypes.c_int), ctypes.c_uint, ctypes.c_void_p,
                        ctypes.POINTER(ctypes.c_size_t), ctypes.c_void_p, ctypes.c_size_t)
     sysctl.restype = ctypes.c_int
-    marker = f"{LANDING_JOB_ID}={job_id}".encode()
+    marker = f"{LANDING_JOB_ID}={job_id or ''}".encode()
     data = ctypes.create_string_buffer(os.sysconf("SC_ARG_MAX"))
 
     def belongs_to_job(pid):
@@ -254,7 +317,9 @@ def _darwin_job_marker(job_id):
             if b"=" not in value:
                 break
             values.append(value)
-        return marker in values if values else None
+        if not values:
+            return None
+        return marker in values if job_id else any(value.startswith(marker) for value in values)
 
     return belongs_to_job
 
@@ -435,6 +500,39 @@ def _clear_process_hold(lock_fd):
     os.fsync(lock_fd)
 
 
+def _audit_recovery(directory, hold, proof):
+    """Write the evidence before releasing the same locked inode. A failed write keeps the hold."""
+    record = {"at": datetime.now(timezone.utc).isoformat(), "hold": hold, "proof": proof}
+    for name, filename in (("push", "pushing.json"), ("deployment", "pending-deployment.json")):
+        journal = read_json(directory / filename)
+        if journal:
+            record[name] = {key: journal[key] for key in ("base", "tip", "attempt_id", "status") if key in journal}
+    with tempfile.NamedTemporaryFile(mode="w", dir=directory, prefix=".process-recovery-", delete=False) as file:
+        json.dump(record, file, indent=2)
+        file.flush()
+        os.fsync(file.fileno())
+    path = directory / f"process-recovery-{time.time_ns()}-{os.getpid()}.json"
+    os.replace(file.name, path)
+    fd = os.open(directory, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    print(f"fleet-land: recovered previous job with {proof['method']} (audit: {path})", flush=True)
+
+
+def _audit_guard_recovery(lock_fd, generation, proof):
+    # The detached guard inherited a descriptor, not the worker's Python file object.
+    raw = fcntl.fcntl(lock_fd, fcntl.F_GETPATH, bytes(1024))
+    path = Path(os.fsdecode(raw.partition(b"\0")[0]))
+    if not os.path.samestat(path.stat(), os.fstat(lock_fd)):
+        raise OSError("the landing lock inode changed")
+    hold = json.loads(os.pread(lock_fd, 1024, 0))
+    if hold != {"boot": _boot_identity(), "darwin_root": generation} or not hold["boot"]:
+        raise OSError("the guarded process record changed")
+    _audit_recovery(path.parent, hold, proof)
+
+
 def _process_hold_pending(lock):
     lock.seek(0)
     try:
@@ -455,11 +553,19 @@ def _process_hold_pending(lock):
     current_boot = _boot_identity()
     if not current_boot:
         return True
+    proof = {"method": "different-boot", "current_boot": current_boot}
     if current_boot == recorded_boot:
         generation = evidence.get("darwin_root")
-        if (sys.platform != "darwin" or type(generation) is not int or generation <= 1
-                or not _darwin_job_gone(generation)):
+        if sys.platform != "darwin" or type(generation) is not int or generation <= 1:
             return True
+        proof = _darwin_job_gone(generation)
+        if not proof:
+            return True
+    try:
+        _audit_recovery(Path(lock.name).parent, evidence, proof)
+    except OSError as exc:
+        print(f"fleet-land: cannot persist recovery audit: {exc}", file=sys.stderr)
+        return True
     # The exclusive lock is held and neither proof can leave an old job running.
     _clear_process_hold(lock.fileno())
     return False
@@ -536,7 +642,13 @@ def _guard_command(command, limit, capture, lock_fd=None):
                 if (root_status is not None and not known and unresolved_lineage
                         and not streams.get_map() and not any(writer.is_alive() for writer in writers)):
                     if time.monotonic() >= next_census:
-                        if root_generation is not None and _darwin_job_gone(root_generation):
+                        if root_generation is not None and (proof := _darwin_job_gone(root_generation)):
+                            if lock_fd is not None:
+                                try:
+                                    _audit_guard_recovery(lock_fd, root_generation, proof)
+                                except (OSError, ValueError) as exc:
+                                    print(f"fleet-land: cannot persist recovery audit: {exc}", file=sys.stderr)
+                                    return 125
                             break
                         next_census = time.monotonic() + 1
                     if not active:
