@@ -171,23 +171,30 @@ def _docker_verdict(tool: str, args: list) -> Optional[str]:
     return None
 
 
+def _shell_whitespace(text: str) -> str:
+    escapes = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\"}
+    return re.sub(r"\\([ntr\\])", lambda match: escapes[match[1]], text)
+
+
 def _printf_text(args: list) -> str:
-    """Expand literal %s arguments in order, including a repeated format."""
+    """Expand literal %s and %b arguments in order, including a repeated format."""
     if args[:1] == ["--"]:
         args = args[1:]
     if not args:
         return ""
-    # Decode whitespace in the format only. Substituted %s values are literal.
-    escapes = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\"}
-    fmt = re.sub(r"\\([ntr\\])", lambda match: escapes[match[1]], args[0])
-    slots = fmt.count("%s")
+    fmt = _shell_whitespace(args[0])
+    slots = len(re.findall(r"%[sb]", fmt))
     if not slots:
         return fmt
     values = args[1:]
     output = []
     for start in range(0, max(1, len(values)), slots):
         fields = iter(values[start:start + slots])
-        output.append(re.sub(r"%s", lambda _: next(fields, ""), fmt))
+        def substitute(match):
+            value = next(fields, "")
+            return _shell_whitespace(value) if match[0] == "%b" else value
+
+        output.append(re.sub(r"%[sb]", substitute, fmt))
     return "".join(output)
 
 
@@ -218,7 +225,9 @@ def find_volume_delete(command: str, lex: Any, depth: int = 0) -> Optional[str]:
                     start = 1
                     while start < len(producer) and re.fullmatch(r"-[neE]+", producer[start]):
                         start += 1
-                    nested.append(" ".join(producer[start:]))
+                    options = "".join(producer[1:start])
+                    text = " ".join(producer[start:])
+                    nested.append(_shell_whitespace(text) if options.rfind("e") > options.rfind("E") else text)
                 elif producer and producer[0].rsplit("/", 1)[-1] == "printf":
                     nested.append(_printf_text(producer[1:]))
                 nested += [w.value for w in source.words if re.search(r"\s", w.value)]
