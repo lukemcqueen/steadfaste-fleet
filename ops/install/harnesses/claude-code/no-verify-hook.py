@@ -171,6 +171,24 @@ def _docker_verdict(tool: str, args: list) -> Optional[str]:
     return None
 
 
+def _printf_text(args: list) -> str:
+    """Expand literal %s arguments in order, including a repeated format."""
+    if args[:1] == ["--"]:
+        args = args[1:]
+    if not args:
+        return ""
+    fmt = args[0]
+    slots = fmt.count("%s")
+    if not slots:
+        return fmt
+    values = args[1:]
+    output = []
+    for start in range(0, max(1, len(values)), slots):
+        fields = iter(values[start:start + slots])
+        output.append(re.sub(r"%s", lambda _: next(fields, ""), fmt))
+    return "".join(output)
+
+
 def find_volume_delete(command: str, lex: Any, depth: int = 0) -> Optional[str]:
     if depth > 8:
         return "command nests too deeply to verify"
@@ -193,18 +211,11 @@ def find_volume_delete(command: str, lex: Any, depth: int = 0) -> Optional[str]:
         elif name in _SHELLS:  # their strings and heredocs are commands
             source: Any = seg
             while source is not None:  # text piped into the shell is run by it too
-                producer = [w.value for w in source.words]
+                producer = _command_words([w.value for w in source.words], nested)
                 if producer and producer[0].rsplit("/", 1)[-1] == "echo":
                     nested.append(" ".join(producer[1:]))
                 elif producer and producer[0].rsplit("/", 1)[-1] == "printf":
-                    # For a shell pipe, check the literal arguments without the
-                    # format word, including fragments joined by repeated %s.
-                    args = producer[1:]
-                    if args[:1] == ["--"]:
-                        args = args[1:]
-                    nested.extend((" ".join(args[1:]), "".join(args[1:])))
-                    if args and "%s" in args[0]:
-                        nested.append(args[0].replace("%s", " ".join(args[1:])))
+                    nested.append(_printf_text(producer[1:]))
                 nested += [w.value for w in source.words if re.search(r"\s", w.value)]
                 nested += list(source.heredocs)
                 source = source.piped_from
